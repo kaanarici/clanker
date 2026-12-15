@@ -26,7 +26,6 @@ It isn't reverse-engineered and doesn't use Skydive's code or model. Skydive run
 
 From the end of your sentence to the first action takes about two seconds. Most of that is the model.
 
-
 ## How it acts
 
 Many computer-use agents move your real mouse. Computah Live hands each action to computah instead, which talks to the app through macOS Accessibility. Your pointer stays where it is and you can keep working. It only takes over the screen for a moment for things like Spotlight.
