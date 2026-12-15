@@ -690,6 +690,7 @@ public struct ComposerDockView: View {
     @State private var holdingDone = false
     @State private var doneToken = 0
     @State private var speakingHeld = false
+    @State private var speakToken = 0
     @Namespace private var glassNS
     @ObservedObject private var flight: ComposerFlight
     public var isStaticSnapshot: Bool
@@ -1074,9 +1075,14 @@ public struct ComposerDockView: View {
     }
 
     /// A finished task reads "Done" for a beat before the pill settles back to Listening.
+    /// Stopped or failed tasks never falsely display "Done".
     private func settleAfterTask(wasRunning: Bool, running: Bool) {
         doneToken += 1
-        holdingDone = wasRunning && !running
+        if running {
+            speakToken += 1
+            speakingHeld = false
+        }
+        holdingDone = wasRunning && !running && StatusLine.plain(controller.taskLabel) == "Done"
         guard holdingDone else { return }
         let token = doneToken
         Task { @MainActor in
@@ -1087,10 +1093,17 @@ public struct ComposerDockView: View {
 
     /// Speech detection flickers between words; the pill keeps hearing for a moment so it never ping-pongs.
     private func holdSpeaking(_ speaking: Bool) {
-        if speaking { return speakingHeld = true }
+        speakToken += 1
+        if speaking {
+            doneToken += 1
+            holdingDone = false
+            speakingHeld = true
+            return
+        }
+        let token = speakToken
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(700))
-            if !controller.isUserSpeaking { speakingHeld = false }
+            if token == speakToken && !controller.isUserSpeaking { speakingHeld = false }
         }
     }
 
@@ -1154,7 +1167,7 @@ struct PillLabel: View {
             switch content {
             case .listening:
                 HStack(spacing: 7) {
-                    bars.opacity(0.55)
+                    bars.opacity(0.76)
                     Breathing(animated: animated) { Text("Listening") }
                 }
                 .transition(dissolve)
@@ -1212,6 +1225,7 @@ private struct SpeechTicker: View {
     let reduceMotion: Bool
     @State private var natural: CGFloat = 0
     @State private var width: CGFloat = 0
+    @State private var lastWordID: Int = -1
 
     private var cap: CGFloat { fontSize * 12.5 }
     private var overflowing: Bool { natural > cap }
@@ -1220,14 +1234,25 @@ private struct SpeechTicker: View {
         HStack(spacing: fontSize * 0.3) {
             ForEach(words) { word in
                 Text(word.text)
-                    .contentTransition(.interpolate)
+                    .contentTransition(reduceMotion ? .opacity : .interpolate)
                     .transition(reduceMotion ? .opacity : .asymmetric(
                         insertion: .modifier(active: Emerge(scale: 1, blur: 4, offsetY: fontSize * 0.35, anchor: .center), identity: .identity),
-                        removal: .modifier(active: Emerge(scale: 1, blur: 4, offsetY: 0, anchor: .center), identity: .identity)
+                        removal: .modifier(active: Emerge(scale: 1, blur: 4, offsetY: 0, anchor: .center, offsetX: -fontSize * 0.6), identity: .identity)
                     ))
             }
         }
         .fixedSize()
+        .onChange(of: words.last?.id) { _, newLast in
+            let nextID = newLast ?? -1
+            if nextID < lastWordID {
+                // A fresh utterance started with lower word indices: release the old monotonic width.
+                let target = min(natural, cap)
+                if reduceMotion { width = target } else {
+                    withAnimation(.spring(response: 0.45, dampingFraction: 0.9)) { width = target }
+                }
+            }
+            lastWordID = nextID
+        }
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { w in
             natural = w
             // Grow only while talking: a revised, shorter word never pulls the pill back in.
@@ -1526,6 +1551,12 @@ public struct SettingsPopover: View {
             row("Show in screen recordings") {
                 ShowInRecordingsSwitch()
             }
+            row("Parallel helpers") {
+                Toggle("Parallel helpers", isOn: $controller.preferences.enableHelpers)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
             spendingLimit
 
             Divider()
@@ -1615,7 +1646,7 @@ struct VoiceBarsGlyph: View {
                 let band = i < bands.count ? CGFloat(bands[min(bands.count - 1, i * 2)]) : 0
                 let energy = min(1, max(0, band * 0.7 + CGFloat(level) * 0.6))
                 Capsule()
-                    .frame(width: 2.6, height: 2.6 + 13 * energy)
+                    .frame(width: 2.6, height: 3.6 + 12 * energy)
             }
         }
         .frame(height: 18)
@@ -1640,9 +1671,9 @@ struct ShimmerText: View {
                 let x = -0.4 + 1.8 * t
                 Text(text).foregroundStyle(LinearGradient(
                     stops: [
-                        .init(color: .primary.opacity(0.7), location: 0),
+                        .init(color: .primary.opacity(0.84), location: 0),
                         .init(color: .primary, location: 0.5),
-                        .init(color: .primary.opacity(0.7), location: 1)
+                        .init(color: .primary.opacity(0.84), location: 1)
                     ],
                     startPoint: UnitPoint(x: x - 0.35, y: 0.5),
                     endPoint: UnitPoint(x: x + 0.35, y: 0.5)
@@ -1661,6 +1692,7 @@ struct Emerge: ViewModifier {
     var offsetY: CGFloat
     var anchor: UnitPoint
     var opacity: Double = 0
+    var offsetX: CGFloat = 0
 
     static let identity = Emerge(scale: 1, blur: 0, offsetY: 0, anchor: .center, opacity: 1)
 
@@ -1668,7 +1700,7 @@ struct Emerge: ViewModifier {
         content
             .scaleEffect(scale, anchor: anchor)
             .blur(radius: blur)
-            .offset(y: offsetY)
+            .offset(x: offsetX, y: offsetY)
             .opacity(opacity)
     }
 }

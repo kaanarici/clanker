@@ -229,6 +229,10 @@ final class DesignTests: XCTestCase {
         XCTAssertEqual(StatusLine.content(listening: true, speaking: true, running: true, taskLabel: "Opening Safari", liveTranscript: "stop"),
                        .hearing([SpokenWord(id: 0, text: "stop")]))
         XCTAssertEqual(StatusLine.content(listening: true, speaking: false, running: true, taskLabel: "Opening Safari", liveTranscript: "stop"), .status("Opening Safari"))
+        // An empty noise blip during a running task never flashes "Listening" over the active title.
+        XCTAssertEqual(StatusLine.content(listening: true, speaking: true, running: true, taskLabel: "Opening Safari", liveTranscript: ""), .status("Opening Safari"))
+        // Idle speech onset before the first word still shows active hearing bars.
+        XCTAssertEqual(StatusLine.content(listening: true, speaking: true, running: false, taskLabel: "Ready", liveTranscript: ""), .hearing([]))
     }
 
     /// "Thinking…" only before a task has a title; between steps the title stays put.

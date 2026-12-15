@@ -1025,7 +1025,7 @@ public enum LiveDesignShots {
             .padding(20)
             .background(wallpaper)
             let url = dir.appendingPathComponent("settings.png")
-            try await capture(pair, size: CGSize(width: 740, height: 230), to: url)
+            try await capture(pair, size: CGSize(width: 780, height: 300), to: url)
             urls.append(url)
         }
         // The cursor leaving the orb (it rests there as the orb's mark between tasks).

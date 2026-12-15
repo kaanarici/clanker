@@ -29,7 +29,8 @@ enum StatusLine {
         holdingDone: Bool = false
     ) -> PillContent {
         let words = trailingWords(liveTranscript)
-        if listening, speaking || (!running && !words.isEmpty) { return .hearing(words) }
+        if listening, !words.isEmpty, speaking || !running { return .hearing(words) }
+        if listening, speaking, !running { return .hearing([]) }
         if running { return .status(hasTitle(taskLabel) ? plain(taskLabel) : "Thinking…") }
         if holdingDone { return .status("Done") }
         if listening { return .listening }
