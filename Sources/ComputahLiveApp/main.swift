@@ -1,0 +1,200 @@
+import AppKit
+import ComputahLiveCore
+import ComputahLiveUI
+import Foundation
+
+// MARK: - AppKit Application Delegate (Native macOS Companion)
+
+@MainActor
+final class ComputahLiveAppDelegate: NSObject, NSApplicationDelegate {
+    private let controller: LiveCompanionController
+    private var overlayManager: OverlayStageManager?
+    private var composerController: ComposerPanelController?
+    private var studioController: PracticeStudioWindowController?
+    private var inputMonitor: PhysicalInputMonitor?
+    private var confirmLocalMonitor: Any?
+    private var cursorLogTimer: Timer?
+    private let permissions = PermissionsWindowController()
+
+    init(preferences: CompanionPreferences) {
+        self.controller = AppLaunch.makeController(preferences, key: resolvedAPIKey)
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+
+        let overlays = OverlayStageManager(controller: controller)
+        overlays.start()
+        self.overlayManager = overlays
+
+        let studio = PracticeStudioWindowController(controller: controller)
+        self.studioController = studio
+
+        let composer = ComposerPanelController(controller: controller)
+        composer.onOpenPracticeStudio = { [weak studio] in
+            studio?.show()
+        }
+        composer.show()
+        self.composerController = composer
+
+        // Exclude our composer + overlays from ScreenCaptureKit capture
+        var excluded = overlays.overlayWindowNumbers
+        if let compWin = composer.windowNumber {
+            excluded.insert(compWin)
+        }
+        controller.capturePipeline.setExcludedWindowNumbers(excluded)
+
+        NSApp.mainMenu = buildMainMenu()
+        NotificationCenter.default.addObserver(forName: APIKeyStore.didChange, object: nil, queue: .main) { [weak self] note in
+            guard let key = note.object as? String else { return }
+            MainActor.assumeIsolated { self?.controller.setAPIKey(key) }
+        }
+        NotificationCenter.default.addObserver(forName: PermissionsWindowController.openRequest, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.permissions.show() }
+        }
+        if !PermissionsWindowController.allGranted { permissions.show() }
+        controller.agentVisibleOwnWindowNumbers = { PracticeSurfaces.windowNumbers }
+        controller.displayForNewTask = { [weak self] in
+            if let id = self?.composerController?.displayID { return id }
+            let mouse = NSEvent.mouseLocation
+            let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
+            return (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
+        }
+        if controller.preferences.model.allowNetworkTransmission {
+            Task { @MainActor in
+                await controller.startLiveSession()
+                controller.warmUpModelConnection()
+            }
+        }
+
+        let monitor = PhysicalInputMonitor(controller: controller)
+        monitor.start()
+        self.inputMonitor = monitor
+
+        confirmLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
+            guard let self, self.controller.hasWaitingConfirm else { return event }
+            if event.type == .keyDown, event.keyCode == 48 { // Tab
+                if self.controller.handleConfirmTabKey() {
+                    return nil
+                }
+            } else if event.type == .leftMouseDown {
+                let loc = NSEvent.mouseLocation
+                let primaryH = NSScreen.screens.first?.frame.height ?? self.controller.primaryDisplayHeight
+                let cgPt = CGPoint(x: loc.x, y: primaryH - loc.y)
+                if self.controller.handleConfirmClick(atCGPoint: cgPt) {
+                    return nil
+                }
+            }
+            return event
+        }
+
+        // Record cursor trajectory at 30 Hz (no Accessibility permission needed) for "this one" deictic alignment
+        cursorLogTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let loc = NSEvent.mouseLocation
+                let primaryHeight = NSScreen.screens.first?.frame.height ?? self.controller.primaryDisplayHeight
+                let cgPoint = CGPoint(x: loc.x, y: primaryHeight - loc.y)
+                self.controller.recordUserCursor(cgPoint: cgPoint)
+            }
+        }
+        if let timer = cursorLogTimer {
+            RunLoop.main.add(timer, forMode: .common)
+        }
+
+        if !controller.preferences.model.allowNetworkTransmission {
+            studio.show()
+            Task {
+                await controller.checkComputahHealth()
+            }
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        composerController?.show()
+        return true
+    }
+
+    private func buildMainMenu() -> NSMenu {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        main.addItem(appItem)
+        let menu = NSMenu()
+        menu.addItem(withTitle: "About Computah Live", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(item("Show Composer", #selector(showComposer), "k"))
+        menu.addItem(item("Permissions…", #selector(showPermissions), ","))
+        menu.addItem(item("Practice Studio", #selector(showPractice), ""))
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Hide Computah Live", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        menu.addItem(withTitle: "Quit Computah Live", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = menu
+        return main
+    }
+
+    private func item(_ title: String, _ action: Selector, _ key: String) -> NSMenuItem {
+        let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        i.target = self
+        return i
+    }
+
+    @objc private func showComposer() { composerController?.show() }
+    @objc private func showPermissions() { permissions.show() }
+    @objc private func showPractice() { studioController?.show() }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        cursorLogTimer?.invalidate()
+        cursorLogTimer = nil
+        if let local = confirmLocalMonitor {
+            NSEvent.removeMonitor(local)
+            confirmLocalMonitor = nil
+        }
+        inputMonitor?.stop()
+        overlayManager?.stop()
+        controller.audioPipeline.stopMicrophone(playCue: false)
+        controller.computahClient?.terminate()
+    }
+}
+
+// MARK: - Entry Point
+
+let args = CommandLine.arguments
+let resolvedAPIKey = AppLaunch.resolveAPIKey(args)
+
+if args.contains("--help") || args.contains("-h") {
+    print("""
+    Computah Live: a voice and text companion that sees your screen and acts on it.
+
+    Usage: ComputahLive [options]
+      --practice              Offline practice mode: no network, a scripted model
+      --voice <transcribe|native>
+                              transcribe (default): your words are transcribed, then the model acts;
+                              native: a speech model hears you directly
+      --read-only             Draw and point only; never click or type
+      --api-key-file <path>   Save an OpenAI API key from a file, then start
+      -h, --help              Show this help
+    """)
+    exit(0)
+}
+
+if let bad = AppLaunch.unknownOption(args) {
+    fputs("unknown option: \(bad)\nRun with --help to see the options.\n", stderr)
+    exit(1)
+}
+
+// One copy at a time: a second launch brings the running one forward and quits.
+let ownExecutable = Bundle.main.executableURL?.lastPathComponent ?? "computah-live"
+if let other = AppLaunch.otherInstance(
+    bundleID: Bundle.main.bundleIdentifier, executable: ownExecutable, ownPID: ProcessInfo.processInfo.processIdentifier,
+    running: NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0.bundleIdentifier, $0.executableURL?.lastPathComponent) }) {
+    NSRunningApplication(processIdentifier: other)?.activate()
+    exit(0)
+}
+
+let prefs = AppLaunch.parsePreferences(args, hasKey: resolvedAPIKey != nil, saved: PreferencesStore.load())
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    let delegate = ComputahLiveAppDelegate(preferences: prefs)
+    app.delegate = delegate
+    app.run()
+}

@@ -1,0 +1,1087 @@
+import AVFoundation
+import CoreGraphics
+import Foundation
+import Speech
+
+// MARK: - Injectable WebSocket Transport (Offline-Testable, Zero Network by Default)
+
+public protocol LiveWebSocketTransport: AnyObject, Sendable {
+    func connect(url: URL, headers: [String: String]) async throws
+    func send(text: String) async throws
+    func receiveText() async throws -> String
+    func close()
+    /// The HTTP status of the opening handshake once known (401 means the key was rejected).
+    var handshakeStatus: Int? { get }
+}
+
+public extension LiveWebSocketTransport {
+    var handshakeStatus: Int? { nil }
+}
+
+public enum LiveWebSocketTransportError: Error, LocalizedError, Equatable {
+    case notConnected
+    case closed
+    case nonTextFrame
+
+    public var errorDescription: String? {
+        switch self {
+        case .notConnected: return "WebSocket transport is not connected."
+        case .closed: return "WebSocket transport closed."
+        case .nonTextFrame: return "Received non-text WebSocket frame."
+        }
+    }
+}
+
+public final class URLSessionLiveWebSocketTransport: LiveWebSocketTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: URLSessionWebSocketTask?
+    private let session: URLSession
+
+    public init(session: URLSession = .shared) {
+        self.session = session
+    }
+
+    public func connect(url: URL, headers: [String: String]) async throws {
+        var req = URLRequest(url: url)
+        for (k, v) in headers {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
+        let wsTask = session.webSocketTask(with: req)
+        lock.withLock {
+            task?.cancel(with: .normalClosure, reason: nil)
+            task = wsTask
+        }
+        wsTask.resume()
+    }
+
+    public func send(text: String) async throws {
+        guard let ws = lock.withLock({ task }) else {
+            throw LiveWebSocketTransportError.notConnected
+        }
+        try await ws.send(.string(text))
+    }
+
+    public func receiveText() async throws -> String {
+        guard let ws = lock.withLock({ task }) else {
+            throw LiveWebSocketTransportError.notConnected
+        }
+        let msg = try await ws.receive()
+        switch msg {
+        case .string(let s):
+            return s
+        case .data(let d):
+            guard let s = String(data: d, encoding: .utf8) else {
+                throw LiveWebSocketTransportError.nonTextFrame
+            }
+            return s
+        @unknown default:
+            throw LiveWebSocketTransportError.nonTextFrame
+        }
+    }
+
+    public var handshakeStatus: Int? {
+        (lock.withLock { task }?.response as? HTTPURLResponse)?.statusCode
+    }
+
+    public func close() {
+        let ws = lock.withLock { () -> URLSessionWebSocketTask? in
+            let current = task
+            task = nil
+            return current
+        }
+        ws?.cancel(with: .normalClosure, reason: nil)
+    }
+}
+
+/// Deterministic in-memory WebSocket transport for offline unit tests (zero network traffic).
+public final class MockLiveWebSocketTransport: LiveWebSocketTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    public private(set) var connectedURL: URL?
+    public private(set) var connectedHeaders: [String: String] = [:]
+    public private(set) var connectCount: Int = 0
+    public private(set) var isClosed: Bool = false
+    public private(set) var sentMessages: [String] = []
+    /// Set by tests to play a refused handshake.
+    public var handshakeStatus: Int?
+
+    private var incomingQueue: [String] = []
+    private var waitingContinuations: [CheckedContinuation<String, Error>] = []
+
+    public init() {}
+
+    public func connect(url: URL, headers: [String: String]) async throws {
+        lock.withLock {
+            connectedURL = url
+            connectedHeaders = headers
+            connectCount += 1
+            isClosed = false
+        }
+    }
+
+    public func send(text: String) async throws {
+        let closed = lock.withLock { () -> Bool in
+            if isClosed { return true }
+            sentMessages.append(text)
+            return false
+        }
+        if closed {
+            throw LiveWebSocketTransportError.closed
+        }
+    }
+
+    public func receiveText() async throws -> String {
+        return try await withCheckedThrowingContinuation { cont in
+            let immediate: Result<String, Error>? = lock.withLock {
+                if !incomingQueue.isEmpty {
+                    return .success(incomingQueue.removeFirst())
+                }
+                if isClosed {
+                    return .failure(LiveWebSocketTransportError.closed)
+                }
+                waitingContinuations.append(cont)
+                return nil
+            }
+            if let immediate {
+                cont.resume(with: immediate)
+            }
+        }
+    }
+
+    public func pushIncoming(_ text: String) {
+        let waiter: CheckedContinuation<String, Error>? = lock.withLock {
+            if !waitingContinuations.isEmpty {
+                return waitingContinuations.removeFirst()
+            }
+            incomingQueue.append(text)
+            return nil
+        }
+        waiter?.resume(returning: text)
+    }
+
+    public func pushIncomingJSON(_ obj: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: obj),
+              let str = String(data: data, encoding: .utf8)
+        else { return }
+        pushIncoming(str)
+    }
+
+    public func close() {
+        let waiters: [CheckedContinuation<String, Error>] = lock.withLock {
+            isClosed = true
+            let w = waitingContinuations
+            waitingContinuations.removeAll()
+            return w
+        }
+        for w in waiters {
+            w.resume(throwing: LiveWebSocketTransportError.closed)
+        }
+    }
+
+    public func sentJSONObjects() -> [[String: Any]] {
+        let msgs = lock.withLock { sentMessages }
+        return msgs.compactMap { msg in
+            guard let data = msg.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return nil }
+            return obj
+        }
+    }
+}
+
+// MARK: - Word Timings & Cursor Log (Deictic "this one" Resolution)
+
+public struct TimedWord: Equatable, Codable, Sendable {
+    public let word: String
+    public let startMonotonicNS: UInt64
+    public let endMonotonicNS: UInt64
+    public let confidence: Float?
+
+    public init(word: String, startMonotonicNS: UInt64, endMonotonicNS: UInt64, confidence: Float? = nil) {
+        self.word = word
+        self.startMonotonicNS = startMonotonicNS
+        self.endMonotonicNS = max(startMonotonicNS, endMonotonicNS)
+        self.confidence = confidence
+    }
+}
+
+public struct TranscriptUtterance: Equatable, Codable, Sendable {
+    public let itemID: String
+    public let text: String
+    public let words: [TimedWord]
+    public let isFinal: Bool
+    public let speechOnsetNS: UInt64
+    public let completedNS: UInt64
+
+    public init(
+        itemID: String,
+        text: String,
+        words: [TimedWord],
+        isFinal: Bool,
+        speechOnsetNS: UInt64,
+        completedNS: UInt64
+    ) {
+        self.itemID = itemID
+        self.text = text
+        self.words = words
+        self.isFinal = isFinal
+        self.speechOnsetNS = speechOnsetNS
+        self.completedNS = completedNS
+    }
+}
+
+public struct CursorSample: Equatable, Codable, Sendable {
+    public let monotonicNS: UInt64
+    public let pointCG: CGPoint
+    public let displayID: UInt32
+
+    public init(monotonicNS: UInt64, pointCG: CGPoint, displayID: UInt32 = CGMainDisplayID()) {
+        self.monotonicNS = monotonicNS
+        self.pointCG = pointCG
+        self.displayID = displayID
+    }
+}
+
+/// Bounded ring buffer of physical mouse positions stamped with monotonic nanoseconds
+/// so spoken deictic references ("this one", "right here") resolve to what the user
+/// pointed at while speaking those exact words.
+public final class CursorTrajectoryLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var samples: [CursorSample] = []
+    private let maxSamples: Int
+    private let retentionNS: UInt64
+
+    public init(maxSamples: Int = 2048, retentionSeconds: Double = 30.0) {
+        self.maxSamples = max(16, maxSamples)
+        self.retentionNS = UInt64(max(1.0, retentionSeconds) * 1_000_000_000.0)
+    }
+
+    public func record(
+        pointCG: CGPoint,
+        displayID: UInt32 = CGMainDisplayID(),
+        atMonotonicNS timestampNS: UInt64 = LiveClock.monotonicNanoseconds()
+    ) {
+        lock.withLock {
+            if let last = samples.last, timestampNS < last.monotonicNS {
+                // Keep chronological ordering if out-of-order test sample arrives
+                let idx = samples.firstIndex { $0.monotonicNS > timestampNS } ?? samples.endIndex
+                samples.insert(CursorSample(monotonicNS: timestampNS, pointCG: pointCG, displayID: displayID), at: idx)
+            } else {
+                samples.append(CursorSample(monotonicNS: timestampNS, pointCG: pointCG, displayID: displayID))
+            }
+
+            if let newest = samples.last?.monotonicNS, newest > retentionNS {
+                let cutoff = newest - retentionNS
+                if let firstValid = samples.firstIndex(where: { $0.monotonicNS >= cutoff }), firstValid > 0 {
+                    samples.removeFirst(firstValid)
+                }
+            }
+            if samples.count > maxSamples {
+                samples.removeFirst(samples.count - maxSamples)
+            }
+        }
+    }
+
+    public func count() -> Int {
+        lock.withLock { samples.count }
+    }
+
+    public func latestPointCG() -> CGPoint? {
+        lock.withLock { samples.last?.pointCG }
+    }
+
+    public func clear() {
+        lock.withLock { samples.removeAll() }
+    }
+
+    /// Returns an interpolated (or nearest within `maxToleranceNS`) cursor sample at `targetNS`.
+    public func sample(atMonotonicNS targetNS: UInt64, maxToleranceNS: UInt64 = 500_000_000) -> CursorSample? {
+        lock.withLock {
+            guard !samples.isEmpty else { return nil }
+            if samples.count == 1 {
+                let only = samples[0]
+                let diff = targetNS >= only.monotonicNS ? (targetNS - only.monotonicNS) : (only.monotonicNS - targetNS)
+                return diff <= maxToleranceNS ? only : nil
+            }
+
+            if targetNS <= samples[0].monotonicNS {
+                let diff = samples[0].monotonicNS - targetNS
+                return diff <= maxToleranceNS ? samples[0] : nil
+            }
+            if targetNS >= samples[samples.count - 1].monotonicNS {
+                let diff = targetNS - samples[samples.count - 1].monotonicNS
+                return diff <= maxToleranceNS ? samples[samples.count - 1] : nil
+            }
+
+            // Binary search for bracketing pair
+            var lo = 0
+            var hi = samples.count - 1
+            while lo + 1 < hi {
+                let mid = (lo + hi) / 2
+                if samples[mid].monotonicNS <= targetNS {
+                    lo = mid
+                } else {
+                    hi = mid
+                }
+            }
+            let a = samples[lo]
+            let b = samples[hi]
+            if a.monotonicNS == b.monotonicNS {
+                return a
+            }
+            let span = Double(b.monotonicNS - a.monotonicNS)
+            let t = CGFloat(Double(targetNS - a.monotonicNS) / span)
+            let pt = CGPoint(
+                x: a.pointCG.x + (b.pointCG.x - a.pointCG.x) * t,
+                y: a.pointCG.y + (b.pointCG.y - a.pointCG.y) * t
+            )
+            return CursorSample(monotonicNS: targetNS, pointCG: pt, displayID: t < 0.5 ? a.displayID : b.displayID)
+        }
+    }
+
+    /// Computes the cursor centroid across `[startNS, endNS]` shifted earlier by optional `leadOffsetNS`.
+    public func centroid(
+        from startNS: UInt64,
+        to endNS: UInt64,
+        leadOffsetNS: UInt64 = 0,
+        maxToleranceNS: UInt64 = 500_000_000
+    ) -> CGPoint? {
+        let adjStart = startNS > leadOffsetNS ? (startNS - leadOffsetNS) : 0
+        let adjEnd = max(adjStart, endNS > leadOffsetNS ? (endNS - leadOffsetNS) : 0)
+
+        let inWindow: [CursorSample] = lock.withLock {
+            samples.filter { $0.monotonicNS >= adjStart && $0.monotonicNS <= adjEnd }
+        }
+        if !inWindow.isEmpty {
+            let sumX = inWindow.reduce(CGFloat(0)) { $0 + $1.pointCG.x }
+            let sumY = inWindow.reduce(CGFloat(0)) { $0 + $1.pointCG.y }
+            let inv = 1.0 / CGFloat(inWindow.count)
+            return CGPoint(x: sumX * inv, y: sumY * inv)
+        }
+        let midpoint = adjStart + (adjEnd - adjStart) / 2
+        return sample(atMonotonicNS: midpoint, maxToleranceNS: maxToleranceNS)?.pointCG
+    }
+}
+
+// MARK: - Deictic Crop Attachment & Resolver
+
+public struct DeicticCropAttachment: Equatable, Sendable {
+    public let phrase: String
+    public let wordStartNS: UInt64
+    public let wordEndNS: UInt64
+    public let cursorPointCG: CGPoint
+    public let normalizedPoint: CGPoint
+    public let normalizedCropRect: CGRect
+    public let cropJPEGData: Data?
+
+    public init(
+        phrase: String,
+        wordStartNS: UInt64,
+        wordEndNS: UInt64,
+        cursorPointCG: CGPoint,
+        normalizedPoint: CGPoint,
+        normalizedCropRect: CGRect,
+        cropJPEGData: Data?
+    ) {
+        self.phrase = phrase
+        self.wordStartNS = wordStartNS
+        self.wordEndNS = wordEndNS
+        self.cursorPointCG = cursorPointCG
+        self.normalizedPoint = normalizedPoint
+        self.normalizedCropRect = normalizedCropRect
+        self.cropJPEGData = cropJPEGData
+    }
+}
+
+public struct DeicticPointerResolver: Sendable {
+    /// Ordered longest-first so multi-word phrases ("this one", "right here") match before single words.
+    public static let deicticPhrases: [[String]] = [
+        ["the", "one", "right", "here"],
+        ["right", "here"],
+        ["over", "here"],
+        ["right", "there"],
+        ["this", "one"],
+        ["that", "one"],
+        ["this", "button"],
+        ["that", "button"],
+        ["this", "item"],
+        ["that", "item"],
+        ["this", "box"],
+        ["this", "tab"],
+        ["this", "link"],
+        ["this"],
+        ["that"],
+        ["here"]
+    ]
+
+    public let cropNormalizedSize: CGSize
+    public let leadOffsetNS: UInt64
+
+    public init(
+        cropNormalizedSize: CGSize = CGSize(width: 0.26, height: 0.26),
+        leadOffsetMS: Double = 0
+    ) {
+        self.cropNormalizedSize = cropNormalizedSize
+        self.leadOffsetNS = UInt64(max(0, leadOffsetMS) * 1_000_000.0)
+    }
+
+    public func findDeicticSpan(in words: [TimedWord]) -> (phrase: String, startNS: UInt64, endNS: UInt64)? {
+        guard !words.isEmpty else { return nil }
+        let normalized = words.map { Self.normalizeToken($0.word) }
+
+        for phraseTokens in Self.deicticPhrases {
+            let plen = phraseTokens.count
+            guard normalized.count >= plen else { continue }
+            for i in 0...(normalized.count - plen) {
+                var matched = true
+                for j in 0..<plen {
+                    if normalized[i + j] != phraseTokens[j] {
+                        matched = false
+                        break
+                    }
+                }
+                if matched {
+                    return (
+                        phraseTokens.joined(separator: " "),
+                        words[i].startMonotonicNS,
+                        words[i + plen - 1].endMonotonicNS
+                    )
+                }
+            }
+        }
+        return nil
+    }
+
+    public func resolve(
+        utterance: TranscriptUtterance,
+        cursorLog: CursorTrajectoryLog,
+        observation: Observation,
+        frameImage: CGImage? = nil
+    ) -> DeicticCropAttachment? {
+        guard let span = findDeicticSpan(in: utterance.words) else {
+            return nil
+        }
+        guard let cursorCG = cursorLog.centroid(
+            from: span.startNS,
+            to: span.endNS,
+            leadOffsetNS: leadOffsetNS
+        ) else {
+            return nil
+        }
+
+        let bounds = observation.transform.targetBoundsCG
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        let rawNormX = (cursorCG.x - bounds.origin.x) / bounds.width
+        let rawNormY = (cursorCG.y - bounds.origin.y) / bounds.height
+        let normPt = CGPoint(
+            x: max(0.0, min(1.0, rawNormX)),
+            y: max(0.0, min(1.0, rawNormY))
+        )
+
+        let cw = min(1.0, max(0.08, cropNormalizedSize.width))
+        let ch = min(1.0, max(0.08, cropNormalizedSize.height))
+        let cx = max(0.0, min(1.0 - cw, normPt.x - cw * 0.5))
+        let cy = max(0.0, min(1.0 - ch, normPt.y - ch * 0.5))
+        let cropRect = CGRect(x: cx, y: cy, width: cw, height: ch)
+
+        let cropJPEG = frameImage.flatMap {
+            FrameChangeDetector.encodeJPEG(cgImage: $0, normalizedCrop: cropRect, maxSide: 512, quality: 0.82)
+        }
+
+        return DeicticCropAttachment(
+            phrase: span.phrase,
+            wordStartNS: span.startNS,
+            wordEndNS: span.endNS,
+            cursorPointCG: cursorCG,
+            normalizedPoint: normPt,
+            normalizedCropRect: cropRect,
+            cropJPEGData: cropJPEG
+        )
+    }
+
+    private static func normalizeToken(_ raw: String) -> String {
+        raw.lowercased().trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+    }
+}
+
+// MARK: - Streaming Transcription Protocol (Mic Input Only, Zero Speech Output)
+
+public protocol StreamingTranscriber: AnyObject, Sendable {
+    var backend: TranscriptionBackendKind { get }
+    func setHandlers(
+        onDelta: (@Sendable (TranscriptUtterance) -> Void)?,
+        onFinal: (@Sendable (TranscriptUtterance) -> Void)?
+    )
+    func start() async throws
+    func appendAudioChunk(_ chunk: AudioChunk, speechOnset: Bool) async
+    func commitTurn(endedAtMonotonicNS: UInt64) async
+    func stop() async
+}
+
+// MARK: - OpenAI gpt-live-transcribe WebSocket Client (Input-Only Transcription)
+
+/// Streams 24 kHz mono PCM16 mic audio to `wss://api.openai.com/v1/realtime?intent=transcription`
+/// using `gpt-live-transcribe` with client-side VAD (`turn_detection: null`).
+/// Because `gpt-live-transcribe` does not return server-side word timestamps, this client records
+/// local monotonic timestamps as delta tokens arrive and interpolates any untimed final words
+/// across `[speechOnsetNS, speechEndNS]`.
+public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sendable {
+    public static let defaultEndpointURL = "wss://api.openai.com/v1/realtime?intent=transcription"
+    public static let transcriptionModelID = "gpt-live-transcribe"
+
+    private let lock = NSLock()
+    public let backend: TranscriptionBackendKind = .gptLiveTranscribe
+    public let endpointURL: String
+    public let allowNetworkTransmission: Bool
+    public let estimatedStreamingLatencyNS: UInt64
+
+    private let runtimeAPIKey: String?
+    private let transport: LiveWebSocketTransport
+    private let usesCustomTransport: Bool
+
+    private var onDelta: (@Sendable (TranscriptUtterance) -> Void)?
+    private var onFinal: (@Sendable (TranscriptUtterance) -> Void)?
+    private var receiveTask: Task<Void, Never>?
+    private var isConnected: Bool = false
+
+    // Active utterance timing state
+    private var activeSpeechOnsetNS: UInt64 = 0
+    private var activeSpeechEndNS: UInt64 = 0
+    private var activeItemID: String?
+    private var accumulatedTextByItem: [String: String] = [:]
+    private var timedWordsByItem: [String: [TimedWord]] = [:]
+    private var pendingWordFragmentByItem: [String: (text: String, startNS: UInt64)] = [:]
+    private var pendingCommittedItemQueue: [(onsetNS: UInt64, endNS: UInt64)] = []
+    private var itemWindows: [String: (onsetNS: UInt64, endNS: UInt64)] = [:]
+
+    public init(
+        endpointURL: String = GPTLiveTranscribeClient.defaultEndpointURL,
+        allowNetworkTransmission: Bool = false,
+        runtimeAPIKey: String? = nil,
+        estimatedStreamingLatencyMS: Double = 160.0,
+        transport: LiveWebSocketTransport? = nil
+    ) {
+        self.endpointURL = endpointURL
+        self.allowNetworkTransmission = allowNetworkTransmission
+        self.runtimeAPIKey = runtimeAPIKey
+        self.estimatedStreamingLatencyNS = UInt64(max(0, estimatedStreamingLatencyMS) * 1_000_000.0)
+        if let transport {
+            self.transport = transport
+            self.usesCustomTransport = true
+        } else {
+            self.transport = URLSessionLiveWebSocketTransport()
+            self.usesCustomTransport = false
+        }
+    }
+
+    public func setHandlers(
+        onDelta: (@Sendable (TranscriptUtterance) -> Void)?,
+        onFinal: (@Sendable (TranscriptUtterance) -> Void)?
+    ) {
+        lock.withLock {
+            self.onDelta = onDelta
+            self.onFinal = onFinal
+        }
+    }
+
+    /// Exact `session.update` payload per OpenAI Realtime Transcription guide:
+    /// `session.type = "transcription"`, 24 kHz PCM16, `model = "gpt-live-transcribe"`,
+    /// and `turn_detection = null` (client-side VAD commits turns).
+    public func buildSessionUpdatePayload() -> [String: Any] {
+        [
+            "type": "session.update",
+            "session": [
+                "type": "transcription",
+                "audio": [
+                    "input": [
+                        "format": [
+                            "type": "audio/pcm",
+                            "rate": 24000
+                        ],
+                        "transcription": [
+                            "model": Self.transcriptionModelID
+                        ],
+                        "turn_detection": NSNull()
+                    ]
+                ]
+            ]
+        ]
+    }
+
+    public func buildAudioAppendPayload(pcm16Data: Data) -> [String: Any] {
+        [
+            "type": "input_audio_buffer.append",
+            "audio": pcm16Data.base64EncodedString()
+        ]
+    }
+
+    public func buildAudioCommitPayload() -> [String: Any] {
+        ["type": "input_audio_buffer.commit"]
+    }
+
+    public func start() async throws {
+        if !usesCustomTransport {
+            guard allowNetworkTransmission else {
+                throw ModelAdapterError.networkTransmissionDisabled
+            }
+            guard let key = runtimeAPIKey, !key.isEmpty else {
+                throw ModelAdapterError.missingRuntimeAPIKey
+            }
+        }
+        guard let url = URL(string: endpointURL) else {
+            throw ModelAdapterError.invalidEndpointURL(endpointURL)
+        }
+
+        var headers: [String: String] = [:]
+        if let key = runtimeAPIKey, !key.isEmpty {
+            headers["Authorization"] = "Bearer \(key)"
+        }
+        try await transport.connect(url: url, headers: headers)
+        lock.withLock { isConnected = true }
+
+        let sessionData = try JSONSerialization.data(withJSONObject: buildSessionUpdatePayload())
+        if let str = String(data: sessionData, encoding: .utf8) {
+            try await transport.send(text: str)
+        }
+
+        let reader = Task { [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled {
+                do {
+                    let text = try await self.transport.receiveText()
+                    self.handleServerEventJSON(text, receivedAtMonotonicNS: LiveClock.monotonicNanoseconds())
+                } catch {
+                    break
+                }
+            }
+        }
+        lock.withLock { receiveTask = reader }
+    }
+
+    /// Send audio only around speech: a short pre-roll from just before the voice starts, then the
+    /// utterance until it is committed. Silence in between never leaves the Mac.
+    /// Off: in the voice probe it made speech end → final transcript slower (median 1046 ms vs 977 ms,
+    /// worse tail) with the same accuracy.
+    public var sendsOnlySpeech = false
+    public var prerollMS: Double = 400
+    private var preroll: [AudioChunk] = []
+    private var inUtterance = false
+
+    public func appendAudioChunk(_ chunk: AudioChunk, speechOnset: Bool) async {
+        let toSend: [AudioChunk] = lock.withLock {
+            if speechOnset || activeSpeechOnsetNS == 0 {
+                activeSpeechOnsetNS = chunk.captureMonotonicNS
+            }
+            guard sendsOnlySpeech, !inUtterance else { return [chunk] }
+            if speechOnset {
+                inUtterance = true
+                defer { preroll.removeAll() }
+                return preroll + [chunk]
+            }
+            preroll.append(chunk)
+            var kept = preroll.reduce(0.0) { $0 + Double($1.pcm16Data.count / 2) / $1.sampleRate * 1000 }
+            while kept > prerollMS, let first = preroll.first {
+                kept -= Double(first.pcm16Data.count / 2) / first.sampleRate * 1000
+                preroll.removeFirst()
+            }
+            return []
+        }
+        guard lock.withLock({ isConnected }) else { return }
+        for c in toSend {
+            if let data = try? JSONSerialization.data(withJSONObject: buildAudioAppendPayload(pcm16Data: c.pcm16Data)),
+               let str = String(data: data, encoding: .utf8) {
+                try? await transport.send(text: str)
+            }
+        }
+    }
+
+    public func commitTurn(endedAtMonotonicNS: UInt64 = LiveClock.monotonicNanoseconds()) async {
+        lock.withLock {
+            inUtterance = false
+            let onset = activeSpeechOnsetNS > 0 ? activeSpeechOnsetNS : endedAtMonotonicNS
+            activeSpeechEndNS = max(onset, endedAtMonotonicNS)
+            pendingCommittedItemQueue.append((onsetNS: onset, endNS: activeSpeechEndNS))
+            activeSpeechOnsetNS = 0
+        }
+        guard lock.withLock({ isConnected }) else { return }
+        if let data = try? JSONSerialization.data(withJSONObject: buildAudioCommitPayload()),
+           let str = String(data: data, encoding: .utf8) {
+            try? await transport.send(text: str)
+        }
+    }
+
+    public func stop() async {
+        let reader = lock.withLock { () -> Task<Void, Never>? in
+            isConnected = false
+            let t = receiveTask
+            receiveTask = nil
+            return t
+        }
+        reader?.cancel()
+        transport.close()
+    }
+
+    /// Parses a transcription server event and records application-level monotonic word timings.
+    @discardableResult
+    public func handleServerEventJSON(
+        _ jsonString: String,
+        receivedAtMonotonicNS: UInt64 = LiveClock.monotonicNanoseconds()
+    ) -> TranscriptUtterance? {
+        guard let data = jsonString.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let type = obj["type"] as? String
+        else { return nil }
+
+        switch type {
+        case "input_audio_buffer.committed":
+            if let itemID = obj["item_id"] as? String {
+                lock.withLock {
+                    activeItemID = itemID
+                    if !pendingCommittedItemQueue.isEmpty {
+                        itemWindows[itemID] = pendingCommittedItemQueue.removeFirst()
+                    } else if activeSpeechOnsetNS > 0 {
+                        itemWindows[itemID] = (onsetNS: activeSpeechOnsetNS, endNS: receivedAtMonotonicNS)
+                    }
+                }
+            }
+            return nil
+
+        case "conversation.item.input_audio_transcription.delta":
+            guard let itemID = obj["item_id"] as? String,
+                  let delta = obj["delta"] as? String
+            else { return nil }
+
+            let (utterance, handler): (TranscriptUtterance, (@Sendable (TranscriptUtterance) -> Void)?) = lock.withLock {
+                let window = itemWindows[itemID] ?? (
+                    onsetNS: activeSpeechOnsetNS > 0 ? activeSpeechOnsetNS : receivedAtMonotonicNS,
+                    endNS: receivedAtMonotonicNS
+                )
+                let adjustedNS: UInt64 = receivedAtMonotonicNS > estimatedStreamingLatencyNS
+                    ? max(window.onsetNS, receivedAtMonotonicNS - estimatedStreamingLatencyNS)
+                    : window.onsetNS
+
+                let fullText = (accumulatedTextByItem[itemID] ?? "") + delta
+                accumulatedTextByItem[itemID] = fullText
+
+                var words = timedWordsByItem[itemID] ?? []
+                var frag = pendingWordFragmentByItem[itemID] ?? (text: "", startNS: adjustedNS)
+
+                for ch in delta {
+                    if ch.isWhitespace {
+                        if !frag.text.isEmpty {
+                            words.append(TimedWord(word: frag.text, startMonotonicNS: frag.startNS, endMonotonicNS: adjustedNS))
+                            frag = (text: "", startNS: adjustedNS)
+                        }
+                    } else {
+                        if frag.text.isEmpty {
+                            frag.startNS = adjustedNS
+                        }
+                        frag.text.append(ch)
+                    }
+                }
+                timedWordsByItem[itemID] = words
+                pendingWordFragmentByItem[itemID] = frag
+
+                var previewWords = words
+                if !frag.text.isEmpty {
+                    previewWords.append(TimedWord(word: frag.text, startMonotonicNS: frag.startNS, endMonotonicNS: adjustedNS))
+                }
+                let u = TranscriptUtterance(
+                    itemID: itemID,
+                    text: fullText,
+                    words: previewWords,
+                    isFinal: false,
+                    speechOnsetNS: window.onsetNS,
+                    completedNS: adjustedNS
+                )
+                return (u, onDelta)
+            }
+            handler?(utterance)
+            return utterance
+
+        case "conversation.item.input_audio_transcription.completed":
+            guard let itemID = obj["item_id"] as? String,
+                  let transcript = obj["transcript"] as? String
+            else { return nil }
+
+            let (utterance, handler): (TranscriptUtterance, (@Sendable (TranscriptUtterance) -> Void)?) = lock.withLock {
+                let window = itemWindows.removeValue(forKey: itemID) ?? (
+                    onsetNS: activeSpeechOnsetNS > 0 ? activeSpeechOnsetNS : receivedAtMonotonicNS,
+                    endNS: activeSpeechEndNS > 0 ? activeSpeechEndNS : receivedAtMonotonicNS
+                )
+                let adjustedEnd: UInt64 = receivedAtMonotonicNS > estimatedStreamingLatencyNS
+                    ? max(window.onsetNS, min(window.endNS, receivedAtMonotonicNS - estimatedStreamingLatencyNS))
+                    : window.endNS
+
+                var streamedWords = timedWordsByItem.removeValue(forKey: itemID) ?? []
+                if let frag = pendingWordFragmentByItem.removeValue(forKey: itemID), !frag.text.isEmpty {
+                    streamedWords.append(TimedWord(word: frag.text, startMonotonicNS: frag.startNS, endMonotonicNS: adjustedEnd))
+                }
+                accumulatedTextByItem.removeValue(forKey: itemID)
+
+                let finalTokens = transcript.split(whereSeparator: \.isWhitespace).map(String.init)
+                let alignedWords = Self.alignFinalWords(
+                    finalTokens: finalTokens,
+                    streamedWords: streamedWords,
+                    speechOnsetNS: window.onsetNS,
+                    speechEndNS: max(window.onsetNS, window.endNS)
+                )
+
+                let u = TranscriptUtterance(
+                    itemID: itemID,
+                    text: transcript,
+                    words: alignedWords,
+                    isFinal: true,
+                    speechOnsetNS: window.onsetNS,
+                    completedNS: max(window.onsetNS, window.endNS)
+                )
+                return (u, onFinal)
+            }
+            handler?(utterance)
+            return utterance
+
+        case "conversation.item.input_audio_transcription.failed":
+            if let itemID = obj["item_id"] as? String {
+                lock.withLock {
+                    accumulatedTextByItem.removeValue(forKey: itemID)
+                    timedWordsByItem.removeValue(forKey: itemID)
+                    pendingWordFragmentByItem.removeValue(forKey: itemID)
+                    itemWindows.removeValue(forKey: itemID)
+                }
+            }
+            return nil
+
+        default:
+            return nil
+        }
+    }
+
+    /// Preserves delta-captured timestamps for matching words and interpolates any missing words
+    /// across `[speechOnsetNS, speechEndNS]` when a completed transcript arrives.
+    public static func alignFinalWords(
+        finalTokens: [String],
+        streamedWords: [TimedWord],
+        speechOnsetNS: UInt64,
+        speechEndNS: UInt64
+    ) -> [TimedWord] {
+        guard !finalTokens.isEmpty else { return [] }
+        if streamedWords.count == finalTokens.count {
+            return zip(finalTokens, streamedWords).map { token, sw in
+                TimedWord(word: token, startMonotonicNS: sw.startMonotonicNS, endMonotonicNS: sw.endMonotonicNS, confidence: sw.confidence)
+            }
+        }
+
+        // Match sequentially where normalized words agree, interpolating gaps linearly
+        var matched: [TimedWord?] = Array(repeating: nil, count: finalTokens.count)
+        var sIdx = 0
+        for (i, token) in finalTokens.enumerated() {
+            let norm = token.lowercased().trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+            for j in sIdx..<streamedWords.count {
+                let sNorm = streamedWords[j].word.lowercased().trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+                if !norm.isEmpty && norm == sNorm {
+                    matched[i] = TimedWord(
+                        word: token,
+                        startMonotonicNS: streamedWords[j].startMonotonicNS,
+                        endMonotonicNS: streamedWords[j].endMonotonicNS
+                    )
+                    sIdx = j + 1
+                    break
+                }
+            }
+        }
+
+        let totalSpan = speechEndNS >= speechOnsetNS ? (speechEndNS - speechOnsetNS) : 0
+        let count = UInt64(finalTokens.count)
+        var out: [TimedWord] = []
+        out.reserveCapacity(finalTokens.count)
+        for i in 0..<finalTokens.count {
+            if let existing = matched[i] {
+                out.append(existing)
+            } else {
+                let start = speechOnsetNS + (totalSpan * UInt64(i)) / count
+                let end = speechOnsetNS + (totalSpan * UInt64(i + 1)) / count
+                out.append(TimedWord(word: finalTokens[i], startMonotonicNS: start, endMonotonicNS: end))
+            }
+        }
+        return out
+    }
+}
+
+// MARK: - Apple On-Device Speech Transcriber (SFSpeechRecognizer, Zero Network)
+
+/// Streams microphone audio through Apple's on-device `SFSpeechRecognizer` when authorized
+/// (read-only permission check; never triggers unexpected system prompts).
+/// Converts native `SFTranscriptionSegment` timestamps directly into `TimedWord`s.
+public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Sendable {
+    private let lock = NSLock()
+    public let backend: TranscriptionBackendKind = .appleOnDevice
+    private let localeIdentifier: String
+
+    private var onDelta: (@Sendable (TranscriptUtterance) -> Void)?
+    private var onFinal: (@Sendable (TranscriptUtterance) -> Void)?
+    private var recognizer: SFSpeechRecognizer?
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var utteranceAnchorNS: UInt64 = 0
+    private var turnCounter: UInt64 = 0
+
+    public init(localeIdentifier: String = "en-US") {
+        self.localeIdentifier = localeIdentifier
+    }
+
+    public func setHandlers(
+        onDelta: (@Sendable (TranscriptUtterance) -> Void)?,
+        onFinal: (@Sendable (TranscriptUtterance) -> Void)?
+    ) {
+        lock.withLock {
+            self.onDelta = onDelta
+            self.onFinal = onFinal
+        }
+    }
+
+    public func start() async throws {
+        // Read-only permission check: never prompt unexpectedly in headless or unauthorized sessions.
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
+            return
+        }
+        guard let rec = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier)),
+              rec.supportsOnDeviceRecognition
+        else { return }
+        lock.withLock {
+            self.recognizer = rec
+        }
+        beginRecognitionRequestLocked(anchorNS: LiveClock.monotonicNanoseconds())
+    }
+
+    public func appendAudioChunk(_ chunk: AudioChunk, speechOnset: Bool) async {
+        let req: SFSpeechAudioBufferRecognitionRequest? = lock.withLock {
+            if speechOnset && request == nil && recognizer != nil {
+                beginRecognitionRequestLocked(anchorNS: chunk.captureMonotonicNS)
+            } else if speechOnset && utteranceAnchorNS == 0 {
+                utteranceAnchorNS = chunk.captureMonotonicNS
+            }
+            return request
+        }
+        guard let req, let pcmBuffer = Self.pcmBuffer(from: chunk) else { return }
+        req.append(pcmBuffer)
+    }
+
+    public func commitTurn(endedAtMonotonicNS: UInt64) async {
+        let req = lock.withLock { () -> SFSpeechAudioBufferRecognitionRequest? in
+            let current = request
+            request = nil
+            return current
+        }
+        req?.endAudio()
+    }
+
+    public func stop() async {
+        let (req, activeTask) = lock.withLock { () -> (SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?) in
+            let r = request
+            let t = task
+            request = nil
+            task = nil
+            return (r, t)
+        }
+        req?.endAudio()
+        activeTask?.cancel()
+    }
+
+    /// Pure deterministic converter from Apple `SFTranscriptionSegment`-like tuples to `TimedWord`s.
+    public static func wordsFromSegments(
+        _ segments: [(substring: String, timestamp: TimeInterval, duration: TimeInterval, confidence: Float)],
+        anchorMonotonicNS: UInt64
+    ) -> [TimedWord] {
+        segments.map { seg in
+            let startNS = anchorMonotonicNS + UInt64(max(0, seg.timestamp) * 1_000_000_000.0)
+            let durNS = UInt64(max(0, seg.duration) * 1_000_000_000.0)
+            return TimedWord(
+                word: seg.substring,
+                startMonotonicNS: startNS,
+                endMonotonicNS: startNS + durNS,
+                confidence: seg.confidence
+            )
+        }
+    }
+
+    private func beginRecognitionRequestLocked(anchorNS: UInt64) {
+        guard let rec = recognizer else { return }
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.requiresOnDeviceRecognition = true
+        req.shouldReportPartialResults = true
+        turnCounter += 1
+        let itemID = "apple-stt-\(turnCounter)"
+        utteranceAnchorNS = anchorNS
+        request = req
+
+        task = rec.recognitionTask(with: req) { [weak self] result, _ in
+            guard let self, let result else { return }
+            let tuples = result.bestTranscription.segments.map {
+                ($0.substring, $0.timestamp, $0.duration, $0.confidence)
+            }
+            let anchor = self.lock.withLock { self.utteranceAnchorNS }
+            let words = Self.wordsFromSegments(tuples, anchorMonotonicNS: anchor)
+            let endNS = words.last?.endMonotonicNS ?? LiveClock.monotonicNanoseconds()
+            let utterance = TranscriptUtterance(
+                itemID: itemID,
+                text: result.bestTranscription.formattedString,
+                words: words,
+                isFinal: result.isFinal,
+                speechOnsetNS: anchor,
+                completedNS: endNS
+            )
+            let handler = self.lock.withLock { result.isFinal ? self.onFinal : self.onDelta }
+            handler?(utterance)
+        }
+    }
+
+    private static func pcmBuffer(from chunk: AudioChunk) -> AVAudioPCMBuffer? {
+        let frameCount = chunk.pcm16Data.count / 2
+        guard frameCount > 0,
+              let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: chunk.sampleRate, channels: 1, interleaved: true),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frameCount))
+        else { return nil }
+        buffer.frameLength = AVAudioFrameCount(frameCount)
+        guard let dst = buffer.int16ChannelData?[0] else { return nil }
+        chunk.pcm16Data.withUnsafeBytes { raw in
+            if let src = raw.bindMemory(to: Int16.self).baseAddress {
+                dst.update(from: src, count: frameCount)
+            }
+        }
+        return buffer
+    }
+}
+
+// MARK: - Offline Deterministic Stub Transcriber
+
+public final class OfflineStubTranscriber: StreamingTranscriber, @unchecked Sendable {
+    private let lock = NSLock()
+    public let backend: TranscriptionBackendKind = .offlineStub
+    private var onDelta: (@Sendable (TranscriptUtterance) -> Void)?
+    private var onFinal: (@Sendable (TranscriptUtterance) -> Void)?
+
+    public init() {}
+
+    public func setHandlers(
+        onDelta: (@Sendable (TranscriptUtterance) -> Void)?,
+        onFinal: (@Sendable (TranscriptUtterance) -> Void)?
+    ) {
+        lock.withLock {
+            self.onDelta = onDelta
+            self.onFinal = onFinal
+        }
+    }
+
+    public func start() async throws {}
+    public func appendAudioChunk(_ chunk: AudioChunk, speechOnset: Bool) async {}
+    public func commitTurn(endedAtMonotonicNS: UInt64) async {}
+    public func stop() async {}
+
+}
+
+private extension NSLock {
+    func withLock<T>(_ body: () -> T) -> T {
+        lock()
+        defer { unlock() }
+        return body()
+    }
+}

@@ -1,0 +1,45 @@
+import AppKit
+
+/// Where Computah's own windows open: on the display the composer is on (which is the display
+/// under the pointer when it was summoned), so onboarding, permissions, the key step and the
+/// practice studio never appear on a different monitor from the composer.
+@MainActor
+enum AppDisplay {
+    /// The composer's current frame while it is on screen, provided by the composer controller.
+    static var composerFrame: () -> CGRect? = { nil }
+
+    static func target() -> NSScreen {
+        let screens = NSScreen.screens
+        let visible = pick(composerFrame: composerFrame(), pointer: NSEvent.mouseLocation,
+                           visibleFrames: screens.map(\.visibleFrame))
+        return screens.first { $0.visibleFrame == visible } ?? ComposerPanelController.screenUnderPointer()
+    }
+
+    /// Pure placement: the visible frame to use, given the composer's frame (if any), the pointer
+    /// and all visible frames. Prefers the display holding the composer, then the pointer.
+    nonisolated static func pick(composerFrame: CGRect?, pointer: CGPoint, visibleFrames: [CGRect]) -> CGRect? {
+        if let c = composerFrame,
+           let byComposer = visibleFrames.max(by: { $0.intersection(c).area < $1.intersection(c).area }),
+           byComposer.intersection(c).area > 0 {
+            return byComposer
+        }
+        return visibleFrames.first { $0.insetBy(dx: -1, dy: -40).contains(pointer) } ?? visibleFrames.first
+    }
+
+    /// Centred horizontally; `fromTop` points below the top of the visible frame, or centred vertically when nil.
+    nonisolated static func origin(for size: CGSize, in visible: CGRect, fromTop: CGFloat? = nil) -> CGPoint {
+        let x = visible.midX - size.width / 2
+        let y = fromTop.map { visible.maxY - size.height - $0 } ?? visible.midY - size.height / 2
+        return CGPoint(x: x, y: max(visible.minY, y))
+    }
+
+    /// Move `window` onto the composer's display.
+    static func place(_ window: NSWindow, fromTop: CGFloat? = nil) {
+        let visible = target().visibleFrame
+        window.setFrameOrigin(origin(for: window.frame.size, in: visible, fromTop: fromTop))
+    }
+}
+
+private extension CGRect {
+    var area: CGFloat { isNull || isEmpty ? 0 : width * height }
+}

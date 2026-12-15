@@ -1,0 +1,85 @@
+import Foundation
+
+/// Something the person should know about right now: the connection, a permission, the key, the spend limit.
+/// One at a time; the controller publishes it as `issue` and acts on its buttons through `perform(_:)`.
+public struct LiveIssue: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        case offline, slowConnection, reconnecting(secondsLeft: Int), connectionFailed, serviceUnavailable,
+             keyMissing, keyRejected, limitReached, microphoneOff, screenRecordingOff, accessibilityOff, captureFailed,
+             displayChanged, requestTooLong, driverRestarting
+    }
+
+    public enum Action: Equatable, Sendable {
+        case retry, cancelReconnect, openMicrophoneSettings, openScreenRecordingSettings, openAccessibilitySettings,
+             openSpendLimit, enterKey
+    }
+
+    public let kind: Kind
+    public let title: String
+    public let detail: String?
+    public let actions: [Action]
+    public let dismissible: Bool
+
+    public init(kind: Kind, title: String, detail: String? = nil, actions: [Action] = [], dismissible: Bool = false) {
+        self.kind = kind
+        self.title = title
+        self.detail = detail
+        self.actions = actions
+        self.dismissible = dismissible
+    }
+
+    /// The standard wording and buttons for each kind.
+    public init(_ kind: Kind) {
+        switch kind {
+        case .offline:
+            self.init(kind: kind, title: "You're offline", detail: "The task is paused and picks up when you're back online.")
+        case .slowConnection:
+            self.init(kind: kind, title: "Slow connection", detail: "Replies are taking longer than usual.", dismissible: true)
+        case .reconnecting(let s):
+            self.init(kind: kind, title: "Reconnecting in \(s)s", actions: [.cancelReconnect])
+        case .connectionFailed:
+            self.init(kind: kind, title: "Can't connect", detail: "Check your internet connection.", actions: [.retry])
+        case .serviceUnavailable:
+            self.init(kind: kind, title: "The model isn't available right now", detail: "Try again in a moment.", actions: [.retry])
+        case .keyMissing:
+            self.init(kind: kind, title: "Add your OpenAI key", detail: "A key is needed to see and act on your screen.", actions: [.enterKey])
+        case .keyRejected:
+            self.init(kind: kind, title: "Your OpenAI key was rejected", detail: "Add a new key to continue.", actions: [.enterKey])
+        case .limitReached:
+            self.init(kind: kind, title: "Spending limit reached", detail: "Raise the limit to continue this task.", actions: [.openSpendLimit])
+        case .microphoneOff:
+            self.init(kind: kind, title: "Microphone access is off", detail: "Allow microphone access to use voice.", actions: [.openMicrophoneSettings])
+        case .screenRecordingOff:
+            self.init(kind: kind, title: "Screen Recording is off", detail: "Allow Screen Recording so it can see your screen.", actions: [.openScreenRecordingSettings])
+        case .accessibilityOff:
+            self.init(kind: kind, title: "Accessibility is off", detail: "Allow Accessibility so it can click and type.", actions: [.openAccessibilitySettings])
+        case .captureFailed:
+            self.init(kind: kind, title: "Couldn't capture the screen", detail: "Try again in a moment.", actions: [.retry], dismissible: true)
+        case .displayChanged:
+            self.init(kind: kind, title: "Your displays changed", detail: "Continuing on the screens you have now.", dismissible: true)
+        case .requestTooLong:
+            self.init(kind: kind, title: "That request is too long", detail: "Shorten it and send it again.", dismissible: true)
+        case .driverRestarting:
+            self.init(kind: kind, title: "Restarting the controls", detail: "The task continues in a moment.")
+        }
+    }
+}
+
+public extension LiveIssue.Action {
+    /// The System Settings page for a permission button, if this is one.
+    var settingsURL: URL? {
+        let base = "x-apple.systempreferences:com.apple.preference.security?"
+        switch self {
+        case .openMicrophoneSettings: return URL(string: base + "Privacy_Microphone")
+        case .openScreenRecordingSettings: return URL(string: base + "Privacy_ScreenCapture")
+        case .openAccessibilitySettings: return URL(string: base + "Privacy_Accessibility")
+        default: return nil
+        }
+    }
+}
+
+public extension Notification.Name {
+    /// Posted by `perform(.enterKey)` and `perform(.openSpendLimit)` so the UI opens the right place.
+    static let liveIssueEnterKey = Notification.Name("ComputahLive.issue.enterKey")
+    static let liveIssueOpenSpendLimit = Notification.Name("ComputahLive.issue.openSpendLimit")
+}

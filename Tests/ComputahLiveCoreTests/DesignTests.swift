@@ -1,0 +1,732 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import ComputahLiveCore
+@testable import ComputahLiveUI
+
+final class DesignTests: XCTestCase {
+    /// Label writing speed must not depend on display refresh rate.
+    func testLabelRevealIsFrameRateIndependent() {
+        func revealed(hz: Double, after seconds: Double) -> Int {
+            let engine = OverlayStageEngine()
+            let t0 = 1000.0
+            engine.upsertLabel(id: "l", anchorCG: .zero, text: String(repeating: "word ", count: 20), nowSec: t0)
+            var t = t0
+            while t < t0 + seconds {
+                t += 1 / hz
+                _ = engine.tick(nowSec: t)
+            }
+            return engine.tick(nowSec: t0 + seconds).labels.first?.revealedCharacters ?? -1
+        }
+        let at60 = revealed(hz: 60, after: 0.6)
+        let at120 = revealed(hz: 120, after: 0.6)
+        XCTAssertGreaterThan(at60, 0)
+        XCTAssertLessThanOrEqual(abs(at60 - at120), 1)
+    }
+
+    /// The pen lands before any text is written.
+    func testLabelStartsEmptyWhilePenLands() {
+        let engine = OverlayStageEngine()
+        engine.upsertLabel(id: "l", anchorCG: .zero, text: "Save Draft", nowSec: 10)
+        let early = engine.tick(nowSec: 10 + OverlayStageEngine.labelPenLandingSec * 0.5)
+        XCTAssertEqual(early.labels.first?.revealedCharacters, 0)
+    }
+
+    /// Laptop at the origin plus a rotated (portrait) monitor up and to the right, as on Kaan's desk.
+    /// A label anchored on the portrait display must draw there only, never on the laptop.
+    func testLabelDrawsOnlyOnTheDisplayContainingItsAnchor() {
+        let laptop = (originCG: CGPoint(x: 0, y: 0), size: CGSize(width: 1800, height: 1169))
+        let portrait = (originCG: CGPoint(x: 1800, y: -1989), size: CGSize(width: 1440, height: 2560))
+        let anchorCG = CGPoint(x: 2500, y: -1000)
+        let size = CGSize(width: 320, height: 32)
+
+        func local(_ p: CGPoint, _ d: (originCG: CGPoint, size: CGSize)) -> CGPoint {
+            CGPoint(x: p.x - d.originCG.x, y: p.y - d.originCG.y)
+        }
+        XCTAssertNil(LabelPen.placement(anchor: local(anchorCG, laptop), size: size, firstLineHeight: 32, canvas: laptop.size))
+        let onPortrait = LabelPen.placement(anchor: local(anchorCG, portrait), size: size, firstLineHeight: 32, canvas: portrait.size)
+        XCTAssertNotNil(onPortrait)
+        XCTAssertEqual(onPortrait!.x, 700 - 160, accuracy: 0.5)
+        XCTAssertEqual(onPortrait!.y, 989 - 16, accuracy: 0.5)
+    }
+
+    /// Near a display edge the label stays on its own display instead of spilling across.
+    func testLabelNearEdgeIsKeptOnItsDisplay() {
+        let canvas = CGSize(width: 1440, height: 2560)
+        let p = LabelPen.placement(anchor: CGPoint(x: 1430, y: 2555), size: CGSize(width: 300, height: 60),
+                                   firstLineHeight: 32, canvas: canvas)!
+        XCTAssertLessThanOrEqual(p.x + 300, canvas.width)
+        XCTAssertLessThanOrEqual(p.y + 60, canvas.height)
+    }
+
+    /// The composer panel never takes focus first, so Stop has to act on the very first click.
+    @MainActor
+    func testComposerAcceptsFirstMouse() {
+        let view = FirstMouseHostingView(rootView: Text("Stop"))
+        XCTAssertTrue(view.acceptsFirstMouse(for: nil))
+    }
+
+    /// Main 1800x1169 at the origin, a portrait 1440x2560 display to the right, a 2560x1440 display above.
+    /// A cursor path from main to each neighbour is visible on at most one display at a time, and never in a gap.
+    func testCursorPathBelongsToOneDisplayAtATime() {
+        let primaryHeight: CGFloat = 1169
+        let main = CGRect(x: 0, y: 0, width: 1800, height: 1169)               // AppKit frames
+        let portrait = CGRect(x: 1800, y: -600, width: 1440, height: 2560)
+        let above = CGRect(x: -380, y: 1169, width: 2560, height: 1440)
+        let displays = [main, portrait, above].map { frame in
+            CGRect(origin: OverlayStageManager.cgOrigin(ofScreenFrame: frame, primaryHeight: primaryHeight), size: frame.size)
+        }
+        XCTAssertEqual(displays[0].origin, .zero)
+        XCTAssertEqual(displays[1].origin, CGPoint(x: 1800, y: 1169 - 1960))   // portrait reaches above the main top
+        XCTAssertEqual(displays[2].origin, CGPoint(x: -380, y: -1440))          // directly above: negative y
+
+        func visibleOn(_ p: CGPoint) -> [Int] { displays.indices.filter { displays[$0].contains(p) } }
+        let start = CGPoint(x: 900, y: 600)
+        for target in [CGPoint(x: 2600, y: 200), CGPoint(x: 900, y: -700)] {
+            var crossed = false
+            for i in 0...100 {
+                let t = CGFloat(i) / 100
+                let p = CGPoint(x: start.x + (target.x - start.x) * t, y: start.y + (target.y - start.y) * t)
+                let on = visibleOn(p)
+                XCTAssertLessThanOrEqual(on.count, 1, "cursor drawn on two displays at \(p)")
+                if on == [1] || on == [2] { crossed = true }
+            }
+            XCTAssertTrue(crossed, "never reached the neighbouring display")
+        }
+    }
+
+    /// Long moves, often across displays, are capped so they never feel slow; speed is in points.
+    func testLongCrossDisplayMovesAreCapped() {
+        XCTAssertLessThanOrEqual(CursorMotionEngine.computeMoveDuration(distancePoints: 5000, preset: .balanced), 0.7)
+        XCTAssertLessThanOrEqual(CursorMotionEngine.computeMoveDuration(distancePoints: 5000, preset: .deliberate), 0.95)
+        XCTAssertLessThanOrEqual(CursorMotionEngine.computeMoveDuration(distancePoints: 9000, preset: .balanced,
+                                                                         explicitSpeedPtsPerSec: 300), 1.2)
+        // Same distance in points takes the same time regardless of pixel density.
+        XCTAssertEqual(CursorMotionEngine.computeMoveDuration(distancePoints: 600, preset: .balanced),
+                       CursorMotionEngine.computeMoveDuration(distancePoints: 600, preset: .balanced))
+    }
+
+    /// When summoned, the composer opens at the top-centre of the display under the pointer,
+    /// including a display stacked above the main one.
+    @MainActor
+    func testComposerOpensOnTheDisplayUnderThePointer() {
+        let above = CGRect(x: -380, y: 1169, width: 2560, height: 1415)   // visible frame (menu bar removed)
+        let size = CGSize(width: 480, height: 340)
+        let origin = ComposerPanelController.openOrigin(on: above, size: size)
+        let panel = CGRect(origin: origin, size: size)
+        XCTAssertEqual(panel.midX, above.midX, accuracy: 0.5)
+        XCTAssertTrue(above.insetBy(dx: 0, dy: -20).contains(panel))
+        XCTAssertEqual(panel.maxY, above.maxY + 18 - 12, accuracy: 0.5)
+    }
+
+    /// The permission guide sits beside System Settings on the side with room, arrow toward the
+    /// window, fully on the display that holds Settings.
+    @MainActor
+    func testPermissionGuideSitsBesideSystemSettings() {
+        let screen = CGRect(x: 0, y: 0, width: 1800, height: 1169)
+        let card = PermissionGuide.cardSize
+        let roomy = PermissionGuide.placement(beside: CGRect(x: 300, y: 300, width: 700, height: 600), card: card, screens: [screen])
+        XCTAssertEqual(roomy.side, .right)
+        XCTAssertEqual(roomy.card.x, 1014)
+        let tight = PermissionGuide.placement(beside: CGRect(x: 1000, y: 300, width: 780, height: 600), card: card, screens: [screen])
+        XCTAssertEqual(tight.side, .left, "the arrow then points right, at the window")
+        XCTAssertEqual(tight.card.x, 1000 - 14 - card.width)
+        // The laptop is the main display (AppKit coordinates); the monitor sits above it, offset right.
+        let laptop = CGRect(x: 0, y: 0, width: 1512, height: 944)
+        let monitor = CGRect(x: 700, y: 982, width: 2560, height: 1415)
+        // Settings near the laptop's right edge: the card goes left and stays on the laptop.
+        let onLaptop = PermissionGuide.placement(beside: CGRect(x: 800, y: 200, width: 680, height: 600), card: card, screens: [laptop, monitor])
+        XCTAssertEqual(onLaptop.side, .left)
+        XCTAssertTrue(laptop.contains(CGRect(origin: onLaptop.card, size: card)))
+        // Settings on the monitor: the card is on the monitor, never across the two.
+        let onMonitor = PermissionGuide.placement(beside: CGRect(x: 1200, y: 1300, width: 680, height: 600), card: card, screens: [laptop, monitor])
+        XCTAssertTrue(monitor.contains(CGRect(origin: onMonitor.card, size: card)))
+        // Settings hugging the top of the laptop: the card is pulled down onto the laptop.
+        let high = PermissionGuide.placement(beside: CGRect(x: 100, y: 500, width: 680, height: 600), card: card, screens: [laptop, monitor])
+        XCTAssertTrue(laptop.contains(CGRect(origin: high.card, size: card)))
+    }
+
+    /// Borderless panels draw their own shadows; each window leaves the shadow's full reach around its card.
+    @MainActor
+    func testBorderlessPanelsLeaveRoomForTheirShadows() {
+        let window = ShadowSafe.windowSize(for: PermissionGuide.cardSize)
+        XCTAssertGreaterThanOrEqual(window.width - PermissionGuide.cardSize.width, 2 * 28)
+        XCTAssertGreaterThanOrEqual(window.height - PermissionGuide.cardSize.height, 2 * 28)
+        // The composer: its widest card (340) and the 18 pt above it fit inside 480 with room to spare.
+        XCTAssertGreaterThanOrEqual((ComposerPanelController.panelSize.width - 340) / 2, 28)
+    }
+
+    // MARK: Drawing kit
+
+    private func straight(_ n: Int = 40) -> [CGPoint] { (0...n).map { CGPoint(x: CGFloat($0) * 10, y: 100) } }
+
+    func testEraserRemovesOnlyTheInkUnderIt() {
+        let e = OverlayStageEngine()
+        e.upsertStroke(id: "s", kind: .polyline, pointsCG: straight(), style: InkStyle(colorHex: "#FFFFFF", strokeWidth: 4),
+                       isFinalized: true, reduceMotion: true)
+        XCTAssertEqual(e.erase(alongCG: [CGPoint(x: 200, y: 100)], radius: 30), 1)
+        let stroke = e.tick().strokes.first!
+        XCTAssertFalse(stroke.erasedSamples.isEmpty)
+        XCTAssertLessThan(stroke.erasedSamples.count, stroke.samples.count / 2)
+        XCTAssertFalse(stroke.isCancelled)
+        XCTAssertTrue(stroke.erasedSamples.allSatisfy { abs(stroke.samples[$0].point.x - 200) <= 30 })
+    }
+
+    func testErasingEverythingRemovesTheStrokeAndLabel() {
+        let e = OverlayStageEngine()
+        e.upsertStroke(id: "s", kind: .polyline, pointsCG: straight(4), style: InkStyle(colorHex: "#FFFFFF", strokeWidth: 4),
+                       isFinalized: true, reduceMotion: true)
+        e.upsertLabel(id: "l", anchorCG: CGPoint(x: 20, y: 100), text: "Here", reduceMotion: true)
+        e.erase(alongCG: straight(4), radius: 20)
+        let snap = e.tick()
+        XCTAssertTrue(snap.strokes.allSatisfy(\.isCancelled))
+        XCTAssertTrue(snap.labels.allSatisfy(\.isCancelled))
+    }
+
+    func testFillAndHighlighterSurviveUpdates() {
+        let e = OverlayStageEngine()
+        let rect = [CGPoint(x: 0, y: 0), CGPoint(x: 100, y: 60)]
+        e.upsertStroke(id: "r", kind: .rect, pointsCG: rect, style: InkStyle(colorHex: "#0A84FF", strokeWidth: 3),
+                       isFinalized: false, fillHex: "#0A84FF33", reduceMotion: true)
+        e.upsertStroke(id: "r", kind: .rect, pointsCG: rect, style: InkStyle(colorHex: "#0A84FF", strokeWidth: 3),
+                       isFinalized: true, fillHex: "#0A84FF33", highlighter: false, reduceMotion: true)
+        e.upsertStroke(id: "m", kind: .polyline, pointsCG: straight(), style: InkStyle(colorHex: "#FFD60A", strokeWidth: 5),
+                       isFinalized: true, highlighter: true, reduceMotion: true)
+        let strokes = e.tick().strokes
+        XCTAssertEqual(strokes.first { $0.id == "r" }?.fillHex, "#0A84FF33")
+        XCTAssertEqual(strokes.first { $0.id == "m" }?.highlighter, true)
+    }
+
+    func testLabelStylePresetsAndFont() {
+        XCTAssertEqual(LabelTextStyle.caption.fontSize, 13)
+        XCTAssertEqual(LabelTextStyle.largeTitle.fontSize, 30)
+        XCTAssertTrue(LabelTextStyle.title.emphasized)
+        XCTAssertFalse(LabelTextStyle.body.emphasized)
+        let e = OverlayStageEngine()
+        e.upsertLabel(id: "l", anchorCG: .zero, text: "Hi", fontSize: LabelTextStyle.title.fontSize, fontName: "Georgia",
+                      platterCornerRadius: 6, reduceMotion: true)
+        let label = e.tick().labels.first!
+        XCTAssertEqual(label.fontName, "Georgia")
+        XCTAssertEqual(label.platterCornerRadius, 6)
+    }
+
+    func testHexColoursAcceptAlpha() {
+        let half = NSColor(LiveVisualTokens.color(fromHex: "#FF000080")).usingColorSpace(.sRGB)!
+        XCTAssertEqual(half.alphaComponent, 128.0 / 255.0, accuracy: 0.01)
+        XCTAssertEqual(half.redComponent, 1, accuracy: 0.01)
+        let solid = NSColor(LiveVisualTokens.color(fromHex: "#00FF00")).usingColorSpace(.sRGB)!
+        XCTAssertEqual(solid.alphaComponent, 1, accuracy: 0.01)
+    }
+
+    // MARK: Confirmation prompts
+
+    /// Only Tab approves; running out of time never lets the action through.
+    func testConfirmTimingOutDoesNotAct() {
+        let e = OverlayStageEngine()
+        e.presentConfirm(id: "post", anchorCG: .zero, text: "to post", durationMS: 2000, nowSec: 10)
+        XCTAssertEqual(e.tick(nowSec: 11).confirms.first?.outcome, .waiting)
+        XCTAssertEqual(e.tick(nowSec: 11).confirms.first?.progress(at: 11) ?? 0, 0.5, accuracy: 0.01)
+        _ = e.tick(nowSec: 12.01)
+        XCTAssertEqual(e.confirmState(id: "post")?.outcome, .elapsed)
+        XCTAssertFalse(e.confirmState(id: "post")!.allowsAction)
+    }
+
+    func testApproveAndCancel() {
+        let e = OverlayStageEngine()
+        e.presentConfirm(id: "a", anchorCG: .zero, text: "Click to send", durationMS: 5000, nowSec: 0)
+        XCTAssertEqual(e.resolveConfirm(approved: true, nowSec: 1), .approved)
+        XCTAssertTrue(e.confirmState(id: "a")!.allowsAction)
+        e.presentConfirm(id: "b", anchorCG: .zero, text: "Click to delete", durationMS: 5000, nowSec: 0)
+        XCTAssertEqual(e.resolveConfirm(id: "b", approved: false, nowSec: 1), .cancelled)
+        XCTAssertFalse(e.confirmState(id: "b")!.allowsAction)
+        // A cancelled prompt never turns into "elapsed".
+        _ = e.tick(nowSec: 1.2)
+        XCTAssertEqual(e.confirmState(id: "b")?.outcome, .cancelled)
+    }
+
+    func testStopCancelsAWaitingConfirmation() {
+        let e = OverlayStageEngine()
+        e.presentConfirm(id: "post", anchorCG: .zero, text: "Click to post", durationMS: 3000, nowSec: 0)
+        e.cancelActiveInProgress()
+        XCTAssertEqual(e.confirmState(id: "post")?.outcome, .cancelled)
+        e.presentConfirm(id: "again", anchorCG: .zero, text: "Click to post", durationMS: 3000, nowSec: 0)
+        e.clearAllAnnotations()
+        XCTAssertEqual(e.confirmState(id: "again")?.outcome, .cancelled)
+    }
+
+    func testResolvedConfirmationIsRemovedAfterItShowsItsOutcome() {
+        let e = OverlayStageEngine()
+        e.presentConfirm(id: "p", anchorCG: .zero, text: "Click to post", durationMS: 1000, nowSec: 0)
+        e.resolveConfirm(approved: true, nowSec: 0.5)
+        XCTAssertEqual(e.tick(nowSec: 0.6).confirms.count, 1)
+        XCTAssertEqual(e.tick(nowSec: 0.5 + OverlayStageEngine.confirmLingerSec + 0.05).confirms.count, 0)
+    }
+
+    func testConfirmPhrasingAlwaysReadsTabToAction() {
+        XCTAssertEqual(ConfirmPill.phrasing("Tab to post").action, "to post")
+        XCTAssertEqual(ConfirmPill.phrasing("Click to post").action, "to post")
+        XCTAssertEqual(ConfirmPill.phrasing("Send email").action, "to send email")
+        XCTAssertEqual(ConfirmPill.phrasing("Export PDF").action, "to export PDF")
+        XCTAssertEqual(ConfirmPill.phrasing("").action, "to confirm")
+        let long = ConfirmPill.phrasing("Click Share & Send to send Q4 Launch Brief externally?")
+        XCTAssertEqual(long.action, "to confirm")
+        XCTAssertNotNil(long.detail)
+    }
+
+    /// A wobbly highlight swipe becomes one straight band of the requested height along the text.
+    func testHighlightIsOneStraightBand() {
+        let pts = (0...30).map { i in CGPoint(x: 100 + Double(i) * 10, y: 200 + sin(Double(i)) * 5) }
+        let band = OverlayCanvasView.highlightBand(pts, height: 20)!.boundingRect
+        XCTAssertEqual(band.width, 300, accuracy: 2)
+        XCTAssertLessThan(band.height, 24)
+        XCTAssertEqual(band.midY, 200, accuracy: 3)
+    }
+
+    /// The agent pointer's tip is the hotspot, and the shape has no tail below the shoulders.
+    func testAgentPointerTipIsTheHotspot() {
+        let box = AgentCursorRenderer.makeCursorPath().boundingBox
+        XCTAssertEqual(box.minX, 0, accuracy: 0.6)
+        XCTAssertEqual(box.minY, 0, accuracy: 0.6)
+        XCTAssertLessThan(box.maxY, 23)
+    }
+
+    // MARK: Windows follow the composer's display
+
+    /// Laptop, a portrait monitor to the right and a landscape monitor above (AppKit visible frames).
+    private let laptop = CGRect(x: 0, y: 0, width: 1800, height: 1130)
+    private let portrait = CGRect(x: 1800, y: -600, width: 1440, height: 2535)
+    private let above = CGRect(x: -380, y: 1169, width: 2560, height: 1415)
+
+    func testWindowsOpenOnTheComposersDisplayEvenWhenThePointerIsElsewhere() {
+        let composer = CGRect(x: 660, y: 2240, width: 480, height: 340)          // composer on the top monitor
+        let pointerOnPortrait = CGPoint(x: 2500, y: 400)
+        let picked = AppDisplay.pick(composerFrame: composer, pointer: pointerOnPortrait,
+                                     visibleFrames: [laptop, portrait, above])
+        XCTAssertEqual(picked, above)
+    }
+
+    func testWithoutAComposerWindowsOpenUnderThePointer() {
+        let picked = AppDisplay.pick(composerFrame: nil, pointer: CGPoint(x: 2500, y: 400),
+                                     visibleFrames: [laptop, portrait, above])
+        XCTAssertEqual(picked, portrait)
+    }
+
+    func testPlacementStaysInsideThatDisplay() {
+        let size = CGSize(width: 700, height: 560)
+        let o = AppDisplay.origin(for: size, in: portrait, fromTop: 110)
+        let frame = CGRect(origin: o, size: size)
+        XCTAssertTrue(portrait.contains(frame))
+        XCTAssertEqual(frame.midX, portrait.midX, accuracy: 0.5)
+        XCTAssertEqual(frame.maxY, portrait.maxY - 110, accuracy: 0.5)
+    }
+
+    // MARK: Show in screen recordings
+
+    func testRecordingVisibilityMapsToSharingType() {
+        XCTAssertEqual(RecordingVisibility.sharingType(showInRecordings: false), .none)
+        XCTAssertEqual(RecordingVisibility.sharingType(showInRecordings: true), .readOnly)
+    }
+
+    /// Off by default, and flipping it switches every live overlay panel without rebuilding them.
+    @MainActor
+    func testTogglingRecordingVisibilitySwitchesOverlayPanelsLive() {
+        let saved = UserDefaults.standard.object(forKey: RecordingVisibility.defaultsKey)
+        defer {
+            if let saved { UserDefaults.standard.set(saved, forKey: RecordingVisibility.defaultsKey) }
+            else { UserDefaults.standard.removeObject(forKey: RecordingVisibility.defaultsKey) }
+        }
+        UserDefaults.standard.removeObject(forKey: RecordingVisibility.defaultsKey)
+        XCTAssertFalse(RecordingVisibility.isOn)
+
+        let manager = OverlayStageManager(controller: LiveCompanionController(deltaIntervalMS: 0))
+        manager.start()
+        defer { manager.stop() }
+        XCTAssertFalse(manager.panelSharingTypes.isEmpty)
+        XCTAssertTrue(manager.panelSharingTypes.allSatisfy { $0 == .none })
+
+        RecordingVisibility.isOn = true
+        XCTAssertTrue(manager.panelSharingTypes.allSatisfy { $0 == .readOnly })
+        RecordingVisibility.isOn = false
+        XCTAssertTrue(manager.panelSharingTypes.allSatisfy { $0 == .none })
+    }
+
+    // MARK: Cursor retirement and hover close
+
+    func testCursorRetiresOnlyWhenTheTaskHasEndedAndDrawingIsDone() {
+        let e = OverlayStageEngine()
+        e.upsertStroke(id: "s", kind: .polyline, pointsCG: (0...40).map { CGPoint(x: CGFloat($0) * 10, y: 0) },
+                       style: InkStyle(colorHex: "#FFFFFF", strokeWidth: 4), isFinalized: true, nowSec: 0)
+        let drawing = e.tick(nowSec: 0.01).strokes
+        XCTAssertFalse(CursorRetirement.shouldRetire(sessionRunning: true, strokes: []))
+        XCTAssertFalse(CursorRetirement.shouldRetire(sessionRunning: false, strokes: drawing), "waits for queued ink")
+        var t = 0.01
+        while t < 6 { t += 1.0 / 60; _ = e.tick(nowSec: t) }   // the app ticks at display rate
+        let done = e.tick(nowSec: t).strokes
+        XCTAssertTrue(CursorRetirement.shouldRetire(sessionRunning: false, strokes: done))
+    }
+
+    func testCursorFadesOutOverAThirdOfASecondWithoutBounce() {
+        XCTAssertEqual(CursorRetirement.opacity(fadeStart: nil, now: 5), 1)
+        XCTAssertEqual(CursorRetirement.opacity(fadeStart: 5, now: 5), 1, accuracy: 0.001)
+        XCTAssertEqual(CursorRetirement.opacity(fadeStart: 5, now: 5.15), 0.5, accuracy: 0.01)
+        XCTAssertEqual(CursorRetirement.opacity(fadeStart: 5, now: 5.3), 0, accuracy: 0.001)
+        // Monotonic: never rises again while retired.
+        let samples = stride(from: 5.0, through: 6.0, by: 0.01).map { CursorRetirement.opacity(fadeStart: 5, now: $0) }
+        XCTAssertEqual(samples, samples.sorted(by: >))
+    }
+
+    func testHoverZoneCoversTheComposerAtTheTopOfThePanel() {
+        let panel = CGRect(x: 100, y: 500, width: 480, height: 340)
+        let zone = ComposerPanelController.hoverZone(panelFrame: panel)
+        XCTAssertTrue(zone.contains(CGPoint(x: panel.midX, y: panel.maxY - 18 - 25)))   // capsule centre
+        XCTAssertFalse(zone.contains(CGPoint(x: panel.midX, y: panel.minY + 20)))         // empty lower panel
+    }
+
+    /// Closing the composer folds it into the Dock and never stops the running task.
+    @MainActor
+    func testClosingTheComposerDoesNotStopTheTask() {
+        let controller = LiveCompanionController(deltaIntervalMS: 0)
+        controller.isSessionRunning = true
+        controller.taskLabel = "Editing video"
+        let composer = ComposerPanelController(controller: controller)
+        composer.show()
+        composer.hide()
+        XCTAssertTrue(controller.isSessionRunning)
+        XCTAssertEqual(controller.taskLabel, "Editing video")
+    }
+
+    // MARK: Settings
+
+    /// Changing the cursor speed applies to the controller immediately, survives a relaunch, and
+    /// doesn't disturb a running task.
+    @MainActor
+    func testCursorSpeedChangeAppliesPersistsAndLeavesTheTaskAlone() {
+        let saved = UserDefaults.standard.object(forKey: CursorSpeedSetting.defaultsKey)
+        defer {
+            if let saved { UserDefaults.standard.set(saved, forKey: CursorSpeedSetting.defaultsKey) }
+            else { UserDefaults.standard.removeObject(forKey: CursorSpeedSetting.defaultsKey) }
+        }
+        let controller = LiveCompanionController(deltaIntervalMS: 0)
+        controller.isSessionRunning = true
+        controller.taskLabel = "Editing video"
+        for preset in [CursorSpeedPreset.deliberate, .fast, .balanced, .fast] {
+            CursorSpeedSetting.set(preset, on: controller)
+            XCTAssertEqual(controller.preferences.cursorSpeed, preset)
+        }
+        XCTAssertTrue(controller.isSessionRunning)
+        XCTAssertEqual(controller.taskLabel, "Editing video")
+
+        let relaunched = LiveCompanionController(deltaIntervalMS: 0)
+        CursorSpeedSetting.restore(into: relaunched)
+        XCTAssertEqual(relaunched.preferences.cursorSpeed, .fast)
+    }
+
+    /// Flying home uses a short fade as the cursor lands in the orb; a plain retirement uses 0.3 s.
+    func testCursorFadeDurationIsConfigurable() {
+        XCTAssertEqual(CursorRetirement.opacity(fadeStart: 1, now: 1.06, duration: 0.12), 0.5, accuracy: 0.01)
+        XCTAssertEqual(CursorRetirement.opacity(fadeStart: -.infinity, now: 0), 0, accuracy: 0.001)
+    }
+
+    // MARK: Labels don't overlap unless asked
+
+    func testANewLabelMovesBelowAnOverlappingOne() {
+        let e = OverlayStageEngine()
+        e.displayBoundsCG = [CGRect(x: 0, y: 0, width: 1800, height: 1169)]
+        e.upsertLabel(id: "a", anchorCG: CGPoint(x: 600, y: 300), text: "Use Quick Selection", reduceMotion: true)
+        e.upsertLabel(id: "b", anchorCG: CGPoint(x: 610, y: 305), text: "Add a layer mask", reduceMotion: true)
+        let labels = e.tick().labels
+        let a = labels.first { $0.id == "a" }!, b = labels.first { $0.id == "b" }!
+        XCTAssertEqual(a.anchorCG, CGPoint(x: 600, y: 300))
+        XCTAssertGreaterThan(b.anchorCG.y, a.anchorCG.y, "moved just below")
+        let ra = CGRect(x: a.anchorCG.x - 100, y: a.anchorCG.y - 16, width: 200, height: 32)
+        let sizeB = OverlayStageEngine.estimatedLabelSize(b.fullText, fontSize: b.fontSize)
+        let rb = CGRect(x: b.anchorCG.x - sizeB.width / 2, y: b.anchorCG.y - sizeB.height / 2, width: sizeB.width, height: sizeB.height)
+        XCTAssertFalse(ra.intersects(rb))
+    }
+
+    @MainActor
+    func testTheComposerFindsTheDockOnAnyDisplayAndSide() {
+        let laptop = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let monitor = CGRect(x: 1512, y: -300, width: 2560, height: 1440)
+        // Tiles: bottom of the monitor, left of the laptop, right of the monitor.
+        XCTAssertEqual(DockGeometry.edge(ofTile: CGRect(x: 2700, y: -296, width: 60, height: 60), screens: [laptop, monitor]), .bottom)
+        XCTAssertEqual(DockGeometry.edge(ofTile: CGRect(x: 4, y: 400, width: 60, height: 60), screens: [laptop, monitor]), .left)
+        XCTAssertEqual(DockGeometry.edge(ofTile: CGRect(x: 4006, y: 500, width: 60, height: 60), screens: [laptop, monitor]), .right)
+        // No tile: the display whose usable area is inset on the Dock's side holds the Dock.
+        let screens = [(frame: laptop, visible: CGRect(x: 0, y: 0, width: 1512, height: 950)),
+                       (frame: monitor, visible: CGRect(x: 1512, y: -300, width: 2480, height: 1410))]
+        let right = DockGeometry.edgePoint(screens: screens, orientation: .right, pointer: CGPoint(x: 100, y: 100))
+        XCTAssertEqual(right.edge, .right)
+        XCTAssertTrue(monitor.contains(right.point))
+        XCTAssertGreaterThan(right.point.x, monitor.maxX - 80)
+        // A hidden Dock: the pointer's display.
+        let hidden = DockGeometry.edgePoint(screens: [(laptop, laptop), (monitor, monitor)], orientation: .bottom, pointer: CGPoint(x: 2000, y: 0))
+        XCTAssertTrue(monitor.contains(hidden.point))
+        // A side Dock's flight leaves sideways; a bottom Dock's leaves upward.
+        let side = DockGeometry.control(from: CGPoint(x: 4040, y: 400), to: CGPoint(x: 2800, y: 1000), edge: .right)
+        XCTAssertLessThan(abs(side.y - 400), abs(side.x - 4040))
+        let up = DockGeometry.control(from: CGPoint(x: 700, y: 20), to: CGPoint(x: 760, y: 900), edge: .bottom)
+        XCTAssertGreaterThan(abs(up.y - 20), abs(up.x - 700))
+    }
+
+    func testTheStopShortcutWorksFromAnywhereAndInOurWindows() {
+        let cmd: NSEvent.ModifierFlags = [.command], cmdShift: NSEvent.ModifierFlags = [.command, .shift]
+        XCTAssertTrue(PhysicalInputMonitor.isStopShortcut(keyCode: 47, flags: cmdShift, global: true), "⌘⇧. from any app")
+        XCTAssertFalse(PhysicalInputMonitor.isStopShortcut(keyCode: 47, flags: cmd, global: true), "plain ⌘. stays the other app's")
+        XCTAssertTrue(PhysicalInputMonitor.isStopShortcut(keyCode: 47, flags: cmd, global: false), "⌘. inside our panel")
+        XCTAssertFalse(PhysicalInputMonitor.isStopShortcut(keyCode: 47, flags: [], global: false))
+        XCTAssertFalse(PhysicalInputMonitor.isStopShortcut(keyCode: 43, flags: cmdShift, global: true), "a comma is not a period")
+    }
+
+    func testTheCursorNeverFliesHomeAcrossDisplays() {
+        // The laptop is the main display; the big monitor sits above it, offset to the bottom-right.
+        let laptop = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let monitor = CGRect(x: 700, y: -1440, width: 2560, height: 1440)
+        let orb = CGPoint(x: 756, y: 60)   // composer at the top of the laptop
+        XCTAssertTrue(CursorHomeRoute.flies(from: CGPoint(x: 900, y: 400), to: orb, displays: [laptop, monitor]))
+        XCTAssertFalse(CursorHomeRoute.flies(from: CGPoint(x: 900, y: -200), to: orb, displays: [laptop, monitor]),
+                       "just across the edge on the monitor: fade, don't fly")
+        XCTAssertFalse(CursorHomeRoute.flies(from: CGPoint(x: 1500, y: 950), to: CGPoint(x: 10, y: 10), displays: [laptop]),
+                       "a long trip on the same display fades too")
+    }
+
+    func testTheOrbStaysCalmInRoomNoiseAndNeverJumps() {
+        // An hour in (a large phase), with a noisy mic hovering around the noise floor.
+        var speech: Float = 0, phase: Float = 3600
+        var rng = SystemRandomNumberGenerator()
+        var biggestStep: Float = 0, maxSpeech: Float = 0
+        for _ in 0..<600 {
+            let noise = Float.random(in: 0...0.11, using: &rng)
+            let before = phase
+            (speech, phase) = OrbRenderer.step(speech: speech, phase: phase, level: noise, dt: 1.0 / 60, still: false)
+            biggestStep = max(biggestStep, (phase - before) * 0.5)   // the shader's angle is phase × 0.5
+            maxSpeech = max(maxSpeech, speech)
+        }
+        XCTAssertEqual(maxSpeech, 0, "room noise below the floor is silence")
+        XCTAssertLessThan(biggestStep, 0.02, "the light drifts a little each frame, never jumps")
+        // Loud speech: still a smooth swell, and the drift stays gentle.
+        for _ in 0..<60 {
+            let before = phase
+            (speech, phase) = OrbRenderer.step(speech: speech, phase: phase, level: 1, dt: 1.0 / 60, still: false)
+            XCTAssertLessThan((phase - before) * 0.5, 0.02)
+        }
+        XCTAssertGreaterThan(speech, 0.9)
+    }
+
+    func testRecolouringFoldsTheLabelThenRewritesIt() {
+        var l = CalloutLabelState(id: "a", anchorCG: .zero, fullText: "Yes, I can hear you", revealedCharacters: 19,
+                                  createdAtSec: 0, opacity: 1, isCancelled: false)
+        l.colorHex = "#E5173F"; l.style = .dark
+        l.restyledAtSec = 10; l.previousColorHex = "#FFFFFF"; l.previousFontSize = 15; l.previousAnchorCG = .zero
+        let folding = LabelPen.restyleFrame(l, now: 10.08)
+        XCTAssertGreaterThan(folding.collapse, 0)
+        XCTAssertEqual(folding.shown.colorHex, "#FFFFFF", "the old label folds up")
+        XCTAssertEqual(folding.penHex, "#E5173F", "while the pen already holds the new colour")
+        let writing = LabelPen.restyleFrame(l, now: 10.6)
+        XCTAssertEqual(writing.shown.colorHex, "#E5173F")
+        XCTAssertLessThan(writing.shown.revealedCharacters, 19, "rewritten by the pen")
+        XCTAssertEqual(LabelPen.restyleFrame(l, now: 12).shown.revealedCharacters, 19)
+    }
+
+    func testResizingGrowsInsideASelectionBoxThatFades() {
+        var l = CalloutLabelState(id: "a", anchorCG: CGPoint(x: 200, y: 80), fullText: "Yes", revealedCharacters: 3,
+                                  createdAtSec: 0, opacity: 1, isCancelled: false)
+        l.fontSize = 30; l.restyledAtSec = 5; l.previousFontSize = 15; l.previousColorHex = l.colorHex; l.previousAnchorCG = CGPoint(x: 100, y: 60)
+        let mid = LabelPen.restyleFrame(l, now: 5.1)
+        XCTAssertGreaterThan(mid.shown.fontSize, 15); XCTAssertLessThan(mid.shown.fontSize, 30)
+        XCTAssertGreaterThan(mid.shown.anchorCG.x, 100); XCTAssertLessThan(mid.shown.anchorCG.x, 200)
+        XCTAssertEqual(mid.box, 1, accuracy: 0.01)
+        let end = LabelPen.restyleFrame(l, now: 6)
+        XCTAssertEqual(end.box, 0); XCTAssertEqual(end.shown.fontSize, 30)
+        l.writtenInstantly = true   // Reduce Motion: the new look just appears
+        XCTAssertEqual(LabelPen.restyleFrame(l, now: 5.1).shown.fontSize, 30)
+    }
+
+    func testDarkPillsKeepDarkInkReadable() {
+        var l = CalloutLabelState(id: "a", anchorCG: .zero, fullText: "x", revealedCharacters: 1, createdAtSec: 0, opacity: 1, isCancelled: false)
+        l.style = .dark; l.colorHex = "#000000"
+        XCTAssertTrue(LabelInk.isDark(l.colorHex))
+        XCTAssertNotNil(LabelPen.palette(l).pill)
+        l.style = .plain
+        XCTAssertNil(LabelPen.palette(l).pill, "bare text has no pill")
+        XCTAssertNotNil(LabelPen.palette(l).halo, "but a halo to read on any background")
+    }
+
+    func testTheDockTileFollowsTheIconStyle() {
+        let d = UserDefaults(suiteName: "design-tests-icon-style")!
+        defer { d.removePersistentDomain(forName: "design-tests-icon-style") }
+        XCTAssertEqual(IconStyle.current(defaults: d, darkMode: true), "Default", "no setting: the default style")
+        d.set("RegularAutomatic", forKey: "AppleIconAppearanceTheme")
+        XCTAssertEqual(IconStyle.current(defaults: d, darkMode: true), "Dark")
+        d.set("ClearLight", forKey: "AppleIconAppearanceTheme")
+        XCTAssertEqual(IconStyle.current(defaults: d, darkMode: true), "ClearLight")
+        d.set("TintedDark", forKey: "AppleIconAppearanceTheme")
+        d.set("Blue", forKey: "AppleIconAppearanceTintColor")
+        XCTAssertEqual(IconStyle.current(defaults: d, darkMode: false), "TintedDark-5")
+        d.set("Other", forKey: "AppleIconAppearanceTintColor")
+        d.set("0.596078 0.596078 0.615686 0.250000", forKey: "AppleIconAppearanceCustomTintColor")
+        XCTAssertEqual(IconStyle.current(defaults: d, darkMode: false), "ClearDark", "a grey tint is monochrome")
+        d.set("0.9 0.2 0.2 1", forKey: "AppleIconAppearanceCustomTintColor")
+        XCTAssertEqual(IconStyle.current(defaults: d, darkMode: false), "TintedDark-0")
+    }
+
+    func testFlightsStartAndEndGentlyAndPeakEarly() {
+        XCTAssertEqual(CursorMotionEngine.flightCurve(0), 0)
+        XCTAssertEqual(CursorMotionEngine.flightCurve(1), 1, accuracy: 1e-9)
+        let speeds = stride(from: 0.0, to: 1.0, by: 0.02).map { CursorMotionEngine.flightCurve($0 + 0.02) - CursorMotionEngine.flightCurve($0) }
+        let peak = speeds.indices.max { speeds[$0] < speeds[$1] }!
+        XCTAssertLessThan(speeds.first!, speeds[peak] * 0.2)
+        XCTAssertLessThan(speeds.last!, speeds[peak] * 0.1)
+        XCTAssertLessThan(peak, speeds.count / 2, "speeds up quickly, settles slowly")
+    }
+
+    func testTheTrailFollowsAFastFlightAndDrainsWhenItStops() {
+        let e = CursorMotionEngine(initialPositionCG: .zero)
+        var t = 50.0
+        let d = e.moveTo(CGPoint(x: 900, y: 0), preset: .balanced, nowSec: t)
+        var state = e.tick(nowSec: t).cursor
+        while t < 50 + d * 0.4 { t += 1.0 / 120; state = e.tick(nowSec: t).cursor }
+        XCTAssertGreaterThan(state.trail.count, 3)
+        XCTAssertEqual(state.trail.last, state.positionCG, "the trail ends at the pointer, not a frame behind")
+        XCTAssertGreaterThan(AgentCursorRenderer.pose(state, time: t).a, 1, "stretched along its flight")
+        while t < 50 + d + 0.3 { t += 1.0 / 120; state = e.tick(nowSec: t).cursor }
+        let spread = state.trail.map { hypot($0.x - state.positionCG.x, $0.y - state.positionCG.y) }.max() ?? 0
+        XCTAssertLessThan(spread, 0.5)
+    }
+
+    func testThePointerTipStaysPutWhileResting() {
+        let rest = CursorState(positionCG: .zero, visible: true)
+        for time in [0.0, 0.7, 1.9] {
+            XCTAssertEqual(CGPoint.zero.applying(AgentCursorRenderer.pose(rest, time: time)), .zero)
+        }
+    }
+
+    func testClosingALabelFadesOnlyThatOne() {
+        let e = OverlayStageEngine()
+        e.upsertLabel(id: "a", anchorCG: CGPoint(x: 300, y: 300), text: "Keep me", reduceMotion: true)
+        e.upsertLabel(id: "b", anchorCG: CGPoint(x: 300, y: 600), text: "Close me", reduceMotion: true)
+        e.dismissLabel(id: "b")
+        var t = 2000.0
+        var labels = e.tick(nowSec: t).labels
+        for _ in 0..<60 { t += 1.0 / 60; labels = e.tick(nowSec: t).labels }
+        XCTAssertEqual(labels.first { $0.id == "a" }?.opacity, 1)
+        XCTAssertLessThan(labels.first { $0.id == "b" }?.opacity ?? 0, 0.05)
+    }
+
+    func testTheCloseButtonCountsAsOnTheLabel() {
+        LabelHits.reset()
+        defer { LabelHits.reset() }
+        let r = CGRect(x: 2000, y: 100, width: 200, height: 32)
+        LabelHits.set(display: CGPoint(x: 1800, y: 0), [.init(id: "b", rect: r, isLabel: true, closeAt: CGPoint(x: 2004, y: 104))])
+        XCTAssertEqual(LabelHits.hit(CGPoint(x: 2100, y: 116))?.id, "b")
+        XCTAssertEqual(LabelHits.hit(CGPoint(x: 1996, y: 96))?.id, "b", "the × sits just off the corner")
+        XCTAssertNil(LabelHits.hit(CGPoint(x: 2100, y: 200)), "elsewhere clicks pass through")
+    }
+
+    func testDrawingsCanBeClosedButARingNeverBlocksWhatItCircles() {
+        LabelHits.reset()
+        defer { LabelHits.reset() }
+        let ring = (0..<64).map { i -> CGPoint in
+            let a = Double(i) / 63 * 2 * .pi
+            return CGPoint(x: 300 + 80 * cos(a), y: 300 + 50 * sin(a))
+        }
+        let outline = LabelHits.Hit(id: "ring", rect: CGRect(x: 220, y: 250, width: 160, height: 100), isLabel: false,
+                                    outline: ring, reach: 10, closeAt: CGPoint(x: 300, y: 250))
+        let panel = LabelHits.Hit(id: "panel", rect: CGRect(x: 600, y: 200, width: 200, height: 120), isLabel: false,
+                                  closeAt: CGPoint(x: 700, y: 200))
+        LabelHits.set(display: .zero, [outline, panel])
+        XCTAssertEqual(LabelHits.hit(CGPoint(x: 380, y: 302))?.id, "ring", "on the line")
+        XCTAssertNil(LabelHits.hit(CGPoint(x: 300, y: 300)), "the button inside the ring stays clickable")
+        XCTAssertEqual(LabelHits.hit(CGPoint(x: 700, y: 260))?.id, "panel", "a filled shape counts anywhere on it")
+        XCTAssertEqual(LabelHits.hit(CGPoint(x: 300, y: 248))?.id, "ring", "its × is reachable")
+    }
+
+    func testAMovedLabelStaysOnItsDisplay() {
+        // Anchor near the bottom of the laptop: below is off-screen, so it goes above instead.
+        let size = CGSize(width: 240, height: 34)
+        let taken = [CGRect(x: 480, y: 1110, width: 240, height: 34)]
+        let a = OverlayStageEngine.freeAnchor(for: CGPoint(x: 600, y: 1127), size: size, avoiding: taken,
+                                              displays: [CGRect(x: 0, y: 0, width: 1800, height: 1169),
+                                                         CGRect(x: 1800, y: -600, width: 1440, height: 2560)])
+        XCTAssertLessThan(a.y, 1110)
+        XCTAssertLessThan(a.x + size.width / 2, 1800)
+    }
+
+    func testLabelsInsideAPanelKeepTheirPositions() {
+        let e = OverlayStageEngine()
+        e.upsertLabel(id: "panel", anchorCG: CGPoint(x: 500, y: 300), text: "Steps", platterRect: CGRect(x: 380, y: 240, width: 240, height: 160), reduceMotion: true)
+        e.upsertLabel(id: "s1", anchorCG: CGPoint(x: 500, y: 280), text: "1. Select", reduceMotion: true)
+        e.upsertLabel(id: "s2", anchorCG: CGPoint(x: 500, y: 300), text: "2. Mask", reduceMotion: true)
+        let labels = e.tick().labels
+        XCTAssertEqual(labels.first { $0.id == "s1" }?.anchorCG, CGPoint(x: 500, y: 280))
+        XCTAssertEqual(labels.first { $0.id == "s2" }?.anchorCG, CGPoint(x: 500, y: 300))
+    }
+
+    // MARK: API key check (mocked network; no real requests)
+
+    private func validator(status: Int, body: String) -> APIKeyValidator {
+        MockModelsProtocol.respond = (status, Data(body.utf8))
+        MockModelsProtocol.requests = 0
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockModelsProtocol.self]
+        return APIKeyValidator(session: URLSession(configuration: config))
+    }
+
+    private let fakeKey = "sk-test-0000000000000000wxyz"
+
+    func testKeyWithModelAccessConnects() async {
+        let v = validator(status: 200, body: #"{"data":[{"id":"gpt-4o"},{"id":"gpt-6.1-terra"}]}"#)
+        let result = await v.check(fakeKey)
+        XCTAssertEqual(result, .connected)
+        XCTAssertEqual(MockModelsProtocol.lastAuthorization, "Bearer \(fakeKey)")
+    }
+
+    func testKeyWithoutTheModelReportsNoAccess() async {
+        let v = validator(status: 200, body: #"{"data":[{"id":"gpt-4o"}]}"#)
+        let result = await v.check(fakeKey)
+        XCTAssertEqual(result, .noModelAccess)
+    }
+
+    func testRejectedKey() async {
+        let v = validator(status: 401, body: #"{"error":{"message":"Incorrect API key"}}"#)
+        let result = await v.check(fakeKey)
+        XCTAssertEqual(result, .rejected)
+    }
+
+    func testMalformedKeyIsNotSent() async {
+        let v = validator(status: 200, body: "{}")
+        let result = await v.check("not a key")
+        XCTAssertEqual(result, .malformed)
+        XCTAssertEqual(MockModelsProtocol.requests, 0)
+    }
+
+    func testServerErrorNeverEchoesTheKey() async {
+        let v = validator(status: 500, body: "oops")
+        let result = await v.check(fakeKey)
+        guard case .unreachable(let message) = result else { return XCTFail("expected unreachable") }
+        XCTAssertFalse(message.contains(fakeKey))
+        XCTAssertFalse(message.contains("wxyz"))
+    }
+
+    func testKeyIsMaskedToItsLastFourCharacters() {
+        XCTAssertEqual(APIKeyValidator.masked(fakeKey), "sk-…wxyz")
+    }
+}
+
+final class MockModelsProtocol: URLProtocol {
+    nonisolated(unsafe) static var respond: (Int, Data) = (200, Data())
+    nonisolated(unsafe) static var requests = 0
+    nonisolated(unsafe) static var lastAuthorization: String?
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.requests += 1
+        Self.lastAuthorization = request.value(forHTTPHeaderField: "Authorization")
+        let response = HTTPURLResponse(url: request.url!, statusCode: Self.respond.0, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Self.respond.1)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}

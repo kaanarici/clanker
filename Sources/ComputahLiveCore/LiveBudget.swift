@@ -1,0 +1,74 @@
+import Foundation
+
+/// Persistent USD spend cap for live API runs. Cost is computed from `usage` on completed responses.
+public final class LiveBudget: @unchecked Sendable {
+    public struct Rates: Sendable {
+        public let input: Double, cachedInput: Double, output: Double
+        public var audioInput: Double = 0, imageInput: Double = 0
+    }
+
+    private let fileURL: URL
+    private let lock = NSLock()
+    private var spent: Double
+    private var cap: Double
+    /// Called with the new total after each recorded response (on the socket's thread).
+    public var onChange: (@Sendable (Double) -> Void)?
+
+    /// Spending stops once the total reaches this many US dollars (the user's setting).
+    public var capUSD: Double {
+        get { lock.withLock { cap } }
+        set { lock.withLock { cap = max(0, newValue) } }
+    }
+
+    public init(capUSD: Double, fileURL: URL = LiveBudget.defaultFileURL) {
+        self.cap = max(0, capUSD)
+        self.fileURL = fileURL
+        let data = try? Data(contentsOf: fileURL)
+        spent = data.flatMap { try? JSONDecoder().decode([String: Double].self, from: $0)["spent_usd"] } ?? 0
+    }
+
+    public static var defaultFileURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/ComputahLive/spend.json")
+    }
+
+    public var spentUSD: Double { lock.withLock { spent } }
+    public var allowsMore: Bool { lock.withLock { spent < cap } }
+
+    /// Per-million-token USD rates. Fast doubles Standard.
+    public static func rates(model: String, tier: ModelSpeedTier) -> Rates {
+        if model.contains("realtime") {
+            return Rates(input: 4.0, cachedInput: 0.40, output: 24.0, audioInput: 32.0, imageInput: 5.0)
+        }
+        let base: Rates = model.contains("terra")
+            ? Rates(input: 1.0, cachedInput: 0.05, output: 5.0)
+            : Rates(input: 2.0, cachedInput: 0.10, output: 10.0)
+        let m: Double = tier == .fast ? 2 : 1
+        return Rates(input: base.input * m, cachedInput: base.cachedInput * m, output: base.output * m)
+    }
+
+    @discardableResult
+    public func record(usage: [String: Any], model: String, tier: ModelSpeedTier) -> Double {
+        let input = (usage["input_tokens"] as? Int) ?? 0
+        let details = usage["input_tokens_details"] as? [String: Any]
+        let cached = (details?["cached_tokens"] as? Int) ?? 0
+        let output = (usage["output_tokens"] as? Int) ?? 0
+        let r = Self.rates(model: model, tier: tier)
+        // Realtime splits fresh input into audio and image tokens; priced as fresh (cache hits cost far less).
+        let audio = r.audioInput > 0 ? (details?["audio_tokens"] as? Int) ?? 0 : 0
+        let image = r.imageInput > 0 ? (details?["image_tokens"] as? Int) ?? 0 : 0
+        // Cache writes bill at 1.25× input (30-minute lifetime).
+        let writes = (details?["cache_write_tokens"] as? Int) ?? 0
+        let text = max(0, input - cached - writes - audio - image)
+        let cost = (Double(text) * r.input + Double(writes) * r.input * 1.25 + Double(cached) * r.cachedInput
+                    + Double(audio) * r.audioInput + Double(image) * r.imageInput + Double(output) * r.output) / 1_000_000
+        let total = lock.withLock { () -> Double in
+            spent += cost
+            try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? JSONEncoder().encode(["spent_usd": spent]).write(to: fileURL)
+            return spent
+        }
+        onChange?(total)
+        return cost
+    }
+}
