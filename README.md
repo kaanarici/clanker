@@ -1,42 +1,46 @@
 <div align="center">
 
-<img src="docs/images/icon.png" width="112" alt="">
+<img src="docs/images/icon.png" width="112" alt="Computah Live icon">
 
 # Computah Live
 
-Talk to your Mac. It looks at your screen, points things out, and clicks and types for you.
+A native macOS screen companion you can talk to. Ask a question and it points things out right on your screen, or ask it to do something and it clicks and types in the background without taking over your mouse.
 
 [![CI](https://github.com/kaanarici/computah-live/actions/workflows/ci.yml/badge.svg)](https://github.com/kaanarici/computah-live/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![macOS 26+](https://img.shields.io/badge/macOS-26%2B-black.svg)
 
-<img src="docs/images/hero.png" width="760" alt="Computah Live circling a spot, labelling it and drawing an arrow">
+<br>
+
+<img src="docs/images/hero.png" width="800" alt="Computah Live circling the Export button in Keynote, labeling it, and floating above the Dock">
 
 </div>
 
-## Why this exists
+## About
 
-OpenAI built Skydive, a screen companion inside the ChatGPT app. You talk, and it sees your screen and works alongside you. Computah Live is an open-source attempt at the same idea, built only on the public OpenAI API.
+Computah Live is an open-source attempt at recreating the idea behind OpenAI's Skydive using only the public OpenAI API.
 
-It isn't reverse-engineered and doesn't use Skydive's code or model. Skydive runs on its own model, built on GPT-6.1 Terra for this job, and it's a lot faster than anything you can call through the API today. This is the closest we could get with parts anyone can use:
+This isn't a reverse engineering of Skydive, and it doesn't use any of its code, assets, or model. Skydive runs on its own dedicated model built on GPT-6.1 Terra and is noticeably faster. Computah Live approximates that loop with off-the-shelf APIs and a native macOS driver:
 
-- GPT-Live-Transcribe hears you.
-- GPT-6.1 Terra looks at a screenshot of your screen and decides what to do.
-- [computah](https://github.com/kaanarici/computah), our computer-use driver, does the clicking and typing.
+- **Voice:** `gpt-live-transcribe` streams speech to text over WebSockets (with an optional `gpt-realtime-2.1` native audio mode).
+- **Vision and planning:** `gpt-6.1-terra` receives screenshots of the active display along with a map of your displays and windows, then decides whether to annotate the screen or take action.
+- **Execution:** [`computah`](https://github.com/kaanarici/computah), a Rust computer-use driver, carries out clicks, typing, scrolling, and keystrokes.
 
-From the end of your sentence to the first action takes about two seconds. Most of that is the model.
+End-to-end latency from finishing a sentence to the first on-screen action is around two seconds, most of which is waiting on the API.
 
-## How it acts
+## Powered by `computah`
 
-Many computer-use agents move your real mouse. Computah Live hands each action to computah instead, which talks to the app through macOS Accessibility. Your pointer stays where it is and you can keep working. It only takes over the screen for a moment for things like Spotlight.
+Instead of hijacking your cursor and warping it across the screen, Computah Live delegates actions to [`computah`](https://github.com/kaanarici/computah) (bundled in `driver/`). `computah` talks to macOS apps directly through Accessibility, so your real mouse stays yours while it works in the background. It only briefly takes focus for system surfaces like Spotlight.
 
-computah also refuses on its own: password managers, login screens, system prompts and password fields are off limits whatever the model asks. If a window moved since the last screenshot, it refuses the action instead of clicking in the wrong place.
+`computah` also enforces a few guardrails on its own:
 
-Your mouse and keyboard always win. Grab the mouse and it pauses; press Esc and it stops.
+- **Hard-blocked targets:** password managers, password fields, login screens, and system security prompts are refused by the driver no matter what the model asks for.
+- **Stale-context checks:** if a window moves or changes after the last screenshot, the action is rejected instead of clicking the wrong spot.
+- **Instant override:** touch your mouse or keyboard to pause, or press `Esc` to stop immediately.
 
-## Install
+## Getting started
 
-You need a Mac on macOS 26, Xcode 26, Rust, and an OpenAI API key.
+Requires **macOS 26+**, **Xcode 26**, **Rust**, and an **OpenAI API key**.
 
 ```bash
 git clone https://github.com/kaanarici/computah-live.git
@@ -45,26 +49,26 @@ scripts/bundle.sh
 open build/ComputahLive.app
 ```
 
-The first launch asks for your key and three permissions: Screen Recording to see, Accessibility to act, and the microphone to hear you. Each one ticks off as soon as you allow it.
+On first launch, Computah Live walks you through adding your API key and granting three macOS permissions: **Screen Recording** (to see your display), **Accessibility** (to interact with apps), and **Microphone** (for voice).
 
-Without a key it opens in practice mode, which runs a scripted demo and sends nothing anywhere.
+No API key handy? Skip the key step to run in **practice mode**, which plays a scripted local demo and makes zero network requests.
 
 ## Privacy and cost
 
-While you use it, Computah Live sends OpenAI a screenshot of the display it's working on, a short list of your open windows, and what you said or typed. When voice is on, your microphone audio goes to OpenAI for transcription. Nothing else leaves your Mac, and there's no analytics.
+While a session is active, Computah Live sends OpenAI a screenshot of the target display, a list of open windows and displays, and your spoken or typed request (plus microphone audio when voice is enabled). Nothing else leaves your Mac, and there is no analytics or telemetry.
 
-You pay OpenAI for what it sends. A simple task of a step or two cost us one to three cents. It stops at a spending limit you choose, $30 by default.
+Local logs at `~/Library/Logs/ComputahLive/live.log` record timings and status codes only, never prompts or screenshots.
 
-The log at `~/Library/Logs/ComputahLive/live.log` keeps timings and result codes, never your words or screenshots.
+You pay OpenAI directly through your own API key. Short 1 to 2 step tasks typically cost $0.01 to $0.03, and a built-in spend cap ($30 by default, configurable in Settings) stops requests once reached.
 
-## If something goes wrong
+## Troubleshooting
 
-- It can't see the screen: allow Screen Recording in System Settings, then reopen the app.
-- It can't click or type: allow Accessibility. If it's already on, switch it off and on again, since a rebuild can make macOS forget it.
-- Your key was rejected: check it on your OpenAI account and enter it again.
+- **Can't see the screen:** allow Screen Recording in System Settings, then relaunch the app.
+- **Can't click or type:** enable Accessibility in System Settings. After a fresh local rebuild, macOS sometimes keeps a stale permission entry, so toggling Accessibility off and back on usually fixes it.
+- **API key rejected:** verify the key has active billing in your OpenAI dashboard and re-enter it in Settings.
 
-## Contributing
+## Contributing and license
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Security reports go through [SECURITY.md](SECURITY.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development notes and [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
 
-MIT licensed.
+Released under the [MIT License](LICENSE).
