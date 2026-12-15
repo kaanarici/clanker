@@ -29,8 +29,8 @@ struct EmptyDockIconArt: View {
     /// The flying orb leaves the tile at exactly this size.
     static let orbFraction: CGFloat = 561.0 / 1024.0
     static let orbDiameter: CGFloat = 512 * orbFraction
-    /// The well is 8% wider than the orb, so a thin ring of it shows round the orb.
-    static let wellDiameter: CGFloat = orbDiameter * 1.08
+    /// The well is about 3.5% wider than the orb: a thin, just-visible rim round it.
+    static let wellDiameter: CGFloat = orbDiameter * 1.035
     var running = false
     var glyph = true
 

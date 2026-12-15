@@ -62,7 +62,7 @@
           "name": "Well shading",
           "glass": false,
           "position": {
-            "scale": 0.8,
+            "scale": 0.765,
             "translation-in-points": [
               0,
               -8
@@ -87,7 +87,7 @@
           "name": "Well",
           "glass": false,
           "position": {
-            "scale": 0.8,
+            "scale": 0.765,
             "translation-in-points": [
               0,
               -8
