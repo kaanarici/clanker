@@ -49,8 +49,9 @@ public final class ComposerPanelController: NSObject {
 
     static let panelSize = CGSize(width: 480, height: 340)
     private let size = ComposerPanelController.panelSize
-    /// Distance from the panel top to the composer capsule's centre (dock view top padding + half height).
-    private let capsuleCenterFromTop: CGFloat = 43
+    /// Distance from the panel top to the orb's centre (dock view top padding + half the orb): the
+    /// orb rides the flight path out of the Dock tile's centre.
+    private let capsuleCenterFromTop: CGFloat = 18 + 29
     private var openOrigin: CGPoint = .zero
     private var dockPoint: CGPoint?
     private var enterKeyObserver: NSObjectProtocol?
@@ -295,7 +296,7 @@ public final class ComposerPanelController: NSObject {
     /// The visible composer region inside the panel: the top band holding the capsule or orb + pill,
     /// plus a little margin so the corner × stays reachable.
     nonisolated static func hoverZone(panelFrame f: CGRect) -> CGRect {
-        CGRect(x: f.midX - 190, y: f.maxY - 118, width: 380, height: 118)
+        CGRect(x: f.midX - 190, y: f.maxY - 140, width: 380, height: 140)
     }
 
     /// Hit-tests teammate marbles (and an already-open helper's glass tag + ×) in AppKit screen
@@ -497,7 +498,7 @@ public final class ComposerPanelController: NSObject {
     private func isOverComposer(_ location: CGPoint) -> Bool {
         guard let panel, panel.isVisible, flight.progress > 0.9 else { return false }
         let f = panel.frame
-        return CGRect(x: f.midX - 180, y: f.maxY - 80, width: 360, height: 80).contains(location)
+        return CGRect(x: f.midX - 180, y: f.maxY - 140, width: 360, height: 140).contains(location)
     }
 
     private func isOverDockTile(_ location: CGPoint) -> Bool {
@@ -726,12 +727,6 @@ public struct ComposerDockView: View {
         self.onHide = onHide
     }
 
-    /// Glass contents fade in only as the capsule arrives (and out as it leaves).
-    private var materialize: Double {
-        let t = min(1, max(0, (flight.progress - 0.7) / 0.3))
-        return Double(t * t * (3 - 2 * t))
-    }
-
     private var mode: Mode {
         // While Settings is open the composer holds still, so clicking a control can't fold it away.
         if let held = modeWhileSettings { return held }
@@ -748,29 +743,36 @@ public struct ComposerDockView: View {
             // No glass container: the shell morphs on its own, and the orb must stay a separate
             // piece of glass in front of the pill rather than fusing with it.
             Group {
-                VStack(spacing: mode == .expanded ? 8 : -6) {
-                    // One piece of glass: the orb stretches into the capsule and back.
+                VStack(spacing: mode == .expanded ? 6 : -6) {
+                    // The orb is always the orb: it flies out of the Dock, lands, and stays. The pill, or
+                    // the field while typing, slides out from under it.
                     // Helpers rest beside it as marbles: an overlay, so the orb never moves off the pill's centre.
                     morphingShell
                         .overlay {
-                            if mode != .expanded {
-                                TeammateMarbles(
-                                    helpers: helpers,
-                                    animated: !isStaticSnapshot && !controller.effectiveReduceMotion,
-                                    externalHover: flight.hoveredHelperID,
-                                    useExternalHover: flight.pollsMarbleHover && previewHover == nil,
-                                    initialHover: previewHover
-                                ) { id in
-                                    controller.stopHelper(id: id)
-                                }
+                            TeammateMarbles(
+                                helpers: helpers,
+                                animated: !isStaticSnapshot && !controller.effectiveReduceMotion,
+                                externalHover: flight.hoveredHelperID,
+                                useExternalHover: flight.pollsMarbleHover && previewHover == nil,
+                                initialHover: previewHover
+                            ) { id in
+                                controller.stopHelper(id: id)
                             }
                         }
-                        // Out of the Dock, the orb starts small and soft and blooms to full size,
-                        // overshooting a touch as the flight spring settles.
+                        // Out of the Dock the orb leaves at the icon's size and swells to full size at once,
+                        // then flies at full size, overshooting a touch as the flight spring settles.
                         .scaleEffect(orbFlightScale, anchor: .center)
-                        .blur(radius: orbFlightBlur)
                         .zIndex(1)
                     if mode == .expanded {
+                        composerCapsule
+                            .modifier(Emerge(scale: 0.85 + 0.15 * pillArrival, blur: 6 * (1 - pillArrival),
+                                             offsetY: -14 * (1 - pillArrival), anchor: .top, opacity: Double(pillArrival)))
+                            .transition(.asymmetric(
+                                insertion: .modifier(active: Emerge(scale: 0.85, blur: 6, offsetY: -14, anchor: .top), identity: Emerge.identity)
+                                    .animation(.spring(response: 0.42, dampingFraction: 0.8)),
+                                removal: .modifier(active: Emerge(scale: 0.9, blur: 6, offsetY: -10, anchor: .top), identity: Emerge.identity)
+                                    .animation(.easeIn(duration: 0.12))
+                            ))
                         if controller.isSessionRunning && flight.progress > 0.9 { statusPill }
                     } else {
                         dockedPill
@@ -788,7 +790,8 @@ public struct ComposerDockView: View {
                     }
                 }
             }
-            .blur(radius: min(5, abs(flight.velocity) * 0.8))
+            // A whisper of motion blur at top speed; the orb stays crisp enough to read as the orb.
+            .blur(radius: min(1.5, abs(flight.velocity) * 0.25))
             .opacity(flight.inPlace ? Double(min(1, max(0, flight.progress))) : Double(min(1, max(0, flight.progress) / 0.03)))
             .contextMenu {
                 Button("Settings…") { showSettingsPopover = true }
@@ -832,9 +835,8 @@ public struct ComposerDockView: View {
                     SettingsPopover(controller: controller)
                 }
         }
-        .onChange(of: mode, initial: true) { _, m in
-            if !isStaticSnapshot { cursorHome.orbVisible = m != .expanded }
-        }
+        // The orb never leaves the composer now, so the cursor always has its home to rest in.
+        .onAppear { if !isStaticSnapshot { cursorHome.orbVisible = true } }
         // A request that couldn't be sent comes back to the field, ready to edit and send again.
         .onChange(of: controller.unsentText) { _, text in
             guard let text, !text.isEmpty else { return }
@@ -869,49 +871,39 @@ public struct ComposerDockView: View {
     /// also resizes from a small blob.
     private var isOpen: Bool { mode == .expanded }
 
-    /// Orb size along the Dock flight: the icon's orb at the tile, full on arrival, a few percent
-    /// over on the spring's overshoot.
+    /// Orb size along the Dock flight: the icon's orb at the tile, swelling to full size in the first
+    /// stretch out of the Dock so it travels at full size, a few percent over on the spring's overshoot.
+    /// Flying home it keeps full size until the last stretch, then shrinks into the icon's well.
     private var orbFlightScale: CGFloat {
         if flight.inPlace { return 0.9 + 0.1 * min(1, max(0, flight.progress)) }
-        let s0 = flight.startScale
-        return s0 + (1 - s0) * min(1.08, max(0, flight.progress))
+        return Self.orbScale(progress: flight.progress, startScale: flight.startScale)
     }
 
-    /// Sharp as it lifts out of the icon and as it lands; a touch soft in between.
-    private var orbFlightBlur: CGFloat {
-        if flight.inPlace { return 0 }
-        return 2.5 * sin(.pi * min(1, max(0, flight.progress)))
+    static func orbScale(progress p: CGFloat, startScale s0: CGFloat) -> CGFloat {
+        let g = min(1, max(0, p / 0.22))
+        let swell = 1 - pow(1 - g, 3)
+        return (s0 + (1 - s0) * swell) * (1 + min(0.06, max(0, p - 1)))
     }
 
-    /// 0 until the orb is nearly home, then eases to 1; drives the pill sliding out from under it.
+    /// 0 until the orb is nearly home, then eases to 1; drives the pill or field sliding out from under it.
     private var pillArrival: CGFloat {
         let t = min(1, max(0, (flight.progress - 0.85) / 0.15))
         return t * t * (3 - 2 * t)
     }
 
-    /// The Dock flight is always the orb: it lifts out of the icon, flies up, and only near arrival
-    /// stretches into the capsule (0 while flying, 1 open, a touch over on the spring's overshoot).
-    private var flightUnfold: CGFloat {
-        if flight.inPlace { return 1 }
-        let t = min(1.06, max(0, (flight.progress - 0.72) / 0.28))
-        return t < 1 ? t * t * (3 - 2 * t) : t
-    }
-
-    private var shellSize: CGSize {
-        guard isOpen else { return CGSize(width: 58, height: 58) }
-        let u = flightUnfold
-        return CGSize(width: 58 + 282 * u, height: 58 - 8 * min(1, u))
-    }
 
     /// The focus ring: shown only while the field really has the keyboard.
     private var showsHalo: Bool { isOpen && (isStaticSnapshot ? isEditingPrompt : fieldFocused) }
 
-    private var shellComposerLayer: some View {
+    /// The field, as its own capsule of glass that slides out from under the orb while typing.
+    private var composerCapsule: some View {
         composerContents
             .frame(width: 340, height: 50)
-            .opacity(isOpen ? materialize : 0)
-            .blur(radius: isOpen ? 0 : 10)
-            .scaleEffect(isOpen ? 1 : 0.6)
+            .liveGlass(Capsule(), interactive: true, id: "composer", in: glassNS)
+            .background { shellHalo }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Composer")
+            .hoverClose(enabled: onHide != nil, hovering: flight.hovering) { onHide?() }
     }
 
     private var shellOrbLayer: some View {
@@ -934,11 +926,6 @@ public struct ComposerDockView: View {
         }
         .saturation(muted ? 0.25 : 1)
         .opacity(muted ? 0.75 : 1)
-        // Open, the orb melts into the capsule as it stretches; in flight it is the orb itself.
-        .opacity(isOpen ? Double(1 - min(1, flightUnfold)) : 1)
-        .blur(radius: isOpen ? 12 * min(1, flightUnfold) : 0)
-        .scaleEffect(isOpen ? 1 + 0.5 * min(1, flightUnfold) : 1)
-        .allowsHitTesting(!isOpen)
     }
 
     private var shellHalo: some View {
@@ -946,28 +933,23 @@ public struct ComposerDockView: View {
             .strokeBorder(haloColor.opacity(0.8), lineWidth: 2)
             .padding(-3)
             .shadow(color: haloColor.opacity(0.35), radius: 4)
-            .opacity(showsHalo ? materialize : 0)
+            .opacity(showsHalo ? 1 : 0)
             .scaleEffect(showsHalo ? 1 : 0.97)
     }
 
+    /// The orb: one piece of glass that flies out of the Dock and stays. Tapping it opens the field.
     private var morphingShell: some View {
-        ZStack {
-            shellComposerLayer
-            shellOrbLayer
-        }
-        .frame(width: shellSize.width, height: shellSize.height)
-        .clipShape(Capsule())
-        .contentShape(Capsule())
-        // Tap-to-expand exists only while folded, so it can never sit over the open composer's Stop.
-        .gesture(TapGesture().onEnded { expand() }, isEnabled: !isOpen)
-        .accessibilityElement(children: isOpen ? .contain : .ignore)
-        .accessibilityLabel(isOpen ? "Composer" : "Computah")
-        .accessibilityHint(isOpen ? "" : "Opens the composer")
-        .accessibilityAddTraits(isOpen ? [] : .isButton)
-        .accessibilityAction { if !isOpen { expand() } }
-        .liveGlass(Capsule(), interactive: true, id: "composer", in: glassNS)
-        .background { shellHalo }
-        .hoverClose(enabled: isOpen && onHide != nil, hovering: flight.hovering) { onHide?() }
+        shellOrbLayer
+            .frame(width: 58, height: 58)
+            .clipShape(Circle())
+            .contentShape(Circle())
+            .gesture(TapGesture().onEnded { expand() })
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Computah")
+            .accessibilityHint("Opens the composer")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { expand() }
+            .liveGlass(Circle(), interactive: true, id: "orb", in: glassNS)
     }
 
     private var composerContents: some View {

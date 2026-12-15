@@ -584,7 +584,8 @@ final class DesignTests: XCTestCase {
     func testHoverZoneCoversTheComposerAtTheTopOfThePanel() {
         let panel = CGRect(x: 100, y: 500, width: 480, height: 340)
         let zone = ComposerPanelController.hoverZone(panelFrame: panel)
-        XCTAssertTrue(zone.contains(CGPoint(x: panel.midX, y: panel.maxY - 18 - 25)))   // capsule centre
+        XCTAssertTrue(zone.contains(CGPoint(x: panel.midX, y: panel.maxY - 18 - 29)))   // orb centre
+        XCTAssertTrue(zone.contains(CGPoint(x: panel.midX + 150, y: panel.maxY - 18 - 58 - 6 - 25)))   // field, under the orb
         XCTAssertFalse(zone.contains(CGPoint(x: panel.midX, y: panel.minY + 20)))         // empty lower panel
     }
 

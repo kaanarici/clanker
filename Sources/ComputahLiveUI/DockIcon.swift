@@ -144,8 +144,9 @@ enum DockIcon {
             return
         }
         let glass = image(.glass, style)
-        // Landing is quick (the orb is already there); leaving and state changes take a breath.
-        let duration = state == .home ? 0.24 : 0.4
+        // The orb physically lifts out and drops in, so leaving and landing are near-instant (never two
+        // orbs at once); only the chevron giving way to the stop square takes a breath.
+        let duration = state == .home || previous.state == .home ? 0.12 : 0.4
         let start = CACurrentMediaTime()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { t in
             MainActor.assumeIsolated {
