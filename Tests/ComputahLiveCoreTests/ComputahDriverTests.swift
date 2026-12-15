@@ -524,6 +524,11 @@ final class ComputahDriverTests: XCTestCase {
             scale: 0.5
         )
         let (ctrl, adapter, mockWS) = try await liveController(driver, composer: 2)
+        // Fixed names: the real machine's displays (which may mirror these ids) must not leak in.
+        ctrl.displayDescriptorsOverride = [
+            ComputahDisplayDescriptor(info: ComputahDisplayInfo(displayID: 1, bounds: ComputahRect(x: 0, y: 0, width: 1728, height: 1117), scale: 2, isMain: true), name: "Laptop"),
+            ComputahDisplayDescriptor(info: ComputahDisplayInfo(displayID: 2, bounds: ComputahRect(x: -1440, y: 0, width: 1440, height: 900), scale: 2, isMain: false), name: "Left")
+        ]
 
         ctrl.submitOrSteerPrompt("Click Bold")
         await waitForTurn(mockWS)
