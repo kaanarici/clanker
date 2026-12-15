@@ -62,18 +62,23 @@ struct FrostSpotlightLayer: View {
                         )
                     }
 
-                    // Veil over the blur: a pearl wash on light screens, a smoked one on dark screens,
-                    // so the clear aperture pops without the whole display washing to grey.
+                    // Veil over the blur: punch out the true union of every aperture with destinationOut
+                    // so overlapping frost spotlights stay crystal clear instead of inverting back to tinted.
                     Canvas { ctx, canvasSize in
                         guard maxE > 0.01 else { return }
-                        var cutout = Path(CGRect(origin: .zero, size: canvasSize))
-                        for h in holes {
-                            cutout.addRoundedRect(in: h.rect, cornerSize: CGSize(width: h.radius, height: h.radius), style: .continuous)
-                        }
                         let veil = dark
                             ? Color(red: 0.02, green: 0.03, blue: 0.06).opacity((staticRender ? 0.52 : 0.30) * maxE)
                             : Color(red: 0.95, green: 0.96, blue: 0.99).opacity((staticRender ? 0.56 : 0.30) * maxE)
-                        ctx.fill(cutout, with: .color(veil), style: FillStyle(eoFill: true))
+                        ctx.drawLayer { layer in
+                            layer.fill(Path(CGRect(origin: .zero, size: canvasSize)), with: .color(veil))
+                            layer.blendMode = .destinationOut
+                            for h in holes {
+                                layer.fill(
+                                    Path(roundedRect: h.rect, cornerRadius: h.radius, style: .continuous),
+                                    with: .color(.black)
+                                )
+                            }
+                        }
                     }
 
                     // Glass rim around each clear aperture: a specular top edge fading into the accent,
@@ -117,15 +122,17 @@ private struct BehindWindowFrostBackdrop: NSViewRepresentable {
     }
 }
 
-private final class MaskedFrostEffectView: NSVisualEffectView {
+final class MaskedFrostEffectView: NSVisualEffectView {
     private var lastKey: [CGFloat] = []
     private var holes: [(rect: CGRect, radius: CGFloat)] = []
+    private var requestedOpacity: CGFloat = 0
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         material = .fullScreenUI
         blendingMode = .behindWindow
         state = .active
+        alphaValue = 0
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -134,27 +141,38 @@ private final class MaskedFrostEffectView: NSVisualEffectView {
 
     override func layout() {
         super.layout()
-        update(holes: holes, opacity: Double(alphaValue))
+        update(holes: holes, opacity: Double(requestedOpacity))
     }
 
     func update(holes: [(rect: CGRect, radius: CGFloat)], opacity: Double) {
         self.holes = holes
-        alphaValue = CGFloat(min(1, max(0, opacity)))
-        let size = bounds.size
-        guard size.width > 1, size.height > 1 else { return }
-        let key = [size.width, size.height] + holes.flatMap { [$0.rect.minX, $0.rect.minY, $0.rect.width, $0.rect.height, $0.radius] }
-        guard key != lastKey else { return }
-        lastKey = key
-        maskImage = NSImage(size: size, flipped: true) { rect in
-            NSColor.black.setFill()
-            rect.fill()
-            NSGraphicsContext.current?.compositingOperation = .clear
-            for h in holes {
-                let r = min(h.radius, min(h.rect.width, h.rect.height) / 2)
-                NSBezierPath(roundedRect: h.rect, xRadius: r, yRadius: r).fill()
-            }
-            return true
+        let clamped = CGFloat(min(1, max(0, opacity)))
+        requestedOpacity = clamped
+        guard clamped > 0.001 else {
+            alphaValue = 0
+            return
         }
+        let size = bounds.size
+        guard size.width > 1, size.height > 1 else {
+            // Never reveal an unmasked blur before the first layout gives valid bounds.
+            alphaValue = 0
+            return
+        }
+        let key = [size.width, size.height] + holes.flatMap { [$0.rect.minX, $0.rect.minY, $0.rect.width, $0.rect.height, $0.radius] }
+        if key != lastKey || maskImage == nil {
+            lastKey = key
+            maskImage = NSImage(size: size, flipped: true) { rect in
+                NSColor.black.setFill()
+                rect.fill()
+                NSGraphicsContext.current?.compositingOperation = .clear
+                for h in holes {
+                    let r = min(h.radius, min(h.rect.width, h.rect.height) / 2)
+                    NSBezierPath(roundedRect: h.rect, xRadius: r, yRadius: r).fill()
+                }
+                return true
+            }
+        }
+        alphaValue = clamped
     }
 }
 
@@ -168,6 +186,7 @@ enum HelperShardsRenderer {
         canvas: CGSize,
         toLocal: (CGPoint) -> CGPoint,
         avoiding labels: [CGRect] = [],
+        reduceMotion: Bool = false,
         context: inout GraphicsContext
     ) {
         let bounds = CGRect(origin: .zero, size: canvas).insetBy(dx: -80, dy: -80)
@@ -194,8 +213,13 @@ enum HelperShardsRenderer {
             let returnFade = helper.returningToOrb
                 ? max(0, 1 - ((helper.returnStartedAtSec.map { now - $0 } ?? 0) / 0.26))
                 : 1.0
-            let flick = 1 + 2.2 * pow(spawnPop - 1, 3) + 1.2 * pow(spawnPop - 1, 2)
-            let scale = (0.4 + 0.6 * flick) * (0.35 + 0.65 * returnFade * returnFade)
+            let scale: Double
+            if reduceMotion {
+                scale = 1.0
+            } else {
+                let flick = 1 + 2.2 * pow(spawnPop - 1, 3) + 1.2 * pow(spawnPop - 1, 2)
+                scale = (0.4 + 0.6 * flick) * (0.35 + 0.65 * returnFade * returnFade)
+            }
 
             context.drawLayer { layer in
                 layer.opacity = returnFade
@@ -268,19 +292,37 @@ enum HelperShardsRenderer {
         }
     }
 
-    /// Below-right of the tip by default; otherwise the first of below-left, above-right, above-left
-    /// that keeps clear of labels and other tags (with a little air), clamped on screen.
+    /// Below-right of the tip by default; otherwise steps clear of labels, confirms, and other tags
+    /// (first trying nearby corners, then stepping just outside any blocking rect), clamped on screen.
     static func tagOrigin(size: CGSize, cursor c: CGPoint, canvas: CGSize, taken: [CGRect]) -> CGPoint {
-        let candidates = [
+        func clamp(_ p: CGPoint) -> CGPoint {
+            CGPoint(x: min(max(8, p.x), max(8, canvas.width - size.width - 8)),
+                    y: min(max(8, p.y), max(8, canvas.height - size.height - 8)))
+        }
+        func clear(_ p: CGPoint) -> Bool {
+            let r = CGRect(origin: p, size: size).insetBy(dx: -6, dy: -4)
+            return !taken.contains { $0.intersects(r) }
+        }
+        let primary = [
             CGPoint(x: c.x + 12, y: c.y + 22),
             CGPoint(x: c.x - size.width - 4, y: c.y + 22),
             CGPoint(x: c.x + 12, y: c.y - size.height - 8),
             CGPoint(x: c.x - size.width - 4, y: c.y - size.height - 8)
-        ].map { CGPoint(x: min(max(8, $0.x), canvas.width - size.width - 8),
-                        y: min(max(8, $0.y), canvas.height - size.height - 8)) }
-        return candidates.first { p in
-            let r = CGRect(origin: p, size: size).insetBy(dx: -6, dy: -4)
-            return !taken.contains { $0.intersects(r) }
-        } ?? candidates[0]
+        ].map(clamp)
+        if let hit = primary.first(where: clear) { return hit }
+
+        // Cursor sits inside a larger obstacle (e.g. confirm well + hint): step cleanly outside its union.
+        let blocking = taken.filter { $0.intersects(CGRect(origin: primary[0], size: size).insetBy(dx: -40, dy: -40)) }
+        if let first = blocking.first {
+            let hull = blocking.dropFirst().reduce(first) { $0.union($1) }
+            let outside = [
+                CGPoint(x: c.x - size.width / 2, y: hull.minY - size.height - 10),
+                CGPoint(x: hull.maxX + 10, y: c.y - size.height / 2),
+                CGPoint(x: hull.minX - size.width - 10, y: c.y - size.height / 2),
+                CGPoint(x: c.x - size.width / 2, y: hull.maxY + 10)
+            ].map(clamp)
+            if let hit = outside.first(where: clear) { return hit }
+        }
+        return primary[0]
     }
 }

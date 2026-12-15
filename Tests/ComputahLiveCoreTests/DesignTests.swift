@@ -72,6 +72,108 @@ final class DesignTests: XCTestCase {
         }
     }
 
+    /// Frost backdrop never reveals an unmasked blur before its first layout gives valid bounds.
+    @MainActor
+    func testMaskedFrostEffectViewNeverFlashesBeforeLayout() {
+        let view = MaskedFrostEffectView(frame: .zero)
+        XCTAssertEqual(view.alphaValue, 0)
+        XCTAssertNil(view.maskImage)
+
+        let hole = (rect: CGRect(x: 100, y: 80, width: 200, height: 120), radius: CGFloat(16))
+        view.update(holes: [hole], opacity: 1.0)
+        XCTAssertEqual(view.alphaValue, 0, "must stay invisible until bounds are laid out")
+        XCTAssertNil(view.maskImage)
+
+        view.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        view.layout()
+        XCTAssertNotNil(view.maskImage)
+        XCTAssertEqual(view.alphaValue, 1.0, accuracy: 0.001)
+
+        view.update(holes: [hole], opacity: 0.0)
+        XCTAssertEqual(view.alphaValue, 0.0, accuracy: 0.001)
+    }
+
+    /// Polled marble hover hits each marble in AppKit coordinates and stays open while moving onto its tag + ×.
+    func testTeammateMarblePolledHoverIncludesExpandedTag() {
+        let panelFrame = CGRect(x: 500, y: 600, width: 480, height: 340)
+        let helpers = [
+            HelperSummary(id: "h1", name: "Pricing", task: "Check pricing", color: .teal, phase: .acting),
+            HelperSummary(id: "h2", name: "Docs", task: "Read docs", color: .amber, phase: .thinking),
+        ]
+        let orbCenter = CGPoint(x: panelFrame.midX, y: panelFrame.maxY - 18 - 29)
+        let o0 = TeammateSlots.offset(index: 0, count: 2)
+        let o1 = TeammateSlots.offset(index: 1, count: 2)
+        let m0 = CGPoint(x: orbCenter.x + o0.dx, y: orbCenter.y - o0.dy)
+        let m1 = CGPoint(x: orbCenter.x + o1.dx, y: orbCenter.y - o1.dy)
+
+        XCTAssertEqual(ComposerPanelController.hoveredHelperID(mouseLocation: m0, panelFrame: panelFrame, helpers: helpers, currentHoveredID: nil), "h1")
+        XCTAssertEqual(ComposerPanelController.hoveredHelperID(mouseLocation: m1, panelFrame: panelFrame, helpers: helpers, currentHoveredID: nil), "h2")
+
+        // Moving right onto h1's expanded tag keeps h1 open, while hovering the same spot cold returns nil.
+        let onTag = CGPoint(x: m0.x + 60, y: m0.y)
+        XCTAssertNil(ComposerPanelController.hoveredHelperID(mouseLocation: onTag, panelFrame: panelFrame, helpers: helpers, currentHoveredID: nil))
+        XCTAssertEqual(ComposerPanelController.hoveredHelperID(mouseLocation: onTag, panelFrame: panelFrame, helpers: helpers, currentHoveredID: "h1"), "h1")
+    }
+
+    /// Rebuilding overlay panels keeps composer and floating widget windows excluded from capture.
+    @MainActor
+    func testOverlayStagePreservesAdditionalExcludedWindows() {
+        let controller = LiveCompanionController(deltaIntervalMS: 0)
+        let manager = OverlayStageManager(controller: controller)
+        manager.additionalExcludedWindowNumbers = { [4242, 9001] }
+        manager.syncExcludedWindows()
+        XCTAssertTrue(controller.capturePipeline.currentExcludedWindowNumbers.contains(4242))
+        XCTAssertTrue(controller.capturePipeline.currentExcludedWindowNumbers.contains(9001))
+    }
+
+    /// Clicking Stop on the composer or inside a floating widget must never approve a nearby confirm.
+    func testConfirmClickNeverInterceptsComposerOrWidgetWindows() {
+        let ownControls: Set<CGWindowID> = [101, 202]
+        XCTAssertFalse(LiveCompanionController.shouldInterceptConfirmClick(windowNumber: 101, excludedControlWindowNumbers: ownControls))
+        XCTAssertFalse(LiveCompanionController.shouldInterceptConfirmClick(windowNumber: 202, excludedControlWindowNumbers: ownControls))
+        XCTAssertTrue(LiveCompanionController.shouldInterceptConfirmClick(windowNumber: 303, excludedControlWindowNumbers: ownControls))
+        XCTAssertTrue(LiveCompanionController.shouldInterceptConfirmClick(windowNumber: nil, excludedControlWindowNumbers: ownControls))
+    }
+
+    /// Helper tags step clear of active confirmation wells and "tab to …" instructions.
+    func testHelperTagAvoidsConfirmHintRects() {
+        let canvas = CGSize(width: 1440, height: 900)
+        let prompt = ConfirmPromptState(
+            id: "c1",
+            anchorCG: CGPoint(x: 600, y: 400),
+            text: "check in",
+            createdAtSec: 10,
+            durationSec: 4,
+            outcome: .waiting,
+            targetRectCG: CGRect(x: 540, y: 382, width: 120, height: 36)
+        )
+        let occupied = ConfirmPill.occupiedRects([prompt], canvas: canvas, toLocal: { $0 })
+        XCTAssertEqual(occupied.count, 2)
+        let size = CGSize(width: 110, height: 22)
+        let spot = HelperShardsRenderer.tagOrigin(size: size, cursor: CGPoint(x: 600, y: 400), canvas: canvas, taken: occupied)
+        let tagRect = CGRect(origin: spot, size: size)
+        for rect in occupied {
+            XCTAssertFalse(tagRect.intersects(rect), "helper tag overlapped confirm area \(rect)")
+        }
+    }
+
+    /// Visible `.done` marbles keep their slot reserved during the 2.2s fade so a 4th marble can't overlap.
+    @MainActor
+    func testHelperCapacityCountsFadingDoneMarbles() {
+        let controller = LiveCompanionController(deltaIntervalMS: 0)
+        XCTAssertTrue((try? controller.spawnHelper(name: "One", task: "Task 1").get()) != nil)
+        XCTAssertTrue((try? controller.spawnHelper(name: "Two", task: "Task 2").get()) != nil)
+        let h3 = try? controller.spawnHelper(name: "Three", task: "Task 3").get()
+        XCTAssertNotNil(h3)
+        if let h3 { controller.updateHelperState(id: h3.id, phase: .done) }
+        if case .failure(.capacityReached(let limit)) = controller.spawnHelper(name: "Four", task: "Task 4") {
+            XCTAssertEqual(limit, 3)
+        } else {
+            XCTFail("Expected capacityReached while 3 marbles are still visible")
+        }
+        controller.stopAllHelpers(reason: "test_cleanup")
+    }
+
     /// A helper's name tag moves off a label it would otherwise cover.
     func testHelperTagAvoidsLabels() {
         let canvas = CGSize(width: 1440, height: 900)

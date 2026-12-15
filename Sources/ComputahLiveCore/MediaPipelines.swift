@@ -278,6 +278,10 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         stateLock.unlock()
     }
 
+    public var currentExcludedWindowNumbers: Set<CGWindowID> {
+        stateLock.withLock { excludedWindowNumbers }
+    }
+
     /// Captures a one-shot full-display JPEG via ScreenCaptureKit. Every window our process owns (composer,
     /// overlays, ink) is left out, whatever its sharing setting, except `keepingOwnWindows` (practice surfaces).
     public func captureDisplaySnapshot(

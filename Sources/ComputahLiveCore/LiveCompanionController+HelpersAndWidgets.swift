@@ -136,9 +136,16 @@ extension LiveCompanionController {
         activeWidgets.removeAll()
     }
 
-    /// Receives an interaction payload from `window.computah.send(...)` inside an active widget.
+    /// Receives an interaction payload from native widget action buttons or `window.computah.send(...)`.
+    /// When no custom test/embed callback is installed, forwards the user's choice back to the live agent.
     public func handleWidgetMessage(widgetID: String, payload: String) {
-        onWidgetInteraction?(widgetID, payload)
+        if let onWidgetInteraction {
+            onWidgetInteraction(widgetID, payload)
+            return
+        }
+        guard preferences.model.allowNetworkTransmission || isSessionRunning else { return }
+        let title = activeWidgets.first(where: { $0.id == widgetID })?.title ?? "widget"
+        submitOrSteerPrompt("From widget \"\(title)\": \(payload)")
     }
 
     // MARK: - Multi-Cursor Helper Orchestration
@@ -180,7 +187,9 @@ extension LiveCompanionController {
         let cleanTask = task.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTask.isEmpty else { return .failure(.emptyTask) }
 
-        let usedColors = Set(activeHelpers.filter { !$0.phase.isTerminal }.map(\.color))
+        // Reserve every slot currently visible on the orb (including fading `.done` marbles)
+        // so spawning a replacement never creates 4 entries sharing a single slot.
+        let usedColors = Set(activeHelpers.map(\.color))
         guard let color = AgentColor.helperPalette.first(where: { !usedColors.contains($0) }) else {
             return .failure(.capacityReached(limit: AgentColor.helperPalette.count))
         }
@@ -541,9 +550,6 @@ internal final class HelperSessionRunner {
                 }
             }
             controller.updateHelperState(id: id, phase: .acting)
-            if let pt = mappedCG.first, [.click, .doubleClick, .rightClick].contains(update.kind) {
-                controller.overlayEngine.emitHelperClickRipple(id: id, at: pt, isRightClick: update.kind == .rightClick)
-            }
             let freshObs = controller.coordinator.latestObservation ?? obs
             let proposal = ValidatedActionProposal(
                 commandID: itemID,
@@ -555,7 +561,10 @@ internal final class HelperSessionRunner {
                 targetPointCG: mappedCG.first,
                 approvedByReview: nil
             )
-            let receipt = await controller.activeDriver.execute(proposal: proposal, liveObservation: freshObs, coordinator: controller.coordinator)
+            let receipt = await controller.executeHelperAction(proposal: proposal, pointsCG: mappedCG)
+            if receipt.ok, let pt = mappedCG.first, [.click, .doubleClick, .rightClick].contains(update.kind) {
+                controller.overlayEngine.emitHelperClickRipple(id: id, at: pt, isRightClick: update.kind == .rightClick)
+            }
             guard !cancelled else { return }
             controller.updateHelperState(id: id, phase: .thinking)
             let msg = (receipt.message ?? "").replacingOccurrences(of: "\"", with: "\\\"")

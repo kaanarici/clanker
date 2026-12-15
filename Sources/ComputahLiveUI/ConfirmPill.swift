@@ -9,6 +9,7 @@ import SwiftUI
 ///   Esc gives a brief "no" shake and unwinds.
 enum ConfirmPill {
     static func draw(_ prompts: [ConfirmPromptState], now: Double, canvas: CGSize, dark: Bool = false,
+                     reduceMotion: Bool = false,
                      toLocal: (CGPoint) -> CGPoint, context: inout GraphicsContext) {
         let bounds = CGRect(origin: .zero, size: canvas)
         for prompt in prompts {
@@ -17,8 +18,34 @@ enum ConfirmPill {
             let localTargetRect = prompt.targetRectCG.map { r in
                 CGRect(origin: toLocal(r.origin), size: r.size)
             }
-            drawOne(prompt, target: target, targetRect: localTargetRect, now: now, canvas: canvas, dark: dark, context: &context)
+            drawOne(prompt, target: target, targetRect: localTargetRect, now: now, canvas: canvas, dark: dark,
+                    reduceMotion: reduceMotion, context: &context)
         }
+    }
+
+    /// Regions currently occupied by active confirmation wells and their "tab to …" hints,
+    /// so helper cursor tags step clear of confirmation instructions.
+    static func occupiedRects(
+        _ prompts: [ConfirmPromptState],
+        canvas: CGSize,
+        toLocal: (CGPoint) -> CGPoint
+    ) -> [CGRect] {
+        let bounds = CGRect(origin: .zero, size: canvas)
+        var rects: [CGRect] = []
+        for prompt in prompts {
+            let target = toLocal(prompt.anchorCG)
+            guard bounds.contains(target) else { continue }
+            let button = prompt.targetRectCG.map { CGRect(origin: toLocal($0.origin), size: $0.size) }
+                ?? CGRect(x: target.x - 62, y: target.y - 19, width: 124, height: 38)
+            let well = button.insetBy(dx: -9, dy: -9)
+            rects.append(well)
+            let hintWidth: CGFloat = max(140, well.width)
+            let hintHeight: CGFloat = 34
+            let belowY = well.maxY + 8
+            let hintY = belowY + hintHeight <= canvas.height - 10 ? belowY : well.minY - 8 - hintHeight
+            rects.append(CGRect(x: well.midX - hintWidth / 2, y: hintY, width: hintWidth, height: hintHeight))
+        }
+        return rects
     }
 
     /// Turns whatever the agent sent into "[Tab] to …": "Tab to post", "Click to post" and "Post" all read
@@ -67,9 +94,10 @@ enum ConfirmPill {
         now: Double,
         canvas: CGSize,
         dark: Bool,
+        reduceMotion: Bool,
         context: inout GraphicsContext
     ) {
-        let appear = ease((now - p.createdAtSec) / 0.22)
+        let appear = reduceMotion ? 1.0 : ease((now - p.createdAtSec) / 0.22)
         let resolvedFor = p.resolvedAtSec.map { now - $0 } ?? 0
         let exit = p.outcome == .waiting ? 0 : ease((resolvedFor - 0.34) / 0.26)
         let cancelled = p.outcome == .cancelled || p.outcome == .elapsed
@@ -77,14 +105,15 @@ enum ConfirmPill {
         guard visibility > 0.01 else { return }
 
         let progress = p.allowsAction ? 1.0 : p.progress(at: now)
-        let press = p.allowsAction ? sin(.pi * min(1, resolvedFor / 0.18)) : 0
-        let done = p.allowsAction ? ease(resolvedFor / 0.22) : 0
-        let shake = p.outcome == .cancelled && resolvedFor < 0.3 ? 5 * sin(resolvedFor * 42) * (1 - resolvedFor / 0.3) : 0
+        let press = (p.allowsAction && !reduceMotion) ? sin(.pi * min(1, resolvedFor / 0.18)) : 0
+        let done = p.allowsAction ? (reduceMotion ? 1.0 : ease(resolvedFor / 0.22)) : 0
+        let shake = (p.outcome == .cancelled && !reduceMotion && resolvedFor < 0.3)
+            ? 5 * sin(resolvedFor * 42) * (1 - resolvedFor / 0.3) : 0
 
         // Target button rect: explicit rect when known, otherwise a crisp button-sized frame centered on target.
         let button = targetRect ?? CGRect(x: target.x - 62, y: target.y - 19, width: 124, height: 38)
         let baseWell = button.insetBy(dx: -9, dy: -9)
-        let scale = (0.92 + 0.08 * appear) * (1 - 0.03 * press)
+        let scale = reduceMotion ? 1.0 : (0.92 + 0.08 * appear) * (1 - 0.03 * press)
         let well = CGRect(
             x: baseWell.midX - baseWell.width * scale / 2 + shake,
             y: baseWell.midY - baseWell.height * scale / 2 + 1.5 * press,

@@ -21,6 +21,10 @@ public final class ComposerFlight: ObservableObject {
     @Published public var velocity: CGFloat = 0
     /// The pointer is over the composer (polled, so it works even when the app isn't active).
     @Published public var hovering = false
+    /// Helper marble currently under the pointer (polled alongside `hovering` for background panels).
+    @Published public var hoveredHelperID: String? = nil
+    /// True when `ComposerPanelController` drives `hoveredHelperID` from pointer polling.
+    @Published public var pollsMarbleHover = false
     /// The orb's size at the Dock, as a fraction of its size on screen: it leaves the tile exactly
     /// as big as the orb drawn in the app icon.
     @Published public var startScale: CGFloat = 0.25
@@ -146,11 +150,28 @@ public final class ComposerPanelController: NSObject {
         // Every other Computah window opens on whichever display holds the composer.
         // Hover is polled from the pointer position: tracking areas don't fire reliably in a
         // non-activating panel while another app is active.
-        hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+        flight.pollsMarbleHover = true
+        hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let panel = self.panel else { return }
-                let over = panel.isVisible && Self.hoverZone(panelFrame: panel.frame).contains(NSEvent.mouseLocation)
+                let mouse = NSEvent.mouseLocation
+                let over = panel.isVisible && Self.hoverZone(panelFrame: panel.frame).contains(mouse)
                 if self.flight.hovering != over { self.flight.hovering = over }
+                let helperHover: String? = {
+                    guard panel.isVisible,
+                          self.flight.progress > 0.9,
+                          CursorHome.shared.orbVisible,
+                          !self.controller.activeHelpers.isEmpty else { return nil }
+                    return Self.hoveredHelperID(
+                        mouseLocation: mouse,
+                        panelFrame: panel.frame,
+                        helpers: self.controller.activeHelpers,
+                        currentHoveredID: self.flight.hoveredHelperID
+                    )
+                }()
+                if self.flight.hoveredHelperID != helperHover {
+                    self.flight.hoveredHelperID = helperHover
+                }
                 self.updateOrbHome(panel)
                 DockIcon.set(self.dockState)
             }
@@ -175,7 +196,8 @@ public final class ComposerPanelController: NSObject {
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = false
-        p.level = .floating
+        // Float one level above the .statusBar overlay so Frost Spotlight never blurs the orb or Stop button.
+        p.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
         p.isMovableByWindowBackground = true
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         p.sharingType = RecordingVisibility.sharingType
@@ -256,6 +278,53 @@ public final class ComposerPanelController: NSObject {
     /// plus a little margin so the corner × stays reachable.
     nonisolated static func hoverZone(panelFrame f: CGRect) -> CGRect {
         CGRect(x: f.midX - 190, y: f.maxY - 118, width: 380, height: 118)
+    }
+
+    /// Hit-tests teammate marbles (and an already-open helper's glass tag + ×) in AppKit screen
+    /// coordinates so hovering works reliably even while another app is frontmost.
+    nonisolated static func hoveredHelperID(
+        mouseLocation: CGPoint,
+        panelFrame f: CGRect,
+        helpers: [HelperSummary],
+        currentHoveredID: String?
+    ) -> String? {
+        guard !helpers.isEmpty else { return nil }
+        let orbCenter = CGPoint(x: f.midX, y: f.maxY - 18 - 29)
+        let marbleR = TeammateSlots.marbleDiameter / 2 + 6
+        let count = helpers.count
+
+        func rect(forIndex i: Int, expanded: Bool) -> CGRect {
+            let o = TeammateSlots.offset(index: i, count: count)
+            // TeammateSlots uses y-down; AppKit screen coordinates are y-up.
+            let center = CGPoint(x: orbCenter.x + o.dx, y: orbCenter.y - o.dy)
+            let base = CGRect(
+                x: center.x - marbleR,
+                y: center.y - marbleR,
+                width: marbleR * 2,
+                height: marbleR * 2
+            )
+            guard expanded else { return base }
+            let nameLen = CGFloat(max(4, min(20, helpers[i].name.count)))
+            let tagSpan = nameLen * 7.2 + 44
+            let tagRect: CGRect = o.dx >= 0
+                ? CGRect(x: center.x - marbleR, y: center.y - 16, width: marbleR + tagSpan, height: 32)
+                : CGRect(x: center.x - tagSpan, y: center.y - 16, width: marbleR + tagSpan, height: 32)
+            return base.union(tagRect)
+        }
+
+        // Keep the currently hovered helper open while the pointer slides onto its tag and ×.
+        if let current = currentHoveredID,
+           let idx = helpers.firstIndex(where: { $0.id == current }),
+           rect(forIndex: idx, expanded: true).contains(mouseLocation) {
+            return current
+        }
+
+        for i in helpers.indices {
+            if rect(forIndex: i, expanded: false).contains(mouseLocation) {
+                return helpers[i].id
+            }
+        }
+        return nil
     }
 
     /// The display the user is working on: the one under the mouse pointer.
@@ -667,8 +736,13 @@ public struct ComposerDockView: View {
                     morphingShell
                         .overlay {
                             if mode != .expanded {
-                                TeammateMarbles(helpers: helpers, animated: !isStaticSnapshot && !controller.effectiveReduceMotion,
-                                                initialHover: previewHover) { id in
+                                TeammateMarbles(
+                                    helpers: helpers,
+                                    animated: !isStaticSnapshot && !controller.effectiveReduceMotion,
+                                    externalHover: flight.hoveredHelperID,
+                                    useExternalHover: flight.pollsMarbleHover && previewHover == nil,
+                                    initialHover: previewHover
+                                ) { id in
                                     controller.stopHelper(id: id)
                                 }
                             }
@@ -1022,14 +1096,29 @@ public struct ComposerDockView: View {
 struct TeammateMarbles: View {
     let helpers: [HelperSummary]
     var animated = true
+    var externalHover: String? = nil
+    var useExternalHover = false
     let onStop: (String) -> Void
-    @State private var hoveredID: String?
+    @State private var localHoveredID: String?
 
-    init(helpers: [HelperSummary], animated: Bool = true, initialHover: String? = nil, onStop: @escaping (String) -> Void) {
+    init(
+        helpers: [HelperSummary],
+        animated: Bool = true,
+        externalHover: String? = nil,
+        useExternalHover: Bool = false,
+        initialHover: String? = nil,
+        onStop: @escaping (String) -> Void
+    ) {
         self.helpers = helpers
         self.animated = animated
+        self.externalHover = externalHover
+        self.useExternalHover = useExternalHover
         self.onStop = onStop
-        _hoveredID = State(initialValue: initialHover)
+        _localHoveredID = State(initialValue: initialHover)
+    }
+
+    private var hoveredID: String? {
+        useExternalHover ? externalHover : localHoveredID
     }
 
     var body: some View {
@@ -1050,6 +1139,7 @@ struct TeammateMarbles: View {
             }
         }
         .animation(animated ? .spring(response: 0.5, dampingFraction: 0.72) : nil, value: helpers.map(\.id))
+        .animation(animated ? .spring(response: 0.26, dampingFraction: 0.84) : nil, value: hoveredID)
     }
 
     private func marble(_ helper: HelperSummary, outward right: Bool) -> some View {
@@ -1063,8 +1153,14 @@ struct TeammateMarbles: View {
         .fixedSize()
         .contentShape(Rectangle())
         .onHover { inside in
-            withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
-                hoveredID = inside ? helper.id : (hoveredID == helper.id ? nil : hoveredID)
+            guard !useExternalHover else { return }
+            let update = {
+                localHoveredID = inside ? helper.id : (localHoveredID == helper.id ? nil : localHoveredID)
+            }
+            if animated {
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.84), update)
+            } else {
+                update()
             }
         }
         .accessibilityElement(children: .contain)

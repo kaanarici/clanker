@@ -11,12 +11,21 @@ import WebKit
 /// - Native SwiftUI blocks (`metric`, `chart`, `slider`, `toggle`, `picker`, `checklist`, `text`, `actions`)
 ///   render with genuine macOS 26/27 SwiftUI controls and Swift Charts, streaming in block by block.
 /// - Optional `.html` blocks (or legacy top-level HTML) render inside a transparent, zero-network CSP `WKWebView`.
+public final class WidgetHoverState: ObservableObject {
+    @Published public var hovering = false
+    public let polled: Bool
+    public init(polled: Bool = false) { self.polled = polled }
+}
+
 @MainActor
 public final class WidgetPanelManager {
     private let controller: LiveCompanionController
     private var panelsByID: [String: NSPanel] = [:]
+    private var hoverStatesByID: [String: WidgetHoverState] = [:]
+    private var hoverTimer: Timer?
     private var cancellable: AnyCancellable?
     private var recordingObserver: NSObjectProtocol?
+    public var onPanelsChanged: (() -> Void)?
 
     public init(controller: LiveCompanionController) {
         self.controller = controller
@@ -46,29 +55,62 @@ public final class WidgetPanelManager {
     public func stop() {
         cancellable?.cancel()
         cancellable = nil
+        hoverTimer?.invalidate()
+        hoverTimer = nil
         if let recordingObserver { NotificationCenter.default.removeObserver(recordingObserver) }
         recordingObserver = nil
+        let hadPanels = !panelsByID.isEmpty
         for panel in panelsByID.values { panel.orderOut(nil) }
         panelsByID.removeAll()
+        hoverStatesByID.removeAll()
+        if hadPanels { onPanelsChanged?() }
     }
 
     public var widgetWindowNumbers: Set<CGWindowID> {
         Set(panelsByID.values.compactMap { $0.windowNumber > 0 ? CGWindowID($0.windowNumber) : nil })
     }
 
+    private func updateHoverTimer() {
+        if panelsByID.isEmpty {
+            hoverTimer?.invalidate()
+            hoverTimer = nil
+            return
+        }
+        guard hoverTimer == nil else { return }
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let mouse = NSEvent.mouseLocation
+                for (id, panel) in self.panelsByID {
+                    let over = panel.isVisible && panel.frame.contains(mouse)
+                    if let state = self.hoverStatesByID[id], state.hovering != over {
+                        state.hovering = over
+                    }
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        hoverTimer = timer
+    }
+
     private func syncPanels(with widgets: [OverlayWidgetState]) {
         let activeIDs = Set(widgets.map(\.id))
+        var topologyChanged = false
         for (id, panel) in panelsByID where !activeIDs.contains(id) {
             panel.orderOut(nil)
             panelsByID.removeValue(forKey: id)
+            hoverStatesByID.removeValue(forKey: id)
+            topologyChanged = true
         }
 
         let primaryHeight = NSScreen.screens.first?.frame.height ?? controller.primaryDisplayHeight
         for widget in widgets {
             let panelFrame = appKitFrame(for: widget, primaryHeight: primaryHeight)
             if let existing = panelsByID[widget.id] {
+                let hoverState = hoverStatesByID[widget.id] ?? WidgetHoverState(polled: true)
+                hoverStatesByID[widget.id] = hoverState
                 if let host = existing.contentView as? NSHostingView<GlassWidgetCardView> {
-                    host.rootView = makeRootView(for: widget)
+                    host.rootView = makeRootView(for: widget, hoverState: hoverState)
                 }
                 if abs(existing.frame.width - panelFrame.width) > 1 || abs(existing.frame.height - panelFrame.height) > 1 {
                     let resized = NSRect(
@@ -80,15 +122,20 @@ public final class WidgetPanelManager {
                     existing.setFrame(resized, display: true, animate: !controller.effectiveReduceMotion)
                 }
             } else {
-                let panel = makePanel(frame: panelFrame, widget: widget)
+                let hoverState = WidgetHoverState(polled: true)
+                hoverStatesByID[widget.id] = hoverState
+                let panel = makePanel(frame: panelFrame, widget: widget, hoverState: hoverState)
                 panelsByID[widget.id] = panel
                 panel.orderFrontRegardless()
+                topologyChanged = true
             }
         }
+        updateHoverTimer()
+        if topologyChanged { onPanelsChanged?() }
     }
 
-    private func makePanel(frame: NSRect, widget: OverlayWidgetState) -> NSPanel {
-        Self.makeFloatingPanel(frame: frame, content: NSHostingView(rootView: makeRootView(for: widget)))
+    private func makePanel(frame: NSRect, widget: OverlayWidgetState, hoverState: WidgetHoverState) -> NSPanel {
+        Self.makeFloatingPanel(frame: frame, content: FirstMouseHostingView(rootView: makeRootView(for: widget, hoverState: hoverState)))
     }
 
     static func makeFloatingPanel(frame: NSRect, content: NSView) -> NSPanel {
@@ -104,7 +151,8 @@ public final class WidgetPanelManager {
         panel.hidesOnDeactivate = false
         panel.hasShadow = true
         panel.isMovableByWindowBackground = true
-        panel.level = .floating
+        // Float above the .statusBar overlay so Frost Spotlight never obscures interactive widgets.
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.sharingType = RecordingVisibility.sharingType
         content.frame = NSRect(origin: .zero, size: frame.size)
@@ -112,10 +160,11 @@ public final class WidgetPanelManager {
         return panel
     }
 
-    private func makeRootView(for widget: OverlayWidgetState) -> GlassWidgetCardView {
+    private func makeRootView(for widget: OverlayWidgetState, hoverState: WidgetHoverState) -> GlassWidgetCardView {
         GlassWidgetCardView(
             widget: widget,
             reduceMotion: controller.effectiveReduceMotion,
+            hoverState: hoverState,
             onClose: { [weak controller] in
                 controller?.dismissWidget(id: widget.id)
             },
@@ -153,17 +202,23 @@ public struct GlassWidgetCardView: View {
     public let onClose: () -> Void
     public let onMessage: (String) -> Void
 
-    @State private var hovering = false
+    @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var hoverState: WidgetHoverState
+    @State private var localHovering = false
     @State private var webLoaded = false
+
+    private var hovering: Bool { hoverState.polled ? hoverState.hovering : localHovering }
 
     public init(
         widget: OverlayWidgetState,
         reduceMotion: Bool = false,
+        hoverState: WidgetHoverState = WidgetHoverState(),
         onClose: @escaping () -> Void = {},
         onMessage: @escaping (String) -> Void = { _ in }
     ) {
         self.widget = widget
         self.reduceMotion = reduceMotion
+        self._hoverState = ObservedObject(wrappedValue: hoverState)
         self.onClose = onClose
         self.onMessage = onMessage
     }
@@ -230,10 +285,10 @@ public struct GlassWidgetCardView: View {
         // Native controls that do follow this (the slider) keep their accent in a background panel.
         .environment(\.appearsActive, true)
         // A quiet veil in the window colour, so busy photos behind the panel can't muddy charts and text.
-        .background(shape.fill(Color(nsColor: .windowBackgroundColor).opacity(0.42)))
+        .background(shape.fill(Color(nsColor: .windowBackgroundColor).opacity(colorScheme == .dark ? 0.58 : 0.44)))
         .liveGlass(shape)
         .clipShape(shape)
-        .onHover { hovering = $0 }
+        .onHover { if !hoverState.polled { localHovering = $0 } }
     }
 }
 
@@ -250,10 +305,21 @@ struct NativeWidgetBlocksView: View {
     let reduceMotion: Bool
     let onMessage: (String) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var numbers: [String: Double] = [:]
     @State private var bools: [String: Bool] = [:]
     @State private var strings: [String: String] = [:]
     @State private var checks: [String: Bool] = [:]
+
+    /// Brighter accent tint for text and pills over dark glass so numbers clear WCAG AA contrast.
+    private var accentText: Color {
+        colorScheme == .dark ? accent.mix(with: .white, by: 0.44) : accent
+    }
+
+    /// Higher-contrast muted label color over translucent dark glass (avoids dim ~3:1 .secondary text).
+    private var labelMuted: Color {
+        .primary.opacity(colorScheme == .dark ? 0.80 : 0.65)
+    }
 
     private var env: [String: Double] {
         var out = numbers
@@ -322,7 +388,7 @@ struct NativeWidgetBlocksView: View {
                     if !label.isEmpty {
                         Text(label)
                             .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(labelMuted)
                     }
                     Text(displayVal)
                         .font(.system(size: 26, weight: .bold, design: .rounded))
@@ -335,10 +401,10 @@ struct NativeWidgetBlocksView: View {
                     Text(displayBadge)
                         .font(.system(size: 11.5, weight: .semibold))
                         .monospacedDigit()
-                        .foregroundStyle(accent)
+                        .foregroundStyle(accentText)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(Capsule().fill(accent.opacity(0.14)))
+                        .background(Capsule().fill(accent.opacity(colorScheme == .dark ? 0.24 : 0.14)))
                 }
             }
 
@@ -378,10 +444,10 @@ struct NativeWidgetBlocksView: View {
             .chartXAxis(.hidden)
             .chartYAxis {
                 AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) {
-                    AxisGridLine().foregroundStyle(.primary.opacity(0.07))
+                    AxisGridLine().foregroundStyle(.primary.opacity(0.08))
                     AxisValueLabel(format: FloatingPointFormatStyle<Double>.number.notation(.compactName))
                         .font(.system(size: 10).monospacedDigit())
-                        .foregroundStyle(Color.secondary)
+                        .foregroundStyle(labelMuted)
                 }
             }
             .frame(height: CGFloat(min(240, max(96, height ?? 128))))
@@ -404,13 +470,13 @@ struct NativeWidgetBlocksView: View {
                 HStack {
                     Text(label)
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(labelMuted)
                     Spacer()
                     Text(WidgetExpression.format(binding.wrappedValue, style: format))
                         .font(.system(size: 12.5, weight: .semibold))
                         .monospacedDigit()
                         .contentTransition(.numericText())
-                        .foregroundStyle(accent)
+                        .foregroundStyle(accentText)
                 }
                 if let step, step > 0 {
                     Slider(value: binding, in: minV...maxV, step: step)
@@ -439,7 +505,7 @@ struct NativeWidgetBlocksView: View {
                 if let label, !label.isEmpty {
                     Text(label)
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(labelMuted)
                 }
                 GlassSegmentedPicker(options: options, selection: binding, accent: accent, reduceMotion: reduceMotion)
                     .accessibilityLabel(label ?? "")
@@ -478,7 +544,7 @@ struct NativeWidgetBlocksView: View {
                 }
                 Text(body)
                     .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(labelMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -486,7 +552,7 @@ struct NativeWidgetBlocksView: View {
             HStack(spacing: 8) {
                 ForEach(buttons) { btn in
                     Button(btn.label) { sendAction(btn.id) }
-                        .buttonStyle(WidgetGlassButtonStyle(accent: btn.prominent ? accent : nil))
+                        .buttonStyle(WidgetGlassButtonStyle(accent: btn.prominent ? accent : nil, reduceMotion: reduceMotion))
                 }
             }
 
@@ -533,6 +599,13 @@ struct NativeWidgetBlocksView: View {
     }
 
     private func sendAction(_ id: String) {
+        if id.lowercased() == "reset" {
+            numbers.removeAll()
+            bools.removeAll()
+            strings.removeAll()
+            checks.removeAll()
+            seedInitialState()
+        }
         var stateDict: [String: Any] = ["action": id]
         if !numbers.isEmpty { stateDict["numbers"] = numbers }
         if !bools.isEmpty { stateDict["bools"] = bools }
@@ -616,6 +689,7 @@ private struct GlassSegmentedPicker: View {
 /// Capsule glass button; with an accent it is the filled, prominent action.
 private struct WidgetGlassButtonStyle: ButtonStyle {
     let accent: Color?
+    let reduceMotion: Bool
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -630,8 +704,8 @@ private struct WidgetGlassButtonStyle: ButtonStyle {
                 }
             }
             .glassEffect(accent == nil ? .regular.interactive() : .clear.interactive(), in: Capsule())
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
-            .animation(.spring(response: 0.2, dampingFraction: 0.7), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
+            .animation(reduceMotion ? nil : .spring(response: 0.2, dampingFraction: 0.7), value: configuration.isPressed)
     }
 }
 

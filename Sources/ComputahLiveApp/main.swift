@@ -42,12 +42,19 @@ final class ComputahLiveAppDelegate: NSObject, NSApplicationDelegate {
         composer.show()
         self.composerController = composer
 
-        // Exclude our composer + overlays from ScreenCaptureKit capture
-        var excluded = overlays.overlayWindowNumbers
-        if let compWin = composer.windowNumber {
-            excluded.insert(compWin)
+        // Exclude our composer + overlays + floating widgets from ScreenCaptureKit capture
+        // across launch, display reconfiguration, and widget open/close.
+        overlays.additionalExcludedWindowNumbers = { [weak composer, weak widgets] in
+            var ids = widgets?.widgetWindowNumbers ?? []
+            if let compWin = composer?.windowNumber {
+                ids.insert(compWin)
+            }
+            return ids
         }
-        controller.capturePipeline.setExcludedWindowNumbers(excluded)
+        widgets.onPanelsChanged = { [weak overlays] in
+            overlays?.syncExcludedWindows()
+        }
+        overlays.syncExcludedWindows()
 
         NSApp.mainMenu = buildMainMenu()
         NotificationCenter.default.addObserver(forName: APIKeyStore.didChange, object: nil, queue: .main) { [weak self] note in
@@ -83,6 +90,14 @@ final class ComputahLiveAppDelegate: NSObject, NSApplicationDelegate {
                     return nil
                 }
             } else if event.type == .leftMouseDown {
+                var ownControls = self.widgetManager?.widgetWindowNumbers ?? []
+                if let compWin = self.composerController?.windowNumber {
+                    ownControls.insert(compWin)
+                }
+                guard LiveCompanionController.shouldInterceptConfirmClick(
+                    windowNumber: event.window?.windowNumber,
+                    excludedControlWindowNumbers: ownControls
+                ) else { return event }
                 let loc = NSEvent.mouseLocation
                 let primaryH = NSScreen.screens.first?.frame.height ?? self.controller.primaryDisplayHeight
                 let cgPt = CGPoint(x: loc.x, y: primaryH - loc.y)

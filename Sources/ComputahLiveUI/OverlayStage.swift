@@ -85,9 +85,11 @@ public struct OverlayCanvasView: View {
                                   return LabelHits.Hit(id: p.id, rect: r, isLabel: true, closeAt: CGPoint(x: r.minX + 4, y: r.minY + 4))
                               })
                 ConfirmPill.draw(snapshot.confirms, now: snapshot.timestampSec, canvas: size, dark: colorScheme == .dark,
-                                 toLocal: localPoint(fromCG:), context: &context)
+                                 reduceMotion: reduceMotion, toLocal: localPoint(fromCG:), context: &context)
+                let confirmRects = ConfirmPill.occupiedRects(snapshot.confirms, canvas: size, toLocal: localPoint(fromCG:))
                 HelperShardsRenderer.draw(snapshot.helpers, now: snapshot.timestampSec, canvas: size,
-                                          toLocal: localPoint(fromCG:), avoiding: pills.map(\.rect), context: &context)
+                                          toLocal: localPoint(fromCG:), avoiding: pills.map(\.rect) + confirmRects,
+                                          reduceMotion: reduceMotion, context: &context)
                 drawCursor(in: &context)
             }
             .allowsHitTesting(false)
@@ -443,6 +445,13 @@ public final class OverlayStageManager {
         panelsByDisplayID.removeAll()
     }
 
+    public var additionalExcludedWindowNumbers: (() -> Set<CGWindowID>)?
+
+    public func syncExcludedWindows() {
+        let extra = additionalExcludedWindowNumbers?() ?? []
+        controller.capturePipeline.setExcludedWindowNumbers(overlayWindowNumbers.union(extra))
+    }
+
     public var overlayWindowNumbers: Set<CGWindowID> {
         Set(panelsByDisplayID.values.compactMap { panel in
             panel.windowNumber > 0 ? CGWindowID(panel.windowNumber) : nil
@@ -504,7 +513,7 @@ public final class OverlayStageManager {
             panelsByDisplayID[displayID] = panel
         }
 
-        controller.capturePipeline.setExcludedWindowNumbers(overlayWindowNumbers)
+        syncExcludedWindows()
         if ticker != nil { startFrameTicker() }   // follow the (new) primary display's refresh
         // Labels that move out of each other's way stay on their own display.
         controller.overlayEngine.displayBoundsCG = screens.map {

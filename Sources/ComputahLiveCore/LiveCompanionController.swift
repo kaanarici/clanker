@@ -1480,6 +1480,16 @@ public final class LiveCompanionController: ObservableObject {
         renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
     }
 
+    /// Clicks that land on our own composer or floating widget panels must never be intercepted
+    /// as an accidental confirmation approval (e.g., clicking Stop or a widget button near the well).
+    public nonisolated static func shouldInterceptConfirmClick(
+        windowNumber: Int?,
+        excludedControlWindowNumbers: Set<CGWindowID>
+    ) -> Bool {
+        guard let num = windowNumber, num > 0 else { return true }
+        return !excludedControlWindowNumbers.contains(CGWindowID(num))
+    }
+
     /// Approves a waiting confirmation if `pointCG` is near its target.
     @discardableResult
     public func handleConfirmClick(atCGPoint pointCG: CGPoint) -> Bool {
@@ -2166,6 +2176,88 @@ public final class LiveCompanionController: ObservableObject {
         inOrder(proposal.toolCallID) { [weak self] in
             guard let self else { return }
             await (self.isLive ? self.executeLiveAction(proposal) : self.executePracticeAction(proposal))
+        }
+    }
+
+    /// Executes one helper action with proper window-lease acquisition in live mode (avoiding
+    /// `missingLease` on display-only observations), or directly through the fixture driver in practice mode.
+    internal func executeHelperAction(
+        proposal: ValidatedActionProposal,
+        pointsCG: [CGPoint]
+    ) async -> ComputahActionReceipt {
+        guard isLive, let client = computahClient else {
+            let liveObs = coordinator.latestObservation ?? proposal.sourceObservation
+            return await activeDriver.execute(proposal: proposal, liveObservation: liveObs, coordinator: coordinator)
+        }
+        let epoch = coordinator.stateEpoch
+        let startNS = LiveClock.monotonicNanoseconds()
+        func refused(_ code: String, _ message: String) -> ComputahActionReceipt {
+            ComputahActionReceipt(
+                ok: false, commandID: proposal.commandID, toolCallID: proposal.toolCallID,
+                method: proposal.kind.rawValue, elapsedMS: LiveClock.elapsedMilliseconds(since: startNS),
+                refusalCode: code, message: message, effectKind: "refused"
+            )
+        }
+        do {
+            let windows = try await client.listWindows()
+            let usesPointer = proposal.kind != .text && proposal.kind != .hotkey || (proposal.kind == .text && proposal.targetPointCG != nil)
+            let anchor = proposal.kind == .drag ? pointsCG.first : proposal.targetPointCG
+            let target = usesPointer
+                ? anchor.flatMap { topmostWindow(at: $0, in: windows) }
+                : focusedWindow(in: windows)
+            guard let target else {
+                return refused("no_target_window", "No actionable window found at that location.")
+            }
+            let cached = windowSnapshots[target.windowID].flatMap { $0.epoch == epoch ? $0 : nil }
+            var windowObs: Observation
+            if let cached { windowObs = cached } else { windowObs = try await observeWindow(target, client: client) }
+            windowSnapshots[target.windowID] = windowObs
+            guard isCurrent(epoch) else { return refused("stale_epoch", "Session state changed.") }
+
+            var payload = proposal.payload
+            payload.points = pointsCG
+            payload.normalizedCoordinates = false
+            let offSpace = reachableOffSpace(target)
+            let finalPayload: CommandPayload
+            if offSpace {
+                switch offSpacePayload(payload, kind: proposal.kind, point: proposal.targetPointCG, obs: windowObs) {
+                case .success(let p): finalPayload = p
+                case .failure(let err): return refused(err.code, err.message)
+                }
+            } else {
+                finalPayload = payload
+            }
+            let windowProposal = ValidatedActionProposal(
+                commandID: proposal.commandID,
+                toolCallID: proposal.toolCallID,
+                kind: proposal.kind,
+                sourceObservation: windowObs,
+                validatedAtMonotonicNS: proposal.validatedAtMonotonicNS,
+                payload: finalPayload,
+                targetPointCG: usesPointer ? proposal.targetPointCG : nil,
+                approvedByReview: proposal.approvedByReview,
+                stayInBackground: offSpace
+            )
+            var receipt = await client.execute(proposal: windowProposal, liveObservation: windowObs, coordinator: coordinator)
+            if !receipt.ok, Self.reobserveRefusals.contains(receipt.refusalCode ?? ""), isCurrent(epoch) {
+                windowObs = try await observeWindow(target, client: client)
+                windowSnapshots[target.windowID] = windowObs
+                let retry = ValidatedActionProposal(
+                    commandID: proposal.commandID,
+                    toolCallID: proposal.toolCallID,
+                    kind: proposal.kind,
+                    sourceObservation: windowObs,
+                    validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
+                    payload: finalPayload,
+                    targetPointCG: usesPointer ? proposal.targetPointCG : nil,
+                    approvedByReview: proposal.approvedByReview,
+                    stayInBackground: offSpace
+                )
+                receipt = await client.execute(proposal: retry, liveObservation: windowObs, coordinator: coordinator)
+            }
+            return receipt
+        } catch {
+            return refused("helper_action_failed", error.localizedDescription)
         }
     }
 
