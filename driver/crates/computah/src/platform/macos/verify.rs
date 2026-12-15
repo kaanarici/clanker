@@ -180,14 +180,26 @@ pub(super) fn activate_foreground_app(pid: u32, window_id: Option<u64>, is_live:
     if !is_live() {
         return true;
     }
+    if frontmost_application_pid() == Some(pid) {
+        if let Some(wid) = window_id
+            && let Some(win_el) = find_ax_window(pid, wid)
+            && let Some(raise) = cf_string("AXRaise")
+        {
+            // SAFETY: `win_el` and `raise` are live CF objects.
+            unsafe {
+                let _ = AXUIElementPerformAction(win_el.as_ptr(), raise.as_ptr());
+            }
+        }
+        return true;
+    }
     drop(activate_app_and_raise_window_inner(pid, window_id, false));
-    for attempt in 0..24 {
+    for attempt in 0..25 {
         if !is_live() || frontmost_application_pid() == Some(pid) {
             break;
         }
-        if attempt == 5 || attempt == 10 {
+        if attempt == 3 || attempt == 7 {
             match i32::try_from(pid) {
-                Ok(pid_i32) if attempt == 5 => activate_via_set_front_process(pid_i32),
+                Ok(pid_i32) if attempt == 3 => activate_via_set_front_process(pid_i32),
                 _ => activate_via_launch_services(pid),
             }
             if !is_live() {
@@ -195,10 +207,10 @@ pub(super) fn activate_foreground_app(pid: u32, window_id: Option<u64>, is_live:
             }
             drop(activate_app_and_raise_window_inner(pid, window_id, false));
         }
-        thread::sleep(Duration::from_millis(20));
+        thread::sleep(Duration::from_millis(8));
     }
     !is_live()
-        || foreground_held(14, Duration::from_millis(4), || match frontmost_application_pid() {
+        || foreground_held(6, Duration::from_millis(3), || match frontmost_application_pid() {
             Some(front) if front == pid && is_live() => ForegroundNow::Target,
             None if is_live() => ForegroundNow::Nobody,
             _ => ForegroundNow::Other,
@@ -244,16 +256,16 @@ pub(super) fn ensure_foreground_mouse_target(pid: u32, window_id: u64, pt: (f64,
     let is_clear = || frontmost_application_pid() == Some(pid) && target_hit(current_hit());
     if !is_clear() {
         activate_app_and_raise_window(pid, window_id)?;
-        for attempt in 0..16 {
+        for attempt in 0..18 {
             if is_clear() {
                 break;
             }
-            if attempt == 5 && frontmost_application_pid() != Some(pid) {
+            if attempt == 4 && frontmost_application_pid() != Some(pid) {
                 check_fence()?;
                 activate_via_launch_services(pid);
                 activate_app_and_raise_window(pid, window_id)?;
             }
-            thread::sleep(Duration::from_millis(15));
+            thread::sleep(Duration::from_millis(8));
         }
     }
     let front_pid = frontmost_application_pid();

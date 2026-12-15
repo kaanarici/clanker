@@ -1074,7 +1074,7 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertEqual(step.kind, "click")
         XCTAssertNotNil(step.capturedNS)
         XCTAssertGreaterThan(step.jpegBytes ?? 0, 0)
-        XCTAssertGreaterThanOrEqual(step.capturedNS ?? 0, step.doneNS + 80_000_000, "capture follows the 80 ms settle")
+        XCTAssertGreaterThanOrEqual(step.capturedNS ?? 0, step.doneNS + 25_000_000, "capture follows the post-action settle")
 
         adapter.playReply("resp_next", [("c2", "move", ["x": 0.5, "y": 0.5])])
         let logged = await waitUntil { ctrl.pendingStep == nil }

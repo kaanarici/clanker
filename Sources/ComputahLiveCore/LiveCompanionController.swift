@@ -379,6 +379,7 @@ public final class LiveCompanionController: ObservableObject {
     public func handleDisplayReconfiguration() {
         coordinator.registerDisplayReconfiguration()
         cancelAllInFlightTasks()
+        Task { await self.capturePipeline.stopWarmStream() }
         actionTail = nil
         overlayEngine.cancelActiveInProgress(immediateRemove: false)
         if let primary = NSScreen.screens.first?.frame.height {
@@ -538,6 +539,8 @@ public final class LiveCompanionController: ObservableObject {
     }
 
     private func deskMap(windows: [ComputahWindowInfo], shownDisplayID: UInt32) -> String {
+        let descriptors = displayDescriptorsOverride ?? ComputahDesktopContext.describeLiveDisplays(cachedDisplays)
+        let displayNames = Dictionary(uniqueKeysWithValues: descriptors.map { ($0.info.displayID, $0.name) })
         let map = ComputahDesktopContext.format(
             displays: cachedDisplays,
             descriptors: displayDescriptorsOverride,
@@ -549,18 +552,26 @@ public final class LiveCompanionController: ObservableObject {
             cursorDisplayID: preferredDisplayForComposerSummon()
         )
         // An app can be frontmost with no windows (just launched); say so, plus where keystrokes go.
+        let defaultBrowserID = AppLaunch.defaultBrowserBundleID()
         let appName = { (pid: UInt32?) in pid.flatMap { p in NSRunningApplication(processIdentifier: pid_t(p))?.localizedName } }
+        let taggedAppName = { (pid: UInt32?) -> String? in
+            guard let p = pid, let app = NSRunningApplication(processIdentifier: pid_t(p)) else { return nil }
+            return AppLaunch.annotatedAppName(for: app, defaultBrowserID: defaultBrowserID)
+        }
         var lines = [map]
         let running = NSWorkspace.shared.runningApplications
             .filter { $0.activationPolicy == .regular && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
-            .compactMap(\.localizedName)
+            .compactMap { AppLaunch.annotatedAppName(for: $0, defaultBrowserID: defaultBrowserID) }
         if !running.isEmpty { lines.append("Running apps: \(running.joined(separator: ", "))") }
-        if let front = appName(NSWorkspace.shared.frontmostApplication.map { UInt32($0.processIdentifier) }) {
+        if let front = taggedAppName(NSWorkspace.shared.frontmostApplication.map { UInt32($0.processIdentifier) }) {
             lines.append("Frontmost app: \(front)")
         }
         if let focus = appName(systemFocusedPID?()) { lines.append("Keyboard focus: \(focus)") }
-        let elsewhere = windows.filter(reachableOffSpace).prefix(8).compactMap { w in
-            appName(w.pid).map { w.title.isEmpty ? $0 : "\($0) (\(w.title.prefix(40)))" }
+        let elsewhere = windows.filter(reachableOffSpace).prefix(8).compactMap { w -> String? in
+            guard let name = taggedAppName(w.pid) else { return nil }
+            let disp = ComputahWindowSelector.ownerDisplayID(for: w, displays: cachedDisplays).flatMap { displayNames[$0] }
+            let onDisp = disp.map { " on \($0)" } ?? ""
+            return w.title.isEmpty ? "\(name)\(onDisp)" : "\(name) (\(w.title.prefix(40)))\(onDisp)"
         }
         if !elsewhere.isEmpty { lines.append("Windows on other desktops (open brings one here): \(elsewhere.joined(separator: ", "))") }
         if let w = offSpaceWorkWindow { lines.append(Self.offSpaceLine(app: appName(w.pid) ?? "the app", title: w.title)) }
@@ -568,27 +579,43 @@ public final class LiveCompanionController: ObservableObject {
         return lines.joined(separator: "\n")
     }
 
-    private func captureScreen(_ id: UInt32) async throws -> (jpegData: Data, width: Int, height: Int, boundsCG: CGRect) {
+    private func captureScreen(_ id: UInt32, minFrameNS: UInt64 = 0) async throws -> (jpegData: Data, width: Int, height: Int, boundsCG: CGRect) {
         if let provider = displayScreenshotProvider { return try await provider(id) }
-        return try await capturePipeline.captureDisplaySnapshot(displayID: id, maxSide: 1440, keepingOwnWindows: agentVisibleOwnWindowNumbers?() ?? [])
+        return try await capturePipeline.captureDisplaySnapshot(
+            displayID: id,
+            maxSide: 1280,
+            keepingOwnWindows: agentVisibleOwnWindowNumbers?() ?? [],
+            minFrameNS: minFrameNS
+        )
     }
 
     /// Captures the display Terra is looking at, builds the desk map, and registers the screenshot
     /// as the observation every following tool call is grounded on.
     @discardableResult
-    public func observeScreen(displayID: UInt32? = nil) async throws -> (observation: Observation, frame: CapturedFrame) {
+    public func observeScreen(displayID: UInt32? = nil, minFrameNS: UInt64 = 0) async throws -> (observation: Observation, frame: CapturedFrame) {
         guard let client = computahClient else {
             throw ComputahClientError.binaryNotFound("Live computah driver is not started")
         }
         if cachedDisplays.isEmpty { await refreshDisplays() }
         let target = displayID ?? shownDisplayID ?? displayForNewTask?() ?? cachedDisplays.first(where: \.isMain)?.displayID ?? CGMainDisplayID()
-        let windows = (try? await client.listWindows()) ?? []
-        if displayID == nil, followWorkWindow, let kt = keyboardTarget,
-           let work = windows.first(where: { $0.windowID == kt.windowID && reachableOffSpace($0) }) {
-            if let seen = try? await observeOffSpaceWindow(work, windows: windows, client: client) { return seen }
+
+        let windows: [ComputahWindowInfo]
+        let shot: (jpegData: Data, width: Int, height: Int, boundsCG: CGRect)
+        if displayID == nil, followWorkWindow, let kt = keyboardTarget {
+            windows = (try? await client.listWindows()) ?? []
+            if let work = windows.first(where: { $0.windowID == kt.windowID && reachableOffSpace($0) }),
+               let seen = try? await observeOffSpaceWindow(work, windows: windows, client: client) {
+                return seen
+            }
+            shot = try await captureScreen(target, minFrameNS: minFrameNS)
+        } else {
+            // Overlap window listing with warm display capture so both complete together instead of serially.
+            async let windowsTask = client.listWindows()
+            async let shotTask = captureScreen(target, minFrameNS: minFrameNS)
+            windows = (try? await windowsTask) ?? []
+            shot = try await shotTask
         }
         offSpaceWorkWindow = nil
-        let shot = try await captureScreen(target)
         if !Set(windows.map(\.pid)).isSubset(of: cachedApps.map(\.pid)), let apps = try? await client.listApps() {
             cachedApps = apps
         }
@@ -1127,11 +1154,12 @@ public final class LiveCompanionController: ObservableObject {
         }
         guard isCurrent(epoch) else { return }
         let doneNS = LiveClock.monotonicNanoseconds()
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        let settleNS: UInt64 = [.click, .doubleClick, .rightClick, .drag].contains(proposal.kind) ? 30_000_000 : 18_000_000
+        try? await Task.sleep(nanoseconds: settleNS)
         // Background input leaves focus where it was; only a system shortcut or a focus click moves it.
         let movesFocus = proposal.kind == .hotkey && Self.isSystemChord(proposal.payload.hotkeyChord) || proposal.payload.activateTarget
         await replyWithScreen(receipt, callID: proposal.toolCallID, epoch: epoch, followFocus: receipt.ok && movesFocus, doneNS: doneNS,
-                              kind: proposal.kind.rawValue)
+                              minFrameNS: doneNS + settleNS, kind: proposal.kind.rawValue)
     }
 
     /// Launches an app by name if needed (set by the app; tests inject a fake). Returns its pid.
@@ -1209,7 +1237,7 @@ public final class LiveCompanionController: ObservableObject {
 
     /// Replies to a tool call with a fresh screenshot of the shown display (live) or the practice frame.
     private func replyWithScreen(_ receipt: ComputahActionReceipt, callID: String, epoch: UInt64, followFocus: Bool = false,
-                                 doneNS: UInt64 = LiveClock.monotonicNanoseconds(), kind: String? = nil) async {
+                                 doneNS: UInt64 = LiveClock.monotonicNanoseconds(), minFrameNS: UInt64 = 0, kind: String? = nil) async {
         guard isCurrent(epoch) else { return }
         lastReceipt = receipt
         onActionReceipt?(receipt)
@@ -1233,7 +1261,7 @@ public final class LiveCompanionController: ObservableObject {
         }
         if isLive {
             // Eyes follow focus when an action moved it; otherwise stay on the display Terra was working on.
-            let screen = try? await observeScreen(displayID: followFocus ? displayHoldingFocus() : nil)
+            let screen = try? await observeScreen(displayID: followFocus ? displayHoldingFocus() : nil, minFrameNS: minFrameNS)
             guard isCurrent(epoch) else { return }
             step.capturedNS = LiveClock.monotonicNanoseconds()
             step.jpegBytes = screen?.frame.jpegData?.count
@@ -1939,6 +1967,7 @@ public final class LiveCompanionController: ObservableObject {
     /// Stop button or shortcut: ends the task, stops listening, clears overlays and releases the driver.
     public func stopSession(reason: InterruptionReason = .stopButton) {
         halt(.stopped, reason: reason)
+        Task { await self.capturePipeline.stopWarmStream() }
         audioPipeline.stopMicrophone(playCue: false)
         let activeTranscriber = transcriber
         Task { await activeTranscriber.stop() }
@@ -2790,7 +2819,8 @@ extension LiveCompanionController {
         if isSessionRunning, let text = taskText { resumeTaskText = text }
         releaseAndQuiet()
         if voiceState == .listening || voiceState == .muted {
-            audioPipeline.stopMicrophone(playCue: false)
+            Task { await self.capturePipeline.stopWarmStream() }
+        audioPipeline.stopMicrophone(playCue: false)
             let active = transcriber
             Task { await active.stop() }
             voiceState = .off

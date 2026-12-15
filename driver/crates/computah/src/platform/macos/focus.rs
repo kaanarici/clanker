@@ -36,7 +36,7 @@ use super::objc_rt::{AutoreleasePool, ensure_appkit_loaded, objc_class, objc_msg
 
 const DEFAULT_DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(500);
 const MAKE_KEY_POLL_SLICE: Duration = Duration::from_millis(10);
-const MAKE_KEY_POST_CLICK_SETTLE: Duration = Duration::from_millis(25);
+const MAKE_KEY_POST_CLICK_SETTLE: Duration = Duration::from_millis(15);
 const Z_ORDER_AX_TIMEOUT_SECS: f32 = 0.05;
 const SESSION_IDLE_TIMEOUT_MS: u64 = 400;
 
@@ -899,7 +899,8 @@ impl MakeKeyState {
     {
         prepare_window(pid, window_id, key_focus)?;
         let already_primed = is_key_window_primed(pid, window_id);
-        if key_focus && already_primed && is_ax_window_focused(pid, window_id) {
+        if key_focus && (frontmost_application_pid() == Some(pid) || (already_primed && is_ax_window_focused(pid, window_id))) {
+            mark_key_window_primed(pid, window_id);
             return Ok(MakeKeyOutcome::SkippedAlreadyFocused);
         }
         let Some(activation_pt) =

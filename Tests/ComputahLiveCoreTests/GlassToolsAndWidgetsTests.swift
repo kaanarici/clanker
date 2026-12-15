@@ -371,4 +371,24 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         XCTAssertTrue(flushed)
         XCTAssertTrue(ctrl.pendingHelperReports.isEmpty)
     }
+
+    func testAppRoleClassificationIdentifiesCustomBrowsersAndSkipsLinkRouters() {
+        // Custom browser like Aside is classified as .browser even without an App Store category.
+        XCTAssertEqual(
+            AppLaunch.classifyAppRole(bundleID: "at.studio.AsideBrowser", name: "Aside", category: nil, urlSchemes: ["http", "https"]),
+            .browser
+        )
+        // Developer tools that happen to register http/https stay .editor, not .browser.
+        XCTAssertEqual(
+            AppLaunch.classifyAppRole(bundleID: "com.t3tools.t3code", name: "T3 Code", category: "public.app-category.developer-tools", urlSchemes: ["http", "https"]),
+            .editor
+        )
+        // URL-router helpers like OpenIn are ignored so they never mask the real browser.
+        XCTAssertNil(
+            AppLaunch.classifyAppRole(bundleID: "app.loshadki.OpenIn", name: "OpenIn", category: "public.app-category.utilities", urlSchemes: ["http", "https"])
+        )
+        XCTAssertEqual(AppLaunch.roleQuery(from: "my browser"), .browser)
+        XCTAssertEqual(AppLaunch.roleQuery(from: "web browser"), .browser)
+        XCTAssertEqual(AppLaunch.roleQuery(from: "terminal"), .terminal)
+    }
 }

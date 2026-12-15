@@ -691,7 +691,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
     Coordinates are x and y from 0 to 1, measured from the top-left corner of that screenshot.
     With several displays, call look with a display id to switch the screenshot. Coordinates then refer to that display.
     click, drag and scroll act in the background on the window that is on top at that point; type and key go to the window you last clicked.
-    To open or switch to an app, call open with its name. To switch between windows of the app you are in, click the window with focus=true. cmd+tab is not available.
+    To open or switch to an app, call open with its name. Prefer a running app matching the user's request (e.g. a running [browser] instead of launching Safari). To switch between windows of the app you are in, click the window with focus=true. cmd+tab is not available.
     Read the desk map before acting: it lists running apps, the frontmost app, keyboard focus, every display and its windows.
     ctrl+left or ctrl+right switches Spaces on the display you are looking at. cmd+w closes; cmd+c and cmd+v copy and paste.
     There are no pinch or rotate gestures: zoom with cmd+= and cmd+- (cmd+0 resets) or the app's zoom controls.
@@ -792,7 +792,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
             tool(.look, "Switch the screenshot to another display.", ["display": ["type": "integer"]], required: ["display"]),
             tool(.wait, "Wait, then get a fresh screenshot.", ["seconds": num], required: ["seconds"]),
             tool(.status, "Set the short task title shown to the user, e.g. Play 2048.", ["title": str], required: ["title"]),
-            tool(.open, "Open an app, or switch to it if it is already running, and bring it to the front on whatever display and Space it is on.", ["app": ["type": "string", "description": "App name as listed under Running apps, or any installed app"]], required: ["app"]),
+            tool(.open, "Open an app, or switch to it if it is already running (even on another desktop/Space), and bring it to the front. Prefer a running app matching the user's request (e.g. an open [browser] instead of Safari); generic names like 'browser' also resolve to the running browser.", ["app": ["type": "string", "description": "App name as listed under Running apps (or a category like 'browser')"]], required: ["app"]),
             tool(.showWidget, "Show an interactive Liquid Glass card on screen using native macOS SwiftUI blocks. Prefer rich structured blocks (metric, checklist, chart, slider, toggle, picker, actions) instead of plain text paragraphs, and reuse the same id when updating an existing card so cards never stack. Remove widgets with clear(ids:).", xy.merging([
                 "id": ["type": "string", "description": "stable id to update an existing widget in place (always reuse when refreshing)"],
                 "title": ["type": "string", "description": "short title shown in the glass header"],

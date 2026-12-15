@@ -1,9 +1,12 @@
 import AVFoundation
 import CoreGraphics
+import CoreMedia
+import CoreVideo
 import Foundation
 import ImageIO
 import ScreenCaptureKit
 import ApplicationServices
+import VideoToolbox
 
 // MARK: - Read-Only Permission Preflight (Never mutates or prompts unexpectedly)
 
@@ -252,6 +255,10 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
     private var excludedWindowNumbers: Set<CGWindowID> = []
     private var onFrameCallback: (@Sendable (CapturedFrame) -> Void)?
     private var onStateChangeCallback: (@Sendable (CapturePipelineState) -> Void)?
+    private var warmStream: WarmDisplayStream?
+    private var streamIdleTask: Task<Void, Never>?
+    /// Auto-stop the warm display stream after this many seconds of inactivity so idle CPU & capture indicator stay off.
+    public var warmStreamIdleTimeoutSec: Double = 15.0
 
     public override init() {
         super.init()
@@ -260,6 +267,8 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
 
     deinit {
         DistributedNotificationCenter.default().removeObserver(self)
+        streamIdleTask?.cancel()
+        warmStream?.stopDetached()
     }
 
     public func setCallbacks(
@@ -273,53 +282,133 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
     }
 
     public func setExcludedWindowNumbers(_ windowNumbers: Set<CGWindowID>) {
-        stateLock.lock()
-        excludedWindowNumbers = windowNumbers
-        stateLock.unlock()
+        let changed: Bool = stateLock.withLock {
+            if excludedWindowNumbers == windowNumbers { return false }
+            excludedWindowNumbers = windowNumbers
+            return true
+        }
+        if changed {
+            // Force filter refresh on next capture so newly opened widgets/overlays stay excluded.
+            let stale = stateLock.withLock { () -> WarmDisplayStream? in
+                let s = warmStream
+                warmStream = nil
+                return s
+            }
+            stale?.stopDetached()
+        }
     }
 
     public var currentExcludedWindowNumbers: Set<CGWindowID> {
         stateLock.withLock { excludedWindowNumbers }
     }
 
-    /// Captures a one-shot full-display JPEG via ScreenCaptureKit. Every window our process owns (composer,
-    /// overlays, ink) is left out, whatever its sharing setting, except `keepingOwnWindows` (practice surfaces).
+    /// Captures a full-display JPEG via a warm per-display `SCStream` (~10–30 ms after first frame) with
+    /// automatic one-shot `SCScreenshotManager` fallback. Every window our process owns (composer,
+    /// overlays, ink, widgets) is left out except `keepingOwnWindows` (practice surfaces).
+    /// When `minFrameNS` is set (e.g. right after an action), waits briefly (up to 70 ms) for a fresh
+    /// post-action frame before encoding.
     public func captureDisplaySnapshot(
         displayID: CGDirectDisplayID,
-        maxSide: Int = 1440,
-        keepingOwnWindows: Set<UInt32> = []
+        maxSide: Int = 1280,
+        keepingOwnWindows: Set<UInt32> = [],
+        minFrameNS: UInt64 = 0,
+        quality: Double = 0.72
     ) async throws -> (jpegData: Data, width: Int, height: Int, boundsCG: CGRect) {
         guard CGPreflightScreenCaptureAccess() else {
             throw NSError(domain: "ScreenCapturePipeline", code: 1, userInfo: [NSLocalizedDescriptionKey: "Screen Recording permission not granted"])
         }
+        let excludedIDs = stateLock.withLock { excludedWindowNumbers }
+
+        // Fast path: reuse warm SCStream for this exact display + exclusion set.
+        if let existing = stateLock.withLock({ warmStream }),
+           existing.matches(displayID: displayID, maxSide: maxSide, excludedIDs: excludedIDs, keepingOwnWindows: keepingOwnWindows) {
+            scheduleWarmStreamIdleStop()
+            if let hit = await existing.latestJPEG(minFrameNS: minFrameNS, waitMS: minFrameNS > 0 ? 70 : 120, maxSide: maxSide, quality: quality) {
+                return hit
+            }
+        }
+
+        // Start (or switch) a warm SCStream for this display so subsequent steps take ~15 ms instead of ~230 ms.
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first else {
             throw NSError(domain: "ScreenCapturePipeline", code: 2, userInfo: [NSLocalizedDescriptionKey: "Display \(displayID) not found"])
         }
-        let excludedIDs = stateLock.withLock { excludedWindowNumbers }
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let excludedSCWindows = content.windows.filter {
             excludedIDs.contains($0.windowID)
                 || ($0.owningApplication?.processID == ownPID && !keepingOwnWindows.contains($0.windowID))
         }
         let filter = SCContentFilter(display: display, excludingWindows: excludedSCWindows)
-
         let bounds = display.frame
         let scale = min(1.0, CGFloat(maxSide) / max(1.0, max(bounds.width, bounds.height)))
+        let outW = max(64, Int(bounds.width * scale) & ~1)
+        let outH = max(64, Int(bounds.height * scale) & ~1)
+
+        if let started = try? await WarmDisplayStream.start(
+            displayID: display.displayID,
+            boundsCG: bounds,
+            width: outW,
+            height: outH,
+            maxSide: maxSide,
+            excludedIDs: excludedIDs,
+            keepingOwnWindows: keepingOwnWindows,
+            filter: filter
+        ) {
+            let old = stateLock.withLock { () -> WarmDisplayStream? in
+                let prev = warmStream
+                warmStream = started
+                return prev
+            }
+            old?.stopDetached()
+            scheduleWarmStreamIdleStop()
+            if let hit = await started.latestJPEG(minFrameNS: minFrameNS, waitMS: 220, maxSide: maxSide, quality: quality) {
+                return hit
+            }
+        }
+
+        // Reliable one-shot fallback if stream startup didn't yield a frame yet.
         let cfg = SCStreamConfiguration()
-        cfg.width = max(64, Int(bounds.width * scale) & ~1)
-        cfg.height = max(64, Int(bounds.height * scale) & ~1)
+        cfg.width = outW
+        cfg.height = outH
         cfg.showsCursor = false
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
-
         let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
-        guard let jpeg = FrameChangeDetector.encodeJPEG(cgImage: cgImage, maxSide: maxSide, quality: 0.78) else {
+        guard let jpeg = FrameChangeDetector.encodeJPEG(cgImage: cgImage, maxSide: maxSide, quality: quality) else {
             throw NSError(domain: "ScreenCapturePipeline", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to encode display screenshot"])
         }
         return (jpeg, cgImage.width, cgImage.height, bounds)
     }
 
+    private func scheduleWarmStreamIdleStop() {
+        let timeoutSec = warmStreamIdleTimeoutSec
+        let nextTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(1.0, timeoutSec) * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            await self.stopWarmStream()
+        }
+        let old = stateLock.withLock { () -> Task<Void, Never>? in
+            let prev = streamIdleTask
+            streamIdleTask = nextTask
+            return prev
+        }
+        old?.cancel()
+    }
+
+    /// Stops any warm `SCStream` immediately (called on Stop, idle timeout, or screen lock).
+    public func stopWarmStream() async {
+        let (stream, timer) = stateLock.withLock { () -> (WarmDisplayStream?, Task<Void, Never>?) in
+            let s = warmStream
+            let t = streamIdleTask
+            warmStream = nil
+            streamIdleTask = nil
+            return (s, t)
+        }
+        timer?.cancel()
+        await stream?.stop()
+    }
+
     public func stop() async {
+        await stopWarmStream()
         transition(to: .idle)
     }
 
@@ -365,6 +454,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
     }
 
     @objc private func handleScreenLocked() {
+        Task { await self.stopWarmStream() }
         transition(to: .pausedScreenLocked)
     }
 
@@ -381,6 +471,134 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
             return onStateChangeCallback
         }
         cb?(newState)
+    }
+}
+
+/// Holds one active 30 fps `SCStream` for a single display, keeping only the latest `CVPixelBuffer`
+/// in memory and encoding JPEG lazily on demand (~10–20 ms instead of ~230 ms cold one-shot capture).
+private final class WarmDisplayStream: NSObject, SCStreamOutput, @unchecked Sendable {
+    private let lock = NSLock()
+    private let displayID: CGDirectDisplayID
+    private let boundsCG: CGRect
+    private let maxSide: Int
+    private let excludedIDs: Set<CGWindowID>
+    private let keepingOwnWindows: Set<UInt32>
+    private let stream: SCStream
+    private let queue = DispatchQueue(label: "computah-live.sck.warm", qos: .userInteractive)
+    private var latestBuffer: CVPixelBuffer?
+    private var latestNS: UInt64 = 0
+    private var stopped = false
+
+    private init(
+        displayID: CGDirectDisplayID,
+        boundsCG: CGRect,
+        maxSide: Int,
+        excludedIDs: Set<CGWindowID>,
+        keepingOwnWindows: Set<UInt32>,
+        stream: SCStream
+    ) {
+        self.displayID = displayID
+        self.boundsCG = boundsCG
+        self.maxSide = maxSide
+        self.excludedIDs = excludedIDs
+        self.keepingOwnWindows = keepingOwnWindows
+        self.stream = stream
+        super.init()
+    }
+
+    static func start(
+        displayID: CGDirectDisplayID,
+        boundsCG: CGRect,
+        width: Int,
+        height: Int,
+        maxSide: Int,
+        excludedIDs: Set<CGWindowID>,
+        keepingOwnWindows: Set<UInt32>,
+        filter: SCContentFilter
+    ) async throws -> WarmDisplayStream {
+        let cfg = SCStreamConfiguration()
+        cfg.width = width
+        cfg.height = height
+        cfg.showsCursor = false
+        cfg.pixelFormat = kCVPixelFormatType_32BGRA
+        cfg.minimumFrameInterval = CMTime(value: 1, timescale: 30)
+        cfg.queueDepth = 2
+
+        let stream = SCStream(filter: filter, configuration: cfg, delegate: nil)
+        let holder = WarmDisplayStream(
+            displayID: displayID,
+            boundsCG: boundsCG,
+            maxSide: maxSide,
+            excludedIDs: excludedIDs,
+            keepingOwnWindows: keepingOwnWindows,
+            stream: stream
+        )
+        try stream.addStreamOutput(holder, type: .screen, sampleHandlerQueue: holder.queue)
+        try await stream.startCapture()
+        return holder
+    }
+
+    func matches(displayID: CGDirectDisplayID, maxSide: Int, excludedIDs: Set<CGWindowID>, keepingOwnWindows: Set<UInt32>) -> Bool {
+        lock.withLock { !stopped }
+            && self.displayID == displayID
+            && self.maxSide == maxSide
+            && self.excludedIDs == excludedIDs
+            && self.keepingOwnWindows == keepingOwnWindows
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, sampleBuffer.isValid else { return }
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+           let rawStatus = attachments.first?[.status] as? Int,
+           let status = SCFrameStatus(rawValue: rawStatus),
+           status != .complete {
+            return
+        }
+        guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let now = LiveClock.monotonicNanoseconds()
+        lock.withLock {
+            latestBuffer = pb
+            latestNS = now
+        }
+    }
+
+    func latestJPEG(minFrameNS: UInt64, waitMS: Int, maxSide: Int, quality: Double) async -> (jpegData: Data, width: Int, height: Int, boundsCG: CGRect)? {
+        let deadline = LiveClock.monotonicNanoseconds() + UInt64(max(0, waitMS)) * 1_000_000
+        while true {
+            let (pb, ts) = lock.withLock { (latestBuffer, latestNS) }
+            if let pb, ts >= minFrameNS {
+                return encode(pb, maxSide: maxSide, quality: quality)
+            }
+            if LiveClock.monotonicNanoseconds() >= deadline {
+                if let pb { return encode(pb, maxSide: maxSide, quality: quality) }
+                return nil
+            }
+            try? await Task.sleep(nanoseconds: 4_000_000)
+        }
+    }
+
+    private func encode(_ pb: CVPixelBuffer, maxSide: Int, quality: Double) -> (jpegData: Data, width: Int, height: Int, boundsCG: CGRect)? {
+        var cgImg: CGImage?
+        let status = VTCreateCGImageFromCVPixelBuffer(pb, options: nil, imageOut: &cgImg)
+        guard status == noErr, let cgImage = cgImg,
+              let jpeg = FrameChangeDetector.encodeJPEG(cgImage: cgImage, maxSide: maxSide, quality: quality)
+        else { return nil }
+        return (jpeg, cgImage.width, cgImage.height, boundsCG)
+    }
+
+    func stop() async {
+        let shouldStop = lock.withLock { () -> Bool in
+            if stopped { return false }
+            stopped = true
+            latestBuffer = nil
+            return true
+        }
+        guard shouldStop else { return }
+        try? await stream.stopCapture()
+    }
+
+    func stopDetached() {
+        Task { await self.stop() }
     }
 }
 

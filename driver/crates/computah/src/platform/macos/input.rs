@@ -1168,7 +1168,7 @@ fn perform_pointer_click(
     if let Err(eff) = target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, 0, None, last_self_input) {
         return eff;
     }
-    thread::sleep(Duration::from_millis(12));
+    thread::sleep(Duration::from_millis(8));
     if let Err(eff) = click_sequence(target, pt, button, click_count, flags, last_self_input) {
         return eff;
     }
