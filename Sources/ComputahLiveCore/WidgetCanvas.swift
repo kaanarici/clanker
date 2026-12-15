@@ -120,31 +120,61 @@ public enum WidgetBlock: Equatable, Codable, Sendable {
     case html(source: String, height: Double?)
 
     /// Parses one JSON object emitted by Terra into a typed native SwiftUI block.
+    /// Forgiving on key aliases (`kind`/`type`, `text`/`body`/`content`, `label`/`title`, string-array items)
+    /// so model variations always render real native UI instead of stalling on a loading skeleton.
     public static func decode(from dict: [String: Any]) -> WidgetBlock? {
-        guard let kind = (dict["kind"] as? String)?.lowercased() else { return nil }
-        func num(_ k: String) -> Double? { (dict[k] as? NSNumber)?.doubleValue }
+        let kind = ((dict["kind"] as? String) ?? (dict["type"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        func num(_ k: String) -> Double? {
+            if let n = dict[k] as? NSNumber { return n.doubleValue }
+            if let s = dict[k] as? String { return Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            return nil
+        }
         func str(_ k: String) -> String? {
-            guard let s = (dict[k] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
-            return s
+            if let s = (dict[k] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return s }
+            if let n = dict[k] as? NSNumber { return n.stringValue }
+            return nil
+        }
+        func parseChecklistItems(_ rawAny: Any?) -> [WidgetChecklistItem] {
+            if let rawObjs = rawAny as? [[String: Any]] {
+                return rawObjs.enumerated().compactMap { i, item in
+                    let text = ((item["text"] as? String) ?? (item["label"] as? String) ?? (item["title"] as? String) ?? (item["name"] as? String))?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    guard !text.isEmpty else { return nil }
+                    let done = (item["done"] as? Bool) ?? (item["checked"] as? Bool) ?? (item["completed"] as? Bool) ?? false
+                    return WidgetChecklistItem(id: (item["id"] as? String) ?? "item-\(i)", text: text, done: done)
+                }
+            }
+            if let rawStrings = rawAny as? [String] {
+                return rawStrings.enumerated().compactMap { i, raw in
+                    let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !text.isEmpty else { return nil }
+                    return WidgetChecklistItem(id: "item-\(i)", text: text, done: false)
+                }
+            }
+            return []
         }
 
         switch kind {
-        case "metric":
+        case "metric", "stat", "kpi":
+            let label = str("label") ?? str("title") ?? str("name") ?? ""
+            let value = str("value") ?? str("text") ?? ""
+            let expr = str("expr")
+            guard !label.isEmpty || !value.isEmpty || expr != nil else { return nil }
             return .metric(
-                label: str("label") ?? "",
-                value: str("value") ?? "",
-                expr: str("expr"),
+                label: label,
+                value: value,
+                expr: expr,
                 format: str("format"),
-                badge: str("badge"),
+                badge: str("badge") ?? str("delta") ?? str("change"),
                 badgeExpr: str("badge_expr") ?? str("badgeExpr"),
                 badgeFormat: str("badge_format") ?? str("badgeFormat")
             )
-        case "chart":
+        case "chart", "graph":
             let style = str("style") ?? "area"
-            let rawPts = (dict["points"] as? [[String: Any]]) ?? []
+            let rawPts = (dict["points"] as? [[String: Any]]) ?? (dict["data"] as? [[String: Any]]) ?? []
             let pts = rawPts.compactMap { p -> WidgetChartPoint? in
-                guard let y = (p["y"] as? NSNumber)?.doubleValue else { return nil }
-                let x = (p["x"] as? String) ?? (p["x"] as? NSNumber)?.stringValue ?? ""
+                guard let y = (p["y"] as? NSNumber)?.doubleValue ?? (p["value"] as? NSNumber)?.doubleValue else { return nil }
+                let x = (p["x"] as? String) ?? (p["label"] as? String) ?? (p["x"] as? NSNumber)?.stringValue ?? ""
                 return WidgetChartPoint(x: x, y: y)
             }
             var formula: WidgetChartFormula?
@@ -161,35 +191,39 @@ public enum WidgetBlock: Equatable, Codable, Sendable {
             }
             guard !pts.isEmpty || formula != nil else { return nil }
             return .chart(style: style, points: pts, formula: formula, height: num("height"))
-        case "slider":
-            guard let id = str("id"), let label = str("label"),
+        case "slider", "range":
+            guard let label = str("label") ?? str("title"),
                   let minV = num("min"), let maxV = num("max"), maxV > minV
             else { return nil }
+            let id = str("id") ?? str("name") ?? label.lowercased().replacingOccurrences(of: " ", with: "_")
             let val = min(maxV, max(minV, num("value") ?? minV))
             return .slider(id: id, label: label, min: minV, max: maxV, step: num("step"), value: val, format: str("format"))
-        case "toggle":
-            guard let id = str("id"), let label = str("label") else { return nil }
-            return .toggle(id: id, label: label, value: dict["value"] as? Bool ?? false)
-        case "picker":
-            guard let id = str("id"), let opts = dict["options"] as? [String], !opts.isEmpty else { return nil }
+        case "toggle", "switch", "checkbox":
+            guard let label = str("label") ?? str("title") else { return nil }
+            let id = str("id") ?? str("name") ?? label.lowercased().replacingOccurrences(of: " ", with: "_")
+            return .toggle(id: id, label: label, value: (dict["value"] as? Bool) ?? (dict["checked"] as? Bool) ?? false)
+        case "picker", "segmented", "select":
+            guard let opts = (dict["options"] as? [String]) ?? (dict["values"] as? [String]), !opts.isEmpty else { return nil }
+            let label = str("label") ?? str("title")
+            let id = str("id") ?? str("name") ?? (label ?? "picker").lowercased().replacingOccurrences(of: " ", with: "_")
             let val = str("value") ?? opts[0]
-            return .picker(id: id, label: str("label"), options: opts, value: opts.contains(val) ? val : opts[0])
-        case "checklist":
-            let raw = (dict["items"] as? [[String: Any]]) ?? []
-            let items = raw.enumerated().compactMap { i, item -> WidgetChecklistItem? in
-                guard let text = (item["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
-                return WidgetChecklistItem(id: (item["id"] as? String) ?? "item-\(i)", text: text, done: item["done"] as? Bool ?? false)
-            }
+            return .picker(id: id, label: label, options: opts, value: opts.contains(val) ? val : opts[0])
+        case "checklist", "list", "bullets", "tasks", "todo":
+            let items = parseChecklistItems(dict["items"] ?? dict["tasks"] ?? dict["bullets"])
             guard !items.isEmpty else { return nil }
             return .checklist(items: items)
-        case "text":
-            guard let body = str("text") ?? str("body") else { return nil }
+        case "text", "paragraph", "markdown", "summary", "note", "heading", "status":
+            let body = str("text") ?? str("body") ?? str("content") ?? str("markdown") ?? str("description") ?? str("value") ?? str("title")
+            guard let body else { return nil }
             return .text(body: body, icon: str("icon"))
-        case "actions":
-            let raw = (dict["buttons"] as? [[String: Any]]) ?? []
+        case "actions", "buttons":
+            let raw = (dict["buttons"] as? [[String: Any]]) ?? (dict["actions"] as? [[String: Any]]) ?? (dict["items"] as? [[String: Any]]) ?? []
             let buttons = raw.enumerated().compactMap { i, b -> WidgetActionButton? in
-                guard let label = (b["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty else { return nil }
-                return WidgetActionButton(id: (b["id"] as? String) ?? "btn-\(i)", label: label, prominent: b["prominent"] as? Bool ?? false)
+                let label = ((b["label"] as? String) ?? (b["title"] as? String) ?? (b["text"] as? String))?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !label.isEmpty else { return nil }
+                let prominent = (b["prominent"] as? Bool) ?? (b["primary"] as? Bool) ?? false
+                return WidgetActionButton(id: (b["id"] as? String) ?? "btn-\(i)", label: label, prominent: prominent)
             }
             guard !buttons.isEmpty else { return nil }
             return .actions(buttons: buttons)
@@ -197,6 +231,15 @@ public enum WidgetBlock: Equatable, Codable, Sendable {
             guard let source = dict["html"] as? String, !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
             return .html(source: source, height: num("height"))
         default:
+            // Graceful fallback for any unexpected block kind that still carries readable content.
+            let items = parseChecklistItems(dict["items"] ?? dict["tasks"] ?? dict["bullets"])
+            if !items.isEmpty { return .checklist(items: items) }
+            if let label = str("label") ?? str("title"), let value = str("value") {
+                return .metric(label: label, value: value, expr: nil, format: nil, badge: str("badge"), badgeExpr: nil, badgeFormat: nil)
+            }
+            if let body = str("text") ?? str("body") ?? str("content") ?? str("description") ?? str("title") ?? str("value") {
+                return .text(body: body, icon: str("icon"))
+            }
             return nil
         }
     }
@@ -413,6 +456,7 @@ public struct OverlayWidgetState: Equatable, Identifiable, Sendable {
     public var readyAtSec: Double?
     public var ownerID: String?
     public var accentColor: AgentColor
+    public var pinned: Bool
 
     public static let minSize = CGSize(width: 240, height: 150)
     public static let maxSize = CGSize(width: 720, height: 600)
@@ -429,7 +473,8 @@ public struct OverlayWidgetState: Equatable, Identifiable, Sendable {
         createdAtSec: Double = LiveClock.monotonicSeconds(),
         readyAtSec: Double? = nil,
         ownerID: String? = nil,
-        accentColor: AgentColor = .cobalt
+        accentColor: AgentColor = .cobalt,
+        pinned: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -442,6 +487,7 @@ public struct OverlayWidgetState: Equatable, Identifiable, Sendable {
         self.readyAtSec = readyAtSec
         self.ownerID = ownerID
         self.accentColor = accentColor
+        self.pinned = pinned
     }
 
     public static func clampedSize(_ raw: CGSize) -> CGSize {

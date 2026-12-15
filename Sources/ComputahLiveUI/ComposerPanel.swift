@@ -1057,8 +1057,13 @@ public struct ComposerDockView: View {
     // MARK: Pills
 
     private var pillText: String {
-        StatusLine.text(listening: controller.voiceState == .listening, running: controller.isSessionRunning,
-                        phase: controller.phase, taskLabel: controller.taskLabel)
+        StatusLine.text(
+            listening: controller.voiceState == .listening,
+            running: controller.isSessionRunning,
+            phase: controller.phase,
+            taskLabel: controller.taskLabel,
+            liveTranscript: controller.liveTranscript
+        )
     }
 
     /// Offline or reconnecting: the orb and pill go quiet rather than alarming.
@@ -1087,8 +1092,8 @@ public struct ComposerDockView: View {
     private var dockedPill: some View {
         HStack(spacing: 9) {
             // Only the text expands the composer; Stop must always win its own tap.
-            ShimmerText(mode == .listening ? "Listening" : pillText, active: !controller.effectiveReduceMotion && !muted)
-                .accessibilityLabel("Status: \(mode == .listening ? "Listening" : pillText)")
+            ShimmerText(pillText, active: !controller.effectiveReduceMotion && !muted)
+                .accessibilityLabel("Status: \(pillText)")
                 .accessibilityHint("Opens the composer")
                 .accessibilityAddTraits([.updatesFrequently, .isButton])
                 .font(.system(size: 13.5, weight: .medium))

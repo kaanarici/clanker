@@ -215,22 +215,22 @@ final class VoiceLatencyTests: XCTestCase {
 
     func testEndOfSpeechComesAfterTheConfiguredPauseAndShortPausesDoNotSplit() {
         let meter = VoiceActivityMeter()
-        XCTAssertEqual(meter.endSilenceMS, 420)
-        // A 300 ms pause inside the sentence, then 1 s of silence.
-        let ends = endTimes(meter, [(600, 300), (500, 1_000)])
-        XCTAssertEqual(ends, [600 + 300 + 500 + 420])
+        XCTAssertEqual(meter.endSilenceMS, VoiceActivityMeter.defaultEndSilenceMS)
+        // A 700 ms thinking pause inside the sentence does not split; then 1.2 s of silence ends at 950 ms.
+        let ends = endTimes(meter, [(600, 700), (500, 1_200)])
+        XCTAssertEqual(ends, [600 + 700 + 500 + VoiceActivityMeter.defaultEndSilenceMS])
     }
 
     func testAnUnfinishedTranscriptHoldsTheTurnOpen() {
         let meter = VoiceActivityMeter()
         // The partial after the first stretch of speech reads "open the"; after the second it is complete.
-        let ends = endTimes(meter, [(600, 700), (400, 1_200)]) { k in meter.transcriptLooksUnfinished = k == 0 ? true : meter.transcriptLooksUnfinished }
-        XCTAssertEqual(ends, [600 + 700 + 400 + 900], "a 700 ms pause after \"open the\" does not end the turn")
+        let ends = endTimes(meter, [(600, 1_100), (400, 1_800)]) { k in meter.transcriptLooksUnfinished = k == 0 ? true : meter.transcriptLooksUnfinished }
+        XCTAssertEqual(ends, [600 + 1_100 + 400 + VoiceActivityMeter.defaultHoldSilenceMS], "a 1.1 s pause after \"open the\" does not end the turn")
         XCTAssertFalse(meter.transcriptLooksUnfinished, "the hold lasts one turn")
-        XCTAssertEqual(meter.lastEndSilenceMS, 900)
+        XCTAssertEqual(meter.lastEndSilenceMS, VoiceActivityMeter.defaultHoldSilenceMS)
         meter.transcriptLooksUnfinished = true  // a late partial of the last turn
-        XCTAssertEqual(endTimes(meter, [(400, 600)]).count, 1, "a new utterance starts without it")
-        XCTAssertEqual(meter.lastEndSilenceMS, 420)
+        XCTAssertEqual(endTimes(meter, [(400, 1_100)]).count, 1, "a new utterance starts without it")
+        XCTAssertEqual(meter.lastEndSilenceMS, VoiceActivityMeter.defaultEndSilenceMS)
     }
 
     func testEndSilenceIsConfigurableAndIndependentOfChunkSize() {

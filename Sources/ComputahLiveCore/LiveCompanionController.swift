@@ -153,6 +153,17 @@ public final class LiveCompanionController: ObservableObject {
     internal var helperRunners: [String: HelperSessionRunner] = [:]
     internal var nextHelperSeq: Int = 1
 
+    /// Window after a voice submission during which resumed speech (before any visible action)
+    /// cancels the early turn and merges the continued words into one request.
+    public static let voiceContinuationWindowNS: UInt64 = 1_500_000_000
+    /// How long the pointer must stay on a different display before fading stale marks on the old display.
+    public static let displaySwitchDwellNS: UInt64 = 500_000_000
+    private var lastVoiceSubmit: (text: String, submittedAtNS: UInt64, crop: DeicticCropAttachment?, hasVisibleAction: Bool)?
+    private var pendingVoiceContinuation: (text: String, crop: DeicticCropAttachment?)?
+    private var continuationFlushTask: Task<Void, Never>?
+    private var activePointerDisplayRect: CGRect?
+    private var pendingDisplaySwitch: (rect: CGRect, enteredAtNS: UInt64)?
+
     // Practice window (offline rehearsal)
     public var targetWindowID: UInt64 = 9001
     public var targetWindowTitle: String = "Practice Studio"
@@ -1272,18 +1283,23 @@ public final class LiveCompanionController: ObservableObject {
         }
         modelCfg.allowNetworkTransmission = !trimmed.isEmpty
         setModelAdapter(Self.makeAdapter(modelCfg, voiceMode: preferences.voiceMode, key: runtimeAPIKey, budget: budget))
-        if !trimmed.isEmpty, preferences.transcriptionBackend == .offlineStub {
-            preferences.transcriptionBackend = .gptLiveTranscribe
-        } else if preferences.transcriptionBackend == .gptLiveTranscribe {
-            setTranscriber(Self.makeTranscriber(for: .gptLiveTranscribe, allowNetwork: !trimmed.isEmpty, key: runtimeAPIKey))
-        }
-
         if preferences.model != modelCfg {
             isRebuildingAdapterFromSetAPIKey = true
             preferences.model = modelCfg
             isRebuildingAdapterFromSetAPIKey = false
         }
+        // Always upgrade local/stub voice backends to GPT-Live-Transcribe once a live key is entered,
+        // and restart the live transcriber immediately if the mic is already listening.
+        if !trimmed.isEmpty, preferences.transcriptionBackend == .offlineStub || preferences.transcriptionBackend == .appleOnDevice {
+            preferences.transcriptionBackend = .gptLiveTranscribe
+        } else if preferences.transcriptionBackend == .gptLiveTranscribe {
+            setTranscriber(Self.makeTranscriber(for: .gptLiveTranscribe, allowNetwork: !trimmed.isEmpty, key: runtimeAPIKey))
+        }
         if !trimmed.isEmpty {
+            if voiceState == .listening, nativeAdapter == nil {
+                let active = transcriber
+                Task { try? await active.start() }
+            }
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if !self.isLiveCapture { await self.startLiveSession() }
@@ -1330,7 +1346,10 @@ public final class LiveCompanionController: ObservableObject {
         audioPipeline.onAudioChunk = { [weak self] chunk, speechOnset in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if speechOnset { self.beginTurn(mode: self.nativeAdapter == nil ? "transcribe" : "native") }
+                if speechOnset {
+                    self.handleSpeechOnset(atMonotonicNS: chunk.captureMonotonicNS)
+                    self.beginTurn(mode: self.nativeAdapter == nil ? "transcribe" : "native")
+                }
                 // Native: the realtime model hears the mic. Otherwise audio goes only to the transcriber.
                 if let native = self.nativeAdapter {
                     native.streamAudio(chunk, speechOnset: speechOnset)
@@ -1356,6 +1375,7 @@ public final class LiveCompanionController: ObservableObject {
         guard isSessionRunning else { return }
         isSessionRunning = false
         taskLabel = "Done"
+        if !isUserSpeaking { liveTranscript = "" }
         refreshUIState()
     }
 
@@ -1459,19 +1479,93 @@ public final class LiveCompanionController: ObservableObject {
         atMonotonicNS timestampNS: UInt64 = LiveClock.monotonicNanoseconds()
     ) {
         cursorLog.record(pointCG: cgPoint, displayID: displayID, atMonotonicNS: timestampNS)
+        updatePointerDisplay(cgPoint: cgPoint, atMonotonicNS: timestampNS)
+    }
+
+    /// When the pointer slides onto another monitor and settles there for 0.5 s, smoothly fade out
+    /// finished marks and unpinned widgets left behind on the old display (keeping active work intact).
+    private func updatePointerDisplay(cgPoint: CGPoint, atMonotonicNS nowNS: UInt64) {
+        let displays = overlayEngine.displayBoundsCG
+        guard displays.count > 1,
+              let currentRect = displays.first(where: { $0.contains(cgPoint) }) else { return }
+        guard let previousRect = activePointerDisplayRect else {
+            activePointerDisplayRect = currentRect
+            return
+        }
+        if previousRect == currentRect {
+            pendingDisplaySwitch = nil
+            return
+        }
+        if let pending = pendingDisplaySwitch, pending.rect == currentRect {
+            guard nowNS >= pending.enteredAtNS, nowNS - pending.enteredAtNS >= Self.displaySwitchDwellNS else { return }
+            activePointerDisplayRect = currentRect
+            pendingDisplaySwitch = nil
+            // Keep marks intact while a task, helper, or confirmation is actively running.
+            guard !isSessionRunning, activeHelpers.isEmpty, !hasWaitingConfirm else { return }
+            let faded = overlayEngine.fadeAnnotations(in: previousRect, keepingInFlight: true)
+            let beforeWidgets = activeWidgets.count
+            activeWidgets.removeAll { !$0.pinned && $0.phase == .ready && $0.ownerID == nil && previousRect.contains($0.anchorCG) }
+            if faded > 0 || activeWidgets.count != beforeWidgets {
+                renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
+            }
+        } else {
+            pendingDisplaySwitch = (rect: currentRect, enteredAtNS: nowNS)
+        }
+    }
+
+    /// If the user resumes speaking within 1.5 s of an early voice submission before any visible
+    /// action has occurred, cancel the early turn and hold its words to merge into the continuation.
+    internal func handleSpeechOnset(atMonotonicNS nowNS: UInt64 = LiveClock.monotonicNanoseconds()) {
+        continuationFlushTask?.cancel()
+        continuationFlushTask = nil
+        guard let recent = lastVoiceSubmit,
+              !recent.hasVisibleAction,
+              nowNS >= recent.submittedAtNS,
+              nowNS - recent.submittedAtNS <= Self.voiceContinuationWindowNS else { return }
+        lastVoiceSubmit = nil
+        let merged = pendingVoiceContinuation.map { "\($0.text) \(recent.text)" } ?? recent.text
+        pendingVoiceContinuation = (text: merged, crop: recent.crop ?? pendingVoiceContinuation?.crop)
+        cancelAllInFlightTasks()
+        let adapter = modelAdapter
+        let rev = coordinator.steeringRevision
+        Task { await adapter.cancelInFlight(steeringRevision: rev) }
+        isSessionRunning = false
+        liveTranscript = merged
+        refreshUIState()
     }
 
     public func handleFinalTranscript(_ utterance: TranscriptUtterance) {
         let trimmed = utterance.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        continuationFlushTask?.cancel()
+        continuationFlushTask = nil
         if timeline.speechEndNS != nil, timeline.finalTranscriptNS == nil { timeline.finalTranscriptNS = LiveClock.monotonicNanoseconds() }
-        liveTranscript = trimmed
         // A spoken yes or no answers a waiting confirmation without steering the task.
-        if handleConfirmVoiceTranscript(trimmed) { return }
+        if pendingVoiceContinuation == nil, handleConfirmVoiceTranscript(trimmed) {
+            liveTranscript = ""
+            return
+        }
         let obs = coordinator.latestObservation ?? publishFreshFixtureObservation(signature: "voice-turn")
         let crop = deicticResolver.resolve(utterance: utterance, cursorLog: cursorLog, observation: obs, frameImage: latestFrameCGImage)
-        lastDeicticCrop = crop
-        submitOrSteerPrompt(trimmed, deicticCrop: crop)
+        let combined: String
+        let effectiveCrop: DeicticCropAttachment?
+        if let pending = pendingVoiceContinuation {
+            combined = "\(pending.text) \(trimmed)"
+            effectiveCrop = crop ?? pending.crop
+        } else {
+            combined = trimmed
+            effectiveCrop = crop
+        }
+        liveTranscript = combined
+        // Never start labeling or typing while the mic is still hearing speech: hold and merge instead.
+        if audioPipeline.meter.isSpeaking || isUserSpeaking {
+            pendingVoiceContinuation = (text: combined, crop: effectiveCrop)
+            return
+        }
+        pendingVoiceContinuation = nil
+        lastDeicticCrop = effectiveCrop
+        lastVoiceSubmit = (text: combined, submittedAtNS: LiveClock.monotonicNanoseconds(), crop: effectiveCrop, hasVisibleAction: false)
+        submitOrSteerPrompt(combined, deicticCrop: effectiveCrop, preserveVoiceContinuationState: true)
     }
 
     // MARK: - Confirmation
@@ -1646,9 +1740,19 @@ public final class LiveCompanionController: ObservableObject {
 
     /// A new task, or, while Terra is working, an additive steer: nothing is cancelled and Terra decides
     /// whether to continue, extend or redo. Only Stop, Esc and physical takeover halt anything.
-    public func submitOrSteerPrompt(_ text: String? = nil, deicticCrop: DeicticCropAttachment? = nil) {
+    public func submitOrSteerPrompt(
+        _ text: String? = nil,
+        deicticCrop: DeicticCropAttachment? = nil,
+        preserveVoiceContinuationState: Bool = false
+    ) {
         let raw = (text ?? promptText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return }
+        if !preserveVoiceContinuationState {
+            lastVoiceSubmit = nil
+            pendingVoiceContinuation = nil
+            continuationFlushTask?.cancel()
+            continuationFlushTask = nil
+        }
         // Over the spend limit nothing is sent; the text stays for when the limit is raised.
         if budget?.allowsMore == false {
             unsentText = raw
@@ -1686,6 +1790,10 @@ public final class LiveCompanionController: ObservableObject {
             // The offline rehearsal replays a scripted answer, so a new prompt replaces the old drawing.
             overlayEngine.cancelActiveInProgress(immediateRemove: false)
             drawQueue.removeAll()
+        } else {
+            // Starting a fresh turn while idle fades out transient past-turn answer labels and frosts
+            // (explicitly named `named-…` drawings/panels stay until cleared).
+            _ = overlayEngine.fadeTransientPastTurnMarks()
         }
         refreshUIState()
 
@@ -1732,6 +1840,10 @@ public final class LiveCompanionController: ObservableObject {
         voiceBands = Array(repeating: 0, count: 8)
         isUserSpeaking = false
         liveTranscript = ""
+        lastVoiceSubmit = nil
+        pendingVoiceContinuation = nil
+        continuationFlushTask?.cancel()
+        continuationFlushTask = nil
         isCompactVoiceMode = false
         promptText = ""
         taskLabel = "Ready"
@@ -2052,6 +2164,12 @@ public final class LiveCompanionController: ObservableObject {
         let mappedCG = cmd.points.map { cmd.payload.normalizedCoordinates ? transform.normalizedToCGDesktop($0) : $0 }
 
         switch cmd.kind {
+        case .showWidget, .frost, .circle, .polyline, .ink, .label, .platter, .click, .doubleClick, .rightClick, .drag, .scroll, .text, .hotkey, .confirm:
+            lastVoiceSubmit?.hasVisibleAction = true
+        default:
+            break
+        }
+        switch cmd.kind {
         case .showWidget:
             if !isFinalized {
                 previewWidgetBuilding(from: cmd)
@@ -2125,7 +2243,9 @@ public final class LiveCompanionController: ObservableObject {
                 platterCornerRadius: cmd.payload.platterCornerRadius,
                 style: cmd.payload.labelStyle,
                 moveTo: existing != nil ? mappedCG.first : nil,
-                tetherAnchorCG: (platter == nil && cmd.payload.labelStyle != .plain) ? mappedCG.first : nil,
+                // Only attach a curved pointer tether for short element callouts; longer conversational
+                // answers float cleanly as a glass pill without a line pointing at empty space.
+                tetherAnchorCG: (platter == nil && cmd.payload.labelStyle != .plain && text.count <= 36) ? mappedCG.first : nil,
                 reduceMotion: reduceMotion
             )
         case .move, .click, .doubleClick, .rightClick, .text:
@@ -2175,6 +2295,7 @@ public final class LiveCompanionController: ObservableObject {
 
     private func execute(_ proposal: ValidatedActionProposal) {
         guard !stoppedByUser else { return }
+        lastVoiceSubmit?.hasVisibleAction = true
         inOrder(proposal.toolCallID) { [weak self] in
             guard let self else { return }
             await (self.isLive ? self.executeLiveAction(proposal) : self.executePracticeAction(proposal))
@@ -2375,6 +2496,19 @@ extension LiveCompanionController {
         } else {
             let active = transcriber
             Task { await active.commitTurn(endedAtMonotonicNS: endNS) }
+            // If speech held a prior partial/continuation and the new tail produced no extra words, flush cleanly.
+            if pendingVoiceContinuation != nil {
+                continuationFlushTask?.cancel()
+                continuationFlushTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 450_000_000)
+                    guard let self, !Task.isCancelled, !self.isUserSpeaking, !self.audioPipeline.meter.isSpeaking,
+                          let pending = self.pendingVoiceContinuation else { return }
+                    self.pendingVoiceContinuation = nil
+                    self.lastDeicticCrop = pending.crop
+                    self.lastVoiceSubmit = (text: pending.text, submittedAtNS: LiveClock.monotonicNanoseconds(), crop: pending.crop, hasVisibleAction: false)
+                    self.submitOrSteerPrompt(pending.text, deicticCrop: pending.crop, preserveVoiceContinuationState: true)
+                }
+            }
         }
         refreshPreload()
     }

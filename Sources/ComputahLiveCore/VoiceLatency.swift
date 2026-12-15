@@ -72,8 +72,11 @@ public struct StepTiming: Equatable, Sendable {
 public enum SpeechEndpointer {
     private static let continuations: Set<String> = [
         "a", "an", "the", "and", "or", "but", "so", "to", "of", "in", "on", "at", "for", "with", "from", "into", "onto",
-        "my", "your", "this", "that", "these", "those", "then", "if", "is", "are", "was", "be", "it's", "its", "um", "uh",
-        "click", "open", "type", "go", "find", "move", "drag", "scroll", "put", "select", "close", "circle", "draw", "write",
+        "my", "your", "this", "that", "these", "those", "then", "if", "is", "are", "was", "be", "it's", "its", "that's",
+        "um", "umm", "uh", "uhh", "hmm", "er", "like", "maybe", "just", "actually", "basically", "wait", "also",
+        "because", "where", "when", "which", "let", "can", "could", "would", "should",
+        "click", "open", "type", "go", "find", "move", "drag", "scroll", "put", "select", "close", "circle", "draw",
+        "write", "label", "highlight", "point", "show", "tell", "explain", "check", "search", "press",
     ]
 
     /// True when a live transcript stops mid-phrase ("open the", "click on", "and", trailing comma).

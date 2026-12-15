@@ -44,13 +44,13 @@ public enum AppLaunch {
     }
 
     @MainActor public static func makeController(_ prefs: CompanionPreferences, key: String?) -> LiveCompanionController {
-        guard prefs.model.allowNetworkTransmission else {
-            let practice = LiveCompanionController(preferences: prefs)
-            practice.preferencesFile = PreferencesStore.fileURL
-            if (key ?? "").isEmpty { practice.issue = LiveIssue(.keyMissing) }
-            return practice
-        }
-        let ctrl = LiveCompanionController(preferences: prefs, runtimeAPIKey: key, budget: LiveBudget(capUSD: prefs.spendCapUSD))
+        let ctrl = LiveCompanionController(
+            preferences: prefs,
+            runtimeAPIKey: key,
+            budget: LiveBudget(capUSD: prefs.spendCapUSD)
+        )
+        // Always wire live macOS hooks (launchApp, focus/window queries, pointer, recovery) even when
+        // launching before an API key is entered, so adding a key in onboarding produces a full live session.
         ctrl.systemWindowAt = { [weak ctrl] p in
             LiveCompanionController.windowServerTopmost(at: p, ownVisible: Set(ctrl?.agentVisibleOwnWindowNumbers?() ?? []))
         }
@@ -59,11 +59,15 @@ public enum AppLaunch {
         ctrl.launchApp = { name in await AppLaunch.openOrFindApp(named: name) }
         ctrl.autoRecover = true
         ctrl.preferencesFile = PreferencesStore.fileURL
-        ctrl.startNetworkWatch()
         ctrl.currentPointer = { CGEvent(source: nil)?.location ?? .zero }
         ctrl.movePointer = { point in
             CGWarpMouseCursorPosition(point)
             CGAssociateMouseAndMouseCursorPosition(1)
+        }
+        if prefs.model.allowNetworkTransmission {
+            ctrl.startNetworkWatch()
+        } else if (key ?? "").isEmpty {
+            ctrl.issue = LiveIssue(.keyMissing)
         }
         return ctrl
     }
@@ -148,10 +152,18 @@ public enum AppLaunch {
             }
             i += 1
         }
-        // Live sessions hear the user through GPT-Live-Transcribe; practice stays on-device.
-        if prefs.model.allowNetworkTransmission, saved == nil || prefs.transcriptionBackend == .offlineStub,
+        // Live sessions hear the user through GPT-Live-Transcribe by default; practice stays on-device.
+        if prefs.model.allowNetworkTransmission,
+           saved == nil || prefs.transcriptionBackend == .offlineStub || prefs.transcriptionBackend == .appleOnDevice,
            !(devFlags && args.contains("--transcriber")) {
             prefs.transcriptionBackend = .gptLiveTranscribe
+        }
+        // Migrate the old 420/900 ms aggressive endpointing defaults to the calmer human-paced values.
+        if prefs.endOfSpeechSilenceMS == 420 {
+            prefs.endOfSpeechSilenceMS = VoiceActivityMeter.defaultEndSilenceMS
+        }
+        if prefs.endOfSpeechHoldMS == 900 {
+            prefs.endOfSpeechHoldMS = VoiceActivityMeter.defaultHoldSilenceMS
         }
         return prefs
     }

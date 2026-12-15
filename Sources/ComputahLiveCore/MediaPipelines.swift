@@ -399,10 +399,10 @@ public struct AudioChunk: Sendable {
 /// Real-time speech activity detector & 8-band energy meter with adaptive noise floor.
 /// A turn ends after `endSilenceMS` of silence, or `holdSilenceMS` while the live transcript ends mid-phrase.
 public final class VoiceActivityMeter: @unchecked Sendable {
-    /// 360 ms is the shortest end silence that split none of 21 `say` sentences (VADSweepTests); +60 ms margin.
-    /// Was 8 tap buffers (~800 ms with macOS's 100 ms taps).
-    public static let defaultEndSilenceMS = 420
-    public static let defaultHoldSilenceMS = 900
+    /// Human-paced end-of-speech silence: lets the user pause mid-sentence to think without being cut off,
+    /// while `defaultHoldSilenceMS` waits longer whenever the partial transcript stops mid-phrase.
+    public static let defaultEndSilenceMS = 960
+    public static let defaultHoldSilenceMS = 1600
 
     private let lock = NSLock()
     private var smoothedLevel: Float = 0

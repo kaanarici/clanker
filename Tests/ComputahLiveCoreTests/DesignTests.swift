@@ -184,6 +184,61 @@ final class DesignTests: XCTestCase {
         XCTAssertLessThan(keyIdx, permIdx)
     }
 
+    /// Adding an API key upgrades Apple on-device voice to GPT-Live-Transcribe and AppLaunch keeps live hooks wired.
+    @MainActor
+    func testFirstRunControllerWiresLaunchAppAndUpgradesVoiceOnAPIKey() {
+        let prefs = AppLaunch.parsePreferences(["ComputahLive"], hasKey: false)
+        let ctrl = AppLaunch.makeController(prefs, key: nil)
+        XCTAssertNotNil(ctrl.launchApp, "launchApp must be wired even before a key is entered")
+        ctrl.setAPIKey("sk-test-upgrade-key-1234567890")
+        XCTAssertEqual(ctrl.preferences.transcriptionBackend, .gptLiveTranscribe)
+    }
+
+    /// Sliding to another display and dwelling 0.5 s fades stale marks on the old display while keeping active tasks.
+    @MainActor
+    func testDisplaySwitchDwellFadesOldDisplayMarks() {
+        let ctrl = LiveCompanionController(deltaIntervalMS: 0)
+        let left = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let right = CGRect(x: 1440, y: 0, width: 1440, height: 900)
+        ctrl.overlayEngine.displayBoundsCG = [left, right]
+        ctrl.overlayEngine.upsertLabel(id: "old-lbl", anchorCG: CGPoint(x: 400, y: 300), text: "Old answer", reduceMotion: true)
+        _ = ctrl.overlayEngine.tick(reduceMotion: true)
+
+        let t0: UInt64 = 10_000_000_000
+        ctrl.recordUserCursor(cgPoint: CGPoint(x: 400, y: 300), atMonotonicNS: t0)
+        // Brief 200 ms graze onto right display does not clear.
+        ctrl.recordUserCursor(cgPoint: CGPoint(x: 1800, y: 300), atMonotonicNS: t0 + 100_000_000)
+        ctrl.recordUserCursor(cgPoint: CGPoint(x: 1850, y: 300), atMonotonicNS: t0 + 300_000_000)
+        XCTAssertNotNil(ctrl.overlayEngine.label(id: "old-lbl"))
+
+        // Settling on right display for >= 500 ms fades out the old display's label.
+        ctrl.recordUserCursor(cgPoint: CGPoint(x: 1860, y: 300), atMonotonicNS: t0 + 650_000_000)
+        XCTAssertNil(ctrl.overlayEngine.label(id: "old-lbl"))
+    }
+
+    /// The top pill shows live spoken words while listening and returns to "Listening" when quiet.
+    func testStatusLineShowsLiveTranscriptWhileListening() {
+        XCTAssertEqual(StatusLine.text(listening: true, running: false, phase: .idle, taskLabel: "Ready", liveTranscript: ""), "Listening")
+        XCTAssertEqual(StatusLine.text(listening: true, running: false, phase: .idle, taskLabel: "Ready", liveTranscript: "Open Safari and check flights"), "Open Safari and check flights")
+        XCTAssertEqual(StatusLine.text(listening: true, running: true, phase: .acting, taskLabel: "Opening Safari", liveTranscript: ""), "Opening Safari")
+    }
+
+    /// WidgetBlock decoding accepts common model variations (`type` vs `kind`, string-array lists, `content`).
+    func testWidgetBlockDecodingAcceptsTypeAndAliases() {
+        let textBlock = WidgetBlock.decode(from: ["type": "summary", "content": "All tests green"])
+        XCTAssertEqual(textBlock, .text(body: "All tests green", icon: nil))
+
+        let listBlock = WidgetBlock.decode(from: ["type": "list", "items": ["Shipped v1", "Fixing widgets"]])
+        if case .checklist(let items)? = listBlock {
+            XCTAssertEqual(items.map(\.text), ["Shipped v1", "Fixing widgets"])
+        } else {
+            XCTFail("Expected checklist block from string array")
+        }
+
+        let statBlock = WidgetBlock.decode(from: ["type": "stat", "title": "Tasks", "value": 12, "delta": "+3"])
+        XCTAssertEqual(statBlock, .metric(label: "Tasks", value: "12", expr: nil, format: nil, badge: "+3", badgeExpr: nil, badgeFormat: nil))
+    }
+
     /// A helper's name tag moves off a label it would otherwise cover.
     func testHelperTagAvoidsLabels() {
         let canvas = CGSize(width: 1440, height: 900)

@@ -113,13 +113,16 @@ final class ComputahLiveAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // Record cursor trajectory at 30 Hz (no Accessibility permission needed) for "this one" deictic alignment
+        // and multi-monitor stale-mark cleanup.
         cursorLogTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let loc = NSEvent.mouseLocation
                 let primaryHeight = NSScreen.screens.first?.frame.height ?? self.controller.primaryDisplayHeight
+                let screen = NSScreen.screens.first { $0.frame.contains(loc) } ?? NSScreen.main
+                let displayID = (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
                 let cgPoint = CGPoint(x: loc.x, y: primaryHeight - loc.y)
-                self.controller.recordUserCursor(cgPoint: cgPoint)
+                self.controller.recordUserCursor(cgPoint: cgPoint, displayID: displayID)
             }
         }
         if let timer = cursorLogTimer {

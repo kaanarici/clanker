@@ -1186,6 +1186,67 @@ public final class OverlayStageEngine: @unchecked Sendable {
         return before - strokes.count - labels.count - frosts.count
     }
 
+    /// Smoothly fades out annotations whose center sits inside `displayRectCG` (used when the user
+    /// slides over to another monitor and settles there). In-flight strokes/labels stay intact.
+    @discardableResult
+    public func fadeAnnotations(in displayRectCG: CGRect, keepingInFlight: Bool = true) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        var faded = 0
+        for i in strokes.indices where !strokes[i].isCancelled {
+            if keepingInFlight && (!strokes[i].isFinalized || strokes[i].revealedCount < strokes[i].samples.count) {
+                continue
+            }
+            let pts = strokes[i].rawControlPoints
+            let center: CGPoint = pts.isEmpty
+                ? (strokes[i].samples.first?.point ?? .zero)
+                : CGPoint(x: pts.map(\.x).reduce(0, +) / CGFloat(pts.count),
+                          y: pts.map(\.y).reduce(0, +) / CGFloat(pts.count))
+            if displayRectCG.contains(center) {
+                strokes[i].isCancelled = true
+                faded += 1
+            }
+        }
+        for i in labels.indices where !labels[i].isCancelled {
+            if keepingInFlight && labels[i].revealedCharacters < labels[i].fullText.count {
+                continue
+            }
+            if displayRectCG.contains(labels[i].anchorCG) {
+                labels[i].isCancelled = true
+                faded += 1
+            }
+        }
+        for i in frosts.indices where !frosts[i].isCancelled {
+            let center = CGPoint(x: frosts[i].targetRectCG.midX, y: frosts[i].targetRectCG.midY)
+            if displayRectCG.contains(center) {
+                frosts[i].isCancelled = true
+                faded += 1
+            }
+        }
+        return faded
+    }
+
+    /// Fades out finished one-off answer labels and frost spotlights from a completed previous turn
+    /// when the user starts a brand-new turn, while keeping explicitly named (`named-…`) drawings/panels.
+    @discardableResult
+    public func fadeTransientPastTurnMarks() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        var faded = 0
+        for i in labels.indices where !labels[i].isCancelled {
+            guard labels[i].platterRect == nil,
+                  !labels[i].id.hasPrefix("named-"),
+                  labels[i].revealedCharacters >= labels[i].fullText.count else { continue }
+            labels[i].isCancelled = true
+            faded += 1
+        }
+        for i in frosts.indices where !frosts[i].isCancelled && !frosts[i].id.hasPrefix("named-") {
+            frosts[i].isCancelled = true
+            faded += 1
+        }
+        return faded
+    }
+
     public func clearAllAnnotations() {
         lock.lock()
         defer { lock.unlock() }

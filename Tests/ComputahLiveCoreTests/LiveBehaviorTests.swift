@@ -994,10 +994,10 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertTrue(preloaded, "speech onset sends the screen ahead")
         ws.pushIncomingJSON(["type": "response.created", "response": ["id": "resp_pre"]])
         ws.pushIncomingJSON(["type": "response.completed", "response": ["id": "resp_pre", "output": []]])
-        await speak(ctrl, ms: 600, voiced: false)
+        await speak(ctrl, ms: VoiceActivityMeter.defaultEndSilenceMS + 120, voiced: false)
         let ended = await waitUntil { ctrl.timeline.speechEndNS != nil }
         XCTAssertTrue(ended)
-        XCTAssertEqual(ctrl.timeline.endpointMS, 420)
+        XCTAssertEqual(ctrl.timeline.endpointMS, VoiceActivityMeter.defaultEndSilenceMS)
         _ = await waitUntil { ctrl.timeline.preload == "hit" }
         XCTAssertEqual(generateFalse(ws).count, 1, "an unchanged screen is not sent again")
 
@@ -1021,7 +1021,7 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertNotNil(ctrl.nativeAdapter)
 
         await speak(ctrl, ms: 400, voiced: true)
-        await speak(ctrl, ms: 600, voiced: false)
+        await speak(ctrl, ms: VoiceActivityMeter.defaultEndSilenceMS + 120, voiced: false)
         let committed = await waitUntil { ws.sentJSONObjects().contains { ($0["type"] as? String) == "response.create" } }
         XCTAssertTrue(committed)
         let types = ws.sentJSONObjects().compactMap { $0["type"] as? String }

@@ -697,7 +697,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
     move, ink and clear only draw on the overlay and never touch apps.
     To open something that is visible on screen (a link, result, button or tab), click it. Type only into fields.
     Write a label only when the user asks for something written or drawn, when you must ask the user something, or when you can't do what was asked. Never narrate progress and never label routine steps. To answer a question about the screen, write one short label near the thing it is about, with nothing behind it.
-    Draw a panel, a rect or a filled shape only when the user asks for one; never put one behind a label otherwise. Clear your labels and drawings (by id, from the desk map) once they have served their purpose, and keep what the user wants kept.
+    Draw a panel, a rect or a filled shape only when the user asks for one; never put one behind a label otherwise. At the start of a new turn, clear any past-turn labels or drawings (by id, from the desk map) that no longer add to the conversation, and keep only what the user wants kept.
     One ink call takes many strokes. Give a drawing an id when you may change it later (a score, a counter, a checklist). To change it, send it again with that id and only what changes: it is edited in place and stays put unless you give points. Set width for thick lines. Use ink shape "frost" with [[x1,y1],[x2,y2]] to spotlight a target; use show_widget with native SwiftUI blocks (metric, chart, slider, toggle, picker, checklist, actions, or html for custom SVG) for interactive visuals; use spawn_helper for an independent parallel task.
     For a task of more than a step or two, first set a short title for it.
     Call wait when something is loading.
@@ -794,7 +794,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
             tool(.showWidget, "Show an interactive Liquid Glass card on screen using native macOS SwiftUI blocks (preferred: metric, chart, slider, toggle, picker, checklist, text, actions) or an optional self-contained html/SVG block for custom draggable graphics. Remove widgets with clear(ids:).", xy.merging([
                 "id": ["type": "string", "description": "optional stable id to update an existing widget in place"],
                 "title": ["type": "string", "description": "short title shown in the glass header"],
-                "blocks": ["type": "array", "description": "native SwiftUI blocks rendered live as they stream", "items": ["type": "object", "additionalProperties": true]],
+                "blocks": ["type": "array", "description": "native SwiftUI blocks rendered live as they stream; each object has kind (metric|chart|slider|toggle|picker|checklist|text|actions|html): metric{label,value,badge}, text{text,icon}, checklist{items:[{text,done}]}, slider{id,label,min,max,step,value,format}, toggle{id,label,value}, picker{id,label,options,value}, chart{style,points:[{x,y}]}, actions{buttons:[{id,label,prominent}]}", "items": ["type": "object", "additionalProperties": true]],
                 "html": ["type": "string", "description": "optional self-contained HTML/SVG/JS fallback when blocks alone aren't enough"],
                 "width": ["type": "number", "description": "card width in points (240..720, default 390)"],
                 "height": ["type": "number", "description": "card height in points (150..600, default 300)"]

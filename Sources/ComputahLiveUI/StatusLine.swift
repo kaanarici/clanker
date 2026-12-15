@@ -4,10 +4,30 @@ import SwiftUI
 /// What the status pill says, in plain words. Problems (offline, no key, the limit…) are shown by the
 /// issue banner instead; the pill only says what the agent is doing.
 enum StatusLine {
-    static func text(listening: Bool, running: Bool, phase: AgentPhase, taskLabel: String) -> String {
+    static func text(
+        listening: Bool,
+        running: Bool,
+        phase: AgentPhase,
+        taskLabel: String,
+        liveTranscript: String = ""
+    ) -> String {
+        let spoken = plainTranscript(liveTranscript)
+        if listening, !spoken.isEmpty, !running { return spoken }
+        if running, phase == .thinking { return !spoken.isEmpty && listening ? spoken : "Thinking…" }
+        if running { return plain(taskLabel) }
         if listening { return "Listening" }
-        if running, phase == .thinking { return "Thinking…" }
         return plain(taskLabel)
+    }
+
+    /// Shows the live trailing words the user is saying so the pill stays compact and legible.
+    static func plainTranscript(_ s: String, maxChars: Int = 44) -> String {
+        let words = s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard words.count > maxChars else { return words }
+        let suffix = words.suffix(maxChars)
+        if let space = suffix.firstIndex(of: " ") {
+            return "…" + suffix[suffix.index(after: space)...]
+        }
+        return "…" + suffix
     }
 
     /// No codes or underscores ever reach the pill.

@@ -275,8 +275,13 @@ public struct GlassWidgetCardView: View {
                     if !webLoaded && !reduceMotion {
                         WidgetBuildingSkeleton(accent: widget.accentColor.swiftUIColor, reduceMotion: reduceMotion)
                     }
-                } else {
+                } else if widget.phase == .building {
                     WidgetBuildingSkeleton(accent: widget.accentColor.swiftUIColor, reduceMotion: reduceMotion)
+                } else {
+                    Text(widget.title)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .padding(18)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
