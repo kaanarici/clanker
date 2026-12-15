@@ -743,8 +743,21 @@ public struct CompanionPreferences: Equatable, Codable, Sendable {
     public var endOfSpeechHoldMS: Int = VoiceActivityMeter.defaultHoldSilenceMS
     /// Optional parallel helper agents (off by default; enable in Settings).
     public var enableHelpers: Bool = false
+    /// Listen for a spoken wake word on this Mac (off until the person turns it on).
+    public var wakeWordEnabled: Bool = false
+    public var wakeWords: [String] = ["computer"]
+    public var wakeWordSensitivity: WakeWordSensitivity = .balanced
 
     public init() {}
+}
+
+/// `.room` filters low rumble and needs a louder voice, for desks with fans or AC.
+public enum WakeWordSensitivity: String, Codable, Sendable, CaseIterable, Identifiable {
+    case balanced
+    case room
+
+    public var id: String { rawValue }
+    public var displayName: String { self == .room ? "Room" : "Balanced" }
 }
 
 public enum AgentPhase: Equatable, Sendable {

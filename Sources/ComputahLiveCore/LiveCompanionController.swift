@@ -55,6 +55,10 @@ public final class LiveCompanionController: ObservableObject {
                 checkSpendLimit()
             }
             rebuildTranscriberIfNeeded(oldValue: oldValue.transcriptionBackend, newValue: preferences.transcriptionBackend)
+            if oldValue.wakeWordEnabled != preferences.wakeWordEnabled || oldValue.wakeWords != preferences.wakeWords
+                || oldValue.wakeWordSensitivity != preferences.wakeWordSensitivity {
+                syncWakeWord()
+            }
         }
     }
     @Published public var promptText: String = "" {
@@ -122,7 +126,14 @@ public final class LiveCompanionController: ObservableObject {
         CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
     }
     @Published public var taskLabel: String = "Ready"
-    @Published public var voiceState: VoiceState = .off
+    @Published public var voiceState: VoiceState = .off { didSet { voiceSessionChanged() } }
+    /// Listens for "computer" while no voice session is running.
+    public let wakeWordEngine = WakeWordEngine()
+    @Published public private(set) var wakeWordState: WakeWordState = .off
+    /// Pause after a voice session ends before the wake word listens again (tests use 0).
+    public var wakeRearmDelay: TimeInterval = 0.6
+    private var wakeRearmTask: Task<Void, Never>?
+    private var wakeStateSink: AnyCancellable?
     @Published public var voiceLevel: Float = 0
     @Published public var voiceBands: [Float] = Array(repeating: 0, count: 8)
     @Published public var isUserSpeaking: Bool = false
@@ -272,6 +283,37 @@ public final class LiveCompanionController: ObservableObject {
         budget?.capUSD = preferences.spendCapUSD
         wireCallbacks()
         publishFreshFixtureObservation(signature: "practice-initial")
+        wakeStateSink = wakeWordEngine.$state.sink { [weak self] in self?.wakeWordState = $0 }
+        wakeWordEngine.onWakeTriggered = { [weak self] phrase in self?.wakeWordHeard(phrase) }
+        syncWakeWord()
+    }
+
+    // MARK: - Wake word
+
+    public func syncWakeWord() {
+        wakeWordEngine.configure(enabled: preferences.wakeWordEnabled, wakeWords: preferences.wakeWords,
+                                 sensitivity: preferences.wakeWordSensitivity)
+    }
+
+    private var isVoiceSessionActive: Bool { voiceState != .off && voiceState != .unavailable }
+
+    /// The engine has already closed its tap; the app shows the composer and starts listening.
+    private func wakeWordHeard(_ phrase: String) {
+        NotificationCenter.default.post(name: .wakeWordSummonVoice, object: self, userInfo: ["phrase": phrase])
+        if !isVoiceSessionActive { voiceSessionChanged() }
+    }
+
+    private func voiceSessionChanged() {
+        wakeRearmTask?.cancel()
+        wakeRearmTask = nil
+        if isVoiceSessionActive { wakeWordEngine.setVoiceSessionActive(true); return }
+        guard wakeRearmDelay > 0 else { wakeWordEngine.setVoiceSessionActive(false); return }
+        let delay = wakeRearmDelay
+        wakeRearmTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self, !self.isVoiceSessionActive else { return }
+            self.wakeWordEngine.setVoiceSessionActive(false)
+        }
     }
 
     /// The display under the user's pointer, so the UI can summon the composer there.
@@ -1578,6 +1620,7 @@ public final class LiveCompanionController: ObservableObject {
 
     public func refreshPermissions() {
         permissions = PermissionSnapshot.currentReadOnly()
+        wakeWordEngine.refresh()
     }
 
     public func checkComputahHealth(repoRoot: URL? = nil) async {

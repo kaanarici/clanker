@@ -1016,6 +1016,9 @@ public enum LiveDesignShots {
         // Settings popover content, dark and light.
         do {
             let ctrl = LiveCompanionController(deltaIntervalMS: 0)
+            // Show the wake word options without opening the microphone.
+            ctrl.wakeWordEngine.permissionProblem = { "Needs Mic & Speech permission" }
+            ctrl.preferences.wakeWordEnabled = true
             let pair = HStack(spacing: 20) {
                 SettingsPopover(controller: ctrl).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
                     .environment(\.colorScheme, .dark)
@@ -1025,7 +1028,7 @@ public enum LiveDesignShots {
             .padding(20)
             .background(wallpaper)
             let url = dir.appendingPathComponent("settings.png")
-            try await capture(pair, size: CGSize(width: 780, height: 300), to: url)
+            try await capture(pair, size: CGSize(width: 780, height: 400), to: url)
             urls.append(url)
         }
         // The cursor leaving the orb (it rests there as the orb's mark between tasks).

@@ -1521,6 +1521,7 @@ public struct ActionReviewCardView: View {
 /// Settings: a few plain rows. Debug details appear only when launched with --debug.
 public struct SettingsPopover: View {
     @ObservedObject public var controller: LiveCompanionController
+    @State private var wakeWordsText = ""
 
     public init(controller: LiveCompanionController) {
         self.controller = controller
@@ -1557,6 +1558,7 @@ public struct SettingsPopover: View {
                     .toggleStyle(.switch)
                     .controlSize(.small)
             }
+            wakeWord
             spendingLimit
 
             Divider()
@@ -1577,6 +1579,47 @@ public struct SettingsPopover: View {
         .font(.system(size: 13))
         .padding(16)
         .frame(width: 360, alignment: .leading)
+    }
+
+    /// Say "computer" (or your own phrase) to summon the composer and start listening. Runs on this Mac only.
+    private var wakeWord: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            row("Wake word") {
+                Toggle("Wake word", isOn: $controller.preferences.wakeWordEnabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+            if controller.preferences.wakeWordEnabled {
+                HStack(spacing: 8) {
+                    TextField("computer", text: $wakeWordsText)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit(commitWakeWords)
+                        .accessibilityLabel("Wake words, separated by commas")
+                    Picker("Sensitivity", selection: $controller.preferences.wakeWordSensitivity) {
+                        ForEach(WakeWordSensitivity.allCases) { Text($0.displayName).tag($0) }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                }
+                .controlSize(.small)
+                Text(controller.wakeWordState.caption)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .onAppear { wakeWordsText = controller.preferences.wakeWords.joined(separator: ", ") }
+        .onDisappear(perform: commitWakeWords)
+        .onChange(of: controller.preferences.wakeWordEnabled) { _, on in
+            if on { controller.wakeWordEngine.requestPermissionsIfNeeded() }
+        }
+    }
+
+    private func commitWakeWords() {
+        let parsed = WakeWordMatcher.parse(wakeWordsText)
+        if parsed != controller.preferences.wakeWords { controller.preferences.wakeWords = parsed }
+        wakeWordsText = parsed.joined(separator: ", ")
     }
 
     /// The spending limit and what's been spent against it.
