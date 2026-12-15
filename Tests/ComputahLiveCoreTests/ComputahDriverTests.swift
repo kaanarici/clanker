@@ -489,6 +489,14 @@ final class ComputahDriverTests: XCTestCase {
          "focused": false, "selectable": true, "minimized": false, "on_screen": true, "layer": layer]
     }
 
+    /// Waits until the prompt's turn (with its screenshot and desk map) has gone out to the model socket.
+    private func waitForTurn(_ ws: MockLiveWebSocketTransport) async {
+        let sent = await waitUntil(3) {
+            ws.sentJSONObjects().contains { (($0["input"] as? [[String: Any]])?.last?["content"] as? [[String: Any]]) != nil }
+        }
+        XCTAssertTrue(sent, "the turn never reached the model socket")
+    }
+
     private func actRequests(_ t: MockComputahNDJSONTransport) -> [[String: Any]] {
         t.sentRequests.filter { ($0["method"] as? String) == "act" }.compactMap { $0["params"] as? [String: Any] }
     }
@@ -518,7 +526,7 @@ final class ComputahDriverTests: XCTestCase {
         let (ctrl, adapter, mockWS) = try await liveController(driver, composer: 2)
 
         ctrl.submitOrSteerPrompt("Click Bold")
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        await waitForTurn(mockWS)
 
         // Terra gets the composer's display, a desk map, and no frame ids.
         let turn = try XCTUnwrap(mockWS.sentJSONObjects().last)
@@ -588,7 +596,7 @@ final class ComputahDriverTests: XCTestCase {
             ComputahDisplayDescriptor(info: ComputahDisplayInfo(displayID: 3, bounds: ComputahRect(x: 0, y: -1080, width: 1920, height: 1080), scale: 2, isMain: false), name: "Top")
         ]
         ctrl.submitOrSteerPrompt("Click Continue in the onboarding window")
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        await waitForTurn(mockWS)
         XCTAssertEqual(ctrl.shownDisplayID, 1)
 
         func step(_ id: String, _ name: String, _ args: [String: Any]) async {
@@ -662,7 +670,7 @@ final class ComputahDriverTests: XCTestCase {
         let (ctrl, adapter, mockWS) = try await liveController(driver, composer: 1)
         ctrl.agentVisibleOwnWindowNumbers = { [902] }
         ctrl.submitOrSteerPrompt("Try the practice window")
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        await waitForTurn(mockWS)
 
         let text = try XCTUnwrap(((mockWS.sentJSONObjects().last?["input"] as? [[String: Any]])?.last?["content"] as? [[String: Any]])?.first?["text"] as? String)
         XCTAssertTrue(text.contains("\"Practice\""), text)
