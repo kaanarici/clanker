@@ -659,7 +659,10 @@ public struct ComposerDockView: View {
             Group {
                 VStack(spacing: mode == .expanded ? 8 : -6) {
                     // One piece of glass: the orb stretches into the capsule and back.
+                    // While helper shards are out on screen, the orb dims slightly like the emptied Dock well.
                     morphingShell
+                        .opacity(mode == .expanded || controller.activeHelpers.isEmpty ? 1.0 : 0.78)
+                        .animation(controller.effectiveReduceMotion ? nil : .easeInOut(duration: 0.25), value: controller.activeHelpers.isEmpty)
                         // Out of the Dock, the orb starts small and soft and blooms to full size,
                         // overshooting a touch as the flight spring settles.
                         .scaleEffect(orbFlightScale, anchor: .center)
@@ -668,7 +671,14 @@ public struct ComposerDockView: View {
                     if mode == .expanded {
                         if controller.isSessionRunning && flight.progress > 0.9 { statusPill }
                     } else {
-                        dockedPill
+                        HStack(spacing: 6) {
+                            dockedPill
+                            if !controller.activeHelpers.isEmpty {
+                                HelperDotsStrip(helpers: controller.activeHelpers) { id in
+                                    controller.stopHelper(id: id)
+                                }
+                            }
+                        }
                             // Only once the orb has arrived does the pill slide out from under it;
                             // closing, it tucks away first and the orb flies back alone.
                             .modifier(Emerge(scale: 0.85 + 0.15 * pillArrival, blur: 6 * (1 - pillArrival),
@@ -999,6 +1009,51 @@ public struct ComposerDockView: View {
         .liveGlass(Capsule(), interactive: true, id: "pill", in: glassNS)
         .hoverClose(enabled: onHide != nil, hovering: flight.hovering) { onHide?() }
         .pillBounce(on: controller.taskLabel, enabled: !controller.effectiveReduceMotion)
+    }
+}
+
+/// Compact colored dots beside the orb pill, one per active helper shard.
+/// Hovering a dot reveals a × to stop just that helper without interrupting the main agent.
+private struct HelperDotsStrip: View {
+    let helpers: [HelperSummary]
+    let onStop: (String) -> Void
+    @State private var hoveredID: String?
+
+    var body: some View {
+        HStack(spacing: 5) {
+            ForEach(helpers) { helper in
+                let isHover = hoveredID == helper.id
+                Button {
+                    onStop(helper.id)
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(helper.color.swiftUIColor)
+                            .frame(width: 8, height: 8)
+                            .shadow(color: helper.color.swiftUIColor.opacity(0.55), radius: 4)
+                        if isHover {
+                            Text(helper.name)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Image(systemName: "xmark")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, isHover ? 8 : 6)
+                    .frame(height: 24)
+                    .liveGlass(Capsule(), interactive: true)
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        hoveredID = hovering ? helper.id : (hoveredID == helper.id ? nil : hoveredID)
+                    }
+                }
+                .accessibilityLabel("Stop helper \(helper.name)")
+            }
+        }
     }
 }
 

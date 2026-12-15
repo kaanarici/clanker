@@ -531,6 +531,10 @@ public enum TerraToolName: String, CaseIterable, Sendable {
     case move, click, drag, scroll, type, key, ink, clear, confirm
     case cancelConfirm = "cancel_confirm"
     case look, wait, open, status
+    case showWidget = "show_widget"
+    case dismissWidget = "dismiss_widget"
+    case spawnHelper = "spawn_helper"
+    case stopHelper = "stop_helper"
 
     var commandKind: CommandKind {
         switch self {
@@ -548,6 +552,10 @@ public enum TerraToolName: String, CaseIterable, Sendable {
         case .wait: return .wait
         case .open: return .openApp
         case .status: return .task
+        case .showWidget: return .showWidget
+        case .dismissWidget: return .dismissWidget
+        case .spawnHelper: return .spawnHelper
+        case .stopHelper: return .stopHelper
         }
     }
 }
@@ -692,7 +700,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
     To open something that is visible on screen (a link, result, button or tab), click it. Type only into fields.
     Write a label only when the user asks for something written or drawn, when you must ask the user something, or when you can't do what was asked. Never narrate progress and never label routine steps. To answer a question about the screen, write one short label near the thing it is about, with nothing behind it.
     Draw a panel, a rect or a filled shape only when the user asks for one; never put one behind a label otherwise. Clear your labels and drawings (by id, from the desk map) once they have served their purpose, and keep what the user wants kept.
-    One ink call takes many strokes. Give a drawing an id when you may change it later (a score, a counter, a checklist). To change it, send it again with that id and only what changes: it is edited in place and stays put unless you give points. Set width for thick lines.
+    One ink call takes many strokes. Give a drawing an id when you may change it later (a score, a counter, a checklist). To change it, send it again with that id and only what changes: it is edited in place and stays put unless you give points. Set width for thick lines. Use ink shape "frost" with [[x1,y1],[x2,y2]] to spotlight a target; use show_widget for interactive HTML/SVG demos (style with --cl-accent/--cl-ink/--cl-surface, no external URLs); use spawn_helper for an independent parallel task.
     For a task of more than a step or two, first set a short title for it.
     Call wait when something is loading.
     Before anything destructive or external (send, post, delete, buy, publish, transfer), call confirm on its own with a short label.
@@ -731,11 +739,13 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
     }
 
     /// Tool definitions in a fixed order so the prompt prefix caches.
-    public static var toolSchemas: [[String: Any]] {
+    public static var toolSchemas: [[String: Any]] { toolSchemas(includeHelpers: true) }
+
+    public static func toolSchemas(includeHelpers: Bool) -> [[String: Any]] {
         let num: [String: Any] = ["type": "number"]
         let str: [String: Any] = ["type": "string"]
         let xy: [String: Any] = ["x": num, "y": num]
-        return [
+        var list: [[String: Any]] = [
             tool(.move, "Move your pointer to a point. It only draws.", xy, required: ["x", "y"]),
             tool(.click, "Click a point.", xy.merging([
                 "button": ["type": "string", "enum": ["left", "right"]],
@@ -750,17 +760,17 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
             tool(.type, "Type text. With x, y it clicks that field first; otherwise it types into the window you last clicked. submit=true presses return after.",
                  xy.merging(["text": str, "submit": ["type": "boolean"]]) { $1 }, required: ["text"]),
             tool(.key, "Press keys in the focused app, e.g. cmd+c, return, escape. Several comma-separated keys (left,down,left) play back to back, up to 30.", ["keys": str], required: ["keys"]),
-            tool(.ink, "Draw strokes on the overlay, played one after another. points is [[x, y], ...]. An arrow runs from its first point to its last. label writes text at its first point. eraser rubs out ink along its points. Give a stroke an id to change it later: a stroke with an id already on screen edits that drawing in place, keeping whatever you leave out (no points keeps it where it is).", [
+            tool(.ink, "Draw strokes or spotlights on the overlay, played one after another. points is [[x, y], ...]. frost takes two corners [[x1,y1],[x2,y2]] (or one center point) to frost the screen around a sharp target. An arrow runs from its first point to its last. label writes a glass callout tethered to its first point. eraser rubs out ink along its points. Give a stroke an id to change it later: a stroke with an id already on screen edits that drawing in place, keeping whatever you leave out (no points keeps it where it is).", [
                 "strokes": ["type": "array", "items": [
                     "type": "object",
                     "properties": [
-                        "shape": ["type": "string", "enum": ["circle", "line", "rect", "arrow", "highlight", "label", "eraser"]],
+                        "shape": ["type": "string", "enum": ["circle", "line", "rect", "arrow", "highlight", "frost", "label", "eraser"]],
                         "points": ["type": "array", "items": ["type": "array", "items": num]],
                         "id": ["type": "string", "description": "short name, e.g. score"],
                         "text": str,
                         "size": ["type": "number", "description": "label text size in points (default 17; 28+ for headings)"],
                         "color": ["type": "string", "description": "#RRGGBB"],
-                        "style": ["type": "string", "enum": ["light", "dark", "plain"], "description": "label only: light = white pill (default), dark = black pill, plain = bare text"],
+                        "style": ["type": "string", "enum": ["light", "dark", "plain"], "description": "label only: light = white pill (default), dark = dark glass pill, plain = bare text"],
                         "width": ["type": "number", "description": "line thickness in points (default 4)"],
                         "fill": ["type": "string", "description": "#RRGGBB to fill a rect or circle"]
                     ],
@@ -768,22 +778,45 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
                     "additionalProperties": false
                 ] as [String: Any]]
             ], required: ["strokes"]),
-            tool(.clear, "Remove drawings: the ids listed under Drawings in the desk map, or every drawing on one display, or all=true only when the user asks to clear everything. Anything not named stays.", [
+            tool(.clear, "Remove drawings, spotlights, or widgets: the ids listed under Drawings in the desk map, or every drawing on one display, or all=true only when the user asks to clear everything. Anything not named stays.", [
                 "ids": ["type": "array", "items": str],
                 "display": ["type": "integer"],
                 "all": ["type": "boolean"]
             ]),
-            tool(.confirm, "Ask the user to approve a risky action. Returns approved, cancelled or timeout.", xy.merging(["label": str]) { $1 }, required: ["label"]),
+            tool(.confirm, "Ask the user to approve a risky action with a pressed-well ring. Returns approved, cancelled or timeout.", xy.merging([
+                "label": str,
+                "width": ["type": "number", "description": "optional target button width in normalized 0..1 units"],
+                "height": ["type": "number", "description": "optional target button height in normalized 0..1 units"]
+            ]) { $1 }, required: ["label"]),
             tool(.cancelConfirm, "Withdraw the waiting confirm."),
             tool(.look, "Switch the screenshot to another display.", ["display": ["type": "integer"]], required: ["display"]),
             tool(.wait, "Wait, then get a fresh screenshot.", ["seconds": num], required: ["seconds"]),
             tool(.status, "Set the short task title shown to the user, e.g. Play 2048.", ["title": str], required: ["title"]),
-            tool(.open, "Open an app, or switch to it if it is already running, and bring it to the front on whatever display and Space it is on.", ["app": ["type": "string", "description": "App name as listed under Running apps, or any installed app"]], required: ["app"])
+            tool(.open, "Open an app, or switch to it if it is already running, and bring it to the front on whatever display and Space it is on.", ["app": ["type": "string", "description": "App name as listed under Running apps, or any installed app"]], required: ["app"]),
+            tool(.showWidget, "Render a self-contained interactive HTML/CSS/SVG/JS widget in a floating glass card on screen (sliders, charts, diagrams, calculators, interactive demos). Never uses external URLs; style with CSS vars --cl-accent, --cl-ink, --cl-muted, --cl-surface, --cl-border.", xy.merging([
+                "id": ["type": "string", "description": "optional stable id to update an existing widget in place"],
+                "title": ["type": "string", "description": "short title shown in the glass header"],
+                "html": ["type": "string", "description": "self-contained HTML/CSS/SVG/JS snippet"],
+                "width": ["type": "number", "description": "card width in points (240..720, default 380)"],
+                "height": ["type": "number", "description": "card height in points (150..580, default 280)"]
+            ]) { $1 }, required: ["title", "html", "x", "y"]),
+            tool(.dismissWidget, "Close an on-screen interactive widget by id.", ["id": str], required: ["id"])
         ]
+        if includeHelpers {
+            list.append(tool(.spawnHelper, "Launch a parallel helper agent with its own tinted cursor shard for an independent task. Returns helper_id and color immediately.", [
+                "name": ["type": "string", "description": "short 1-2 word tag shown beside its cursor, e.g. Flights"],
+                "task": ["type": "string", "description": "self-contained task for the helper agent"]
+            ], required: ["name", "task"]))
+            list.append(tool(.stopHelper, "Cancel a running helper agent by its helper_id or name.", [
+                "helper_id": str
+            ], required: ["helper_id"]))
+        }
+        return list
     }
 
     private let lock = NSLock()
     public let configuration: ModelConfiguration
+    public let allowHelpers: Bool
     public private(set) var connectionHealth: ConnectionHealth = .normal
 
     private let runtimeAPIKey: String?
@@ -860,16 +893,18 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
         configuration: ModelConfiguration = .preferredTerraFast,
         runtimeAPIKey: String? = nil,
         transport: LiveWebSocketTransport? = nil,
-        instructions custom: String? = nil
+        instructions custom: String? = nil,
+        allowHelpers: Bool = true
     ) {
         self.configuration = configuration
+        self.allowHelpers = allowHelpers
         self.runtimeAPIKey = runtimeAPIKey
         let base = transport ?? URLSessionLiveWebSocketTransport()
         let terra = custom ?? Self.instructions
         let instructions = configuration.isRealtime ? terra + "\n" + Self.nativeAudioInstructions : terra
         self.instructions = instructions
         if configuration.isRealtime {
-            var session: [String: Any] = ["model": configuration.modelID, "instructions": instructions, "tools": Self.toolSchemas, "parallel_tool_calls": true]
+            var session: [String: Any] = ["model": configuration.modelID, "instructions": instructions, "tools": Self.toolSchemas(includeHelpers: allowHelpers), "parallel_tool_calls": true]
             if configuration.reasoningEffort != .none { session["reasoning"] = ["effort": configuration.reasoningEffort.rawValue] }
             self.transport = RealtimeDialectTransport(inner: base, sessionSource: session)
         } else {
@@ -906,7 +941,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
             "model": configuration.modelID,
             "store": false,
             "instructions": instructions,
-            "tools": Self.toolSchemas,
+            "tools": Self.toolSchemas(includeHelpers: allowHelpers),
             "parallel_tool_calls": true,
             "prompt_cache_key": configuration.promptCacheKey
         ]
@@ -1601,6 +1636,22 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
                 let fresh = String(text.value.dropFirst(call.emittedText))
                 call.emittedText = text.value.count
                 return [update(call, .delta, payload: CommandPayload(text: fresh, beginsTyping: true))]
+            case .showWidget:
+                // Stream the frosted glass placeholder card as soon as title/position arrive — never raw HTML.
+                guard call.emittedPoints == 0 else { return [] }
+                let title = PartialToolArgumentExtractor.extractPartialString(named: "title", from: call.args)?.value
+                let x = PartialToolArgumentExtractor.extractNumber(named: "x", from: call.args)
+                let y = PartialToolArgumentExtractor.extractNumber(named: "y", from: call.args)
+                guard let title, !title.isEmpty else { return [] }
+                call.emittedPoints = 1
+                var p = CommandPayload(points: (x != nil && y != nil) ? [CGPoint(x: x!, y: y!)] : [CGPoint(x: 0.5, y: 0.5)])
+                p.widgetTitle = title
+                p.drawingID = PartialToolArgumentExtractor.extractPartialString(named: "id", from: call.args)?.value
+                if let w = PartialToolArgumentExtractor.extractNumber(named: "width", from: call.args),
+                   let h = PartialToolArgumentExtractor.extractNumber(named: "height", from: call.args) {
+                    p.widgetSize = CGSize(width: w, height: h)
+                }
+                return [update(call, .delta, payload: p)]
             default:
                 return []
             }
@@ -1662,8 +1713,13 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
             var p = CommandPayload()
             var strokes: [CommandUpdate] = []
             switch call.tool {
-            case .move, .confirm:
+            case .move:
                 p.labelText = str("label")
+            case .confirm:
+                p.labelText = str("label")
+                if let w = num("width"), let h = num("height"), w > 0, h > 0, let center = points.first {
+                    p.targetRect = CGRect(x: center.x - w / 2, y: center.y - h / 2, width: w, height: h)
+                }
             case .click:
                 kind = str("button") == "right" ? .rightClick : ((num("count") ?? 1) >= 2 ? .doubleClick : .click)
                 p.activateTarget = args["focus"] as? Bool ?? false
@@ -1695,6 +1751,22 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
                 p.taskTitle = str("title")
             case .cancelConfirm:
                 break
+            case .showWidget:
+                p.drawingID = str("id")
+                p.widgetTitle = str("title") ?? "Interactive view"
+                p.widgetHTML = args["html"] as? String ?? ""
+                if let w = num("width"), let h = num("height") {
+                    p.widgetSize = CGSize(width: w, height: h)
+                }
+                // Always send final anchor point even if a building preview already emitted one.
+                call.emittedPoints = 0
+            case .dismissWidget:
+                p.drawingID = str("id")
+            case .spawnHelper:
+                p.helperName = str("name") ?? "Helper"
+                p.helperTask = str("task") ?? ""
+            case .stopHelper:
+                p.helperID = str("helper_id")
             }
             p.points = Array(points.dropFirst(call.emittedPoints))
             return strokes + [update(call, .ready, kind: kind, payload: p)]
@@ -1706,6 +1778,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
         case "eraser": return .eraseInk
         case "label": return .label
         case "circle": return .circle
+        case "frost": return .frost
         case "highlight": return .polyline
         default: return .ink
         }

@@ -1,21 +1,23 @@
 import ComputahLiveCore
 import SwiftUI
 
-/// Draws confirmation prompts: a soft breathing ring on the target, and a white pill beside it with a
-/// countdown ring, a Tab keycap and the action ("Tab to post").
-/// - It springs up out of the target.
-/// - Approving presses the keycap down, fills the ring into a disc with a checkmark, sends a blue
-///   "go" ring out of the target,
-///   then the pill lifts away.
-/// - Esc gives a small "no" shake as it shrinks; running out of time just unwinds and fades.
+/// Draws confirmation prompts in Computah Live's recessed Dock-well language:
+/// - A recessed glass well frames the target button (hollow interior so the real control stays sharp).
+/// - A countdown ring sweeps smoothly around the well's rim in the agent's accent color.
+/// - A quiet "tab to …" hint sits cleanly underneath (or above near the screen edge).
+/// - Pressing Tab depresses the keycap and pulses the well inward with an emerald confirmation check;
+///   Esc gives a brief "no" shake and unwinds.
 enum ConfirmPill {
     static func draw(_ prompts: [ConfirmPromptState], now: Double, canvas: CGSize,
                      toLocal: (CGPoint) -> CGPoint, context: inout GraphicsContext) {
         let bounds = CGRect(origin: .zero, size: canvas)
         for prompt in prompts {
             let target = toLocal(prompt.anchorCG)
-            guard bounds.contains(target) else { continue }   // only on the display that holds the target
-            drawOne(prompt, target: target, now: now, canvas: canvas, context: &context)
+            guard bounds.contains(target) else { continue }
+            let localTargetRect = prompt.targetRectCG.map { r in
+                CGRect(origin: toLocal(r.origin), size: r.size)
+            }
+            drawOne(prompt, target: target, targetRect: localTargetRect, now: now, canvas: canvas, context: &context)
         }
     }
 
@@ -32,7 +34,6 @@ enum ConfirmPill {
         guard !text.isEmpty else { return ("to confirm", nil) }
         let words = text.split(separator: " ")
         if words.count <= 4 && text.count <= 28 {
-            // Lowercase a leading verb ("Send email" -> "send email") but keep names like "PDF".
             let first = words[0]
             let lowered = first.count > 1 && first.dropFirst().allSatisfy(\.isLowercase) ? first.lowercased() : String(first)
             return ("to " + ([lowered] + words.dropFirst().map(String.init)).joined(separator: " "), nil)
@@ -41,115 +42,149 @@ enum ConfirmPill {
     }
 
     private static func ease(_ t: Double) -> Double { let c = min(1, max(0, t)); return 1 - pow(1 - c, 3) }
-    /// Ease out with a small overshoot (a spring that settles once).
     private static func pop(_ t: Double) -> Double {
         let c = min(1, max(0, t)), k = 1.7
         return 1 + (k + 1) * pow(c - 1, 3) + k * pow(c - 1, 2)
     }
 
-    private static func drawOne(_ p: ConfirmPromptState, target: CGPoint, now: Double, canvas: CGSize,
-                                context: inout GraphicsContext) {
+    private static func drawOne(
+        _ p: ConfirmPromptState,
+        target: CGPoint,
+        targetRect: CGRect?,
+        now: Double,
+        canvas: CGSize,
+        context: inout GraphicsContext
+    ) {
         let appear = ease((now - p.createdAtSec) / 0.22)
         let resolvedFor = p.resolvedAtSec.map { now - $0 } ?? 0
-        let exit = p.outcome == .waiting ? 0 : ease((resolvedFor - 0.3) / 0.28)
+        let exit = p.outcome == .waiting ? 0 : ease((resolvedFor - 0.34) / 0.26)
         let cancelled = p.outcome == .cancelled || p.outcome == .elapsed
         let visibility = appear * (1 - (cancelled ? ease((resolvedFor - (p.outcome == .cancelled ? 0.12 : 0)) / 0.22) : exit))
         guard visibility > 0.01 else { return }
-        let progress = p.allowsAction ? 1 : p.progress(at: now)
 
-        // The target: a soft ring that breathes while waiting.
-        let breathe = p.outcome == .waiting ? 0.5 + 0.5 * sin(now * 4.2) : 1
-        let r = 15 + 3 * breathe
-        let ring = Path(ellipseIn: CGRect(x: target.x - r, y: target.y - r, width: r * 2, height: r * 2))
-        context.drawLayer { layer in
-            layer.opacity = visibility
-            layer.stroke(ring, with: .color(.black.opacity(0.18)), lineWidth: 4)
-            layer.stroke(ring, with: .color(.white.opacity(0.9)), lineWidth: 2)
-        }
-        // Approved: one blue ring goes out from the target.
-        if p.allowsAction, resolvedFor < 0.5 {
-            let t = ease(resolvedFor / 0.5)
-            let gr = r + 26 * t
-            context.stroke(Path(ellipseIn: CGRect(x: target.x - gr, y: target.y - gr, width: gr * 2, height: gr * 2)),
-                           with: .color(LiveVisualTokens.accent.opacity(0.8 * (1 - t))), lineWidth: 3 * (1 - t) + 0.5)
-        }
-
-        // The pill, above the target (below it when there's no room), kept on screen.
-        let font = Font.system(size: 14, weight: .medium)
-        let phrase = phrasing(p.text)
-        let text = context.resolve(Text(phrase.action).font(font).foregroundColor(Color(white: 0.08)))
-        let textSize = text.measure(in: CGSize(width: 360, height: 40))
-        let detail = phrase.detail.map {
-            context.resolve(Text($0).font(.system(size: 12.5)).foregroundColor(Color(white: 0.35)))
-        }
-        // The sentence wraps within 260 pt (at most three lines) so the pill stays compact.
-        let detailSize = detail?.measure(in: CGSize(width: 260, height: 60)) ?? .zero
-        let key = context.resolve(Text("Tab").font(.system(size: 12, weight: .semibold)).foregroundColor(Color(white: 0.15)))
-        let keySize = key.measure(in: CGSize(width: 100, height: 40))
-        let keycap = CGSize(width: keySize.width + 14, height: 22)
-        let icon: CGFloat = 18, padX: CGFloat = 12, gap: CGFloat = 8
-        let rowWidth = icon + gap + keycap.width + 6 + textSize.width
-        let width = padX + max(rowWidth, detailSize.width) + padX + 2
-        let height: CGFloat = detail == nil ? 36 : 36 + detailSize.height + 6
-        let above = target.y - r - 12 - height >= 8
-        var origin = CGPoint(x: target.x - width / 2, y: above ? target.y - r - 12 - height : target.y + r + 12)
-        origin.x = min(max(8, origin.x), canvas.width - width - 8)
-        // Springs up out of the target; lifts away once approved; a small shake for "no".
-        let grow = pop((now - p.createdAtSec) / 0.32)
-        let scale = (0.82 + 0.18 * grow) * (cancelled ? 1 - ease(resolvedFor / 0.3) * 0.25 : 1)
-        let rise = (1 - ease((now - p.createdAtSec) / 0.28)) * (above ? 8 : -8) - (p.allowsAction ? 10 * exit : 0)
+        let progress = p.allowsAction ? 1.0 : p.progress(at: now)
+        let press = p.allowsAction ? sin(.pi * min(1, resolvedFor / 0.18)) : 0
+        let done = p.allowsAction ? ease(resolvedFor / 0.22) : 0
         let shake = p.outcome == .cancelled && resolvedFor < 0.3 ? 5 * sin(resolvedFor * 42) * (1 - resolvedFor / 0.3) : 0
-        let pill = CGRect(x: origin.x + width * (1 - scale) / 2 + shake, y: origin.y + height * (1 - scale) / 2 + rise,
-                          width: width * scale, height: height * scale)
 
+        // Target button rect: explicit rect when known, otherwise a crisp button-sized frame centered on target.
+        let button = targetRect ?? CGRect(x: target.x - 62, y: target.y - 19, width: 124, height: 38)
+        let baseWell = button.insetBy(dx: -9, dy: -9)
+        let scale = (0.92 + 0.08 * appear) * (1 - 0.03 * press)
+        let well = CGRect(
+            x: baseWell.midX - baseWell.width * scale / 2 + shake,
+            y: baseWell.midY - baseWell.height * scale / 2 + 1.5 * press,
+            width: baseWell.width * scale,
+            height: baseWell.height * scale
+        )
+        let corner = min(15, well.height / 2)
+        let wellPath = Path(roundedRect: well, cornerRadius: corner, style: .continuous)
+        let innerPath = Path(roundedRect: button.insetBy(dx: -1.5, dy: -1.5).offsetBy(dx: shake, dy: 1.5 * press),
+                             cornerRadius: max(6, corner - 6), style: .continuous)
+        let accent = p.accentColor.swiftUIColor
+        let approvedGreen = Color(red: 0.20, green: 0.72, blue: 0.42)
+
+        // 1. Recessed Dock-style well bezel (even-odd ring so the real underlying app button stays crystal clear)
         context.drawLayer { layer in
             layer.opacity = visibility
+            var bezel = Path()
+            bezel.addPath(wellPath)
+            bezel.addPath(innerPath)
+            layer.fill(bezel, with: .color(Color(red: 0.88, green: 0.91, blue: 0.97).opacity(0.84)), style: FillStyle(eoFill: true))
+
+            // Inset lip: dark shadow along the upper rim, crisp highlight along the lower lip
+            layer.stroke(
+                wellPath,
+                with: .linearGradient(
+                    Gradient(colors: [.black.opacity(0.28), .clear, .white.opacity(0.95)]),
+                    startPoint: CGPoint(x: well.midX, y: well.minY),
+                    endPoint: CGPoint(x: well.midX, y: well.maxY)
+                ),
+                lineWidth: 2.5
+            )
+
+            // Perimeter countdown ring sweeping around the well rim
+            let rimRect = well.insetBy(dx: 1, dy: 1)
+            let rimPath = Path(roundedRect: rimRect, cornerRadius: max(4, corner - 1), style: .continuous)
+            layer.stroke(
+                rimPath.trimmedPath(from: 0, to: progress),
+                with: .color((p.allowsAction ? approvedGreen : accent).opacity(0.88 * (1 - done * 0.4))),
+                style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
+            )
+
+            // Approved emerald pulse expanding from the well
+            if p.allowsAction, resolvedFor < 0.52 {
+                let t = ease(resolvedFor / 0.52)
+                let expanded = well.insetBy(dx: -14 * t, dy: -14 * t)
+                let pulsePath = Path(roundedRect: expanded, cornerRadius: corner + 8 * t, style: .continuous)
+                layer.stroke(
+                    pulsePath,
+                    with: .color(approvedGreen.opacity(0.68 * (1 - t))),
+                    style: StrokeStyle(lineWidth: 3 * (1 - t) + 0.5)
+                )
+            }
+        }
+
+        // 2. Quiet "tab to …" hint pill right below the well (or above if near the bottom of the screen)
+        let phrase = phrasing(p.text)
+        let keyText = context.resolve(Text("tab").font(.system(size: 11, weight: .semibold)).foregroundColor(Color(white: 0.20)))
+        let keyTextSize = keyText.measure(in: CGSize(width: 80, height: 24))
+        let keycapSize = CGSize(width: keyTextSize.width + 12, height: 19)
+        let actionText = context.resolve(Text(phrase.action).font(.system(size: 12, weight: .medium)).foregroundColor(Color(white: 0.16)))
+        let actionSize = actionText.measure(in: CGSize(width: 240, height: 24))
+        let detail = phrase.detail.map {
+            context.resolve(Text($0).font(.system(size: 11.5)).foregroundColor(Color(white: 0.34)))
+        }
+        let detailSize = detail?.measure(in: CGSize(width: 250, height: 48)) ?? .zero
+
+        let padX: CGFloat = 10
+        let rowW = keycapSize.width + 6 + actionSize.width
+        let hintW = padX * 2 + max(rowW, detailSize.width)
+        let hintH: CGFloat = detail == nil ? 28 : 28 + detailSize.height + 4
+        let fitsBelow = well.maxY + 8 + hintH <= canvas.height - 8
+        let hintY = fitsBelow ? well.maxY + 8 : max(8, well.minY - 8 - hintH)
+        let hintX = min(max(8, well.midX - hintW / 2 + shake), canvas.width - hintW - 8)
+        let hintRect = CGRect(x: hintX, y: hintY, width: hintW, height: hintH)
+
+        context.drawLayer { layer in
+            layer.opacity = visibility * (1 - done * 0.65)
+            let pillPath = Path(roundedRect: hintRect, cornerRadius: min(14, hintRect.height / 2), style: .continuous)
             layer.drawLayer { shadowed in
-                shadowed.addFilter(.shadow(color: .black.opacity(0.2), radius: 10, x: 0, y: 3))
-                shadowed.fill(Path(roundedRect: pill, cornerRadius: min(pill.height / 2, 18), style: .continuous),
-                              with: .color(Color(white: 0.985)))
+                shadowed.addFilter(.shadow(color: .black.opacity(0.16), radius: 8, x: 0, y: 3))
+                shadowed.fill(pillPath, with: .color(Color.white.opacity(0.86)))
             }
-            // Countdown ring: a faint track and an arc that sweeps clockwise from the top.
-            let rowY = detail == nil ? pill.midY : pill.minY + 18 * scale
-            let c = CGPoint(x: pill.minX + padX * scale + icon * scale / 2, y: rowY)
-            let rr = icon * scale / 2 - 1.5
-            layer.stroke(Path(ellipseIn: CGRect(x: c.x - rr, y: c.y - rr, width: rr * 2, height: rr * 2)),
-                         with: .color(.black.opacity(0.12)), lineWidth: 2.5)
-            var arc = Path()
-            arc.addArc(center: c, radius: rr, startAngle: .degrees(-90), endAngle: .degrees(-90 + 360 * progress), clockwise: false)
-            layer.stroke(arc, with: .color(Color(white: 0.08)), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+            layer.stroke(pillPath, with: .color(.white.opacity(0.75)), lineWidth: 0.8)
+
+            let rowY = detail == nil ? hintRect.midY : hintRect.minY + 14
             if p.allowsAction {
-                // The ring fills into a solid disc and the system checkmark wipes in, left to right.
-                let fill = pop(resolvedFor / 0.22)
-                let dr = (rr + 1.25) * (0.7 + 0.3 * fill)
-                layer.fill(Path(ellipseIn: CGRect(x: c.x - dr, y: c.y - dr, width: dr * 2, height: dr * 2)),
-                           with: .color(Color(white: 0.08).opacity(min(1, fill))))
+                // Approved: crisp emerald check badge replaces the keycap
+                let badgeR: CGFloat = 8.5 * (0.75 + 0.25 * pop(resolvedFor / 0.2))
+                let c = CGPoint(x: hintRect.minX + padX + badgeR, y: rowY)
+                layer.fill(Path(ellipseIn: CGRect(x: c.x - badgeR, y: c.y - badgeR, width: badgeR * 2, height: badgeR * 2)),
+                           with: .color(approvedGreen))
                 let mark = layer.resolve(Text(Image(systemName: "checkmark"))
-                    .font(.system(size: dr * 1.0, weight: .bold)).foregroundColor(.white))
-                let size = mark.measure(in: CGSize(width: 100, height: 100))
-                let wipe = ease((resolvedFor - 0.06) / 0.2)
-                layer.drawLayer { m in
-                    m.clip(to: Path(CGRect(x: c.x - size.width / 2 - 1, y: c.y - size.height, width: (size.width + 2) * wipe, height: size.height * 2)))
-                    m.draw(mark, at: c, anchor: .center)
-                }
+                    .font(.system(size: 9.5, weight: .bold)).foregroundColor(.white))
+                layer.draw(mark, at: c, anchor: .center)
+                layer.draw(actionText, at: CGPoint(x: c.x + badgeR + 6, y: rowY), anchor: .leading)
+            } else {
+                let lip: CGFloat = 1.5 * (1 - press)
+                let keyRect = CGRect(
+                    x: hintRect.minX + padX,
+                    y: rowY - keycapSize.height / 2 + press,
+                    width: keycapSize.width,
+                    height: keycapSize.height
+                )
+                layer.fill(Path(roundedRect: keyRect.offsetBy(dx: 0, dy: lip), cornerRadius: 5, style: .continuous),
+                           with: .color(.black.opacity(0.18)))
+                layer.fill(Path(roundedRect: keyRect, cornerRadius: 5, style: .continuous), with: .color(.white))
+                layer.stroke(Path(roundedRect: keyRect.insetBy(dx: 0.4, dy: 0.4), cornerRadius: 4.6, style: .continuous),
+                             with: .color(.black.opacity(0.10)), lineWidth: 0.8)
+                layer.draw(keyText, at: CGPoint(x: keyRect.midX, y: keyRect.midY), anchor: .center)
+                layer.draw(actionText, at: CGPoint(x: keyRect.maxX + 6, y: rowY), anchor: .leading)
             }
-            // The key to press: a keycap with a lip that goes down when Tab is pressed.
-            let pressed = p.allowsAction ? 1 - ease((resolvedFor - 0.12) / 0.2) : 0
-            let lip: CGFloat = 2 * (1 - pressed)
-            let keyBase = CGRect(x: c.x + icon * scale / 2 + gap, y: rowY - keycap.height / 2,
-                                 width: keycap.width, height: keycap.height)
-            let keyRect = keyBase.offsetBy(dx: 0, dy: -lip / 2 + 1)
-            layer.fill(Path(roundedRect: keyRect.offsetBy(dx: 0, dy: lip), cornerRadius: 6, style: .continuous),
-                       with: .color(Color(white: 0.78)))
-            layer.fill(Path(roundedRect: keyRect, cornerRadius: 6, style: .continuous),
-                       with: .linearGradient(Gradient(colors: [Color(white: 0.97), Color(white: 0.90)]),
-                                             startPoint: CGPoint(x: keyRect.midX, y: keyRect.minY), endPoint: CGPoint(x: keyRect.midX, y: keyRect.maxY)))
-            layer.stroke(Path(roundedRect: keyRect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 5.5, style: .continuous),
-                         with: .color(.black.opacity(0.10)), lineWidth: 1)
-            layer.draw(key, at: CGPoint(x: keyRect.midX, y: keyRect.midY), anchor: .center)
-            layer.draw(text, at: CGPoint(x: keyBase.maxX + 6, y: rowY), anchor: .leading)
+
             if let detail {
-                layer.draw(detail, in: CGRect(x: pill.minX + padX * scale, y: rowY + 14,
+                layer.draw(detail, in: CGRect(x: hintRect.minX + padX, y: rowY + 12,
                                               width: detailSize.width + 1, height: detailSize.height + 1))
             }
         }

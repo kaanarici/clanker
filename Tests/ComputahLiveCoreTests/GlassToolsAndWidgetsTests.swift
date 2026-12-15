@@ -1,0 +1,223 @@
+import CoreGraphics
+import Foundation
+import XCTest
+@testable import ComputahLiveCore
+@testable import ComputahLiveUI
+
+final class GlassToolsAndWidgetsTests: XCTestCase {
+
+    // MARK: - Frost Spotlight
+
+    @MainActor
+    func testFrostSpotlightUpsertIrisAndClear() {
+        let engine = OverlayStageEngine()
+        let rect = CGRect(x: 200, y: 150, width: 320, height: 54)
+        engine.upsertFrost(id: "spot-1", targetRectCG: rect, nowSec: 10.0)
+
+        let early = engine.tick(nowSec: 10.05)
+        XCTAssertEqual(early.frosts.count, 1)
+        XCTAssertEqual(early.frosts[0].targetRectCG, rect)
+        let pEarly = early.frosts[0].irisProgress(at: 10.05)
+        let pDone = early.frosts[0].irisProgress(at: 10.50)
+        XCTAssertGreaterThan(pEarly, 0)
+        XCTAssertLessThan(pEarly, pDone)
+        XCTAssertEqual(pDone, 1.0, accuracy: 0.001)
+
+        XCTAssertTrue(engine.annotationSummaries().contains { $0.id == "spot-1" && $0.kind == "frost" })
+
+        let removed = engine.removeAnnotations { id, _ in id == "spot-1" }
+        XCTAssertEqual(removed, 1)
+        XCTAssertTrue(engine.tick(nowSec: 10.6).frosts.isEmpty)
+    }
+
+    @MainActor
+    func testFrostShapeViaInkToolStream() async throws {
+        let ws = MockLiveWebSocketTransport()
+        let adapter = OpenAIResponsesWebSocketAdapter(
+            configuration: .preferredTerraFast,
+            runtimeAPIKey: "sk-test-fake",
+            transport: ws
+        )
+        let ctrl = LiveCompanionController(modelAdapter: adapter)
+        ctrl.publishFreshFixtureObservation()
+
+        await startTask(ctrl, "show me the boarding pass", on: ws)
+        let reply = """
+        {"type":"response.created","response":{"id":"resp_frost_1"}}
+        {"type":"response.output_item.added","item":{"id":"item_1","type":"function_call","call_id":"call_frost","name":"ink"}}
+        {"type":"response.function_call_arguments.done","item_id":"item_1","arguments":"{\\"strokes\\":[{\\"shape\\":\\"frost\\",\\"id\\":\\"pass\\",\\"points\\":[[0.2,0.3],[0.6,0.45]]}]}"}
+        {"type":"response.completed","response":{"id":"resp_frost_1"}}
+        """
+        for line in reply.split(separator: "\n") { ws.pushIncoming(String(line)) }
+
+        let appeared = await waitUntil(3) { !ctrl.renderSnapshot.frosts.isEmpty }
+        XCTAssertTrue(appeared)
+        XCTAssertEqual(ctrl.renderSnapshot.frosts.count, 1)
+        let r = ctrl.renderSnapshot.frosts[0].targetRectCG
+        XCTAssertGreaterThan(r.width, 100)
+        XCTAssertGreaterThan(r.height, 40)
+    }
+
+    // MARK: - Interactive Glass Widgets (Streaming Skeleton -> Ready)
+
+    func testWidgetHTMLShellSanitizesExternalLoadersAndInjectsDesignSystem() {
+        let raw = """
+        <script src="https://evil.example/a.js"></script>
+        <iframe src="https://evil.example"></iframe>
+        <link rel="stylesheet" href="https://evil.example/style.css">
+        <div class="card">
+          <input type="range" id="s" min="0" max="100" value="42">
+          <svg width="80" height="40"><circle cx="20" cy="20" r="10"/></svg>
+        </div>
+        <script>document.getElementById('s').oninput = e => window.computah.send(e.target.value);</script>
+        """
+        let wrapped = WidgetHTMLShell.wrap(html: raw, title: "Slider Demo", accentHex: "#129E95")
+        XCTAssertTrue(wrapped.contains(WidgetHTMLShell.contentSecurityPolicy))
+        XCTAssertTrue(wrapped.contains("--cl-accent: #129E95;"))
+        XCTAssertTrue(wrapped.contains("window.computah"))
+        XCTAssertTrue(wrapped.contains("<input type=\"range\""))
+        XCTAssertTrue(wrapped.contains("<svg"))
+        XCTAssertFalse(wrapped.contains("evil.example"))
+        XCTAssertFalse(wrapped.contains("<iframe"))
+    }
+
+    @MainActor
+    func testShowWidgetStreamsBuildingCardWithoutRawHTMLThenCommitsReady() async {
+        let ws = MockLiveWebSocketTransport()
+        let adapter = OpenAIResponsesWebSocketAdapter(
+            configuration: .preferredTerraFast,
+            runtimeAPIKey: "sk-test-fake",
+            transport: ws
+        )
+        let ctrl = LiveCompanionController(modelAdapter: adapter)
+        ctrl.publishFreshFixtureObservation()
+
+        await startTask(ctrl, "draw an interactive slider", on: ws)
+        ws.pushIncoming(#"{"type":"response.created","response":{"id":"resp_w1"}}"#)
+        ws.pushIncoming(#"{"type":"response.output_item.added","item":{"id":"item_w1","type":"function_call","call_id":"call_w1","name":"show_widget"}}"#)
+        // Partial delta with title + x + y + incomplete raw HTML
+        ws.pushIncoming(#"{"type":"response.function_call_arguments.delta","item_id":"item_w1","delta":"{\"id\":\"calc\",\"title\":\"Compound Growth\",\"x\":0.5,\"y\":0.5,\"html\":\"<div><span>partial raw"}"#)
+
+        let buildingShown = await waitUntil(3) { ctrl.activeWidgets.first?.phase == .building }
+        XCTAssertTrue(buildingShown, "Expected frosted building skeleton before HTML finishes streaming")
+        XCTAssertEqual(ctrl.activeWidgets.first?.title, "Compound Growth")
+        XCTAssertEqual(ctrl.activeWidgets.first?.html, "", "Raw streaming HTML must never be exposed during building phase")
+
+        // Complete arguments arrive
+        ws.pushIncoming(#"{"type":"response.function_call_arguments.done","item_id":"item_w1","arguments":"{\"id\":\"calc\",\"title\":\"Compound Growth\",\"x\":0.5,\"y\":0.5,\"width\":420,\"height\":300,\"html\":\"<div><input type='range' value='50'/></div>\"}"}"#)
+        ws.pushIncoming(#"{"type":"response.completed","response":{"id":"resp_w1"}}"#)
+
+        let readyShown = await waitUntil(3) { ctrl.activeWidgets.first?.phase == .ready }
+        XCTAssertTrue(readyShown)
+        XCTAssertEqual(ctrl.activeWidgets.first?.id, "calc")
+        XCTAssertEqual(ctrl.activeWidgets.first?.size, CGSize(width: 420, height: 300))
+        XCTAssertTrue(ctrl.activeWidgets.first?.html.contains("<input type='range'") == true)
+
+        var received: (String, String)?
+        ctrl.onWidgetInteraction = { id, payload in received = (id, payload) }
+        ctrl.handleWidgetMessage(widgetID: "calc", payload: "{\"rate\":7.5}")
+        XCTAssertEqual(received?.0, "calc")
+        XCTAssertEqual(received?.1, "{\"rate\":7.5}")
+
+        ctrl.dismissWidget(id: "calc")
+        XCTAssertTrue(ctrl.activeWidgets.isEmpty)
+    }
+
+    // MARK: - Multi-Cursor Helpers & Foreground Arbitrator
+
+    @MainActor
+    func testSpawnHelpersPaletteCapAndPerHelperIsolation() {
+        let ctrl = LiveCompanionController()
+        ctrl.publishFreshFixtureObservation()
+        ctrl.orbHomeCG = { CGPoint(x: 500, y: 700) }
+
+        let h1 = try? ctrl.spawnHelper(name: "Flights", task: "Check gate").get()
+        let h2 = try? ctrl.spawnHelper(name: "Hotel", task: "Find check-in").get()
+        let h3 = try? ctrl.spawnHelper(name: "Notes", task: "Summarize").get()
+        XCTAssertEqual(h1?.color, .teal)
+        XCTAssertEqual(h2?.color, .amber)
+        XCTAssertEqual(h3?.color, .violet)
+        XCTAssertEqual(ctrl.activeHelpers.count, 3)
+
+        // 4th concurrent helper hits the palette cap cleanly
+        if case .failure(let err) = ctrl.spawnHelper(name: "Extra", task: "Overflow") {
+            XCTAssertEqual(err, .capacityReached(limit: 3))
+        } else {
+            XCTFail("Expected capacityReached for 4th concurrent helper")
+        }
+
+        // Visuals owned by h1 are removed when stopping only h1; h2's visuals remain intact
+        let h1ID = h1!.id
+        let h2ID = h2!.id
+        ctrl.overlayEngine.upsertFrost(id: "f1", targetRectCG: CGRect(x: 10, y: 10, width: 100, height: 40), ownerID: h1ID, accentColor: .teal)
+        ctrl.overlayEngine.upsertFrost(id: "f2", targetRectCG: CGRect(x: 200, y: 10, width: 100, height: 40), ownerID: h2ID, accentColor: .amber)
+        ctrl.presentWidget(id: "w1", title: "Flight Card", html: "<p>TP 238</p>", anchorCG: CGPoint(x: 300, y: 300), ownerID: h1ID, accentColor: .teal)
+        ctrl.presentWidget(id: "w2", title: "Hotel Card", html: "<p>Alfama</p>", anchorCG: CGPoint(x: 500, y: 300), ownerID: h2ID, accentColor: .amber)
+
+        ctrl.stopHelper(id: h1ID)
+        XCTAssertEqual(ctrl.activeHelpers.map(\.id), [h2ID, h3!.id])
+        XCTAssertEqual(ctrl.activeWidgets.map(\.id), ["w2"])
+        let now = LiveClock.monotonicSeconds()
+        let immediate = ctrl.overlayEngine.tick(nowSec: now + 0.05)
+        XCTAssertEqual(immediate.frosts.first(where: { $0.id == "f1" })?.isCancelled, true)
+        XCTAssertEqual(immediate.frosts.first(where: { $0.id == "f2" })?.isCancelled, false)
+        // After a few animation frames (~0.3s), f1 finishes fading out while f2 stays live.
+        var snap = immediate
+        for step in 1...4 { snap = ctrl.overlayEngine.tick(nowSec: now + 0.05 + Double(step) * 0.1) }
+        XCTAssertEqual(snap.frosts.map(\.id), ["f2"])
+
+        // Global Stop clears every remaining helper
+        ctrl.triggerPhysicalTakeover(reason: .stopButton)
+        XCTAssertTrue(ctrl.activeHelpers.isEmpty)
+    }
+
+    func testForegroundArbitratorPrioritizesMainOverQueuedHelpersAndPreservesFIFO() async {
+        let arb = ForegroundArbitrator()
+        let gotFirst = await arb.acquireForeground(ownerID: "helper-1", isMain: false)
+        XCTAssertTrue(gotFirst)
+
+        var order: [String] = []
+        let orderLock = NSLock()
+        func record(_ who: String) { orderLock.withLock { order.append(who) } }
+
+        let tHelper2 = Task {
+            let ok = await arb.acquireForeground(ownerID: "helper-2", isMain: false)
+            XCTAssertTrue(ok)
+            record("helper-2")
+            await arb.releaseForeground(ownerID: "helper-2")
+        }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+
+        let tHelper3 = Task {
+            let ok = await arb.acquireForeground(ownerID: "helper-3", isMain: false)
+            XCTAssertTrue(ok)
+            record("helper-3")
+            await arb.releaseForeground(ownerID: "helper-3")
+        }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+
+        let tMain = Task {
+            let ok = await arb.acquireForeground(ownerID: "main", isMain: true)
+            XCTAssertTrue(ok)
+            record("main")
+            await arb.releaseForeground(ownerID: "main")
+        }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+
+        await arb.releaseForeground(ownerID: "helper-1")
+        _ = await (tHelper2.value, tHelper3.value, tMain.value)
+
+        // Main jumps ahead of queued helpers; helpers stay FIFO behind main.
+        XCTAssertEqual(order, ["main", "helper-2", "helper-3"])
+    }
+
+    func testForegroundArbitratorAllowsDistinctWindowsInParallel() async {
+        let arb = ForegroundArbitrator()
+        let w1 = await arb.acquireWindow(101, ownerID: "helper-1", isMain: false)
+        let w2 = await arb.acquireWindow(202, ownerID: "helper-2", isMain: false)
+        XCTAssertTrue(w1)
+        XCTAssertTrue(w2)
+        await arb.releaseWindow(101, ownerID: "helper-1")
+        await arb.releaseWindow(202, ownerID: "helper-2")
+    }
+}

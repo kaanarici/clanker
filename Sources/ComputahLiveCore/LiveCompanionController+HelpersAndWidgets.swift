@@ -1,0 +1,572 @@
+import CoreGraphics
+import Foundation
+
+// MARK: - Interactive Glass Widgets & Multi-Cursor Helper Orchestration
+
+extension LiveCompanionController {
+
+    // MARK: - Interactive Glass Widgets
+
+    /// Opens or updates a floating glass widget in `.building` phase while arguments stream (never raw HTML).
+    internal func previewWidgetBuilding(from cmd: ActivePreviewCommand) {
+        let widgetID = cmd.payload.drawingID ?? "widget-\(cmd.commandID)"
+        let title = (cmd.payload.widgetTitle ?? "Building visual").trimmingCharacters(in: .whitespacesAndNewlines)
+        let anchorCG: CGPoint = {
+            if let pt = cmd.points.first {
+                return cmd.payload.normalizedCoordinates
+                    ? cmd.sourceObservation.transform.normalizedToCGDesktop(pt)
+                    : pt
+            }
+            let b = cmd.sourceObservation.windowBoundsCG
+            return CGPoint(x: b.midX, y: b.midY)
+        }()
+        let size = OverlayWidgetState.clampedSize(cmd.payload.widgetSize ?? OverlayWidgetState.defaultSize)
+        if let idx = activeWidgets.firstIndex(where: { $0.id == widgetID }) {
+            activeWidgets[idx].title = title.isEmpty ? activeWidgets[idx].title : title
+            activeWidgets[idx].anchorCG = anchorCG
+            if cmd.payload.widgetSize != nil { activeWidgets[idx].size = size }
+        } else {
+            activeWidgets.append(OverlayWidgetState(
+                id: widgetID,
+                title: title.isEmpty ? "Building visual" : title,
+                html: "",
+                anchorCG: anchorCG,
+                size: size,
+                phase: .building,
+                createdAtSec: LiveClock.monotonicSeconds()
+            ))
+        }
+    }
+
+    /// Commits a complete HTML/SVG/JS widget and transitions its glass card from `.building` to `.ready`.
+    @discardableResult
+    internal func commitWidget(
+        from cmd: ActivePreviewCommand,
+        ownerID: String? = nil,
+        accentColor: AgentColor = .cobalt
+    ) -> String {
+        let widgetID = cmd.payload.drawingID ?? "widget-\(cmd.commandID)"
+        let title = (cmd.payload.widgetTitle ?? "Interactive view").trimmingCharacters(in: .whitespacesAndNewlines)
+        let html = cmd.payload.widgetHTML ?? ""
+        let anchorCG: CGPoint = {
+            if let pt = cmd.points.first {
+                return cmd.payload.normalizedCoordinates
+                    ? cmd.sourceObservation.transform.normalizedToCGDesktop(pt)
+                    : pt
+            }
+            let b = cmd.sourceObservation.windowBoundsCG
+            return CGPoint(x: b.midX, y: b.midY)
+        }()
+        let size = OverlayWidgetState.clampedSize(cmd.payload.widgetSize ?? OverlayWidgetState.defaultSize)
+        let now = LiveClock.monotonicSeconds()
+
+        if let idx = activeWidgets.firstIndex(where: { $0.id == widgetID }) {
+            activeWidgets[idx].title = title.isEmpty ? activeWidgets[idx].title : title
+            activeWidgets[idx].html = html
+            activeWidgets[idx].anchorCG = anchorCG
+            if cmd.payload.widgetSize != nil { activeWidgets[idx].size = size }
+            activeWidgets[idx].phase = .ready
+            activeWidgets[idx].readyAtSec = now
+            activeWidgets[idx].ownerID = ownerID ?? activeWidgets[idx].ownerID
+            activeWidgets[idx].accentColor = accentColor
+        } else {
+            activeWidgets.append(OverlayWidgetState(
+                id: widgetID,
+                title: title.isEmpty ? "Interactive view" : title,
+                html: html,
+                anchorCG: anchorCG,
+                size: size,
+                phase: .ready,
+                createdAtSec: now,
+                readyAtSec: now,
+                ownerID: ownerID,
+                accentColor: accentColor
+            ))
+        }
+        return widgetID
+    }
+
+    /// Programmatically present or update an interactive glass widget (useful for practice demos & tests).
+    @discardableResult
+    public func presentWidget(
+        id: String = UUID().uuidString,
+        title: String,
+        html: String,
+        anchorCG: CGPoint,
+        size: CGSize = OverlayWidgetState.defaultSize,
+        phase: WidgetPhase = .ready,
+        ownerID: String? = nil,
+        accentColor: AgentColor = .cobalt
+    ) -> String {
+        let now = LiveClock.monotonicSeconds()
+        let widget = OverlayWidgetState(
+            id: id,
+            title: title,
+            html: html,
+            anchorCG: anchorCG,
+            size: size,
+            phase: phase,
+            createdAtSec: now,
+            readyAtSec: phase == .ready ? now : nil,
+            ownerID: ownerID,
+            accentColor: accentColor
+        )
+        if let idx = activeWidgets.firstIndex(where: { $0.id == id }) {
+            activeWidgets[idx] = widget
+        } else {
+            activeWidgets.append(widget)
+        }
+        return id
+    }
+
+    /// Dismisses one floating glass widget (from its × button, `dismiss_widget`, or `clear`).
+    public func dismissWidget(id: String) {
+        activeWidgets.removeAll { $0.id == id }
+    }
+
+    public func dismissAllWidgets() {
+        activeWidgets.removeAll()
+    }
+
+    /// Receives an interaction payload from `window.computah.send(...)` inside an active widget.
+    public func handleWidgetMessage(widgetID: String, payload: String) {
+        onWidgetInteraction?(widgetID, payload)
+    }
+
+    // MARK: - Multi-Cursor Helper Orchestration
+
+    /// Handles the main model's `spawn_helper` tool call.
+    internal func handleSpawnHelperCommand(_ cmd: ActivePreviewCommand) -> String {
+        let name = (cmd.payload.helperName ?? "Helper").trimmingCharacters(in: .whitespacesAndNewlines)
+        let task = (cmd.payload.helperTask ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !task.isEmpty else {
+            return "{\"ok\":false,\"error\":\"spawn_helper requires a non-empty task\"}"
+        }
+        switch spawnHelper(name: name.isEmpty ? "Helper" : name, task: task) {
+        case .success(let summary):
+            let safeName = summary.name.replacingOccurrences(of: "\"", with: "\\\"")
+            return "{\"ok\":true,\"helper_id\":\"\(summary.id)\",\"name\":\"\(safeName)\",\"color\":\"\(summary.color.rawValue)\",\"status\":\"running\"}"
+        case .failure(let err):
+            let safeErr = err.localizedDescription.replacingOccurrences(of: "\"", with: "\\\"")
+            return "{\"ok\":false,\"error\":\"\(safeErr)\"}"
+        }
+    }
+
+    public enum HelperSpawnError: LocalizedError, Equatable {
+        case capacityReached(limit: Int)
+        case emptyTask
+
+        public var errorDescription: String? {
+            switch self {
+            case .capacityReached(let limit):
+                return "At most \(limit) helper cursors can run at the same time."
+            case .emptyTask:
+                return "Helper task cannot be empty."
+            }
+        }
+    }
+
+    /// Spawns a concurrent helper agent with its own tinted shard cursor, color, and Terra session.
+    @discardableResult
+    public func spawnHelper(name: String, task: String) -> Result<HelperSummary, HelperSpawnError> {
+        let cleanTask = task.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTask.isEmpty else { return .failure(.emptyTask) }
+
+        let usedColors = Set(activeHelpers.filter { !$0.phase.isTerminal }.map(\.color))
+        guard let color = AgentColor.helperPalette.first(where: { !usedColors.contains($0) }) else {
+            return .failure(.capacityReached(limit: AgentColor.helperPalette.count))
+        }
+
+        let helperID = "helper-\(nextHelperSeq)"
+        nextHelperSeq += 1
+        let cleanName = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(20))
+        let displayName = cleanName.isEmpty ? "Helper" : cleanName
+
+        let summary = HelperSummary(id: helperID, name: displayName, task: cleanTask, color: color, phase: .spawning)
+        activeHelpers.append(summary)
+
+        let orbCenter = orbHomeCG?()
+        overlayEngine.registerHelper(id: helperID, name: displayName, color: color, orbOriginCG: orbCenter)
+        renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
+
+        let runner = HelperSessionRunner(
+            id: helperID,
+            name: displayName,
+            task: cleanTask,
+            color: color,
+            controller: self
+        )
+        helperRunners[helperID] = runner
+        runner.start()
+        return .success(summary)
+    }
+
+    /// Stops one helper by ID or display name without disturbing the main agent or other helpers.
+    @discardableResult
+    public func stopHelper(idOrName: String) -> Bool {
+        let query = idOrName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return false }
+        let targetID: String? = helperRunners[query]?.id
+            ?? activeHelpers.first(where: { $0.id == query || $0.name.caseInsensitiveCompare(query) == .orderedSame })?.id
+        guard let targetID else { return false }
+        stopHelper(id: targetID)
+        return true
+    }
+
+    /// Stops one helper agent cleanly: cancels its Terra session, `computah` leases, arbitrator locks,
+    /// overlay visuals, and widgets owned by it.
+    public func stopHelper(id: String) {
+        let runner = helperRunners.removeValue(forKey: id)
+        runner?.cancel(reason: "helper_stopped")
+        activeWidgets.removeAll { $0.ownerID == id }
+        overlayEngine.cancelOwner(id, toOrbCG: orbHomeCG?(), reduceMotion: effectiveReduceMotion)
+        activeHelpers.removeAll { $0.id == id }
+        renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
+        Task { await self.arbitrator.cancelAll(for: id) }
+    }
+
+    /// Stops every active helper (called on global Stop / Esc / physical takeover).
+    public func stopAllHelpers(reason: String) {
+        let runners = Array(helperRunners.values)
+        helperRunners.removeAll()
+        let ids = activeHelpers.map(\.id)
+        for runner in runners { runner.cancel(reason: reason) }
+        for id in ids {
+            activeWidgets.removeAll { $0.ownerID == id }
+            overlayEngine.cancelOwner(id, toOrbCG: orbHomeCG?(), reduceMotion: effectiveReduceMotion)
+            Task { await self.arbitrator.cancelAll(for: id) }
+        }
+        activeHelpers.removeAll()
+    }
+
+    internal func updateHelperState(id: String, phase: HelperPhase, note: String? = nil) {
+        if let idx = activeHelpers.firstIndex(where: { $0.id == id }) {
+            activeHelpers[idx].phase = phase
+            if let note { activeHelpers[idx].statusNote = note }
+        }
+        overlayEngine.setHelperPhase(id: id, phase: phase)
+        renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
+    }
+
+    internal func helperDidFinish(id: String, name: String, summary: String) {
+        updateHelperState(id: id, phase: .done, note: summary)
+        helperRunners.removeValue(forKey: id)
+        let orbCenter = orbHomeCG?()
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_200_000_000)
+            guard let self else { return }
+            self.overlayEngine.retireHelper(id: id, toOrbCG: orbCenter ?? self.orbHomeCG?(), reduceMotion: self.effectiveReduceMotion)
+            self.activeHelpers.removeAll { $0.id == id }
+            self.renderSnapshot = self.overlayEngine.tick(reduceMotion: self.effectiveReduceMotion)
+        }
+    }
+}
+
+// MARK: - Isolated Helper Session Runner
+
+/// Runs one helper agent's Terra session with its own `CursorMotionEngine` shard, color, and
+/// `computah` leases, using `controller.arbitrator` whenever foreground focus or `Tab` confirm is needed.
+@MainActor
+internal final class HelperSessionRunner {
+    let id: String
+    let name: String
+    let taskText: String
+    let color: AgentColor
+    private weak var controller: LiveCompanionController?
+    private var adapter: OpenAIResponsesWebSocketAdapter?
+    private var runTask: Task<Void, Never>?
+    private var helperLeases: [String] = []
+    private var cancelled = false
+
+    init(id: String, name: String, task: String, color: AgentColor, controller: LiveCompanionController) {
+        self.id = id
+        self.name = name
+        self.taskText = task
+        self.color = color
+        self.controller = controller
+    }
+
+    func start() {
+        guard let controller else { return }
+        let helperInstructions = OpenAIResponsesWebSocketAdapter.instructions
+            + "\nYou are helper agent \"\(name)\" working in parallel on a focused sub-task."
+            + "\nAll drawings, frost spotlights, and labels you create are tinted \(color.rawValue)."
+            + "\nFinish concisely and stop calling tools once your sub-task is done."
+
+        let transport = controller.helperTransportFactory?()
+        let config = controller.preferences.model.modelID.contains("realtime")
+            ? ModelConfiguration.preferredTerraFast
+            : controller.preferences.model
+        let adapter = OpenAIResponsesWebSocketAdapter(
+            configuration: config,
+            runtimeAPIKey: controller.runtimeAPIKey,
+            transport: transport,
+            instructions: helperInstructions,
+            allowHelpers: false
+        )
+        adapter.budget = controller.budget
+        self.adapter = adapter
+
+        adapter.onTaskFinished = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, !self.cancelled else { return }
+                self.controller?.helperDidFinish(id: self.id, name: self.name, summary: "Done")
+            }
+        }
+        adapter.onServerError = { [weak self] _, message in
+            Task { @MainActor [weak self] in
+                guard let self, !self.cancelled else { return }
+                self.controller?.helperDidFinish(id: self.id, name: self.name, summary: message)
+            }
+        }
+
+        runTask = Task { @MainActor [weak self] in
+            guard let self, let controller = self.controller else { return }
+            guard controller.preferences.model.allowNetworkTransmission || controller.helperTransportFactory != nil else {
+                // Offline practice mode: move shard cleanly onto the practice window and stay active until stopped.
+                let bounds = controller.targetWindowBoundsCG
+                let pt = CGPoint(x: bounds.midX + 90, y: bounds.midY - 30)
+                controller.overlayEngine.moveHelperCursor(id: self.id, to: pt, preset: controller.preferences.cursorSpeed,
+                                                          reduceMotion: controller.effectiveReduceMotion)
+                controller.updateHelperState(id: self.id, phase: .acting)
+                return
+            }
+
+            do {
+                adapter.setUpdateHandler { [weak self] update in
+                    Task { @MainActor [weak self] in
+                        await self?.handleHelperUpdate(update)
+                    }
+                }
+                try await adapter.ensureConnected()
+                guard !self.cancelled else { return }
+                controller.updateHelperState(id: self.id, phase: .thinking)
+                let obs = controller.coordinator.latestObservation ?? controller.publishFreshFixtureObservation()
+                await adapter.submitInstruction(
+                    taskText,
+                    observation: obs,
+                    frame: nil,
+                    deicticCrop: nil,
+                    steeringRevision: controller.coordinator.steeringRevision,
+                    displayGeneration: controller.coordinator.displayGeneration,
+                    connectionNamespace: controller.coordinator.connectionNamespace
+                )
+            } catch {
+                guard !self.cancelled else { return }
+                controller.helperDidFinish(id: self.id, name: self.name, summary: error.localizedDescription)
+            }
+        }
+    }
+
+    func cancel(reason: String) {
+        guard !cancelled else { return }
+        cancelled = true
+        runTask?.cancel()
+        runTask = nil
+        let activeAdapter = adapter
+        let leasesToStop = helperLeases
+        let driver = controller?.activeDriver
+        helperLeases.removeAll()
+        adapter?.silenceImmediately()
+        Task {
+            await activeAdapter?.cancelInFlight(steeringRevision: 0)
+            await activeAdapter?.disconnect()
+            if let driver {
+                for lease in leasesToStop {
+                    await driver.emergencyStop(leaseID: lease, reason: reason)
+                }
+            }
+        }
+    }
+
+    private func handleHelperUpdate(_ update: CommandUpdate) async {
+        guard !cancelled, let controller, let adapter else { return }
+        let callID = update.payload.toolCallID ?? update.commandID
+        let obs = controller.coordinator.latestObservation ?? controller.publishFreshFixtureObservation()
+        let transform = obs.transform
+        let mappedCG = update.payload.points.map {
+            update.payload.normalizedCoordinates ? transform.normalizedToCGDesktop($0) : $0
+        }
+        let reduceMotion = controller.effectiveReduceMotion
+
+        if update.op == .delta {
+            if update.kind == .showWidget {
+                let previewCmd = ActivePreviewCommand(
+                    commandID: "\(id)-\(update.commandID)",
+                    connectionNamespace: update.connectionNamespace,
+                    sequenceID: update.sequenceID,
+                    kind: update.kind,
+                    sourceObservation: obs,
+                    steeringRevision: update.steeringRevision,
+                    displayGeneration: update.displayGeneration,
+                    startedMonotonicNS: update.arrivedMonotonicNS,
+                    points: update.payload.points,
+                    inkKind: update.payload.inkKind,
+                    inkStyle: update.payload.inkStyle ?? InkStyle(colorHex: color.hex),
+                    labelText: update.payload.labelText,
+                    payload: update.payload
+                )
+                controller.previewWidgetBuilding(from: previewCmd)
+            } else if let pt = mappedCG.first {
+                controller.overlayEngine.moveHelperCursor(id: id, to: pt, preset: controller.preferences.cursorSpeed, reduceMotion: reduceMotion)
+            }
+            return
+        }
+
+        guard update.op == .ready else { return }
+
+        if let pt = mappedCG.last {
+            controller.overlayEngine.moveHelperCursor(id: id, to: pt, preset: controller.preferences.cursorSpeed, reduceMotion: reduceMotion)
+        }
+
+        let itemID = "\(id)-\(update.payload.drawingID ?? update.commandID)"
+        switch update.kind {
+        case .frost:
+            let rect: CGRect? = {
+                if mappedCG.count >= 2 {
+                    return CGRect(x: mappedCG[0].x, y: mappedCG[0].y,
+                                  width: mappedCG[1].x - mappedCG[0].x, height: mappedCG[1].y - mappedCG[0].y).standardized
+                }
+                if let c = mappedCG.first { return CGRect(x: c.x - 130, y: c.y - 32, width: 260, height: 64) }
+                return nil
+            }()
+            if let rect {
+                controller.overlayEngine.upsertFrost(id: itemID, targetRectCG: rect, ownerID: id, accentColor: color)
+            }
+            await acknowledge(adapter, callID: callID, json: "{\"ok\":true}")
+
+        case .label, .platter:
+            if let anchor = mappedCG.first, let text = update.payload.labelText, !text.isEmpty {
+                controller.overlayEngine.upsertLabel(
+                    id: itemID,
+                    anchorCG: anchor,
+                    text: text,
+                    colorHex: update.payload.requestedColorHex ?? color.hex,
+                    fontSize: update.payload.labelFontSize ?? 15,
+                    style: update.payload.labelStyle ?? .light,
+                    tetherAnchorCG: anchor,
+                    ownerID: id,
+                    accentColor: color,
+                    reduceMotion: reduceMotion
+                )
+            }
+            await acknowledge(adapter, callID: callID, json: "{\"ok\":true}")
+
+        case .circle, .polyline, .ink:
+            if !mappedCG.isEmpty {
+                var style = update.payload.inkStyle ?? InkStyle(colorHex: color.hex)
+                if update.payload.requestedColorHex == nil { style.colorHex = color.hex }
+                controller.overlayEngine.upsertStroke(
+                    id: itemID,
+                    kind: update.payload.inkKind ?? (update.kind == .circle ? .circle : .polyline),
+                    pointsCG: mappedCG,
+                    style: style,
+                    isFinalized: true,
+                    fillHex: update.payload.fillHex,
+                    highlighter: update.payload.highlighter,
+                    ownerID: id,
+                    accentColor: color,
+                    reduceMotion: reduceMotion
+                )
+            }
+            await acknowledge(adapter, callID: callID, json: "{\"ok\":true}")
+
+        case .showWidget:
+            let readyCmd = ActivePreviewCommand(
+                commandID: "\(id)-\(update.commandID)",
+                connectionNamespace: update.connectionNamespace,
+                sequenceID: update.sequenceID,
+                kind: .showWidget,
+                sourceObservation: obs,
+                steeringRevision: update.steeringRevision,
+                displayGeneration: update.displayGeneration,
+                startedMonotonicNS: update.arrivedMonotonicNS,
+                points: update.payload.points,
+                inkKind: nil,
+                inkStyle: InkStyle(colorHex: color.hex),
+                labelText: nil,
+                payload: update.payload
+            )
+            let wid = controller.commitWidget(from: readyCmd, ownerID: id, accentColor: color)
+            await acknowledge(adapter, callID: callID, json: "{\"ok\":true,\"id\":\"\(wid)\"}")
+
+        case .dismissWidget:
+            if let wid = update.payload.drawingID { controller.dismissWidget(id: wid) }
+            await acknowledge(adapter, callID: callID, json: "{\"ok\":true}")
+
+        case .confirm:
+            let anchor = mappedCG.first ?? CGPoint(x: obs.windowBoundsCG.midX, y: obs.windowBoundsCG.midY)
+            let rect = update.payload.targetRect.map {
+                update.payload.normalizedCoordinates ? transform.normalizedRectToCGDesktop($0).standardized : $0.standardized
+            }
+            controller.updateHelperState(id: id, phase: .waitingForConfirm)
+            let outcome = await controller.awaitOverlayConfirm(
+                id: itemID,
+                anchorCG: anchor,
+                label: update.payload.labelText ?? "Confirm \(name)",
+                durationMS: controller.defaultConfirmDurationMS,
+                startEpoch: controller.coordinator.stateEpoch,
+                targetRectCG: rect,
+                ownerID: id,
+                accentColor: color
+            )
+            guard !cancelled else { return }
+            controller.updateHelperState(id: id, phase: .thinking)
+            await acknowledge(adapter, callID: callID, json: "{\"approved\":\(outcome == .approved),\"outcome\":\"\(outcome.rawValue)\"}")
+
+        case .click, .doubleClick, .rightClick, .drag, .scroll, .text, .hotkey:
+            let needsForeground = update.payload.activateTarget || update.kind == .hotkey || update.kind == .text
+            if needsForeground {
+                controller.updateHelperState(id: id, phase: .waitingForQueue)
+                let acquired = await controller.arbitrator.acquireForeground(ownerID: id, isMain: false)
+                guard acquired, !cancelled else { return }
+            }
+            defer {
+                if needsForeground {
+                    Task { await controller.arbitrator.releaseForeground(ownerID: self.id) }
+                }
+            }
+            controller.updateHelperState(id: id, phase: .acting)
+            if let pt = mappedCG.first, [.click, .doubleClick, .rightClick].contains(update.kind) {
+                controller.overlayEngine.emitHelperClickRipple(id: id, at: pt, isRightClick: update.kind == .rightClick)
+            }
+            let freshObs = controller.coordinator.latestObservation ?? obs
+            let proposal = ValidatedActionProposal(
+                commandID: itemID,
+                toolCallID: callID,
+                kind: update.kind,
+                sourceObservation: freshObs,
+                validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
+                payload: update.payload,
+                targetPointCG: mappedCG.first,
+                approvedByReview: nil
+            )
+            let receipt = await controller.activeDriver.execute(proposal: proposal, liveObservation: freshObs, coordinator: controller.coordinator)
+            guard !cancelled else { return }
+            controller.updateHelperState(id: id, phase: .thinking)
+            let msg = (receipt.message ?? "").replacingOccurrences(of: "\"", with: "\\\"")
+            await acknowledge(adapter, callID: callID, json: "{\"ok\":\(receipt.ok),\"message\":\"\(msg)\"}")
+
+        case .move, .task, .clearAnnotations, .wait:
+            await acknowledge(adapter, callID: callID, json: "{\"ok\":true}")
+
+        default:
+            await acknowledge(adapter, callID: callID, json: "{\"ok\":false,\"error\":\"unsupported helper tool\"}")
+        }
+        controller.renderSnapshot = controller.overlayEngine.tick(reduceMotion: reduceMotion)
+    }
+
+    private func acknowledge(_ adapter: OpenAIResponsesWebSocketAdapter, callID: String, json: String) async {
+        guard let controller else { return }
+        let obs = controller.coordinator.latestObservation ?? controller.publishFreshFixtureObservation()
+        await adapter.submitToolOutput(
+            callID: callID,
+            outputJSON: json,
+            postActionFrame: nil,
+            observation: obs,
+            steeringRevision: controller.coordinator.steeringRevision,
+            displayGeneration: controller.coordinator.displayGeneration,
+            connectionNamespace: controller.coordinator.connectionNamespace
+        )
+    }
+}

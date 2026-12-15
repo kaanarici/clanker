@@ -16,6 +16,7 @@ public struct OverlayCanvasView: View {
     public let displayGeneration: UInt64
     /// 1 while the agent is working; fades to 0 after the task ends (see `CursorRetirement`).
     public let cursorOpacity: Double
+    public let reduceMotion: Bool
 
     public init(
         snapshot: OverlayRenderSnapshot,
@@ -25,9 +26,11 @@ public struct OverlayCanvasView: View {
         epoch: UInt64 = 0,
         steeringRevision: UInt64 = 0,
         displayGeneration: UInt64 = 0,
-        cursorOpacity: Double = 1
+        cursorOpacity: Double = 1,
+        reduceMotion: Bool = false
     ) {
         self.cursorOpacity = cursorOpacity
+        self.reduceMotion = reduceMotion
         self.snapshot = snapshot
         self.stageOriginCG = stageOriginCG
         self.showHUD = showHUD
@@ -39,6 +42,16 @@ public struct OverlayCanvasView: View {
 
     public var body: some View {
         ZStack(alignment: .bottomTrailing) {
+            // Frost spotlights: real behind-window blur with crystal-clear cutouts over target controls.
+            if !snapshot.frosts.isEmpty {
+                FrostSpotlightLayer(
+                    frosts: snapshot.frosts,
+                    stageOriginCG: stageOriginCG,
+                    timestampSec: snapshot.timestampSec,
+                    reduceMotion: reduceMotion
+                )
+            }
+
             // Platters: real glass panels under the ink and text.
             ZStack(alignment: .topLeading) {
                 ForEach(snapshot.labels.filter { $0.platterRect != nil }) { label in
@@ -72,6 +85,8 @@ public struct OverlayCanvasView: View {
                               })
                 ConfirmPill.draw(snapshot.confirms, now: snapshot.timestampSec, canvas: size,
                                  toLocal: localPoint(fromCG:), context: &context)
+                HelperShardsRenderer.draw(snapshot.helpers, now: snapshot.timestampSec, canvas: size,
+                                          toLocal: localPoint(fromCG:), context: &context)
                 drawCursor(in: &context)
             }
             .allowsHitTesting(false)
@@ -352,6 +367,7 @@ public final class OverlayStageManager {
     }
 
     public func start() {
+        controller.orbHomeCG = { CursorHome.shared.orbCenterCG }
         rebuildDisplayPanels()
         observeRecordingVisibility()
         screenObserver = NotificationCenter.default.addObserver(
@@ -651,7 +667,8 @@ private struct LiveDisplayOverlayHost: View {
             steeringRevision: controller.coordinator.steeringRevision,
             displayGeneration: controller.coordinator.displayGeneration,
             cursorOpacity: CursorRetirement.opacity(fadeStart: home.fadeStart, now: controller.renderSnapshot.timestampSec,
-                                                    duration: home.fadeDuration)
+                                                    duration: home.fadeDuration),
+            reduceMotion: controller.effectiveReduceMotion
         )
         .onChange(of: retire) { _, retiring in
             // Any change cancels a trip home that hasn't started yet.

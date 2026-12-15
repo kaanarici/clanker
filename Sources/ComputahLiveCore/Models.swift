@@ -270,11 +270,17 @@ public enum InkPrimitiveKind: String, Codable, Sendable, CaseIterable {
     case platter
     /// Hand-drawn arrow; points run from the tail to the head.
     case arrow
+    /// Inverse frost spotlight: blurs the rest of the display and irises onto a clear target rect.
+    case frost
 }
 
 public enum CommandKind: String, Codable, Sendable, CaseIterable {
-    // Drawing on the overlay (never touches apps)
-    case ink, circle, polyline, label, platter, eraseInk, clearAnnotations
+    // Drawing & glass overlays (never touch OS input)
+    case ink, circle, polyline, label, platter, frost, eraseInk, clearAnnotations
+    // Interactive floating glass widgets
+    case showWidget, dismissWidget
+    // Multi-cursor helper orchestration
+    case spawnHelper, stopHelper
     // Pointer and keyboard actions through computah
     case move, click, doubleClick, rightClick, drag, scroll, text, hotkey
     // Session control
@@ -282,8 +288,11 @@ public enum CommandKind: String, Codable, Sendable, CaseIterable {
 
     public var isAnnotationOnly: Bool {
         switch self {
-        case .ink, .circle, .polyline, .label, .platter, .eraseInk, .clearAnnotations, .wait, .task: return true
-        default: return false
+        case .ink, .circle, .polyline, .label, .platter, .frost, .eraseInk, .clearAnnotations,
+             .showWidget, .dismissWidget, .spawnHelper, .stopHelper, .wait, .task:
+            return true
+        default:
+            return false
         }
     }
 
@@ -365,6 +374,16 @@ public struct CommandPayload: Equatable, Codable, Sendable {
     public var beginsTyping: Bool
     public var durationMS: Int?
     public var toolCallID: String?
+    /// Optional target rectangle (normalized or CG) for frost spotlights or pressed-well confirms.
+    public var targetRect: CGRect? = nil
+    /// Interactive glass widget fields (`show_widget` / `dismiss_widget`).
+    public var widgetTitle: String? = nil
+    public var widgetHTML: String? = nil
+    public var widgetSize: CGSize? = nil
+    /// Multi-cursor helper orchestration fields (`spawn_helper` / `stop_helper`).
+    public var helperName: String? = nil
+    public var helperTask: String? = nil
+    public var helperID: String? = nil
 
     public init(
         points: [CGPoint] = [],

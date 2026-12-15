@@ -2,14 +2,10 @@ import AppKit
 import ComputahLiveCore
 import SwiftUI
 
-/// Draws labels the way a person writes a callout with a pen:
-/// 1. the pen arrives (flying in from the previous label if one just finished) as a white disc
-///    whose black centre grows from a pinpoint;
-/// 2. the disc stretches into a white pill; the black dot glides at the end of the current line
-///    and whole words appear behind it; long text wraps and the pill grows line by line;
-/// 3. when the text is done the black centre shrinks away, the pill tightens around the text and
-///    the emptied white pen leaves.
-/// A white pill with near-black text and a black-on-white pen reads on any background.
+/// Draws callout labels in Computah Live's Liquid Glass language:
+/// 1. a frosted glass capsule blooms cleanly out beside the target with a bright specular rim;
+/// 2. words resolve from soft blur into crisp focus one by one (no pen dot);
+/// 3. a fine curved tether connects the capsule back to its exact target dot.
 enum LabelPen {
     static let maxTextWidth: CGFloat = 420
     static let flightSec: Double = 0.1
@@ -134,14 +130,8 @@ enum LabelPen {
 
         for (index, l) in layouts.enumerated() {
             let frame = frames[index]
-            // A label that starts just as the previous one finished inherits its pen in flight.
-            let previous = index > 0 ? layouts[index - 1] : nil
-            let inherits = previous.map { p in !p.instant && abs(l.label.createdAtSec - p.finishedAt) < 0.8 } ?? false
-            let next = index + 1 < layouts.count ? layouts[index + 1] : nil
-            let handsOff = next.map { n in !l.instant && abs(n.label.createdAtSec - l.finishedAt) < 0.8 } ?? false
-            drawOne(l, now: now, flyFrom: inherits ? penRestPoint(previous!, context: context) : nil,
-                    keepsPen: handsOff, collapse: frame.collapse,
-                    penDot: frame.penHex.map { var l = frame.shown; l.colorHex = $0; return palette(l).penDot }, context: &context)
+            let tetherLocal = frame.shown.tetherAnchorCG.map(toLocal)
+            drawOne(l, now: now, tetherLocal: tetherLocal, collapse: frame.collapse, context: &context)
             if frame.box > 0.01 { drawSelectionBox(around: CGRect(origin: l.origin, size: l.fullSize), opacity: frame.box, context: &context) }
         }
         return layouts
@@ -232,151 +222,142 @@ enum LabelPen {
         let light = LabelInk.isLight(label.colorHex)
         switch label.style {
         case .light:
-            let ink = light ? Color(white: 0.08) : color
-            return Palette(pill: Color(white: 0.985), ink: ink, penBody: .white, penDot: Color(white: 0.05), halo: nil)
+            let ink = light ? Color(white: 0.10) : color
+            return Palette(pill: Color.white.opacity(0.84), ink: ink, penBody: .white, penDot: label.accentColor.swiftUIColor, halo: nil)
         case .dark:
             let ink = LabelInk.isDark(label.colorHex) ? Color.white : color
-            return Palette(pill: Color(white: 0.04), ink: ink, penBody: Color(white: 0.04), penDot: ink, halo: nil)
+            return Palette(pill: Color(white: 0.08).opacity(0.86), ink: ink, penBody: Color(white: 0.08), penDot: ink, halo: nil)
         case .plain:
-            // A tight dark shadow keeps white and coloured glyphs crisp; only near-black text gets a light one.
             return Palette(pill: nil, ink: color, penBody: color, penDot: color,
                            halo: LabelInk.isDark(label.colorHex) ? .white.opacity(0.85) : .black.opacity(0.7))
         }
     }
 
-    /// Where the black dot sits at the end of a finished label.
-    private static func penRestPoint(_ l: Layout, context: GraphicsContext) -> CGPoint {
-        let last = l.lines.count - 1
-        let dot = l.fontSize * 0.62, gap = l.fontSize * 0.24
-        return CGPoint(x: l.origin.x + l.padX + (l.lineWidths.last ?? 0) + gap + dot / 2,
-                       y: l.origin.y + l.padY + CGFloat(last) * l.lineHeight + l.lineHeight / 2)
-    }
-
     private static func ease(_ t: Double) -> Double { let c = min(1, max(0, t)); return 1 - pow(1 - c, 3) }
 
-    private static func drawOne(_ l: Layout, now: Double, flyFrom: CGPoint?, keepsPen: Bool, collapse: Double = 0,
-                                penDot: Color? = nil, context: inout GraphicsContext) {
+    /// Liquid Glass label: capsule blooms smoothly, a fine curved tether connects it back to the
+    /// target dot, and words come into focus from soft blur one by one.
+    private static func drawOne(_ l: Layout, now: Double, tetherLocal: CGPoint?, collapse: Double = 0,
+                                context: inout GraphicsContext) {
         let label = l.label
         let fs = l.fontSize
         let chars = Array(label.fullText)
         let font = font(label)
         let colors = palette(label)
         let ink = colors.ink
-        let revealed = min(chars.count, label.revealedCharacters)
-        let done = revealed >= chars.count
-        let dot = fs * 0.62, gap = fs * 0.24
-        let landing = OverlayStageEngine.labelPenLandingSec
+        let age = max(0, now - label.createdAtSec)
 
-        let age = now - label.createdAtSec
-        let flight = flyFrom == nil || l.instant ? 0 : flightSec
-        let arrive = l.instant ? 1 : ease((age - flight) / 0.06)
-        let grow = l.instant ? 0 : ease((age - flight) / max(0.05, landing - flight))
-        let sinceDone = done ? max(0, now - max(l.finishedAt, label.createdAtSec)) : 0
-        let shrink = l.instant ? 1 : ease(sinceDone / 0.12)
-        let tighten = l.instant ? 1 : ease(sinceDone / 0.2)
-
-        // Which line the pen is on, how far along, and which words are visible.
-        var currentLine = 0
-        for (i, r) in l.lines.enumerated() where revealed >= r.lowerBound { currentLine = i }
-        let cur = l.lines[currentLine]
-        let headEnd = min(max(revealed, cur.lowerBound), cur.upperBound)
-        let headWidth = headEnd > cur.lowerBound
-            ? WidthCache.width(String(chars[cur.lowerBound..<headEnd]), font: font, size: fs, emphasized: label.emphasized, fontName: label.fontName, context: context)
-            : 0
-        func shownText(_ line: Int) -> String {
-            let r = l.lines[line]
-            if done || revealed >= r.upperBound { return String(chars[r]) }
-            guard revealed > r.lowerBound else { return "" }
-            let partial = chars[r.lowerBound..<revealed]
-            guard let space = partial.lastIndex(of: " ") else { return "" }
-            return String(chars[r.lowerBound..<space])
-        }
-
-        // Pill geometry: completed lines set the width; the current line grows with the pen.
-        let visibleLines = done ? l.lines.count : currentLine + 1
-        let completedWidth = (0..<max(0, visibleLines - 1)).map { l.lineWidths[$0] }.max() ?? 0
-        let nothingYet = revealed == 0
-        let writingWidth = nothingYet ? l.singleLineHeight
-            : max(completedWidth + l.padX * 2, l.padX + headWidth + gap + dot + l.padX * 0.5)
-        let restingWidth = l.fullSize.width
-        var width = done ? writingWidth + (restingWidth - writingWidth) * tighten : writingWidth
-        // Folding up for a restyle: the pill closes onto its start until only the pen is left.
-        if collapse > 0 { width = width + (l.singleLineHeight - width) * CGFloat(collapse) }
-        let height = CGFloat(visibleLines) * l.lineHeight + l.padY * 2
-        let scale = 0.6 + 0.4 * arrive
-        let pill = nothingYet
-            ? CGRect(x: l.origin.x + (1 - scale) * l.singleLineHeight / 2, y: l.origin.y + (1 - scale) * l.singleLineHeight / 2,
-                     width: l.singleLineHeight * scale, height: l.singleLineHeight * scale)
-            : CGRect(x: l.origin.x, y: l.origin.y, width: max(l.singleLineHeight, width), height: height)
+        // Capsule expands cleanly from compact glass pill into its full layout size.
+        let grow = l.instant ? 1.0 : ease(age / 0.24)
+        let minW = min(l.fullSize.width, max(28, l.singleLineHeight))
+        var width = minW + (l.fullSize.width - minW) * CGFloat(grow)
+        if collapse > 0 { width = width + (minW - width) * CGFloat(collapse) }
+        let height = l.fullSize.height
+        let scale = 0.72 + 0.28 * grow
+        let pill = CGRect(
+            x: l.origin.x + (l.fullSize.width - width * CGFloat(scale)) * (1 - CGFloat(grow)) * 0.25,
+            y: l.origin.y + (height - height * CGFloat(scale)) / 2,
+            width: max(minW, width * CGFloat(scale)),
+            height: height * CGFloat(scale)
+        )
         let lineMidY = { (i: Int) in l.origin.y + l.padY + CGFloat(i) * l.lineHeight + l.lineHeight / 2 }
-        let dotCenter = nothingYet
-            ? CGPoint(x: pill.midX, y: pill.midY)
-            : CGPoint(x: l.origin.x + l.padX + headWidth + gap + dot / 2, y: lineMidY(currentLine))
+        let radius = min(pill.height, l.singleLineHeight) / 2
+        let accent = label.accentColor.swiftUIColor
 
-        // The pen flying in from the previous label.
-        if let from = flyFrom, age < flight {
-            let t = ease(age / flight)
-            let p = CGPoint(x: from.x + (pill.midX - from.x) * t, y: from.y + (pill.midY - from.y) * t)
-            drawPen(at: p, radius: l.singleLineHeight * 0.28, color: colors.penBody, blur: 2 + 4 * sin(.pi * t),
-                    opacity: Double(label.opacity), context: &context)
-            return
+        // Soft curved tether connecting the capsule to its target dot when the target sits outside the pill.
+        if colors.pill != nil, let target = tetherLocal, !pill.insetBy(dx: -6, dy: -6).contains(target) {
+            let tetherProgress = l.instant ? 1.0 : ease((age - 0.06) / 0.24)
+            if tetherProgress > 0.01 {
+                let attachX = target.x < pill.midX ? pill.minX + 4 : pill.maxX - 4
+                let attach = CGPoint(x: attachX, y: pill.midY)
+                var curve = Path()
+                curve.move(to: target)
+                curve.addQuadCurve(to: attach, control: CGPoint(x: target.x + (attach.x - target.x) * 0.12, y: attach.y))
+                context.drawLayer { tLayer in
+                    tLayer.opacity = Double(label.opacity) * (1 - collapse)
+                    tLayer.stroke(
+                        curve.trimmedPath(from: 0, to: tetherProgress),
+                        with: .color(accent.opacity(0.72)),
+                        style: StrokeStyle(lineWidth: 1.5, lineCap: .round)
+                    )
+                    tLayer.fill(
+                        Path(ellipseIn: CGRect(x: target.x - 3.5, y: target.y - 3.5, width: 7, height: 7)),
+                        with: .color(accent)
+                    )
+                }
+            }
         }
 
         context.drawLayer { layer in
-            layer.opacity = Double(label.opacity) * arrive
-            if arrive < 1 { layer.addFilter(.blur(radius: fs * 0.35 * (1 - arrive))) }
-            let radius = min(pill.height, l.singleLineHeight) / 2
+            layer.opacity = Double(label.opacity) * grow
             if let fill = colors.pill {
+                let capsulePath = Path(roundedRect: pill, cornerRadius: radius, style: .continuous)
+                let shadowTint = label.style == .dark
+                    ? Color.black.opacity(0.32)
+                    : Color(red: 0.1, green: 0.25, blue: 0.6).opacity(0.22)
                 layer.drawLayer { shadowed in
-                    shadowed.addFilter(.shadow(color: .black.opacity(label.style == .dark ? 0.28 : 0.18), radius: 10, x: 0, y: 3))
-                    shadowed.fill(Path(roundedRect: pill, cornerRadius: radius, style: .continuous), with: .color(fill))
+                    shadowed.addFilter(.shadow(color: shadowTint, radius: 12, x: 0, y: 6))
+                    shadowed.fill(capsulePath, with: .color(fill))
                 }
-            } else if nothingYet || collapse > 0 {
-                // Bare text has no pill; the pen alone marks the spot before writing starts.
-                let r = pill.height * 0.32
-                drawPen(at: CGPoint(x: pill.midX, y: pill.midY), radius: r, color: colors.penBody, blur: 0, opacity: 1, context: &layer)
+                // Luminous glass rim catching light from top to bottom
+                let rimTop = label.style == .dark ? Color.white.opacity(0.34) : Color.white.opacity(0.98)
+                let rimBot = label.style == .dark ? Color.white.opacity(0.10) : Color.white.opacity(0.32)
+                layer.stroke(
+                    capsulePath,
+                    with: .linearGradient(
+                        Gradient(colors: [rimTop, rimBot]),
+                        startPoint: CGPoint(x: pill.midX, y: pill.minY),
+                        endPoint: CGPoint(x: pill.midX, y: pill.maxY)
+                    ),
+                    lineWidth: 1
+                )
             }
-            layer.drawLayer { words in
-                words.opacity = 1 - collapse
-                if collapse > 0 { words.clip(to: Path(roundedRect: pill, cornerRadius: radius, style: .continuous)) }
+
+            // Word-by-word blur-to-focus reveal (like a glass lens finding focus)
+            layer.drawLayer { wordsLayer in
+                wordsLayer.opacity = 1 - collapse
+                if colors.pill != nil {
+                    wordsLayer.clip(to: Path(roundedRect: pill, cornerRadius: radius, style: .continuous))
+                }
                 if let halo = colors.halo {
-                    words.addFilter(.shadow(color: halo, radius: 0.8, x: 0, y: 0.5))
-                    words.addFilter(.shadow(color: halo.opacity(0.45), radius: 2.5, x: 0, y: 1))
+                    wordsLayer.addFilter(.shadow(color: halo, radius: 0.8, x: 0, y: 0.5))
+                    wordsLayer.addFilter(.shadow(color: halo.opacity(0.45), radius: 2.5, x: 0, y: 1))
                 }
-                for i in 0..<visibleLines {
-                    let text = shownText(i)
-                    guard !text.isEmpty else { continue }
-                    words.draw(context.resolve(Text(text).font(font).foregroundColor(ink)),
-                               at: CGPoint(x: l.origin.x + l.padX, y: lineMidY(i)), anchor: .leading)
+                var globalWordIndex = 0
+                for (lineIdx, range) in l.lines.enumerated() {
+                    let lineString = String(chars[range])
+                    guard !lineString.isEmpty else { continue }
+                    let y = lineMidY(lineIdx)
+                    if l.instant {
+                        wordsLayer.draw(context.resolve(Text(lineString).font(font).foregroundColor(ink)),
+                                        at: CGPoint(x: l.origin.x + l.padX, y: y), anchor: .leading)
+                        continue
+                    }
+                    let lineWords = lineString.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+                    var cursorX = l.origin.x + l.padX
+                    let spaceW = WidthCache.width(" ", font: font, size: fs, emphasized: label.emphasized, fontName: label.fontName, context: context)
+                    for (wIdx, word) in lineWords.enumerated() {
+                        let focus = ease((age - 0.10 - Double(globalWordIndex) * 0.055) / 0.18)
+                        if focus > 0.01, !word.isEmpty {
+                            let resolved = context.resolve(Text(word).font(font).foregroundColor(ink))
+                            if focus >= 0.99 {
+                                wordsLayer.draw(resolved, at: CGPoint(x: cursorX, y: y), anchor: .leading)
+                            } else {
+                                wordsLayer.drawLayer { wLayer in
+                                    wLayer.opacity = focus
+                                    wLayer.addFilter(.blur(radius: CGFloat(5.5 * (1 - focus))))
+                                    wLayer.draw(resolved, at: CGPoint(x: cursorX, y: y), anchor: .leading)
+                                }
+                            }
+                        }
+                        if !word.isEmpty {
+                            cursorX += WidthCache.width(word, font: font, size: fs, emphasized: label.emphasized, fontName: label.fontName, context: context)
+                            globalWordIndex += 1
+                        }
+                        if wIdx < lineWords.count - 1 { cursorX += spaceW }
+                    }
                 }
             }
-            let d = dot * (collapse > 0 ? CGFloat(collapse) : grow * (1 - shrink))
-            if d > 0.3 {
-                let c = collapse > 0 ? CGPoint(x: pill.midX, y: pill.midY) : dotCenter
-                layer.fill(Path(ellipseIn: CGRect(x: c.x - d / 2, y: c.y - d / 2, width: d, height: d)),
-                           with: .color(penDot ?? colors.penDot))
-            }
-        }
-
-        // With no next label to fly to, the emptied pen drifts off and fades.
-        if done, !l.instant, !keepsPen {
-            let leave = min(1, max(0, (sinceDone - 0.1) / 0.3))
-            if leave > 0, leave < 1 {
-                let t = ease(leave)
-                let p = CGPoint(x: dotCenter.x + fs * 0.6 * t, y: dotCenter.y + l.singleLineHeight * 0.9 * t)
-                drawPen(at: p, radius: l.singleLineHeight * 0.28, color: colors.penBody, blur: 1.5 + 3 * sin(.pi * t),
-                        opacity: Double(label.opacity) * (1 - leave * leave), context: &context)
-            }
-        }
-    }
-
-    private static func drawPen(at p: CGPoint, radius r: CGFloat, color: Color, blur: CGFloat, opacity: Double,
-                                context: inout GraphicsContext) {
-        context.drawLayer { pen in
-            pen.opacity = opacity
-            if blur > 0.01 { pen.addFilter(.blur(radius: blur)) }
-            pen.addFilter(.shadow(color: .black.opacity(0.22), radius: 4, y: 1))
-            pen.fill(Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)), with: .color(color))
         }
     }
 }

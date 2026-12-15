@@ -32,6 +32,9 @@ public struct RenderedInkStroke: Equatable, Identifiable, Sendable {
     public var highlighter: Bool = false
     /// Sample indices removed by the eraser; segments touching them are not drawn.
     public var erasedSamples: Set<Int> = []
+    /// Owner helper id (nil = main agent) and identity accent color.
+    public var ownerID: String? = nil
+    public var accentColor: AgentColor = .cobalt
 
     public var visibleSamples: ArraySlice<InkRibbonSample> {
         let count = min(revealedCount, samples.count)
@@ -99,6 +102,11 @@ public struct CalloutLabelState: Equatable, Identifiable, Sendable {
     public var previousFontSize: CGFloat? = nil
     public var previousColorHex: String? = nil
     public var previousAnchorCG: CGPoint? = nil
+    /// Exact target point the glass label tethers back to (nil when the label sits directly on its anchor).
+    public var tetherAnchorCG: CGPoint? = nil
+    /// Owner helper id (nil = main agent) and identity accent color.
+    public var ownerID: String? = nil
+    public var accentColor: AgentColor = .cobalt
 
     public var visibleText: String {
         guard revealedCharacters > 0 else { return "" }
@@ -637,6 +645,11 @@ public struct ConfirmPromptState: Equatable, Identifiable, Sendable {
     public let durationSec: Double
     public var outcome: Outcome
     public var resolvedAtSec: Double?
+    /// Optional target button rect in CG desktop coordinates for the recessed pressed-well frame.
+    public var targetRectCG: CGRect? = nil
+    /// Owner helper id (nil = main agent) and identity accent color.
+    public var ownerID: String? = nil
+    public var accentColor: AgentColor = .cobalt
 
     /// 0 at presentation, 1 at the deadline.
     public func progress(at now: Double) -> Double {
@@ -656,12 +669,27 @@ public struct OverlayRenderSnapshot: Equatable, Sendable {
     public let labels: [CalloutLabelState]
     public let timestampSec: Double
     public var confirms: [ConfirmPromptState] = []
+    public var frosts: [FrostSpotlightState] = []
+    public var helpers: [HelperCursorState] = []
 }
 
-/// Manages local ink playback, label reveal clocks, and pointer motion independently from model inference.
+/// Manages local ink playback, label reveal clocks, frost spotlights, helper shards, and pointer motion.
 public final class OverlayStageEngine: @unchecked Sendable {
     public static let labelPenLandingSec: Double = 0.25
     public static let labelCharactersPerSec: Double = 60
+
+    private struct HelperRecord {
+        let id: String
+        var name: String
+        var color: AgentColor
+        var phase: HelperPhase
+        let engine: CursorMotionEngine
+        let spawnedAtSec: Double
+        var phaseChangedAtSec: Double
+        var orbOriginCG: CGPoint?
+        var returningToOrb: Bool = false
+        var returnStartedAtSec: Double? = nil
+    }
 
     private let lock = NSLock()
     public let cursorEngine: CursorMotionEngine
@@ -669,10 +697,18 @@ public final class OverlayStageEngine: @unchecked Sendable {
     private var strokes: [RenderedInkStroke] = []
     private var labels: [CalloutLabelState] = []
     private var confirms: [ConfirmPromptState] = []
+    private var frosts: [FrostSpotlightState] = []
+    private var helperRecords: [HelperRecord] = []
     /// Display bounds in global CG points, provided by the overlay, so moved labels stay on their display.
     public var displayBoundsCG: [CGRect] {
         get { lock.withLock { displays } }
-        set { lock.withLock { displays = newValue }; cursorEngine.setDisplays(newValue) }
+        set {
+            lock.withLock {
+                displays = newValue
+                for h in helperRecords { h.engine.setDisplays(newValue) }
+            }
+            cursorEngine.setDisplays(newValue)
+        }
     }
     private var displays: [CGRect] = []
 
@@ -726,12 +762,15 @@ public final class OverlayStageEngine: @unchecked Sendable {
 
     /// Present a confirmation on a target. Replaces any prompt with the same id.
     public func presentConfirm(id: String, anchorCG: CGPoint, text: String, durationMS: Int,
+                               targetRectCG: CGRect? = nil, ownerID: String? = nil,
+                               accentColor: AgentColor = .cobalt,
                                nowSec: Double = LiveClock.monotonicSeconds()) {
         lock.lock(); defer { lock.unlock() }
         confirms.removeAll { $0.id == id }
         confirms.append(ConfirmPromptState(id: id, anchorCG: anchorCG, text: text, createdAtSec: nowSec,
                                            durationSec: max(0.2, Double(durationMS) / 1000), outcome: .waiting,
-                                           resolvedAtSec: nil))
+                                           resolvedAtSec: nil, targetRectCG: targetRectCG,
+                                           ownerID: ownerID, accentColor: accentColor))
     }
 
     /// Approve (click or Tab) or cancel (Stop, Esc) a waiting prompt. Returns the outcome, or nil if none waits.
@@ -771,6 +810,8 @@ public final class OverlayStageEngine: @unchecked Sendable {
         isFinalized: Bool,
         fillHex: String? = nil,
         highlighter: Bool = false,
+        ownerID: String? = nil,
+        accentColor: AgentColor = .cobalt,
         reduceMotion: Bool = false,
         nowSec: Double = LiveClock.monotonicSeconds()
     ) {
@@ -842,10 +883,137 @@ public final class OverlayStageEngine: @unchecked Sendable {
                     createdAtSec: nowSec,
                     completedAtSec: isFinalized ? nowSec : nil,
                     fillHex: fillHex,
-                    highlighter: highlighter
+                    highlighter: highlighter,
+                    ownerID: ownerID,
+                    accentColor: accentColor
                 )
             )
         }
+    }
+
+    // MARK: - Frost Spotlights
+
+    public func upsertFrost(
+        id: String,
+        targetRectCG: CGRect,
+        ownerID: String? = nil,
+        accentColor: AgentColor = .cobalt,
+        nowSec: Double = LiveClock.monotonicSeconds()
+    ) {
+        lock.lock(); defer { lock.unlock() }
+        let normalized = targetRectCG.standardized
+        guard normalized.width >= 4, normalized.height >= 4 else { return }
+        if let idx = frosts.firstIndex(where: { $0.id == id }) {
+            frosts[idx].targetRectCG = normalized
+            frosts[idx].isCancelled = false
+            frosts[idx].cancelFade = 1.0
+            frosts[idx].accentColor = accentColor
+        } else {
+            frosts.append(FrostSpotlightState(
+                id: id,
+                targetRectCG: normalized,
+                createdAtSec: nowSec,
+                isCancelled: false,
+                cancelFade: 1.0,
+                ownerID: ownerID,
+                accentColor: accentColor
+            ))
+        }
+    }
+
+    public func dismissFrost(id: String) {
+        lock.lock(); defer { lock.unlock() }
+        for i in frosts.indices where frosts[i].id == id { frosts[i].isCancelled = true }
+    }
+
+    // MARK: - Helper Shard Cursors
+
+    public func registerHelper(
+        id: String,
+        name: String,
+        color: AgentColor,
+        orbOriginCG: CGPoint?,
+        nowSec: Double = LiveClock.monotonicSeconds()
+    ) {
+        lock.lock(); defer { lock.unlock() }
+        helperRecords.removeAll { $0.id == id }
+        let start = orbOriginCG ?? displays.first.map { CGPoint(x: $0.midX, y: $0.maxY - 96) } ?? CGPoint(x: 640, y: 640)
+        let engine = CursorMotionEngine(initialPositionCG: start)
+        engine.setDisplays(displays)
+        engine.snapToDrawingPoint(start)
+        helperRecords.append(HelperRecord(
+            id: id,
+            name: name,
+            color: color,
+            phase: .spawning,
+            engine: engine,
+            spawnedAtSec: nowSec,
+            phaseChangedAtSec: nowSec,
+            orbOriginCG: orbOriginCG
+        ))
+    }
+
+    public func setHelperPhase(id: String, phase: HelperPhase, nowSec: Double = LiveClock.monotonicSeconds()) {
+        lock.lock(); defer { lock.unlock() }
+        guard let idx = helperRecords.firstIndex(where: { $0.id == id }) else { return }
+        if helperRecords[idx].phase != phase {
+            helperRecords[idx].phase = phase
+            helperRecords[idx].phaseChangedAtSec = nowSec
+        }
+    }
+
+    public func moveHelperCursor(
+        id: String,
+        to targetCG: CGPoint,
+        preset: CursorSpeedPreset = .balanced,
+        reduceMotion: Bool = false
+    ) {
+        let engine: CursorMotionEngine? = lock.withLock { helperRecords.first(where: { $0.id == id })?.engine }
+        _ = engine?.moveTo(targetCG, preset: preset, reduceMotion: reduceMotion)
+    }
+
+    public func emitHelperClickRipple(id: String, at pointCG: CGPoint, isRightClick: Bool = false, nowSec: Double = LiveClock.monotonicSeconds()) {
+        let engine: CursorMotionEngine? = lock.withLock { helperRecords.first(where: { $0.id == id })?.engine }
+        engine?.emitClickRipple(at: pointCG, isRightClick: isRightClick, nowSec: nowSec)
+    }
+
+    public func emitHelperGesture(id: String, kind: CursorGesture.Kind, durationSec: Double, nowSec: Double = LiveClock.monotonicSeconds()) {
+        let engine: CursorMotionEngine? = lock.withLock { helperRecords.first(where: { $0.id == id })?.engine }
+        engine?.emitGesture(kind, durationSec: durationSec, nowSec: nowSec)
+    }
+
+    public func retireHelper(id: String, toOrbCG: CGPoint? = nil, reduceMotion: Bool = false, nowSec: Double = LiveClock.monotonicSeconds()) {
+        let target: (CursorMotionEngine, CGPoint?)? = lock.withLock {
+            guard let idx = helperRecords.firstIndex(where: { $0.id == id }) else { return nil }
+            helperRecords[idx].returningToOrb = true
+            helperRecords[idx].returnStartedAtSec = nowSec
+            helperRecords[idx].phase = .stopping
+            helperRecords[idx].phaseChangedAtSec = nowSec
+            let dest = toOrbCG ?? helperRecords[idx].orbOriginCG
+            return (helperRecords[idx].engine, dest)
+        }
+        if let (engine, dest) = target, let dest {
+            _ = engine.moveTo(dest, preset: .fast, reduceMotion: reduceMotion)
+        }
+    }
+
+    public func removeHelper(id: String) {
+        lock.lock(); defer { lock.unlock() }
+        helperRecords.removeAll { $0.id == id }
+    }
+
+    /// Cancels every visual owned by one helper (its strokes, labels, frosts, waiting confirms, and cursor).
+    public func cancelOwner(_ ownerID: String, toOrbCG: CGPoint? = nil, reduceMotion: Bool = false, nowSec: Double = LiveClock.monotonicSeconds()) {
+        lock.lock()
+        for i in strokes.indices where strokes[i].ownerID == ownerID { strokes[i].isCancelled = true }
+        for i in labels.indices where labels[i].ownerID == ownerID { labels[i].isCancelled = true }
+        for i in frosts.indices where frosts[i].ownerID == ownerID { frosts[i].isCancelled = true }
+        for i in confirms.indices where confirms[i].ownerID == ownerID && confirms[i].outcome == .waiting {
+            confirms[i].outcome = .cancelled
+            confirms[i].resolvedAtSec = nowSec
+        }
+        lock.unlock()
+        retireHelper(id: ownerID, toOrbCG: toOrbCG, reduceMotion: reduceMotion, nowSec: nowSec)
     }
 
     /// Eraser: removes ink under a path (`radius` around each point) and fades labels anchored there.
@@ -886,6 +1054,9 @@ public final class OverlayStageEngine: @unchecked Sendable {
         platterCornerRadius: CGFloat? = nil,
         style: LabelStyle? = nil,
         moveTo: CGPoint? = nil,
+        tetherAnchorCG: CGPoint? = nil,
+        ownerID: String? = nil,
+        accentColor: AgentColor = .cobalt,
         reduceMotion: Bool = false,
         nowSec: Double = LiveClock.monotonicSeconds()
     ) {
@@ -939,7 +1110,10 @@ public final class OverlayStageEngine: @unchecked Sendable {
                     writtenInstantly: reduceMotion,
                     fontName: fontName,
                     platterCornerRadius: platterCornerRadius,
-                    style: style ?? .light
+                    style: style ?? .light,
+                    tetherAnchorCG: tetherAnchorCG,
+                    ownerID: ownerID,
+                    accentColor: accentColor
                 )
             )
         }
@@ -992,7 +1166,8 @@ public final class OverlayStageEngine: @unchecked Sendable {
         }
         let ink = strokes.filter { !$0.isCancelled }.map { ($0.id, $0.kind.rawValue, String?.none, center($0.rawControlPoints)) }
         let text = labels.filter { !$0.isCancelled }.map { ($0.id, $0.platterRect == nil ? "label" : "panel", Optional($0.fullText), $0.anchorCG) }
-        return ink + text
+        let spots = frosts.filter { !$0.isCancelled }.map { ($0.id, "frost", String?.none, CGPoint(x: $0.targetRectCG.midX, y: $0.targetRectCG.midY)) }
+        return ink + text + spots
     }
 
     /// Removes the drawings whose id or center matches; everything else stays.
@@ -1000,14 +1175,15 @@ public final class OverlayStageEngine: @unchecked Sendable {
     public func removeAnnotations(where match: (_ id: String, _ centerCG: CGPoint) -> Bool) -> Int {
         lock.lock()
         defer { lock.unlock() }
-        let before = strokes.count + labels.count
+        let before = strokes.count + labels.count + frosts.count
         strokes.removeAll { stroke in
             let pts = stroke.rawControlPoints
             let c = pts.isEmpty ? CGPoint.zero : CGPoint(x: pts.map(\.x).reduce(0, +) / CGFloat(pts.count), y: pts.map(\.y).reduce(0, +) / CGFloat(pts.count))
             return match(stroke.id, c)
         }
         labels.removeAll { match($0.id, $0.anchorCG) }
-        return before - strokes.count - labels.count
+        frosts.removeAll { match($0.id, CGPoint(x: $0.targetRectCG.midX, y: $0.targetRectCG.midY)) }
+        return before - strokes.count - labels.count - frosts.count
     }
 
     public func clearAllAnnotations() {
@@ -1015,6 +1191,7 @@ public final class OverlayStageEngine: @unchecked Sendable {
         defer { lock.unlock() }
         strokes.removeAll()
         labels.removeAll()
+        frosts.removeAll()
         cancelWaitingConfirms()
         cursorEngine.haltImmediately()
     }
@@ -1076,22 +1253,51 @@ public final class OverlayStageEngine: @unchecked Sendable {
         }
         confirms.removeAll { ($0.resolvedAtSec.map { nowSec - $0 > Self.confirmLingerSec }) ?? false }
 
+        for i in frosts.indices where frosts[i].isCancelled {
+            frosts[i].cancelFade = max(0, frosts[i].cancelFade - CGFloat(dt * 4.5))
+        }
+        frosts.removeAll { $0.isCancelled && $0.cancelFade <= 0.02 }
+
+        helperRecords.removeAll { rec in
+            rec.returningToOrb && (rec.returnStartedAtSec.map { nowSec - $0 > 0.35 } ?? true)
+        }
+
         let strokesCopy = strokes
         let labelsCopy = labels
         let confirmsCopy = confirms
+        let frostsCopy = frosts
+        let helpersCopy = helperRecords
         lock.unlock()
 
         if let tip = drawingTipCG {
             cursorEngine.snapToDrawingPoint(tip)
         }
         let cursorTick = cursorEngine.tick(nowSec: nowSec)
+        let helperStates = helpersCopy.map { rec -> HelperCursorState in
+            let tick = rec.engine.tick(nowSec: nowSec)
+            return HelperCursorState(
+                id: rec.id,
+                name: rec.name,
+                color: rec.color,
+                phase: rec.phase,
+                cursor: tick.cursor,
+                ripples: tick.ripples,
+                spawnedAtSec: rec.spawnedAtSec,
+                phaseChangedAtSec: rec.phaseChangedAtSec,
+                orbOriginCG: rec.orbOriginCG,
+                returningToOrb: rec.returningToOrb,
+                returnStartedAtSec: rec.returnStartedAtSec
+            )
+        }
         return OverlayRenderSnapshot(
             cursor: cursorTick.cursor,
             ripples: cursorTick.ripples,
             strokes: strokesCopy,
             labels: labelsCopy,
             timestampSec: nowSec,
-            confirms: confirmsCopy
+            confirms: confirmsCopy,
+            frosts: frostsCopy,
+            helpers: helperStates
         )
     }
 }

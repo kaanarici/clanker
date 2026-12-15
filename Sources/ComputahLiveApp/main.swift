@@ -9,6 +9,7 @@ import Foundation
 final class ComputahLiveAppDelegate: NSObject, NSApplicationDelegate {
     private let controller: LiveCompanionController
     private var overlayManager: OverlayStageManager?
+    private var widgetManager: WidgetPanelManager?
     private var composerController: ComposerPanelController?
     private var studioController: PracticeStudioWindowController?
     private var inputMonitor: PhysicalInputMonitor?
@@ -26,6 +27,10 @@ final class ComputahLiveAppDelegate: NSObject, NSApplicationDelegate {
         let overlays = OverlayStageManager(controller: controller)
         overlays.start()
         self.overlayManager = overlays
+
+        let widgets = WidgetPanelManager(controller: controller)
+        widgets.start()
+        self.widgetManager = widgets
 
         let studio = PracticeStudioWindowController(controller: controller)
         self.studioController = studio
@@ -150,6 +155,7 @@ final class ComputahLiveAppDelegate: NSObject, NSApplicationDelegate {
             confirmLocalMonitor = nil
         }
         inputMonitor?.stop()
+        widgetManager?.stop()
         overlayManager?.stop()
         controller.audioPipeline.stopMicrophone(playCue: false)
         controller.computahClient?.terminate()

@@ -138,6 +138,20 @@ public final class LiveCompanionController: ObservableObject {
     @Published public private(set) var isLiveCapture = false
     /// Active task, physical takeover pause (mic unchanged), or full Stop (mic off, idle).
     @Published public private(set) var haltState: ControllerHaltState = .active
+    /// Active concurrent helper shards (published for the composer orb dots and per-helper × stop).
+    @Published public internal(set) var activeHelpers: [HelperSummary] = []
+    /// Interactive on-screen glass widgets (`show_widget`), observed by the floating widget panel manager.
+    @Published public internal(set) var activeWidgets: [OverlayWidgetState] = []
+    /// Serializes scarce physical resources (foreground focus, Tab confirms, same-window actions) across agents.
+    public let arbitrator = ForegroundArbitrator()
+    /// Returns the orb's current desktop CG center so helper shards flick off the orb.
+    public var orbHomeCG: (() -> CGPoint?)?
+    /// Fired when the user interacts with an on-screen widget via `window.computah.send(...)`.
+    public var onWidgetInteraction: ((_ widgetID: String, _ payload: String) -> Void)?
+    /// Injectable WebSocket transport factory for helper agents (used by tests).
+    public var helperTransportFactory: (() -> LiveWebSocketTransport)?
+    internal var helperRunners: [String: HelperSessionRunner] = [:]
+    internal var nextHelperSeq: Int = 1
 
     // Practice window (offline rehearsal)
     public var targetWindowID: UInt64 = 9001
@@ -146,7 +160,7 @@ public final class LiveCompanionController: ObservableObject {
     public var primaryDisplayHeight: CGFloat = 1080
     private var leaseID: String = "lease-practice-1"
 
-    private var runtimeAPIKey: String?
+    internal var runtimeAPIKey: String?
     private var isRebuildingAdapterFromSetAPIKey = false
     public let budget: LiveBudget?
     public private(set) var computahClient: ComputahProcessClient?
@@ -372,7 +386,7 @@ public final class LiveCompanionController: ObservableObject {
         }
     }
 
-    private var isLive: Bool { isLiveCapture && computahClient != nil }
+    internal var isLive: Bool { isLiveCapture && computahClient != nil }
 
     private func refreshDisplays() async {
         guard let displays = try? await computahClient?.listDisplays(), !displays.isEmpty else { return }
@@ -650,14 +664,25 @@ public final class LiveCompanionController: ObservableObject {
             drawQueue.removeAll()
             overlayEngine.clearAllAnnotations()
             drawingAliases.removeAll()
+            dismissAllWidgets()
             return 0
         }
         if let ids = p.clearIDs, !ids.isEmpty {
             let wanted = Set(ids)
-            return overlayEngine.removeAnnotations { id, _ in wanted.contains(drawingAliases[id] ?? "") }
+            var removed = overlayEngine.removeAnnotations { id, _ in wanted.contains(drawingAliases[id] ?? "") || wanted.contains(id) }
+            for wid in wanted where activeWidgets.contains(where: { $0.id == wid }) {
+                dismissWidget(id: wid)
+                removed += 1
+            }
+            return removed
         }
         if let display = p.targetDisplayID, let bounds = cachedDisplays.first(where: { $0.displayID == display })?.bounds.cgRect {
-            return overlayEngine.removeAnnotations { _, c in bounds.contains(c) }
+            var removed = overlayEngine.removeAnnotations { _, c in bounds.contains(c) }
+            for w in activeWidgets where bounds.contains(w.anchorCG) {
+                dismissWidget(id: w.id)
+                removed += 1
+            }
+            return removed
         }
         return -1
     }
@@ -665,7 +690,10 @@ public final class LiveCompanionController: ObservableObject {
     /// Drawings currently on screen, grouped by display, for the desk map.
     private func drawingsSummary() -> String? {
         let items = overlayEngine.annotationSummaries()
-        guard !items.isEmpty else { return nil }
+        let widgetLines = activeWidgets.filter { $0.phase != .dismissing }.map { w in
+            "  \(w.id) widget \"\(w.title.prefix(40))\""
+        }
+        guard !items.isEmpty || !widgetLines.isEmpty else { return nil }
         let names = Dictionary(uniqueKeysWithValues: (displayDescriptorsOverride ?? ComputahDesktopContext.describeLiveDisplays(cachedDisplays)).map { ($0.info.displayID, $0.name) })
         let lines = items.map { item -> String in
             let display = cachedDisplays.first { $0.bounds.cgRect.contains(item.centerCG) }
@@ -674,7 +702,7 @@ public final class LiveCompanionController: ObservableObject {
             let look = overlayEngine.label(id: item.id).map { " \(Int($0.fontSize))pt \($0.colorHex) \($0.style.rawValue)" } ?? ""
             return "  \(alias(for: item.id)) \(item.kind)\(text)\(look) on \(place)"
         }
-        return (["Drawings:"] + lines).joined(separator: "\n")
+        return (["Drawings:"] + lines + widgetLines).joined(separator: "\n")
     }
 
     /// Last observed snapshot per window. The driver keeps a ring of recent snapshots, so actions reuse
@@ -1498,10 +1526,34 @@ public final class LiveCompanionController: ObservableObject {
         return true
     }
 
-    /// Shows a confirmation pill and waits for it. Only `.approved` lets the action proceed; timeout cancels.
-    private func awaitOverlayConfirm(id: String, anchorCG: CGPoint, label: String, durationMS: Int, startEpoch: UInt64) async -> ConfirmToolOutcome {
+    /// Shows a confirmation well/pill and waits for it. Only `.approved` lets the action proceed; timeout cancels.
+    internal func awaitOverlayConfirm(
+        id: String,
+        anchorCG: CGPoint,
+        label: String,
+        durationMS: Int,
+        startEpoch: UInt64,
+        targetRectCG: CGRect? = nil,
+        ownerID: String? = nil,
+        accentColor: AgentColor = .cobalt
+    ) async -> ConfirmToolOutcome {
+        let slotOwner = ownerID ?? "main"
+        let acquired = await arbitrator.acquireConfirm(ownerID: slotOwner, isMain: ownerID == nil)
+        guard acquired, !Task.isCancelled, !stoppedByUser, coordinator.stateEpoch == startEpoch else {
+            return .cancelled
+        }
+        defer { Task { await self.arbitrator.releaseConfirm(ownerID: slotOwner) } }
+
         activeConfirm = (id: id, anchorCG: anchorCG, label: label)
-        overlayEngine.presentConfirm(id: id, anchorCG: anchorCG, text: label, durationMS: max(200, min(30_000, durationMS)))
+        overlayEngine.presentConfirm(
+            id: id,
+            anchorCG: anchorCG,
+            text: label,
+            durationMS: max(200, min(30_000, durationMS)),
+            targetRectCG: targetRectCG,
+            ownerID: ownerID,
+            accentColor: accentColor
+        )
         renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
         taskLabel = "Confirm: \(label)"
         refreshUIState()
@@ -1725,6 +1777,7 @@ public final class LiveCompanionController: ObservableObject {
         haltState = state
         activeConfirm = nil
         cancelAllInFlightTasks()
+        stopAllHelpers(reason: reason.rawValue)
         modelAdapter.silenceImmediately()
         _ = coordinator.physicalTakeover(reason: reason)
         isSessionRunning = false
@@ -1821,9 +1874,25 @@ public final class LiveCompanionController: ObservableObject {
             renderPreviewOnOverlay(preview, isFinalized: false, reduceMotion: reduceMotion)
 
         case .annotationCommitted(let cmd):
-            if cmd.kind == .wait {
+            switch cmd.kind {
+            case .wait:
                 inOrder(cmd.commandID) { [weak self] in await self?.waitThenReply(cmd) }
-            } else {
+            case .showWidget:
+                let widgetID = commitWidget(from: cmd)
+                reply(callID, "{\"ok\":true,\"id\":\"\(widgetID)\"}")
+            case .dismissWidget:
+                let wid = cmd.payload.drawingID ?? ""
+                let existed = activeWidgets.contains { $0.id == wid }
+                dismissWidget(id: wid)
+                reply(callID, "{\"ok\":true,\"dismissed\":\(existed)}")
+            case .spawnHelper:
+                let resultJSON = handleSpawnHelperCommand(cmd)
+                reply(callID, resultJSON)
+            case .stopHelper:
+                let targetID = cmd.payload.helperID ?? ""
+                let stopped = stopHelper(idOrName: targetID)
+                reply(callID, "{\"ok\":true,\"stopped\":\(stopped)}")
+            default:
                 // Drawing is acknowledged as soon as its arguments are in, not when the pen finishes.
                 draw(cmd)
                 reply(callID, Self.json(ok: true))
@@ -1971,6 +2040,27 @@ public final class LiveCompanionController: ObservableObject {
         let mappedCG = cmd.points.map { cmd.payload.normalizedCoordinates ? transform.normalizedToCGDesktop($0) : $0 }
 
         switch cmd.kind {
+        case .showWidget:
+            if !isFinalized {
+                previewWidgetBuilding(from: cmd)
+            }
+        case .frost:
+            let rect: CGRect? = {
+                if let r = cmd.payload.targetRect {
+                    return cmd.payload.normalizedCoordinates ? transform.normalizedRectToCGDesktop(r).standardized : r.standardized
+                }
+                if mappedCG.count >= 2 {
+                    return CGRect(x: mappedCG[0].x, y: mappedCG[0].y,
+                                  width: mappedCG[1].x - mappedCG[0].x, height: mappedCG[1].y - mappedCG[0].y).standardized
+                }
+                if let c = mappedCG.first {
+                    return CGRect(x: c.x - 130, y: c.y - 32, width: 260, height: 64)
+                }
+                return nil
+            }()
+            if let rect {
+                overlayEngine.upsertFrost(id: id, targetRectCG: rect)
+            }
         case .eraseInk:
             if !mappedCG.isEmpty {
                 overlayEngine.erase(alongCG: mappedCG, radius: cmd.payload.eraserRadius ?? 22.0)
@@ -2023,6 +2113,7 @@ public final class LiveCompanionController: ObservableObject {
                 platterCornerRadius: cmd.payload.platterCornerRadius,
                 style: cmd.payload.labelStyle,
                 moveTo: existing != nil ? mappedCG.first : nil,
+                tetherAnchorCG: (platter == nil && cmd.payload.labelStyle != .plain) ? mappedCG.first : nil,
                 reduceMotion: reduceMotion
             )
         case .move, .click, .doubleClick, .rightClick, .text:
@@ -2093,11 +2184,14 @@ public final class LiveCompanionController: ObservableObject {
         let epoch = coordinator.stateEpoch
         let bounds = proposal.sourceObservation.windowBoundsCG
         let anchorCG = proposal.targetPointCG ?? CGPoint(x: bounds.midX, y: bounds.midY)
+        let targetRectCG = proposal.payload.targetRect.map { r in
+            proposal.payload.normalizedCoordinates ? proposal.sourceObservation.transform.normalizedRectToCGDesktop(r).standardized : r.standardized
+        }
         let label = (proposal.payload.labelText ?? proposal.payload.targetLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         inOrder(proposal.toolCallID) { [weak self] in
             guard let self, self.isCurrent(epoch) else { return }
             let outcome = await self.awaitOverlayConfirm(id: proposal.commandID, anchorCG: anchorCG, label: label.isEmpty ? "Confirm action" : label,
-                                                         durationMS: self.defaultConfirmDurationMS, startEpoch: epoch)
+                                                         durationMS: self.defaultConfirmDurationMS, startEpoch: epoch, targetRectCG: targetRectCG)
             if outcome != .approved {
                 self.confirmDenials += 1
                 self.lastProblem = outcome == .timeout ? "The confirmation timed out, so that step didn't run." : "You declined that step."
