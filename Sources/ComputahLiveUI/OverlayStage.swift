@@ -16,8 +16,11 @@ public struct OverlayCanvasView: View {
     public let displayGeneration: UInt64
     /// 1 while the agent is working; fades to 0 after the task ends (see `CursorRetirement`).
     public let cursorOpacity: Double
+    /// Leaving and coming home to the orb, the pointer grows a little about its body's centre.
+    public let cursorScale: CGFloat
     public let reduceMotion: Bool
     @Environment(\.colorScheme) private var colorScheme
+    @State private var idle = CursorIdle()
 
     public init(
         snapshot: OverlayRenderSnapshot,
@@ -28,9 +31,11 @@ public struct OverlayCanvasView: View {
         steeringRevision: UInt64 = 0,
         displayGeneration: UInt64 = 0,
         cursorOpacity: Double = 1,
+        cursorScale: CGFloat = 1,
         reduceMotion: Bool = false
     ) {
         self.cursorOpacity = cursorOpacity
+        self.cursorScale = reduceMotion ? 1 : cursorScale
         self.reduceMotion = reduceMotion
         self.snapshot = snapshot
         self.stageOriginCG = stageOriginCG
@@ -319,7 +324,14 @@ public struct OverlayCanvasView: View {
         let localHotspot = localPoint(fromCG: snapshot.cursor.positionCG)
         context.drawLayer { layer in
             layer.opacity = cursorOpacity
-            AgentCursorRenderer.draw(in: &layer, at: localHotspot, state: snapshot.cursor, time: snapshot.timestampSec)
+            if cursorScale != 1 {
+                let off = AgentCursorRenderer.bodyCentreOffset
+                layer.translateBy(x: localHotspot.x + off.width, y: localHotspot.y + off.height)
+                layer.scaleBy(x: cursorScale, y: cursorScale)
+                layer.translateBy(x: -localHotspot.x - off.width, y: -localHotspot.y - off.height)
+            }
+            AgentCursorRenderer.draw(in: &layer, at: localHotspot, state: snapshot.cursor, time: snapshot.timestampSec,
+                                     wave: idle.wave(snapshot.cursor, now: snapshot.timestampSec, reduceMotion: reduceMotion))
         }
     }
 }
@@ -718,6 +730,7 @@ private struct LiveDisplayOverlayHost: View {
             displayGeneration: controller.coordinator.displayGeneration,
             cursorOpacity: CursorRetirement.opacity(fadeStart: home.fadeStart, now: controller.renderSnapshot.timestampSec,
                                                     duration: home.fadeDuration),
+            cursorScale: home.flightScale(now: controller.renderSnapshot.timestampSec),
             reduceMotion: controller.effectiveReduceMotion
         )
         .onChange(of: retire) { _, retiring in
@@ -726,8 +739,7 @@ private struct LiveDisplayOverlayHost: View {
             guard retiring else {
                 // The agent is acting: the cursor is out of the orb and fully visible, and carries on
                 // from wherever it last rested.
-                home.isHome = false
-                home.fadeStart = nil
+                home.leave(now: controller.renderSnapshot.timestampSec)
                 return
             }
             guard isPrimaryDisplay else { return }   // one display choreographs; all read the shared state
@@ -748,18 +760,17 @@ private struct LiveDisplayOverlayHost: View {
             if home.orbVisible, let orb = home.orbCenterCG,
                CursorHomeRoute.flies(from: controller.overlayEngine.cursorEngine.state.positionCG, to: orb,
                                      displays: controller.overlayEngine.displayBoundsCG) {
-                // Fly home to exactly where the resting mark is drawn, then swap in the same instant:
-                // the on-screen cursor disappears as the identical mark appears. Never two at once.
+                // Fly home to exactly where the resting mark is drawn, then swap for the identical mark.
                 let landing = CGPoint(x: orb.x - off.width, y: orb.y - off.height)
                 let flight = controller.overlayEngine.cursorEngine.moveTo(landing, preset: .balanced)
-                home.fadeDuration = 0.0001
-                home.fadeStart = now + flight
-                DispatchQueue.main.asyncAfter(deadline: .now() + flight) { home.isHome = true }
+                home.flyHome(now: now, flight: flight)
             } else {
                 // Far away or on another display: fade out where it is; it reappears in the orb.
                 home.fadeDuration = CursorRetirement.fadeSec
                 home.fadeStart = now
+                let generation = home.homeGeneration
                 DispatchQueue.main.asyncAfter(deadline: .now() + CursorRetirement.fadeSec) {
+                    guard home.homeGeneration == generation else { return }
                     if let orb = home.orbCenterCG {
                         _ = controller.overlayEngine.cursorEngine.moveTo(CGPoint(x: orb.x - off.width, y: orb.y - off.height), preset: .fast)
                     }

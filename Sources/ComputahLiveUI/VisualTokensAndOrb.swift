@@ -321,13 +321,34 @@ public enum AgentCursorRenderer {
         return CGSize(width: box.width / 2, height: box.height / 2)
     }
 
+    /// The centre of the tip's rounding (its radius, in from the path's corner): the pin. Turning about it
+    /// keeps the visible tip exactly in place.
+    static let tipPivot = CGPoint(x: 2.2, y: 2.2)
+
+    /// Pinned by its tip, a pointer that has stood still for a while turns a few degrees up and down:
+    /// two slow, unrelated sines, so it never quite repeats and never jerks. Nothing for the first
+    /// moments of stillness, then it eases in. Radians; positive turns the body down.
+    public static func waveAngle(stillFor s: Double) -> CGFloat {
+        let delay = 1.4, ramp = 1.4
+        let u = min(1, max(0, (s - delay) / ramp))
+        guard u > 0 else { return 0 }
+        let t = s - delay
+        let deg = 3.2 * (0.68 * sin(2 * .pi * 0.38 * t) + 0.32 * sin(2 * .pi * 0.91 * t + 1.3))
+        return CGFloat(u * u * (3 - 2 * u) * deg * .pi / 180)
+    }
+
     /// How the pointer's body moves, about its tip (the hotspot never shifts at rest):
     /// - a quick squish when it clicks, springing back;
     /// - a slow breath while it waits in place;
+    /// - a small turn about the pinned tip while it idles (`wave`);
     /// - a slight lean into sideways motion;
     /// - at speed, it stretches back from its leading edge along the direction of travel.
-    static func pose(_ s: CursorState, time: Double) -> CGAffineTransform {
+    static func pose(_ s: CursorState, time: Double, wave: CGFloat = 0) -> CGAffineTransform {
         var t = CGAffineTransform.identity
+        if wave != 0 {
+            let p = tipPivot
+            t = t.translatedBy(x: p.x, y: p.y).rotated(by: wave).translatedBy(x: -p.x, y: -p.y)
+        }
         if let pressed = s.pressedAtSec, time >= pressed, time - pressed < 0.6 {
             let age = time - pressed
             let k = age < 0.06 ? 1 - 0.14 * age / 0.06 : 1 - 0.14 * exp(-(age - 0.06) * 11) * cos((age - 0.06) * 21)
@@ -433,7 +454,8 @@ public enum AgentCursorRenderer {
     /// raised marble body on top: the body casts a hairline shadow onto the white and catches a soft
     /// highlight along its top edge, so the colour reads as a layer above the outline. The marble's
     /// light pool drifts slowly with `time`.
-    public static func draw(in context: inout GraphicsContext, at hotspot: CGPoint, state: CursorState, time: Double = 0) {
+    public static func draw(in context: inout GraphicsContext, at hotspot: CGPoint, state: CursorState, time: Double = 0,
+                            wave: CGFloat = 0) {
         guard state.visible, state.treatment != .clickEffects else { return }
         // A hop: the pointer softly leaves where it was and arrives here, overlapping a little.
         if let hop = state.hop {
@@ -457,7 +479,7 @@ public enum AgentCursorRenderer {
             drawGestures(in: &context, at: hotspot, state: state, time: time)
             return
         }
-        drawBody(in: &context, at: hotspot, state: state, time: time)
+        drawBody(in: &context, at: hotspot, state: state, time: time, wave: wave)
         drawGestures(in: &context, at: hotspot, state: state, time: time)
     }
 
@@ -510,7 +532,8 @@ public enum AgentCursorRenderer {
         }
     }
 
-    private static func drawBody(in context: inout GraphicsContext, at hotspot: CGPoint, state: CursorState, time: Double) {
+    private static func drawBody(in context: inout GraphicsContext, at hotspot: CGPoint, state: CursorState, time: Double,
+                                 wave: CGFloat = 0) {
         let scale: CGFloat = 1
         let paths = cursorPaths(scale: scale)
         let outer = Path(paths.outer)
@@ -524,7 +547,7 @@ public enum AgentCursorRenderer {
         drawTrail(in: &context, hotspot: hotspot, state: state, color: light)
         context.drawLayer { layer in
             layer.translateBy(x: hotspot.x, y: hotspot.y)
-            layer.concatenate(pose(state, time: time))
+            layer.concatenate(pose(state, time: time, wave: wave))
             // White base with a soft ambient shadow and a tight contact shadow.
             layer.drawLayer { base in
                 base.addFilter(.shadow(color: .black.opacity(0.22), radius: 5, x: 0, y: 3))

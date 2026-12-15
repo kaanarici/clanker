@@ -839,6 +839,60 @@ final class DesignTests: XCTestCase {
         }
     }
 
+    func testTheIdleWaveTurnsAboutThePinnedTip() {
+        let rest = CursorState(positionCG: .zero, visible: true)
+        let pin = AgentCursorRenderer.tipPivot
+        for wave: CGFloat in [-0.07, -0.02, 0.03, 0.07] {
+            let moved = pin.applying(AgentCursorRenderer.pose(rest, time: 0, wave: wave))
+            XCTAssertEqual(moved.x, pin.x, accuracy: 1e-9)
+            XCTAssertEqual(moved.y, pin.y, accuracy: 1e-9)
+        }
+    }
+
+    func testTheWaveWaitsForStillnessAndStaysAFewDegrees() {
+        for s in stride(from: 0.0, through: 1.4, by: 0.1) { XCTAssertEqual(AgentCursorRenderer.waveAngle(stillFor: s), 0) }
+        let degrees = stride(from: 0.0, through: 60, by: 1.0 / 60).map { abs(AgentCursorRenderer.waveAngle(stillFor: $0)) * 180 / .pi }
+        XCTAssertLessThan(degrees.max()!, 3.5)
+        XCTAssertGreaterThan(degrees.max()!, 2)
+    }
+
+    func testTheWaveStopsOnMotionAndNeverRunsUnderReduceMotion() {
+        let idle = CursorIdle(), calm = CursorIdle()
+        var s = CursorState(positionCG: .zero, visible: true)
+        var t = 0.0, peak: CGFloat = 0
+        while t < 6 {
+            t += 1.0 / 60
+            peak = max(peak, abs(idle.wave(s, now: t, reduceMotion: false)))
+            XCTAssertEqual(calm.wave(s, now: t, reduceMotion: true), 0)
+        }
+        XCTAssertGreaterThan(peak, 0.02)
+        s.velocityCG = CGPoint(x: 400, y: 0)
+        let start = t
+        var last: CGFloat = 0
+        while t < start + 0.15 { t += 1.0 / 60; s.positionCG.x += 6; last = idle.wave(s, now: t, reduceMotion: false) }
+        XCTAssertLessThan(abs(last), 0.002, "settled within a few frames of moving")
+        s.velocityCG = .zero
+        t += 1.0 / 60
+        XCTAssertLessThan(abs(idle.wave(s, now: t, reduceMotion: false)), 0.002, "and waits for stillness again")
+    }
+
+    @MainActor
+    func testANewTaskCallsOffTheLandingInTheOrb() {
+        let home = CursorHome.shared
+        defer { home.isHome = true; home.fadeStart = -.infinity }
+        home.isHome = false
+        home.flyHome(now: 0, flight: 0.02)
+        home.leave(now: 0.01)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        XCTAssertFalse(home.isHome)
+        XCTAssertNil(home.fadeStart, "the pointer stays out, visible")
+        home.flyHome(now: 1, flight: 0.02)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        XCTAssertTrue(home.isHome)
+        XCTAssertEqual(CursorRetirement.opacity(fadeStart: home.fadeStart, now: 2, duration: home.fadeDuration), 0,
+                       "and once landed the flying pointer is gone")
+    }
+
     func testClosingALabelFadesOnlyThatOne() {
         let e = OverlayStageEngine()
         e.upsertLabel(id: "a", anchorCG: CGPoint(x: 300, y: 300), text: "Keep me", reduceMotion: true)
