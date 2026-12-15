@@ -10,7 +10,7 @@ Talk to your Mac. It looks at your screen, points things out, and clicks and typ
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![macOS 26+](https://img.shields.io/badge/macOS-26%2B-black.svg)
 
-<img src="docs/images/hero.gif" width="760" alt="Computah Live circling an Export button and labelling it">
+<img src="docs/images/hero.png" width="760" alt="Computah Live circling a spot, labelling it and drawing an arrow">
 
 </div>
 
@@ -26,13 +26,6 @@ It isn't reverse-engineered and doesn't use Skydive's code or model. Skydive run
 
 From the end of your sentence to the first action takes about two seconds. Most of that is the model.
 
-<table>
-<tr>
-<td width="33%"><img src="docs/images/talk.png" alt="The composer listening"><br><b>Talk</b><br>Say what you want, or type it. Keep talking while it works and it adjusts.</td>
-<td width="33%"><img src="docs/images/show.png" alt="A circle, an arrow and a label drawn over an app"><br><b>Show</b><br>It circles, points and writes on your screen, then cleans up after itself.</td>
-<td width="33%"><img src="docs/images/do.png" alt="The cursor clicking, with a Tab to confirm prompt"><br><b>Do</b><br>It clicks and types in the background, and asks before anything you can't take back.</td>
-</tr>
-</table>
 
 ## How it acts
 
