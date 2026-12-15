@@ -402,12 +402,18 @@ public final class OverlayStageManager {
     /// Frames the display wanted but we missed (for checking smoothness during a flight).
     public var missedFrames: Int { ticker?.missed ?? 0 }
 
-    /// Overlays let clicks through except while the pointer is over a finished label, so its ×
-    /// can be clicked. Checked every frame; nothing else on screen is ever blocked.
+    /// Overlays let clicks through except while the pointer is over a finished label or dragging one,
+    /// so its × can be clicked or the label dragged. Checked every frame; nothing else on screen is blocked.
     private func updateLabelHover() {
+        let hover = LabelHover.shared
+        if hover.isDragging {
+            for panel in panelsByDisplayID.values where panel.ignoresMouseEvents {
+                panel.ignoresMouseEvents = false
+            }
+            return
+        }
         let m = NSEvent.mouseLocation
         let hit = LabelHits.hit(CGPoint(x: m.x, y: controller.primaryDisplayHeight - m.y))
-        let hover = LabelHover.shared
         if hover.hit != hit { hover.hit = hit }
         for panel in panelsByDisplayID.values where panel.ignoresMouseEvents != (hit == nil) {
             panel.ignoresMouseEvents = hit == nil
@@ -605,34 +611,68 @@ enum LabelHits {
 final class LabelHover: ObservableObject {
     @MainActor static let shared = LabelHover()
     @Published var hit: LabelHits.Hit?
+    @Published var isDragging = false
 }
 
-/// The × on the label or drawing under the pointer: removes just that one. It appears in place (a
-/// label's corner, a drawing's top), only on the display that holds it, with no travel or slide.
+/// The × and drag handle on the label or drawing under the pointer: clicking × removes just that one,
+/// and dragging a label pill moves it freely anywhere on screen.
 private struct LabelCloseButton: View {
     @ObservedObject var controller: LiveCompanionController
     let stageOriginCG: CGPoint
     @ObservedObject private var hover = LabelHover.shared
+    @State private var dragStartAnchorCG: CGPoint?
 
     var body: some View {
         GeometryReader { geo in
-            if let hit = hover.hit, CGRect(origin: stageOriginCG, size: geo.size).contains(hit.closeAt) {
-                Button {
-                    if hit.isLabel { controller.overlayEngine.dismissLabel(id: hit.id) }
-                    else { controller.overlayEngine.removeAnnotations { id, _ in id == hit.id } }
-                    LabelHover.shared.hit = nil
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(Color(white: 0.1))
-                        .frame(width: 20, height: 20)
-                        .background(Circle().fill(Color(white: 0.985)).shadow(color: .black.opacity(0.22), radius: 4, y: 1))
-                        .contentShape(Circle())
+            if let hit = hover.hit,
+               CGRect(origin: stageOriginCG, size: geo.size).intersects(hit.rect) || CGRect(origin: stageOriginCG, size: geo.size).contains(hit.closeAt) {
+                ZStack(alignment: .topLeading) {
+                    if hit.isLabel {
+                        Color.clear
+                            .frame(width: max(28, hit.rect.width), height: max(24, hit.rect.height))
+                            .contentShape(Rectangle())
+                            .position(x: hit.rect.midX - stageOriginCG.x, y: hit.rect.midY - stageOriginCG.y)
+                            .gesture(
+                                DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                                    .onChanged { value in
+                                        if dragStartAnchorCG == nil {
+                                            dragStartAnchorCG = controller.overlayEngine.label(id: hit.id)?.anchorCG
+                                                ?? CGPoint(x: hit.rect.midX, y: hit.rect.midY)
+                                            LabelHover.shared.isDragging = true
+                                        }
+                                        guard let start = dragStartAnchorCG else { return }
+                                        let next = CGPoint(
+                                            x: start.x + value.translation.width,
+                                            y: start.y + value.translation.height
+                                        )
+                                        controller.overlayEngine.moveLabel(id: hit.id, toCG: next)
+                                        controller.renderSnapshot = controller.overlayEngine.tick(reduceMotion: controller.effectiveReduceMotion)
+                                    }
+                                    .onEnded { _ in
+                                        dragStartAnchorCG = nil
+                                        LabelHover.shared.isDragging = false
+                                    }
+                            )
+                    }
+                    Button {
+                        if hit.isLabel { controller.overlayEngine.dismissLabel(id: hit.id) }
+                        else { controller.overlayEngine.removeAnnotations { id, _ in id == hit.id } }
+                        dragStartAnchorCG = nil
+                        LabelHover.shared.isDragging = false
+                        LabelHover.shared.hit = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(Color(white: 0.1))
+                            .frame(width: 20, height: 20)
+                            .background(Circle().fill(Color(white: 0.985)).shadow(color: .black.opacity(0.22), radius: 4, y: 1))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(hit.isLabel ? "Close label" : "Remove drawing")
+                    .position(x: hit.closeAt.x - stageOriginCG.x, y: hit.closeAt.y - stageOriginCG.y)
+                    .id(hit.id)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(hit.isLabel ? "Close label" : "Remove drawing")
-                .position(x: hit.closeAt.x - stageOriginCG.x, y: hit.closeAt.y - stageOriginCG.y)
-                .id(hit.id)
             }
         }
         .transaction { $0.animation = nil }

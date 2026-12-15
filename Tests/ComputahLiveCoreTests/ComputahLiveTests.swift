@@ -403,9 +403,14 @@ final class ComputahLiveTests: XCTestCase {
         }
         for _ in 0..<3 { _ = audio.ingestFloatSamples(quiet) }
         XCTAssertFalse(audio.meter.isSpeaking)
-        for _ in 0..<4 { _ = audio.ingestFloatSamples(speech) }
+        // A brief 40 ms transient (e.g. a keyboard click) must not trigger speech onset.
+        for _ in 0..<2 { _ = audio.ingestFloatSamples(speech) }
+        XCTAssertFalse(audio.meter.isSpeaking)
+        _ = audio.ingestFloatSamples(quiet)
+        // Sustained speech (>= 140 ms) reliably triggers speech onset.
+        for _ in 0..<8 { _ = audio.ingestFloatSamples(speech) }
         XCTAssertTrue(audio.meter.isSpeaking)
-        XCTAssertEqual(audio.queue.count(), 7)
+        XCTAssertEqual(audio.queue.count(), 14)
     }
 
     func testModelAdaptersEnforceNetworkOptInAndBuildTerraFastAndSolPayloads() throws {
@@ -444,7 +449,7 @@ final class ComputahLiveTests: XCTestCase {
 
         let tools = try XCTUnwrap(warmup["tools"] as? [[String: Any]])
         let toolNames = tools.compactMap { $0["name"] as? String }
-        XCTAssertEqual(toolNames, ["move", "click", "drag", "scroll", "type", "key", "ink", "clear", "confirm", "cancel_confirm", "look", "wait", "status", "open", "show_widget", "spawn_helper", "stop_helper"])
+        XCTAssertEqual(toolNames, ["move", "click", "drag", "scroll", "type", "key", "ink", "clear", "confirm", "cancel_confirm", "look", "wait", "status", "open", "show_widget", "spawn_helper", "stop_helper", "steer_helper"])
         XCTAssertEqual(warmup["parallel_tool_calls"] as? Bool, true)
         // No tool takes a frame id: the app grounds every call on the screenshot Terra was shown.
         XCTAssertFalse(String(data: try JSONSerialization.data(withJSONObject: tools), encoding: .utf8)!.contains("frame"))

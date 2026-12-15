@@ -44,8 +44,8 @@ public final class LiveCompanionController: ObservableObject {
             overlayEngine.cursorEngine.setTreatment(preferences.cursorTreatment)
             computahClient?.foregroundPerAction = preferences.preferForegroundControl
             rebuildModelAdapterIfNeeded(oldValue: oldValue.model, newValue: preferences.model)
-            if oldValue.voiceMode != preferences.voiceMode {
-                setModelAdapter(Self.makeAdapter(preferences.model, voiceMode: preferences.voiceMode, key: runtimeAPIKey, budget: budget))
+            if oldValue.voiceMode != preferences.voiceMode || oldValue.enableHelpers != preferences.enableHelpers {
+                setModelAdapter(Self.makeAdapter(preferences.model, voiceMode: preferences.voiceMode, allowHelpers: preferences.enableHelpers, key: runtimeAPIKey, budget: budget))
             }
             audioPipeline.meter.endSilenceMS = preferences.endOfSpeechSilenceMS
             audioPipeline.meter.holdSilenceMS = preferences.endOfSpeechHoldMS
@@ -61,6 +61,12 @@ public final class LiveCompanionController: ObservableObject {
         didSet { if oldValue.isEmpty && !promptText.isEmpty { beginTurn(mode: "typed") } }
     }
     @Published public var liveTranscript: String = ""
+    /// Visual-only cleaned speech text for the top pill (never mutates the real transcript sent to Terra).
+    @Published public var liveSpeechDisplay: String = ""
+    public let pillSummarizer = PillSummarizer()
+    private var pillSummaryTask: Task<Void, Never>?
+    private var speechCleanTask: Task<Void, Never>?
+    internal var pendingHelperReports: [String] = []
     @Published public var lastDeicticCrop: DeicticCropAttachment?
     @Published public var isCompactVoiceMode: Bool = false
     @Published public var isSessionRunning: Bool = false { didSet { updatePhase() } }
@@ -250,7 +256,7 @@ public final class LiveCompanionController: ObservableObject {
         self.cursorLog = CursorTrajectoryLog()
         self.deicticResolver = DeicticPointerResolver()
         self.activeDriver = fixtureDriver
-        self.modelAdapter = modelAdapter ?? Self.makeAdapter(preferences.model, voiceMode: preferences.voiceMode, key: runtimeAPIKey, budget: budget, deltaIntervalMS: deltaIntervalMS)
+        self.modelAdapter = modelAdapter ?? Self.makeAdapter(preferences.model, voiceMode: preferences.voiceMode, allowHelpers: preferences.enableHelpers, key: runtimeAPIKey, budget: budget, deltaIntervalMS: deltaIntervalMS)
         self.transcriber = transcriber ?? Self.makeTranscriber(for: preferences.transcriptionBackend, allowNetwork: preferences.model.allowNetworkTransmission, key: runtimeAPIKey)
         self.renderSnapshot = overlayEngine.tick()
         self.frame = OverlayFrame(renderSnapshot)
@@ -446,21 +452,40 @@ public final class LiveCompanionController: ObservableObject {
         windowServerFront(ownVisible: [], pid: pid) { _ in true }
     }
 
+    /// Passive floating overlay windows (e.g. voice-dictation HUDs like Aqua Voice at layer > 0 owned by
+    /// non-regular accessory apps that do not hold keyboard focus) must never steal clicks or typing from
+    /// real app windows underneath them. Focused accessory panels (Spotlight, Raycast) remain clickable.
+    public nonisolated static func isPassiveOverlayWindow(
+        layer: Int,
+        ownerName: String,
+        isRegularApp: Bool,
+        isFocusedApp: Bool
+    ) -> Bool {
+        if passThroughOwners.contains(ownerName) { return true }
+        if layer > 0 && !isRegularApp && !isFocusedApp { return true }
+        return false
+    }
+
     private static func windowServerFront(ownVisible: Set<UInt32>, pid only: UInt32? = nil, where match: (CGRect) -> Bool) -> ComputahWindowInfo? {
         let own = Int(ProcessInfo.processInfo.processIdentifier)
+        let focusedPID = only == nil ? accessibilityFocusedPID() : nil
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         for w in list {
             guard let pid = w[kCGWindowOwnerPID as String] as? Int, let num = w[kCGWindowNumber as String] as? Int,
                   let layer = w[kCGWindowLayer as String] as? Int, layer < 1000,
-                  // A pid lookup takes any level (search panels float high); a point lookup skips
-                  // pass-through system chrome by owner.
-                  only != nil || !passThroughOwners.contains(w[kCGWindowOwnerName as String] as? String ?? ""),
                   (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.01,
                   let b = w[kCGWindowBounds as String] as? [String: Double],
                   let x = b["X"], let y = b["Y"], let width = b["Width"], let height = b["Height"],
                   only.map({ UInt32(pid) == $0 }) ?? true,
                   match(CGRect(x: x, y: y, width: width, height: height)) else { continue }
             if pid == own && !ownVisible.contains(UInt32(num)) { continue }
+            if only == nil {
+                let owner = w[kCGWindowOwnerName as String] as? String ?? ""
+                let isRegular = layer == 0 || NSRunningApplication(processIdentifier: pid_t(pid))?.activationPolicy == .regular
+                if isPassiveOverlayWindow(layer: layer, ownerName: owner, isRegularApp: isRegular, isFocusedApp: focusedPID == UInt32(pid)) {
+                    continue
+                }
+            }
             return ComputahWindowInfo(windowID: UInt64(num), pid: UInt32(pid), title: w[kCGWindowName as String] as? String ?? "",
                                       bounds: ComputahRect(x: x, y: y, width: width, height: height), layer: Int32(layer))
         }
@@ -468,7 +493,7 @@ public final class LiveCompanionController: ObservableObject {
     }
 
     /// System processes whose windows sit above apps but never take clicks for them.
-    private static let passThroughOwners: Set<String> = [
+    nonisolated private static let passThroughOwners: Set<String> = [
         "Window Server", "Dock", "SystemUIServer", "Control Center", "Notification Center",
         "NotificationCenter", "ControlCenter", "WindowManager", "screencaptureui", "Screenshot",
     ]
@@ -1123,23 +1148,38 @@ public final class LiveCompanionController: ObservableObject {
                                             elapsedMS: 0, refusalCode: "app_not_found", message: "No app named \(name).")
         if let pid = await launchApp?(name) {
             var window: ComputahWindowInfo?
-            for _ in 0..<30 {
+            for _ in 0..<24 {
                 let windows = (try? await client.listWindows()) ?? []
                 // Windows on another desktop count too: bringing the app forward switches to that desktop.
                 window = windows.first { $0.pid == pid && actionable($0) && $0.layer == 0 }
                     ?? windows.first { $0.pid == pid && reachableOffSpace($0) }
                 if window != nil || !isCurrent(epoch) { break }
-                try? await Task.sleep(nanoseconds: 100_000_000)
+                try? await Task.sleep(nanoseconds: 50_000_000)
             }
             var raised = false
-            if let window, isCurrent(epoch), let obs = try? await observeWindow(window, client: client), let lease = obs.leaseID,
-               let fg = try? await client.foreground(leaseID: lease, windowID: window.windowID, reason: "open_app", maxDurationMS: 2_000) {
-                _ = try? await client.endForeground(leaseID: lease, foregroundID: fg.foregroundID, reason: "open_app_done")
-                raised = true
-                offSpaceWorkWindow = nil
-                windowSnapshots[window.windowID] = nil
-                let refreshed = (try? await client.listWindows())?.first { $0.windowID == window.windowID }
-                keyboardTarget = refreshed ?? window
+            if let window, isCurrent(epoch) {
+                if let obs = try? await observeWindow(window, client: client), let lease = obs.leaseID,
+                   let fg = try? await client.foreground(leaseID: lease, windowID: window.windowID, reason: "open_app", maxDurationMS: 2_000) {
+                    _ = try? await client.endForeground(leaseID: lease, foregroundID: fg.foregroundID, reason: "open_app_done")
+                    raised = true
+                } else {
+                    // macOS `NSRunningApplication.activate()` already switches Spaces natively; if the app is
+                    // frontmost or its window is now on-screen, succeed without burning retries.
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                    let refreshedWindows = (try? await client.listWindows()) ?? []
+                    let onScreenNow = refreshedWindows.first { $0.pid == pid && actionable($0) && $0.layer == 0 }
+                    let isFront = systemFocusedPID?() == pid
+                        || NSWorkspace.shared.frontmostApplication?.processIdentifier == pid_t(pid)
+                    if onScreenNow != nil || isFront {
+                        raised = true
+                    }
+                }
+                if raised {
+                    offSpaceWorkWindow = nil
+                    windowSnapshots[window.windowID] = nil
+                    let refreshed = (try? await client.listWindows())?.first { $0.windowID == window.windowID }
+                    keyboardTarget = refreshed ?? window
+                }
             }
             keysFollowFocus = keyboardTarget == nil
             focusBeforeChord = nil
@@ -1239,7 +1279,7 @@ public final class LiveCompanionController: ObservableObject {
 
     // MARK: - Adapter & Transcriber Wiring
 
-    private static func makeAdapter(_ config: ModelConfiguration, voiceMode: VoiceMode = .transcribe, key: String?, budget: LiveBudget?, deltaIntervalMS: UInt64 = 24) -> LiveModelAdapter {
+    private static func makeAdapter(_ config: ModelConfiguration, voiceMode: VoiceMode = .transcribe, allowHelpers: Bool = false, key: String?, budget: LiveBudget?, deltaIntervalMS: UInt64 = 24) -> LiveModelAdapter {
         guard config.provider != .offlineRehearsal else {
             return RehearsalScriptAdapter(configuration: config, deltaIntervalMS: deltaIntervalMS)
         }
@@ -1250,7 +1290,7 @@ public final class LiveCompanionController: ObservableObject {
             config.allowNetworkTransmission = network
         }
         log("model: \(config.modelID)")
-        let adapter = OpenAIResponsesWebSocketAdapter(configuration: config, runtimeAPIKey: key)
+        let adapter = OpenAIResponsesWebSocketAdapter(configuration: config, runtimeAPIKey: key, allowHelpers: allowHelpers)
         adapter.budget = budget
         return adapter
     }
@@ -1282,7 +1322,7 @@ public final class LiveCompanionController: ObservableObject {
             modelCfg = .preferredTerraFast
         }
         modelCfg.allowNetworkTransmission = !trimmed.isEmpty
-        setModelAdapter(Self.makeAdapter(modelCfg, voiceMode: preferences.voiceMode, key: runtimeAPIKey, budget: budget))
+        setModelAdapter(Self.makeAdapter(modelCfg, voiceMode: preferences.voiceMode, allowHelpers: preferences.enableHelpers, key: runtimeAPIKey, budget: budget))
         if preferences.model != modelCfg {
             isRebuildingAdapterFromSetAPIKey = true
             preferences.model = modelCfg
@@ -1337,9 +1377,14 @@ public final class LiveCompanionController: ObservableObject {
 
         audioPipeline.onMeterUpdate = { [weak self] level, bands, speaking in
             Task { @MainActor [weak self] in
-                self?.voiceLevel = level
-                self?.voiceBands = bands
-                self?.isUserSpeaking = speaking
+                guard let self else { return }
+                let wasSpeaking = self.isUserSpeaking
+                self.voiceLevel = level
+                self.voiceBands = bands
+                self.isUserSpeaking = speaking
+                if wasSpeaking && !speaking {
+                    self.flushHelperReportsIfIdle()
+                }
             }
         }
         // The mic is input only: audio goes to the transcriber, never to Terra.
@@ -1372,11 +1417,20 @@ public final class LiveCompanionController: ObservableObject {
     /// The task is done: the pill and agent cursor settle once queued drawing and actions finish.
     private func finishTask() {
         logStep(nextNS: LiveClock.monotonicNanoseconds(), next: "done")
-        guard isSessionRunning else { return }
+        pillSummaryTask?.cancel()
+        pillSummaryTask = nil
+        guard isSessionRunning else {
+            flushHelperReportsIfIdle()
+            return
+        }
         isSessionRunning = false
         taskLabel = "Done"
-        if !isUserSpeaking { liveTranscript = "" }
+        if !isUserSpeaking {
+            liveTranscript = ""
+            liveSpeechDisplay = ""
+        }
         refreshUIState()
+        flushHelperReportsIfIdle()
     }
 
     private func wireModelAdapterCallbacks() {
@@ -1430,7 +1484,9 @@ public final class LiveCompanionController: ObservableObject {
             onDelta: { [weak self] partial in
                 // A transcript that stops mid-phrase holds the end of speech a little longer.
                 self?.audioPipeline.meter.transcriptLooksUnfinished = SpeechEndpointer.looksUnfinished(partial.text)
-                Task { @MainActor [weak self] in self?.liveTranscript = partial.text }
+                Task { @MainActor [weak self] in
+                    self?.updateLiveSpeechVisual(partial.text)
+                }
             },
             onFinal: { [weak self] utterance in
                 let wordCount = utterance.text.split(separator: " ").count
@@ -1440,9 +1496,51 @@ public final class LiveCompanionController: ObservableObject {
         )
     }
 
+    /// Updates live speech shown in the pill immediately and schedules a non-blocking Luna visual polish
+    /// (without ever modifying the real transcript sent to Terra).
+    private func updateLiveSpeechVisual(_ text: String) {
+        liveTranscript = text
+        liveSpeechDisplay = text
+        speechCleanTask?.cancel()
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard preferences.model.allowNetworkTransmission,
+              let key = runtimeAPIKey, !key.isEmpty,
+              trimmed.split(whereSeparator: \.isWhitespace).count >= 3 else { return }
+        let summarizer = pillSummarizer
+        speechCleanTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 320_000_000)
+            guard let self, !Task.isCancelled, self.liveTranscript == text else { return }
+            if let polished = await summarizer.cleanSpeech(trimmed, apiKey: key),
+               !Task.isCancelled, self.liveTranscript == text {
+                self.liveSpeechDisplay = polished
+            }
+        }
+    }
+
+    /// Sets an immediate crisp 1–3 word pill label and refines it asynchronously via `gpt-6-luna` in live mode.
+    private func summarizeTaskForPill(_ raw: String, fallback: String? = nil) {
+        pillSummaryTask?.cancel()
+        let immediate = fallback ?? PillSummarizer.localTaskLabel(for: raw)
+        taskLabel = immediate
+        guard preferences.model.allowNetworkTransmission,
+              let key = runtimeAPIKey, !key.isEmpty else { return }
+        let expectedRev = coordinator.steeringRevision
+        let summarizer = pillSummarizer
+        pillSummaryTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let label = await summarizer.summarizeTask(raw, apiKey: key),
+                  !Task.isCancelled,
+                  self.isSessionRunning,
+                  !self.stoppedByUser,
+                  self.coordinator.steeringRevision == expectedRev,
+                  self.taskLabel == immediate else { return }
+            self.taskLabel = label
+        }
+    }
+
     private func rebuildModelAdapterIfNeeded(oldValue: ModelConfiguration, newValue: ModelConfiguration) {
         guard !isRebuildingAdapterFromSetAPIKey, oldValue != newValue else { return }
-        setModelAdapter(Self.makeAdapter(newValue, voiceMode: preferences.voiceMode, key: runtimeAPIKey, budget: budget))
+        setModelAdapter(Self.makeAdapter(newValue, voiceMode: preferences.voiceMode, allowHelpers: preferences.enableHelpers, key: runtimeAPIKey, budget: budget))
     }
 
     private func rebuildTranscriberIfNeeded(oldValue: TranscriptionBackendKind, newValue: TranscriptionBackendKind) {
@@ -1543,6 +1641,8 @@ public final class LiveCompanionController: ObservableObject {
         // A spoken yes or no answers a waiting confirmation without steering the task.
         if pendingVoiceContinuation == nil, handleConfirmVoiceTranscript(trimmed) {
             liveTranscript = ""
+            liveSpeechDisplay = ""
+            speechCleanTask?.cancel()
             return
         }
         let obs = coordinator.latestObservation ?? publishFreshFixtureObservation(signature: "voice-turn")
@@ -1762,8 +1862,15 @@ public final class LiveCompanionController: ObservableObject {
             return refreshUIState()
         }
         promptText = ""
+        speechCleanTask?.cancel()
+        speechCleanTask = nil
+        // Clear committed speech right away so the pill never reverts to a previous turn's transcription.
+        if !isUserSpeaking {
+            liveTranscript = ""
+            liveSpeechDisplay = ""
+        }
         isSessionRunning = true
-        taskLabel = raw
+        summarizeTaskForPill(raw)
 
         if (modelAdapter as? OpenAIResponsesWebSocketAdapter)?.isBusy == true, let obs = coordinator.latestObservation {
             let adapter = modelAdapter
@@ -1840,6 +1947,12 @@ public final class LiveCompanionController: ObservableObject {
         voiceBands = Array(repeating: 0, count: 8)
         isUserSpeaking = false
         liveTranscript = ""
+        liveSpeechDisplay = ""
+        speechCleanTask?.cancel()
+        speechCleanTask = nil
+        pillSummaryTask?.cancel()
+        pillSummaryTask = nil
+        pendingHelperReports.removeAll()
         lastVoiceSubmit = nil
         pendingVoiceContinuation = nil
         continuationFlushTask?.cancel()
@@ -2016,6 +2129,11 @@ public final class LiveCompanionController: ObservableObject {
                 let targetID = cmd.payload.helperID ?? ""
                 let stopped = stopHelper(idOrName: targetID)
                 reply(callID, "{\"ok\":true,\"stopped\":\(stopped)}")
+            case .steerHelper:
+                let target = cmd.payload.helperName ?? cmd.payload.helperID ?? ""
+                let direction = cmd.payload.helperTask ?? cmd.payload.text ?? ""
+                let steered = steerHelper(idOrName: target, instruction: direction)
+                reply(callID, "{\"ok\":\(steered),\"steered\":\(steered)}")
             default:
                 // Drawing is acknowledged as soon as its arguments are in, not when the pen finishes.
                 draw(cmd)
@@ -2027,10 +2145,17 @@ public final class LiveCompanionController: ObservableObject {
             reply(callID, Self.json(ok: removed >= 0, error: removed < 0 ? "Name ids from the Drawings list, a display, or all=true." : nil))
 
         case .taskStatusUpdated(let title):
+            pillSummaryTask?.cancel()
+            pillSummaryTask = nil
             taskLabel = Self.pillTitle(title)
             reply(callID, Self.json(ok: true))
 
         case .actionReady(let proposal):
+            if let stepLabel = PillSummarizer.localStepLabel(kind: proposal.kind, payload: proposal.payload) {
+                pillSummaryTask?.cancel()
+                pillSummaryTask = nil
+                taskLabel = stepLabel
+            }
             if let pt = proposal.targetPointCG {
                 _ = overlayEngine.cursorEngine.moveTo(pt, preset: preferences.cursorSpeed,
                                                       explicitSpeedPtsPerSec: proposal.payload.explicitSpeedPtsPerSec, reduceMotion: reduceMotion)

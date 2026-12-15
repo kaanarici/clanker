@@ -1125,6 +1125,15 @@ public final class OverlayStageEngine: @unchecked Sendable {
         return labels.first { $0.id == id && !$0.isCancelled }
     }
 
+    /// Moves an existing label directly to `anchorCG` (used when the user drags a label on screen).
+    public func moveLabel(id: String, toCG anchorCG: CGPoint) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let idx = labels.firstIndex(where: { $0.id == id && !$0.isCancelled }) else { return }
+        labels[idx].anchorCG = anchorCG
+        labels[idx].previousAnchorCG = nil
+    }
+
     /// The person closed a label with its ×: it fades out like any cancelled label.
     public func dismissLabel(id: String) {
         lock.lock()

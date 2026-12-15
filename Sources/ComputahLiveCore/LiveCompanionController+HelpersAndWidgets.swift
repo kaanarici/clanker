@@ -7,11 +7,61 @@ extension LiveCompanionController {
 
     // MARK: - Interactive Glass Widgets
 
+    /// Finds a non-overlapping anchor for a new widget so two cards never stack directly on top of each other.
+    private func nonOverlappingWidgetAnchor(
+        near desired: CGPoint,
+        size: CGSize,
+        excludingID: String
+    ) -> CGPoint {
+        let others = activeWidgets.filter { $0.id != excludingID && $0.phase != .dismissing }
+        guard others.contains(where: { hypot($0.anchorCG.x - desired.x, $0.anchorCG.y - desired.y) < 100 }) else {
+            return desired
+        }
+        let home = overlayEngine.displayBoundsCG.first { $0.contains(desired) }
+        let gap: CGFloat = 18
+        let dx = size.width + gap
+        let dy = size.height + gap
+        let candidates = [
+            CGPoint(x: desired.x + dx, y: desired.y),
+            CGPoint(x: desired.x - dx, y: desired.y),
+            CGPoint(x: desired.x, y: desired.y + dy),
+            CGPoint(x: desired.x, y: desired.y - dy),
+            CGPoint(x: desired.x + dx / 2, y: desired.y + 44)
+        ]
+        for candidate in candidates {
+            let rect = CGRect(x: candidate.x - size.width / 2, y: candidate.y - size.height / 2,
+                              width: size.width, height: size.height)
+            if let home, !home.insetBy(dx: 16, dy: 16).contains(rect) { continue }
+            let overlaps = others.contains { other in
+                let otherRect = CGRect(x: other.anchorCG.x - other.size.width / 2,
+                                       y: other.anchorCG.y - other.size.height / 2,
+                                       width: other.size.width, height: other.size.height)
+                return otherRect.insetBy(dx: -8, dy: -8).intersects(rect)
+            }
+            if !overlaps { return candidate }
+        }
+        return CGPoint(x: desired.x + 36, y: desired.y + 36)
+    }
+
+    /// Resolves an existing widget to update in place (by explicit id, command id, or matching unpinned title).
+    private func matchingWidgetIndex(id: String, explicitID: String?, title: String, ownerID: String?) -> Int? {
+        if let idx = activeWidgets.firstIndex(where: { $0.id == id }) { return idx }
+        if explicitID == nil, !title.isEmpty {
+            let norm = title.lowercased()
+            if let idx = activeWidgets.firstIndex(where: {
+                !$0.pinned && $0.ownerID == ownerID && $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == norm
+            }) {
+                return idx
+            }
+        }
+        return nil
+    }
+
     /// Opens or updates a floating glass widget in `.building` phase while arguments stream (never raw HTML).
     internal func previewWidgetBuilding(from cmd: ActivePreviewCommand) {
         let widgetID = cmd.payload.drawingID ?? "widget-\(cmd.commandID)"
         let title = (cmd.payload.widgetTitle ?? "Building visual").trimmingCharacters(in: .whitespacesAndNewlines)
-        let anchorCG: CGPoint = {
+        let rawAnchorCG: CGPoint = {
             if let pt = cmd.points.first {
                 return cmd.payload.normalizedCoordinates
                     ? cmd.sourceObservation.transform.normalizedToCGDesktop(pt)
@@ -22,12 +72,13 @@ extension LiveCompanionController {
         }()
         let size = OverlayWidgetState.clampedSize(cmd.payload.widgetSize ?? OverlayWidgetState.defaultSize)
         let streamedBlocks = cmd.payload.widgetBlocks ?? []
-        if let idx = activeWidgets.firstIndex(where: { $0.id == widgetID }) {
+        if let idx = matchingWidgetIndex(id: widgetID, explicitID: cmd.payload.drawingID, title: title, ownerID: nil) {
             activeWidgets[idx].title = title.isEmpty ? activeWidgets[idx].title : title
             if !streamedBlocks.isEmpty { activeWidgets[idx].blocks = streamedBlocks }
-            activeWidgets[idx].anchorCG = anchorCG
+            if cmd.payload.drawingID != nil { activeWidgets[idx].anchorCG = rawAnchorCG }
             if cmd.payload.widgetSize != nil { activeWidgets[idx].size = size }
         } else {
+            let anchorCG = nonOverlappingWidgetAnchor(near: rawAnchorCG, size: size, excludingID: widgetID)
             activeWidgets.append(OverlayWidgetState(
                 id: widgetID,
                 title: title.isEmpty ? "Building visual" : title,
@@ -52,7 +103,7 @@ extension LiveCompanionController {
         let title = (cmd.payload.widgetTitle ?? "Interactive view").trimmingCharacters(in: .whitespacesAndNewlines)
         let blocks = cmd.payload.widgetBlocks ?? []
         let html = cmd.payload.widgetHTML ?? ""
-        let anchorCG: CGPoint = {
+        let rawAnchorCG: CGPoint = {
             if let pt = cmd.points.first {
                 return cmd.payload.normalizedCoordinates
                     ? cmd.sourceObservation.transform.normalizedToCGDesktop(pt)
@@ -64,17 +115,20 @@ extension LiveCompanionController {
         let size = OverlayWidgetState.clampedSize(cmd.payload.widgetSize ?? OverlayWidgetState.defaultSize)
         let now = LiveClock.monotonicSeconds()
 
-        if let idx = activeWidgets.firstIndex(where: { $0.id == widgetID }) {
+        if let idx = matchingWidgetIndex(id: widgetID, explicitID: cmd.payload.drawingID, title: title, ownerID: ownerID) {
+            let resolvedID = activeWidgets[idx].id
             activeWidgets[idx].title = title.isEmpty ? activeWidgets[idx].title : title
             activeWidgets[idx].blocks = blocks
             activeWidgets[idx].html = html
-            activeWidgets[idx].anchorCG = anchorCG
+            if cmd.payload.drawingID != nil { activeWidgets[idx].anchorCG = rawAnchorCG }
             if cmd.payload.widgetSize != nil { activeWidgets[idx].size = size }
             activeWidgets[idx].phase = .ready
             activeWidgets[idx].readyAtSec = now
             activeWidgets[idx].ownerID = ownerID ?? activeWidgets[idx].ownerID
             activeWidgets[idx].accentColor = accentColor
+            return resolvedID
         } else {
+            let anchorCG = nonOverlappingWidgetAnchor(near: rawAnchorCG, size: size, excludingID: widgetID)
             activeWidgets.append(OverlayWidgetState(
                 id: widgetID,
                 title: title.isEmpty ? "Interactive view" : title,
@@ -88,8 +142,8 @@ extension LiveCompanionController {
                 ownerID: ownerID,
                 accentColor: accentColor
             ))
+            return widgetID
         }
-        return widgetID
     }
 
     /// Programmatically present or update an interactive glass widget (useful for practice demos & tests).
@@ -218,6 +272,19 @@ extension LiveCompanionController {
         return .success(summary)
     }
 
+    /// Steers a running helper by ID or display name with a follow-up direction.
+    @discardableResult
+    public func steerHelper(idOrName: String, instruction: String) -> Bool {
+        let query = idOrName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty, !text.isEmpty else { return false }
+        let targetID: String? = helperRunners[query]?.id
+            ?? activeHelpers.first(where: { $0.id == query || $0.name.caseInsensitiveCompare(query) == .orderedSame })?.id
+        guard let targetID, let runner = helperRunners[targetID] else { return false }
+        runner.steer(text)
+        return true
+    }
+
     /// Stops one helper by ID or display name without disturbing the main agent or other helpers.
     @discardableResult
     public func stopHelper(idOrName: String) -> Bool {
@@ -275,12 +342,52 @@ extension LiveCompanionController {
     internal func helperDidFinish(id: String, name: String, summary: String) {
         updateHelperState(id: id, phase: .done, note: summary)
         helperRunners.removeValue(forKey: id)
+        enqueueHelperReport(name: name, summary: summary)
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 2_200_000_000)
             guard let self else { return }
             self.overlayEngine.retireHelper(id: id, toOrbCG: self.marbleHomeCG(for: id), reduceMotion: self.effectiveReduceMotion)
             self.activeHelpers.removeAll { $0.id == id }
             self.renderSnapshot = self.overlayEngine.tick(reduceMotion: self.effectiveReduceMotion)
+        }
+    }
+
+    /// Queues a helper's finished result and delivers it to the main agent at the next idle pause
+    /// (never cutting off user speech or an active main-agent reply).
+    internal func enqueueHelperReport(name: String, summary: String) {
+        let clean = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let line = clean.isEmpty ? "\(name) finished." : "\(name) finished: \(clean)"
+        pendingHelperReports.append(line)
+        flushHelperReportsIfIdle()
+    }
+
+    internal func flushHelperReportsIfIdle() {
+        guard !pendingHelperReports.isEmpty,
+              !isUserSpeaking,
+              !audioPipeline.meter.isSpeaking,
+              !isSessionRunning,
+              !hasWaitingConfirm,
+              let adapter = modelAdapter as? OpenAIResponsesWebSocketAdapter,
+              !adapter.isBusy,
+              preferences.model.allowNetworkTransmission || helperTransportFactory != nil else { return }
+        let reports = pendingHelperReports
+        pendingHelperReports.removeAll()
+        let note = "Helper update (summarize briefly for the user if helpful, or leave quiet if already visible):\n"
+            + reports.joined(separator: "\n")
+        let obs = coordinator.latestObservation ?? publishFreshFixtureObservation(signature: "helper-report")
+        let rev = coordinator.steeringRevision
+        let dispGen = coordinator.displayGeneration
+        let ns = coordinator.connectionNamespace
+        Task {
+            await adapter.submitInstruction(
+                note,
+                observation: obs,
+                frame: nil,
+                deicticCrop: nil,
+                steeringRevision: rev,
+                displayGeneration: dispGen,
+                connectionNamespace: ns
+            )
         }
     }
 }
@@ -300,6 +407,7 @@ internal final class HelperSessionRunner {
     private var runTask: Task<Void, Never>?
     private var helperLeases: [String] = []
     private var cancelled = false
+    private var lastSummaryNote: String?
 
     init(id: String, name: String, task: String, color: AgentColor, controller: LiveCompanionController) {
         self.id = id
@@ -333,7 +441,8 @@ internal final class HelperSessionRunner {
         adapter.onTaskFinished = { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, !self.cancelled else { return }
-                self.controller?.helperDidFinish(id: self.id, name: self.name, summary: "Done")
+                let summary = self.lastSummaryNote ?? "Completed \(self.taskText.prefix(60))"
+                self.controller?.helperDidFinish(id: self.id, name: self.name, summary: summary)
             }
         }
         adapter.onServerError = { [weak self] _, message in
@@ -378,6 +487,26 @@ internal final class HelperSessionRunner {
                 guard !self.cancelled else { return }
                 controller.helperDidFinish(id: self.id, name: self.name, summary: error.localizedDescription)
             }
+        }
+    }
+
+    func steer(_ direction: String) {
+        guard !cancelled, let controller, let adapter else { return }
+        let obs = controller.coordinator.latestObservation ?? controller.publishFreshFixtureObservation()
+        let rev = controller.coordinator.steeringRevision
+        let dispGen = controller.coordinator.displayGeneration
+        let ns = controller.coordinator.connectionNamespace
+        controller.updateHelperState(id: id, phase: .thinking, note: direction)
+        Task {
+            await adapter.submitInstruction(
+                direction,
+                observation: obs,
+                frame: nil,
+                deicticCrop: nil,
+                steeringRevision: rev,
+                displayGeneration: dispGen,
+                connectionNamespace: ns
+            )
         }
     }
 
@@ -460,6 +589,7 @@ internal final class HelperSessionRunner {
 
         case .label, .platter:
             if let anchor = mappedCG.first, let text = update.payload.labelText, !text.isEmpty {
+                lastSummaryNote = text
                 controller.overlayEngine.upsertLabel(
                     id: itemID,
                     anchorCG: anchor,
@@ -511,6 +641,7 @@ internal final class HelperSessionRunner {
                 payload: update.payload
             )
             let wid = controller.commitWidget(from: readyCmd, ownerID: id, accentColor: color)
+            if let t = update.payload.widgetTitle, !t.isEmpty { lastSummaryNote = "Showed \(t)" }
             await acknowledge(adapter, callID: callID, json: "{\"ok\":true,\"id\":\"\(wid)\"}")
 
         case .dismissWidget:
@@ -570,7 +701,11 @@ internal final class HelperSessionRunner {
             let msg = (receipt.message ?? "").replacingOccurrences(of: "\"", with: "\\\"")
             await acknowledge(adapter, callID: callID, json: "{\"ok\":\(receipt.ok),\"message\":\"\(msg)\"}")
 
-        case .move, .task, .clearAnnotations, .wait:
+        case .move, .clearAnnotations, .wait:
+            await acknowledge(adapter, callID: callID, json: "{\"ok\":true}")
+
+        case .task:
+            if let title = update.payload.taskTitle, !title.isEmpty { lastSummaryNote = title }
             await acknowledge(adapter, callID: callID, json: "{\"ok\":true}")
 
         default:

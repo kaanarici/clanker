@@ -250,6 +250,7 @@ public struct GlassWidgetCardView: View {
             .padding(.leading, 18)
             .padding(.trailing, 10)
             .frame(height: Self.headerHeight)
+            .contentShape(Rectangle())
 
             ZStack {
                 if !widget.blocks.isEmpty {

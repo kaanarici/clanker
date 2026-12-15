@@ -26,6 +26,14 @@ public enum AppLaunch {
         if let app = regular.first(where: { matches($0.localizedName).exact || matches($0.bundleIdentifier).exact })
             ?? regular.first(where: { matches($0.localizedName).prefix }) {
             app.unhide()
+            app.activate()
+            // If the running app has no on-screen window on any Space (all closed), reopening its bundle
+            // asks macOS to create a fresh window or switch directly to its Space without a long poll.
+            if let bundleURL = app.bundleURL, !hasStandardWindow(pid: UInt32(app.processIdentifier)) {
+                let config = NSWorkspace.OpenConfiguration()
+                config.activates = true
+                _ = try? await NSWorkspace.shared.openApplication(at: bundleURL, configuration: config)
+            }
             return UInt32(app.processIdentifier)
         }
         let fm = FileManager.default
@@ -41,6 +49,15 @@ public enum AppLaunch {
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
         return (try? await NSWorkspace.shared.openApplication(at: url, configuration: config)).map { UInt32($0.processIdentifier) }
+    }
+
+    private static func hasStandardWindow(pid: UInt32) -> Bool {
+        let list = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.contains { w in
+            (w[kCGWindowOwnerPID as String] as? Int).map { UInt32($0) == pid } == true
+                && (w[kCGWindowLayer as String] as? Int ?? -1) == 0
+                && ((w[kCGWindowBounds as String] as? [String: Double])?["Height"] ?? 0) > 60
+        }
     }
 
     @MainActor public static func makeController(_ prefs: CompanionPreferences, key: String?) -> LiveCompanionController {

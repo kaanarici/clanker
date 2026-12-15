@@ -534,6 +534,7 @@ public enum TerraToolName: String, CaseIterable, Sendable {
     case showWidget = "show_widget"
     case spawnHelper = "spawn_helper"
     case stopHelper = "stop_helper"
+    case steerHelper = "steer_helper"
 
     var commandKind: CommandKind {
         switch self {
@@ -554,6 +555,7 @@ public enum TerraToolName: String, CaseIterable, Sendable {
         case .showWidget: return .showWidget
         case .spawnHelper: return .spawnHelper
         case .stopHelper: return .stopHelper
+        case .steerHelper: return .steerHelper
         }
     }
 }
@@ -791,10 +793,10 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
             tool(.wait, "Wait, then get a fresh screenshot.", ["seconds": num], required: ["seconds"]),
             tool(.status, "Set the short task title shown to the user, e.g. Play 2048.", ["title": str], required: ["title"]),
             tool(.open, "Open an app, or switch to it if it is already running, and bring it to the front on whatever display and Space it is on.", ["app": ["type": "string", "description": "App name as listed under Running apps, or any installed app"]], required: ["app"]),
-            tool(.showWidget, "Show an interactive Liquid Glass card on screen using native macOS SwiftUI blocks (preferred: metric, chart, slider, toggle, picker, checklist, text, actions) or an optional self-contained html/SVG block for custom draggable graphics. Remove widgets with clear(ids:).", xy.merging([
-                "id": ["type": "string", "description": "optional stable id to update an existing widget in place"],
+            tool(.showWidget, "Show an interactive Liquid Glass card on screen using native macOS SwiftUI blocks. Prefer rich structured blocks (metric, checklist, chart, slider, toggle, picker, actions) instead of plain text paragraphs, and reuse the same id when updating an existing card so cards never stack. Remove widgets with clear(ids:).", xy.merging([
+                "id": ["type": "string", "description": "stable id to update an existing widget in place (always reuse when refreshing)"],
                 "title": ["type": "string", "description": "short title shown in the glass header"],
-                "blocks": ["type": "array", "description": "native SwiftUI blocks rendered live as they stream; each object has kind (metric|chart|slider|toggle|picker|checklist|text|actions|html): metric{label,value,badge}, text{text,icon}, checklist{items:[{text,done}]}, slider{id,label,min,max,step,value,format}, toggle{id,label,value}, picker{id,label,options,value}, chart{style,points:[{x,y}]}, actions{buttons:[{id,label,prominent}]}", "items": ["type": "object", "additionalProperties": true]],
+                "blocks": ["type": "array", "description": "native SwiftUI blocks rendered live as they stream; prefer metric + checklist/chart/controls over plain text walls. Each object has kind (metric|chart|slider|toggle|picker|checklist|text|actions|html): metric{label,value,badge}, checklist{items:[{text,done}]}, chart{style,points:[{x,y}]}, slider{id,label,min,max,step,value,format}, toggle{id,label,value}, picker{id,label,options,value}, actions{buttons:[{id,label,prominent}]}, text{text,icon}", "items": ["type": "object", "additionalProperties": true]],
                 "html": ["type": "string", "description": "optional self-contained HTML/SVG/JS fallback when blocks alone aren't enough"],
                 "width": ["type": "number", "description": "card width in points (240..720, default 390)"],
                 "height": ["type": "number", "description": "card height in points (150..600, default 300)"]
@@ -808,6 +810,10 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
             list.append(tool(.stopHelper, "Cancel a running helper agent by its helper_id or name.", [
                 "helper_id": str
             ], required: ["helper_id"]))
+            list.append(tool(.steerHelper, "Send a follow-up instruction to a running helper agent by name or helper_id.", [
+                "name": ["type": "string", "description": "helper name or helper_id"],
+                "text": ["type": "string", "description": "follow-up direction for that helper"]
+            ], required: ["name", "text"]))
         }
         return list
     }
@@ -1771,6 +1777,9 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
                 p.helperTask = str("task") ?? ""
             case .stopHelper:
                 p.helperID = str("helper_id")
+            case .steerHelper:
+                p.helperName = str("name")
+                p.helperTask = str("text")
             }
             p.points = Array(points.dropFirst(call.emittedPoints))
             return strokes + [update(call, .ready, kind: kind, payload: p)]

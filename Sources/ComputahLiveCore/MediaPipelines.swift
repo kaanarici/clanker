@@ -403,11 +403,13 @@ public final class VoiceActivityMeter: @unchecked Sendable {
     /// while `defaultHoldSilenceMS` waits longer whenever the partial transcript stops mid-phrase.
     public static let defaultEndSilenceMS = 960
     public static let defaultHoldSilenceMS = 1600
+    /// Minimum sustained voiced duration before raising speech onset (rejects 20–80 ms keyboard/mouse clicks).
+    public static let defaultMinOnsetMS = 140
 
     private let lock = NSLock()
     private var smoothedLevel: Float = 0
     private var noiseFloor: Float = 0.012
-    private var consecutiveSpeechFrames: Int = 0
+    private var consecutiveSpeechMS: Double = 0
     private var silentMS: Double = 0
     public private(set) var isSpeaking: Bool = false
 
@@ -419,6 +421,10 @@ public final class VoiceActivityMeter: @unchecked Sendable {
         get { lock.withLock { _holdSilenceMS } }
         set { lock.withLock { _holdSilenceMS = max(60, newValue) } }
     }
+    public var minOnsetMS: Int {
+        get { lock.withLock { _minOnsetMS } }
+        set { lock.withLock { _minOnsetMS = max(20, newValue) } }
+    }
     /// Set from live transcript partials: the words so far stop mid-phrase, so wait for the hold.
     public var transcriptLooksUnfinished: Bool {
         get { lock.withLock { _unfinished } }
@@ -428,16 +434,22 @@ public final class VoiceActivityMeter: @unchecked Sendable {
     public private(set) var lastEndSilenceMS: Int = 0
     private var _endSilenceMS: Int
     private var _holdSilenceMS: Int
+    private var _minOnsetMS: Int
     private var _unfinished = false
 
     private let attackCoeff: Float = 0.42
     private let releaseCoeff: Float = 0.14
-    private let speakingThresholdMultiplier: Float = 2.4
-    private let minSpeakingRMS: Float = 0.025
+    private let speakingThresholdMultiplier: Float = 2.6
+    private let minSpeakingRMS: Float = 0.032
 
-    public init(endSilenceMS: Int = VoiceActivityMeter.defaultEndSilenceMS, holdSilenceMS: Int = VoiceActivityMeter.defaultHoldSilenceMS) {
+    public init(
+        endSilenceMS: Int = VoiceActivityMeter.defaultEndSilenceMS,
+        holdSilenceMS: Int = VoiceActivityMeter.defaultHoldSilenceMS,
+        minOnsetMS: Int = VoiceActivityMeter.defaultMinOnsetMS
+    ) {
         _endSilenceMS = max(60, endSilenceMS)
         _holdSilenceMS = max(60, holdSilenceMS)
+        _minOnsetMS = max(20, minOnsetMS)
     }
 
     public func analyze(samples: [Float], sampleRate rate: Double = 24_000) -> (rms: Float, smoothed: Float, bands: [Float], isSpeech: Bool, speechOnset: Bool, speechEnd: Bool) {
@@ -474,22 +486,24 @@ public final class VoiceActivityMeter: @unchecked Sendable {
         let coeff = rms > smoothedLevel ? attackCoeff : releaseCoeff
         smoothedLevel = smoothedLevel + coeff * (rms - smoothedLevel)
 
+        let chunkMS = Double(samples.count) / rate * 1000
         let speechCutoff = max(minSpeakingRMS, noiseFloor * speakingThresholdMultiplier)
-        let frameIsSpeech = rms >= speechCutoff
+        let peakBand = bands.max() ?? 0
+        let frameIsSpeech = rms >= speechCutoff && peakBand >= 0.12
 
         let wasSpeaking = isSpeaking
         if frameIsSpeech {
-            consecutiveSpeechFrames += 1
+            consecutiveSpeechMS += chunkMS
             silentMS = 0
             noiseFloor = noiseFloor * 0.995 + min(rms, noiseFloor * 1.5) * 0.005
-            if consecutiveSpeechFrames >= 2 {
+            if consecutiveSpeechMS >= Double(_minOnsetMS) {
                 // A new utterance starts with no hold left over from the last transcript.
                 if !isSpeaking { _unfinished = false }
                 isSpeaking = true
             }
         } else {
-            silentMS += Double(samples.count) / rate * 1000
-            consecutiveSpeechFrames = 0
+            silentMS += chunkMS
+            consecutiveSpeechMS = 0
             noiseFloor = max(0.004, noiseFloor * 0.96 + rms * 0.04)
             let needed = _unfinished ? max(_endSilenceMS, _holdSilenceMS) : _endSilenceMS
             if isSpeaking && silentMS >= Double(needed) {

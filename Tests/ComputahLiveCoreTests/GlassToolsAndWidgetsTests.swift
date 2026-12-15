@@ -264,4 +264,111 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         await arb.releaseWindow(101, ownerID: "helper-1")
         await arb.releaseWindow(202, ownerID: "helper-2")
     }
+
+    // MARK: - Passive Overlay Filter, Luna Pill Summarizer, Anti-Stacking & Draggable Labels
+
+    func testPassiveOverlayWindowSkipsUnfocusedAccessoryOverlaysLikeAquaVoiceButKeepsFocusedPanels() {
+        // Aqua Voice floating HUD at layer 3 (accessory app, not focused) must be skipped so ChatGPT underneath receives typing.
+        XCTAssertTrue(LiveCompanionController.isPassiveOverlayWindow(layer: 3, ownerName: "Aqua Voice", isRegularApp: false, isFocusedApp: false))
+        // Focused accessory panels (Spotlight, Raycast) remain clickable.
+        XCTAssertFalse(LiveCompanionController.isPassiveOverlayWindow(layer: 3, ownerName: "Raycast", isRegularApp: false, isFocusedApp: true))
+        // Regular app floating sheets/palettes remain clickable.
+        XCTAssertFalse(LiveCompanionController.isPassiveOverlayWindow(layer: 3, ownerName: "ChatGPT", isRegularApp: true, isFocusedApp: false))
+        // System pass-through chrome is always skipped.
+        XCTAssertTrue(LiveCompanionController.isPassiveOverlayWindow(layer: 0, ownerName: "Dock", isRegularApp: false, isFocusedApp: false))
+    }
+
+    func testPillSummarizerUsesGPT6LunaAndSanitizesToShortLabel() async {
+        let capturedModel = TestBox<String?>(nil)
+        let summarizer = PillSummarizer { req in
+            let body = try JSONSerialization.jsonObject(with: req.httpBody ?? Data()) as? [String: Any]
+            let model = body?["model"] as? String
+            capturedModel.mutate { $0 = model }
+            let respJSON = #"{"output_text":"  \"Checking ChatGPT.\"  "}"#
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (Data(respJSON.utf8), resp)
+        }
+        let summary = await summarizer.summarizeTask("Hey um can you check my ChatGPT conversation for the summary", apiKey: "sk-test")
+        XCTAssertEqual(summary, "Checking ChatGPT")
+        XCTAssertEqual(capturedModel.get(), "gpt-6-luna")
+        XCTAssertEqual(PillSummarizer.localTaskLabel(for: "hey um can you open safari please"), "Open safari please")
+        XCTAssertEqual(PillSummarizer.sanitize("Status: finding_cheap_flights_now!", maxWords: 3, maxChars: 26), "Finding cheap flights")
+    }
+
+    @MainActor
+    func testSubmittingPromptClearsStaleLiveTranscriptImmediately() {
+        let ctrl = LiveCompanionController(deltaIntervalMS: 0)
+        ctrl.liveTranscript = "previous spoken turn"
+        ctrl.liveSpeechDisplay = "Previous spoken turn"
+        ctrl.isUserSpeaking = false
+        ctrl.submitOrSteerPrompt("Open Safari")
+        XCTAssertEqual(ctrl.liveTranscript, "")
+        XCTAssertEqual(ctrl.liveSpeechDisplay, "")
+        XCTAssertEqual(ctrl.taskLabel, "Open Safari")
+    }
+
+    @MainActor
+    func testWidgetsReplaceSameTitleAndCascadeDistinctCardsWithoutStacking() {
+        let ctrl = LiveCompanionController(deltaIntervalMS: 0)
+        let obs = ctrl.publishFreshFixtureObservation()
+        ctrl.overlayEngine.displayBoundsCG = [CGRect(x: 0, y: 0, width: 1600, height: 1000)]
+
+        func makeWidgetCmd(id: String, title: String) -> ActivePreviewCommand {
+            var p = CommandPayload(points: [CGPoint(x: 0.5, y: 0.5)])
+            p.widgetTitle = title
+            p.widgetBlocks = [.text(body: "Hello", icon: nil)]
+            return ActivePreviewCommand(
+                commandID: id, connectionNamespace: 1, sequenceID: 1, kind: .showWidget,
+                sourceObservation: obs, steeringRevision: 0, displayGeneration: 0,
+                startedMonotonicNS: 0, points: p.points, inkKind: nil, inkStyle: InkStyle(), labelText: nil, payload: p
+            )
+        }
+
+        let firstID = ctrl.commitWidget(from: makeWidgetCmd(id: "c1", title: "Project Progress"))
+        let updatedID = ctrl.commitWidget(from: makeWidgetCmd(id: "c2", title: "Project Progress"))
+        XCTAssertEqual(ctrl.activeWidgets.count, 1, "Same-title widget without explicit id updates in place")
+        XCTAssertEqual(firstID, updatedID)
+
+        _ = ctrl.commitWidget(from: makeWidgetCmd(id: "c3", title: "Budget Summary"))
+        XCTAssertEqual(ctrl.activeWidgets.count, 2)
+        let a = ctrl.activeWidgets[0].anchorCG
+        let b = ctrl.activeWidgets[1].anchorCG
+        XCTAssertGreaterThan(hypot(a.x - b.x, a.y - b.y), 200, "Distinct widgets cascade cleanly instead of stacking")
+    }
+
+    @MainActor
+    func testMoveLabelDragsExistingLabelToNewAnchor() {
+        let engine = OverlayStageEngine()
+        engine.upsertLabel(id: "lbl-1", anchorCG: CGPoint(x: 200, y: 200), text: "Drag me", reduceMotion: true)
+        engine.moveLabel(id: "lbl-1", toCG: CGPoint(x: 420, y: 310))
+        XCTAssertEqual(engine.label(id: "lbl-1")?.anchorCG, CGPoint(x: 420, y: 310))
+    }
+
+    @MainActor
+    func testHelpersDisabledByDefaultAndHelperResultReportsAtIdle() async {
+        let prefs = CompanionPreferences()
+        XCTAssertFalse(prefs.enableHelpers, "Helpers must be off by default until enabled in Settings")
+
+        let ws = MockLiveWebSocketTransport()
+        var livePrefs = prefs
+        livePrefs.model = .preferredTerraFast
+        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, runtimeAPIKey: "sk-test", transport: ws, allowHelpers: true)
+        try? await adapter.ensureConnected()
+        let ctrl = LiveCompanionController(preferences: livePrefs, modelAdapter: adapter)
+        ctrl.helperTransportFactory = { MockLiveWebSocketTransport() }
+        ctrl.publishFreshFixtureObservation()
+
+        // While user is speaking, helper report queues instead of interrupting.
+        ctrl.isUserSpeaking = true
+        ctrl.enqueueHelperReport(name: "Flights", summary: "Found 3 nonstop options")
+        XCTAssertEqual(ctrl.pendingHelperReports.count, 1)
+        XCTAssertTrue(ws.sentJSONObjects().isEmpty)
+
+        // Once user finishes speaking and main session is idle, report flushes cleanly.
+        ctrl.isUserSpeaking = false
+        ctrl.flushHelperReportsIfIdle()
+        let flushed = await waitUntil(2) { !ws.sentJSONObjects().isEmpty }
+        XCTAssertTrue(flushed)
+        XCTAssertTrue(ctrl.pendingHelperReports.isEmpty)
+    }
 }

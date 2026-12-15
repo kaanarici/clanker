@@ -280,7 +280,7 @@ public enum CommandKind: String, Codable, Sendable, CaseIterable {
     // Interactive floating glass widgets
     case showWidget, dismissWidget
     // Multi-cursor helper orchestration
-    case spawnHelper, stopHelper
+    case spawnHelper, stopHelper, steerHelper
     // Pointer and keyboard actions through computah
     case move, click, doubleClick, rightClick, drag, scroll, text, hotkey
     // Session control
@@ -289,7 +289,7 @@ public enum CommandKind: String, Codable, Sendable, CaseIterable {
     public var isAnnotationOnly: Bool {
         switch self {
         case .ink, .circle, .polyline, .label, .platter, .frost, .eraseInk, .clearAnnotations,
-             .showWidget, .dismissWidget, .spawnHelper, .stopHelper, .wait, .task:
+             .showWidget, .dismissWidget, .spawnHelper, .stopHelper, .steerHelper, .wait, .task:
             return true
         default:
             return false
@@ -741,6 +741,8 @@ public struct CompanionPreferences: Equatable, Codable, Sendable {
     public var endOfSpeechSilenceMS: Int = VoiceActivityMeter.defaultEndSilenceMS
     /// Longer silence used while the live transcript ends mid-phrase ("open the", "and").
     public var endOfSpeechHoldMS: Int = VoiceActivityMeter.defaultHoldSilenceMS
+    /// Optional parallel helper agents (off by default; enable in Settings).
+    public var enableHelpers: Bool = false
 
     public init() {}
 }
