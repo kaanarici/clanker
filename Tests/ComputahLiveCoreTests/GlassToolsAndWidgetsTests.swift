@@ -123,6 +123,50 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         XCTAssertTrue(ctrl.activeWidgets.isEmpty)
     }
 
+    // MARK: - Native SwiftUI Widget Blocks & Expression Engine
+
+    func testWidgetExpressionEvaluatesCompoundGrowthFormula() {
+        let env: [String: Double] = ["monthly": 500, "rate": 7, "x": 20]
+        let balance = WidgetExpression.evaluate("monthly * 12 * ((pow(1 + rate / 100, x) - 1) / (rate / 100))", env: env)
+        XCTAssertNotNil(balance)
+        XCTAssertGreaterThan(balance ?? 0, 200_000)
+        XCTAssertEqual(WidgetExpression.format(500, style: "currency"), "$500")
+        XCTAssertEqual(WidgetExpression.format(7.0, style: "percent"), "7.0%")
+        XCTAssertEqual(WidgetExpression.format(142_000, style: "currency_delta"), "+$142k")
+    }
+
+    @MainActor
+    func testShowWidgetStreamsNativeSwiftUIBlocksIncrementally() async {
+        let ws = MockLiveWebSocketTransport()
+        let adapter = OpenAIResponsesWebSocketAdapter(
+            configuration: .preferredTerraFast,
+            runtimeAPIKey: "sk-test-fake",
+            transport: ws
+        )
+        let ctrl = LiveCompanionController(modelAdapter: adapter)
+        ctrl.publishFreshFixtureObservation()
+
+        await startTask(ctrl, "make a native compound growth calculator", on: ws)
+        ws.pushIncoming(#"{"type":"response.created","response":{"id":"resp_nb1"}}"#)
+        ws.pushIncoming(#"{"type":"response.output_item.added","item":{"id":"item_nb1","type":"function_call","call_id":"call_nb1","name":"show_widget"}}"#)
+        // First block completes while the rest of the JSON is still streaming
+        ws.pushIncoming(#"{"type":"response.function_call_arguments.delta","item_id":"item_nb1","delta":"{\"id\":\"native-calc\",\"title\":\"Compound Growth\",\"x\":0.5,\"y\":0.5,\"blocks\":[{\"kind\":\"metric\",\"label\":\"20-Year Balance\",\"expr\":\"monthly * 240\",\"format\":\"currency\"},{\"kind\":\"slid"}"#)
+
+        let streamedOneBlock = await waitUntil(3) {
+            ctrl.activeWidgets.first?.phase == .building && ctrl.activeWidgets.first?.blocks.count == 1
+        }
+        XCTAssertTrue(streamedOneBlock, "Expected first native SwiftUI block to appear while streaming")
+
+        // Complete payload arrives with slider + chart + toggle
+        ws.pushIncoming(#"{"type":"response.function_call_arguments.done","item_id":"item_nb1","arguments":"{\"id\":\"native-calc\",\"title\":\"Compound Growth\",\"x\":0.5,\"y\":0.5,\"width\":410,\"height\":360,\"blocks\":[{\"kind\":\"metric\",\"label\":\"20-Year Balance\",\"expr\":\"monthly * 12 * ((pow(1 + rate / 100, 20) - 1) / (rate / 100))\",\"format\":\"currency\"},{\"kind\":\"chart\",\"style\":\"area\",\"formula\":{\"min_x\":0,\"max_x\":20,\"steps\":20,\"expr\":\"monthly * 12 * ((pow(1 + rate / 100, x) - 1) / (rate / 100))\",\"baseline_expr\":\"monthly * 12 * x\"}},{\"kind\":\"slider\",\"id\":\"monthly\",\"label\":\"Monthly deposit\",\"min\":100,\"max\":2000,\"step\":50,\"value\":500,\"format\":\"currency\"},{\"kind\":\"slider\",\"id\":\"rate\",\"label\":\"Annual return\",\"min\":2,\"max\":12,\"step\":0.5,\"value\":7,\"format\":\"percent\"}]}"}"#)
+        ws.pushIncoming(#"{"type":"response.completed","response":{"id":"resp_nb1"}}"#)
+
+        let ready = await waitUntil(3) {
+            ctrl.activeWidgets.first?.phase == .ready && ctrl.activeWidgets.first?.blocks.count == 4
+        }
+        XCTAssertTrue(ready)
+    }
+
     // MARK: - Multi-Cursor Helpers & Foreground Arbitrator
 
     @MainActor

@@ -700,7 +700,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
     To open something that is visible on screen (a link, result, button or tab), click it. Type only into fields.
     Write a label only when the user asks for something written or drawn, when you must ask the user something, or when you can't do what was asked. Never narrate progress and never label routine steps. To answer a question about the screen, write one short label near the thing it is about, with nothing behind it.
     Draw a panel, a rect or a filled shape only when the user asks for one; never put one behind a label otherwise. Clear your labels and drawings (by id, from the desk map) once they have served their purpose, and keep what the user wants kept.
-    One ink call takes many strokes. Give a drawing an id when you may change it later (a score, a counter, a checklist). To change it, send it again with that id and only what changes: it is edited in place and stays put unless you give points. Set width for thick lines. Use ink shape "frost" with [[x1,y1],[x2,y2]] to spotlight a target; use show_widget for interactive HTML/SVG demos (style with --cl-accent/--cl-ink/--cl-surface, no external URLs); use spawn_helper for an independent parallel task.
+    One ink call takes many strokes. Give a drawing an id when you may change it later (a score, a counter, a checklist). To change it, send it again with that id and only what changes: it is edited in place and stays put unless you give points. Set width for thick lines. Use ink shape "frost" with [[x1,y1],[x2,y2]] to spotlight a target; use show_widget with native SwiftUI blocks (metric, chart, slider, toggle, picker, checklist, actions, or html for custom SVG) for interactive visuals; use spawn_helper for an independent parallel task.
     For a task of more than a step or two, first set a short title for it.
     Call wait when something is loading.
     Before anything destructive or external (send, post, delete, buy, publish, transfer), call confirm on its own with a short label.
@@ -793,13 +793,14 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
             tool(.wait, "Wait, then get a fresh screenshot.", ["seconds": num], required: ["seconds"]),
             tool(.status, "Set the short task title shown to the user, e.g. Play 2048.", ["title": str], required: ["title"]),
             tool(.open, "Open an app, or switch to it if it is already running, and bring it to the front on whatever display and Space it is on.", ["app": ["type": "string", "description": "App name as listed under Running apps, or any installed app"]], required: ["app"]),
-            tool(.showWidget, "Render a self-contained interactive HTML/CSS/SVG/JS widget in a floating glass card on screen (sliders, charts, diagrams, calculators, interactive demos). Never uses external URLs; style with CSS vars --cl-accent, --cl-ink, --cl-muted, --cl-surface, --cl-border.", xy.merging([
+            tool(.showWidget, "Show an interactive Liquid Glass card on screen using native macOS SwiftUI blocks (preferred: metric, chart, slider, toggle, picker, checklist, text, actions) or an optional self-contained html/SVG block for custom draggable graphics. Sliders and toggles expose their id as variables for metric expr and chart formula.", xy.merging([
                 "id": ["type": "string", "description": "optional stable id to update an existing widget in place"],
                 "title": ["type": "string", "description": "short title shown in the glass header"],
-                "html": ["type": "string", "description": "self-contained HTML/CSS/SVG/JS snippet"],
-                "width": ["type": "number", "description": "card width in points (240..720, default 380)"],
-                "height": ["type": "number", "description": "card height in points (150..580, default 280)"]
-            ]) { $1 }, required: ["title", "html", "x", "y"]),
+                "blocks": ["type": "array", "description": "native SwiftUI blocks rendered live as they stream", "items": ["type": "object", "additionalProperties": true]],
+                "html": ["type": "string", "description": "optional self-contained HTML/SVG/JS fallback when blocks alone aren't enough"],
+                "width": ["type": "number", "description": "card width in points (240..720, default 390)"],
+                "height": ["type": "number", "description": "card height in points (150..600, default 300)"]
+            ]) { $1 }, required: ["title", "x", "y"]),
             tool(.dismissWidget, "Close an on-screen interactive widget by id.", ["id": str], required: ["id"])
         ]
         if includeHelpers {
@@ -1637,15 +1638,20 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
                 call.emittedText = text.value.count
                 return [update(call, .delta, payload: CommandPayload(text: fresh, beginsTyping: true))]
             case .showWidget:
-                // Stream the frosted glass placeholder card as soon as title/position arrive — never raw HTML.
-                guard call.emittedPoints == 0 else { return [] }
+                // Stream the glass card + each completed native SwiftUI block as it arrives — never raw HTML/JSON.
                 let title = PartialToolArgumentExtractor.extractPartialString(named: "title", from: call.args)?.value
+                let rawBlocks = PartialToolArgumentExtractor.extractCompletedObjects(named: "blocks", from: call.args)
+                let parsedBlocks = rawBlocks.compactMap(WidgetBlock.decode(from:))
+                let hasNewTitle = call.emittedPoints == 0 && (title?.isEmpty == false)
+                let hasNewBlocks = parsedBlocks.count > call.emittedStrokes
+                guard hasNewTitle || hasNewBlocks else { return [] }
                 let x = PartialToolArgumentExtractor.extractNumber(named: "x", from: call.args)
                 let y = PartialToolArgumentExtractor.extractNumber(named: "y", from: call.args)
-                guard let title, !title.isEmpty else { return [] }
                 call.emittedPoints = 1
+                call.emittedStrokes = parsedBlocks.count
                 var p = CommandPayload(points: (x != nil && y != nil) ? [CGPoint(x: x!, y: y!)] : [CGPoint(x: 0.5, y: 0.5)])
                 p.widgetTitle = title
+                if !parsedBlocks.isEmpty { p.widgetBlocks = parsedBlocks }
                 p.drawingID = PartialToolArgumentExtractor.extractPartialString(named: "id", from: call.args)?.value
                 if let w = PartialToolArgumentExtractor.extractNumber(named: "width", from: call.args),
                    let h = PartialToolArgumentExtractor.extractNumber(named: "height", from: call.args) {
@@ -1754,6 +1760,9 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
             case .showWidget:
                 p.drawingID = str("id")
                 p.widgetTitle = str("title") ?? "Interactive view"
+                let rawBlocks = (args["blocks"] as? [[String: Any]]) ?? []
+                let decodedBlocks = rawBlocks.compactMap(WidgetBlock.decode(from:))
+                if !decodedBlocks.isEmpty { p.widgetBlocks = decodedBlocks }
                 p.widgetHTML = args["html"] as? String ?? ""
                 if let w = num("width"), let h = num("height") {
                     p.widgetSize = CGSize(width: w, height: h)

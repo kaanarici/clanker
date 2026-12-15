@@ -21,14 +21,17 @@ extension LiveCompanionController {
             return CGPoint(x: b.midX, y: b.midY)
         }()
         let size = OverlayWidgetState.clampedSize(cmd.payload.widgetSize ?? OverlayWidgetState.defaultSize)
+        let streamedBlocks = cmd.payload.widgetBlocks ?? []
         if let idx = activeWidgets.firstIndex(where: { $0.id == widgetID }) {
             activeWidgets[idx].title = title.isEmpty ? activeWidgets[idx].title : title
+            if !streamedBlocks.isEmpty { activeWidgets[idx].blocks = streamedBlocks }
             activeWidgets[idx].anchorCG = anchorCG
             if cmd.payload.widgetSize != nil { activeWidgets[idx].size = size }
         } else {
             activeWidgets.append(OverlayWidgetState(
                 id: widgetID,
                 title: title.isEmpty ? "Building visual" : title,
+                blocks: streamedBlocks,
                 html: "",
                 anchorCG: anchorCG,
                 size: size,
@@ -47,6 +50,7 @@ extension LiveCompanionController {
     ) -> String {
         let widgetID = cmd.payload.drawingID ?? "widget-\(cmd.commandID)"
         let title = (cmd.payload.widgetTitle ?? "Interactive view").trimmingCharacters(in: .whitespacesAndNewlines)
+        let blocks = cmd.payload.widgetBlocks ?? []
         let html = cmd.payload.widgetHTML ?? ""
         let anchorCG: CGPoint = {
             if let pt = cmd.points.first {
@@ -62,6 +66,7 @@ extension LiveCompanionController {
 
         if let idx = activeWidgets.firstIndex(where: { $0.id == widgetID }) {
             activeWidgets[idx].title = title.isEmpty ? activeWidgets[idx].title : title
+            activeWidgets[idx].blocks = blocks
             activeWidgets[idx].html = html
             activeWidgets[idx].anchorCG = anchorCG
             if cmd.payload.widgetSize != nil { activeWidgets[idx].size = size }
@@ -73,6 +78,7 @@ extension LiveCompanionController {
             activeWidgets.append(OverlayWidgetState(
                 id: widgetID,
                 title: title.isEmpty ? "Interactive view" : title,
+                blocks: blocks,
                 html: html,
                 anchorCG: anchorCG,
                 size: size,
@@ -91,7 +97,8 @@ extension LiveCompanionController {
     public func presentWidget(
         id: String = UUID().uuidString,
         title: String,
-        html: String,
+        blocks: [WidgetBlock] = [],
+        html: String = "",
         anchorCG: CGPoint,
         size: CGSize = OverlayWidgetState.defaultSize,
         phase: WidgetPhase = .ready,
@@ -102,6 +109,7 @@ extension LiveCompanionController {
         let widget = OverlayWidgetState(
             id: id,
             title: title,
+            blocks: blocks,
             html: html,
             anchorCG: anchorCG,
             size: size,

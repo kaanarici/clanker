@@ -378,6 +378,7 @@ public struct CommandPayload: Equatable, Codable, Sendable {
     public var targetRect: CGRect? = nil
     /// Interactive glass widget fields (`show_widget` / `dismiss_widget`).
     public var widgetTitle: String? = nil
+    public var widgetBlocks: [WidgetBlock]? = nil
     public var widgetHTML: String? = nil
     public var widgetSize: CGSize? = nil
     /// Multi-cursor helper orchestration fields (`spawn_helper` / `stop_helper`).
