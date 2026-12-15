@@ -1,8 +1,82 @@
+<div align="center">
+
+<img src="docs/images/icon.png" width="128" alt="Computah Live icon">
+
 # Computah Live
 
-Computah Live is a Mac app you talk or type to. It looks at your screen, points and draws on it, and clicks and types for you while you watch. Move your mouse or press Esc and it gets out of your way.
+**Talk to your Mac. It sees your screen, points, draws, and clicks and types for you while you watch.**
 
-> Early software. It works on one Mac at a time, on macOS 26 or later.
+[![CI](https://github.com/kaanarici/computah-live/actions/workflows/ci.yml/badge.svg)](https://github.com/kaanarici/computah-live/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![macOS 26+](https://img.shields.io/badge/macOS-26%2B-black.svg)
+![Status: early](https://img.shields.io/badge/Status-early-yellow.svg)
+
+<img src="docs/images/hero.png" width="760" alt="The agent circles a spot, writes a label and draws an arrow on the screen">
+
+</div>
+
+## What this is
+
+Computah Live is an open-source attempt to recreate **Skydive**, OpenAI's screen companion in the ChatGPT app, using only the public OpenAI API.
+
+It is **not** reverse-engineered. It uses none of Skydive's code, assets or model. Skydive runs on its own model, built on GPT-6.1 Terra for this one job, and it is much faster than anything you can call through the API today. Computah Live gets as close as it can with parts anyone can use:
+
+- **Ears:** GPT-Live-Transcribe turns your voice into text as you speak. An optional native mode streams your audio straight to `gpt-realtime-2.1` instead.
+- **Brain:** GPT-6.1 Terra, over one persistent Responses API WebSocket, on the Fast tier. Each step it gets a screenshot plus a short map of your displays and windows, and answers with tool calls.
+- **Hands:** [computah](https://github.com/kaanarici/computah), a native computer-use driver. It clicks and types into the right window through macOS Accessibility, usually in the background, without taking over your mouse.
+
+So it is screenshots in, actions out, with a real driver doing the acting instead of synthetic mouse moves.
+
+## How it works
+
+```mermaid
+flowchart LR
+    you(("You")) -- voice or text --> ears["GPT-Live-Transcribe<br/>speech to text"]
+    ears --> brain["GPT-6.1 Terra<br/>Responses API, Fast tier"]
+    screen["Screenshot + desk map<br/>displays, windows, focus"] --> brain
+    brain -- "tool calls: click, type, key,<br/>scroll, drag, open, look" --> hands["computah driver<br/>Accessibility, background input"]
+    brain -- "ink, labels, confirm" --> overlay["Overlay<br/>cursor, drawings, labels"]
+    hands --> apps["Your apps"]
+    apps --> screen
+```
+
+1. You speak or type. The screenshot is sent while you are still talking, so the model already has it when your words arrive.
+2. Terra replies with tool calls. Clicks, typing and keys go to computah; drawings and labels go to the overlay.
+3. After each action the app takes a fresh screenshot and sends the result back, until the task is done or you stop it.
+
+In our logs, the time from the end of your sentence to the first action is about two seconds. Most of that is the model.
+
+## Built on computah
+
+The hands are [computah](https://github.com/kaanarici/computah), a small Rust driver for native desktop apps. Computah Live ships a copy of it in [`driver/`](driver/) and runs it as a helper process.
+
+- **Background-first:** it acts on a specific window through Accessibility, so your mouse and keyboard stay yours. It briefly takes the foreground only for system shortcuts like `cmd+space`.
+- **Checks before acting:** every action targets a fresh snapshot. If the window moved or the element is gone, the action is refused instead of landing somewhere else.
+- **Safety floor:** password managers, login and lock screens, system permission prompts and password fields are refused by the driver itself, whatever the model asks for.
+- **Every monitor and desktop:** it works across several displays, including rotated ones and displays with negative coordinates. Reaching a window you swiped away to another desktop is in early testing.
+
+## A look around
+
+| | |
+| --- | --- |
+| <img src="docs/images/composer-thinking.png" alt="The composer while thinking"><br/>**Composer.** Type or talk. While it works, it folds into an orb with a short status line. | <img src="docs/images/composer-listening.png" alt="The composer while listening"><br/>**Listening.** Voice is on; it starts as soon as you stop speaking. |
+| <img src="docs/images/orb.png" alt="The frosted glass orb at several sizes"><br/>**The orb.** Frosted glass that reacts gently to your voice. | <img src="docs/images/cursor-hop.png" alt="The agent cursor fading from one display to another"><br/>**Its own cursor.** It flies on one screen and fades across to another. Your real pointer never moves. |
+
+**Labels and drawings.** It can circle, underline, highlight, draw arrows and panels, and write labels in three styles. It can also change a label in place: recolour it, resize it or rewrite it.
+
+<img src="docs/images/drawing-kit.png" alt="Highlights, shapes, labels in several sizes and fonts, and a panel">
+
+<img src="docs/images/label-styles.png" alt="Light, dark and plain label styles on light and dark backgrounds">
+
+<img src="docs/images/label-restyle.png" alt="A label recoloured in place, then made bigger in place">
+
+**It asks first.** Before it sends, posts, deletes or buys anything, a confirm pill appears next to the button. Press Tab, click or say "yes".
+
+<img src="docs/images/confirm.png" alt="The Tab to confirm pill in its states">
+
+| | |
+| --- | --- |
+| <img src="docs/images/issues.png" alt="Banners for offline, reconnecting, key, limit and permission problems"><br/>**Problems in plain words.** Offline, a slow connection, a rejected key, your spending limit, or a permission switched off. Each has one button that fixes it. | <img src="docs/images/onboarding-permissions.png" alt="The permissions step of onboarding"><br/>**Setup in a minute.** Each permission ticks the moment you grant it.<br/><br/><img src="docs/images/dock-states.png" alt="The Dock icon in each state and icon style"><br/>**Dock icon.** It shows when the orb is out or a task is running, in every icon style. |
 
 ## What you need
 
