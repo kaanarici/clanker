@@ -416,9 +416,9 @@ public enum LiveDesignShots {
             let tile: CGFloat = 64
             let start = CGPoint(x: 690, y: canvas.height - 14 - tile / 2)
             let end = CGPoint(x: canvas.width / 2, y: 40 + 18 + 29)
-            let control = CGPoint(x: start.x + (end.x - start.x) * 0.1, y: start.y + (end.y - start.y) * 0.78)
+            let control = DockGeometry.control(from: start, to: end, edge: .bottom)
             let s0 = tile * EmptyDockIconArt.orbFraction / 58
-            let ghosts: [CGFloat] = [0.03, 0.1, 0.2, 0.34, 0.5, 0.66, 0.8, 0.9]
+            let ghosts: [CGFloat] = [ComposerPanelController.popOut, 0.2, 0.34, 0.5, 0.64, 0.76, 0.86]
             let view = ZStack(alignment: .topLeading) {
                 wallpaper
                 // The Dock: a glass shelf of tiles, ours empty now that the orb is out.

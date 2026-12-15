@@ -275,8 +275,20 @@ public final class ComposerPanelController: NSObject {
         }
         isOpen = true
         panel.allowKeyFocus = true
-        animate(to: 1, response: 0.42, dampingFraction: 0.78)
+        // Out of the Dock it pops just clear of the tile and hangs there for a beat, then launches.
+        if flight.progress < 0.02, resolvedDock != nil, !reduceMotion {
+            animate(to: Self.popOut, response: 0.16, dampingFraction: 0.9)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                guard let self, self.isOpen, self.target == Self.popOut, !self.dragging else { return }
+                self.animate(to: 1, response: 0.42, dampingFraction: 0.82)
+            }
+        } else {
+            animate(to: 1, response: 0.42, dampingFraction: 0.82)
+        }
     }
+
+    /// How far along the path the orb pops before it launches: just clear of the Dock tile.
+    static let popOut: CGFloat = 0.08
 
     /// Keeps the cursor's home (the orb's centre, in global CG points) current. Before the first task
     /// the cursor is parked there, invisible, so its first flight starts from the orb.
@@ -604,8 +616,9 @@ enum DockGeometry {
     /// The bend of the flight: out of the Dock's edge first, then across.
     static func control(from start: CGPoint, to end: CGPoint, edge: Edge) -> CGPoint {
         switch edge {
-        case .bottom: return CGPoint(x: start.x + (end.x - start.x) * 0.1, y: start.y + (end.y - start.y) * 0.78)
-        case .left, .right: return CGPoint(x: start.x + (end.x - start.x) * 0.78, y: start.y + (end.y - start.y) * 0.1)
+        // A gentle lean, not a hook: it leaves out of the Dock's edge and heads almost straight for its spot.
+        case .bottom: return CGPoint(x: start.x + (end.x - start.x) * 0.3, y: start.y + (end.y - start.y) * 0.6)
+        case .left, .right: return CGPoint(x: start.x + (end.x - start.x) * 0.6, y: start.y + (end.y - start.y) * 0.3)
         }
     }
 
@@ -765,7 +778,7 @@ public struct ComposerDockView: View {
                         .zIndex(1)
                     if mode == .expanded {
                         composerCapsule
-                            .modifier(Emerge(scale: 0.85 + 0.15 * pillArrival, blur: 6 * (1 - pillArrival),
+                            .modifier(Emerge(scale: 0.7 + 0.3 * pillArrival, blur: 6 * (1 - pillArrival),
                                              offsetY: -14 * (1 - pillArrival), anchor: .top, opacity: Double(pillArrival)))
                             .transition(.asymmetric(
                                 insertion: .modifier(active: Emerge(scale: 0.85, blur: 6, offsetY: -14, anchor: .top), identity: Emerge.identity)
@@ -778,7 +791,7 @@ public struct ComposerDockView: View {
                         dockedPill
                             // Only once the orb has arrived does the pill slide out from under it;
                             // closing, it tucks away first and the orb flies back alone.
-                            .modifier(Emerge(scale: 0.85 + 0.15 * pillArrival, blur: 6 * (1 - pillArrival),
+                            .modifier(Emerge(scale: 0.7 + 0.3 * pillArrival, blur: 6 * (1 - pillArrival),
                                              offsetY: -14 * (1 - pillArrival), anchor: .top, opacity: Double(pillArrival)))
                             // The pill slides out from under the orb a beat later, coming into focus.
                             .transition(.asymmetric(
@@ -885,9 +898,10 @@ public struct ComposerDockView: View {
         return (s0 + (1 - s0) * swell) * (1 + min(0.06, max(0, p - 1)))
     }
 
-    /// 0 until the orb is nearly home, then eases to 1; drives the pill or field sliding out from under it.
+    /// 0 for most of the flight, then eases to 1 while the orb is still slowing into its spot, so the
+    /// pill or field grows out from under it as it arrives rather than after.
     private var pillArrival: CGFloat {
-        let t = min(1, max(0, (flight.progress - 0.85) / 0.15))
+        let t = min(1, max(0, (flight.progress - 0.68) / 0.32))
         return t * t * (3 - 2 * t)
     }
 
