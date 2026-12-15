@@ -717,6 +717,46 @@ public enum LiveDesignShots {
                 try await strip("task_end", f, size: wide.size, orb: CGPoint(x: 40, y: 30))
             }
         }
+        // Glass tool prototypes, as filmstrips (two columns, read left to right, top to bottom).
+        do {
+            func grid<V: View>(_ name: String, _ times: [Double], _ frame: @escaping (Double) -> V) throws {
+                let size = ProtoScene<EmptyView>.size
+                let board = VStack(spacing: 6) {
+                    ForEach(0..<(times.count + 1) / 2, id: \.self) { r in
+                        HStack(spacing: 6) {
+                            ForEach(0..<2, id: \.self) { c in
+                                let i = r * 2 + c
+                                if i < times.count {
+                                    frame(times[i]).frame(width: size.width, height: size.height)
+                                        .overlay(alignment: .topLeading) {
+                                            Text(String(format: "%.0f%%", times[i] * 100)).font(.system(size: 10, weight: .medium).monospacedDigit())
+                                                .foregroundStyle(.black.opacity(0.4)).padding(6)
+                                        }
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(6).background(Color(white: 0.5))
+                let rows = CGFloat((times.count + 1) / 2)
+                let url = dir.appendingPathComponent("proto_\(name).png")
+                try LiveSnapshotRenderer.renderPNG(board, size: CGSize(width: size.width * 2 + 18, height: size.height * rows + 6 * (rows + 1)), to: url)
+                urls.append(url)
+            }
+            let pass = ProtoScene<EmptyView>.inScene(ProtoAppWindow.passRow)
+            let button = ProtoScene<EmptyView>.inScene(ProtoAppWindow.checkIn)
+            try grid("frost", [0, 0.2, 0.4, 0.65, 1, 1]) { t in ProtoFrost(t: t, target: pass) }
+            try grid("glass_label", [0.05, 0.2, 0.38, 0.52, 0.7, 1]) { t in
+                ProtoScene { ProtoGlassLabel(t: t, target: CGPoint(x: pass.minX + 150, y: pass.midY), text: "Your pass is here") }
+            }
+            try grid("pressed_well", [0.1, 0.35, 0.58, 0.66, 0.8, 1]) { t in ProtoScene { ProtoPressedWell(t: t, button: button) } }
+            try grid("shards", [0.04, 0.16, 0.3, 0.48, 0.7, 1]) { t in
+                ProtoScene {
+                    ProtoShard(t: t, orb: CGPoint(x: 320, y: 30), destination: CGPoint(x: pass.minX + 40, y: pass.midY),
+                               name: "Flights", hue: .degrees(-48), tag: Color(red: 0.09, green: 0.6, blue: 0.64))
+                }
+            }
+        }
         // Agent cursor close-up: rest, moving, pressed with its click pulse, on light and dark.
         do {
             let states: [(String, CursorState, Double?)] = [
