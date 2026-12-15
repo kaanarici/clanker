@@ -304,7 +304,8 @@ enum LabelPen {
                 var curve = Path()
                 curve.move(to: target)
                 curve.addQuadCurve(to: attach, control: CGPoint(x: target.x, y: attach.y))
-                let dotR: CGFloat = 3.5 * CGFloat(min(1, tetherProgress * 3))
+                // A hollow glass ring, not a filled dot, so the target's own text reads through it.
+                let dotR: CGFloat = 4.5 * CGFloat(min(1, tetherProgress * 3))
                 let dot = Path(ellipseIn: CGRect(x: target.x - dotR, y: target.y - dotR, width: dotR * 2, height: dotR * 2))
                 context.drawLayer { tLayer in
                     tLayer.opacity = Double(label.opacity) * (1 - collapse)
@@ -314,10 +315,10 @@ enum LabelPen {
                     tLayer.stroke(curve.trimmedPath(from: 0, to: tetherProgress), with: .color(accent),
                                   style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
                     tLayer.drawLayer { d in
-                        d.addFilter(.shadow(color: accent.opacity(0.55), radius: 4))
-                        d.fill(dot, with: .color(accent))
+                        d.addFilter(.shadow(color: accent.opacity(0.55), radius: 3))
+                        d.stroke(dot, with: .color(.white.opacity(0.9)), lineWidth: 3.5)
                     }
-                    tLayer.stroke(dot, with: .color(.white.opacity(0.95)), lineWidth: 1.5)
+                    tLayer.stroke(dot, with: .color(accent), lineWidth: 1.75)
                 }
             }
         }

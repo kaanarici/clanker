@@ -21,6 +21,15 @@ extension LiveDesignShots {
             frost.stepRenderClock(nowSec: t0 + 1)
             urls.append(try await stage(overlay: overlay(frost), dark: dark, name: "frost_\(suffix)", in: dir))
 
+            // Main and a helper at once: only the main agent fogs; the helper's spotlight is its rim.
+            let together = LiveCompanionController(deltaIntervalMS: 0)
+            let tt = LiveClock.monotonicSeconds()
+            together.overlayEngine.upsertFrost(id: "f", targetRectCG: postButton, nowSec: tt)
+            together.overlayEngine.upsertFrost(id: "h", targetRectCG: CGRect(x: 44, y: 76, width: 220, height: 28),
+                                               ownerID: "h1", accentColor: .teal, nowSec: tt)
+            together.stepRenderClock(nowSec: tt + 1)
+            urls.append(try await stage(overlay: overlay(together), dark: dark, name: "frost_helper_\(suffix)", in: dir))
+
             let labels = LiveCompanionController(deltaIntervalMS: 0)
             let t1 = LiveClock.monotonicSeconds()
             let post = CGPoint(x: postButton.midX, y: postButton.midY)

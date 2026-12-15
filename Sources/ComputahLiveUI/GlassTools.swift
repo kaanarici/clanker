@@ -20,6 +20,8 @@ public extension AgentColor {
 /// Renders active frost spotlights: the rest of the display frosts over with real macOS
 /// behind-window blur (`NSVisualEffectView` with an inverted cutout mask) plus a pearl veil,
 /// while each target rect irises into crystal clarity with a luminous glass rim.
+/// Only the main agent fogs the screen: the user's attention is its to direct. A helper's
+/// spotlight is just its tinted rim, so it never blurs what the main agent is showing.
 struct FrostSpotlightLayer: View {
     let frosts: [FrostSpotlightState]
     let stageOriginCG: CGPoint
@@ -34,7 +36,7 @@ struct FrostSpotlightLayer: View {
             let displayRect = CGRect(origin: stageOriginCG, size: size)
             let visible = frosts.filter { displayRect.intersects($0.targetRectCG) }
             if !visible.isEmpty {
-                let holes = visible.map { f -> (rect: CGRect, radius: CGFloat, progress: Double, color: AgentColor) in
+                let holes = visible.map { f -> (rect: CGRect, radius: CGFloat, progress: Double, color: AgentColor, fogs: Bool) in
                     let e = f.irisProgress(at: timestampSec, reduceMotion: reduceMotion)
                     let local = CGRect(
                         x: f.targetRectCG.minX - stageOriginCG.x,
@@ -42,22 +44,28 @@ struct FrostSpotlightLayer: View {
                         width: f.targetRectCG.width,
                         height: f.targetRectCG.height
                     )
-                    let full = CGRect(origin: .zero, size: size).insetBy(dx: -40, dy: -40)
+                    let fogs = f.ownerID == nil
+                    // Main irises in from the whole display; a helper's rim settles in from just outside.
+                    let full = fogs ? CGRect(origin: .zero, size: size).insetBy(dx: -40, dy: -40) : local.insetBy(dx: -28, dy: -28)
+                    let target = local.insetBy(dx: -8, dy: -8)
                     let hole = CGRect(
-                        x: full.minX + (local.minX - 10 - full.minX) * e,
-                        y: full.minY + (local.minY - 10 - full.minY) * e,
-                        width: max(8, full.width + (local.width + 20 - full.width) * e),
-                        height: max(8, full.height + (local.height + 20 - full.height) * e)
+                        x: full.minX + (target.minX - full.minX) * e,
+                        y: full.minY + (target.minY - full.minY) * e,
+                        width: max(8, full.width + (target.width - full.width) * e),
+                        height: max(8, full.height + (target.height - full.height) * e)
                     )
-                    return (hole, CGFloat(16 * e + 2), e, f.accentColor)
+                    // Concentric with the target: a pill stays a pill, a panel gets a soft corner.
+                    let radius = min(hole.height / 2, hole.width / 2, 24) * CGFloat(0.4 + 0.6 * e)
+                    return (hole, radius, e, f.accentColor, fogs)
                 }
-                let maxE = holes.map(\.progress).max() ?? 0
+                let fogHoles = holes.filter(\.fogs)
+                let maxE = fogHoles.map(\.progress).max() ?? 0
                 let dark = colorScheme == .dark
 
                 ZStack(alignment: .topLeading) {
-                    if !staticRender {
+                    if !staticRender, !fogHoles.isEmpty {
                         BehindWindowFrostBackdrop(
-                            holes: holes.map { ($0.rect, $0.radius) },
+                            holes: fogHoles.map { ($0.rect, $0.radius) },
                             opacity: maxE
                         )
                     }
@@ -72,7 +80,7 @@ struct FrostSpotlightLayer: View {
                         ctx.drawLayer { layer in
                             layer.fill(Path(CGRect(origin: .zero, size: canvasSize)), with: .color(veil))
                             layer.blendMode = .destinationOut
-                            for h in holes {
+                            for h in fogHoles {
                                 layer.fill(
                                     Path(roundedRect: h.rect, cornerRadius: h.radius, style: .continuous),
                                     with: .color(.black)
@@ -81,22 +89,22 @@ struct FrostSpotlightLayer: View {
                         }
                     }
 
-                    // Glass rim around each clear aperture: a specular top edge fading into the accent,
-                    // a soft accent bloom outside it, and a dark hairline so it reads on white apps too.
+                    // Glass rim around each clear aperture: one even accent line with a specular top
+                    // hairline, a soft accent bloom, and a faint dark hairline so it reads on white apps.
                     ForEach(Array(holes.enumerated()), id: \.offset) { _, h in
                         let accent = h.color.swiftUIColor
                         let shape = RoundedRectangle(cornerRadius: h.radius, style: .continuous)
                         ZStack {
-                            shape.stroke(.black.opacity(dark ? 0.45 : 0.14), lineWidth: 3)
-                            shape.strokeBorder(
-                                LinearGradient(colors: [.white, .white.opacity(0.75), accent.opacity(0.9)],
-                                               startPoint: .top, endPoint: .bottom),
-                                lineWidth: 1.75
+                            shape.stroke(.black.opacity(dark ? 0.35 : 0.08), lineWidth: 2.5)
+                            shape.strokeBorder(accent.opacity(h.fogs ? 0.75 : 0.95), lineWidth: h.fogs ? 1.5 : 2)
+                            shape.inset(by: 1.5).strokeBorder(
+                                LinearGradient(colors: [.white.opacity(dark ? 0.55 : 0.9), .white.opacity(0)],
+                                               startPoint: .top, endPoint: .center),
+                                lineWidth: 1
                             )
                         }
                         .frame(width: h.rect.width, height: h.rect.height)
-                        .shadow(color: accent.opacity(0.45 * h.progress), radius: 12)
-                        .shadow(color: .black.opacity(0.22 * h.progress), radius: 18, y: 8)
+                        .shadow(color: accent.opacity((h.fogs ? 0.35 : 0.5) * h.progress), radius: h.fogs ? 14 : 10)
                         .offset(x: h.rect.minX, y: h.rect.minY)
                         .opacity(h.progress)
                     }
