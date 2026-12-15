@@ -1227,28 +1227,44 @@ public final class LiveCompanionController: ObservableObject {
                 try? await Task.sleep(nanoseconds: 50_000_000)
             }
             var raised = false
+            var openedWindow: ComputahWindowInfo?
             if let window, isCurrent(epoch) {
-                if let obs = try? await observeWindow(window, client: client), let lease = obs.leaseID,
-                   let fg = try? await client.foreground(leaseID: lease, windowID: window.windowID, reason: "open_app", maxDurationMS: 2_000) {
+                let alreadyFrontOnScreen = actionable(window)
+                    && (systemFocusedPID?() == pid || NSWorkspace.shared.frontmostApplication?.processIdentifier == pid_t(pid))
+                if alreadyFrontOnScreen {
+                    raised = true
+                    openedWindow = window
+                } else if let obs = try? await observeWindow(window, client: client), let lease = obs.leaseID,
+                          let fg = try? await client.foreground(leaseID: lease, windowID: window.windowID, reason: "open_app", maxDurationMS: 2_000) {
                     _ = try? await client.endForeground(leaseID: lease, foregroundID: fg.foregroundID, reason: "open_app_done")
                     raised = true
                 } else {
                     // macOS `NSRunningApplication.activate()` already switches Spaces natively; if the app is
                     // frontmost or its window is now on-screen, succeed without burning retries.
-                    try? await Task.sleep(nanoseconds: 120_000_000)
+                    try? await Task.sleep(nanoseconds: 100_000_000)
                     let refreshedWindows = (try? await client.listWindows()) ?? []
                     let onScreenNow = refreshedWindows.first { $0.pid == pid && actionable($0) && $0.layer == 0 }
                     let isFront = systemFocusedPID?() == pid
                         || NSWorkspace.shared.frontmostApplication?.processIdentifier == pid_t(pid)
                     if onScreenNow != nil || isFront {
                         raised = true
+                        openedWindow = onScreenNow ?? window
                     }
                 }
                 if raised {
                     offSpaceWorkWindow = nil
                     windowSnapshots[window.windowID] = nil
-                    let refreshed = (try? await client.listWindows())?.first { $0.windowID == window.windowID }
-                    keyboardTarget = refreshed ?? window
+                    let finalWindow: ComputahWindowInfo
+                    if let known = openedWindow {
+                        finalWindow = known
+                    } else {
+                        finalWindow = (try? await client.listWindows())?.first { $0.windowID == window.windowID } ?? window
+                    }
+                    keyboardTarget = finalWindow
+                    // Immediately point Terra's view at the display holding the opened app so it never wastes a separate `look` turn.
+                    if let ownerDisplay = ComputahWindowSelector.ownerDisplayID(for: finalWindow, displays: cachedDisplays) {
+                        shownDisplayID = ownerDisplay
+                    }
                 }
             }
             keysFollowFocus = keyboardTarget == nil
@@ -1259,7 +1275,7 @@ public final class LiveCompanionController: ObservableObject {
                                             message: raised ? nil : "\(name) is running but has no window I can bring forward. Look at the screen; use its Dock icon or cmd+n if it needs a new window.")
         }
         Self.log(String(format: "open ok=%@ total=%.0fms", receipt.ok ? "true" : "false", LiveClock.elapsedMilliseconds(since: startNS)))
-        await replyWithScreen(receipt, callID: proposal.toolCallID, epoch: epoch)
+        await replyWithScreen(receipt, callID: proposal.toolCallID, epoch: epoch, followFocus: receipt.ok)
     }
 
     /// `look(display)`: switch which display Terra sees; later actions map through that display.
