@@ -216,11 +216,30 @@ final class DesignTests: XCTestCase {
         XCTAssertNil(ctrl.overlayEngine.label(id: "old-lbl"))
     }
 
-    /// The top pill shows live spoken words while listening and returns to "Listening" when quiet.
-    func testStatusLineShowsLiveTranscriptWhileListening() {
-        XCTAssertEqual(StatusLine.text(listening: true, running: false, phase: .idle, taskLabel: "Ready", liveTranscript: ""), "Listening")
-        XCTAssertEqual(StatusLine.text(listening: true, running: false, phase: .idle, taskLabel: "Ready", liveTranscript: "Open Safari and check flights"), "Open Safari and check flights")
-        XCTAssertEqual(StatusLine.text(listening: true, running: true, phase: .acting, taskLabel: "Opening Safari", liveTranscript: ""), "Opening Safari")
+    /// Speech shows as live bars plus only the last few words, never the whole transcript.
+    func testPillShowsTrailingSpokenWordsWhileListening() {
+        XCTAssertEqual(StatusLine.content(listening: true, speaking: false, running: false, taskLabel: "Ready"), .listening)
+        let hearing = StatusLine.content(listening: true, speaking: true, running: false, taskLabel: "Ready",
+                                         liveTranscript: "could you open Safari and check  flights")
+        XCTAssertEqual(StatusLine.text(hearing), "Safari and check flights")
+        // Words keep their place in the utterance, so a new word slides in and old ones keep their identity.
+        XCTAssertEqual(hearing, .hearing([SpokenWord(id: 3, text: "Safari"), SpokenWord(id: 4, text: "and"),
+                                          SpokenWord(id: 5, text: "check"), SpokenWord(id: 6, text: "flights")]))
+        // Talking over a running task shows the speech; once quiet, the task title returns.
+        XCTAssertEqual(StatusLine.content(listening: true, speaking: true, running: true, taskLabel: "Opening Safari", liveTranscript: "stop"),
+                       .hearing([SpokenWord(id: 0, text: "stop")]))
+        XCTAssertEqual(StatusLine.content(listening: true, speaking: false, running: true, taskLabel: "Opening Safari", liveTranscript: "stop"), .status("Opening Safari"))
+    }
+
+    /// "Thinking…" only before a task has a title; between steps the title stays put.
+    func testPillNeverFlipsBackToThinkingBetweenSteps() {
+        XCTAssertEqual(StatusLine.content(listening: false, speaking: false, running: true, taskLabel: "Ready"), .status("Thinking…"))
+        XCTAssertEqual(StatusLine.content(listening: false, speaking: false, running: true, taskLabel: "Done"), .status("Thinking…"))
+        XCTAssertEqual(StatusLine.content(listening: true, speaking: false, running: true, taskLabel: "Building_card"), .status("Building card"))
+        // A finished task reads "Done" for a beat, then settles to Listening.
+        XCTAssertEqual(StatusLine.content(listening: true, speaking: false, running: false, taskLabel: "Done", holdingDone: true), .status("Done"))
+        XCTAssertEqual(StatusLine.content(listening: true, speaking: false, running: false, taskLabel: "Done"), .listening)
+        XCTAssertEqual(StatusLine.content(listening: false, speaking: false, running: false, taskLabel: "Done"), .status("Done"))
     }
 
     /// WidgetBlock decoding accepts common model variations (`type` vs `kind`, string-array lists, `content`).

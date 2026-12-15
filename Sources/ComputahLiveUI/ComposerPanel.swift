@@ -687,6 +687,9 @@ public struct ComposerDockView: View {
     @ObservedObject private var cursorHome = CursorHome.shared
     @FocusState private var fieldFocused: Bool
     @State private var dismissedIssue: LiveIssue?
+    @State private var holdingDone = false
+    @State private var doneToken = 0
+    @State private var speakingHeld = false
     @Namespace private var glassNS
     @ObservedObject private var flight: ComposerFlight
     public var isStaticSnapshot: Bool
@@ -845,6 +848,8 @@ public struct ComposerDockView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .liveIssueOpenSpendLimit)) { _ in showSettingsPopover = true }
         .onReceive(NotificationCenter.default.publisher(for: Self.focusRequest)) { _ in expand() }
+        .onChange(of: controller.isSessionRunning) { was, now in settleAfterTask(wasRunning: was, running: now) }
+        .onChange(of: controller.isUserSpeaking) { _, speaking in holdSpeaking(speaking) }
         .animation(controller.effectiveReduceMotion ? nil : .easeOut(duration: 0.15), value: shownIssue)
         .onChange(of: showSettingsPopover) { _, open in
             modeWhileSettings = open ? mode : nil
@@ -1038,14 +1043,55 @@ public struct ComposerDockView: View {
 
     // MARK: Pills
 
-    private var pillText: String {
-        StatusLine.text(
+    private var pillContent: PillContent {
+        StatusLine.content(
             listening: controller.voiceState == .listening,
+            speaking: controller.isUserSpeaking || speakingHeld,
             running: controller.isSessionRunning,
-            phase: controller.phase,
             taskLabel: controller.taskLabel,
-            liveTranscript: controller.liveTranscript
+            liveTranscript: controller.liveTranscript,
+            holdingDone: holdingDone
         )
+    }
+
+    private var pillText: String { StatusLine.text(pillContent) }
+
+    /// No bounce: the glass glides to its new width and settles.
+    private var pillMotion: Animation {
+        controller.effectiveReduceMotion ? .easeOut(duration: 0.18) : .spring(response: 0.5, dampingFraction: 0.9)
+    }
+
+    private func pillLabel(fontSize: CGFloat) -> some View {
+        PillLabel(
+            content: pillContent,
+            fontSize: fontSize,
+            bands: controller.voiceBands,
+            level: controller.voiceLevel,
+            shimmer: controller.isSessionRunning && !muted,
+            reduceMotion: controller.effectiveReduceMotion,
+            animated: !isStaticSnapshot && !controller.effectiveReduceMotion
+        )
+    }
+
+    /// A finished task reads "Done" for a beat before the pill settles back to Listening.
+    private func settleAfterTask(wasRunning: Bool, running: Bool) {
+        doneToken += 1
+        holdingDone = wasRunning && !running
+        guard holdingDone else { return }
+        let token = doneToken
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.6))
+            if token == doneToken { holdingDone = false }
+        }
+    }
+
+    /// Speech detection flickers between words; the pill keeps hearing for a moment so it never ping-pongs.
+    private func holdSpeaking(_ speaking: Bool) {
+        if speaking { return speakingHeld = true }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(700))
+            if !controller.isUserSpeaking { speakingHeld = false }
+        }
     }
 
     /// Offline or reconnecting: the orb and pill go quiet rather than alarming.
@@ -1058,29 +1104,25 @@ public struct ComposerDockView: View {
     }
 
     private var statusPill: some View {
-        ShimmerText(pillText, active: controller.isSessionRunning && !controller.effectiveReduceMotion && !muted)
+        pillLabel(fontSize: 15)
+            .accessibilityElement(children: .ignore)
             .accessibilityLabel("Status: \(pillText)")
             .accessibilityAddTraits(.updatesFrequently)
-            .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(.primary)
-            .lineLimit(1)
             .padding(.horizontal, 18)
             .frame(height: 36)
             .liveGlass(Capsule(), id: "status", in: glassNS)
-            .pillBounce(on: controller.taskLabel, enabled: !controller.effectiveReduceMotion)
+            .animation(pillMotion, value: pillContent)
             .transition(.scale(scale: 0.6, anchor: .top).combined(with: .opacity))
     }
 
     private var dockedPill: some View {
         HStack(spacing: 9) {
             // Only the text expands the composer; Stop must always win its own tap.
-            ShimmerText(pillText, active: !controller.effectiveReduceMotion && !muted)
+            pillLabel(fontSize: 13.5)
+                .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Status: \(pillText)")
                 .accessibilityHint("Opens the composer")
                 .accessibilityAddTraits([.updatesFrequently, .isButton])
-                .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
                 .contentShape(Rectangle())
                 .onTapGesture(perform: expand)
             LiveStopButton(diameter: 20) { controller.triggerPhysicalTakeover(reason: .stopButton) }
@@ -1089,8 +1131,137 @@ public struct ComposerDockView: View {
         .padding(.trailing, 5)
         .frame(height: 30)
         .liveGlass(Capsule(), interactive: true, id: "pill", in: glassNS)
+        .animation(pillMotion, value: pillContent)
         .hoverClose(enabled: onHide != nil, hovering: flight.hovering) { onHide?() }
-        .pillBounce(on: controller.taskLabel, enabled: !controller.effectiveReduceMotion)
+    }
+}
+
+/// The pill's contents. Listening breathes beside quiet bars. Speaking shows live bars and the last few
+/// words drifting in through a soft left edge, and the pill only ever grows while you talk, so it
+/// never twitches per syllable. A task title comes into focus from a blur. Every change between them
+/// is a blur-dissolve while the glass glides to its new width; with Reduce Motion, a plain crossfade.
+struct PillLabel: View {
+    let content: PillContent
+    let fontSize: CGFloat
+    let bands: [Float]
+    let level: Float
+    let shimmer: Bool
+    let reduceMotion: Bool
+    let animated: Bool
+
+    var body: some View {
+        ZStack {
+            switch content {
+            case .listening:
+                HStack(spacing: 7) {
+                    bars.opacity(0.55)
+                    Breathing(animated: animated) { Text("Listening") }
+                }
+                .transition(dissolve)
+            case .hearing(let words):
+                HStack(spacing: 8) {
+                    bars.foregroundStyle(LiveVisualTokens.accent)
+                    if words.isEmpty {
+                        Text("Listening").opacity(0.7).transition(dissolve)
+                    } else {
+                        SpeechTicker(words: words, fontSize: fontSize, reduceMotion: reduceMotion).transition(dissolve)
+                    }
+                }
+                .transition(dissolve)
+            case .status(let title):
+                status(title).id(title).transition(dissolve)
+            }
+        }
+        .font(.system(size: fontSize, weight: .medium))
+        .foregroundStyle(.primary)
+        .lineLimit(1)
+    }
+
+    private var bars: some View {
+        VoiceBarsGlyph(bands: bands, level: level).scaleEffect(fontSize / 16)
+    }
+
+    @ViewBuilder
+    private func status(_ title: String) -> some View {
+        if title == "Done" {
+            HStack(spacing: 5) {
+                Image(systemName: "checkmark").font(.system(size: fontSize * 0.8, weight: .semibold))
+                Text(title)
+            }
+        } else {
+            ShimmerText(title, active: shimmer && animated)
+                .truncationMode(.tail)
+                .frame(maxWidth: fontSize * 17)
+                .fixedSize()
+        }
+    }
+
+    private var dissolve: AnyTransition {
+        reduceMotion ? .opacity : .asymmetric(
+            insertion: .modifier(active: Emerge(scale: 0.96, blur: 6, offsetY: 0, anchor: .center), identity: .identity),
+            removal: .modifier(active: Emerge(scale: 1.02, blur: 6, offsetY: 0, anchor: .center), identity: .identity)
+        )
+    }
+}
+
+/// The last few spoken words. Each word blurs up into place as it's recognised, revisions morph in
+/// place, and older words slide out through a soft left edge once the row reaches its cap.
+private struct SpeechTicker: View {
+    let words: [SpokenWord]
+    let fontSize: CGFloat
+    let reduceMotion: Bool
+    @State private var natural: CGFloat = 0
+    @State private var width: CGFloat = 0
+
+    private var cap: CGFloat { fontSize * 12.5 }
+    private var overflowing: Bool { natural > cap }
+
+    var body: some View {
+        HStack(spacing: fontSize * 0.3) {
+            ForEach(words) { word in
+                Text(word.text)
+                    .contentTransition(.interpolate)
+                    .transition(reduceMotion ? .opacity : .asymmetric(
+                        insertion: .modifier(active: Emerge(scale: 1, blur: 4, offsetY: fontSize * 0.35, anchor: .center), identity: .identity),
+                        removal: .modifier(active: Emerge(scale: 1, blur: 4, offsetY: 0, anchor: .center), identity: .identity)
+                    ))
+            }
+        }
+        .fixedSize()
+        .onGeometryChange(for: CGFloat.self, of: \.size.width) { w in
+            natural = w
+            // Grow only while talking: a revised, shorter word never pulls the pill back in.
+            let next = max(width, min(w, cap))
+            guard next != width else { return }
+            if width == 0 || reduceMotion { width = next } else {
+                withAnimation(.spring(response: 0.5, dampingFraction: 0.9)) { width = next }
+            }
+        }
+        .frame(width: width > 0 ? width : nil, alignment: overflowing ? .trailing : .leading)
+        .mask {
+            HStack(spacing: 0) {
+                LinearGradient(colors: [.black.opacity(overflowing ? 0 : 1), .black], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: fontSize * 1.4)
+                Rectangle()
+            }
+        }
+    }
+}
+
+/// Text that breathes softly, as if waiting to hear you.
+private struct Breathing<Content: View>: View {
+    let animated: Bool
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        if animated {
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { tl in
+                let t = tl.date.timeIntervalSinceReferenceDate
+                content.opacity(0.72 + 0.2 * sin(t * 2 * .pi / 3.2))
+            }
+        } else {
+            content.opacity(0.82)
+        }
     }
 }
 
@@ -1276,18 +1447,6 @@ private struct HoverClose: ViewModifier {
 private extension View {
     func hoverClose(enabled: Bool, hovering: Bool, action: @escaping () -> Void) -> some View {
         modifier(HoverClose(enabled: enabled, hovering: hovering, action: action))
-    }
-}
-
-private extension View {
-    /// A small spring pop whenever the pill's text changes.
-    func pillBounce(on value: String, enabled: Bool) -> some View {
-        keyframeAnimator(initialValue: 1.0, trigger: value) { view, scale in
-            view.scaleEffect(enabled ? scale : 1)
-        } keyframes: { _ in
-            SpringKeyframe(1.06, duration: 0.14, spring: .snappy)
-            SpringKeyframe(1.0, duration: 0.35, spring: .bouncy)
-        }
     }
 }
 

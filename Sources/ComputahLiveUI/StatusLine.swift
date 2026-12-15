@@ -1,33 +1,59 @@
 import ComputahLiveCore
 import SwiftUI
 
+/// One spoken word in the pill, keyed by its place in the utterance so a revised word morphs in place
+/// and only genuinely new words arrive.
+struct SpokenWord: Equatable, Identifiable {
+    let id: Int
+    let text: String
+}
+
+/// What the pill shows. Speech is never a raw transcript string: it's live bars and the last few words.
+enum PillContent: Equatable {
+    case listening
+    case hearing([SpokenWord])
+    case status(String)
+}
+
 /// What the status pill says, in plain words. Problems (offline, no key, the limit…) are shown by the
 /// issue banner instead; the pill only says what the agent is doing.
 enum StatusLine {
-    static func text(
+    /// "Thinking…" only appears before the task has a title, so steps never flip the pill back to it.
+    /// Speech wins while the user is talking; a just-finished task reads "Done" for a beat before settling.
+    static func content(
         listening: Bool,
+        speaking: Bool,
         running: Bool,
-        phase: AgentPhase,
         taskLabel: String,
-        liveTranscript: String = ""
-    ) -> String {
-        let spoken = plainTranscript(liveTranscript)
-        if listening, !spoken.isEmpty, !running { return spoken }
-        if running, phase == .thinking { return !spoken.isEmpty && listening ? spoken : "Thinking…" }
-        if running { return plain(taskLabel) }
-        if listening { return "Listening" }
-        return plain(taskLabel)
+        liveTranscript: String = "",
+        holdingDone: Bool = false
+    ) -> PillContent {
+        let words = trailingWords(liveTranscript)
+        if listening, speaking || (!running && !words.isEmpty) { return .hearing(words) }
+        if running { return .status(hasTitle(taskLabel) ? plain(taskLabel) : "Thinking…") }
+        if holdingDone { return .status("Done") }
+        if listening { return .listening }
+        return .status(plain(taskLabel))
     }
 
-    /// Shows the live trailing words the user is saying so the pill stays compact and legible.
-    static func plainTranscript(_ s: String, maxChars: Int = 44) -> String {
-        let words = s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        guard words.count > maxChars else { return words }
-        let suffix = words.suffix(maxChars)
-        if let space = suffix.firstIndex(of: " ") {
-            return "…" + suffix[suffix.index(after: space)...]
+    /// The pill's words for VoiceOver and tests.
+    static func text(_ content: PillContent) -> String {
+        switch content {
+        case .listening: "Listening"
+        case .hearing(let words): words.isEmpty ? "Listening" : words.map(\.text).joined(separator: " ")
+        case .status(let s): s
         }
-        return "…" + suffix
+    }
+
+    /// A real title, not the resting labels the core uses between tasks.
+    static func hasTitle(_ label: String) -> Bool {
+        !["Ready", "Done"].contains(plain(label))
+    }
+
+    /// The last few words being said, each keyed by its index in the utterance.
+    static func trailingWords(_ s: String, count: Int = 4) -> [SpokenWord] {
+        let words = s.split(whereSeparator: \.isWhitespace)
+        return words.indices.suffix(count).map { SpokenWord(id: $0, text: String(words[$0])) }
     }
 
     /// No codes or underscores ever reach the pill.

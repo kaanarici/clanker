@@ -1069,6 +1069,36 @@ public enum LiveDesignShots {
             c.voiceState = .listening
             c.voiceLevel = 0.5
         }
+        urls += try await generatePillStates(in: dir)
+        return urls
+    }
+
+    /// The voice pill in each state it moves through, on dark and light.
+    public static func generatePillStates(in dir: URL) async throws -> [URL] {
+        let states: [(String, (LiveCompanionController) -> Void)] = [
+            ("listening", { c in c.voiceLevel = 0.12 }),
+            ("speaking", { c in
+                c.isUserSpeaking = true
+                c.voiceLevel = 0.6
+                c.voiceBands = [0.3, 0.6, 0.9, 0.7, 0.5, 0.8, 0.4, 0.2]
+                c.liveTranscript = "hey can you show me how the project is going"
+            }),
+            ("thinking", { c in c.isSessionRunning = true }),
+            ("working", { c in c.isSessionRunning = true; c.taskLabel = "Project progress" }),
+            ("longtitle", { c in c.isSessionRunning = true; c.taskLabel = "Comparing flight prices across three airline websites for next Tuesday" }),
+        ]
+        var urls: [URL] = []
+        for light in [false, true] {
+            for (name, configure) in states {
+                let ctrl = LiveCompanionController(deltaIntervalMS: 0)
+                ctrl.isCompactVoiceMode = true
+                ctrl.voiceState = .listening
+                configure(ctrl)
+                let url = dir.appendingPathComponent("pill_\(name)_\(light ? "light" : "dark").png")
+                try await capture(scene(ctrl, editing: false, top: 24, light: light), size: CGSize(width: 360, height: 150), to: url)
+                urls.append(url)
+            }
+        }
         return urls
     }
 }
