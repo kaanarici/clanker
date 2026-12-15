@@ -265,7 +265,7 @@ final class ComputahLiveTests: XCTestCase {
         let typingTask = Task {
             await driver.execute(proposal: proposal, liveObservation: obs, coordinator: coord)
         }
-        try? await Task.sleep(nanoseconds: 45_000_000)
+        _ = await waitUntil(3) { !driver.documentText.isEmpty }  // typing has started
         _ = coord.physicalTakeover(reason: .escapeKey)
         let receipt = await typingTask.value
 
@@ -780,7 +780,7 @@ final class ComputahLiveTests: XCTestCase {
         // The document changes in place before Terra's click (grounded on obs1) arrives.
         ctrl.mutatePracticeContentInPlace(note: "Content changed under pointer!")
         adapter.playReply("resp_stale", [("call_stale_click", "click", ["x": 0.72, "y": 0.13])])
-        try? await Task.sleep(nanoseconds: 60_000_000)
+        _ = await waitUntil(3) { answered(mockWS, "call_stale_click") }
 
         XCTAssertEqual(ctrl.fixtureDriver.clickedButtons.count, 0)
         XCTAssertGreaterThanOrEqual(ctrl.coordinator.telemetry.staleCommandsRejected, 1)
@@ -921,8 +921,9 @@ final class ComputahLiveTests: XCTestCase {
         XCTAssertGreaterThan(resolved.cropJPEGData?.count ?? 0, 100)
 
         // Feed utterance through controller -> verifies Terra receives the crop image + deictic coordinates
+        let turnsBefore = modelTurnCount(mockWS)
         ctrl.handleFinalTranscript(utterance)
-        try? await Task.sleep(nanoseconds: 40_000_000)
+        _ = await waitUntil(3) { modelTurnCount(mockWS) > turnsBefore }
 
         let sent = try XCTUnwrap(mockWS.sentJSONObjects().last)
         XCTAssertEqual(sent["type"] as? String, "response.create")
@@ -946,7 +947,7 @@ final class ComputahLiveTests: XCTestCase {
                                         connectionNamespace: ctrl.coordinator.connectionNamespace)
 
         adapter.playReply("resp_act_1", [("call_click_ok", "click", ["x": 0.58, "y": 0.13])])
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        _ = await waitUntil(3) { answered(mockWS, "call_click_ok") }
 
         XCTAssertEqual(ctrl.fixtureDriver.clickedButtons, ["point"])
         let sent = try XCTUnwrap(mockWS.sentJSONObjects().last)

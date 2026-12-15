@@ -548,7 +548,7 @@ final class ComputahDriverTests: XCTestCase {
         ctrl.onActionReceipt = { if $0.ok { receipt.fulfill() } }
         adapter.playReply("resp_click", [("call_bold", "click", ["x": 0.25, "y": 182.0 / 900.0])])
         await fulfillment(of: [receipt], timeout: 3.0)
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        _ = await waitUntil(3) { answered(mockWS, "call_bold") }
 
         let snap = ctrl.overlayEngine.tick(nowSec: LiveClock.monotonicSeconds() + 2.0, reduceMotion: true)
         XCTAssertEqual(snap.cursor.positionCG.x, -1080, accuracy: 1.0)
@@ -572,7 +572,7 @@ final class ComputahDriverTests: XCTestCase {
 
         // Stop releases the cached lease.
         ctrl.triggerPhysicalTakeover(reason: .stopButton)
-        try? await Task.sleep(nanoseconds: 60_000_000)
+        _ = await waitUntil(3) { driver.sentRequests.contains { ($0["method"] as? String) == "stop" } }
         let stop = try XCTUnwrap(driver.sentRequests.first { ($0["method"] as? String) == "stop" })
         XCTAssertEqual((stop["params"] as? [String: Any])?["lease_id"] as? String, "lease-777")
         await ctrl.stopLiveSession()
@@ -610,7 +610,7 @@ final class ComputahDriverTests: XCTestCase {
             adapter.playReply("resp_\(id)", [(id, name, args)])
             await fulfillment(of: [done], timeout: 3.0)
             // The next call is grounded on the screenshot this one sends back, so wait until it went out.
-            _ = await waitUntil(1) { LiveBehaviorTests.answered(mockWS, id) }
+            _ = await waitUntil(3) { answered(mockWS, id) }
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
 
@@ -687,7 +687,8 @@ final class ComputahDriverTests: XCTestCase {
             ctrl.onActionReceipt = { if $0.toolCallID == id { done.fulfill() } }
             adapter.playReply("resp_\(id)", [(id, "click", ["x": x, "y": y])])
             await fulfillment(of: [done], timeout: 3.0)
-            try? await Task.sleep(nanoseconds: 40_000_000)
+            // The receipt comes before the click's screenshot goes back; the model's next reply only exists after it.
+            _ = await waitUntil(3) { answered(mockWS, id) }
         }
         await click("on_composer", 700.0 / 1728, 50.0 / 1117)
         XCTAssertEqual(actRequests(driver).last?["lease_id"] as? String, "lease-903")
@@ -704,21 +705,20 @@ final class ComputahDriverTests: XCTestCase {
         let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: mockWS)
         let ctrl = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: adapter)
         try await adapter.ensureConnected()
-        ctrl.submitOrSteerPrompt("Draw flowers")
-        try? await Task.sleep(nanoseconds: 40_000_000)
+        await startTask(ctrl, "Draw flowers", on: mockWS)
 
         let flower: [String: Any] = ["shape": "circle", "points": [[0.2, 0.2], [0.3, 0.3]]]
         let stem: [String: Any] = ["shape": "line", "points": [[0.25, 0.3], [0.25, 0.6]]]
         let leaf: [String: Any] = ["shape": "arrow", "points": [[0.25, 0.45], [0.35, 0.4]]]
         adapter.playReply("resp_draw", [("call_ink", "ink", ["strokes": [flower, stem, leaf]])], complete: false)
-        try? await Task.sleep(nanoseconds: 40_000_000)
+        _ = await waitUntil(3) { !ctrl.renderSnapshot.strokes.isEmpty }
 
         // The pen plays one stroke at a time; the rest wait in order.
         XCTAssertEqual(ctrl.renderSnapshot.strokes.map(\.id), ["call_ink/0"])
 
         ctrl.submitOrSteerPrompt("also draw a sun and clouds")
         ctrl.submitOrSteerPrompt("make them all more detailed")
-        try? await Task.sleep(nanoseconds: 40_000_000)
+        _ = await waitUntil(3) { mockWS.sentJSONObjects().filter { ($0["type"] as? String) == "response.steer" }.count == 2 }
 
         let steers = mockWS.sentJSONObjects().filter { ($0["type"] as? String) == "response.steer" }
         XCTAssertEqual(steers.count, 2)
@@ -735,7 +735,7 @@ final class ComputahDriverTests: XCTestCase {
 
         // The reply ends: its ink call was already acknowledged, so the output leaves at once in one create.
         adapter.handleServerEventJSON("{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_draw\"}}")
-        try? await Task.sleep(nanoseconds: 40_000_000)
+        _ = await waitUntil(3) { answered(mockWS, "call_ink") }
         let last = try XCTUnwrap(mockWS.sentJSONObjects().last)
         XCTAssertEqual(last["previous_response_id"] as? String, "resp_draw")
         XCTAssertEqual((last["input"] as? [[String: Any]])?.compactMap { $0["call_id"] as? String }, ["call_ink"])
@@ -749,17 +749,16 @@ final class ComputahDriverTests: XCTestCase {
         let ctrl = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: adapter)
         ctrl.defaultConfirmDurationMS = 200
         try await adapter.ensureConnected()
-        ctrl.submitOrSteerPrompt("Send it")
-        try? await Task.sleep(nanoseconds: 40_000_000)
+        await startTask(ctrl, "Send it", on: mockWS)
 
         adapter.playReply("resp_send", [
             ("c_confirm", "confirm", ["label": "Send email", "x": 0.5, "y": 0.5]),
             ("c_send", "click", ["x": 0.9, "y": 0.1])
         ])
-        try? await Task.sleep(nanoseconds: 60_000_000)
+        _ = await waitUntil(3) { ctrl.hasWaitingConfirm }
         XCTAssertTrue(ctrl.hasWaitingConfirm)
         XCTAssertEqual(ctrl.fixtureDriver.clickedButtons.count, 0, "the click waits for the confirm")
-        try? await Task.sleep(nanoseconds: 350_000_000)
+        _ = await waitUntil(3) { ctrl.lastConfirmOutcome == .timeout && answered(mockWS, "c_send") }
 
         XCTAssertEqual(ctrl.lastConfirmOutcome, .timeout)
         XCTAssertEqual(ctrl.fixtureDriver.clickedButtons.count, 0, "timeout cancels; the queued click never runs")
@@ -774,9 +773,9 @@ final class ComputahDriverTests: XCTestCase {
             ("c_confirm2", "confirm", ["label": "Send email"]),
             ("c_send2", "click", ["x": 0.9, "y": 0.1])
         ])
-        try? await Task.sleep(nanoseconds: 60_000_000)
+        _ = await waitUntil(3) { ctrl.hasWaitingConfirm }
         XCTAssertTrue(ctrl.handleConfirmTabKey())
-        try? await Task.sleep(nanoseconds: 150_000_000)
+        _ = await waitUntil(3) { ctrl.lastConfirmOutcome == .approved && ctrl.fixtureDriver.clickedButtons.count == 1 }
         XCTAssertEqual(ctrl.lastConfirmOutcome, .approved)
         XCTAssertEqual(ctrl.fixtureDriver.clickedButtons.count, 1)
     }
@@ -926,8 +925,7 @@ final class ComputahDriverTests: XCTestCase {
             pointsCG: [CGPoint(x: 100, y: 100), CGPoint(x: 140, y: 120)],
             style: InkStyle(), isFinalized: true
         )
-        ctrl.submitOrSteerPrompt("Click Export PDF")
-        try? await Task.sleep(nanoseconds: 30_000_000)
+        await startTask(ctrl, "Click Export PDF", on: mockWS)
 
         let obs1 = try XCTUnwrap(ctrl.coordinator.latestObservation)
         adapter.handleServerEventJSON("{\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}")
@@ -959,8 +957,7 @@ final class ComputahDriverTests: XCTestCase {
         XCTAssertEqual(mockWS.sentJSONObjects().count, sentAtStop, "No WebSocket send may leave after Stop")
 
         // Next user prompt resumes cleanly
-        ctrl.submitOrSteerPrompt("Click Save Draft")
-        try? await Task.sleep(nanoseconds: 40_000_000)
+        await startTask(ctrl, "Click Save Draft", on: mockWS)
         XCTAssertEqual(ctrl.haltState, .active)
         XCTAssertTrue(ctrl.isSessionRunning)
         XCTAssertGreaterThan(mockWS.sentJSONObjects().count, sentAtStop)
@@ -974,7 +971,7 @@ final class ComputahDriverTests: XCTestCase {
         {"type":"response.function_call_arguments.done","item_id":"it_save","arguments":"{\\"x\\":0.58,\\"y\\":0.13,\\"target\\":\\"Save Draft\\",\\"source_frame_id\\":\(obs2.frameID)}"}
         """)
         adapter.handleServerEventJSON("{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\"}}")
-        try? await Task.sleep(nanoseconds: 60_000_000)
+        _ = await waitUntil(3) { ctrl.fixtureDriver.clickedButtons == ["point"] && answered(mockWS, "call_save") }
         XCTAssertEqual(ctrl.fixtureDriver.clickedButtons, ["point"])
         // Terra answers the click's result with an empty reply: the task is done.
         adapter.playReply("resp_2_done", [])
@@ -982,8 +979,7 @@ final class ComputahDriverTests: XCTestCase {
         // --- Part 2: Physical takeover by pointer move PAUSES (mic stays listening!), zero acts/sends until next prompt ---
         ctrl.voiceState = .listening
         ctrl.isCompactVoiceMode = true
-        ctrl.submitOrSteerPrompt("Click Export again")
-        try? await Task.sleep(nanoseconds: 30_000_000)
+        await startTask(ctrl, "Click Export again", on: mockWS)
 
         let obs3 = try XCTUnwrap(ctrl.coordinator.latestObservation)
         adapter.handleServerEventJSON("{\"type\":\"response.created\",\"response\":{\"id\":\"resp_3\"}}")
@@ -1011,8 +1007,7 @@ final class ComputahDriverTests: XCTestCase {
         XCTAssertEqual(mockWS.sentJSONObjects().count, sentAtTakeover, "No staleEpoch rejection or tool output may send after pointer takeover")
 
         // Next user prompt resumes cleanly again
-        ctrl.submitOrSteerPrompt("Click Export PDF now")
-        try? await Task.sleep(nanoseconds: 40_000_000)
+        await startTask(ctrl, "Click Export PDF now", on: mockWS)
         XCTAssertEqual(ctrl.haltState, .active)
         XCTAssertGreaterThan(mockWS.sentJSONObjects().count, sentAtTakeover)
     }
@@ -1130,8 +1125,7 @@ final class ComputahDriverTests: XCTestCase {
         }
 
         // 1. Timeout cancels and tells Terra.
-        ctrl.submitOrSteerPrompt("Confirm before sending")
-        try? await Task.sleep(nanoseconds: 30_000_000)
+        await startTask(ctrl, "Confirm before sending", on: mockWS)
         adapter.playReply("r1", [("c_timeout", "confirm", ["label": "Send email", "x": 0.5, "y": 0.5])])
         _ = await waitUntil(3) { ctrl.lastConfirmOutcome == .timeout && latestToolOutput(forCallID: "c_timeout") != nil }
         XCTAssertEqual(ctrl.lastConfirmOutcome, .timeout)
@@ -1177,8 +1171,7 @@ final class ComputahDriverTests: XCTestCase {
         XCTAssertEqual(ctrl.haltState, .pausedByTakeover)
 
         // 6. Stop cancels and silences everything.
-        ctrl.submitOrSteerPrompt("Confirm purchase")
-        try? await Task.sleep(nanoseconds: 30_000_000)
+        await startTask(ctrl, "Confirm purchase", on: mockWS)
         adapter.playReply("r7", [("c_stop", "confirm", ["label": "Wire funds"])])
         _ = await waitUntil(3) { ctrl.hasWaitingConfirm }
         XCTAssertTrue(ctrl.hasWaitingConfirm)
@@ -1200,15 +1193,14 @@ final class ComputahDriverTests: XCTestCase {
         let ctrl = LiveCompanionController(preferences: { var p = CompanionPreferences(); p.reduceMotionOverride = true; return p }(),
                                            deltaIntervalMS: 0, modelAdapter: adapter)
         try await adapter.ensureConnected()
-        ctrl.submitOrSteerPrompt("Box, highlight, label, then erase")
-        try? await Task.sleep(nanoseconds: 30_000_000)
+        await startTask(ctrl, "Box, highlight, label, then erase", on: mockWS)
 
         adapter.playReply("r_ink", [("ink_1", "ink", ["strokes": [
             ["shape": "rect", "points": [[0.1, 0.1], [0.5, 0.5]], "color": "#22C55E"],
             ["shape": "highlight", "points": [[0.1, 0.6], [0.8, 0.6]], "color": "#FACC15"],
             ["shape": "label", "points": [[0.5, 0.25]], "text": "Key Metric", "color": "#FDE047"]
         ]])])
-        try? await Task.sleep(nanoseconds: 40_000_000)
+        _ = await waitUntil(3) { answered(mockWS, "ink_1") }
         for _ in 0..<5 { ctrl.stepRenderClock() }
 
         let snap = ctrl.renderSnapshot
@@ -1221,13 +1213,13 @@ final class ComputahDriverTests: XCTestCase {
         XCTAssertEqual(label.colorHex, "#FDE047")
 
         adapter.playReply("r_erase", [("ink_2", "ink", ["strokes": [["shape": "eraser", "points": [[0.2, 0.6], [0.6, 0.6]]]]])])
-        try? await Task.sleep(nanoseconds: 40_000_000)
+        _ = await waitUntil(3) { answered(mockWS, "ink_2") }
         ctrl.stepRenderClock()
         XCTAssertFalse(try XCTUnwrap(ctrl.renderSnapshot.strokes.first { $0.id == "ink_1/1" }).erasedSamples.isEmpty)
 
         // Clearing one drawing by its id keeps every other drawing.
         adapter.playReply("r_clear_one", [("clear_1", "clear", ["ids": ["d2"]])])
-        try? await Task.sleep(nanoseconds: 40_000_000)
+        _ = await waitUntil(3) { answered(mockWS, "clear_1") }
         ctrl.stepRenderClock()
         XCTAssertNil(ctrl.renderSnapshot.strokes.first { $0.id == "ink_1/1" })
         XCTAssertNotNil(ctrl.renderSnapshot.strokes.first { $0.id == "ink_1/0" })
@@ -1235,12 +1227,12 @@ final class ComputahDriverTests: XCTestCase {
 
         // A bare clear names nothing, so nothing is removed.
         adapter.playReply("r_clear_none", [("clear_2", "clear", [:])])
-        try? await Task.sleep(nanoseconds: 40_000_000)
+        _ = await waitUntil(3) { answered(mockWS, "clear_2") }
         ctrl.stepRenderClock()
         XCTAssertNotNil(ctrl.renderSnapshot.labels.first { $0.id == "ink_1/2" })
 
         adapter.playReply("r_clear_all", [("clear_3", "clear", ["all": true])])
-        try? await Task.sleep(nanoseconds: 40_000_000)
+        _ = await waitUntil(3) { answered(mockWS, "clear_3") }
         ctrl.stepRenderClock()
         XCTAssertTrue(ctrl.renderSnapshot.strokes.isEmpty && ctrl.renderSnapshot.labels.isEmpty)
     }

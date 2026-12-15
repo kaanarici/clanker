@@ -34,7 +34,7 @@ final class InputMonitorTests: XCTestCase {
         ctrl.isSessionRunning = true
         adapter.handleServerEventJSON("{\"type\":\"response.created\",\"response\":{\"id\":\"r1\"}}")
         adapter.handleServerEventJSON("{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[]}}")
-        try? await Task.sleep(nanoseconds: 50_000_000)
+        _ = await waitUntil(3) { !ctrl.isSessionRunning }
         XCTAssertFalse(ctrl.isSessionRunning)
         XCTAssertEqual(ctrl.taskLabel, "Done")
     }

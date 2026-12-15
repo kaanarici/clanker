@@ -141,14 +141,11 @@ final class LiveBehaviorTests: XCTestCase {
         adapter.playReply("resp_\(id)", [(id, name, args)])
         await fulfillment(of: [done], timeout: 3.0)
         // The next call is grounded on the screenshot this one sends back, so wait until it went out.
-        _ = await waitUntil(1) { self.socket.map { Self.answered($0, id) } ?? true }
+        _ = await waitUntil(3) { self.socket.map { answered($0, id) } ?? true }
         try? await Task.sleep(nanoseconds: 20_000_000)
         return box.get()
     }
 
-    static func answered(_ ws: MockLiveWebSocketTransport, _ callID: String) -> Bool {
-        ws.sentJSONObjects().contains { (($0["input"] as? [[String: Any]]) ?? []).contains { ($0["call_id"] as? String) == callID } }
-    }
 
     private struct NoReceipt: Error {}
 
@@ -165,7 +162,7 @@ final class LiveBehaviorTests: XCTestCase {
     private func draw(_ ctrl: LiveCompanionController, _ adapter: OpenAIResponsesWebSocketAdapter,
                       _ id: String, _ name: String, _ args: [String: Any]) async {
         adapter.playReply("resp_\(id)", [(id, name, args)])
-        try? await Task.sleep(nanoseconds: 60_000_000)
+        _ = await waitUntil(3) { self.socket.map { answered($0, id) } ?? true }
         playPen(ctrl)
     }
 
@@ -230,8 +227,7 @@ final class LiveBehaviorTests: XCTestCase {
         ctrl.systemFocusedPID = { focus.get() }
         ctrl.systemWindowAt = { p in wins.first { $0.rect.contains(p) }?.info }
 
-        ctrl.submitOrSteerPrompt("Write a note")
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        await startTask(ctrl, "Write a note", on: self.socket!)
 
         // No click yet: typing is refused rather than landing in the user's app.
         let refused = try await receipt(ctrl, adapter, "t_first", "type", ["text": "hello"])
@@ -286,8 +282,7 @@ final class LiveBehaviorTests: XCTestCase {
         let (ctrl, adapter, _) = try await live(d)
         let focus = TestBox<UInt32?>(102)
         ctrl.systemFocusedPID = { focus.get() }
-        ctrl.submitOrSteerPrompt("Switch apps")
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        await startTask(ctrl, "Switch apps", on: self.socket!)
 
         // With no work window yet, it is refused like any other key.
         let early = try await receipt(ctrl, adapter, "k_tab_early", "key", ["keys": "cmd+tab"])
@@ -313,8 +308,7 @@ final class LiveBehaviorTests: XCTestCase {
         let (ctrl, adapter, ws) = try await live(d)
         let focus = TestBox<UInt32?>(102)
         ctrl.systemFocusedPID = { focus.get() }
-        ctrl.submitOrSteerPrompt("Open Calendar")
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        await startTask(ctrl, "Open Calendar", on: self.socket!)
 
         await call(ctrl, adapter, "c_notes", "click", Self.norm(400, 350, in: Self.main))
         await call(ctrl, adapter, "k_search", "key", ["keys": "cmd+space"])
@@ -343,8 +337,7 @@ final class LiveBehaviorTests: XCTestCase {
         let (ctrl, adapter, _) = try await live(d)
         ctrl.launchApp = { $0.lowercased() == "mail" ? 102 : nil }
         ctrl.systemFocusedPID = { 101 }
-        ctrl.submitOrSteerPrompt("Open Mail and write hello")
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        await startTask(ctrl, "Open Mail and write hello", on: self.socket!)
 
         let opened = try await receipt(ctrl, adapter, "o_mail", "open", ["app": "Mail"])
         XCTAssertTrue(opened.ok)
@@ -370,8 +363,7 @@ final class LiveBehaviorTests: XCTestCase {
         let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes, Self.mail], offSpace: TestBox([20]))
         let (ctrl, adapter, _) = try await live(d)
         ctrl.launchApp = { $0.lowercased() == "mail" ? 102 : nil }
-        ctrl.submitOrSteerPrompt("Go to Mail")
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        await startTask(ctrl, "Go to Mail", on: self.socket!)
 
         let opened = try await receipt(ctrl, adapter, "o_mail", "open", ["app": "Mail"])
         XCTAssertTrue(opened.ok)
@@ -388,8 +380,7 @@ final class LiveBehaviorTests: XCTestCase {
         let d = driver(displays: [display(1, Self.main, main: true)], windows: [save, Self.notes], offSpace: hidden)
         let (ctrl, adapter, _) = try await live(d)
         ctrl.systemWindowAt = { p in Self.notes.rect.contains(p) ? Self.notes.info : nil }
-        ctrl.submitOrSteerPrompt("Save the note as Plan")
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        await startTask(ctrl, "Save the note as Plan", on: self.socket!)
 
         await call(ctrl, adapter, "c_notes", "click", Self.norm(650, 550, in: Self.main))
         await call(ctrl, adapter, "k_save", "key", ["keys": "cmd+s"])
@@ -409,8 +400,7 @@ final class LiveBehaviorTests: XCTestCase {
         let focus = TestBox<UInt32?>(101)
         ctrl.systemFocusedPID = { focus.get() }
         ctrl.systemFrontWindow = { pid in [Self.notes, leftMail].first { UInt32($0.pid) == pid }?.info }
-        ctrl.submitOrSteerPrompt("Switch to Mail")
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        await startTask(ctrl, "Switch to Mail", on: self.socket!)
         await call(ctrl, adapter, "look_left", "look", ["display": 2])
 
         var args = Self.norm(-800, 400, in: left)
@@ -419,7 +409,7 @@ final class LiveBehaviorTests: XCTestCase {
         ctrl.onActionReceipt = { if $0.toolCallID == "c_focus" { focus.set(102); done.fulfill() } }
         adapter.playReply("resp_c_focus", [("c_focus", "click", args)])
         await fulfillment(of: [done], timeout: 3.0)
-        try? await Task.sleep(nanoseconds: 120_000_000)
+        _ = await waitUntil(3) { answered(self.socket!, "c_focus") }
 
         let m = methods(d)
         let fgIndex = try XCTUnwrap(m.firstIndex(of: "foreground"))
@@ -453,8 +443,7 @@ final class LiveBehaviorTests: XCTestCase {
             warps.mutate { $0.append((p, self.acts(d).count)) }
             pointer.set(p)
         }
-        ctrl.submitOrSteerPrompt("Go to the next Space on the left screen")
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        await startTask(ctrl, "Go to the next Space on the left screen", on: self.socket!)
 
         await call(ctrl, adapter, "look_left", "look", ["display": 2])
         let before = acts(d).count
@@ -495,8 +484,7 @@ final class LiveBehaviorTests: XCTestCase {
             return bothCovered.get() ? covered(10) : nil
         }
         let (ctrl, adapter, ws) = try await live(d)
-        ctrl.submitOrSteerPrompt("Click the dialog")
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        await startTask(ctrl, "Click the dialog", on: self.socket!)
 
         // Our window list says Back is on top; the driver names Front, so the click retries there.
         let r = try await receipt(ctrl, adapter, "c_dialog", "click", Self.norm(500, 350, in: Self.main))
@@ -528,8 +516,7 @@ final class LiveBehaviorTests: XCTestCase {
             queue.mutate { q -> [String: Any]? in q.isEmpty ? nil : q.removeFirst() }
         }
         let (ctrl, adapter, _) = try await live(d)
-        ctrl.submitOrSteerPrompt("Click around")
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        await startTask(ctrl, "Click around", on: self.socket!)
         let point = Self.norm(400, 350, in: Self.main)
         let observes = { self.methods(d).filter { $0 == "observe" }.count }
         func refusal(_ code: String) -> [String: Any] { ["effect": "refused", "code": code, "reason": "\(code) test"] }
@@ -592,8 +579,7 @@ final class LiveBehaviorTests: XCTestCase {
             return (t?["x"] as? Double ?? .nan, t?["y"] as? Double ?? .nan)
         }
 
-        ctrl.submitOrSteerPrompt("Fill in the portrait doc")
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        await startTask(ctrl, "Fill in the portrait doc", on: self.socket!)
         XCTAssertEqual(ctrl.shownDisplayID, 1)
 
         await call(ctrl, adapter, "look_portrait", "look", ["display": 2])
@@ -624,7 +610,7 @@ final class LiveBehaviorTests: XCTestCase {
         ctrl.onActionReceipt = { if $0.toolCallID == "k_search" { focus.set(102); done.fulfill() } }
         adapter.playReply("resp_k_search", [("k_search", "key", ["keys": "cmd+space"])])
         await fulfillment(of: [done], timeout: 3.0)
-        try? await Task.sleep(nanoseconds: 120_000_000)
+        _ = await waitUntil(3) { ctrl.shownDisplayID == 2 }
         XCTAssertEqual(ctrl.shownDisplayID, 2)
         assertCleanLabels()
         await ctrl.stopLiveSession()
@@ -637,23 +623,22 @@ final class LiveBehaviorTests: XCTestCase {
         let left = CGRect(x: -1440, y: 0, width: 1440, height: 900)
         let d = driver(displays: [display(1, Self.main, main: true), display(2, left)], windows: [])
         let (ctrl, adapter, ws) = try await live(d)
-        ctrl.submitOrSteerPrompt("Draw flowers")
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        await startTask(ctrl, "Draw flowers", on: self.socket!)
 
         let flower: [String: Any] = ["shape": "circle", "points": [[0.2, 0.2], [0.3, 0.3]]]
         let stem: [String: Any] = ["shape": "line", "points": [[0.25, 0.3], [0.25, 0.6]]]
         let leaf: [String: Any] = ["shape": "arrow", "points": [[0.25, 0.45], [0.35, 0.4]]]
         adapter.playReply("resp_draw", [("ink_a", "ink", ["strokes": [flower, stem, leaf]])], complete: false)
-        try? await Task.sleep(nanoseconds: 60_000_000)
+        _ = await waitUntil(3) { !ctrl.renderSnapshot.strokes.isEmpty }
         ctrl.submitOrSteerPrompt("also draw a sun")
-        try? await Task.sleep(nanoseconds: 60_000_000)
+        _ = await waitUntil(3) { ws.sentJSONObjects().contains { ($0["type"] as? String) == "response.steer" } }
         XCTAssertEqual(ws.sentJSONObjects().filter { ($0["type"] as? String) == "response.steer" }.count, 1)
         playPen(ctrl)
         let ids = { ctrl.renderSnapshot.strokes.map(\.id) }
         XCTAssertEqual(ids(), ["ink_a/0", "ink_a/1", "ink_a/2"])
         XCTAssertTrue(ctrl.renderSnapshot.strokes.allSatisfy { !$0.isCancelled && $0.revealedCount == $0.samples.count })
         adapter.handleServerEventJSON("{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_draw\"}}")
-        try? await Task.sleep(nanoseconds: 60_000_000)
+        _ = await waitUntil(3) { answered(ws, "ink_a") }
 
         await call(ctrl, adapter, "look_left", "look", ["display": 2])
         await draw(ctrl, adapter, "ink_b", "ink", ["strokes": [["shape": "circle", "points": [[0.4, 0.4], [0.6, 0.6]]]]])
@@ -674,8 +659,7 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertEqual(ids(), ["ink_a/0", "ink_a/2"], "Stop keeps finished drawings")
         XCTAssertTrue(ctrl.renderSnapshot.strokes.allSatisfy { !$0.isCancelled })
 
-        ctrl.submitOrSteerPrompt("Clear everything")
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        await startTask(ctrl, "Clear everything", on: self.socket!)
         await draw(ctrl, adapter, "clear_all", "clear", ["all": true])
         XCTAssertTrue(ctrl.renderSnapshot.strokes.isEmpty && ctrl.renderSnapshot.labels.isEmpty)
         assertCleanLabels()
@@ -689,10 +673,14 @@ final class LiveBehaviorTests: XCTestCase {
         let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
         let (ctrl, adapter, ws) = try await live(d)
         let point = Self.norm(400, 350, in: Self.main)
+        // Each round starts right after the last halt; the quiet period after the person's input is
+        // its own behaviour (and its own test), not this one's.
+        ctrl.preferences.pointerQuietPeriodMS = 0
+        ctrl.preferences.clickQuietPeriodMS = 0
+        ctrl.preferences.keyboardQuietPeriodMS = 0
 
         for (i, reason) in [InterruptionReason.stopButton, .physicalClick, .physicalPointerMoved, .escapeKey].enumerated() {
-            ctrl.submitOrSteerPrompt("Click Notes")
-            try? await Task.sleep(nanoseconds: 80_000_000)
+            await startTask(ctrl, "Click Notes", on: self.socket!)
             let first = try await receipt(ctrl, adapter, "c_ok_\(i)", "click", point)
             XCTAssertTrue(first.ok, "\(reason): \(first.refusalCode ?? "") \(first.message ?? "")")
 
@@ -738,8 +726,7 @@ final class LiveBehaviorTests: XCTestCase {
         let noop: [String: Any] = ["effect": "suspected_noop", "reason": "no visible change"]
         let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes]) { _, _ in noop }
         let (ctrl, adapter, ws) = try await live(d)
-        ctrl.submitOrSteerPrompt("Type in Notes")
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        await startTask(ctrl, "Type in Notes", on: self.socket!)
         let observes = { self.methods(d).filter { $0 == "observe" }.count }
 
         for (id, name, args) in [("c_noop", "click", Self.norm(400, 350, in: Self.main)), ("t_noop", "type", ["text": "hello"] as [String: Any]),
@@ -819,8 +806,7 @@ final class LiveBehaviorTests: XCTestCase {
         ctrl.displayScreenshotProvider = { _ in displayShots.mutate { $0 += 1 }; return (jpeg, 1440, 900, .zero) }
         ctrl.systemWindowAt = { p in (away.get().isEmpty ? notes : cover).rect.contains(p) ? (away.get().isEmpty ? notes : cover).info : nil }
         ctrl.systemFocusedPID = { 102 }
-        ctrl.submitOrSteerPrompt("Reply in Notes")
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        await startTask(ctrl, "Reply in Notes", on: self.socket!)
 
         // On screen: an ordinary point click makes Notes the work window.
         await call(ctrl, adapter, "c_notes", "click", Self.norm(400, 350, in: Self.main))
@@ -891,8 +877,7 @@ final class LiveBehaviorTests: XCTestCase {
                        elements: [10: [Self.element(2, "AXButton", "Send", CGRect(x: 150, y: 150, width: 80, height: 30))]])
         let (ctrl, adapter, _) = try await live(d)
         ctrl.systemWindowAt = { p in away.get().isEmpty && Self.notes.rect.contains(p) ? Self.notes.info : nil }
-        ctrl.submitOrSteerPrompt("Work in Notes")
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        await startTask(ctrl, "Work in Notes", on: self.socket!)
         await call(ctrl, adapter, "c_notes", "click", Self.norm(400, 350, in: Self.main))
         away.set([10])
         await call(ctrl, adapter, "k_esc", "key", ["keys": "escape"])
@@ -1553,7 +1538,7 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertEqual(ws.sentJSONObjects().count, sentBefore, "nothing goes out over the limit")
 
         ctrl.preferences.spendCapUSD = 5
-        let continued = await waitUntil { Self.answered(ws, "c1") }
+        let continued = await waitUntil { answered(ws, "c1") }
         XCTAssertTrue(continued, "raising the limit sends what was waiting")
         XCTAssertNil(ctrl.issue)
 
@@ -1616,6 +1601,29 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertTrue(resumed, "\(String(describing: ctrl.issue))")
         XCTAssertTrue(ctrl.isLiveCapture)
         XCTAssertTrue((sentTexts(ws).last ?? "").contains("The controls restarted"))
+        await ctrl.stopLiveSession()
+    }
+
+    /// Right after the person moves the pointer, the agent waits a moment before acting again.
+    @MainActor
+    func testActionsWaitOutTheQuietPeriodAfterThePersonsInput() async throws {
+        let wins = [Self.notes]
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins)
+        let (ctrl, adapter, _) = try await live(d)
+        ctrl.systemWindowAt = { p in wins.first { $0.rect.contains(p) }?.info }
+        ctrl.preferences.pointerQuietPeriodMS = 1_500
+        await startTask(ctrl, "Click Notes", on: socket!)
+        ctrl.triggerPhysicalTakeover(reason: .physicalPointerMoved)
+
+        await startTask(ctrl, "Click Notes", on: socket!)
+        let early = try await receipt(ctrl, adapter, "c_early", "click", Self.norm(400, 350, in: Self.main))
+        XCTAssertEqual(early.refusalCode, "quiet_period_active")
+        XCTAssertTrue(acts(d).isEmpty)
+
+        try? await Task.sleep(nanoseconds: 1_600_000_000)  // the quiet period itself is the thing under test
+        let later = try await receipt(ctrl, adapter, "c_later", "click", Self.norm(400, 350, in: Self.main))
+        XCTAssertTrue(later.ok, later.refusalCode ?? "")
+        XCTAssertEqual(acts(d).count, 1)
         await ctrl.stopLiveSession()
     }
 }
