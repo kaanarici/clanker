@@ -41,7 +41,8 @@ enum LabelPen {
         return .system(size: label.fontSize, weight: weight)
     }
 
-    static func layout(_ label: CalloutLabelState, anchor: CGPoint, canvas: CGSize, context: GraphicsContext) -> Layout {
+    static func layout(_ label: CalloutLabelState, anchor: CGPoint, tether: CGPoint? = nil, canvas: CGSize,
+                       context: GraphicsContext) -> Layout {
         let fs = label.fontSize
         let font = font(label)
         let chars = Array(label.fullText)
@@ -56,7 +57,10 @@ enum LabelPen {
         let padY = (singleLineHeight - lineHeight) / 2
         let padX = fs * 0.95
         let full = CGSize(width: (lineWidths.max() ?? 0) + padX * 2, height: CGFloat(max(1, lines.count)) * lineHeight + padY * 2)
-        let origin = placement(anchor: anchor, size: full, firstLineHeight: singleLineHeight, canvas: canvas)
+        // A tethered callout points at its anchor from beside it rather than sitting on top of it.
+        let pointsAtAnchor = label.style != .plain && tether.map { hypot($0.x - anchor.x, $0.y - anchor.y) < 1 } == true
+        let origin = (pointsAtAnchor ? calloutPlacement(target: anchor, size: full, canvas: canvas) : nil)
+            ?? placement(anchor: anchor, size: full, firstLineHeight: singleLineHeight, canvas: canvas)
             ?? CGPoint(x: anchor.x - full.width / 2, y: anchor.y - singleLineHeight / 2)
         let x = origin.x, y = origin.y
 
@@ -115,6 +119,23 @@ enum LabelPen {
         return CGPoint(x: x, y: y)
     }
 
+    /// Clearance between a callout and the point it names: enough to clear a typical control
+    /// (about 44 pt tall) centred on that point.
+    static let calloutLift: CGFloat = 28
+
+    /// Where a tethered callout sits: up and to the right of its target, flipping below or to the
+    /// left when that would leave the canvas. Nil when the target is on another display.
+    static func calloutPlacement(target: CGPoint, size: CGSize, canvas: CGSize) -> CGPoint? {
+        guard CGRect(origin: .zero, size: canvas).contains(target) else { return nil }
+        let margin: CGFloat = 8, side: CGFloat = 6
+        let right = target.x + side
+        let x = right + size.width <= canvas.width - margin ? right : target.x - side - size.width
+        let above = target.y - calloutLift - size.height
+        let y = above >= margin ? above : target.y + calloutLift
+        return CGPoint(x: min(max(margin, x), max(margin, canvas.width - size.width - margin)),
+                       y: min(max(margin, y), max(margin, canvas.height - size.height - margin)))
+    }
+
     // MARK: Drawing
 
     /// Draws the labels and returns the finished pills' rects (local) so they can be closed.
@@ -126,7 +147,10 @@ enum LabelPen {
             .filter { $0.platterRect == nil && !$0.fullText.isEmpty && bounds.contains(toLocal($0.anchorCG)) }
             .sorted { $0.createdAtSec < $1.createdAtSec }
         let frames = ordered.map { restyleFrame($0, now: now) }
-        let layouts = frames.map { layout($0.shown, anchor: toLocal($0.shown.anchorCG), canvas: canvas, context: context) }
+        let layouts = frames.map {
+            layout($0.shown, anchor: toLocal($0.shown.anchorCG), tether: $0.shown.tetherAnchorCG.map(toLocal),
+                   canvas: canvas, context: context)
+        }
 
         for (index, l) in layouts.enumerated() {
             let frame = frames[index]
@@ -223,7 +247,7 @@ enum LabelPen {
         switch label.style {
         case .light:
             let ink = light ? Color(white: 0.10) : color
-            return Palette(pill: Color.white.opacity(0.84), ink: ink, penBody: .white, penDot: label.accentColor.swiftUIColor, halo: nil)
+            return Palette(pill: Color.white.opacity(0.9), ink: ink, penBody: .white, penDot: label.accentColor.swiftUIColor, halo: nil)
         case .dark:
             let ink = LabelInk.isDark(label.colorHex) ? Color.white : color
             return Palette(pill: Color(white: 0.08).opacity(0.86), ink: ink, penBody: Color(white: 0.08), penDot: ink, halo: nil)
@@ -266,24 +290,34 @@ enum LabelPen {
 
         // Soft curved tether connecting the capsule to its target dot when the target sits outside the pill.
         if colors.pill != nil, let target = tetherLocal, !pill.insetBy(dx: -6, dy: -6).contains(target) {
-            let tetherProgress = l.instant ? 1.0 : ease((age - 0.06) / 0.24)
+            let tetherProgress = l.instant ? 1.0 : ease(age / 0.2)
             if tetherProgress > 0.01 {
-                let attachX = target.x < pill.midX ? pill.minX + 4 : pill.maxX - 4
-                let attach = CGPoint(x: attachX, y: pill.midY)
+                // Meet the capsule on the edge facing the target, inset past the rounded corner,
+                // and bend in as a single quarter curve.
+                let attach: CGPoint
+                if target.y > pill.maxY || target.y < pill.minY {
+                    attach = CGPoint(x: min(max(target.x, pill.minX + radius), pill.maxX - radius),
+                                     y: target.y > pill.maxY ? pill.maxY : pill.minY)
+                } else {
+                    attach = CGPoint(x: target.x < pill.midX ? pill.minX : pill.maxX, y: pill.midY)
+                }
                 var curve = Path()
                 curve.move(to: target)
-                curve.addQuadCurve(to: attach, control: CGPoint(x: target.x + (attach.x - target.x) * 0.12, y: attach.y))
+                curve.addQuadCurve(to: attach, control: CGPoint(x: target.x, y: attach.y))
+                let dotR: CGFloat = 3.5 * CGFloat(min(1, tetherProgress * 3))
+                let dot = Path(ellipseIn: CGRect(x: target.x - dotR, y: target.y - dotR, width: dotR * 2, height: dotR * 2))
                 context.drawLayer { tLayer in
                     tLayer.opacity = Double(label.opacity) * (1 - collapse)
-                    tLayer.stroke(
-                        curve.trimmedPath(from: 0, to: tetherProgress),
-                        with: .color(accent.opacity(0.72)),
-                        style: StrokeStyle(lineWidth: 1.5, lineCap: .round)
-                    )
-                    tLayer.fill(
-                        Path(ellipseIn: CGRect(x: target.x - 3.5, y: target.y - 3.5, width: 7, height: 7)),
-                        with: .color(accent)
-                    )
+                    // A dark underlay keeps the fine line visible over light and dark content alike.
+                    tLayer.stroke(curve.trimmedPath(from: 0, to: tetherProgress), with: .color(.black.opacity(0.18)),
+                                  style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    tLayer.stroke(curve.trimmedPath(from: 0, to: tetherProgress), with: .color(accent),
+                                  style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                    tLayer.drawLayer { d in
+                        d.addFilter(.shadow(color: accent.opacity(0.55), radius: 4))
+                        d.fill(dot, with: .color(accent))
+                    }
+                    tLayer.stroke(dot, with: .color(.white.opacity(0.95)), lineWidth: 1.5)
                 }
             }
         }
@@ -292,11 +326,9 @@ enum LabelPen {
             layer.opacity = Double(label.opacity) * grow
             if let fill = colors.pill {
                 let capsulePath = Path(roundedRect: pill, cornerRadius: radius, style: .continuous)
-                let shadowTint = label.style == .dark
-                    ? Color.black.opacity(0.32)
-                    : Color(red: 0.1, green: 0.25, blue: 0.6).opacity(0.22)
                 layer.drawLayer { shadowed in
-                    shadowed.addFilter(.shadow(color: shadowTint, radius: 12, x: 0, y: 6))
+                    shadowed.addFilter(.shadow(color: .black.opacity(label.style == .dark ? 0.34 : 0.16), radius: 10, x: 0, y: 4))
+                    shadowed.addFilter(.shadow(color: .black.opacity(0.08), radius: 1, x: 0, y: 0.5))
                     shadowed.fill(capsulePath, with: .color(fill))
                 }
                 // Luminous glass rim catching light from top to bottom
@@ -311,6 +343,11 @@ enum LabelPen {
                     ),
                     lineWidth: 1
                 )
+                // Hairline so a white capsule still has an edge on a white window.
+                if label.style == .light {
+                    layer.stroke(Path(roundedRect: pill.insetBy(dx: -0.5, dy: -0.5), cornerRadius: radius + 0.5, style: .continuous),
+                                 with: .color(.black.opacity(0.07)), lineWidth: 0.5)
+                }
             }
 
             // Word-by-word blur-to-focus reveal (like a glass lens finding focus)
@@ -337,7 +374,7 @@ enum LabelPen {
                     var cursorX = l.origin.x + l.padX
                     let spaceW = WidthCache.width(" ", font: font, size: fs, emphasized: label.emphasized, fontName: label.fontName, context: context)
                     for (wIdx, word) in lineWords.enumerated() {
-                        let focus = ease((age - 0.10 - Double(globalWordIndex) * 0.055) / 0.18)
+                        let focus = ease((age - 0.08 - Double(globalWordIndex) * 0.045) / 0.22)
                         if focus > 0.01, !word.isEmpty {
                             let resolved = context.resolve(Text(word).font(font).foregroundColor(ink))
                             if focus >= 0.99 {
@@ -345,8 +382,8 @@ enum LabelPen {
                             } else {
                                 wordsLayer.drawLayer { wLayer in
                                     wLayer.opacity = focus
-                                    wLayer.addFilter(.blur(radius: CGFloat(5.5 * (1 - focus))))
-                                    wLayer.draw(resolved, at: CGPoint(x: cursorX, y: y), anchor: .leading)
+                                    wLayer.addFilter(.blur(radius: CGFloat(4 * (1 - focus))))
+                                    wLayer.draw(resolved, at: CGPoint(x: cursorX, y: y + 2 * CGFloat(1 - focus)), anchor: .leading)
                                 }
                             }
                         }

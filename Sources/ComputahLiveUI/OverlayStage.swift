@@ -17,6 +17,7 @@ public struct OverlayCanvasView: View {
     /// 1 while the agent is working; fades to 0 after the task ends (see `CursorRetirement`).
     public let cursorOpacity: Double
     public let reduceMotion: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     public init(
         snapshot: OverlayRenderSnapshot,
@@ -83,10 +84,10 @@ public struct OverlayCanvasView: View {
                                   let r = p.rect.offsetBy(dx: stageOriginCG.x, dy: stageOriginCG.y)
                                   return LabelHits.Hit(id: p.id, rect: r, isLabel: true, closeAt: CGPoint(x: r.minX + 4, y: r.minY + 4))
                               })
-                ConfirmPill.draw(snapshot.confirms, now: snapshot.timestampSec, canvas: size,
+                ConfirmPill.draw(snapshot.confirms, now: snapshot.timestampSec, canvas: size, dark: colorScheme == .dark,
                                  toLocal: localPoint(fromCG:), context: &context)
                 HelperShardsRenderer.draw(snapshot.helpers, now: snapshot.timestampSec, canvas: size,
-                                          toLocal: localPoint(fromCG:), context: &context)
+                                          toLocal: localPoint(fromCG:), avoiding: pills.map(\.rect), context: &context)
                 drawCursor(in: &context)
             }
             .allowsHitTesting(false)

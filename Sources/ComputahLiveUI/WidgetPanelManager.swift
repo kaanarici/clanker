@@ -88,6 +88,10 @@ public final class WidgetPanelManager {
     }
 
     private func makePanel(frame: NSRect, widget: OverlayWidgetState) -> NSPanel {
+        Self.makeFloatingPanel(frame: frame, content: NSHostingView(rootView: makeRootView(for: widget)))
+    }
+
+    static func makeFloatingPanel(frame: NSRect, content: NSView) -> NSPanel {
         let panel = WidgetFloatingPanel(
             contentRect: frame,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -96,14 +100,15 @@ public final class WidgetPanelManager {
         )
         panel.isOpaque = false
         panel.backgroundColor = .clear
+        // Panels hide whenever their app is inactive by default, and this app almost never is.
+        panel.hidesOnDeactivate = false
         panel.hasShadow = true
         panel.isMovableByWindowBackground = true
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.sharingType = RecordingVisibility.sharingType
-        let host = NSHostingView(rootView: makeRootView(for: widget))
-        host.frame = NSRect(origin: .zero, size: frame.size)
-        panel.contentView = host
+        content.frame = NSRect(origin: .zero, size: frame.size)
+        panel.contentView = content
         return panel
     }
 
@@ -121,7 +126,7 @@ public final class WidgetPanelManager {
     }
 
     private func appKitFrame(for widget: OverlayWidgetState, primaryHeight: CGFloat) -> NSRect {
-        let headerH: CGFloat = 36
+        let headerH = GlassWidgetCardView.headerHeight
         let total = CGSize(width: widget.size.width, height: widget.size.height + headerH)
         let appKitCenter = CGPoint(x: widget.anchorCG.x, y: primaryHeight - widget.anchorCG.y)
         var origin = CGPoint(x: appKitCenter.x - total.width / 2, y: appKitCenter.y - total.height / 2)
@@ -142,6 +147,7 @@ private final class WidgetFloatingPanel: NSPanel {
 // MARK: - Native SwiftUI Liquid Glass Widget Card
 
 public struct GlassWidgetCardView: View {
+    static let headerHeight: CGFloat = 36
     public let widget: OverlayWidgetState
     public let reduceMotion: Bool
     public let onClose: () -> Void
@@ -165,28 +171,30 @@ public struct GlassWidgetCardView: View {
     public var body: some View {
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
         VStack(spacing: 0) {
-            // Clean native macOS header — no decorative status dot.
+            // Plain header: the title, and a close button that only appears on hover.
             HStack(spacing: 8) {
                 Text(widget.title)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.primary.opacity(0.90))
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 Button(action: onClose) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(.primary.opacity(0.68))
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.secondary)
                         .frame(width: 20, height: 20)
-                        .background(Circle().fill(.primary.opacity(hovering ? 0.12 : 0.06)))
+                        .background(Circle().fill(.primary.opacity(0.08)))
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .opacity(hovering ? 1 : 0.55)
+                .opacity(hovering ? 1 : 0)
+                .scaleEffect(hovering ? 1 : 0.8)
+                .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.85), value: hovering)
                 .accessibilityLabel("Close \(widget.title)")
             }
-            .padding(.horizontal, 16)
-            .frame(height: 36)
-
-            Divider().opacity(0.24)
+            .padding(.leading, 18)
+            .padding(.trailing, 10)
+            .frame(height: Self.headerHeight)
 
             ZStack {
                 if !widget.blocks.isEmpty {
@@ -218,16 +226,13 @@ public struct GlassWidgetCardView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: widget.size.width, height: widget.size.height + 36)
-        .liveGlass(shape, interactive: true)
+        .frame(width: widget.size.width, height: widget.size.height + Self.headerHeight)
+        // Native controls that do follow this (the slider) keep their accent in a background panel.
+        .environment(\.appearsActive, true)
+        // A quiet veil in the window colour, so busy photos behind the panel can't muddy charts and text.
+        .background(shape.fill(Color(nsColor: .windowBackgroundColor).opacity(0.42)))
+        .liveGlass(shape)
         .clipShape(shape)
-        .overlay(
-            shape.strokeBorder(
-                LinearGradient(colors: [.white.opacity(0.55), .white.opacity(0.14)], startPoint: .top, endPoint: .bottom),
-                lineWidth: 1
-            )
-            .allowsHitTesting(false)
-        )
         .onHover { hovering = $0 }
     }
 }
@@ -261,15 +266,18 @@ struct NativeWidgetBlocksView: View {
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                     render(block)
-                        .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.98)))
+                        .transition(reduceMotion ? .opacity : .blockFocus)
                 }
                 if isStreaming {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(.primary.opacity(0.06))
-                        .frame(height: 28)
+                    StreamingPlaceholder(reduceMotion: reduceMotion)
+                        .transition(.opacity)
                 }
             }
-            .padding(16)
+            .padding(.horizontal, 18)
+            .padding(.top, 6)
+            .padding(.bottom, 18)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.38), value: blocks.count)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: isStreaming)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .onAppear { seedInitialState() }
@@ -301,7 +309,7 @@ struct NativeWidgetBlocksView: View {
                 if let expr, let computed = WidgetExpression.evaluate(expr, env: env) {
                     return WidgetExpression.format(computed, style: format)
                 }
-                return value
+                return value.isEmpty ? "—" : value
             }()
             let displayBadge: String? = {
                 if let badgeExpr, let computed = WidgetExpression.evaluate(badgeExpr, env: env) {
@@ -371,7 +379,9 @@ struct NativeWidgetBlocksView: View {
             .chartYAxis {
                 AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) {
                     AxisGridLine().foregroundStyle(.primary.opacity(0.07))
-                    AxisValueLabel().font(.system(size: 10)).foregroundStyle(.secondary)
+                    AxisValueLabel(format: FloatingPointFormatStyle<Double>.number.notation(.compactName))
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(Color.secondary)
                 }
             }
             .frame(height: CGFloat(min(240, max(96, height ?? 128))))
@@ -397,8 +407,9 @@ struct NativeWidgetBlocksView: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                     Text(WidgetExpression.format(binding.wrappedValue, style: format))
-                        .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 12.5, weight: .semibold))
                         .monospacedDigit()
+                        .contentTransition(.numericText())
                         .foregroundStyle(accent)
                 }
                 if let step, step > 0 {
@@ -416,9 +427,8 @@ struct NativeWidgetBlocksView: View {
                 set: { bools[id] = $0 }
             )
             Toggle(label, isOn: binding)
-                .toggleStyle(.switch)
+                .toggleStyle(LiveSwitchStyle(accent: accent, reduceMotion: reduceMotion))
                 .font(.system(size: 13, weight: .medium))
-                .tint(accent)
 
         case .picker(let id, let label, let options, let initial):
             let binding = Binding<String>(
@@ -431,13 +441,8 @@ struct NativeWidgetBlocksView: View {
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
                 }
-                Picker(label ?? "", selection: binding) {
-                    ForEach(options, id: \.self) { opt in
-                        Text(opt).tag(opt)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
+                GlassSegmentedPicker(options: options, selection: binding, accent: accent, reduceMotion: reduceMotion)
+                    .accessibilityLabel(label ?? "")
             }
 
         case .checklist(let items):
@@ -480,16 +485,8 @@ struct NativeWidgetBlocksView: View {
         case .actions(let buttons):
             HStack(spacing: 8) {
                 ForEach(buttons) { btn in
-                    if btn.prominent {
-                        Button(btn.label) { sendAction(btn.id) }
-                            .buttonStyle(.glassProminent)
-                            .tint(accent)
-                            .controlSize(.regular)
-                    } else {
-                        Button(btn.label) { sendAction(btn.id) }
-                            .buttonStyle(.glass)
-                            .controlSize(.regular)
-                    }
+                    Button(btn.label) { sendAction(btn.id) }
+                        .buttonStyle(WidgetGlassButtonStyle(accent: btn.prominent ? accent : nil))
                 }
             }
 
@@ -544,6 +541,131 @@ struct NativeWidgetBlocksView: View {
            let json = String(data: data, encoding: .utf8) {
             onMessage(json)
         }
+    }
+}
+
+// The widget panel never activates the app, and AppKit draws native switches, segmented controls
+// and prominent glass buttons grey in an inactive app. These styles draw the same controls so they
+// stay in full colour while the user works in another app.
+
+/// A switch in the macOS proportions that keeps its accent colour in a background panel.
+private struct LiveSwitchStyle: ToggleStyle {
+    let accent: Color
+    let reduceMotion: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack {
+            configuration.label
+            Spacer(minLength: 12)
+            Capsule()
+                .fill(configuration.isOn ? AnyShapeStyle(accent.gradient) : AnyShapeStyle(Color.primary.opacity(0.14)))
+                .overlay(Capsule().strokeBorder(.black.opacity(configuration.isOn ? 0.06 : 0.08), lineWidth: 0.5))
+                .frame(width: 38, height: 22)
+                .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+                    Circle()
+                        .fill(.white)
+                        .shadow(color: .black.opacity(0.22), radius: 1.5, y: 1)
+                        .padding(2)
+                }
+                .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.8), value: configuration.isOn)
+                .onTapGesture { configuration.isOn.toggle() }
+                .accessibilityAddTraits(.isButton)
+        }
+    }
+}
+
+/// Segmented choice with a glass track and a selection that slides between segments.
+private struct GlassSegmentedPicker: View {
+    let options: [String]
+    @Binding var selection: String
+    let accent: Color
+    let reduceMotion: Bool
+    @Namespace private var thumb
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(options, id: \.self) { opt in
+                let selected = opt == selection
+                Text(opt)
+                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary.opacity(0.75)))
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 26)
+                    .background {
+                        if selected {
+                            Capsule()
+                                .fill(accent.gradient)
+                                .shadow(color: accent.opacity(0.35), radius: 4, y: 1)
+                                .matchedGeometryEffect(id: "thumb", in: thumb)
+                        }
+                    }
+                    .contentShape(Capsule())
+                    .onTapGesture {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.82)) { selection = opt }
+                    }
+                    .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+            }
+        }
+        .padding(3)
+        .background(Capsule().fill(.primary.opacity(0.07)))
+        .overlay(Capsule().strokeBorder(.primary.opacity(0.06), lineWidth: 0.5))
+    }
+}
+
+/// Capsule glass button; with an accent it is the filled, prominent action.
+private struct WidgetGlassButtonStyle: ButtonStyle {
+    let accent: Color?
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(accent == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(.white))
+            .padding(.horizontal, 16)
+            .frame(height: 30)
+            .background {
+                if let accent {
+                    Capsule().fill(accent.gradient)
+                        .shadow(color: accent.opacity(0.35), radius: 6, y: 2)
+                }
+            }
+            .glassEffect(accent == nil ? .regular.interactive() : .clear.interactive(), in: Capsule())
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.spring(response: 0.2, dampingFraction: 0.7), value: configuration.isPressed)
+    }
+}
+
+/// Blocks arrive out of focus and slightly low, then settle sharp: a lens finding focus.
+private struct BlockFocus: ViewModifier {
+    let amount: Double
+    func body(content: Content) -> some View {
+        content
+            .blur(radius: 6 * amount)
+            .opacity(1 - amount)
+            .offset(y: 6 * amount)
+            .scaleEffect(1 - 0.015 * amount, anchor: .top)
+    }
+}
+
+private extension AnyTransition {
+    static var blockFocus: AnyTransition {
+        .modifier(active: BlockFocus(amount: 1), identity: BlockFocus(amount: 0))
+    }
+}
+
+/// A soft bar where the next block will land while the card is still streaming.
+private struct StreamingPlaceholder: View {
+    let reduceMotion: Bool
+    @State private var lit = false
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(.primary.opacity(lit ? 0.09 : 0.04))
+            .frame(height: 28)
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { lit = true }
+            }
     }
 }
 

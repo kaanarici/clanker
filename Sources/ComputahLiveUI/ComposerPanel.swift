@@ -605,6 +605,10 @@ public struct ComposerDockView: View {
     public var onRequestFocus: ((Bool) -> Void)?
     public var onOpenPracticeStudio: (() -> Void)?
     public var onHide: (() -> Void)?
+    /// Design captures only: stand-in helpers (and one hovered) without running real helper sessions.
+    var previewHelpers: [HelperSummary]?
+    var previewHover: String?
+    private var helpers: [HelperSummary] { previewHelpers ?? controller.activeHelpers }
 
     /// Expanded: the glass capsule (plus a working pill while a task runs).
     /// Docked: the capsule folds into the lens orb over a pill with the task and Stop.
@@ -659,10 +663,16 @@ public struct ComposerDockView: View {
             Group {
                 VStack(spacing: mode == .expanded ? 8 : -6) {
                     // One piece of glass: the orb stretches into the capsule and back.
-                    // While helper shards are out on screen, the orb dims slightly like the emptied Dock well.
+                    // Helpers rest beside it as marbles: an overlay, so the orb never moves off the pill's centre.
                     morphingShell
-                        .opacity(mode == .expanded || controller.activeHelpers.isEmpty ? 1.0 : 0.78)
-                        .animation(controller.effectiveReduceMotion ? nil : .easeInOut(duration: 0.25), value: controller.activeHelpers.isEmpty)
+                        .overlay {
+                            if mode != .expanded {
+                                TeammateMarbles(helpers: helpers, animated: !isStaticSnapshot && !controller.effectiveReduceMotion,
+                                                initialHover: previewHover) { id in
+                                    controller.stopHelper(id: id)
+                                }
+                            }
+                        }
                         // Out of the Dock, the orb starts small and soft and blooms to full size,
                         // overshooting a touch as the flight spring settles.
                         .scaleEffect(orbFlightScale, anchor: .center)
@@ -671,14 +681,7 @@ public struct ComposerDockView: View {
                     if mode == .expanded {
                         if controller.isSessionRunning && flight.progress > 0.9 { statusPill }
                     } else {
-                        HStack(spacing: 6) {
-                            dockedPill
-                            if !controller.activeHelpers.isEmpty {
-                                HelperDotsStrip(helpers: controller.activeHelpers) { id in
-                                    controller.stopHelper(id: id)
-                                }
-                            }
-                        }
+                        dockedPill
                             // Only once the orb has arrived does the pill slide out from under it;
                             // closing, it tucks away first and the orb flies back alone.
                             .modifier(Emerge(scale: 0.85 + 0.15 * pillArrival, blur: 6 * (1 - pillArrival),
@@ -1012,48 +1015,129 @@ public struct ComposerDockView: View {
     }
 }
 
-/// Compact colored dots beside the orb pill, one per active helper shard.
-/// Hovering a dot reveals a × to stop just that helper without interrupting the main agent.
-private struct HelperDotsStrip: View {
+/// Helpers as teammates: small tinted glass marbles (miniature orbs) resting on a ring over the main
+/// orb's shoulders. They are an overlay on the orb, so the orb and its pill never shift. A helper's
+/// cursor launches out of its marble and shrinks back into it. Hovering a marble opens a small glass
+/// tag with its name and a quiet × that stops just that helper.
+struct TeammateMarbles: View {
     let helpers: [HelperSummary]
+    var animated = true
     let onStop: (String) -> Void
     @State private var hoveredID: String?
 
+    init(helpers: [HelperSummary], animated: Bool = true, initialHover: String? = nil, onStop: @escaping (String) -> Void) {
+        self.helpers = helpers
+        self.animated = animated
+        self.onStop = onStop
+        _hoveredID = State(initialValue: initialHover)
+    }
+
     var body: some View {
-        HStack(spacing: 5) {
-            ForEach(helpers) { helper in
-                let isHover = hoveredID == helper.id
-                Button {
-                    onStop(helper.id)
-                } label: {
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(helper.color.swiftUIColor)
-                            .frame(width: 8, height: 8)
-                            .shadow(color: helper.color.swiftUIColor.opacity(0.55), radius: 4)
-                        if isHover {
-                            Text(helper.name)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            Image(systemName: "xmark")
-                                .font(.system(size: 8.5, weight: .bold))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.horizontal, isHover ? 8 : 6)
-                    .frame(height: 24)
-                    .liveGlass(Capsule(), interactive: true)
-                }
-                .buttonStyle(.plain)
-                .onHover { hovering in
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        hoveredID = hovering ? helper.id : (hoveredID == helper.id ? nil : hoveredID)
-                    }
-                }
-                .accessibilityLabel("Stop helper \(helper.name)")
+        ZStack {
+            ForEach(Array(helpers.enumerated()), id: \.element.id) { index, helper in
+                let o = TeammateSlots.offset(index: index, count: helpers.count)
+                marble(helper, outward: o.dx >= 0)
+                    .frame(width: 0, height: TeammateSlots.marbleDiameter, alignment: o.dx >= 0 ? .leading : .trailing)
+                    .offset(x: o.dx >= 0 ? -TeammateSlots.marbleDiameter / 2 : TeammateSlots.marbleDiameter / 2)
+                    .offset(x: o.dx, y: o.dy)
+                    .zIndex(hoveredID == helper.id ? 1 : 0)
+                    .transition(.asymmetric(
+                        // Splits off the main orb and rolls out to its slot.
+                        insertion: .modifier(active: MarbleSpread(t: 0, offset: o), identity: MarbleSpread(t: 1, offset: .zero)),
+                        // Waits a beat for its cursor to land, then folds away.
+                        removal: .scale(scale: 0.2).combined(with: .opacity).animation(.easeIn(duration: 0.18).delay(0.22))
+                    ))
             }
         }
+        .animation(animated ? .spring(response: 0.5, dampingFraction: 0.72) : nil, value: helpers.map(\.id))
+    }
+
+    private func marble(_ helper: HelperSummary, outward right: Bool) -> some View {
+        let hover = hoveredID == helper.id
+        return HStack(spacing: 6) {
+            if !right && hover { tag(helper) }
+            sphere(helper)
+                .scaleEffect(hover ? 1.14 : 1)
+            if right && hover { tag(helper) }
+        }
+        .fixedSize()
+        .contentShape(Rectangle())
+        .onHover { inside in
+            withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
+                hoveredID = inside ? helper.id : (hoveredID == helper.id ? nil : hoveredID)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Helper \(helper.name)")
+    }
+
+    private func sphere(_ helper: HelperSummary) -> some View {
+        let d = TeammateSlots.marbleDiameter
+        let tint = helper.color.swiftUIColor
+        return LuminousVoiceOrbView(voiceLevel: 0.15, isListening: false, phase: 0.8, size: d, animated: animated)
+            .hueRotation(helper.color.hueAngle)
+            .saturation(helper.phase == .done ? 0.55 : 1.1)
+            .background {
+                // Coloured light spilling onto the glass under it.
+                Circle().fill(tint.opacity(0.45)).blur(radius: 5).scaleEffect(1.25)
+            }
+            .overlay {
+                if helper.phase == .waitingForConfirm { WaitingRing(tint: tint, animated: animated) }
+            }
+            .frame(width: d, height: d)
+    }
+
+    private func tag(_ helper: HelperSummary) -> some View {
+        HStack(spacing: 6) {
+            Text(helper.name)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .fixedSize()
+            Button { onStop(helper.id) } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16, height: 16)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Stop \(helper.name)")
+            .accessibilityLabel("Stop helper \(helper.name)")
+        }
+        .padding(.leading, 9)
+        .padding(.trailing, 4)
+        .frame(height: 22)
+        .liveGlass(Capsule(), interactive: true)
+        .transition(.scale(scale: 0.6, anchor: .center).combined(with: .opacity))
+    }
+}
+
+/// Pulls a marble back to the main orb's centre, small and clear, so inserting it rolls it out to its slot.
+private struct MarbleSpread: ViewModifier {
+    var t: CGFloat
+    let offset: CGVector
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(0.3 + 0.7 * t)
+            .opacity(Double(min(1, t * 1.6)))
+            .offset(x: -offset.dx * (1 - t), y: -offset.dy * (1 - t))
+    }
+}
+
+/// A slow breathing ring while a helper waits for the user to confirm.
+private struct WaitingRing: View {
+    let tint: Color
+    let animated: Bool
+    @State private var on = false
+    var body: some View {
+        Circle()
+            .strokeBorder(tint.opacity(on ? 0.0 : 0.85), lineWidth: 1.5)
+            .scaleEffect(on ? 1.7 : 1.05)
+            .onAppear {
+                guard animated else { return }
+                withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) { on = true }
+            }
     }
 }
 

@@ -8,7 +8,7 @@ import SwiftUI
 /// - Pressing Tab depresses the keycap and pulses the well inward with an emerald confirmation check;
 ///   Esc gives a brief "no" shake and unwinds.
 enum ConfirmPill {
-    static func draw(_ prompts: [ConfirmPromptState], now: Double, canvas: CGSize,
+    static func draw(_ prompts: [ConfirmPromptState], now: Double, canvas: CGSize, dark: Bool = false,
                      toLocal: (CGPoint) -> CGPoint, context: inout GraphicsContext) {
         let bounds = CGRect(origin: .zero, size: canvas)
         for prompt in prompts {
@@ -17,7 +17,7 @@ enum ConfirmPill {
             let localTargetRect = prompt.targetRectCG.map { r in
                 CGRect(origin: toLocal(r.origin), size: r.size)
             }
-            drawOne(prompt, target: target, targetRect: localTargetRect, now: now, canvas: canvas, context: &context)
+            drawOne(prompt, target: target, targetRect: localTargetRect, now: now, canvas: canvas, dark: dark, context: &context)
         }
     }
 
@@ -41,6 +41,19 @@ enum ConfirmPill {
         return ("to confirm", raw.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
+    /// A rounded rect that starts and ends at its top centre, so a countdown sweeps from 12 o'clock.
+    private static func topCentred(_ rect: CGRect, radius: CGFloat) -> Path {
+        let r = min(radius, rect.height / 2, rect.width / 2)
+        var p = Path()
+        p.move(to: CGPoint(x: rect.midX, y: rect.minY))
+        p.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.minY), tangent2End: CGPoint(x: rect.maxX, y: rect.maxY), radius: r)
+        p.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.maxY), tangent2End: CGPoint(x: rect.minX, y: rect.maxY), radius: r)
+        p.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.maxY), tangent2End: CGPoint(x: rect.minX, y: rect.minY), radius: r)
+        p.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.minY), tangent2End: CGPoint(x: rect.midX, y: rect.minY), radius: r)
+        p.addLine(to: CGPoint(x: rect.midX, y: rect.minY))
+        return p
+    }
+
     private static func ease(_ t: Double) -> Double { let c = min(1, max(0, t)); return 1 - pow(1 - c, 3) }
     private static func pop(_ t: Double) -> Double {
         let c = min(1, max(0, t)), k = 1.7
@@ -53,6 +66,7 @@ enum ConfirmPill {
         targetRect: CGRect?,
         now: Double,
         canvas: CGSize,
+        dark: Bool,
         context: inout GraphicsContext
     ) {
         let appear = ease((now - p.createdAtSec) / 0.22)
@@ -90,29 +104,45 @@ enum ConfirmPill {
             var bezel = Path()
             bezel.addPath(wellPath)
             bezel.addPath(innerPath)
-            layer.fill(bezel, with: .color(Color(red: 0.88, green: 0.91, blue: 0.97).opacity(0.84)), style: FillStyle(eoFill: true))
+            let wellFill = dark ? Color(white: 0.16).opacity(0.9) : Color(red: 0.90, green: 0.92, blue: 0.96).opacity(0.9)
+            layer.drawLayer { lifted in
+                lifted.addFilter(.shadow(color: .black.opacity(dark ? 0.45 : 0.16), radius: 10, x: 0, y: 4))
+                lifted.fill(bezel, with: .color(wellFill), style: FillStyle(eoFill: true))
+            }
 
-            // Inset lip: dark shadow along the upper rim, crisp highlight along the lower lip
+            // Recessed lip: shade along the top inner edge of the opening, light catching the lower lip.
+            layer.stroke(
+                innerPath,
+                with: .linearGradient(
+                    Gradient(colors: [.black.opacity(dark ? 0.6 : 0.26), .clear, .white.opacity(dark ? 0.22 : 0.9)]),
+                    startPoint: CGPoint(x: well.midX, y: button.minY - 2),
+                    endPoint: CGPoint(x: well.midX, y: button.maxY + 2)
+                ),
+                lineWidth: 1.5
+            )
+            // Outer bevel: bright top edge, darker base, so the well reads as a pressed-in tray.
             layer.stroke(
                 wellPath,
                 with: .linearGradient(
-                    Gradient(colors: [.black.opacity(0.28), .clear, .white.opacity(0.95)]),
+                    Gradient(colors: [.white.opacity(dark ? 0.28 : 0.95), .black.opacity(dark ? 0.5 : 0.14)]),
                     startPoint: CGPoint(x: well.midX, y: well.minY),
                     endPoint: CGPoint(x: well.midX, y: well.maxY)
                 ),
-                lineWidth: 2.5
+                lineWidth: 1
             )
 
-            // Perimeter countdown ring sweeping around the well rim
-            let rimRect = well.insetBy(dx: 1, dy: 1)
-            let rimPath = Path(roundedRect: rimRect, cornerRadius: max(4, corner - 1), style: .continuous)
+            // Countdown sweeping around the rim from the top centre, over a faint track.
+            let rimRect = well.insetBy(dx: 3.5, dy: 3.5)
+            let rimPath = topCentred(rimRect, radius: max(4, corner - 3.5))
+            let sweepColor = p.allowsAction ? approvedGreen : accent
+            layer.stroke(rimPath, with: .color(sweepColor.opacity(dark ? 0.22 : 0.16)), lineWidth: 2.5)
             layer.stroke(
                 rimPath.trimmedPath(from: 0, to: progress),
-                with: .color((p.allowsAction ? approvedGreen : accent).opacity(0.88 * (1 - done * 0.4))),
-                style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
+                with: .color(sweepColor.opacity(1 - done * 0.4)),
+                style: StrokeStyle(lineWidth: 2.5, lineCap: .round)
             )
 
-            // Approved emerald pulse expanding from the well
+        // Approved emerald pulse expanding from the well
             if p.allowsAction, resolvedFor < 0.52 {
                 let t = ease(resolvedFor / 0.52)
                 let expanded = well.insetBy(dx: -14 * t, dy: -14 * t)
@@ -127,13 +157,14 @@ enum ConfirmPill {
 
         // 2. Quiet "tab to …" hint pill right below the well (or above if near the bottom of the screen)
         let phrase = phrasing(p.text)
-        let keyText = context.resolve(Text("tab").font(.system(size: 11, weight: .semibold)).foregroundColor(Color(white: 0.20)))
+        let ink = dark ? Color.white : Color(white: 0.12)
+        let keyText = context.resolve(Text("tab").font(.system(size: 11, weight: .semibold)).foregroundColor(ink.opacity(0.9)))
         let keyTextSize = keyText.measure(in: CGSize(width: 80, height: 24))
         let keycapSize = CGSize(width: keyTextSize.width + 12, height: 19)
-        let actionText = context.resolve(Text(phrase.action).font(.system(size: 12, weight: .medium)).foregroundColor(Color(white: 0.16)))
+        let actionText = context.resolve(Text(phrase.action).font(.system(size: 12.5, weight: .semibold)).foregroundColor(ink))
         let actionSize = actionText.measure(in: CGSize(width: 240, height: 24))
         let detail = phrase.detail.map {
-            context.resolve(Text($0).font(.system(size: 11.5)).foregroundColor(Color(white: 0.34)))
+            context.resolve(Text($0).font(.system(size: 11.5)).foregroundColor(ink.opacity(0.62)))
         }
         let detailSize = detail?.measure(in: CGSize(width: 250, height: 48)) ?? .zero
 
@@ -150,10 +181,10 @@ enum ConfirmPill {
             layer.opacity = visibility * (1 - done * 0.65)
             let pillPath = Path(roundedRect: hintRect, cornerRadius: min(14, hintRect.height / 2), style: .continuous)
             layer.drawLayer { shadowed in
-                shadowed.addFilter(.shadow(color: .black.opacity(0.16), radius: 8, x: 0, y: 3))
-                shadowed.fill(pillPath, with: .color(Color.white.opacity(0.86)))
+                shadowed.addFilter(.shadow(color: .black.opacity(dark ? 0.4 : 0.16), radius: 8, x: 0, y: 3))
+                shadowed.fill(pillPath, with: .color(dark ? Color(white: 0.14).opacity(0.94) : Color.white.opacity(0.94)))
             }
-            layer.stroke(pillPath, with: .color(.white.opacity(0.75)), lineWidth: 0.8)
+            layer.stroke(pillPath, with: .color(dark ? .white.opacity(0.14) : .black.opacity(0.08)), lineWidth: 0.5)
 
             let rowY = detail == nil ? hintRect.midY : hintRect.minY + 14
             if p.allowsAction {
@@ -175,10 +206,11 @@ enum ConfirmPill {
                     height: keycapSize.height
                 )
                 layer.fill(Path(roundedRect: keyRect.offsetBy(dx: 0, dy: lip), cornerRadius: 5, style: .continuous),
-                           with: .color(.black.opacity(0.18)))
-                layer.fill(Path(roundedRect: keyRect, cornerRadius: 5, style: .continuous), with: .color(.white))
+                           with: .color(.black.opacity(dark ? 0.5 : 0.2)))
+                layer.fill(Path(roundedRect: keyRect, cornerRadius: 5, style: .continuous),
+                           with: .color(dark ? Color(white: 0.3) : .white))
                 layer.stroke(Path(roundedRect: keyRect.insetBy(dx: 0.4, dy: 0.4), cornerRadius: 4.6, style: .continuous),
-                             with: .color(.black.opacity(0.10)), lineWidth: 0.8)
+                             with: .color(dark ? .white.opacity(0.16) : .black.opacity(0.12)), lineWidth: 0.8)
                 layer.draw(keyText, at: CGPoint(x: keyRect.midX, y: keyRect.midY), anchor: .center)
                 layer.draw(actionText, at: CGPoint(x: keyRect.maxX + 6, y: rowY), anchor: .leading)
             }

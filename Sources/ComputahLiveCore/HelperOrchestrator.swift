@@ -42,6 +42,34 @@ public enum AgentColor: String, Codable, Equatable, Sendable, CaseIterable {
     }
 }
 
+/// Where each helper's glass marble rests around the main orb, as an offset from the orb's centre
+/// (points, y down). Marbles sit on a ring just outside the orb, over its shoulders, so neither the
+/// orb nor the pill under it ever moves; the slots rebalance as helpers come and go.
+public enum TeammateSlots {
+    public static let marbleDiameter: CGFloat = 20
+    /// Orb radius (29) + a hairline gap + marble radius.
+    public static let ring: CGFloat = 43
+
+    static func angles(count: Int) -> [Double] {
+        switch count {
+        case 1: return [-28]
+        case 2: return [-28, 208]
+        default: return [-28, 208, 12]
+        }
+    }
+
+    public static func offset(index: Int, count: Int) -> CGVector {
+        let all = angles(count: max(1, count))
+        let deg = all[min(max(0, index), all.count - 1)] * .pi / 180
+        return CGVector(dx: ring * cos(deg), dy: ring * sin(deg))
+    }
+
+    public static func point(around orb: CGPoint, index: Int, count: Int) -> CGPoint {
+        let o = offset(index: index, count: count)
+        return CGPoint(x: orb.x + o.dx, y: orb.y + o.dy)
+    }
+}
+
 public enum HelperPhase: String, Codable, Equatable, Sendable {
     case spawning
     case thinking

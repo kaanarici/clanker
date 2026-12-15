@@ -81,14 +81,16 @@ if let idx = args.firstIndex(of: "--qualify") {
     exit(exitCode)
 }
 
-if let idx = args.firstIndex(of: "--design-shots") {
+if let idx = args.firstIndex(where: { $0 == "--design-shots" || $0 == "--glass-shots" }) {
+    let glass = args[idx] == "--glass-shots"
     let outPath = (idx + 1 < args.count) ? args[idx + 1] : FileManager.default.currentDirectoryPath + "/design_shots"
     MainActor.assumeIsolated {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         Task { @MainActor in
             do {
-                for url in try await LiveDesignShots.generate(in: URL(fileURLWithPath: outPath, isDirectory: true)) {
+                let dir = URL(fileURLWithPath: outPath, isDirectory: true)
+                for url in try await (glass ? LiveDesignShots.generateGlass(in: dir) : LiveDesignShots.generate(in: dir)) {
                     print(url.path)
                 }
                 exit(0)
@@ -106,6 +108,7 @@ computah-live-probe: developer checks for Computah Live (not part of the app)
 
   --qualify <dir>                                         Deterministic latency and safety qualification, offline
   --design-shots <dir>                                    Real windows of each composer state, as PNGs
+  --glass-shots <dir>                                     Frost, labels, confirm, helpers and widgets over real windows, light and dark
   --live --probe <image> <instruction>                    One live model turn against a still image
   --live --probe-window frontmost <instruction> [--log-file <path>] [--max-steps <n>]
                                                           One live task on the composer's display through the driver

@@ -193,8 +193,8 @@ extension LiveCompanionController {
         let summary = HelperSummary(id: helperID, name: displayName, task: cleanTask, color: color, phase: .spawning)
         activeHelpers.append(summary)
 
-        let orbCenter = orbHomeCG?()
-        overlayEngine.registerHelper(id: helperID, name: displayName, color: color, orbOriginCG: orbCenter)
+        let marble = marbleHomeCG(for: helperID)
+        overlayEngine.registerHelper(id: helperID, name: displayName, color: color, orbOriginCG: marble)
         renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
 
         let runner = HelperSessionRunner(
@@ -227,7 +227,7 @@ extension LiveCompanionController {
         let runner = helperRunners.removeValue(forKey: id)
         runner?.cancel(reason: "helper_stopped")
         activeWidgets.removeAll { $0.ownerID == id }
-        overlayEngine.cancelOwner(id, toOrbCG: orbHomeCG?(), reduceMotion: effectiveReduceMotion)
+        overlayEngine.cancelOwner(id, toOrbCG: marbleHomeCG(for: id), reduceMotion: effectiveReduceMotion)
         activeHelpers.removeAll { $0.id == id }
         renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
         Task { await self.arbitrator.cancelAll(for: id) }
@@ -241,7 +241,7 @@ extension LiveCompanionController {
         for runner in runners { runner.cancel(reason: reason) }
         for id in ids {
             activeWidgets.removeAll { $0.ownerID == id }
-            overlayEngine.cancelOwner(id, toOrbCG: orbHomeCG?(), reduceMotion: effectiveReduceMotion)
+            overlayEngine.cancelOwner(id, toOrbCG: marbleHomeCG(for: id), reduceMotion: effectiveReduceMotion)
             Task { await self.arbitrator.cancelAll(for: id) }
         }
         activeHelpers.removeAll()
@@ -256,14 +256,20 @@ extension LiveCompanionController {
         renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
     }
 
+    /// The helper's own marble beside the orb: its cursor launches from there and shrinks back into it.
+    func marbleHomeCG(for id: String) -> CGPoint? {
+        guard let orb = orbHomeCG?() else { return nil }
+        guard let index = activeHelpers.firstIndex(where: { $0.id == id }) else { return orb }
+        return TeammateSlots.point(around: orb, index: index, count: activeHelpers.count)
+    }
+
     internal func helperDidFinish(id: String, name: String, summary: String) {
         updateHelperState(id: id, phase: .done, note: summary)
         helperRunners.removeValue(forKey: id)
-        let orbCenter = orbHomeCG?()
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 2_200_000_000)
             guard let self else { return }
-            self.overlayEngine.retireHelper(id: id, toOrbCG: orbCenter ?? self.orbHomeCG?(), reduceMotion: self.effectiveReduceMotion)
+            self.overlayEngine.retireHelper(id: id, toOrbCG: self.marbleHomeCG(for: id), reduceMotion: self.effectiveReduceMotion)
             self.activeHelpers.removeAll { $0.id == id }
             self.renderSnapshot = self.overlayEngine.tick(reduceMotion: self.effectiveReduceMotion)
         }

@@ -59,6 +59,45 @@ final class DesignTests: XCTestCase {
         XCTAssertLessThanOrEqual(p.y + 60, canvas.height)
     }
 
+    /// Helper marbles ring the orb without touching it, each other, or the pill under it.
+    func testTeammateMarblesClearTheOrbAndPill() {
+        let r = TeammateSlots.marbleDiameter / 2
+        for n in 1...3 {
+            let pts = (0..<n).map { TeammateSlots.offset(index: $0, count: n) }
+            for (i, p) in pts.enumerated() {
+                XCTAssertGreaterThanOrEqual(hypot(p.dx, p.dy) - r, 29 + 2, "touches orb")
+                XCTAssertLessThan(p.dy + r, 23, "drops onto the pill")
+                for q in pts[(i + 1)...] { XCTAssertGreaterThan(hypot(p.dx - q.dx, p.dy - q.dy), 2 * r) }
+            }
+        }
+    }
+
+    /// A helper's name tag moves off a label it would otherwise cover.
+    func testHelperTagAvoidsLabels() {
+        let canvas = CGSize(width: 1440, height: 900)
+        let size = CGSize(width: 90, height: 22)
+        let cursor = CGPoint(x: 600, y: 400)
+        let label = CGRect(x: 600, y: 410, width: 200, height: 40)
+        let p = HelperShardsRenderer.tagOrigin(size: size, cursor: cursor, canvas: canvas, taken: [label])
+        XCTAssertFalse(CGRect(origin: p, size: size).intersects(label))
+        XCTAssertEqual(HelperShardsRenderer.tagOrigin(size: size, cursor: cursor, canvas: canvas, taken: []),
+                       CGPoint(x: 612, y: 422))
+    }
+
+    /// A tethered callout sits beside the control it names, never on top of it, and flips at the edges.
+    func testTetheredCalloutClearsItsTarget() {
+        let canvas = CGSize(width: 1440, height: 900)
+        let size = CGSize(width: 220, height: 32)
+        let target = CGPoint(x: 600, y: 400)
+        let p = LabelPen.calloutPlacement(target: target, size: size, canvas: canvas)!
+        let control = CGRect(x: target.x - 40, y: target.y - 22, width: 80, height: 44)
+        XCTAssertFalse(CGRect(origin: p, size: size).intersects(control))
+        let corner = LabelPen.calloutPlacement(target: CGPoint(x: 1430, y: 10), size: size, canvas: canvas)!
+        XCTAssertLessThan(corner.x + size.width, 1430)
+        XCTAssertGreaterThan(corner.y, 10)
+        XCTAssertNil(LabelPen.calloutPlacement(target: CGPoint(x: -5, y: 10), size: size, canvas: canvas))
+    }
+
     /// The composer panel never takes focus first, so Stop has to act on the very first click.
     @MainActor
     func testComposerAcceptsFirstMouse() {
