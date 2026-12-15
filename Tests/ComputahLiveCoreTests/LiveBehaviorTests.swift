@@ -1393,13 +1393,13 @@ final class LiveBehaviorTests: XCTestCase {
         _ = await waitUntil { !self.turns(ws).isEmpty }
         // A click is in progress when the network goes.
         adapter.playReply("resp_c1", [("c1", "click", Self.norm(400, 350, in: Self.main))], complete: false)
-        _ = await waitUntil { ctrl.phase == .acting || self.acts(d).count == 1 }
+        _ = await waitUntil(5) { self.acts(d).count == 1 }
 
         ctrl.networkPathChanged(online: false)
         XCTAssertEqual(ctrl.issue?.kind, .offline)
         XCTAssertEqual(ctrl.issue?.title, "You're offline")
         XCTAssertFalse(ctrl.isSessionRunning)
-        let released = await waitUntil { self.methods(d).contains("stop") }
+        let released = await waitUntil(5) { self.methods(d).contains("stop") }
         XCTAssertTrue(released, "held keys and buttons are released")
 
         let before = turns(ws).count

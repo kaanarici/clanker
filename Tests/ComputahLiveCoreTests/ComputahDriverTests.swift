@@ -692,7 +692,7 @@ final class ComputahDriverTests: XCTestCase {
         await click("on_composer", 700.0 / 1728, 50.0 / 1117)
         XCTAssertEqual(actRequests(driver).last?["lease_id"] as? String, "lease-903")
         await click("on_practice", 500.0 / 1728, 400.0 / 1117)
-        XCTAssertEqual(actRequests(driver).last?["lease_id"] as? String, "lease-902")
+        XCTAssertEqual(actRequests(driver).last?["lease_id"] as? String, "lease-902", "\(actRequests(driver).map { "\($0["lease_id"] ?? "") \(($0["kind"] as? [String: Any])?["action"] ?? "")" })")
         await ctrl.stopLiveSession()
     }
 
@@ -1133,7 +1133,7 @@ final class ComputahDriverTests: XCTestCase {
         ctrl.submitOrSteerPrompt("Confirm before sending")
         try? await Task.sleep(nanoseconds: 30_000_000)
         adapter.playReply("r1", [("c_timeout", "confirm", ["label": "Send email", "x": 0.5, "y": 0.5])])
-        try? await Task.sleep(nanoseconds: 380_000_000)
+        _ = await waitUntil(3) { ctrl.lastConfirmOutcome == .timeout && latestToolOutput(forCallID: "c_timeout") != nil }
         XCTAssertEqual(ctrl.lastConfirmOutcome, .timeout)
         let outTimeout = try XCTUnwrap(latestToolOutput(forCallID: "c_timeout"))
         XCTAssertTrue(outTimeout.contains("\"outcome\":\"timeout\"") && outTimeout.contains("\"approved\":false"), outTimeout)
@@ -1141,38 +1141,38 @@ final class ComputahDriverTests: XCTestCase {
         // 2. A click near the target approves; a far one doesn't.
         ctrl.defaultConfirmDurationMS = 2_000
         adapter.playReply("r2", [("c_click_ok", "confirm", ["label": "Click to confirm", "x": 0.5, "y": 0.5])])
-        try? await Task.sleep(nanoseconds: 40_000_000)
+        _ = await waitUntil(3) { ctrl.activeConfirm != nil }
         let targetCG = try XCTUnwrap(ctrl.activeConfirm?.anchorCG)
         XCTAssertFalse(ctrl.handleConfirmClick(atCGPoint: CGPoint(x: targetCG.x + 300, y: targetCG.y + 300)))
         XCTAssertTrue(ctrl.handleConfirmClick(atCGPoint: CGPoint(x: targetCG.x + 20, y: targetCG.y - 15)))
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        _ = await waitUntil(3) { ctrl.lastConfirmOutcome == .approved && latestToolOutput(forCallID: "c_click_ok") != nil }
         XCTAssertEqual(ctrl.lastConfirmOutcome, .approved)
         XCTAssertTrue(try XCTUnwrap(latestToolOutput(forCallID: "c_click_ok")).contains("\"approved\":true"))
 
         // 3. A spoken "yes" approves.
         adapter.playReply("r3", [("c_voice_ok", "confirm", ["label": "Post message"])])
-        try? await Task.sleep(nanoseconds: 40_000_000)
+        _ = await waitUntil(3) { ctrl.hasWaitingConfirm }
         XCTAssertTrue(ctrl.hasWaitingConfirm)
         ctrl.handleFinalTranscript(TranscriptUtterance(itemID: "utt-yes", text: "yes", words: [], isFinal: true, speechOnsetNS: 10, completedNS: 20))
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        _ = await waitUntil(3) { ctrl.lastConfirmOutcome == .approved && latestToolOutput(forCallID: "c_voice_ok") != nil }
         XCTAssertEqual(ctrl.lastConfirmOutcome, .approved)
         XCTAssertTrue(try XCTUnwrap(latestToolOutput(forCallID: "c_voice_ok")).contains("\"approved\":true"))
 
         // 4. cancel_confirm withdraws a waiting confirm.
         adapter.playReply("r4", [("c_tool_cancel", "confirm", ["label": "Purchase"])])
-        try? await Task.sleep(nanoseconds: 40_000_000)
+        _ = await waitUntil(3) { ctrl.hasWaitingConfirm }
         XCTAssertTrue(ctrl.hasWaitingConfirm)
         adapter.playReply("r5", [("c_do_cancel", "cancel_confirm", [:])])
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        _ = await waitUntil(3) { ctrl.lastConfirmOutcome == .cancelled && latestToolOutput(forCallID: "c_tool_cancel") != nil }
         XCTAssertEqual(ctrl.lastConfirmOutcome, .cancelled)
         XCTAssertTrue(try XCTUnwrap(latestToolOutput(forCallID: "c_tool_cancel")).contains("\"outcome\":\"cancelled\""))
 
         // 5. Esc cancels and pauses.
         adapter.playReply("r6", [("c_esc", "confirm", ["label": "Purchase now"])])
-        try? await Task.sleep(nanoseconds: 40_000_000)
+        _ = await waitUntil(3) { ctrl.hasWaitingConfirm }
         XCTAssertTrue(ctrl.hasWaitingConfirm)
         ctrl.triggerPhysicalTakeover(reason: .escapeKey)
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        _ = await waitUntil(3) { !ctrl.hasWaitingConfirm && ctrl.haltState == .pausedByTakeover }
         XCTAssertFalse(ctrl.hasWaitingConfirm)
         XCTAssertEqual(ctrl.haltState, .pausedByTakeover)
 
@@ -1180,10 +1180,11 @@ final class ComputahDriverTests: XCTestCase {
         ctrl.submitOrSteerPrompt("Confirm purchase")
         try? await Task.sleep(nanoseconds: 30_000_000)
         adapter.playReply("r7", [("c_stop", "confirm", ["label": "Wire funds"])])
-        try? await Task.sleep(nanoseconds: 40_000_000)
+        _ = await waitUntil(3) { ctrl.hasWaitingConfirm }
         XCTAssertTrue(ctrl.hasWaitingConfirm)
         ctrl.triggerPhysicalTakeover(reason: .stopButton)
         let sentAtStop = mockWS.sentJSONObjects().count
+        _ = await waitUntil(3) { !ctrl.hasWaitingConfirm && ctrl.haltState == .stopped }
         try? await Task.sleep(nanoseconds: 80_000_000)
         XCTAssertFalse(ctrl.hasWaitingConfirm)
         XCTAssertEqual(ctrl.haltState, .stopped)
