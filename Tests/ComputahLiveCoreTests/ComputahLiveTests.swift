@@ -444,7 +444,7 @@ final class ComputahLiveTests: XCTestCase {
 
         let tools = try XCTUnwrap(warmup["tools"] as? [[String: Any]])
         let toolNames = tools.compactMap { $0["name"] as? String }
-        XCTAssertEqual(toolNames, ["move", "click", "drag", "scroll", "type", "key", "ink", "clear", "confirm", "cancel_confirm", "look", "wait", "status", "open", "show_widget", "dismiss_widget", "spawn_helper", "stop_helper"])
+        XCTAssertEqual(toolNames, ["move", "click", "drag", "scroll", "type", "key", "ink", "clear", "confirm", "cancel_confirm", "look", "wait", "status", "open", "show_widget", "spawn_helper", "stop_helper"])
         XCTAssertEqual(warmup["parallel_tool_calls"] as? Bool, true)
         // No tool takes a frame id: the app grounds every call on the screenshot Terra was shown.
         XCTAssertFalse(String(data: try JSONSerialization.data(withJSONObject: tools), encoding: .utf8)!.contains("frame"))

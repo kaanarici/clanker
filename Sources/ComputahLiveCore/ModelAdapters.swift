@@ -532,7 +532,6 @@ public enum TerraToolName: String, CaseIterable, Sendable {
     case cancelConfirm = "cancel_confirm"
     case look, wait, open, status
     case showWidget = "show_widget"
-    case dismissWidget = "dismiss_widget"
     case spawnHelper = "spawn_helper"
     case stopHelper = "stop_helper"
 
@@ -553,7 +552,6 @@ public enum TerraToolName: String, CaseIterable, Sendable {
         case .open: return .openApp
         case .status: return .task
         case .showWidget: return .showWidget
-        case .dismissWidget: return .dismissWidget
         case .spawnHelper: return .spawnHelper
         case .stopHelper: return .stopHelper
         }
@@ -793,15 +791,14 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
             tool(.wait, "Wait, then get a fresh screenshot.", ["seconds": num], required: ["seconds"]),
             tool(.status, "Set the short task title shown to the user, e.g. Play 2048.", ["title": str], required: ["title"]),
             tool(.open, "Open an app, or switch to it if it is already running, and bring it to the front on whatever display and Space it is on.", ["app": ["type": "string", "description": "App name as listed under Running apps, or any installed app"]], required: ["app"]),
-            tool(.showWidget, "Show an interactive Liquid Glass card on screen using native macOS SwiftUI blocks (preferred: metric, chart, slider, toggle, picker, checklist, text, actions) or an optional self-contained html/SVG block for custom draggable graphics. Sliders and toggles expose their id as variables for metric expr and chart formula.", xy.merging([
+            tool(.showWidget, "Show an interactive Liquid Glass card on screen using native macOS SwiftUI blocks (preferred: metric, chart, slider, toggle, picker, checklist, text, actions) or an optional self-contained html/SVG block for custom draggable graphics. Remove widgets with clear(ids:).", xy.merging([
                 "id": ["type": "string", "description": "optional stable id to update an existing widget in place"],
                 "title": ["type": "string", "description": "short title shown in the glass header"],
                 "blocks": ["type": "array", "description": "native SwiftUI blocks rendered live as they stream", "items": ["type": "object", "additionalProperties": true]],
                 "html": ["type": "string", "description": "optional self-contained HTML/SVG/JS fallback when blocks alone aren't enough"],
                 "width": ["type": "number", "description": "card width in points (240..720, default 390)"],
                 "height": ["type": "number", "description": "card height in points (150..600, default 300)"]
-            ]) { $1 }, required: ["title", "x", "y"]),
-            tool(.dismissWidget, "Close an on-screen interactive widget by id.", ["id": str], required: ["id"])
+            ]) { $1 }, required: ["title", "x", "y"])
         ]
         if includeHelpers {
             list.append(tool(.spawnHelper, "Launch a parallel helper agent with its own tinted cursor shard for an independent task. Returns helper_id and color immediately.", [
@@ -1769,8 +1766,6 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
                 }
                 // Always send final anchor point even if a building preview already emitted one.
                 call.emittedPoints = 0
-            case .dismissWidget:
-                p.drawingID = str("id")
             case .spawnHelper:
                 p.helperName = str("name") ?? "Helper"
                 p.helperTask = str("task") ?? ""
