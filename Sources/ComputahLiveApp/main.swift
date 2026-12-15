@@ -64,7 +64,11 @@ final class ComputahLiveAppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(forName: PermissionsWindowController.openRequest, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.permissions.show() }
         }
-        if !PermissionsWindowController.allGranted { permissions.show() }
+        // Only show the standalone Permissions window on launch for returning users;
+        // first-run onboarding already walks through permissions in one window.
+        if OnboardingWindowController.isCompleted && !PermissionsWindowController.allGranted {
+            permissions.show()
+        }
         controller.agentVisibleOwnWindowNumbers = { PracticeSurfaces.windowNumbers }
         controller.displayForNewTask = { [weak self] in
             if let id = self?.composerController?.displayID { return id }
@@ -123,7 +127,6 @@ final class ComputahLiveAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         if !controller.preferences.model.allowNetworkTransmission {
-            studio.show()
             Task {
                 await controller.checkComputahHealth()
             }
@@ -149,6 +152,21 @@ final class ComputahLiveAppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Hide Computah Live", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         menu.addItem(withTitle: "Quit Computah Live", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = menu
+
+        // Standard Edit menu so Cmd+V/C/X/A/Z work in SwiftUI TextFields and SecureFields.
+        let editItem = NSMenuItem()
+        main.addItem(editItem)
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+
         return main
     }
 

@@ -1272,8 +1272,10 @@ public final class LiveCompanionController: ObservableObject {
         }
         modelCfg.allowNetworkTransmission = !trimmed.isEmpty
         setModelAdapter(Self.makeAdapter(modelCfg, voiceMode: preferences.voiceMode, key: runtimeAPIKey, budget: budget))
-        if preferences.transcriptionBackend == .gptLiveTranscribe {
-            setTranscriber(Self.makeTranscriber(for: .gptLiveTranscribe, allowNetwork: true, key: runtimeAPIKey))
+        if !trimmed.isEmpty, preferences.transcriptionBackend == .offlineStub {
+            preferences.transcriptionBackend = .gptLiveTranscribe
+        } else if preferences.transcriptionBackend == .gptLiveTranscribe {
+            setTranscriber(Self.makeTranscriber(for: .gptLiveTranscribe, allowNetwork: !trimmed.isEmpty, key: runtimeAPIKey))
         }
 
         if preferences.model != modelCfg {

@@ -25,6 +25,8 @@ public final class ComposerFlight: ObservableObject {
     @Published public var hoveredHelperID: String? = nil
     /// True when `ComposerPanelController` drives `hoveredHelperID` from pointer polling.
     @Published public var pollsMarbleHover = false
+    /// True while onboarding or the API key window is open (hides composer issue banners so they never overlap it).
+    @Published public var onboardingVisible = false
     /// The orb's size at the Dock, as a fraction of its size on screen: it leaves the tile exactly
     /// as big as the orb drawn in the app icon.
     @Published public var startScale: CGFloat = 0.25
@@ -100,12 +102,24 @@ public final class ComposerPanelController: NSObject {
 
     public func hide() { close() }
 
+    private func syncOnboardingVisible() {
+        flight.onboardingVisible = onboarding != nil || apiKeyWindow != nil
+    }
+
     /// Just the API key step, from "API Key…" in the composer's menu.
     public func showAPIKey() {
+        if let onboarding {
+            onboarding.show()
+            return
+        }
         if apiKeyWindow == nil {
             apiKeyWindow = OnboardingWindowController(controller: controller, shortcut: shortcut, startAt: .apiKey,
-                                                      singleStep: true) { [weak self] in self?.apiKeyWindow = nil }
+                                                      singleStep: true) { [weak self] in
+                self?.apiKeyWindow = nil
+                self?.syncOnboardingVisible()
+            }
         }
+        syncOnboardingVisible()
         apiKeyWindow?.show()
     }
 
@@ -113,9 +127,12 @@ public final class ComposerPanelController: NSObject {
     public func showOnboarding() {
         if onboarding == nil {
             onboarding = OnboardingWindowController(controller: controller, shortcut: shortcut) { [weak self] in
+                self?.onboarding = nil
+                self?.syncOnboardingVisible()
                 self?.close()
             }
         }
+        syncOnboardingVisible()
         onboarding?.show()
     }
 
@@ -232,6 +249,7 @@ public final class ComposerPanelController: NSObject {
             forName: .liveIssueEnterKey, object: nil, queue: .main
         ) { [weak self] _ in MainActor.assumeIsolated { self?.showAPIKey() } }
         if !OnboardingWindowController.isCompleted {
+            flight.onboardingVisible = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in self?.showOnboarding() }
         }
         NSAppleEventManager.shared().setEventHandler(
@@ -786,7 +804,7 @@ public struct ComposerDockView: View {
                 }
             }
 
-            if let issue = shownIssue, flight.progress > 0.9 {
+            if let issue = shownIssue, flight.progress > 0.9, !flight.onboardingVisible {
                 IssueBanner(issue: issue, perform: { controller.perform($0) }, dismiss: { dismissedIssue = issue })
                     .transition(.opacity)
             }

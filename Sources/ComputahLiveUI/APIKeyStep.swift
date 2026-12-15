@@ -78,6 +78,7 @@ struct APIKeyPanel: View {
     @State private var entry = ""
     @State private var checking = false
     @State private var result: APIKeyValidator.Result?
+    @FocusState private var fieldFocused: Bool
 
     var isConnected: Bool { existing != nil && !replacing }
 
@@ -102,6 +103,8 @@ struct APIKeyPanel: View {
                     SecureField("", text: $entry)
                         .textFieldStyle(.plain)
                         .font(.system(size: 14).monospaced())
+                        .focused($fieldFocused)
+                        .onAppear { fieldFocused = true }
                         .background(alignment: .leading) {
                             if entry.isEmpty {
                                 Text("Paste your OpenAI API key")

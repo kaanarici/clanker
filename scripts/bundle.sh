@@ -2,16 +2,40 @@
 # Builds ComputahLive.app so macOS permissions attach to the app itself and survive rebuilds.
 set -euo pipefail
 cd "${0:A:h}/.."
-swift build -c release --product computah-live
+
+TMP_LOGS=$(mktemp -d)
+trap 'rm -rf "$TMP_LOGS"' EXIT
+
+echo "Building Computah Live app + driver in parallel…"
+swift build -c release --product computah-live >"$TMP_LOGS/swift.log" 2>&1 &
+SWIFT_PID=$!
+
+cargo build --release --bin computah --manifest-path driver/Cargo.toml --message-format=json-render-diagnostics \
+  >"$TMP_LOGS/cargo.json" 2>"$TMP_LOGS/cargo.err" &
+CARGO_PID=$!
+
+SWIFT_OK=0
+CARGO_OK=0
+wait "$SWIFT_PID" || SWIFT_OK=$?
+wait "$CARGO_PID" || CARGO_OK=$?
+
+if (( SWIFT_OK != 0 )); then
+  cat "$TMP_LOGS/swift.log" >&2
+  exit "$SWIFT_OK"
+fi
+if (( CARGO_OK != 0 )); then
+  cat "$TMP_LOGS/cargo.err" >&2
+  exit "$CARGO_OK"
+fi
+
 APP=build/ComputahLive.app
 rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS"
 cp .build/release/computah-live "$APP/Contents/MacOS/ComputahLive"
-# Build the driver and take the exact binary cargo produced (the target dir may be shared).
-DRIVER="$(cargo build --release --bin computah --manifest-path driver/Cargo.toml --message-format=json-render-diagnostics \
-  | python3 -c 'import json,sys
+# Take the exact binary cargo produced (the target dir may be shared).
+DRIVER="$(python3 -c 'import json,sys
 for l in sys.stdin:
     m=json.loads(l)
-    if m.get("executable"): print(m["executable"])' | tail -1)"
+    if m.get("executable"): print(m["executable"])' <"$TMP_LOGS/cargo.json" | tail -1)"
 [ -x "$DRIVER" ] || { echo "computah driver build failed" >&2; exit 1; }
 mkdir -p "$APP/Contents/Helpers"
 cp "$DRIVER" "$APP/Contents/Helpers/computah"

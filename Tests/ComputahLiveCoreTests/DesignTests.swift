@@ -174,6 +174,16 @@ final class DesignTests: XCTestCase {
         controller.stopAllHelpers(reason: "test_cleanup")
     }
 
+    /// Onboarding asks for the OpenAI API key before permissions so first-run flows cleanly in one window.
+    func testOnboardingAsksForAPIKeyBeforePermissions() {
+        let steps = OnboardingStep.allCases
+        guard let keyIdx = steps.firstIndex(of: .apiKey),
+              let permIdx = steps.firstIndex(of: .permissions) else {
+            return XCTFail("Missing onboarding steps")
+        }
+        XCTAssertLessThan(keyIdx, permIdx)
+    }
+
     /// A helper's name tag moves off a label it would otherwise cover.
     func testHelperTagAvoidsLabels() {
         let canvas = CGSize(width: 1440, height: 900)

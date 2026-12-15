@@ -92,7 +92,7 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
 // MARK: - Steps
 
 enum OnboardingStep: Int, CaseIterable {
-    case welcome, permissions, apiKey, shortcut, voice, practice, finish
+    case welcome, apiKey, permissions, shortcut, voice, practice, finish
 }
 
 struct PracticeTask: Identifiable {
@@ -415,7 +415,7 @@ struct OnboardingView: View {
     private var primary: some View {
         switch step {
         case .welcome:
-            prominent("Get started") { step = .permissions }
+            prominent("Get started") { step = .apiKey }
         case .permissions:
             VStack(spacing: 14) {
                 permissionList
@@ -423,7 +423,7 @@ struct OnboardingView: View {
                     if screenWasMissing {
                         prominent("Relaunch") { relaunch() }
                     } else {
-                        prominent("Continue") { step = .apiKey }
+                        prominent("Continue") { step = .shortcut }
                     }
                 }
             }
@@ -441,7 +441,7 @@ struct OnboardingView: View {
                     if singleStep {
                         prominent("Done") { finish() }
                     } else {
-                        prominent("Continue") { step = .shortcut }
+                        prominent("Continue") { step = .permissions }
                     }
                 }
             }
@@ -507,7 +507,7 @@ struct OnboardingView: View {
 
     private func secondaryAction() {
         switch step {
-        case .apiKey: step = .shortcut
+        case .apiKey: step = .permissions
         case .voice: step = .practice
         case .practice: nextTask()
         default: break
@@ -527,7 +527,7 @@ struct OnboardingView: View {
         // Moves on by itself the moment the last permission is granted (unless a relaunch is needed).
         if step == .permissions, allGranted, !screenWasMissing {
             PermissionGuide.shared.dismiss()
-            step = .apiKey
+            step = .shortcut
         }
         if step == .practice, !taskDone, practiceTasks[taskIndex].check(controller, baseline) {
             taskDone = true
