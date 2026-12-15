@@ -8,6 +8,8 @@ final class CursorHome: ObservableObject {
     static let shared = CursorHome()
 
     /// The cursor is resting inside the orb (the orb shows it as its mark).
+    /// Bumped whenever the cursor's plans change, to cancel a pending trip home.
+    var homeGeneration = 0
     @Published var isHome = true
     /// The composer is showing the orb (docked or listening), so there is somewhere to fly home to.
     @Published var orbVisible = false

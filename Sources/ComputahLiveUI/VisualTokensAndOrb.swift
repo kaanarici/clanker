@@ -333,6 +333,7 @@ public enum AgentCursorRenderer {
             let k = age < 0.06 ? 1 - 0.14 * age / 0.06 : 1 - 0.14 * exp(-(age - 0.06) * 11) * cos((age - 0.06) * 21)
             t = t.scaledBy(x: k, y: k)
         }
+        if s.holding { t = t.scaledBy(x: 0.92, y: 0.92) }
         let v = s.velocityCG
         let speed = hypot(v.x, v.y)
         if speed < 1 {
@@ -434,6 +435,82 @@ public enum AgentCursorRenderer {
     /// light pool drifts slowly with `time`.
     public static func draw(in context: inout GraphicsContext, at hotspot: CGPoint, state: CursorState, time: Double = 0) {
         guard state.visible, state.treatment != .clickEffects else { return }
+        // A hop: the pointer softly leaves where it was and arrives here, overlapping a little.
+        if let hop = state.hop {
+            let p = hop.phases(at: time)
+            var leaving = state; leaving.hop = nil; leaving.trail = []; leaving.gestures = []
+            let from = CGPoint(x: hotspot.x + hop.from.x - state.positionCG.x, y: hotspot.y + hop.from.y - state.positionCG.y)
+            if p.leaving.opacity > 0.01 {
+                context.drawLayer { l in
+                    l.opacity = p.leaving.opacity
+                    l.translateBy(x: from.x, y: from.y); l.scaleBy(x: p.leaving.scale, y: p.leaving.scale)
+                    drawBody(in: &l, at: .zero, state: leaving, time: time)
+                }
+            }
+            if p.arriving.opacity > 0.01 {
+                context.drawLayer { l in
+                    l.opacity = p.arriving.opacity
+                    l.translateBy(x: hotspot.x, y: hotspot.y); l.scaleBy(x: p.arriving.scale, y: p.arriving.scale)
+                    drawBody(in: &l, at: .zero, state: leaving, time: time)
+                }
+            }
+            drawGestures(in: &context, at: hotspot, state: state, time: time)
+            return
+        }
+        drawBody(in: &context, at: hotspot, state: state, time: time)
+        drawGestures(in: &context, at: hotspot, state: state, time: time)
+    }
+
+    /// Cues beside the pointer for actions with no click. The pointer itself stays still.
+    static func drawGestures(in context: inout GraphicsContext, at hotspot: CGPoint, state: CursorState, time: Double) {
+        let anchor = CGPoint(x: hotspot.x + 24, y: hotspot.y + 26)
+        for g in state.gestures {
+            let t = g.progress(at: time)
+            let fade = min(1, t / 0.18) * (1 - max(0, (t - 0.6) / 0.4))
+            switch g.kind {
+            case .scroll(let dx, let dy):
+                // Two soft chevrons drifting the way the page moves.
+                for i in 0..<2 {
+                    let lag = Double(i) * 0.14
+                    let d = CGFloat(min(1, max(0, (t - lag) / 0.8))) * 12
+                    let c = CGPoint(x: anchor.x + dx * (d + CGFloat(i) * 7), y: anchor.y + dy * (d + CGFloat(i) * 7))
+                    var v = Path()
+                    let w: CGFloat = 5, h: CGFloat = 3.5
+                    // A chevron pointing along (dx, dy).
+                    let px = -dy, py = dx
+                    v.move(to: CGPoint(x: c.x - dx * h + px * w, y: c.y - dy * h + py * w))
+                    v.addLine(to: c)
+                    v.addLine(to: CGPoint(x: c.x - dx * h - px * w, y: c.y - dy * h - py * w))
+                    context.drawLayer { l in
+                        l.opacity = fade * (i == 0 ? 1 : 0.6)
+                        l.addFilter(.shadow(color: .black.opacity(0.35), radius: 1.5, y: 0.5))
+                        l.stroke(v, with: .color(.white), style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+                    }
+                }
+            case .typing:
+                // A caret that breathes while text goes in.
+                let pulse = 0.55 + 0.45 * (0.5 + 0.5 * cos(time * 2 * .pi / 0.9))
+                let caret = Path(roundedRect: CGRect(x: anchor.x - 1, y: anchor.y - 8, width: 2.2, height: 16), cornerRadius: 1.1)
+                context.drawLayer { l in
+                    l.opacity = fade * pulse
+                    l.addFilter(.shadow(color: .black.opacity(0.35), radius: 1.5, y: 0.5))
+                    l.fill(caret, with: .color(Color(red: 0.33, green: 0.58, blue: 1.0)))
+                }
+            case .key:
+                // A small keycap that presses once.
+                let press = CGFloat(sin(min(1, t / 0.5) * .pi)) * 1.5
+                let cap = Path(roundedRect: CGRect(x: anchor.x - 8, y: anchor.y - 6 + press, width: 16, height: 13), cornerRadius: 3.5)
+                context.drawLayer { l in
+                    l.opacity = fade
+                    l.addFilter(.shadow(color: .black.opacity(0.3), radius: 2, y: 1))
+                    l.fill(cap, with: .color(.white))
+                    l.stroke(cap, with: .color(.black.opacity(0.15)), lineWidth: 0.8)
+                }
+            }
+        }
+    }
+
+    private static func drawBody(in context: inout GraphicsContext, at hotspot: CGPoint, state: CursorState, time: Double) {
         let scale: CGFloat = 1
         let paths = cursorPaths(scale: scale)
         let outer = Path(paths.outer)

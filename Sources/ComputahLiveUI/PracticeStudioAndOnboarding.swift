@@ -84,15 +84,15 @@ public struct PracticeStudioView: View {
                             controller.targetWindowBoundsCG = CGRect(origin: .zero, size: newSize)
                             _ = controller.publishFreshFixtureObservation(signature: "studio-resize")
                         }
-                    OverlayCanvasView(
-                        snapshot: controller.renderSnapshot,
+                    PracticeOverlay(frame: controller.frame) { snapshot in OverlayCanvasView(
+                        snapshot: snapshot,
                         stageOriginCG: .zero,
                         showHUD: controller.preferences.showLatencyHUD,
                         telemetry: controller.telemetry,
                         epoch: controller.coordinator.stateEpoch,
                         steeringRevision: controller.coordinator.steeringRevision,
                         displayGeneration: controller.coordinator.displayGeneration
-                    )
+                    ) }
                     .allowsHitTesting(false)
                 }
             }
@@ -224,4 +224,11 @@ public struct PracticeStudioView: View {
         .buttonStyle(.plain)
         .liveGlass(Capsule(), interactive: true)
     }
+}
+
+/// Redraws the practice overlay every frame without making the whole studio do so.
+private struct PracticeOverlay<Content: View>: View {
+    @ObservedObject var frame: OverlayFrame
+    @ViewBuilder let content: (OverlayRenderSnapshot) -> Content
+    var body: some View { content(frame.snapshot) }
 }

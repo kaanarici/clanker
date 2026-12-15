@@ -13,6 +13,13 @@ public enum ControllerHaltState: Equatable, Sendable {
 
 /// Wires the session coordinator, Terra adapter, transcriber, overlay and the `computah` driver.
 /// Live mode is screen-first: Terra sees one display at a time and acts on whatever window is under a point.
+/// The overlay's per-frame picture, published on its own so only the overlays redraw every frame.
+@MainActor
+public final class OverlayFrame: ObservableObject {
+    @Published public var snapshot: OverlayRenderSnapshot
+    public init(_ snapshot: OverlayRenderSnapshot) { self.snapshot = snapshot }
+}
+
 @MainActor
 public final class LiveCompanionController: ObservableObject {
     public let coordinator: LiveSessionCoordinator
@@ -122,7 +129,11 @@ public final class LiveCompanionController: ObservableObject {
     @Published public var practiceDocumentText: String = "Quarterly review notes:\n- Export final deck\n- Confirm Q4 milestones"
     @Published public var practiceLastButtonClicked: String = ""
     @Published public var practiceMutationRevision: UInt64 = 1
-    @Published public var renderSnapshot: OverlayRenderSnapshot
+    /// The overlay's picture for this frame. Not @Published: it changes every frame, and publishing it
+    /// here made every view watching the controller (the whole composer) redraw at the frame rate.
+    /// Overlays watch `frame` instead.
+    public var renderSnapshot: OverlayRenderSnapshot { didSet { frame.snapshot = renderSnapshot } }
+    public let frame: OverlayFrame
     /// True once the `computah` driver is connected and healthy.
     @Published public private(set) var isLiveCapture = false
     /// Active task, physical takeover pause (mic unchanged), or full Stop (mic off, idle).
@@ -162,6 +173,8 @@ public final class LiveCompanionController: ObservableObject {
 
     /// Set by Stop or takeover: nothing executes or goes to Terra until the next prompt.
     private var stoppedByUser = false
+    /// The last task ended with Stop, Esc or the user taking over (not by finishing).
+    public var wasStoppedByUser: Bool { stoppedByUser }
     private var nextScreenFrameID: UInt64 = 10_000
     private var cachedDisplays: [ComputahDisplayInfo] = []
     private var cachedApps: [ComputahAppInfo] = []
@@ -215,6 +228,7 @@ public final class LiveCompanionController: ObservableObject {
         self.modelAdapter = modelAdapter ?? Self.makeAdapter(preferences.model, voiceMode: preferences.voiceMode, key: runtimeAPIKey, budget: budget, deltaIntervalMS: deltaIntervalMS)
         self.transcriber = transcriber ?? Self.makeTranscriber(for: preferences.transcriptionBackend, allowNetwork: preferences.model.allowNetworkTransmission, key: runtimeAPIKey)
         self.renderSnapshot = overlayEngine.tick()
+        self.frame = OverlayFrame(renderSnapshot)
         spentUSD = budget?.spentUSD ?? 0
         budget?.onChange = { [weak self] total in
             Task { @MainActor [weak self] in
@@ -1831,6 +1845,7 @@ public final class LiveCompanionController: ObservableObject {
                     overlayEngine.cursorEngine.emitClickRipple(at: pt, isRightClick: proposal.kind == .rightClick)
                 }
             }
+            showCursorGesture(for: proposal, reduceMotion: reduceMotion)
             switch proposal.kind {
             case .move: reply(proposal.toolCallID, Self.json(ok: true))
             case .confirm: executeConfirmTool(proposal)
@@ -2017,6 +2032,41 @@ public final class LiveCompanionController: ObservableObject {
             }
         default:
             break
+        }
+    }
+
+    /// Actions without a click get a calm cue at the cursor, which stays put: scrolling drifts a
+    /// chevron in the scroll direction, typing pulses a caret, a key press ticks, and a drag carries
+    /// the pointer from its start to its end.
+    private func showCursorGesture(for proposal: ValidatedActionProposal, reduceMotion: Bool) {
+        let cursor = overlayEngine.cursorEngine
+        switch proposal.kind {
+        case .scroll:
+            let v = Self.scrollVector(proposal.payload.scrollDirection)
+            cursor.emitGesture(.scroll(dx: v.dx, dy: v.dy), durationSec: 0.7)
+        case .text:
+            let n = Double(proposal.payload.text?.count ?? 10)
+            cursor.emitGesture(.typing, durationSec: min(3, max(0.6, n / 35)))
+        case .hotkey:
+            cursor.emitGesture(.key, durationSec: 0.45)
+        case .drag:
+            let pts = proposal.payload.points
+            if let last = pts.last, pts.count > 1 {
+                let end = proposal.payload.normalizedCoordinates ? proposal.sourceObservation.transform.normalizedToCGDesktop(last) : last
+                cursor.carry(to: end, reduceMotion: reduceMotion)
+            }
+        default:
+            break
+        }
+    }
+
+    /// "up", "down", "left", "right" as a unit vector on screen (y down).
+    nonisolated static func scrollVector(_ direction: String?) -> (dx: CGFloat, dy: CGFloat) {
+        switch direction?.lowercased() {
+        case "up": (0, -1)
+        case "left": (-1, 0)
+        case "right": (1, 0)
+        default: (0, 1)
         }
     }
 

@@ -29,7 +29,7 @@ public final class PhysicalInputMonitor {
             self?.controller.overlayEngine.resolveConfirm(approved: true)
         }
         confirmKey = key
-        confirmWatch = controller.$renderSnapshot
+        confirmWatch = controller.frame.$snapshot
             .map { $0.confirms.contains { $0.outcome == .waiting } }
             .removeDuplicates()
             .sink { [weak key] waiting in MainActor.assumeIsolated { key?.setActive(waiting) } }

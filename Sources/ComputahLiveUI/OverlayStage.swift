@@ -343,7 +343,7 @@ public struct OverlayTelemetryHUD: View {
 public final class OverlayStageManager {
     private let controller: LiveCompanionController
     private var panelsByDisplayID: [CGDirectDisplayID: NSPanel] = [:]
-    private var renderTimer: Timer?
+    private var ticker: FrameTicker?
     private var screenObserver: NSObjectProtocol?
     private var recordingObserver: NSObjectProtocol?
 
@@ -365,18 +365,23 @@ public final class OverlayStageManager {
             }
         }
 
-        // 60 Hz display-independent render loop (tracks main display refresh)
-        renderTimer?.invalidate()
-        renderTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.controller.stepRenderClock()
-                self?.updateLabelHover()
-            }
-        }
-        if let timer = renderTimer {
-            RunLoop.main.add(timer, forMode: .common)
+        startFrameTicker()
+    }
+
+    /// The render loop runs on the display's own refresh (120 Hz on ProMotion), stepping each frame at
+    /// the time it will be shown; everything that moves is computed from time, so it stays smooth.
+    private func startFrameTicker() {
+        ticker?.stop()
+        guard let view = panelsByDisplayID.values.first?.contentView else { return }
+        ticker = FrameTicker(view: view) { [weak self] presentAt in
+            guard let self else { return }
+            self.controller.stepRenderClock(nowSec: LiveClock.monotonicSeconds() + presentAt)
+            self.updateLabelHover()
         }
     }
+
+    /// Frames the display wanted but we missed (for checking smoothness during a flight).
+    public var missedFrames: Int { ticker?.missed ?? 0 }
 
     /// Overlays let clicks through except while the pointer is over a finished label, so its ×
     /// can be clicked. Checked every frame; nothing else on screen is ever blocked.
@@ -409,8 +414,8 @@ public final class OverlayStageManager {
     public func stop() {
         if let recordingObserver { NotificationCenter.default.removeObserver(recordingObserver) }
         recordingObserver = nil
-        renderTimer?.invalidate()
-        renderTimer = nil
+        ticker?.stop()
+        ticker = nil
         if let obs = screenObserver {
             NotificationCenter.default.removeObserver(obs)
             screenObserver = nil
@@ -467,6 +472,7 @@ public final class OverlayStageManager {
             let hostView = FirstMouseHostingView(
                 rootView: LiveDisplayOverlayHost(
                     controller: controller,
+                    frame: controller.frame,
                     stageOriginCG: cgOrigin,
                     isPrimaryDisplay: screen == screens.first
                 )
@@ -482,6 +488,7 @@ public final class OverlayStageManager {
         }
 
         controller.capturePipeline.setExcludedWindowNumbers(overlayWindowNumbers)
+        if ticker != nil { startFrameTicker() }   // follow the (new) primary display's refresh
         // Labels that move out of each other's way stay on their own display.
         controller.overlayEngine.displayBoundsCG = screens.map {
             CGRect(origin: Self.cgOrigin(ofScreenFrame: $0.frame, primaryHeight: primaryHeight), size: $0.frame.size)
@@ -498,6 +505,10 @@ enum CursorRetirement {
     static func shouldRetire(sessionRunning: Bool, strokes: [RenderedInkStroke]) -> Bool {
         !sessionRunning && !strokes.contains { !$0.isCancelled && $0.revealedCount < $0.samples.count }
     }
+
+    /// How long the cursor rests where it last acted before going home: long enough that the next
+    /// turn picks up right there, short after Stop.
+    static func restBeforeHome(stoppedByUser: Bool) -> Double { stoppedByUser ? 0.6 : 4.0 }
 
     static func opacity(fadeStart: Double?, now: Double, duration: Double = fadeSec) -> Double {
         guard let fadeStart else { return 1 }
@@ -616,6 +627,8 @@ enum CursorHomeRoute {
 
 private struct LiveDisplayOverlayHost: View {
     @ObservedObject var controller: LiveCompanionController
+    /// The per-frame picture; only this makes the overlay redraw every frame.
+    @ObservedObject var frame: OverlayFrame
     let stageOriginCG: CGPoint
     let isPrimaryDisplay: Bool
     @ObservedObject private var home = CursorHome.shared
@@ -641,15 +654,30 @@ private struct LiveDisplayOverlayHost: View {
                                                     duration: home.fadeDuration)
         )
         .onChange(of: retire) { _, retiring in
-            let now = controller.renderSnapshot.timestampSec
+            // Any change cancels a trip home that hasn't started yet.
+            home.homeGeneration &+= 1
             guard retiring else {
-                // The agent is acting: the cursor is out of the orb and fully visible.
+                // The agent is acting: the cursor is out of the orb and fully visible, and carries on
+                // from wherever it last rested.
                 home.isHome = false
                 home.fadeStart = nil
                 return
             }
             guard isPrimaryDisplay else { return }   // one display choreographs; all read the shared state
-            let off = AgentCursorRenderer.bodyCentreOffset
+            // Between turns it stays where it last acted, breathing gently; it goes home only after a beat.
+            let generation = home.homeGeneration
+            let beat = CursorRetirement.restBeforeHome(stoppedByUser: controller.wasStoppedByUser)
+            DispatchQueue.main.asyncAfter(deadline: .now() + beat) {
+                guard home.homeGeneration == generation, !controller.isSessionRunning else { return }
+                goHome()
+            }
+        }
+    }
+
+    /// Into the orb: a short flight on the same display, else a soft fade where it rests.
+    private func goHome() {
+        let now = controller.renderSnapshot.timestampSec
+        let off = AgentCursorRenderer.bodyCentreOffset
             if home.orbVisible, let orb = home.orbCenterCG,
                CursorHomeRoute.flies(from: controller.overlayEngine.cursorEngine.state.positionCG, to: orb,
                                      displays: controller.overlayEngine.displayBoundsCG) {
@@ -671,6 +699,38 @@ private struct LiveDisplayOverlayHost: View {
                     home.isHome = true
                 }
             }
+    }
+}
+
+/// A display link on an overlay view: calls back once per refresh with how far ahead the frame will be
+/// shown, and counts refreshes that were missed.
+@MainActor
+final class FrameTicker: NSObject {
+    private var link: CADisplayLink?
+    private let step: (Double) -> Void
+    private var lastTimestamp: CFTimeInterval?
+    private(set) var missed = 0
+
+    init(view: NSView, step: @escaping (Double) -> Void) {
+        self.step = step
+        super.init()
+        let link = view.displayLink(target: self, selector: #selector(tick(_:)))
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        let period = max(1.0 / 240, link.targetTimestamp - link.timestamp)
+        if let last = lastTimestamp {
+            let skipped = Int(((link.timestamp - last) / period).rounded()) - 1
+            if skipped > 0 { missed += skipped }
         }
+        lastTimestamp = link.timestamp
+        step(max(0, link.targetTimestamp - CACurrentMediaTime()))
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
     }
 }

@@ -478,6 +478,14 @@ final class DesignTests: XCTestCase {
         XCTAssertFalse(PhysicalInputMonitor.isStopShortcut(keyCode: 43, flags: cmdShift, global: true), "a comma is not a period")
     }
 
+    /// Between turns the cursor rests where it last acted; it goes home only after a beat (short after
+    /// Stop), and never while a task runs.
+    func testTheCursorRestsBetweenTurnsAndGoesHomeOnlyAfterABeat() {
+        XCTAssertFalse(CursorRetirement.shouldRetire(sessionRunning: true, strokes: []))
+        XCTAssertGreaterThanOrEqual(CursorRetirement.restBeforeHome(stoppedByUser: false), 3, "time for the next turn to pick up right there")
+        XCTAssertLessThanOrEqual(CursorRetirement.restBeforeHome(stoppedByUser: true), 1)
+    }
+
     func testTheCursorNeverFliesHomeAcrossDisplays() {
         // The laptop is the main display; the big monitor sits above it, offset to the bottom-right.
         let laptop = CGRect(x: 0, y: 0, width: 1512, height: 982)
