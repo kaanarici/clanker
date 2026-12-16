@@ -1642,10 +1642,12 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
                 return [update(call, .delta, payload: CommandPayload(text: fresh, beginsTyping: true))]
             case .showWidget:
                 // Stream the glass card + each completed native SwiftUI block as it arrives — never raw HTML/JSON.
-                let title = PartialToolArgumentExtractor.extractPartialString(named: "title", from: call.args)?.value
+                let titleField = PartialToolArgumentExtractor.extractPartialString(named: "title", from: call.args)
+                let title = titleField?.isComplete == true ? titleField?.value : nil
                 let rawBlocks = PartialToolArgumentExtractor.extractCompletedObjects(named: "blocks", from: call.args)
                 let parsedBlocks = rawBlocks.compactMap(WidgetBlock.decode(from:))
-                let hasNewTitle = call.emittedPoints == 0 && (title?.isEmpty == false)
+                let positioned = call.args.contains("\"blocks\"") || call.args.contains("\"html\"")
+                let hasNewTitle = call.emittedPoints == 0 && positioned && (title?.isEmpty == false)
                 let hasNewBlocks = parsedBlocks.count > call.emittedStrokes
                 guard hasNewTitle || hasNewBlocks else { return [] }
                 let x = PartialToolArgumentExtractor.extractNumber(named: "x", from: call.args)
@@ -1655,7 +1657,11 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
                 var p = CommandPayload(points: (x != nil && y != nil) ? [CGPoint(x: x!, y: y!)] : [CGPoint(x: 0.5, y: 0.5)])
                 p.widgetTitle = title
                 if !parsedBlocks.isEmpty { p.widgetBlocks = parsedBlocks }
-                p.drawingID = PartialToolArgumentExtractor.extractPartialString(named: "id", from: call.args)?.value
+                // A nested control id is never a panel identity.
+                let header = call.args.components(separatedBy: "\"blocks\"")[0].components(separatedBy: "\"html\"")[0]
+                if let id = PartialToolArgumentExtractor.extractPartialString(named: "id", from: header), id.isComplete {
+                    p.drawingID = id.value.isEmpty ? nil : id.value
+                }
                 if let w = PartialToolArgumentExtractor.extractNumber(named: "width", from: call.args),
                    let h = PartialToolArgumentExtractor.extractNumber(named: "height", from: call.args) {
                     p.widgetSize = CGSize(width: w, height: h)

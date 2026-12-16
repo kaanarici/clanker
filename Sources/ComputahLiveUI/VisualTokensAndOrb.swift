@@ -18,6 +18,24 @@ public enum LiveVisualTokens {
     // Kept for overlay ink defaults.
     public static let focusRingBlue = accent
 
+    /// The cursor's marble blue: mid sweeping to deep, a soft light pool high up and a deep pool low down.
+    /// The agent's pointer is drawn with it; `MarbleFill` lays it into any shape.
+    public enum Marble {
+        public static let deep = Color(red: 0.05, green: 0.27, blue: 0.84)
+        public static let mid = Color(red: 0.22, green: 0.53, blue: 1.0)
+        public static let light = Color(red: 0.70, green: 0.87, blue: 1.0)
+        /// The sweep runs from the top-left corner to here, in unit coordinates of the shape's box.
+        public static let sweepEnd = UnitPoint(x: 0.75, y: 1)
+        /// The pools, in unit coordinates of the shape's box.
+        public static let lightPool = CGRect(x: 0.16, y: 0.08, width: 0.56, height: 0.4)
+        public static let deepPool = CGRect(x: 0.1, y: 0.56, width: 0.4, height: 0.4)
+
+        static func pool(_ unit: CGRect, in box: CGRect, drift: CGPoint = .zero) -> CGRect {
+            CGRect(x: box.minX + box.width * unit.minX + drift.x, y: box.minY + box.height * unit.minY + drift.y,
+                   width: box.width * unit.width, height: box.height * unit.height)
+        }
+    }
+
     public static let spring = Animation.spring(response: 0.42, dampingFraction: 0.78)
 
     /// Computah's own backdrop: deep cobalt down to clear azure, cool and without any violet.
@@ -300,6 +318,27 @@ public struct GlassMicrophoneWaveformView: View {
     }
 }
 
+/// A shape filled with the cursor's marble: the same sweep and pools, scaled to the shape.
+public struct MarbleFill<S: Shape>: View {
+    let shape: S
+    public init(_ shape: S) { self.shape = shape }
+
+    public var body: some View {
+        Canvas { ctx, size in
+            let box = CGRect(origin: .zero, size: size)
+            let m = LiveVisualTokens.Marble.self
+            ctx.clip(to: shape.path(in: box))
+            ctx.fill(Path(box), with: .linearGradient(Gradient(colors: [m.mid, m.deep]), startPoint: .zero,
+                                                      endPoint: CGPoint(x: size.width * m.sweepEnd.x, y: size.height * m.sweepEnd.y)))
+            ctx.drawLayer { pools in
+                pools.addFilter(.blur(radius: min(size.width, size.height) * 0.12))
+                pools.fill(Path(ellipseIn: m.pool(m.lightPool, in: box)), with: .color(m.light.opacity(0.8)))
+                pools.fill(Path(ellipseIn: m.pool(m.deepPool, in: box)), with: .color(m.deep.opacity(0.9)))
+            }
+        }
+    }
+}
+
 // MARK: - Agent Cursor (hotspot exactly at 0,0)
 
 public enum AgentCursorRenderer {
@@ -321,13 +360,34 @@ public enum AgentCursorRenderer {
         return CGSize(width: box.width / 2, height: box.height / 2)
     }
 
+    /// The centre of the tip's rounding (its radius, in from the path's corner): the pin. Turning about it
+    /// keeps the visible tip exactly in place.
+    static let tipPivot = CGPoint(x: 2.2, y: 2.2)
+
+    /// Pinned by its tip, a pointer that has stood still for a while turns a few degrees up and down:
+    /// two slow, unrelated sines, so it never quite repeats and never jerks. Nothing for the first
+    /// moments of stillness, then it eases in. Radians; positive turns the body down.
+    public static func waveAngle(stillFor s: Double) -> CGFloat {
+        let delay = 1.4, ramp = 1.4
+        let u = min(1, max(0, (s - delay) / ramp))
+        guard u > 0 else { return 0 }
+        let t = s - delay
+        let deg = 3.2 * (0.68 * sin(2 * .pi * 0.38 * t) + 0.32 * sin(2 * .pi * 0.91 * t + 1.3))
+        return CGFloat(u * u * (3 - 2 * u) * deg * .pi / 180)
+    }
+
     /// How the pointer's body moves, about its tip (the hotspot never shifts at rest):
     /// - a quick squish when it clicks, springing back;
     /// - a slow breath while it waits in place;
+    /// - a small turn about the pinned tip while it idles (`wave`);
     /// - a slight lean into sideways motion;
     /// - at speed, it stretches back from its leading edge along the direction of travel.
-    static func pose(_ s: CursorState, time: Double) -> CGAffineTransform {
+    static func pose(_ s: CursorState, time: Double, wave: CGFloat = 0) -> CGAffineTransform {
         var t = CGAffineTransform.identity
+        if wave != 0 {
+            let p = tipPivot
+            t = t.translatedBy(x: p.x, y: p.y).rotated(by: wave).translatedBy(x: -p.x, y: -p.y)
+        }
         if let pressed = s.pressedAtSec, time >= pressed, time - pressed < 0.6 {
             let age = time - pressed
             let k = age < 0.06 ? 1 - 0.14 * age / 0.06 : 1 - 0.14 * exp(-(age - 0.06) * 11) * cos((age - 0.06) * 21)
@@ -433,7 +493,8 @@ public enum AgentCursorRenderer {
     /// raised marble body on top: the body casts a hairline shadow onto the white and catches a soft
     /// highlight along its top edge, so the colour reads as a layer above the outline. The marble's
     /// light pool drifts slowly with `time`.
-    public static func draw(in context: inout GraphicsContext, at hotspot: CGPoint, state: CursorState, time: Double = 0) {
+    public static func draw(in context: inout GraphicsContext, at hotspot: CGPoint, state: CursorState, time: Double = 0,
+                            wave: CGFloat = 0) {
         guard state.visible, state.treatment != .clickEffects else { return }
         // A hop: the pointer softly leaves where it was and arrives here, overlapping a little.
         if let hop = state.hop {
@@ -457,7 +518,7 @@ public enum AgentCursorRenderer {
             drawGestures(in: &context, at: hotspot, state: state, time: time)
             return
         }
-        drawBody(in: &context, at: hotspot, state: state, time: time)
+        drawBody(in: &context, at: hotspot, state: state, time: time, wave: wave)
         drawGestures(in: &context, at: hotspot, state: state, time: time)
     }
 
@@ -510,21 +571,20 @@ public enum AgentCursorRenderer {
         }
     }
 
-    private static func drawBody(in context: inout GraphicsContext, at hotspot: CGPoint, state: CursorState, time: Double) {
+    private static func drawBody(in context: inout GraphicsContext, at hotspot: CGPoint, state: CursorState, time: Double,
+                                 wave: CGFloat = 0) {
         let scale: CGFloat = 1
         let paths = cursorPaths(scale: scale)
         let outer = Path(paths.outer)
         let body = Path(paths.body)
         let box = outer.boundingRect
-        let deep = Color(red: 0.05, green: 0.27, blue: 0.84)
-        let mid = Color(red: 0.22, green: 0.53, blue: 1.0)
-        let light = Color(red: 0.70, green: 0.87, blue: 1.0)
+        let (deep, mid, light) = (LiveVisualTokens.Marble.deep, LiveVisualTokens.Marble.mid, LiveVisualTokens.Marble.light)
         let drift = CGPoint(x: CGFloat(sin(time * 0.9)) * box.width * 0.08, y: CGFloat(cos(time * 0.7)) * box.height * 0.06)
 
         drawTrail(in: &context, hotspot: hotspot, state: state, color: light)
         context.drawLayer { layer in
             layer.translateBy(x: hotspot.x, y: hotspot.y)
-            layer.concatenate(pose(state, time: time))
+            layer.concatenate(pose(state, time: time, wave: wave))
             // White base with a soft ambient shadow and a tight contact shadow.
             layer.drawLayer { base in
                 base.addFilter(.shadow(color: .black.opacity(0.22), radius: 5, x: 0, y: 3))
@@ -541,14 +601,13 @@ public enum AgentCursorRenderer {
                 marble.clip(to: body)
                 marble.fill(body, with: .linearGradient(Gradient(colors: [mid, deep]),
                                                         startPoint: CGPoint(x: box.minX, y: box.minY),
-                                                        endPoint: CGPoint(x: box.maxX * 0.75, y: box.maxY)))
+                                                        endPoint: CGPoint(x: box.maxX * LiveVisualTokens.Marble.sweepEnd.x, y: box.maxY)))
                 marble.drawLayer { pools in
                     pools.addFilter(.blur(radius: 2.6 * scale))
-                    pools.fill(Path(ellipseIn: CGRect(x: box.minX + box.width * 0.16 + drift.x, y: box.minY + box.height * 0.08 + drift.y,
-                                                      width: box.width * 0.56, height: box.height * 0.4)),
+                    pools.fill(Path(ellipseIn: LiveVisualTokens.Marble.pool(LiveVisualTokens.Marble.lightPool, in: box, drift: drift)),
                                with: .color(light.opacity(0.8)))
-                    pools.fill(Path(ellipseIn: CGRect(x: box.minX + box.width * 0.1 - drift.x, y: box.minY + box.height * 0.56 - drift.y,
-                                                      width: box.width * 0.4, height: box.height * 0.4)),
+                    pools.fill(Path(ellipseIn: LiveVisualTokens.Marble.pool(LiveVisualTokens.Marble.deepPool, in: box,
+                                                                             drift: CGPoint(x: -drift.x, y: -drift.y))),
                                with: .color(deep.opacity(0.9)))
                 }
                 // Bevel: a soft light along the body's top edge, a touch of shade along the bottom.

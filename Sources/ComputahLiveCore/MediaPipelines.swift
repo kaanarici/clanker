@@ -880,6 +880,14 @@ public final class AudioVoicePipeline: @unchecked Sendable {
         if playCue { cueSynth.playCue(isStart: true) }
     }
 
+    /// Muted, the microphone keeps running but only silence goes out, so nothing can interrupt the model.
+    public func setMuted(_ muted: Bool) {
+        lock.withLock {
+            if muted, voiceState == .listening { voiceState = .muted }
+            if !muted, voiceState == .muted { voiceState = .listening }
+        }
+    }
+
     public func stopMicrophone(playCue: Bool = true) {
         let activeEngine = lock.withLock { () -> AVAudioEngine? in
             let e = engine

@@ -161,6 +161,8 @@ public final class LiveCompanionController: ObservableObject {
     @Published public internal(set) var activeWidgets: [OverlayWidgetState] = []
     /// Serializes scarce physical resources (foreground focus, Tab confirms, same-window actions) across agents.
     public let arbitrator = ForegroundArbitrator()
+    /// Only a real pointing target or pen path should lift the cursor from the orb.
+    @Published public private(set) var cursorActionRevision: UInt64 = 0
     /// Returns the orb's current desktop CG center so helper shards flick off the orb.
     public var orbHomeCG: (() -> CGPoint?)?
     /// Fired when the user interacts with an on-screen widget via `window.computah.send(...)`.
@@ -492,7 +494,8 @@ public final class LiveCompanionController: ObservableObject {
 
     /// The frontmost on-screen window of `pid` from the window server.
     public static func windowServerFrontWindow(pid: UInt32) -> ComputahWindowInfo? {
-        windowServerFront(ownVisible: [], pid: pid) { _ in true }
+        // A full-screen browser can place a separate 68 pt toolbar above its actual window.
+        windowServerFront(ownVisible: [], pid: pid) { $0.width > 90 && $0.height > 90 }
     }
 
     /// Passive floating overlay windows (e.g. voice-dictation HUDs like Aqua Voice at layer > 0 owned by
@@ -521,6 +524,7 @@ public final class LiveCompanionController: ObservableObject {
                   let x = b["X"], let y = b["Y"], let width = b["Width"], let height = b["Height"],
                   only.map({ UInt32(pid) == $0 }) ?? true,
                   match(CGRect(x: x, y: y, width: width, height: height)) else { continue }
+            if only != nil && layer != 0 { continue }
             if pid == own && !ownVisible.contains(UInt32(num)) { continue }
             if only == nil {
                 let owner = w[kCGWindowOwnerName as String] as? String ?? ""
@@ -774,7 +778,12 @@ public final class LiveCompanionController: ObservableObject {
         }
         if let ids = p.clearIDs, !ids.isEmpty {
             let wanted = Set(ids)
+            let queued = drawQueue.count
+            drawQueue.removeAll { command in
+                wanted.contains(command.commandID) || command.payload.drawingID.map(wanted.contains) == true
+            }
             var removed = overlayEngine.removeAnnotations { id, _ in wanted.contains(drawingAliases[id] ?? "") || wanted.contains(id) }
+            removed += queued - drawQueue.count
             for wid in wanted where activeWidgets.contains(where: { $0.id == wid }) {
                 dismissWidget(id: wid)
                 removed += 1
@@ -1218,11 +1227,19 @@ public final class LiveCompanionController: ObservableObject {
                                             elapsedMS: 0, refusalCode: "app_not_found", message: "No app named \(name).")
         if let pid = await launchApp?(name) {
             var window: ComputahWindowInfo?
+            func usable(_ w: ComputahWindowInfo) -> Bool {
+                w.pid == pid && w.layer == 0 && w.bounds.width > 90 && w.bounds.height > 90
+            }
             for _ in 0..<24 {
+                guard isCurrent(epoch) else { return }
+                if frontAppPID() == pid, let front = systemFrontWindow?(pid), usable(front), actionable(front) {
+                    window = front
+                    break
+                }
                 let windows = (try? await client.listWindows()) ?? []
                 // Windows on another desktop count too: bringing the app forward switches to that desktop.
-                window = windows.first { $0.pid == pid && actionable($0) && $0.layer == 0 }
-                    ?? windows.first { $0.pid == pid && reachableOffSpace($0) }
+                window = windows.first { usable($0) && actionable($0) }
+                    ?? windows.first { usable($0) && reachableOffSpace($0) }
                 if window != nil || !isCurrent(epoch) { break }
                 try? await Task.sleep(nanoseconds: 50_000_000)
             }
@@ -1239,16 +1256,17 @@ public final class LiveCompanionController: ObservableObject {
                     _ = try? await client.endForeground(leaseID: lease, foregroundID: fg.foregroundID, reason: "open_app_done")
                     raised = true
                 } else {
-                    // macOS `NSRunningApplication.activate()` already switches Spaces natively; if the app is
-                    // frontmost or its window is now on-screen, succeed without burning retries.
-                    try? await Task.sleep(nanoseconds: 100_000_000)
+                    // A Space switch can finish after the driver's foreground request returns.
+                    let landed = await Navigation.verify(pid: pid, valid: { self.isCurrent(epoch) },
+                        focused: frontAppPID, window: { self.systemFrontWindow?(pid) }, attempts: 24)
+                    guard isCurrent(epoch) else { return }
                     let refreshedWindows = (try? await client.listWindows()) ?? []
-                    let onScreenNow = refreshedWindows.first { $0.pid == pid && actionable($0) && $0.layer == 0 }
+                    let onScreenNow = landed ?? refreshedWindows.first { usable($0) && actionable($0) }
                     let isFront = systemFocusedPID?() == pid
                         || NSWorkspace.shared.frontmostApplication?.processIdentifier == pid_t(pid)
-                    if onScreenNow != nil || isFront {
+                    if let onScreenNow, isFront || landed != nil {
                         raised = true
-                        openedWindow = onScreenNow ?? window
+                        openedWindow = onScreenNow
                     }
                 }
                 if raised {
@@ -1267,12 +1285,15 @@ public final class LiveCompanionController: ObservableObject {
                     }
                 }
             }
+            if !raised {
+                keyboardTarget = nil
+            }
             keysFollowFocus = keyboardTarget == nil
             focusBeforeChord = nil
             receipt = ComputahActionReceipt(ok: raised, commandID: proposal.commandID, toolCallID: proposal.toolCallID, method: "open",
                                             elapsedMS: LiveClock.elapsedMilliseconds(since: startNS),
                                             refusalCode: raised ? nil : "no_window",
-                                            message: raised ? nil : "\(name) is running but has no window I can bring forward. Look at the screen; use its Dock icon or cmd+n if it needs a new window.")
+                                            message: raised ? nil : "\(name) is running but I could not verify its window. Do not cycle Spaces, send shortcuts to another app, or switch to another browser. Report the issue if the requested window is still absent.")
         }
         Self.log(String(format: "open ok=%@ total=%.0fms", receipt.ok ? "true" : "false", LiveClock.elapsedMilliseconds(since: startNS)))
         await replyWithScreen(receipt, callID: proposal.toolCallID, epoch: epoch, followFocus: receipt.ok)
@@ -1307,7 +1328,7 @@ public final class LiveCompanionController: ObservableObject {
         var step = StepTiming(kind: kind ?? receipt.method, actionMS: receipt.elapsedMS, doneNS: doneNS)
         step.actions = (pendingStep?.sentNS == nil ? pendingStep?.actions ?? 0 : 0) + 1
         // More actions follow in this reply: the screenshot waits for the last of them. A failure skips them.
-        let later = screenshotLastActionOnly ? await (modelAdapter as? OpenAIResponsesWebSocketAdapter)?.laterActions(after: callID) ?? [] : []
+        let later = (screenshotLastActionOnly || receipt.refusalCode == "interrupted") ? await (modelAdapter as? OpenAIResponsesWebSocketAdapter)?.laterActions(after: callID) ?? [] : []
         guard isCurrent(epoch) else { return }
         if !later.isEmpty {
             if receipt.ok {
@@ -1925,8 +1946,35 @@ public final class LiveCompanionController: ObservableObject {
         Task { await adapter.warmUp() }
     }
 
-    /// A new task, or, while Terra is working, an additive steer: nothing is cancelled and Terra decides
-    /// whether to continue, extend or redo. Only Stop, Esc and physical takeover halt anything.
+    private var requestedDelay: Task<Void, Never>?
+    var frontAppPID: () -> UInt32? = { NSWorkspace.shared.frontmostApplication.map { UInt32($0.processIdentifier) } }
+
+    /// Match only a complete command. Mixed requests still need the model to interpret the rest.
+    private func stopCurrentTaskIfRequested(_ raw: String) -> Bool {
+        guard isSessionRunning || penIsBusy || !drawQueue.isEmpty else { return false }
+        let words = raw.lowercased().split { !$0.isLetter }.joined(separator: " ")
+        switch words {
+        case "stop", "please stop", "stop please", "stop now", "stop drawing",
+             "please stop drawing", "stop drawing please", "stop drawing now", "cancel drawing":
+            break
+        default:
+            return false
+        }
+        // Use the same local interruption barrier as Escape without stopping the mic.
+        pauseForPhysicalTakeover(reason: .escapeKey)
+        activeWidgets.removeAll { $0.phase == .building }
+        pillSummaryTask?.cancel()
+        lastVoiceSubmit = nil
+        pendingVoiceContinuation = nil
+        promptText = ""
+        liveTranscript = ""
+        liveSpeechDisplay = ""
+        taskLabel = voiceState == .listening ? "Listening" : "Ready"
+        refreshUIState()
+        return true
+    }
+
+    /// A new task or an additive steer, unless the user explicitly stops work.
     public func submitOrSteerPrompt(
         _ text: String? = nil,
         deicticCrop: DeicticCropAttachment? = nil,
@@ -1934,6 +1982,7 @@ public final class LiveCompanionController: ObservableObject {
     ) {
         let raw = (text ?? promptText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return }
+        if stopCurrentTaskIfRequested(raw) { return }
         if !preserveVoiceContinuationState {
             lastVoiceSubmit = nil
             pendingVoiceContinuation = nil
@@ -1962,14 +2011,18 @@ public final class LiveCompanionController: ObservableObject {
         if (modelAdapter as? OpenAIResponsesWebSocketAdapter)?.isBusy == true, let obs = coordinator.latestObservation {
             let adapter = modelAdapter
             let rev = coordinator.steeringRevision, dispGen = coordinator.displayGeneration, ns = coordinator.connectionNamespace
+            // Register the correction before releasing the wait's output. Never wake a later delay.
+            let delay = Self.replacesPendingAction(raw) ? requestedDelay : nil
             Task {
                 await adapter.submitInstruction(raw, observation: obs, frame: nil, deicticCrop: deicticCrop,
                                                 steeringRevision: rev, displayGeneration: dispGen, connectionNamespace: ns)
+                delay?.cancel()
             }
             return refreshUIState()
         }
 
         cancelAllInFlightTasks()
+        activeWidgets.removeAll { $0.phase == .building && $0.ownerID == nil }
         stoppedByUser = false
         haltState = .active
         shownDisplayID = nil
@@ -2025,6 +2078,7 @@ public final class LiveCompanionController: ObservableObject {
 
     /// Stop button or shortcut: ends the task, stops listening, clears overlays and releases the driver.
     public func stopSession(reason: InterruptionReason = .stopButton) {
+        activeWidgets.removeAll { $0.phase == .building }
         halt(.stopped, reason: reason)
         Task { await self.capturePipeline.stopWarmStream() }
         audioPipeline.stopMicrophone(playCue: false)
@@ -2122,6 +2176,7 @@ public final class LiveCompanionController: ObservableObject {
     }
 
     public func clearOverlay() {
+        drawQueue.removeAll()
         overlayEngine.clearAllAnnotations()
         renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
     }
@@ -2204,7 +2259,9 @@ public final class LiveCompanionController: ObservableObject {
                 inOrder(cmd.commandID) { [weak self] in await self?.waitThenReply(cmd) }
             case .showWidget:
                 let widgetID = commitWidget(from: cmd)
-                reply(callID, "{\"ok\":true,\"id\":\"\(widgetID)\"}")
+                let result = ["ok": true, "id": widgetID, "displayed": true] as [String: Any]
+                let data = try? JSONSerialization.data(withJSONObject: result)
+                reply(callID, data.map { String(decoding: $0, as: UTF8.self) } ?? Self.json(ok: true))
             case .dismissWidget:
                 let wid = cmd.payload.drawingID ?? ""
                 let existed = activeWidgets.contains { $0.id == wid }
@@ -2245,6 +2302,7 @@ public final class LiveCompanionController: ObservableObject {
                 taskLabel = stepLabel
             }
             if let pt = proposal.targetPointCG {
+                cursorActionRevision &+= 1
                 _ = overlayEngine.cursorEngine.moveTo(pt, preset: preferences.cursorSpeed,
                                                       explicitSpeedPtsPerSec: proposal.payload.explicitSpeedPtsPerSec, reduceMotion: reduceMotion)
                 if [.click, .doubleClick, .rightClick].contains(proposal.kind) {
@@ -2284,6 +2342,9 @@ public final class LiveCompanionController: ObservableObject {
             reply(callID, "{\"cancelled\":\(didCancel),\"ok\":true}")
 
         case .cancelled:
+            if update.kind == .showWidget {
+                activeWidgets.removeAll { $0.phase == .building && $0.buildingCallID == update.commandID }
+            }
             overlayEngine.cancelActiveInProgress(immediateRemove: false)
 
         case .rejected(_, let reason):
@@ -2304,11 +2365,34 @@ public final class LiveCompanionController: ObservableObject {
         refreshUIState()
     }
 
+    private static func replacesPendingAction(_ text: String) -> Bool {
+        let words = text.lowercased().split { !$0.isLetter }.prefix(3)
+        guard let first = words.first else { return false }
+        if ["correction", "cancel", "stop"].contains(first) { return true }
+        // A negated "do not cancel" or an additive direction must leave the clock alone.
+        let clauses = text.lowercased().split(whereSeparator: { ".!?".contains($0) })
+        return clauses.dropFirst().contains { $0.trimmingCharacters(in: .whitespaces).hasPrefix("cancel ") }
+    }
+
     private func waitThenReply(_ cmd: ActivePreviewCommand) async {
         let epoch = coordinator.stateEpoch
         let callID = cmd.payload.toolCallID ?? cmd.commandID
-        try? await Task.sleep(nanoseconds: UInt64(max(0, cmd.payload.durationMS ?? 1_000)) * 1_000_000)
-        let receipt = ComputahActionReceipt(ok: true, commandID: cmd.commandID, toolCallID: callID, method: "wait", elapsedMS: 0)
+        let start = LiveClock.monotonicNanoseconds()
+        let seconds = Double(max(0, cmd.payload.durationMS ?? 1_000)) / 1_000
+        let delay = Task<Void, Never> { try? await Task.sleep(for: .seconds(seconds)) }
+        requestedDelay = delay
+        await withTaskCancellationHandler { await delay.value } onCancel: { delay.cancel() }
+        if requestedDelay == delay { requestedDelay = nil }
+        guard isCurrent(epoch) else { return }
+        if delay.isCancelled {
+            let receipt = ComputahActionReceipt(ok: false, commandID: cmd.commandID, toolCallID: callID,
+                method: "wait", elapsedMS: LiveClock.elapsedMilliseconds(since: start),
+                refusalCode: "interrupted", message: "User changed the instruction. Re-evaluate before acting.")
+            return await replyWithScreen(receipt, callID: callID, epoch: epoch)
+        }
+        guard isCurrent(epoch) else { return }
+        let elapsed = LiveClock.elapsedMilliseconds(since: start)
+        let receipt = ComputahActionReceipt(ok: true, commandID: cmd.commandID, toolCallID: callID, method: "wait", elapsedMS: elapsed)
         await replyWithScreen(receipt, callID: callID, epoch: epoch)
     }
 
@@ -2409,14 +2493,21 @@ public final class LiveCompanionController: ObservableObject {
                 overlayEngine.erase(alongCG: mappedCG, radius: cmd.payload.eraserRadius ?? 22.0)
             }
         case .circle, .polyline, .ink:
-            if !mappedCG.isEmpty {
+            let existing = cmd.payload.drawingID == nil ? nil : renderSnapshot.strokes.first { $0.id == id && !$0.isCancelled }
+            let points = mappedCG.isEmpty ? existing?.rawControlPoints ?? [] : mappedCG
+            if !points.isEmpty {
+                var style = cmd.inkStyle
+                if let existing, cmd.payload.requestedColorHex?.isEmpty != false {
+                    style.colorHex = existing.style.colorHex
+                }
+                cursorActionRevision &+= 1
                 overlayEngine.upsertStroke(
                     id: id,
-                    kind: cmd.inkKind ?? (cmd.kind == .circle ? .circle : .polyline),
-                    pointsCG: mappedCG,
-                    style: cmd.inkStyle,
+                    kind: cmd.inkKind ?? existing?.kind ?? (cmd.kind == .circle ? .circle : .polyline),
+                    pointsCG: points,
+                    style: style,
                     isFinalized: isFinalized,
-                    fillHex: cmd.payload.fillHex,
+                    fillHex: cmd.payload.fillHex ?? existing?.fillHex,
                     highlighter: cmd.payload.highlighter,
                     reduceMotion: reduceMotion
                 )
@@ -2463,6 +2554,7 @@ public final class LiveCompanionController: ObservableObject {
             )
         case .move, .click, .doubleClick, .rightClick, .text:
             if let pt = mappedCG.last {
+                cursorActionRevision &+= 1
                 _ = overlayEngine.cursorEngine.moveTo(pt, preset: preferences.cursorSpeed,
                                                       explicitSpeedPtsPerSec: cmd.payload.explicitSpeedPtsPerSec, reduceMotion: reduceMotion)
             }
@@ -2733,8 +2825,8 @@ extension LiveCompanionController {
         preloadedScreen = nil
         preloadChecked = false
         preloadTask = Task { @MainActor [weak self] in
-            guard let self, let screen = try? await self.observeScreen() else { return }
-            if await adapter.preload(observation: screen.observation, frame: screen.frame) {
+            guard let self, !Task.isCancelled, let screen = try? await self.observeScreen(), !Task.isCancelled else { return }
+            if await adapter.preload(observation: screen.observation, frame: screen.frame), !Task.isCancelled {
                 self.preloadedScreen = screen
             }
         }
@@ -2745,16 +2837,18 @@ extension LiveCompanionController {
         guard let first = preloadTask, preloadRefreshTask == nil else { return }
         preloadRefreshTask = Task { @MainActor [weak self] in
             await first.value
-            guard let self, let pre = self.preloadedScreen, let adapter = self.modelAdapter as? OpenAIResponsesWebSocketAdapter,
-                  let now = try? await self.observeScreen() else { return }
+            guard let self, !Task.isCancelled, let pre = self.preloadedScreen, let adapter = self.modelAdapter as? OpenAIResponsesWebSocketAdapter,
+                  let now = try? await self.observeScreen(), !Task.isCancelled else { return }
             if !ScreenChange.differs(pre, now) {
                 // Actions stay grounded on the screenshot the model already has.
                 self.coordinator.registerObservation(pre.observation)
                 self.timeline.preload = "hit"
             } else if await adapter.preload(observation: now.observation, frame: now.frame) {
+                guard !Task.isCancelled else { return }
                 self.preloadedScreen = now
                 self.timeline.preload = "refresh"
             } else {
+                guard !Task.isCancelled else { return }
                 self.preloadedScreen = nil
             }
             self.preloadChecked = true

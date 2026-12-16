@@ -13,8 +13,8 @@ public struct InkRibbonSample: Equatable, Sendable {
 
 public struct RenderedInkStroke: Equatable, Identifiable, Sendable {
     public let id: String
-    public let kind: InkPrimitiveKind
-    public let style: InkStyle
+    public var kind: InkPrimitiveKind
+    public var style: InkStyle
     public var rawControlPoints: [CGPoint]
     public var resampledPoints: [CGPoint]
     public var samples: [InkRibbonSample]
@@ -851,6 +851,11 @@ public final class OverlayStageEngine: @unchecked Sendable {
 
         if let idx = strokes.firstIndex(where: { $0.id == id }) {
             let prevRevealed = strokes[idx].revealedCount
+            if strokes[idx].rawControlPoints != pointsCG || strokes[idx].kind != kind {
+                strokes[idx].erasedSamples.removeAll()
+            }
+            strokes[idx].kind = kind
+            strokes[idx].style = style
             strokes[idx].rawControlPoints = pointsCG
             strokes[idx].resampledPoints = smoothed
             strokes[idx].samples = samples
@@ -1023,7 +1028,21 @@ public final class OverlayStageEngine: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard !path.isEmpty, radius > 0 else { return 0 }
-        func hit(_ p: CGPoint) -> Bool { path.contains { hypot($0.x - p.x, $0.y - p.y) <= radius } }
+        // Model paths often contain just the endpoints of a long swipe.
+        func hit(_ p: CGPoint) -> Bool {
+            var a = path[0]
+            if hypot(p.x - a.x, p.y - a.y) <= radius { return true }
+            for b in path.dropFirst() {
+                let dx = b.x - a.x, dy = b.y - a.y
+                let lengthSquared = dx * dx + dy * dy
+                guard lengthSquared > 0 else { continue }
+                let projection = ((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSquared
+                let t = min(1, max(0, projection))
+                if hypot(p.x - a.x - t * dx, p.y - a.y - t * dy) <= radius { return true }
+                a = b
+            }
+            return false
+        }
         var touched = 0
         for i in strokes.indices {
             var removed = false
@@ -1074,6 +1093,9 @@ public final class OverlayStageEngine: @unchecked Sendable {
             }
             labels[idx].style = newStyle
             labels[idx].anchorCG = newAnchor
+            if moveTo != nil || tetherAnchorCG != nil || newStyle == .plain || platterRect != nil {
+                labels[idx].tetherAnchorCG = tetherAnchorCG
+            }
             labels[idx].fullText = text
             labels[idx].colorHex = colorHex
             labels[idx].fontSize = fontSize

@@ -216,34 +216,55 @@ final class DesignTests: XCTestCase {
         XCTAssertNil(ctrl.overlayEngine.label(id: "old-lbl"))
     }
 
-    /// Speech shows as live bars plus only the last few words, never the whole transcript.
-    func testPillShowsTrailingSpokenWordsWhileListening() {
+    /// Speech is one line in the pill; quiet, it reads Listening; talking over a task shows the speech.
+    func testPillShowsSpeechAsOneLineWhileListening() {
         XCTAssertEqual(StatusLine.content(listening: true, speaking: false, running: false, taskLabel: "Ready"), .listening)
-        let hearing = StatusLine.content(listening: true, speaking: true, running: false, taskLabel: "Ready",
-                                         liveTranscript: "could you open Safari and check  flights")
-        XCTAssertEqual(StatusLine.text(hearing), "Safari and check flights")
-        // Words keep their place in the utterance, so a new word slides in and old ones keep their identity.
-        XCTAssertEqual(hearing, .hearing([SpokenWord(id: 3, text: "Safari"), SpokenWord(id: 4, text: "and"),
-                                          SpokenWord(id: 5, text: "check"), SpokenWord(id: 6, text: "flights")]))
-        // Talking over a running task shows the speech; once quiet, the task title returns.
-        XCTAssertEqual(StatusLine.content(listening: true, speaking: true, running: true, taskLabel: "Opening Safari", liveTranscript: "stop"),
-                       .hearing([SpokenWord(id: 0, text: "stop")]))
+        XCTAssertEqual(StatusLine.content(listening: true, speaking: true, running: false, taskLabel: "Ready",
+                                          liveTranscript: "could you open Safari and check  flights"),
+                       .hearing("could you open Safari and check flights"))
+        XCTAssertEqual(StatusLine.content(listening: true, speaking: true, running: true, taskLabel: "Opening Safari", liveTranscript: "stop"), .hearing("stop"))
         XCTAssertEqual(StatusLine.content(listening: true, speaking: false, running: true, taskLabel: "Opening Safari", liveTranscript: "stop"), .status("Opening Safari"))
         // An empty noise blip during a running task never flashes "Listening" over the active title.
         XCTAssertEqual(StatusLine.content(listening: true, speaking: true, running: true, taskLabel: "Opening Safari", liveTranscript: ""), .status("Opening Safari"))
-        // Idle speech onset before the first word still shows active hearing bars.
-        XCTAssertEqual(StatusLine.content(listening: true, speaking: true, running: false, taskLabel: "Ready", liveTranscript: ""), .hearing([]))
+        // Speech onset before the first word: the pill holds "Listening" while its bars light up as speaking.
+        XCTAssertEqual(StatusLine.content(listening: true, speaking: true, running: false, taskLabel: "Ready", liveTranscript: ""), .listening)
+        XCTAssertEqual(StatusLine.mic(.listening, speaking: true), .live(speaking: true))
     }
 
-    /// "Thinking…" only before a task has a title; between steps the title stays put.
+    /// Muted, the pill says so at rest, keeps the task title while working, and the mic glyph shows the slash.
+    func testPillWhileMuted() {
+        XCTAssertEqual(StatusLine.content(listening: false, muted: true, speaking: false, running: false, taskLabel: "Ready"), .status("Muted"))
+        XCTAssertEqual(StatusLine.content(listening: false, muted: true, speaking: false, running: true, taskLabel: "Opening Safari"), .status("Opening Safari"))
+        XCTAssertEqual(StatusLine.mic(.muted, speaking: false), .muted)
+        XCTAssertEqual(StatusLine.mic(.listening, speaking: true), .live(speaking: true))
+        XCTAssertNil(StatusLine.mic(.off, speaking: false))
+    }
+
+    /// The mute toggle only applies while voice is on, and clears any half-heard speech.
+    @MainActor
+    func testMicMuteToggle() {
+        let c = LiveCompanionController(deltaIntervalMS: 0)
+        c.toggleMicMute()
+        XCTAssertEqual(c.voiceState, .off)
+        c.voiceState = .listening
+        c.isUserSpeaking = true
+        c.liveTranscript = "talking to a friend"
+        c.toggleMicMute()
+        XCTAssertEqual(c.voiceState, .muted)
+        XCTAssertFalse(c.isUserSpeaking)
+        XCTAssertEqual(c.liveTranscript, "")
+        c.toggleMicMute()
+        XCTAssertEqual(c.voiceState, .listening)
+    }
+
+    /// "Thinking" only before a task has a title; between steps the title stays put.
     func testPillNeverFlipsBackToThinkingBetweenSteps() {
-        XCTAssertEqual(StatusLine.content(listening: false, speaking: false, running: true, taskLabel: "Ready"), .status("Thinking…"))
-        XCTAssertEqual(StatusLine.content(listening: false, speaking: false, running: true, taskLabel: "Done"), .status("Thinking…"))
+        XCTAssertEqual(StatusLine.content(listening: false, speaking: false, running: true, taskLabel: "Ready"), .status("Thinking"))
+        XCTAssertEqual(StatusLine.content(listening: false, speaking: false, running: true, taskLabel: "Done"), .status("Thinking"))
         XCTAssertEqual(StatusLine.content(listening: true, speaking: false, running: true, taskLabel: "Building_card"), .status("Building card"))
-        // A finished task reads "Done" for a beat, then settles to Listening.
-        XCTAssertEqual(StatusLine.content(listening: true, speaking: false, running: false, taskLabel: "Done", holdingDone: true), .status("Done"))
+        // A finished task goes straight back to rest: Listening with voice on, Ready without. No "Done" state.
         XCTAssertEqual(StatusLine.content(listening: true, speaking: false, running: false, taskLabel: "Done"), .listening)
-        XCTAssertEqual(StatusLine.content(listening: false, speaking: false, running: false, taskLabel: "Done"), .status("Done"))
+        XCTAssertEqual(StatusLine.content(listening: false, speaking: false, running: false, taskLabel: "Done"), .status("Ready"))
     }
 
     /// WidgetBlock decoding accepts common model variations (`type` vs `kind`, string-array lists, `content`).
@@ -388,6 +409,61 @@ final class DesignTests: XCTestCase {
     // MARK: Drawing kit
 
     private func straight(_ n: Int = 40) -> [CGPoint] { (0...n).map { CGPoint(x: CGFloat($0) * 10, y: 100) } }
+
+    func testSparseEraserPathCoversItsWholeSegment() {
+        let e = OverlayStageEngine()
+        e.upsertStroke(id: "s", kind: .polyline, pointsCG: straight(), style: InkStyle(colorHex: "#FFFFFF", strokeWidth: 4),
+                       isFinalized: true, reduceMotion: true)
+        e.upsertLabel(id: "near", anchorCG: CGPoint(x: 200, y: 119), text: "Keep", reduceMotion: true)
+        let a = CGPoint(x: 0, y: 100)
+        XCTAssertEqual(e.erase(alongCG: [a, a, CGPoint(x: 400, y: 100)], radius: 10), 1)
+        let snapshot = e.tick()
+        XCTAssertTrue(snapshot.strokes.allSatisfy(\.isCancelled))
+        XCTAssertEqual(snapshot.labels.filter { !$0.isCancelled }.map(\.id), ["near"])
+    }
+
+    @MainActor
+    func testCursorStaysHomeThroughConversationUntilTarget() {
+        let home = CursorHome()
+        let idle = CursorActivity(revision: 0, retiring: true)
+        let talking = CursorActivity(revision: 0, retiring: false)
+        XCTAssertFalse(talking.update(home, from: idle, now: 1))
+        XCTAssertFalse(idle.update(home, from: talking, now: 2))
+        XCTAssertTrue(home.isHome)
+        XCTAssertEqual(CursorRetirement.opacity(fadeStart: home.fadeStart, now: 2), 0)
+        let action = CursorActivity(revision: 1, retiring: false)
+        XCTAssertFalse(action.update(home, from: talking, now: 3))
+        XCTAssertFalse(home.isHome)
+        XCTAssertNil(home.fadeStart)
+        let ended = CursorActivity(revision: 1, retiring: true)
+        XCTAssertTrue(ended.update(home, from: action, now: 4))
+        let generation = home.homeGeneration
+        XCTAssertFalse(action.update(home, from: ended, now: 5))
+        XCTAssertEqual(generation, home.homeGeneration)
+        let quickPoint = CursorActivity(revision: 2, retiring: true)
+        XCTAssertTrue(quickPoint.update(home, from: ended, now: 6))
+        XCTAssertNotEqual(generation, home.homeGeneration)
+    }
+
+    func testDockReopenRecoversOrderedButOffscreenPanel() {
+        let displays = [CGRect(x: 0, y: 0, width: 1800, height: 1169)]
+        let stuck = CGRect(x: 1073, y: -600, width: 692, height: 600)
+        XCTAssertFalse(ComposerPanelController.canResumeFlight(visible: true, frame: stuck, displays: displays))
+        let visible = stuck.offsetBy(dx: 0, dy: 1169)
+        XCTAssertTrue(ComposerPanelController.canResumeFlight(visible: true, frame: visible, displays: displays))
+        XCTAssertFalse(ComposerPanelController.canResumeFlight(visible: false, frame: visible, displays: displays))
+    }
+
+    func testMovingLabelRetargetsItsPointer() {
+        let e = OverlayStageEngine()
+        let first = CGPoint(x: 300, y: 200)
+        let next = CGPoint(x: 800, y: 200)
+        e.upsertLabel(id: "price", anchorCG: first, text: "low", tetherAnchorCG: first)
+        e.upsertLabel(id: "price", anchorCG: next, text: "high", moveTo: next, tetherAnchorCG: next)
+        let label = e.tick().labels.first
+        XCTAssertEqual(label?.anchorCG, next)
+        XCTAssertEqual(label?.tetherAnchorCG, next)
+    }
 
     func testEraserRemovesOnlyTheInkUnderIt() {
         let e = OverlayStageEngine()
@@ -839,6 +915,60 @@ final class DesignTests: XCTestCase {
         }
     }
 
+    func testTheIdleWaveTurnsAboutThePinnedTip() {
+        let rest = CursorState(positionCG: .zero, visible: true)
+        let pin = AgentCursorRenderer.tipPivot
+        for wave: CGFloat in [-0.07, -0.02, 0.03, 0.07] {
+            let moved = pin.applying(AgentCursorRenderer.pose(rest, time: 0, wave: wave))
+            XCTAssertEqual(moved.x, pin.x, accuracy: 1e-9)
+            XCTAssertEqual(moved.y, pin.y, accuracy: 1e-9)
+        }
+    }
+
+    func testTheWaveWaitsForStillnessAndStaysAFewDegrees() {
+        for s in stride(from: 0.0, through: 1.4, by: 0.1) { XCTAssertEqual(AgentCursorRenderer.waveAngle(stillFor: s), 0) }
+        let degrees = stride(from: 0.0, through: 60, by: 1.0 / 60).map { abs(AgentCursorRenderer.waveAngle(stillFor: $0)) * 180 / .pi }
+        XCTAssertLessThan(degrees.max()!, 3.5)
+        XCTAssertGreaterThan(degrees.max()!, 2)
+    }
+
+    func testTheWaveStopsOnMotionAndNeverRunsUnderReduceMotion() {
+        let idle = CursorIdle(), calm = CursorIdle()
+        var s = CursorState(positionCG: .zero, visible: true)
+        var t = 0.0, peak: CGFloat = 0
+        while t < 6 {
+            t += 1.0 / 60
+            peak = max(peak, abs(idle.wave(s, now: t, reduceMotion: false)))
+            XCTAssertEqual(calm.wave(s, now: t, reduceMotion: true), 0)
+        }
+        XCTAssertGreaterThan(peak, 0.02)
+        s.velocityCG = CGPoint(x: 400, y: 0)
+        let start = t
+        var last: CGFloat = 0
+        while t < start + 0.15 { t += 1.0 / 60; s.positionCG.x += 6; last = idle.wave(s, now: t, reduceMotion: false) }
+        XCTAssertLessThan(abs(last), 0.002, "settled within a few frames of moving")
+        s.velocityCG = .zero
+        t += 1.0 / 60
+        XCTAssertLessThan(abs(idle.wave(s, now: t, reduceMotion: false)), 0.002, "and waits for stillness again")
+    }
+
+    @MainActor
+    func testANewTaskCallsOffTheLandingInTheOrb() {
+        let home = CursorHome.shared
+        defer { home.isHome = true; home.fadeStart = -.infinity }
+        home.isHome = false
+        home.flyHome(now: 0, flight: 0.02)
+        home.leave(now: 0.01)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        XCTAssertFalse(home.isHome)
+        XCTAssertNil(home.fadeStart, "the pointer stays out, visible")
+        home.flyHome(now: 1, flight: 0.02)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        XCTAssertTrue(home.isHome)
+        XCTAssertEqual(CursorRetirement.opacity(fadeStart: home.fadeStart, now: 2, duration: home.fadeDuration), 0,
+                       "and once landed the flying pointer is gone")
+    }
+
     func testClosingALabelFadesOnlyThatOne() {
         let e = OverlayStageEngine()
         e.upsertLabel(id: "a", anchorCG: CGPoint(x: 300, y: 300), text: "Keep me", reduceMotion: true)
@@ -874,7 +1004,10 @@ final class DesignTests: XCTestCase {
                                   closeAt: CGPoint(x: 700, y: 200))
         LabelHits.set(display: .zero, [outline, panel])
         XCTAssertEqual(LabelHits.hit(CGPoint(x: 380, y: 302))?.id, "ring", "on the line")
-        XCTAssertNil(LabelHits.hit(CGPoint(x: 300, y: 300)), "the button inside the ring stays clickable")
+        // Inside the ring its × shows, like a label's, but the click still goes to the button it circles.
+        let inside = CGPoint(x: 300, y: 300)
+        XCTAssertEqual(LabelHits.hit(inside)?.id, "ring", "hovering inside shows the ring's ×")
+        XCTAssertEqual(LabelHits.hit(inside)?.contains(inside), false, "the button inside the ring stays clickable")
         XCTAssertEqual(LabelHits.hit(CGPoint(x: 700, y: 260))?.id, "panel", "a filled shape counts anywhere on it")
         XCTAssertEqual(LabelHits.hit(CGPoint(x: 300, y: 248))?.id, "ring", "its × is reachable")
     }

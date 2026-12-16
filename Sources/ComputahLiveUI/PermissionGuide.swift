@@ -21,13 +21,13 @@ enum ShadowSafe {
 final class PermissionGuide {
     static let shared = PermissionGuide()
 
-    enum Side: Equatable { case right, left }
+    enum Side: Equatable { case right, left, above, below }
 
     private var panel: NSPanel?
     private var timer: Timer?
     private var kind: PermissionKind?
     private var side: Side?
-    static let cardSize = CGSize(width: 268, height: 150)
+    static let cardSize = CGSize(width: 296, height: 158)
 
     func show(for kind: PermissionKind) {
         guard !kind.isGranted else { return }
@@ -62,11 +62,19 @@ final class PermissionGuide {
     private func follow() {
         guard let kind, let panel else { return dismiss() }
         if kind.isGranted { return dismiss() }
+        guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.systempreferences" else {
+            panel.orderOut(nil)
+            return
+        }
         guard let settings = Self.systemSettingsFrame() else {
             panel.orderOut(nil)
             return
         }
         let place = Self.placement(beside: settings, card: Self.cardSize, screens: NSScreen.screens.map(\.visibleFrame))
+        guard !CGRect(origin: place.card, size: Self.cardSize).intersects(settings) else {
+            panel.orderOut(nil)
+            return
+        }
         if place.side != side {
             side = place.side
             panel.contentView = NSHostingView(rootView: PermissionGuideView(kind: kind, side: place.side)
@@ -88,6 +96,15 @@ final class PermissionGuide {
             ?? settings.insetBy(dx: -2000, dy: -2000)
         let roomRight = screen.maxX - settings.maxX - gap, roomLeft = settings.minX - screen.minX - gap
         let side: Side = roomRight >= card.width ? .right : roomLeft >= card.width ? .left : (roomRight >= roomLeft ? .right : .left)
+        if max(roomLeft, roomRight) < card.width + 8 {
+            let x = min(max(settings.midX - card.width / 2, screen.minX + 8), screen.maxX - card.width - 8)
+            if settings.minY - gap - card.height >= screen.minY + 8 {
+                return (CGPoint(x: x, y: settings.minY - gap - card.height), .below)
+            }
+            if settings.maxY + gap + card.height <= screen.maxY - 8 {
+                return (CGPoint(x: x, y: settings.maxY + gap), .above)
+            }
+        }
         var x = side == .right ? settings.maxX + gap : settings.minX - gap - card.width
         x = min(max(x, screen.minX + 8), screen.maxX - card.width - 8)
         let y = min(max(settings.midY - card.height / 2, screen.minY + 8), screen.maxY - card.height - 8)
@@ -99,9 +116,10 @@ final class PermissionGuide {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
                 as? [[String: Any]] else { return nil }
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        let settings = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences")
+        let pids = Set(settings.map(\.processIdentifier))
         for info in list {
-            guard let owner = info[kCGWindowOwnerName as String] as? String,
-                  owner == "System Settings" || owner == "System Preferences",
+            guard let pid = info[kCGWindowOwnerPID as String] as? pid_t, pids.contains(pid),
                   (info[kCGWindowLayer as String] as? Int) == 0,
                   let b = info[kCGWindowBounds as String] as? [String: CGFloat],
                   let w = b["Width"], let h = b["Height"], w > 300, h > 300 else { continue }
@@ -134,6 +152,7 @@ struct PermissionGuideView: View {
     var body: some View {
         HStack(spacing: 14) {
             if side == .right { arrow }
+            if side == .above || side == .below { Image(systemName: side == .above ? "arrow.down" : "arrow.up") }
             VStack(alignment: .leading, spacing: 8) {
                 Text("Turn on \(appName)")
                     .font(.system(size: 14, weight: .semibold))
@@ -153,7 +172,7 @@ struct PermissionGuideView: View {
                     .padding(.horizontal, 10)
                     .frame(height: 38)
                     .liveGlass(Capsule(), interactive: true)
-                    .onDrag { NSItemProvider(contentsOf: Bundle.main.bundleURL) ?? NSItemProvider() }
+                    .overlay { AppFileDrag() }
                     .help("Drag into the list in System Settings")
                 }
             }
@@ -169,4 +188,25 @@ struct PermissionGuideView: View {
 
 private extension CGRect {
     var area: CGFloat { isNull ? 0 : width * height }
+}
+
+/// Give Settings the original file URL. A promised copy can register another app in the drag cache.
+private struct AppFileDrag: NSViewRepresentable {
+    func makeNSView(context: Context) -> Source { Source() }
+    func updateNSView(_ nsView: Source, context: Context) {}
+
+    final class Source: NSView, NSDraggingSource {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) {}
+        override func mouseDragged(with event: NSEvent) {
+            let item = NSDraggingItem(pasteboardWriter: Bundle.main.bundleURL as NSURL)
+            let point = convert(event.locationInWindow, from: nil)
+            let icon = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
+            item.setDraggingFrame(CGRect(x: point.x - 20, y: point.y - 20, width: 40, height: 40), contents: icon)
+            beginDraggingSession(with: [item], event: event, source: self)
+        }
+        func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+            [.copy, .link]
+        }
+    }
 }

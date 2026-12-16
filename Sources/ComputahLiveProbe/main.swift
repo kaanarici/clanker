@@ -81,8 +81,42 @@ if let idx = args.firstIndex(of: "--qualify") {
     exit(exitCode)
 }
 
-if let idx = args.firstIndex(where: { $0 == "--design-shots" || $0 == "--glass-shots" }) {
-    let glass = args[idx] == "--glass-shots"
+// --motion <name> <dir>: record a scripted moment as movies. pill and typing play through the composer,
+// dark and light; wave and orb are the cursor's idle wave and its leaving and landing in the orb.
+if let idx = args.firstIndex(of: "--motion"), idx + 2 < args.count {
+    let name = args[idx + 1], dir = URL(fileURLWithPath: args[idx + 2], isDirectory: true)
+    MainActor.assumeIsolated {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        Task { @MainActor in
+            do {
+                if name == "labeldrag" {
+                    let url = dir.appendingPathComponent("labeldrag.mov")
+                    try await LabelReel.record(to: url)
+                    print(url.path)
+                    exit(0)
+                }
+                if ["wave", "orb"].contains(name) {
+                    for url in try await CursorReel.record(name, to: dir) { print(url.path) }
+                    exit(0)
+                }
+                for light in [false, true] {
+                    let url = dir.appendingPathComponent("\(name)_\(light ? "light" : "dark").mov")
+                    try await MotionReel.record(name, light: light, to: url)
+                    print(url.path)
+                }
+                exit(0)
+            } catch {
+                fputs("Motion failed: \(error)\n", stderr)
+                exit(1)
+            }
+        }
+        app.run()
+    }
+}
+
+if let idx = args.firstIndex(where: { ["--design-shots", "--glass-shots", "--editor-shots"].contains($0) }) {
+    let flag = args[idx]
     let outPath = (idx + 1 < args.count) ? args[idx + 1] : FileManager.default.currentDirectoryPath + "/design_shots"
     MainActor.assumeIsolated {
         let app = NSApplication.shared
@@ -90,7 +124,12 @@ if let idx = args.firstIndex(where: { $0 == "--design-shots" || $0 == "--glass-s
         Task { @MainActor in
             do {
                 let dir = URL(fileURLWithPath: outPath, isDirectory: true)
-                for url in try await (glass ? LiveDesignShots.generateGlass(in: dir) : LiveDesignShots.generate(in: dir)) {
+                let urls = switch flag {
+                case "--glass-shots": try await LiveDesignShots.generateGlass(in: dir)
+                case "--editor-shots": try await LiveDesignShots.generateExpandedComposer(in: dir)
+                default: try await LiveDesignShots.generate(in: dir)
+                }
+                for url in urls {
                     print(url.path)
                 }
                 exit(0)
@@ -108,6 +147,8 @@ computah-live-probe: developer checks for Computah Live (not part of the app)
 
   --qualify <dir>                                         Deterministic latency and safety qualification, offline
   --design-shots <dir>                                    Real windows of each composer state, as PNGs
+  --motion <pill|typing|wave|orb|labeldrag> <dir>         Scripted moments as movies: the pill, typing, the cursor's wave and orb landing, a dragged label
+  --editor-shots <dir>                                    The expanded editor empty, long Markdown and @ list, light and dark
   --glass-shots <dir>                                     Frost, labels, confirm, helpers and widgets over real windows, light and dark
   --live --probe <image> <instruction>                    One live model turn against a still image
   --live --probe-window frontmost <instruction> [--log-file <path>] [--max-steps <n>]

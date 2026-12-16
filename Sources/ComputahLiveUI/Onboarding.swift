@@ -283,7 +283,6 @@ struct OnboardingView: View {
                 PermissionRow(kind: kind, granted: kind.isGranted, asked: askedAt[kind], tick: tick) {
                     askedAt[kind] = Date()
                     kind.request()
-                    if kind != .microphone { PermissionGuide.shared.show(for: kind) }
                 }
             }
         }
@@ -392,7 +391,7 @@ struct OnboardingView: View {
             if allGranted {
                 return screenWasMissing ? "macOS applies Screen Recording after a relaunch. It takes a second." : "Computah can see, act and hear."
             }
-            return "Computah needs these to help. Each one opens System Settings; switch it on there."
+            return "Open Settings for screen access and Accessibility. Allow the microphone here."
         case .apiKey:
             return "Paste an API key from your OpenAI account."
         case .shortcut:
@@ -602,18 +601,9 @@ private struct PermissionRow: View {
         return Date().timeIntervalSince(asked) > 12
     }
 
-    private var symbol: String {
-        switch kind {
-        case .screen: "rectangle.dashed"
-        case .accessibility: "cursorarrow.click.2"
-        case .microphone: "mic"
-        case .speech: "waveform"
-        }
-    }
-
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: symbol)
+            Image(systemName: kind.symbol)
                 .font(.system(size: 15))
                 .frame(width: 22)
                 .foregroundStyle(.secondary)
@@ -634,7 +624,7 @@ private struct PermissionRow: View {
                 Text("Waiting…").font(.system(size: 12.5)).foregroundStyle(.secondary)
                 Button("Open", action: allow).controlSize(.small)
             } else {
-                Button("Allow", action: allow).controlSize(.regular)
+                Button(kind.actionTitle, action: allow).controlSize(.regular)
             }
         }
         .padding(.horizontal, 14)

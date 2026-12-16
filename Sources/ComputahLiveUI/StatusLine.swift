@@ -1,47 +1,64 @@
 import ComputahLiveCore
 import SwiftUI
 
-/// One spoken word in the pill, keyed by its place in the utterance so a revised word morphs in place
-/// and only genuinely new words arrive.
-struct SpokenWord: Equatable, Identifiable {
-    let id: Int
-    let text: String
-}
-
-/// What the pill shows. Speech is never a raw transcript string: it's live bars and the last few words.
+/// What the pill shows. Speech is one line that glides in from the right, never a jumping string.
 enum PillContent: Equatable {
     case listening
-    case hearing([SpokenWord])
+    case hearing(String)
     case status(String)
+
+    /// What the pill animates on: a change of state or title. New words while hearing are not a change of
+    /// state; the speech line moves those itself, frame by frame.
+    var motionKey: String {
+        switch self {
+        case .listening: "listening"
+        case .hearing: "hearing"
+        case .status(let title): "status:" + title
+        }
+    }
+}
+
+/// The mic at the pill's leading edge: live bars you can tap to mute, or the muted mic.
+enum PillMic: Equatable {
+    case live(speaking: Bool)
+    case muted
 }
 
 /// What the status pill says, in plain words. Problems (offline, no key, the limit…) are shown by the
 /// issue banner instead; the pill only says what the agent is doing.
 enum StatusLine {
-    /// "Thinking…" only appears before the task has a title, so steps never flip the pill back to it.
-    /// Speech wins while the user is talking; a just-finished task reads "Done" for a beat before settling.
+    /// "Thinking" only appears before the task has a title, so steps never flip the pill back to it.
+    /// Speech wins while the user is talking; a finished task goes straight back to rest.
     static func content(
         listening: Bool,
+        muted: Bool = false,
         speaking: Bool,
         running: Bool,
         taskLabel: String,
-        liveTranscript: String = "",
-        holdingDone: Bool = false
+        liveTranscript: String = ""
     ) -> PillContent {
-        let words = trailingWords(liveTranscript)
-        if listening, !words.isEmpty, speaking || !running { return .hearing(words) }
-        if listening, speaking, !running { return .hearing([]) }
-        if running { return .status(hasTitle(taskLabel) ? plain(taskLabel) : "Thinking…") }
-        if holdingDone { return .status("Done") }
+        let spoken = spokenLine(liveTranscript)
+        if listening, !spoken.isEmpty, speaking || !running { return .hearing(spoken) }
+        if running { return .status(hasTitle(taskLabel) ? plain(taskLabel) : "Thinking") }
+        if muted { return .status("Muted") }
         if listening { return .listening }
-        return .status(plain(taskLabel))
+        // A finished task simply comes to rest; there's no separate "Done" state.
+        return .status(hasTitle(taskLabel) ? plain(taskLabel) : "Ready")
+    }
+
+    static func mic(_ voice: VoiceState, speaking: Bool) -> PillMic? {
+        switch voice {
+        case .listening: .live(speaking: speaking)
+        case .muted: .muted
+        default: nil
+        }
     }
 
     /// The pill's words for VoiceOver and tests.
     static func text(_ content: PillContent) -> String {
         switch content {
         case .listening: "Listening"
-        case .hearing(let words): words.isEmpty ? "Listening" : words.map(\.text).joined(separator: " ")
+        case .hearing(let s): s
         case .status(let s): s
         }
     }
@@ -51,10 +68,9 @@ enum StatusLine {
         !["Ready", "Done"].contains(plain(label))
     }
 
-    /// The last few words being said, each keyed by its index in the utterance.
-    static func trailingWords(_ s: String, count: Int = 4) -> [SpokenWord] {
-        let words = s.split(whereSeparator: \.isWhitespace)
-        return words.indices.suffix(count).map { SpokenWord(id: $0, text: String(words[$0])) }
+    /// What's being said, as one line; the pill keeps only what it can still show.
+    static func spokenLine(_ s: String) -> String {
+        s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     /// No codes or underscores ever reach the pill.

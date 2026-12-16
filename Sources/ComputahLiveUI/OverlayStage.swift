@@ -16,8 +16,14 @@ public struct OverlayCanvasView: View {
     public let displayGeneration: UInt64
     /// 1 while the agent is working; fades to 0 after the task ends (see `CursorRetirement`).
     public let cursorOpacity: Double
+    /// Leaving and coming home to the orb, the pointer grows a little about its body's centre.
+    public let cursorScale: CGFloat
     public let reduceMotion: Bool
+    /// The label or drawing whose × shows. It's drawn here, in the same pass as what it closes, so it
+    /// moves with it in the same frame.
+    public let closeMarkFor: String?
     @Environment(\.colorScheme) private var colorScheme
+    @State private var idle = CursorIdle()
 
     public init(
         snapshot: OverlayRenderSnapshot,
@@ -28,9 +34,13 @@ public struct OverlayCanvasView: View {
         steeringRevision: UInt64 = 0,
         displayGeneration: UInt64 = 0,
         cursorOpacity: Double = 1,
-        reduceMotion: Bool = false
+        cursorScale: CGFloat = 1,
+        reduceMotion: Bool = false,
+        closeMarkFor: String? = nil
     ) {
+        self.closeMarkFor = closeMarkFor
         self.cursorOpacity = cursorOpacity
+        self.cursorScale = reduceMotion ? 1 : cursorScale
         self.reduceMotion = reduceMotion
         self.snapshot = snapshot
         self.stageOriginCG = stageOriginCG
@@ -78,12 +88,15 @@ public struct OverlayCanvasView: View {
                 let pills = LabelPen.draw(snapshot.labels, now: snapshot.timestampSec, canvas: size,
                                           toLocal: localPoint(fromCG:), context: &context)
                 let shown = CGRect(origin: stageOriginCG, size: size)
-                LabelHits.set(display: stageOriginCG,
-                              snapshot.strokes.compactMap(LabelHits.hit(for:)).filter { shown.intersects($0.rect) }
-                              + pills.map { p in
-                                  let r = p.rect.offsetBy(dx: stageOriginCG.x, dy: stageOriginCG.y)
-                                  return LabelHits.Hit(id: p.id, rect: r, isLabel: true, closeAt: CGPoint(x: r.minX + 4, y: r.minY + 4))
-                              })
+                let hits = snapshot.strokes.compactMap(LabelHits.hit(for:)).filter { shown.intersects($0.rect) }
+                    + pills.map { p in
+                        let r = p.rect.offsetBy(dx: stageOriginCG.x, dy: stageOriginCG.y)
+                        return LabelHits.Hit(id: p.id, rect: r, isLabel: true, closeAt: CGPoint(x: r.minX + 4, y: r.minY + 4))
+                    }
+                LabelHits.set(display: stageOriginCG, hits)
+                if let id = closeMarkFor, let hit = hits.last(where: { $0.id == id }) {
+                    LabelHits.drawCloseMark(at: localPoint(fromCG: hit.closeAt), context: &context)
+                }
                 ConfirmPill.draw(snapshot.confirms, now: snapshot.timestampSec, canvas: size, dark: colorScheme == .dark,
                                  reduceMotion: reduceMotion, toLocal: localPoint(fromCG:), context: &context)
                 let confirmRects = ConfirmPill.occupiedRects(snapshot.confirms, canvas: size, toLocal: localPoint(fromCG:))
@@ -319,7 +332,14 @@ public struct OverlayCanvasView: View {
         let localHotspot = localPoint(fromCG: snapshot.cursor.positionCG)
         context.drawLayer { layer in
             layer.opacity = cursorOpacity
-            AgentCursorRenderer.draw(in: &layer, at: localHotspot, state: snapshot.cursor, time: snapshot.timestampSec)
+            if cursorScale != 1 {
+                let off = AgentCursorRenderer.bodyCentreOffset
+                layer.translateBy(x: localHotspot.x + off.width, y: localHotspot.y + off.height)
+                layer.scaleBy(x: cursorScale, y: cursorScale)
+                layer.translateBy(x: -localHotspot.x - off.width, y: -localHotspot.y - off.height)
+            }
+            AgentCursorRenderer.draw(in: &layer, at: localHotspot, state: snapshot.cursor, time: snapshot.timestampSec,
+                                     wave: idle.wave(snapshot.cursor, now: snapshot.timestampSec, reduceMotion: reduceMotion))
         }
     }
 }
@@ -413,10 +433,13 @@ public final class OverlayStageManager {
             return
         }
         let m = NSEvent.mouseLocation
-        let hit = LabelHits.hit(CGPoint(x: m.x, y: controller.primaryDisplayHeight - m.y))
+        let p = CGPoint(x: m.x, y: controller.primaryDisplayHeight - m.y)
+        let hit = LabelHits.hit(p)
         if hover.hit != hit { hover.hit = hit }
-        for panel in panelsByDisplayID.values where panel.ignoresMouseEvents != (hit == nil) {
-            panel.ignoresMouseEvents = hit == nil
+        // Showing a × never blocks what's under the pointer; only being on the thing itself (or its ×) does.
+        let takesClicks = hit?.contains(p) == true
+        for panel in panelsByDisplayID.values where panel.ignoresMouseEvents == takesClicks {
+            panel.ignoresMouseEvents = !takesClicks
         }
     }
 
@@ -531,6 +554,20 @@ public final class OverlayStageManager {
 /// When the agent's cursor goes away: once the session has ended (done, Stop or takeover) and any
 /// queued pen strokes have finished drawing, it fades out over 0.3 s with no bounce. The next
 /// action brings it back. Drawings stay.
+struct CursorActivity: Equatable {
+    let revision: UInt64
+    let retiring: Bool
+
+    @MainActor
+    func update(_ home: CursorHome, from previous: Self, now: Double) -> Bool {
+        // Conversation alone must neither lift a parked cursor nor interrupt a landing.
+        if revision != previous.revision { home.leave(now: now) }
+        guard retiring, !home.isHome, home.homing == nil, home.fadeStart == nil else { return false }
+        home.homeGeneration &+= 1
+        return true
+    }
+}
+
 enum CursorRetirement {
     static let fadeSec = 0.3
 
@@ -548,10 +585,10 @@ enum CursorRetirement {
     }
 }
 
-/// Finished label pills in global CG coordinates, per display, as last drawn.
 /// Finished labels and drawings in global CG coordinates, per display, as last drawn, so each can be
-/// closed with its own ×. Labels and filled shapes count as hovered anywhere on them; an outline only
-/// near its line, so a circle drawn round a button never blocks clicking that button.
+/// closed with its own × at its top-left corner. Hovering anywhere over one shows its ×. Labels and
+/// filled shapes also take clicks anywhere on them; an outline only on its line and its ×, so a circle
+/// drawn round a button shows its × but never blocks clicking that button.
 enum LabelHits {
     struct Hit: Equatable {
         var id: String
@@ -563,11 +600,19 @@ enum LabelHits {
         /// Where the × sits; the spot around it always counts, so the × stays reachable.
         var closeAt: CGPoint
 
+        /// Hovering here shows the ×: anywhere over it, or on the × itself.
+        func shows(_ p: CGPoint) -> Bool {
+            onClose(p) || rect.insetBy(dx: -LabelHits.slop, dy: -LabelHits.slop).contains(p)
+        }
+
+        /// Clicks here go to it (its × or dragging it) instead of whatever is underneath.
         func contains(_ p: CGPoint) -> Bool {
-            if hypot(p.x - closeAt.x, p.y - closeAt.y) <= 14 { return true }
+            if onClose(p) { return true }
             guard let line = outline, line.count > 1 else { return rect.insetBy(dx: -LabelHits.slop, dy: -LabelHits.slop).contains(p) }
             return zip(line, line.dropFirst()).contains { LabelHits.distance(p, $0, $1) <= reach }
         }
+
+        private func onClose(_ p: CGPoint) -> Bool { hypot(p.x - closeAt.x, p.y - closeAt.y) <= 14 }
     }
 
     nonisolated(unsafe) private static var byDisplay: [String: [Hit]] = [:]
@@ -579,15 +624,25 @@ enum LabelHits {
         lock.withLock { byDisplay["\(origin.x),\(origin.y)"] = hits }
     }
 
-    /// The topmost thing under the point (labels draw above drawings).
+    /// The topmost thing hovered at the point (labels draw above drawings); its × shows.
     static func hit(_ p: CGPoint) -> Hit? {
         lock.withLock {
             let all = byDisplay.values.flatMap { $0 }
-            return all.last { $0.isLabel && $0.contains(p) } ?? all.last { !$0.isLabel && $0.contains(p) }
+            return all.last { $0.isLabel && $0.shows(p) } ?? all.last { !$0.isLabel && $0.shows(p) }
         }
     }
 
     static func reset() { lock.withLock { byDisplay.removeAll() } }
+
+    /// The × itself: a small white disc with a soft shadow.
+    static func drawCloseMark(at c: CGPoint, context: inout GraphicsContext) {
+        let disc = Path(ellipseIn: CGRect(x: c.x - 10, y: c.y - 10, width: 20, height: 20))
+        context.drawLayer { layer in
+            layer.addFilter(.shadow(color: .black.opacity(0.22), radius: 4, y: 1))
+            layer.fill(disc, with: .color(Color(white: 0.985)))
+        }
+        context.draw(Text(Image(systemName: "xmark")).font(.system(size: 9, weight: .bold)).foregroundStyle(Color(white: 0.1)), at: c)
+    }
 
     static func distance(_ p: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
         let dx = b.x - a.x, dy = b.y - a.y, len2 = dx * dx + dy * dy
@@ -599,12 +654,16 @@ enum LabelHits {
     static func hit(for stroke: RenderedInkStroke) -> Hit? {
         guard !stroke.isCancelled, stroke.revealedCount >= stroke.samples.count else { return nil }
         let pts = stroke.visibleSamples.map(\.point)
-        guard pts.count > 1, let top = pts.min(by: { $0.y < $1.y }) else { return nil }
+        guard pts.count > 1 else { return nil }
         let xs = pts.map(\.x), ys = pts.map(\.y)
         let rect = CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
         let solid = stroke.fillHex != nil || stroke.kind == .fill || stroke.highlighter
+        // The × sits on the drawing at its top-left, as a label's sits on its own corner: the point of the
+        // stroke nearest the top-left of its bounds (a box's corner, a ring's upper-left curve).
+        let corner = CGPoint(x: rect.minX, y: rect.minY)
+        let closeAt = pts.min { hypot($0.x - corner.x, $0.y - corner.y) < hypot($1.x - corner.x, $1.y - corner.y) } ?? corner
         return Hit(id: stroke.id, rect: rect, isLabel: false, outline: solid ? nil : pts,
-                   reach: max(10, stroke.style.strokeWidth / 2 + 8), closeAt: top)
+                   reach: max(10, stroke.style.strokeWidth / 2 + 8), closeAt: closeAt)
     }
 }
 
@@ -614,7 +673,7 @@ final class LabelHover: ObservableObject {
     @Published var isDragging = false
 }
 
-/// The × and drag handle on the label or drawing under the pointer: clicking × removes just that one,
+/// Where the × is clicked and the drag handle on the label or drawing under the pointer: clicking × removes just that one,
 /// and dragging a label pill moves it freely anywhere on screen.
 private struct LabelCloseButton: View {
     @ObservedObject var controller: LiveCompanionController
@@ -661,12 +720,8 @@ private struct LabelCloseButton: View {
                         LabelHover.shared.isDragging = false
                         LabelHover.shared.hit = nil
                     } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(Color(white: 0.1))
-                            .frame(width: 20, height: 20)
-                            .background(Circle().fill(Color(white: 0.985)).shadow(color: .black.opacity(0.22), radius: 4, y: 1))
-                            .contentShape(Circle())
+                        // The × is drawn with its label on the canvas; this is only where it's clicked.
+                        Color.clear.frame(width: 20, height: 20).contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(hit.isLabel ? "Close label" : "Remove drawing")
@@ -698,6 +753,7 @@ private struct LiveDisplayOverlayHost: View {
     let stageOriginCG: CGPoint
     let isPrimaryDisplay: Bool
     @ObservedObject private var home = CursorHome.shared
+    @ObservedObject private var hover = LabelHover.shared
 
     private var retire: Bool {
         CursorRetirement.shouldRetire(sessionRunning: controller.isSessionRunning, strokes: controller.renderSnapshot.strokes)
@@ -718,24 +774,18 @@ private struct LiveDisplayOverlayHost: View {
             displayGeneration: controller.coordinator.displayGeneration,
             cursorOpacity: CursorRetirement.opacity(fadeStart: home.fadeStart, now: controller.renderSnapshot.timestampSec,
                                                     duration: home.fadeDuration),
-            reduceMotion: controller.effectiveReduceMotion
+            cursorScale: home.flightScale(now: controller.renderSnapshot.timestampSec),
+            reduceMotion: controller.effectiveReduceMotion,
+            closeMarkFor: hover.hit?.id
         )
-        .onChange(of: retire) { _, retiring in
-            // Any change cancels a trip home that hasn't started yet.
-            home.homeGeneration &+= 1
-            guard retiring else {
-                // The agent is acting: the cursor is out of the orb and fully visible, and carries on
-                // from wherever it last rested.
-                home.isHome = false
-                home.fadeStart = nil
-                return
-            }
-            guard isPrimaryDisplay else { return }   // one display choreographs; all read the shared state
-            // Between turns it stays where it last acted, breathing gently; it goes home only after a beat.
+        .onChange(of: CursorActivity(revision: controller.cursorActionRevision, retiring: retire)) { previous, current in
+            // All displays read the same home state. Only one may schedule or cancel a landing.
+            guard isPrimaryDisplay,
+                  current.update(home, from: previous, now: controller.renderSnapshot.timestampSec) else { return }
             let generation = home.homeGeneration
             let beat = CursorRetirement.restBeforeHome(stoppedByUser: controller.wasStoppedByUser)
             DispatchQueue.main.asyncAfter(deadline: .now() + beat) {
-                guard home.homeGeneration == generation, !controller.isSessionRunning else { return }
+                guard home.homeGeneration == generation else { return }
                 goHome()
             }
         }
@@ -748,18 +798,17 @@ private struct LiveDisplayOverlayHost: View {
             if home.orbVisible, let orb = home.orbCenterCG,
                CursorHomeRoute.flies(from: controller.overlayEngine.cursorEngine.state.positionCG, to: orb,
                                      displays: controller.overlayEngine.displayBoundsCG) {
-                // Fly home to exactly where the resting mark is drawn, then swap in the same instant:
-                // the on-screen cursor disappears as the identical mark appears. Never two at once.
+                // Fly home to exactly where the resting mark is drawn, then swap for the identical mark.
                 let landing = CGPoint(x: orb.x - off.width, y: orb.y - off.height)
                 let flight = controller.overlayEngine.cursorEngine.moveTo(landing, preset: .balanced)
-                home.fadeDuration = 0.0001
-                home.fadeStart = now + flight
-                DispatchQueue.main.asyncAfter(deadline: .now() + flight) { home.isHome = true }
+                home.flyHome(now: now, flight: flight)
             } else {
                 // Far away or on another display: fade out where it is; it reappears in the orb.
                 home.fadeDuration = CursorRetirement.fadeSec
                 home.fadeStart = now
+                let generation = home.homeGeneration
                 DispatchQueue.main.asyncAfter(deadline: .now() + CursorRetirement.fadeSec) {
+                    guard home.homeGeneration == generation else { return }
                     if let orb = home.orbCenterCG {
                         _ = controller.overlayEngine.cursorEngine.moveTo(CGPoint(x: orb.x - off.width, y: orb.y - off.height), preset: .fast)
                     }

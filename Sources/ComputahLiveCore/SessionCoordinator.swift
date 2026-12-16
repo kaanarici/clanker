@@ -561,7 +561,10 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                     activePreviews[update.commandID] = active
                     return .previewUpdated(active)
                 }
-                if !update.payload.points.isEmpty {
+                if update.kind == .showWidget {
+                    existing.payload = update.payload
+                    existing.points = update.payload.points
+                } else if !update.payload.points.isEmpty {
                     existing.points.append(contentsOf: update.payload.points)
                     existing.payload.points = existing.points
                     replyProgress.previewedInkPoints += update.payload.points.count
@@ -591,7 +594,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                 // The ready payload is complete; the streamed preview contributes points and partial text.
                 let prior = existing?.payload
                 var mergedPayload = update.payload
-                mergedPayload.points = (existing?.points ?? []) + update.payload.points
+                mergedPayload.points = update.kind == .showWidget ? update.payload.points : (existing?.points ?? []) + update.payload.points
                 mergedPayload.inkKind = update.payload.inkKind ?? prior?.inkKind
                 mergedPayload.inkStyle = update.payload.inkStyle ?? prior?.inkStyle
                 mergedPayload.text = update.payload.text.flatMap { $0.isEmpty ? nil : $0 } ?? prior?.text

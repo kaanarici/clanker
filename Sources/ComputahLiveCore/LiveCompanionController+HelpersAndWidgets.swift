@@ -59,8 +59,11 @@ extension LiveCompanionController {
 
     /// Opens or updates a floating glass widget in `.building` phase while arguments stream (never raw HTML).
     internal func previewWidgetBuilding(from cmd: ActivePreviewCommand) {
+        // Keep the existing card usable until a replacement is complete. Never open a
+        // second placeholder over it. Only complete top-level ids arrive from the adapter.
         let widgetID = cmd.payload.drawingID ?? "widget-\(cmd.commandID)"
-        let title = (cmd.payload.widgetTitle ?? "Building visual").trimmingCharacters(in: .whitespacesAndNewlines)
+        if activeWidgets.contains(where: { $0.id == widgetID && $0.buildingCallID != cmd.commandID }) { return }
+        let title = (cmd.payload.widgetTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let rawAnchorCG: CGPoint = {
             if let pt = cmd.points.first {
                 return cmd.payload.normalizedCoordinates
@@ -72,23 +75,18 @@ extension LiveCompanionController {
         }()
         let size = OverlayWidgetState.clampedSize(cmd.payload.widgetSize ?? OverlayWidgetState.defaultSize)
         let streamedBlocks = cmd.payload.widgetBlocks ?? []
-        if let idx = matchingWidgetIndex(id: widgetID, explicitID: cmd.payload.drawingID, title: title, ownerID: nil) {
-            activeWidgets[idx].title = title.isEmpty ? activeWidgets[idx].title : title
-            if !streamedBlocks.isEmpty { activeWidgets[idx].blocks = streamedBlocks }
-            if cmd.payload.drawingID != nil { activeWidgets[idx].anchorCG = rawAnchorCG }
-            if cmd.payload.widgetSize != nil { activeWidgets[idx].size = size }
+        if let idx = activeWidgets.firstIndex(where: { $0.buildingCallID == cmd.commandID }) {
+            var next = activeWidgets[idx]
+            if !title.isEmpty { next.title = title }
+            if !streamedBlocks.isEmpty { next.blocks = streamedBlocks }
+            if cmd.payload.widgetSize != nil { next.size = size }
+            if next != activeWidgets[idx] { activeWidgets[idx] = next }
         } else {
-            let anchorCG = nonOverlappingWidgetAnchor(near: rawAnchorCG, size: size, excludingID: widgetID)
-            activeWidgets.append(OverlayWidgetState(
-                id: widgetID,
-                title: title.isEmpty ? "Building visual" : title,
-                blocks: streamedBlocks,
-                html: "",
-                anchorCG: anchorCG,
-                size: size,
-                phase: .building,
-                createdAtSec: LiveClock.monotonicSeconds()
-            ))
+            let anchor = nonOverlappingWidgetAnchor(near: rawAnchorCG, size: size, excludingID: widgetID)
+            var preview = OverlayWidgetState(id: widgetID, title: title, blocks: streamedBlocks,
+                                             anchorCG: anchor, size: size, phase: .building)
+            preview.buildingCallID = cmd.commandID
+            activeWidgets.append(preview)
         }
     }
 
@@ -112,21 +110,28 @@ extension LiveCompanionController {
             let b = cmd.sourceObservation.windowBoundsCG
             return CGPoint(x: b.midX, y: b.midY)
         }()
-        let size = OverlayWidgetState.clampedSize(cmd.payload.widgetSize ?? OverlayWidgetState.defaultSize)
+        let size = OverlayWidgetState.fittedSize(cmd.payload.widgetSize ?? OverlayWidgetState.defaultSize, blocks: blocks)
         let now = LiveClock.monotonicSeconds()
 
+        let previewID = "widget-\(cmd.commandID)"
+        if ownerID == nil, let preview = activeWidgets.firstIndex(where: { $0.id == previewID && $0.phase == .building }) {
+            let replacesCard = activeWidgets.contains { $0.phase == .ready && $0.ownerID == nil && !$0.pinned &&
+                $0.title.caseInsensitiveCompare(title) == .orderedSame }
+            if widgetID != previewID || replacesCard { activeWidgets.remove(at: preview) }
+        }
         if let idx = matchingWidgetIndex(id: widgetID, explicitID: cmd.payload.drawingID, title: title, ownerID: ownerID) {
-            let resolvedID = activeWidgets[idx].id
-            activeWidgets[idx].title = title.isEmpty ? activeWidgets[idx].title : title
-            activeWidgets[idx].blocks = blocks
-            activeWidgets[idx].html = html
-            if cmd.payload.drawingID != nil { activeWidgets[idx].anchorCG = rawAnchorCG }
-            if cmd.payload.widgetSize != nil { activeWidgets[idx].size = size }
-            activeWidgets[idx].phase = .ready
-            activeWidgets[idx].readyAtSec = now
-            activeWidgets[idx].ownerID = ownerID ?? activeWidgets[idx].ownerID
-            activeWidgets[idx].accentColor = accentColor
-            return resolvedID
+            var next = activeWidgets[idx]
+            if !title.isEmpty { next.title = title }
+            next.blocks = blocks
+            next.html = html
+            next.size = OverlayWidgetState.fittedSize(cmd.payload.widgetSize ?? next.size, blocks: blocks)
+            next.phase = .ready
+            next.buildingCallID = nil
+            next.readyAtSec = now
+            next.ownerID = ownerID ?? next.ownerID
+            next.accentColor = accentColor
+            activeWidgets[idx] = next
+            return next.id
         } else {
             let anchorCG = nonOverlappingWidgetAnchor(near: rawAnchorCG, size: size, excludingID: widgetID)
             activeWidgets.append(OverlayWidgetState(

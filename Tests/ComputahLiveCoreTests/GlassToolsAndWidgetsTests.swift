@@ -392,3 +392,63 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         XCTAssertEqual(AppLaunch.roleQuery(from: "terminal"), .terminal)
     }
 }
+
+extension GlassToolsAndWidgetsTests {
+    func testWidgetHeightFitsRowsAndPickerSupportsNumericSelection() {
+        let chart = WidgetBlock.chart(style: "horizontal", points: (1...3).map {
+            WidgetChartPoint(x: String($0), y: Double($0))
+        }, formula: nil, height: nil)
+        XCTAssertLessThan(OverlayWidgetState.fittedSize(.init(width: 300, height: 400), blocks: [chart]).height, 180)
+        let slider = WidgetBlock.slider(id: "n", label: "Units", min: 1, max: 10, step: 1, value: 1, format: nil)
+        XCTAssertGreaterThan(OverlayWidgetState.fittedSize(.init(width: 300, height: 150), blocks: [chart, slider]).height, 200)
+        let picker = WidgetBlock.decode(from: ["kind": "picker", "id": "route", "options": ["A", "B"], "value": 1])
+        XCTAssertEqual(picker, .picker(id: "route", label: nil, options: ["A", "B"], value: "B"))
+    }
+
+    @MainActor
+    func testWidgetStreamingUsesOneIdentityAndPreservesReadyCard() {
+        let ctrl = LiveCompanionController(deltaIntervalMS: 0)
+        let obs = ctrl.publishFreshFixtureObservation()
+        func command(_ call: String, title: String) -> ActivePreviewCommand {
+            var p = CommandPayload(points: [CGPoint(x: 0.5, y: 0.5)])
+            p.widgetBlocks = [.text(body: title, icon: nil)]
+            p.drawingID = "comparison"
+            p.widgetTitle = title
+            return ActivePreviewCommand(commandID: call, connectionNamespace: 1, sequenceID: 1, kind: .showWidget,
+                sourceObservation: obs, steeringRevision: 0, displayGeneration: 0, startedMonotonicNS: 0,
+                points: p.points, inkKind: nil, inkStyle: InkStyle(), labelText: nil, payload: p)
+        }
+        let original = command("one", title: "Prices")
+        ctrl.previewWidgetBuilding(from: original)
+        XCTAssertEqual(ctrl.activeWidgets.map(\.id), ["comparison"])
+        let created = ctrl.activeWidgets.first?.createdAtSec
+        ctrl.commitWidget(from: original)
+        let next = command("two", title: "Times")
+        ctrl.previewWidgetBuilding(from: next)
+        XCTAssertEqual(ctrl.activeWidgets.map(\.title), ["Prices"])
+        ctrl.commitWidget(from: next)
+        XCTAssertEqual(ctrl.activeWidgets.map(\.title), ["Times"])
+        XCTAssertEqual(ctrl.activeWidgets.first?.createdAtSec, created)
+    }
+
+    @MainActor
+    func testWidgetIDArrivingAfterContentReplacesPreview() {
+        let ctrl = LiveCompanionController(deltaIntervalMS: 0)
+        let obs = ctrl.publishFreshFixtureObservation()
+        func command(_ id: String?) -> ActivePreviewCommand {
+            var p = CommandPayload(points: [CGPoint(x: 0.5, y: 0.5)])
+            p.widgetBlocks = [.text(body: "Price", icon: nil)]
+            p.drawingID = id
+            if id != nil { p.widgetTitle = "Breakdown" }
+            return ActivePreviewCommand(commandID: "one", connectionNamespace: 1, sequenceID: 1, kind: .showWidget,
+                sourceObservation: obs, steeringRevision: 0, displayGeneration: 0, startedMonotonicNS: 0,
+                points: p.points, inkKind: nil, inkStyle: InkStyle(), labelText: nil, payload: p)
+        }
+        ctrl.previewWidgetBuilding(from: command(nil))
+        ctrl.previewWidgetBuilding(from: command("price"))
+        XCTAssertEqual(ctrl.activeWidgets.count, 1)
+        ctrl.commitWidget(from: command("price"))
+        XCTAssertEqual(ctrl.activeWidgets.map(\.id), ["price"])
+        XCTAssertEqual(ctrl.activeWidgets.first?.phase, .ready)
+    }
+}

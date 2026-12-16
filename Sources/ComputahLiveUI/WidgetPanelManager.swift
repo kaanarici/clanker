@@ -228,11 +228,14 @@ public struct GlassWidgetCardView: View {
         VStack(spacing: 0) {
             // Plain header: the title, and a close button that only appears on hover.
             HStack(spacing: 8) {
-                Text(widget.title)
-                    .font(.system(size: 13, weight: .semibold))
+                Text(widget.title.isEmpty ? "Preparing view" : widget.title)
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer(minLength: 8)
+                if widget.phase == .building && !reduceMotion {
+                    ProgressView().controlSize(.small).accessibilityLabel("Loading")
+                }
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: 9, weight: .bold))
@@ -291,7 +294,7 @@ public struct GlassWidgetCardView: View {
         // Native controls that do follow this (the slider) keep their accent in a background panel.
         .environment(\.appearsActive, true)
         // A quiet veil in the window colour, so busy photos behind the panel can't muddy charts and text.
-        .background(shape.fill(Color(nsColor: .windowBackgroundColor).opacity(colorScheme == .dark ? 0.58 : 0.44)))
+        .background(shape.fill(Color(nsColor: .windowBackgroundColor).opacity(colorScheme == .dark ? 0.91 : 0.95)))
         .liveGlass(shape)
         .clipShape(shape)
         .onHover { if !hoverState.polled { localHovering = $0 } }
@@ -329,12 +332,22 @@ struct NativeWidgetBlocksView: View {
 
     private var env: [String: Double] {
         var out = numbers
-        for (k, v) in bools { out[k] = v ? 1 : 0 }
+        for block in blocks {
+            switch block {
+            case .picker(let id, _, let options, let value):
+                out[id] = Double(options.firstIndex(of: strings[id] ?? value) ?? 0)
+            case .toggle(let id, _, let value):
+                out[id] = (bools[id] ?? value) ? 1 : 0
+            case .slider(let id, _, _, _, _, let value, _):
+                out[id] = numbers[id] ?? value
+            default: break
+            }
+        }
         return out
     }
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
+        ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                     render(block)
@@ -346,9 +359,9 @@ struct NativeWidgetBlocksView: View {
                 }
             }
             .padding(.horizontal, 18)
-            .padding(.top, 6)
+            .padding(.top, 8)
             .padding(.bottom, 18)
-            .animation(reduceMotion ? nil : .smooth(duration: 0.38), value: blocks.count)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: blocks.count)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: isStreaming)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -373,6 +386,10 @@ struct NativeWidgetBlocksView: View {
         }
     }
 
+    private var compactMetrics: Bool {
+        blocks.filter { if case .metric = $0 { return true }; return false }.count > 1
+    }
+
     @ViewBuilder
     private func render(_ block: WidgetBlock) -> some View {
         switch block {
@@ -389,83 +406,100 @@ struct NativeWidgetBlocksView: View {
                 }
                 return badge
             }()
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 2) {
-                    if !label.isEmpty {
-                        Text(label)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(labelMuted)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if compactMetrics {
+                    Text(label).font(.system(size: 13, weight: .medium)).lineLimit(2)
+                    if let displayBadge, !displayBadge.isEmpty {
+                        Text(displayBadge).font(.caption.weight(.medium)).foregroundStyle(accentText).lineLimit(1)
                     }
-                    Text(displayVal)
-                        .font(.system(size: 26, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.primary)
-                        .contentTransition(.numericText())
-                }
-                Spacer()
-                if let displayBadge, !displayBadge.isEmpty {
-                    Text(displayBadge)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(accentText)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(accent.opacity(colorScheme == .dark ? 0.24 : 0.14)))
+                    Spacer(minLength: 0)
+                    Text(displayVal).font(.system(size: 17, weight: .semibold)).monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.75).layoutPriority(1)
+                } else {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if !label.isEmpty {
+                            Text(label)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(labelMuted)
+                        }
+                        Text(displayVal)
+                            .font(.system(size: 27, weight: .semibold))
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                            .contentTransition(.numericText())
+                    }
+                    Spacer()
+                    if let displayBadge, !displayBadge.isEmpty {
+                        Text(displayBadge)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(accentText)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(accent.opacity(colorScheme == .dark ? 0.24 : 0.14)))
+                    }
                 }
             }
 
         case .chart(let style, let staticPoints, let formula, let height):
             let computed = chartSeries(staticPoints: staticPoints, formula: formula)
-            Chart {
-                ForEach(computed.main) { pt in
-                    if style == "bar" {
-                        BarMark(x: .value("X", pt.label), y: .value("Value", pt.y))
-                            .foregroundStyle(accent.gradient)
-                            .cornerRadius(4)
-                    } else {
-                        if style == "area" {
-                            AreaMark(x: .value("X", pt.label), y: .value("Value", pt.y))
-                                .interpolationMethod(.catmullRom)
-                                .foregroundStyle(
-                                    LinearGradient(
-                                        colors: [accent.opacity(0.28), accent.opacity(0.02)],
-                                        startPoint: .top,
-                                        endPoint: .bottom
+            if ["bar", "horizontal", "horizontal_bar"].contains(style), (1...5).contains(computed.main.count),
+               computed.baseline.isEmpty, computed.main.allSatisfy({ $0.y >= 0 }) {
+                comparisonRows(computed.main)
+            } else {
+                Chart {
+                    ForEach(computed.main) { pt in
+                        if style == "bar" {
+                            BarMark(x: .value("X", pt.label), y: .value("Value", pt.y))
+                                .foregroundStyle(accent.gradient)
+                                .cornerRadius(4)
+                        } else {
+                            if style == "area" {
+                                AreaMark(x: .value("X", pt.label), y: .value("Value", pt.y))
+                                    .interpolationMethod(.catmullRom)
+                                    .foregroundStyle(
+                                        LinearGradient(
+                                            colors: [accent.opacity(0.28), accent.opacity(0.02)],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        )
                                     )
-                                )
+                            }
+                            LineMark(x: .value("X", pt.label), y: .value("Value", pt.y))
+                                .interpolationMethod(.catmullRom)
+                                .foregroundStyle(accent)
+                                .lineStyle(StrokeStyle(lineWidth: 2.4, lineCap: .round))
                         }
-                        LineMark(x: .value("X", pt.label), y: .value("Value", pt.y))
+                    }
+                    ForEach(computed.baseline) { pt in
+                        LineMark(x: .value("X", pt.label), y: .value("Baseline", pt.y), series: .value("Series", "Baseline"))
                             .interpolationMethod(.catmullRom)
-                            .foregroundStyle(accent)
-                            .lineStyle(StrokeStyle(lineWidth: 2.4, lineCap: .round))
+                            .foregroundStyle(.secondary.opacity(0.45))
+                            .lineStyle(StrokeStyle(lineWidth: 1.4, dash: [4, 4]))
                     }
                 }
-                ForEach(computed.baseline) { pt in
-                    LineMark(x: .value("X", pt.label), y: .value("Baseline", pt.y), series: .value("Series", "Baseline"))
-                        .interpolationMethod(.catmullRom)
-                        .foregroundStyle(.secondary.opacity(0.45))
-                        .lineStyle(StrokeStyle(lineWidth: 1.4, dash: [4, 4]))
+                .chartXAxis(.automatic)
+                .chartYAxis {
+                    AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) {
+                        AxisGridLine().foregroundStyle(.primary.opacity(0.08))
+                        AxisValueLabel(format: FloatingPointFormatStyle<Double>.number.notation(.compactName))
+                            .font(.system(size: 10).monospacedDigit())
+                            .foregroundStyle(labelMuted)
+                    }
                 }
+                .frame(height: CGFloat(min(240, max(96, height ?? 128))))
+                .padding(10)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(.primary.opacity(0.04))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(.primary.opacity(0.07), lineWidth: 0.5)
+                        )
+                )
+
             }
-            .chartXAxis(.hidden)
-            .chartYAxis {
-                AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) {
-                    AxisGridLine().foregroundStyle(.primary.opacity(0.08))
-                    AxisValueLabel(format: FloatingPointFormatStyle<Double>.number.notation(.compactName))
-                        .font(.system(size: 10).monospacedDigit())
-                        .foregroundStyle(labelMuted)
-                }
-            }
-            .frame(height: CGFloat(min(240, max(96, height ?? 128))))
-            .padding(10)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(.primary.opacity(0.04))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(.primary.opacity(0.07), lineWidth: 0.5)
-                    )
-            )
 
         case .slider(let id, let label, let minV, let maxV, let step, let initial, let format):
             let binding = Binding<Double>(
@@ -513,8 +547,14 @@ struct NativeWidgetBlocksView: View {
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(labelMuted)
                 }
-                GlassSegmentedPicker(options: options, selection: binding, accent: accent, reduceMotion: reduceMotion)
-                    .accessibilityLabel(label ?? "")
+                if options.count > 3 || options.contains(where: { $0.count > 12 }) {
+                    Picker(label ?? "Select", selection: binding) {
+                        ForEach(options, id: \.self) { Text($0).tag($0) }
+                    }.pickerStyle(.menu).labelsHidden()
+                } else {
+                    GlassSegmentedPicker(options: options, selection: binding, accent: accent, reduceMotion: reduceMotion)
+                        .accessibilityLabel(label ?? "Select")
+                }
             }
 
         case .checklist(let items):
@@ -570,6 +610,28 @@ struct NativeWidgetBlocksView: View {
             )
             .frame(height: CGFloat(min(360, max(100, height ?? 180))))
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+
+    private func comparisonRows(_ points: [ChartDatum]) -> some View {
+        let peak = max(points.map(\.y).max() ?? 0, 0.001)
+        return VStack(spacing: 11) {
+            ForEach(points) { point in
+                VStack(spacing: 5) {
+                    HStack {
+                        Text(point.label).foregroundStyle(labelMuted)
+                        Spacer()
+                        Text(point.y.formatted(.number.precision(.fractionLength(0...2))))
+                            .fontWeight(.semibold).monospacedDigit()
+                    }.font(.system(size: 13))
+                    GeometryReader { proxy in
+                        Capsule().fill(.primary.opacity(0.07))
+                            .overlay(alignment: .leading) {
+                                Capsule().fill(accent).frame(width: proxy.size.width * CGFloat(point.y / peak))
+                            }
+                    }.frame(height: 7)
+                }.accessibilityElement(children: .combine)
+            }
         }
     }
 
@@ -720,9 +782,9 @@ private struct BlockFocus: ViewModifier {
     let amount: Double
     func body(content: Content) -> some View {
         content
-            .blur(radius: 6 * amount)
+            .blur(radius: 2 * amount)
             .opacity(1 - amount)
-            .offset(y: 6 * amount)
+            .offset(y: 2 * amount)
             .scaleEffect(1 - 0.015 * amount, anchor: .top)
     }
 }
@@ -757,20 +819,19 @@ private struct WidgetBuildingSkeleton: View {
     @State private var pulse = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(.primary.opacity(pulse ? 0.10 : 0.05))
-                .frame(height: 22)
-                .frame(maxWidth: 180)
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(accent.opacity(pulse ? 0.12 : 0.05))
-                .frame(maxHeight: .infinity)
-            HStack(spacing: 10) {
-                Capsule().fill(.primary.opacity(pulse ? 0.10 : 0.05)).frame(height: 12)
-                Capsule().fill(.primary.opacity(pulse ? 0.09 : 0.04)).frame(width: 72, height: 12)
+        VStack(alignment: .leading, spacing: 18) {
+            ForEach([0.52, 0.72, 0.38], id: \.self) { portion in
+                HStack {
+                    Capsule().fill(.primary.opacity(pulse ? 0.12 : 0.07))
+                        .frame(maxWidth: 190 * portion)
+                    Spacer()
+                    Capsule().fill(.primary.opacity(pulse ? 0.10 : 0.06)).frame(width: 38)
+                }.frame(height: 10)
             }
+            Spacer(minLength: 0)
         }
-        .padding(16)
+        .padding(.horizontal, 18).padding(.top, 12)
+        .accessibilityElement(children: .ignore).accessibilityLabel("Loading content")
         .onAppear {
             guard !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) {

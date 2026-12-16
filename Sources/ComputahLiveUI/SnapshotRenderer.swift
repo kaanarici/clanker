@@ -280,6 +280,11 @@ public enum LiveDesignShots {
         window.contentView = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
         window.orderFrontRegardless()
         try await Task.sleep(for: .milliseconds(1200))
+        // The system's input-source bubble beside a caret rides along as a child window; it is not ours to shoot.
+        for child in window.childWindows ?? [] {
+            window.removeChildWindow(child)
+            child.orderOut(nil)
+        }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
@@ -357,11 +362,12 @@ public enum LiveDesignShots {
 
     public static func generate(in dir: URL) async throws -> [URL] {
         var urls: [URL] = []
-        func shot(_ name: String, size: CGSize, top: CGFloat, editing: Bool = false, _ configure: (LiveCompanionController) -> Void) async throws {
+        func shot(_ name: String, size: CGSize, top: CGFloat, editing: Bool = false, light: Bool = false,
+                  _ configure: (LiveCompanionController) -> Void) async throws {
             let ctrl = LiveCompanionController(deltaIntervalMS: 0)
             configure(ctrl)
             let url = dir.appendingPathComponent(name)
-            try await capture(scene(ctrl, editing: editing, top: top), size: size, to: url)
+            try await capture(scene(ctrl, editing: editing, top: top, light: light), size: size, to: url)
             urls.append(url)
         }
         try await shot("idle.png", size: CGSize(width: 420, height: 276), top: 76) { _ in }
@@ -485,6 +491,11 @@ public enum LiveDesignShots {
             let url = dir.appendingPathComponent("annotations.png")
             try await capture(scene, size: CGSize(width: 760, height: 330), to: url)
             urls.append(url)
+            // Hovering the ring: its × at its top-left corner, as a label shows its own.
+            let hovered = dir.appendingPathComponent("annotations_close.png")
+            try await capture(ZStack { wallpaper; OverlayCanvasView(snapshot: ctrl.renderSnapshot, closeMarkFor: "ring") },
+                              size: CGSize(width: 760, height: 330), to: hovered)
+            urls.append(hovered)
         }
         // Label writing: the pen lands, writes the step into a growing pill, then lifts off.
         do {
@@ -858,18 +869,20 @@ public enum LiveDesignShots {
             try await captureTransparent(PermissionGuideView(kind: .accessibility), size: PermissionGuide.cardSize, to: old)
             urls.append(old)
         }
-        // Orb at real sizes, idle and listening, on dark and light.
+        // Orb at real sizes (menu bar, Dock flight at 64 and 128 pt tiles, composer), idle then
+        // listening, and one large listening orb to judge the core inside the glass, on dark and light.
         do {
-            let sizes: [CGFloat] = [20, 32, 44, 56]
+            let sizes: [CGFloat] = [22, 35, 58, 70]
             let board = VStack(spacing: 0) {
                 ForEach([false, true], id: \.self) { light in
-                    HStack(spacing: 28) {
+                    HStack(spacing: 26) {
                         ForEach(sizes, id: \.self) { size in
                             LuminousVoiceOrbView(voiceLevel: 0.1, isListening: false, phase: 0.8, size: size, animated: false)
                         }
                         ForEach(sizes, id: \.self) { size in
                             LuminousVoiceOrbView(voiceLevel: 0.6, isListening: true, phase: 0.8, size: size, animated: false)
                         }
+                        LuminousVoiceOrbView(voiceLevel: 0.3, isListening: true, phase: 0.8, size: 170, animated: false)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(light ? AnyView(lightWallpaper) : AnyView(LinearGradient(colors: LiveVisualTokens.heroSky, startPoint: .top, endPoint: .bottom)))
@@ -877,7 +890,7 @@ public enum LiveDesignShots {
                 }
             }
             let url = dir.appendingPathComponent("orb_board.png")
-            try await capture(board, size: CGSize(width: 640, height: 200), to: url)
+            try await capture(board, size: CGSize(width: 900, height: 440), to: url)
             urls.append(url)
         }
         // Solid shapes and heavy strokes: a grey panel, a solid red dot, thick bars, a filled square.
@@ -1067,12 +1080,48 @@ public enum LiveDesignShots {
                 urls.append(url)
             }
         }
-        try await shot("listening.png", size: CGSize(width: 316, height: 208), top: 24) { c in
-            c.isCompactVoiceMode = true
-            c.voiceState = .listening
-            c.voiceLevel = 0.5
+        for light in [false, true] {
+            try await shot(light ? "listening_light.png" : "listening.png", size: CGSize(width: 316, height: 208), top: 24, light: light) { c in
+                c.isCompactVoiceMode = true
+                c.voiceState = .listening
+                c.voiceLevel = 0.5
+            }
         }
         urls += try await generatePillStates(in: dir)
+        urls += try await generateExpandedComposer(in: dir)
+        return urls
+    }
+
+    /// The expanded editor empty, holding long Markdown with apps named with and without `@`, and with the
+    /// app list open, on dark and light.
+    public static func generateExpandedComposer(in dir: URL) async throws -> [URL] {
+        let long = """
+        # Launch plan for Friday
+
+        Pull the **final numbers** from the Q4 deck in Keynote and turn them into a *short* summary in Safari.
+
+        ## Steps
+        - Open @Keynote and export slides 3–7 as PNGs
+        - Check the totals with `=SUM(B2:B40)` in @Numbers
+        - Draft the note in @Notes, link the [release brief](https://example.com/brief)
+        1. Send it to the team before *noon*
+        2. Then block an hour for questions
+        """
+        let states: [(String, String)] = [("empty", ""), ("markdown", long), ("mention", "Grab the chart from @Numbers, check it in Safari, then drop it into @Ke")]
+        let size = CGSize(width: 760, height: 540)
+        var urls: [URL] = []
+        for light in [false, true] {
+            for (name, text) in states {
+                let view = ZStack {
+                    if light { lightWallpaper } else { wallpaper }
+                    ExpandedComposerView(text: .constant(text), onSend: {}, onCollapse: {})
+                }
+                .environment(\.colorScheme, light ? .light : .dark)
+                let url = dir.appendingPathComponent("editor_\(name)_\(light ? "light" : "dark").png")
+                try await capture(view, size: size, to: url)
+                urls.append(url)
+            }
+        }
         return urls
     }
 
@@ -1084,7 +1133,7 @@ public enum LiveDesignShots {
                 c.isUserSpeaking = true
                 c.voiceLevel = 0.6
                 c.voiceBands = [0.3, 0.6, 0.9, 0.7, 0.5, 0.8, 0.4, 0.2]
-                c.liveTranscript = "hey can you show me how the project is going"
+                c.liveTranscript = "can you open Safari and check the Figma file"
             }),
             ("thinking", { c in c.isSessionRunning = true }),
             ("working", { c in c.isSessionRunning = true; c.taskLabel = "Project progress" }),

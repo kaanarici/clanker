@@ -2,9 +2,9 @@ import AppKit
 import MetalKit
 import SwiftUI
 
-/// Computah's orb drawn by a small Metal fragment shader: a round refracting lens with two
-/// pigment pools that drift and twist with the voice, a frosted silver rim, an inner light band,
-/// a lit upper-left shoulder and rim highlights that flare on syllables.
+/// Computah's orb drawn by a small Metal fragment shader: a frosted blue core with two pigment
+/// pools that drift with the voice, sitting just inside a clear glass shell with a hairline band,
+/// a Fresnel rim and the curved reflection of a softbox up and to the left.
 struct MetalOrbView: NSViewRepresentable {
     var voiceLevel: Float
     var isListening: Bool
@@ -117,26 +117,43 @@ final class OrbRenderer: NSObject, MTKViewDelegate {
     }
 
     // u.x phase, u.y speech envelope, u.z listening blend
-    // A real glass sphere: every pixel hits the sphere's surface, refracts into it and looks
-    // through a soft glowing blue volume; the surface reflects a soft sky by Fresnel.
+    // Every core pixel hits the core's surface, refracts into it and looks through a soft glowing
+    // blue volume; the outer shell reflects a soft sky by Fresnel.
     float3 rotY(float3 v, float a) { float c = cos(a), s = sin(a); return float3(c * v.x + s * v.z, v.y, -s * v.x + c * v.z); }
     float3 rotX(float3 v, float a) { float c = cos(a), s = sin(a); return float3(v.x, c * v.y - s * v.z, s * v.y + c * v.z); }
 
+    // A softbox seen in the shell: a patch of reflected directions, soft at its sides (phi) and
+    // between where it starts (theta.x..y) and where it ends near the rim (thetaOut.x..y).
+    float softbox(float phi, float theta, float centre, float half_, float soft, float2 thetaIn, float2 thetaOut) {
+        float d = abs(fmod(phi - centre + 9.42478, 6.28319) - 3.14159);
+        return (1.0 - smoothstep(half_, half_ + soft, d)) * smoothstep(thetaIn.x, thetaIn.y, theta) * (1.0 - smoothstep(thetaOut.x, thetaOut.y, theta));
+    }
+
     fragment half4 orbFragment(VOut in [[stage_in]], constant float4& u [[buffer(0)]]) {
         float phase = u.x, speech = u.y, listen = u.z;
-        float2 p = in.p;                                  // x right, y down, unit radius
-        float r = length(p);
-        float aa = max(fwidth(r), 1e-4);
-        float cover = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, r);
+        const float rc = 0.935, warp = 0.06;              // core radius inside the glass; edge squeeze
+        float2 po = in.p;                                 // x right, y down, unit radius of the glass
+        float ro = length(po);
+        float aa = max(fwidth(ro), 1e-4);
+        float cover = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, ro);
         if (cover <= 0.0) return half4(0);
 
-        // Surface point and normal on the sphere (z toward the viewer).
+        // The frosted blue core is a ball of its own floating just inside the clear glass. The shell
+        // squeezes what's behind its edge a little, so the core's light bends near the rim.
+        float2 p = po / rc;
+        float r = length(p);
+        p *= 1.0 - warp * r * r;
+        r = length(p);
+        float coreCover = 1.0 - smoothstep(rc - 2.5 * aa, rc + aa, ro);
+        r = min(r, 0.999);
+
+        // Surface point and normal on the core (z toward the viewer).
         float z = sqrt(max(0.0, 1.0 - r * r));
         float3 P = float3(p, z);
         float3 N = P;
         float3 I = float3(0, 0, -1);
 
-        // Refract into the ball and march to the far side through the glowing volume.
+        // Refract into the core and march to the far side through the glowing volume.
         float3 T = refract(I, N, 1.0 / 1.33);
         float tExit = max(0.0, -2.0 * dot(P, T));
         float a = phase * 0.5;   // the phase already speeds up with speech; scaling it again here made it jump
@@ -164,7 +181,7 @@ final class OrbRenderer: NSObject, MTKViewDelegate {
         float density = saturate(1.5 * coreAcc + 1.1 * lightAcc + 0.9 * deepAcc) * saturate(thickness * 1.6);
         float volA = 0.30 + 0.62 * density;
 
-        // Frosted shell: a faint milky veil, brighter toward the top where the light scatters in.
+        // Frosted core surface: a faint milky veil, brighter toward the top where the light scatters in.
         float3 R = reflect(I, N);
         float3 sky = mix(float3(0.62, 0.72, 0.90), float3(0.97, 0.99, 1.0), smoothstep(-0.3, 0.7, -R.y));
         float fres = pow(1.0 - z, 3.0);
@@ -172,7 +189,7 @@ final class OrbRenderer: NSObject, MTKViewDelegate {
         float3 col = mix(body, float3(0.94, 0.97, 1.0), veil);
         col = mix(col, sky, saturate(fres * 0.85));
 
-        // Glass edge: a thin bright rim with a slightly darker band just inside it.
+        // Core edge: a thin bright rim with a slightly darker band just inside it.
         float rimLine = smoothstep(0.90, 0.995, r);
         float band = exp(-pow((r - 0.86) / 0.06, 2.0));
         col *= 1.0 - 0.16 * band;
@@ -184,20 +201,53 @@ final class OrbRenderer: NSObject, MTKViewDelegate {
         float grain = fract(sin(dot(floor(in.position.xy), float2(12.9898, 78.233))) * 43758.5453) - 0.5;   // one pixel at any size
         col += grain * 0.025;
 
-        // A small crisp glint softened by the frost, and a faint window reflection beside it.
+        // A soft glint on the frosted core; the shell carries the softbox reflection.
         float3 L = normalize(float3(-0.55, -0.7, 0.6));
-        float nh = saturate(dot(N, normalize(L + float3(0, 0, 1))));
-        float glint = 0.42 * pow(nh, 36.0) + 0.16 * pow(nh, 9.0);
-        col += glint;
+        float3 H = normalize(L + float3(0, 0, 1));
+        float glint = 0.42 * pow(saturate(dot(N, H)), 36.0) + 0.16 * pow(saturate(dot(N, H)), 9.0);
+        col += glint * 0.9;
 
         // Light focused through the ball glows on the lower inside edge.
         float caustic = exp(-pow((r - 0.70) / 0.18, 2.0)) * smoothstep(-0.1, 0.8, p.y) * (1.0 - smoothstep(0.2, 0.9, -p.x)) * 1.2;
         col += caustic * mix(float3(0.30, 0.45, 0.70), float3(0.25, 0.60, 1.00), listen) * (0.9 + 0.6 * speech);
 
-        // Mostly see-through: the core and the edge carry the opacity.
-        float alpha = 1.0 - (1.0 - volA) * (1.0 - saturate(0.85 * fres + 0.35 * rimLine + 0.35 * frost + glint + 0.5 * caustic));
-        alpha = min(alpha, 0.97) * cover;
-        return half4(half3(saturate(col) * alpha), half(alpha));
+        // Mostly see-through: the core and its edge carry the opacity.
+        float coreA = 1.0 - (1.0 - volA) * (1.0 - saturate(0.85 * fres + 0.35 * rimLine + 0.35 * frost + glint + 0.5 * caustic));
+        coreA = min(coreA, 0.97) * coreCover;
+
+        // The clear outer shell: mostly see-through, a soft sky reflection by Fresnel and a hairline rim.
+        float zo = sqrt(max(0.0, 1.0 - ro * ro));
+        float3 No = float3(po, zo);
+        float3 Ro = reflect(I, No);
+        float3 skyO = mix(float3(0.70, 0.80, 0.95), float3(1.0), smoothstep(-0.3, 0.7, -Ro.y));
+        float fresO = pow(1.0 - zo, 4.0);
+        float rimO = smoothstep(1.0 - 3.0 * aa, 1.0 - aa, ro);
+        float bandMask = 1.0 - coreCover;
+        // Through the band you see the core's light bent outward: blue, brighter low where it focuses.
+        float3 bandC = mix(midBlue, iceBlue, 0.35 + 0.45 * smoothstep(-0.2, 1.0, po.y));
+        float3 shellC = mix(mix(skyO, bandC, bandMask), skyO, saturate(fresO * 1.5));
+        float shellA = saturate(bandMask * 0.58 + 0.45 * fresO + 0.35 * rimO);
+        // The shell mirrors the room, and the room has one big softbox up and to the left. Its
+        // reflection is looked up by where the reflected ray points, so it bends with the sphere,
+        // thins as it nears the rim and fades toward the centre where glass reflects least.
+        float phi = atan2(Ro.y, Ro.x);                     // around the view axis; -2.2 is up-left
+        float theta = acos(clamp(Ro.z, -1.0, 1.0));        // away from the viewer: 2 asin(ro)
+        float F = 0.04 + 0.96 * pow(1.0 - zo, 5.0);        // Schlick for glass
+        float box = softbox(phi, theta, -2.2, 0.28, 0.32, float2(1.45, 2.05), float2(2.38, 2.6));
+        // A dimmer bounce from the room catches the opposite rim.
+        box += 0.35 * softbox(phi, theta, 0.95, 0.35, 0.5, float2(2.1, 2.4), float2(2.45, 2.66));
+        float shellGlint = saturate(box * (10.0 * F + 0.35));
+
+        // Premultiplied: core under the shell, reflections on top.
+        float3 pm = col * coreA;
+        float A = coreA;
+        pm = shellC * shellA + pm * (1.0 - shellA);
+        A = shellA + A * (1.0 - shellA);
+        pm = mix(pm, float3(1.0), shellGlint);
+        A = mix(A, 1.0, shellGlint);
+        A = min(A, 0.98) * cover;
+        pm = saturate(pm) * cover;
+        return half4(half3(pm), half(A));
     }
     """
 }

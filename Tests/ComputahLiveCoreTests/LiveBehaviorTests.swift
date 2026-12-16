@@ -1144,6 +1144,120 @@ final class LiveBehaviorTests: XCTestCase {
         await ctrl.stopLiveSession()
     }
 
+    @MainActor
+    func testSpokenStopDrawingDropsQueueAndRejectsLateInk() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await live(d)
+        await startTask(ctrl, "Draw some rings", on: ws)
+        let ring: [String: Any] = ["shape": "circle", "points": [[0.1, 0.1], [0.8, 0.8]]]
+        adapter.playReply("resp_art", [("art", "ink", ["strokes": [ring, ring, ring]])], complete: false)
+        let started = await waitUntil(1) { ctrl.cursorActionRevision > 0 }
+        XCTAssertTrue(started)
+        let before = ctrl.cursorActionRevision
+        let voice = ctrl.voiceState
+        ctrl.handleFinalTranscript(TranscriptUtterance(itemID: "stop", text: "Stop drawing!", words: [],
+            isFinal: true, speechOnsetNS: 0, completedNS: LiveClock.monotonicNanoseconds()))
+        XCTAssertFalse(ctrl.isSessionRunning)
+        XCTAssertEqual(ctrl.voiceState, voice)
+        adapter.playReply("resp_late", [("late", "ink", ["strokes": [ring]])])
+        try await Task.sleep(for: .milliseconds(120))
+        playPen(ctrl)
+        XCTAssertEqual(ctrl.cursorActionRevision, before)
+        XCTAssertTrue(ctrl.renderSnapshot.strokes.allSatisfy { $0.isCancelled })
+        XCTAssertTrue(acts(d).isEmpty)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testTalkAndLabelDoNotLaunchCursorButMoveAndInkDo() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await live(d)
+        let initial = ctrl.cursorActionRevision
+        await startTask(ctrl, "Just say hello", on: ws)
+        XCTAssertEqual(ctrl.cursorActionRevision, initial)
+        let label: [String: Any] = ["shape": "label", "text": "Hello", "points": [[0.3, 0.2]]]
+        await draw(ctrl, adapter, "greeting", "ink", ["strokes": [label]])
+        XCTAssertEqual(ctrl.cursorActionRevision, initial)
+        await draw(ctrl, adapter, "point", "move", ["x": 0.5, "y": 0.4])
+        let pointed = ctrl.cursorActionRevision
+        XCTAssertGreaterThan(pointed, initial)
+        let circle: [String: Any] = ["shape": "circle", "points": [[0.3, 0.2], [0.4, 0.3]]]
+        await draw(ctrl, adapter, "ring", "ink", ["strokes": [circle]])
+        XCTAssertGreaterThan(ctrl.cursorActionRevision, pointed)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testNamedStrokeEditsMoveRecolorAndKeepIdentity() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await live(d)
+        await startTask(ctrl, "Edit a mark", on: ws)
+        let initial: [String: Any] = ["shape": "circle", "id": "price", "color": "#FF0000",
+                                      "points": [[0.1, 0.1], [0.2, 0.2]]]
+        await draw(ctrl, adapter, "initial", "ink", ["strokes": [initial]])
+        let edit: [String: Any] = ["shape": "circle", "id": "price", "color": "#0000FF",
+                                   "points": [[0.6, 0.1], [0.7, 0.2]]]
+        await draw(ctrl, adapter, "edit", "ink", ["strokes": [edit]])
+        let moved = try XCTUnwrap(ctrl.renderSnapshot.strokes.first)
+        XCTAssertEqual(moved.style.colorHex, "#0000FF")
+        let recolor = ["shape": "circle", "id": "price", "color": "#00FF00"]
+        await draw(ctrl, adapter, "recolor", "ink", ["strokes": [recolor]])
+        XCTAssertEqual(ctrl.renderSnapshot.strokes.map(\.id), ["named-price"])
+        XCTAssertEqual(ctrl.renderSnapshot.strokes.first?.rawControlPoints, moved.rawControlPoints)
+        XCTAssertEqual(ctrl.renderSnapshot.strokes.first?.style.colorHex, "#00FF00")
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testInkAcknowledgedBeforePlaybackAndClearDropsQueuedIDs() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await live(d)
+        await startTask(ctrl, "Mark three things", on: ws)
+        let shapes: [[String: Any]] = ["a", "b", "c"].map { id in
+            ["shape": "circle", "id": id, "points": [[0.2, 0.2], [0.8, 0.8]]]
+        }
+        adapter.playReply("resp_rings", [("rings", "ink", ["strokes": shapes])])
+        let ack = await waitUntil(1) { answered(ws, "rings") }
+        XCTAssertTrue(ack)
+        XCTAssertTrue(ctrl.renderSnapshot.strokes.contains { $0.revealedCount < $0.samples.count })
+        await draw(ctrl, adapter, "drop", "clear", ["ids": ["b"]])
+        XCTAssertEqual(ctrl.renderSnapshot.strokes.filter { !$0.isCancelled }.map(\.id), ["named-a", "named-c"])
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testCorrectionInterruptsWaitAndSkipsBatchedClick() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await live(d)
+        await startTask(ctrl, "Wait and then click", on: ws)
+        adapter.playReply("resp_delay", [("delay", "wait", ["seconds": 3]),
+                                         ("obsolete", "click", Self.norm(400, 350, in: Self.main))])
+        try await Task.sleep(for: .milliseconds(150))
+        ctrl.submitOrSteerPrompt("Correction. Do not click.")
+        let replied = await waitUntil(1) { self.outputItem(ws, "obsolete") != nil }
+        XCTAssertTrue(replied)
+        XCTAssertTrue(outputItem(ws, "delay")?.text.contains("interrupted") == true)
+        XCTAssertTrue(outputItem(ws, "obsolete")?.text.contains("skipped") == true)
+        XCTAssertTrue(acts(d).isEmpty)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testAdditionPreservesRequestedWait() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await live(d)
+        await startTask(ctrl, "Wait a second", on: ws)
+        adapter.playReply("resp_delay", [("delay", "wait", ["seconds": 1])])
+        try await Task.sleep(for: .milliseconds(150))
+        ctrl.submitOrSteerPrompt("Also add a note afterwards.")
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertNil(outputItem(ws, "delay"))
+        let replied = await waitUntil(2) { self.outputItem(ws, "delay") != nil }
+        XCTAssertTrue(replied)
+        XCTAssertFalse(outputItem(ws, "delay")?.text.contains("interrupted") == true)
+        await ctrl.stopLiveSession()
+    }
+
     func testInstructionsAskForChainedPredictableSteps() {
         let text = OpenAIResponsesWebSocketAdapter.instructions
         XCTAssertTrue(text.contains("submit=true"))

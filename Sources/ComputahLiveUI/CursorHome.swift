@@ -18,6 +18,64 @@ final class CursorHome: ObservableObject {
     /// When the on-screen cursor starts fading (engine time). -inf means already gone.
     @Published var fadeStart: Double? = -.infinity
     var fadeDuration: Double = CursorRetirement.fadeSec
+    /// Engine times of the last departure from the orb, the flight home, and the landing.
+    var leftAt = -Double.infinity
+    var homing: ClosedRange<Double>?
+    var landedAt = -Double.infinity
+
+    /// Out of the orb to act: it lifts off the glass and the trip home, if any, is called off.
+    func leave(now: Double) {
+        homeGeneration &+= 1
+        if isHome { leftAt = now }
+        isHome = false
+        homing = nil
+        fadeStart = nil
+    }
+
+    /// Flying home, visible all the way in. On arrival the resting mark appears first and the flying
+    /// pointer goes a frame later: both sit at the same spot, so the overlap can't be seen, whereas a
+    /// frame with neither reads as a blink. A new task meanwhile (`leave`) calls the landing off.
+    func flyHome(now: Double, flight: Double) {
+        let generation = homeGeneration
+        homing = now...(now + flight)
+        fadeStart = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + flight) { [self] in
+            guard homeGeneration == generation else { return }
+            landedAt = LiveClock.monotonicSeconds()
+            isHome = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { [self] in
+                guard homeGeneration == generation else { return }
+                fadeDuration = 0.0001
+                fadeStart = -.infinity
+            }
+        }
+    }
+
+    /// Size of the on-screen pointer, about its body's centre, as it leaves or comes home.
+    func flightScale(now: Double) -> CGFloat {
+        if let h = homing, h.contains(now) { return CursorLift.homing((now - h.lowerBound) / max(0.001, h.upperBound - h.lowerBound)) }
+        return CursorLift.leaving(age: now - leftAt)
+    }
+}
+
+/// The pointer is a sheet resting on the orb's glass: it lifts off toward you as it leaves, arcs up
+/// and comes back down on its way home, and presses into the glass for a beat as it lands.
+enum CursorLift {
+    static func leaving(age: Double) -> CGFloat {
+        guard age >= 0, age < 0.6 else { return 1 }
+        let rise = 1 - pow(1 - min(1, age / 0.07), 3)
+        return 1 + 0.16 * CGFloat(rise * exp(-max(0, age - 0.07) * 9))
+    }
+
+    static func homing(_ p: Double) -> CGFloat {
+        let x = min(1, max(0, p))
+        return 1 + 0.12 * CGFloat(sin(.pi * pow(x, 0.8)))
+    }
+
+    static func landed(age: Double) -> CGFloat {
+        guard age >= 0, age < 0.6 else { return 1 }
+        return 1 - 0.08 * CGFloat(exp(-age * 8) * sin(age * 20))
+    }
 }
 
 /// The cursor resting on the orb: the same pointer at the same size, lying on the glass with its body
@@ -27,23 +85,52 @@ struct ResidentCursorMark: View {
     @ObservedObject var home = CursorHome.shared
     let orbSize: CGFloat
     var animated = true
+    @State private var idle = CursorIdle()
 
     var body: some View {
-        Group {
-            if home.isHome {
-                TimelineView(.animation(minimumInterval: 1 / 30, paused: !animated)) { tl in
-                    Canvas { ctx, size in
-                        let k = orbSize / 58
-                        let off = AgentCursorRenderer.bodyCentreOffset
-                        ctx.translateBy(x: size.width / 2 - off.width * k, y: size.height / 2 - off.height * k)
-                        ctx.scaleBy(x: k, y: k)
-                        AgentCursorRenderer.draw(in: &ctx, at: .zero, state: CursorState(positionCG: .zero, visible: true),
-                                                 time: tl.date.timeIntervalSinceReferenceDate)
-                    }
-                }
+        // Always mounted, so the mark is drawn in the very frame it comes home.
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: !animated || !home.isHome)) { tl in
+            Canvas { ctx, size in
+                guard home.isHome else { return }
+                let k = orbSize / 58 * (animated ? CursorLift.landed(age: LiveClock.monotonicSeconds() - home.landedAt) : 1)
+                let off = AgentCursorRenderer.bodyCentreOffset
+                ctx.translateBy(x: size.width / 2 - off.width * k, y: size.height / 2 - off.height * k)
+                ctx.scaleBy(x: k, y: k)
+                let now = tl.date.timeIntervalSinceReferenceDate, rest = CursorState(positionCG: .zero, visible: true)
+                AgentCursorRenderer.draw(in: &ctx, at: .zero, state: rest, time: now,
+                                         wave: idle.wave(rest, now: now, reduceMotion: !animated))
             }
         }
         .frame(width: orbSize, height: orbSize)
         .allowsHitTesting(false)
+    }
+}
+
+/// How long a pointer has stood still, and so how far it turns about its pinned tip. Any motion, press,
+/// drag, gesture or gap in drawing restarts the count, and the turn eases back to rest in ~0.1 s
+/// rather than snapping.
+final class CursorIdle {
+    private var last: CGPoint?
+    private var lastSeen = -Double.infinity
+    private var since = 0.0
+    private var busyAt = -Double.infinity
+    private var angleAtBusy: CGFloat = 0
+    private var angle: CGFloat = 0
+    private var wasBusy = true
+
+    func wave(_ s: CursorState, now: Double, reduceMotion: Bool) -> CGFloat {
+        defer { last = s.positionCG; lastSeen = now }
+        guard !reduceMotion else { since = now; angle = 0; return 0 }
+        let moved = last.map { hypot($0.x - s.positionCG.x, $0.y - s.positionCG.y) > 0.25 } ?? true
+        let pressed = s.pressedAtSec.map { now - $0 < 0.6 } ?? false
+        let busy = moved || now - lastSeen > 0.25 || hypot(s.velocityCG.x, s.velocityCG.y) > 1
+            || pressed || s.holding || s.hop != nil || !s.gestures.isEmpty
+        if busy {
+            if !wasBusy { busyAt = now; angleAtBusy = angle }
+            since = now
+        }
+        angle = AgentCursorRenderer.waveAngle(stillFor: now - since) + angleAtBusy * CGFloat(exp(-(now - busyAt) * 30))
+        wasBusy = busy
+        return angle
     }
 }

@@ -9,9 +9,48 @@ public final class NonActivatingComposerPanel: NSPanel {
     /// keyboard when the text field is clicked, so the first click focuses it and typing works, and
     /// it never steals focus from the app you're in otherwise.
     public var allowKeyFocus: Bool = false
+    fileprivate weak var menuAnchor: ComposerMenuView?
+
+    // Present from the event's own window, even in another app's full-screen Space.
+    public override func sendEvent(_ event: NSEvent) {
+        if event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)),
+           let anchor = menuAnchor, anchor.window === self,
+           anchor.containsMenuPoint(event.locationInWindow), let menu = anchor.makeMenu?() {
+            NSMenu.popUpContextMenu(menu, with: event, for: anchor)
+            return
+        }
+        super.sendEvent(event)
+    }
 
     public override var canBecomeKey: Bool { allowKeyFocus }
     public override var canBecomeMain: Bool { false }
+}
+
+final class ComposerMenuView: NSView {
+    var makeMenu: (() -> NSMenu)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        (window as? NonActivatingComposerPanel)?.menuAnchor = self
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func containsMenuPoint(_ point: NSPoint) -> Bool {
+        let local = convert(point, from: nil)
+        // Leave the expanded text editor's own editing menu intact.
+        return bounds.contains(local) && (isFlipped ? local.y - bounds.minY : bounds.maxY - local.y) <= 140
+    }
+}
+
+private struct ComposerMenuAnchor<Items: View>: NSViewRepresentable {
+    @ViewBuilder var items: () -> Items
+
+    func makeNSView(context: Context) -> ComposerMenuView { ComposerMenuView() }
+
+    func updateNSView(_ view: ComposerMenuView, context: Context) {
+        view.makeMenu = { NSHostingMenu(rootView: items()) }
+    }
 }
 
 /// Flight state shared with the SwiftUI composer: 0 = tucked into the Dock tile, 1 = open.
@@ -47,7 +86,9 @@ public final class ComposerPanelController: NSObject {
     private let flight = ComposerFlight()
     public var onOpenPracticeStudio: (() -> Void)?
 
-    static let panelSize = CGSize(width: 480, height: 340)
+    /// Room for the orb, the composer opened up into the expanded editor, and a banner under it. Empty
+    /// space is transparent and lets clicks through.
+    static let panelSize = CGSize(width: 720, height: 600)
     private let size = ComposerPanelController.panelSize
     /// Distance from the panel top to the orb's centre (dock view top padding + half the orb): the
     /// orb rides the flight path out of the Dock tile's centre.
@@ -101,7 +142,7 @@ public final class ComposerPanelController: NSObject {
         open(from: nil)
     }
 
-    public func hide() { close() }
+    public func hide() { fold(to: nil, stopSession: false) }
 
     private func syncOnboardingVisible() {
         flight.onboardingVisible = onboarding != nil || apiKeyWindow != nil
@@ -138,7 +179,7 @@ public final class ComposerPanelController: NSObject {
     }
 
     public func toggle(from point: CGPoint?) {
-        isOpen ? close(to: point) : open(from: point)
+        isOpen ? fold(to: point, stopSession: false) : open(from: point)
     }
 
     /// The call shortcut: opens the composer ready to type; if it's open but you're elsewhere, puts
@@ -149,7 +190,7 @@ public final class ComposerPanelController: NSObject {
             focusField()
             return
         }
-        if panel.isKeyWindow { close() } else { focusField() }
+        if panel.isKeyWindow { hide() } else { focusField() }
     }
 
     private func focusField() {
@@ -229,7 +270,8 @@ public final class ComposerPanelController: NSObject {
                 if wantsFocus { p?.makeKey() }
             },
             onOpenPracticeStudio: { [weak self] in self?.onOpenPracticeStudio?() },
-            onHide: { [weak self] in self?.close() }
+            onHide: { [weak self] in self?.hide() },
+            onClose: { [weak self] in self?.close() }
         )
         let hosting = FirstMouseHostingView(rootView: view)
         hosting.frame = CGRect(origin: .zero, size: size)
@@ -263,14 +305,25 @@ public final class ComposerPanelController: NSObject {
 
     // MARK: Open / close
 
+    nonisolated static func canResumeFlight(visible: Bool, frame: CGRect, displays: [CGRect]) -> Bool {
+        let orb = CGPoint(x: frame.midX, y: frame.maxY - 47)
+        return visible && displays.contains { $0.contains(orb) }
+    }
+
     public func open(from point: CGPoint?) {
         guard let panel else { return }
         if let point { dockPoint = point; dockPointAt = Date() }
-        if !panel.isVisible {
+        dragging = false
+        CursorHome.shared.orbVisible = true
+        if !Self.canResumeFlight(visible: panel.isVisible, frame: panel.frame, displays: NSScreen.screens.map(\.frame)) {
+            displayLink?.invalidate()
+            displayLink = nil
             // Summoned from hidden: open on the display under the user's pointer.
             openOrigin = Self.openOrigin(on: Self.screenUnderPointer().visibleFrame, size: size)
             flight.progress = 0
             flight.velocity = 0
+            // A display link tied to an offscreen Dock tile can stay suspended.
+            panel.setFrameOrigin(openOrigin)
             panel.orderFrontRegardless()
         }
         isOpen = true
@@ -293,7 +346,7 @@ public final class ComposerPanelController: NSObject {
     /// Keeps the cursor's home (the orb's centre, in global CG points) current. Before the first task
     /// the cursor is parked there, invisible, so its first flight starts from the orb.
     private func updateOrbHome(_ panel: NSPanel) {
-        guard panel.isVisible, flight.progress > 0.98 else { CursorHome.shared.orbCenterCG = nil; return }
+        guard isOpen, panel.isVisible, flight.progress > 0.98 else { CursorHome.shared.orbCenterCG = nil; return }
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
         let center = CGPoint(x: panel.frame.midX, y: primaryHeight - (panel.frame.maxY - 18 - 29))
         let first = CursorHome.shared.orbCenterCG == nil && !parkedCursor
@@ -370,12 +423,43 @@ public final class ComposerPanelController: NSObject {
     }
 
     public func close(to point: CGPoint? = nil) {
+        fold(to: point, stopSession: true)
+    }
+
+    private func fold(to point: CGPoint?, stopSession: Bool) {
         guard let panel, panel.isVisible else { return }
         if let point { dockPoint = point; dockPointAt = Date() }
         if flight.progress > 0.98 { openOrigin = panel.frame.origin }
         isOpen = false
+        dragging = false
+        parkedCursor = false
+        if stopSession || !controller.isSessionRunning {
+            Self.retireComposer(controller)
+        } else {
+            Self.parkCursor(controller)
+        }
         panel.allowKeyFocus = false
         animate(to: 0, response: 0.3, dampingFraction: 1.0)
+    }
+
+    private static func parkCursor(_ controller: LiveCompanionController) {
+        let home = CursorHome.shared
+        home.homeGeneration &+= 1
+        home.orbVisible = false
+        home.orbCenterCG = nil
+        home.fadeStart = -.infinity
+        home.homing = nil
+        home.isHome = true
+        controller.overlayEngine.cursorEngine.hide()
+    }
+
+    static func retireComposer(_ controller: LiveCompanionController) {
+        let draft = controller.promptText
+        controller.stopSession()
+        controller.promptText = draft
+        parkCursor(controller)
+        controller.clearOverlay()
+        controller.dismissAllWidgets()
     }
 
     private func animate(to value: CGFloat, response: CGFloat, dampingFraction: CGFloat) {
@@ -396,8 +480,10 @@ public final class ComposerPanelController: NSObject {
     }
 
     private func startDisplayLink() {
-        guard displayLink == nil, let view = panel?.contentView else { return }
-        let link = view.displayLink(target: self, selector: #selector(step(_:)))
+        // The panel can leave every display on its way to a hidden Dock. A view link
+        // then stops ticking before orderOut, so drive the spring from the display.
+        guard displayLink == nil, let screen = panel?.screen ?? NSScreen.main ?? NSScreen.screens.first else { return }
+        let link = screen.displayLink(target: self, selector: #selector(step(_:)))
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
@@ -428,7 +514,10 @@ public final class ComposerPanelController: NSObject {
         layout()
         displayLink?.invalidate()
         displayLink = nil
-        if target == 0 { panel?.orderOut(nil) }
+        if target == 0 {
+            panel?.orderOut(nil)
+            DockIcon.set(.home)
+        }
     }
 
     // MARK: Flight path
@@ -487,12 +576,14 @@ public final class ComposerPanelController: NSObject {
 
     @objc private func handleReopen(_ event: NSAppleEventDescriptor, withReply reply: NSAppleEventDescriptor) {
         // During a task the tile shows a stop square, and clicking it stops the task.
-        if dockState == .stop {
+        if isOpen, dockState == .stop, let panel,
+           Self.canResumeFlight(visible: panel.isVisible, frame: panel.frame, displays: NSScreen.screens.map(\.frame)) {
             controller.triggerPhysicalTakeover(reason: .stopButton)
             return
         }
         // The pointer is on our Dock tile when it is clicked; the composer flies from there.
-        toggle(from: NSEvent.mouseLocation)
+        if NSApp.isHidden { NSApp.unhide(nil) }
+        open(from: NSEvent.mouseLocation)
     }
 
     // MARK: Two-finger throw
@@ -558,12 +649,11 @@ public final class ComposerPanelController: NSObject {
             let projected = flight.progress + flight.velocity * 0.18
             if projected > 0.5 {
                 isOpen = true
+                CursorHome.shared.orbVisible = true
                 panel?.allowKeyFocus = true
                 animate(to: 1, response: 0.42, dampingFraction: 0.78)
             } else {
-                isOpen = false
-                panel?.allowKeyFocus = false
-                animate(to: 0, response: 0.3, dampingFraction: 1.0)
+                hide()
             }
         }
     }
@@ -692,6 +782,8 @@ enum DockTileLocator {
 public struct ComposerDockView: View {
     /// Asks the composer to expand and put the caret in its field.
     static let focusRequest = Notification.Name("ComputahLive.composer.focus")
+    /// Opens (object `true`) or folds away (`false`) the expanded editor.
+    static let editorRequest = Notification.Name("ComputahLive.composer.editor")
 
     @ObservedObject public var controller: LiveCompanionController
     @State private var isEditingPrompt: Bool
@@ -700,16 +792,23 @@ public struct ComposerDockView: View {
     @ObservedObject private var cursorHome = CursorHome.shared
     @FocusState private var fieldFocused: Bool
     @State private var dismissedIssue: LiveIssue?
-    @State private var holdingDone = false
-    @State private var doneToken = 0
     @State private var speakingHeld = false
     @State private var speakToken = 0
+    @State private var barHeight: CGFloat = 0
+    /// The expanded editor: the bar's own glass opened up into a card.
+    @State private var editing = false
+    @State private var editorMounted = false
+    /// Which words show inside the glass. They hand over in turn, never overlapping: the old ones are gone
+    /// before the new ones arrive.
+    @State private var showsBarWords = true
+    @State private var showsEditorWords = false
     @Namespace private var glassNS
     @ObservedObject private var flight: ComposerFlight
     public var isStaticSnapshot: Bool
     public var onRequestFocus: ((Bool) -> Void)?
     public var onOpenPracticeStudio: (() -> Void)?
     public var onHide: (() -> Void)?
+    private let onClose: (() -> Void)?
     /// Design captures only: stand-in helpers (and one hovered) without running real helper sessions.
     var previewHelpers: [HelperSummary]?
     var previewHover: String?
@@ -733,7 +832,8 @@ public struct ComposerDockView: View {
         flight: ComposerFlight = ComposerFlight(),
         onRequestFocus: ((Bool) -> Void)? = nil,
         onOpenPracticeStudio: (() -> Void)? = nil,
-        onHide: (() -> Void)? = nil
+        onHide: (() -> Void)? = nil,
+        onClose: (() -> Void)? = nil
     ) {
         self.controller = controller
         self._isEditingPrompt = State(initialValue: initialEditing)
@@ -742,6 +842,7 @@ public struct ComposerDockView: View {
         self.onRequestFocus = onRequestFocus
         self.onOpenPracticeStudio = onOpenPracticeStudio
         self.onHide = onHide
+        self.onClose = onClose ?? onHide
     }
 
     private var mode: Mode {
@@ -810,7 +911,7 @@ public struct ComposerDockView: View {
             // A whisper of motion blur at top speed; the orb stays crisp enough to read as the orb.
             .blur(radius: min(1.5, abs(flight.velocity) * 0.25))
             .opacity(flight.inPlace ? Double(min(1, max(0, flight.progress))) : Double(min(1, max(0, flight.progress) / 0.03)))
-            .contextMenu {
+            .background { ComposerMenuAnchor {
                 Button("Settings…") { showSettingsPopover = true }
                 Button("Clear Drawings") { controller.clearOverlay() }
                 Button("Permissions…") { NotificationCenter.default.post(name: PermissionsWindowController.openRequest, object: nil) }
@@ -822,10 +923,17 @@ public struct ComposerDockView: View {
                 Button(controller.isCompactVoiceMode ? "Show Composer" : "Fold to Orb") {
                     controller.isCompactVoiceMode.toggle()
                 }
-            }
+            } }
 
             if let issue = shownIssue, flight.progress > 0.9, !flight.onboardingVisible {
-                IssueBanner(issue: issue, perform: { controller.perform($0) }, dismiss: { dismissedIssue = issue })
+                IssueBanner(issue: issue, perform: { action in
+                    switch action {
+                    case .openScreenRecordingSettings: PermissionKind.screen.request()
+                    case .openAccessibilitySettings: PermissionKind.accessibility.request()
+                    case .openMicrophoneSettings: PermissionKind.microphone.request()
+                    default: controller.perform(action)
+                    }
+                }, dismiss: { dismissedIssue = issue })
                     .transition(.opacity)
             }
 
@@ -841,7 +949,7 @@ public struct ComposerDockView: View {
             Spacer(minLength: 0)
         }
         .padding(.top, 18)
-        .frame(width: 452)
+        .frame(width: ComposerPanelController.panelSize.width - 28)
         // Settings hangs from a fixed spot under the composer that never morphs, blurs or moves.
         .overlay(alignment: .top) {
             Color.clear
@@ -862,8 +970,15 @@ public struct ComposerDockView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .liveIssueOpenSpendLimit)) { _ in showSettingsPopover = true }
         .onReceive(NotificationCenter.default.publisher(for: Self.focusRequest)) { _ in expand() }
-        .onChange(of: controller.isSessionRunning) { was, now in settleAfterTask(wasRunning: was, running: now) }
+        .onReceive(NotificationCenter.default.publisher(for: Self.editorRequest)) { note in
+            (note.object as? Bool) == false ? closeEditor() : openEditor()
+        }
+        .onChange(of: controller.isSessionRunning) { _, running in if running { taskStarted() } }
         .onChange(of: controller.isUserSpeaking) { _, speaking in holdSpeaking(speaking) }
+        // A big paste goes straight to the expanded editor, where there's room to read it.
+        .onChange(of: controller.promptText) { old, new in
+            if new.count - old.count > 160, isEditingPrompt, !editing { openEditor() }
+        }
         .animation(controller.effectiveReduceMotion ? nil : .easeOut(duration: 0.15), value: shownIssue)
         .onChange(of: showSettingsPopover) { _, open in
             modeWhileSettings = open ? mode : nil
@@ -871,6 +986,13 @@ public struct ComposerDockView: View {
         }
         .environment(\.liveStaticRender, isStaticSnapshot)
         .animation(motion, value: mode)
+        // At the top, so the pill's centring animates with its width: both ends move together around the orb.
+        .animation(pillMotion, value: pillContent.motionKey)
+        .animation(pillMotion, value: controller.voiceState)
+        .animation(pillMotion, value: flight.hovering)
+        .animation(pillMotion, value: composerWidth)
+        // Wrapping onto a new line grows the glass on the same calm spring instead of snapping.
+        .animation(isEditingPrompt ? pillMotion : nil, value: controller.promptText)
         .animation(motion, value: controller.isSessionRunning)
         .animation(motion, value: controller.pendingReview?.id)
     }
@@ -913,18 +1035,112 @@ public struct ComposerDockView: View {
 
 
     /// The focus ring: shown only while the field really has the keyboard.
-    private var showsHalo: Bool { isOpen && (isStaticSnapshot ? isEditingPrompt : fieldFocused) }
+    private var showsHalo: Bool { isOpen && !editorMounted && (isStaticSnapshot ? isEditingPrompt : fieldFocused) }
 
     /// The field, as its own capsule of glass that slides out from under the orb while typing.
+    /// A few words in, the field widens; a longer request wraps onto more lines, the ends staying round.
+    private var composerWidth: CGFloat {
+        let text = controller.promptText
+        return text.split(whereSeparator: \.isWhitespace).count > 2 || text.count > 18 ? 420 : 320
+    }
+
+
+    /// Three lines is a lot for the bar: offer the expanded editor, in the right-hand column above the mic.
+    private var offersEditor: Bool { barHeight >= 80 && !editing }
+
+    private var composerShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: editing ? ExpandedComposerView.cornerRadius : 22, style: .continuous)
+    }
+
+    /// The bar's first line sits 12pt down (row and field padding); the editor centres its first line on its
+    /// 32pt corner control. This lines the two up so the words stay put as the bar opens.
+    private static let editorLineShift: CGFloat = 12 + 9.5 - (ExpandedComposerView.textTop + MarkdownTheme.lineHeight / 2)
+
+    /// One piece of glass that is the bar and, opened up, the expanded editor. It never leaves or comes
+    /// back: the same glass resizes (top edge fixed, widening evenly) and rounds its corners, while the
+    /// bar's words crossfade into the editor's in the same place. Nothing is recreated, so nothing flashes.
     private var composerCapsule: some View {
         composerContents
-            .frame(width: 340, height: 50)
-            .liveGlass(Capsule(), interactive: true, id: "composer", in: glassNS)
+            .frame(width: editing ? ExpandedComposerView.size.width : composerWidth,
+                   height: editing ? ExpandedComposerView.size.height : nil, alignment: .topLeading)
+            .frame(minHeight: 44)
+            .opacity(showsBarWords ? 1 : 0)
+            .overlay(alignment: .topLeading) {
+                if editorMounted {
+                    ExpandedComposerView(text: $controller.promptText, onSend: {
+                        controller.submitOrSteerPrompt()
+                        closeEditor()
+                    }, onCollapse: closeEditor, chrome: false)
+                    .frame(width: ExpandedComposerView.size.width, height: ExpandedComposerView.size.height)
+                    .offset(y: editing ? 0 : Self.editorLineShift)
+                    .opacity(showsEditorWords ? 1 : 0)
+                    .allowsHitTesting(editing)
+                }
+            }
+            // Above the mic, on the centre of the field's top round end: the same column, the same circle.
+            .overlay(alignment: .topTrailing) {
+                if offersEditor {
+                    Button(action: openEditor) {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Color.primary.opacity(0.7))
+                            .frame(width: 28, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Expand")
+                    .accessibilityLabel("Expand the composer")
+                    .padding(.top, 6)
+                    .padding(.trailing, 8)
+                    .transition(.blurReplace)
+                }
+            }
+            // Text never shows outside the glass, even while the glass is still catching up.
+            .clipShape(composerShape)
+            .liveGlass(composerShape, interactive: true, id: "composer", in: glassNS)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { if !editing { barHeight = $0 } }
             .background { shellHalo }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Composer")
-            .hoverClose(enabled: onHide != nil, hovering: flight.hovering) { onHide?() }
+            .hoverClose(enabled: onClose != nil, hovering: flight.hovering) { onClose?() }
     }
+
+    private var editorMotion: Animation {
+        controller.effectiveReduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.46, dampingFraction: 0.9)
+    }
+
+    private func openEditor() {
+        guard !editing else { return }
+        editorMounted = true
+        onRequestFocus?(true)
+        let still = controller.effectiveReduceMotion
+        withAnimation(editorMotion) { editing = true }
+        withAnimation(.easeOut(duration: still ? 0.2 : 0.07)) { showsBarWords = false }
+        withAnimation(.easeOut(duration: 0.2).delay(still ? 0 : 0.05)) { showsEditorWords = true }
+    }
+
+    /// Folds back into the bar. The caret moves to the bar first, at the end of the text (never selecting
+    /// it all), so the bar is already laid out as it will be when the glass reaches it.
+    private func closeEditor() {
+        guard editing else { return }
+        if !controller.promptText.isEmpty {
+            fieldFocused = true
+            DispatchQueue.main.async {
+                let panel = NSApp.windows.first { $0 is NonActivatingComposerPanel && $0.isKeyWindow }
+                if let field = panel?.firstResponder as? NSTextView {
+                    field.setSelectedRange(NSRange(location: (field.string as NSString).length, length: 0))
+                }
+            }
+        }
+        let still = controller.effectiveReduceMotion
+        withAnimation(.easeIn(duration: still ? 0.2 : 0.07)) { showsEditorWords = false }
+        withAnimation(.easeOut(duration: 0.2).delay(still ? 0 : 0.05)) { showsBarWords = true }
+        withAnimation(editorMotion) { editing = false } completion: {
+            // The focus ring comes back softly once the glass is a bar again.
+            withAnimation(.easeOut(duration: 0.15)) { editorMounted = false }
+        }
+    }
+
 
     private var shellOrbLayer: some View {
         LuminousVoiceOrbView(
@@ -949,7 +1165,7 @@ public struct ComposerDockView: View {
     }
 
     private var shellHalo: some View {
-        Capsule()
+        RoundedRectangle(cornerRadius: (editing ? ExpandedComposerView.cornerRadius : 22) + 3, style: .continuous)
             .strokeBorder(haloColor.opacity(0.8), lineWidth: 2)
             .padding(-3)
             .shadow(color: haloColor.opacity(0.35), radius: 4)
@@ -973,7 +1189,7 @@ public struct ComposerDockView: View {
     }
 
     private var composerContents: some View {
-        HStack(spacing: 12) {
+        HStack(alignment: .bottom, spacing: 12) {
             promptField
             micButton
             if controller.isSessionRunning {
@@ -982,7 +1198,9 @@ public struct ComposerDockView: View {
             }
         }
         .padding(.leading, 20)
-        .padding(.trailing, controller.isSessionRunning ? 9 : 18)
+        // The last control sits on the centre of the field's round end, whichever one it is.
+        .padding(.trailing, controller.isSessionRunning ? 6 : 8)
+        .padding(.vertical, 6)
     }
 
     @ViewBuilder
@@ -991,23 +1209,29 @@ public struct ComposerDockView: View {
         if isStaticSnapshot {
             HStack(spacing: 1) {
                 if isEditingPrompt {
-                    Capsule().fill(LiveVisualTokens.accent).frame(width: 2, height: 20)
+                    Capsule().fill(LiveVisualTokens.accent).frame(width: 2, height: 19)
                 }
                 Text(controller.promptText.isEmpty ? placeholder : controller.promptText)
                     .foregroundStyle(controller.promptText.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                 Spacer(minLength: 0)
             }
-            .font(.system(size: 16.5))
-            .lineLimit(1)
+            .font(.system(size: 16))
+            .lineLimit(1...4)
+            .padding(.vertical, 6)
         } else {
-            TextField("", text: $controller.promptText)
+            // Return still sends; Option-Return starts a new line.
+            TextField("", text: $controller.promptText, axis: .vertical)
+                .lineLimit(1...4)
                 .textFieldStyle(.plain)
+                .padding(.vertical, 6)
                 .background(alignment: .leading) {
                     if controller.promptText.isEmpty {
                         Text(placeholder).foregroundStyle(.secondary).allowsHitTesting(false)
                     }
                 }
-                .font(.system(size: 16.5))
+                // The placeholder goes with the first keystroke, never lingering as a ghost.
+                .transaction { $0.animation = nil }
+                .font(.system(size: 16))
                 .foregroundStyle(.primary)
                 .tint(LiveVisualTokens.accent)
                 .focused($fieldFocused)
@@ -1039,16 +1263,12 @@ public struct ComposerDockView: View {
 
     private var micButton: some View {
         Button { controller.toggleVoice() } label: {
-            Group {
-                if controller.voiceState == .listening {
-                    VoiceBarsGlyph(bands: controller.voiceBands, level: controller.voiceLevel)
-                } else {
-                    Image(systemName: controller.voiceState == .muted ? "mic.slash" : "mic")
-                        .font(.system(size: 18, weight: .light))
-                }
-            }
-            .foregroundStyle(.primary)
-            .frame(width: 28, height: 28)
+            Image(systemName: controller.voiceState == .muted ? "mic.slash" : controller.voiceState == .listening ? "mic.fill" : "mic")
+                .font(.system(size: 18, weight: .light))
+                .foregroundStyle(controller.voiceState == .listening ? AnyShapeStyle(LiveVisualTokens.accent) : AnyShapeStyle(.primary))
+                .contentTransition(.symbolEffect(.replace))
+            // As tall as Stop, so it shares the round end's centre on the last line of text.
+            .frame(width: 28, height: 32)
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -1061,11 +1281,11 @@ public struct ComposerDockView: View {
     private var pillContent: PillContent {
         StatusLine.content(
             listening: controller.voiceState == .listening,
+            muted: controller.voiceState == .muted,
             speaking: controller.isUserSpeaking || speakingHeld,
             running: controller.isSessionRunning,
             taskLabel: controller.taskLabel,
             liveTranscript: controller.liveTranscript,
-            holdingDone: holdingDone
         )
     }
 
@@ -1080,37 +1300,22 @@ public struct ComposerDockView: View {
         PillLabel(
             content: pillContent,
             fontSize: fontSize,
-            bands: controller.voiceBands,
-            level: controller.voiceLevel,
             shimmer: controller.isSessionRunning && !muted,
             reduceMotion: controller.effectiveReduceMotion,
             animated: !isStaticSnapshot && !controller.effectiveReduceMotion
         )
     }
 
-    /// A finished task reads "Done" for a beat before the pill settles back to Listening.
-    /// Stopped or failed tasks never falsely display "Done".
-    private func settleAfterTask(wasRunning: Bool, running: Bool) {
-        doneToken += 1
-        if running {
-            speakToken += 1
-            speakingHeld = false
-        }
-        holdingDone = wasRunning && !running && StatusLine.plain(controller.taskLabel) == "Done"
-        guard holdingDone else { return }
-        let token = doneToken
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(1.6))
-            if token == doneToken { holdingDone = false }
-        }
+    /// A new task starts fresh: whatever speech was being held belongs to the request just sent.
+    private func taskStarted() {
+        speakToken += 1
+        speakingHeld = false
     }
 
     /// Speech detection flickers between words; the pill keeps hearing for a moment so it never ping-pongs.
     private func holdSpeaking(_ speaking: Bool) {
         speakToken += 1
         if speaking {
-            doneToken += 1
-            holdingDone = false
             speakingHeld = true
             return
         }
@@ -1137,14 +1342,25 @@ public struct ComposerDockView: View {
             .accessibilityAddTraits(.updatesFrequently)
             .padding(.horizontal, 18)
             .frame(height: 36)
+            .clipShape(Capsule())
             .liveGlass(Capsule(), id: "status", in: glassNS)
-            .animation(pillMotion, value: pillContent)
             .transition(.scale(scale: 0.6, anchor: .top).combined(with: .opacity))
     }
 
     private var dockedPill: some View {
         HStack(spacing: 9) {
-            // Only the text expands the composer; Stop must always win its own tap.
+            // Nothing on the left in voice mode: the slashed mic only while muted, or the mic to mute with
+            // while the pointer is over the pill (like the hover ×).
+            if let mic = StatusLine.mic(controller.voiceState, speaking: controller.isUserSpeaking || speakingHeld),
+               mic == .muted || flight.hovering {
+                PillMicButton(mic: mic, fontSize: 13.5) {
+                    controller.toggleMicMute()
+                }
+                // Centred on the pill's round end, mirroring Stop on the other side.
+                .padding(.leading, 15 - 14 - 13.5 * 0.8)
+                .transition(.blurReplace)
+            }
+            // Only the text expands the composer; Stop and the mic must always win their own taps.
             pillLabel(fontSize: 13.5)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Status: \(pillText)")
@@ -1157,133 +1373,209 @@ public struct ComposerDockView: View {
         .padding(.leading, 14)
         .padding(.trailing, 5)
         .frame(height: 30)
+        .clipShape(Capsule())
         .liveGlass(Capsule(), interactive: true, id: "pill", in: glassNS)
-        .animation(pillMotion, value: pillContent)
-        .hoverClose(enabled: onHide != nil, hovering: flight.hovering) { onHide?() }
+        .hoverClose(enabled: onClose != nil, hovering: flight.hovering) { onClose?() }
     }
 }
 
-/// The pill's contents. Listening breathes beside quiet bars. Speaking shows live bars and the last few
-/// words drifting in through a soft left edge, and the pill only ever grows while you talk, so it
-/// never twitches per syllable. A task title comes into focus from a blur. Every change between them
-/// is a blur-dissolve while the glass glides to its new width; with Reduce Motion, a plain crossfade.
+/// The pill's words. Listening breathes. Speech is one line that inks in at a soft right edge and glides
+/// left at an even pace, in a pill that holds one width while you talk. A task title comes into focus
+/// from a blur. The pill sizes to what it's becoming, never to what's leaving, and the pill clips, so
+/// nothing spills out as it narrows. With Reduce Motion, plain crossfades.
 struct PillLabel: View {
     let content: PillContent
     let fontSize: CGFloat
-    let bands: [Float]
-    let level: Float
     let shimmer: Bool
     let reduceMotion: Bool
     let animated: Bool
 
+    static func speechWidth(_ fontSize: CGFloat) -> CGFloat { fontSize * 13 }
+
+    /// The spoken line's natural width, and one follower that eases toward it every display frame. The
+    /// pill's width, the line's slide and both edge fades are all read from that one value in the same
+    /// frame, so they can never drift apart.
+    @State private var lineWidth: CGFloat = 0
+    @State private var follower = LineFollower()
+
     var body: some View {
-        ZStack {
-            switch content {
-            case .listening:
-                HStack(spacing: 7) {
-                    bars.opacity(0.76)
-                    Breathing(animated: animated) { Text("Listening") }
-                }
-                .transition(dissolve)
-            case .hearing(let words):
-                HStack(spacing: 8) {
-                    bars.foregroundStyle(LiveVisualTokens.accent)
-                    if words.isEmpty {
-                        Text("Listening").opacity(0.7).transition(dissolve)
-                    } else {
-                        SpeechTicker(words: words, fontSize: fontSize, reduceMotion: reduceMotion).transition(dissolve)
-                    }
-                }
-                .transition(dissolve)
-            case .status(let title):
-                status(title).id(title).transition(dissolve)
-            }
+        TimelineView(.animation(paused: !(isHearing && animated))) { tl in
+            let shown = isHearing && animated ? follower.step(toward: lineWidth, at: tl.date.timeIntervalSinceReferenceDate) : lineWidth
+            sizer(shown: shown).hidden()
+                .overlay { ZStack { visible(shown: shown) } }
         }
         .font(.system(size: fontSize, weight: .medium))
         .foregroundStyle(.primary)
         .lineLimit(1)
+        .onChange(of: isHearing) { _, hearing in if hearing { follower.reset(to: fontSize * 3) } }
     }
 
-    private var bars: some View {
-        VoiceBarsGlyph(bands: bands, level: level).scaleEffect(fontSize / 16)
+    /// The pill's width while hearing: the shown part of the line, from a short minimum up to its room.
+    private func hearingWidth(_ shown: CGFloat) -> CGFloat {
+        min(Self.speechWidth(fontSize), max(fontSize * 3, shown))
+    }
+
+    private var isHearing: Bool { if case .hearing = content { true } else { false } }
+
+    /// Lays the pill out for the incoming state only; outgoing content dissolves over it.
+    @ViewBuilder private func sizer(shown: CGFloat) -> some View {
+        switch content {
+        case .listening: Text("Listening")
+        case .hearing: Color.clear.frame(width: hearingWidth(shown), height: fontSize)
+        case .status(let title): status(title, shimmer: false)
+        }
+    }
+
+    @ViewBuilder private func visible(shown: CGFloat) -> some View {
+        switch content {
+        case .listening:
+            Breathing(animated: animated) { Text("Listening") }.fixedSize().transition(dissolve)
+        case .hearing(let line):
+            SpeechLine(text: line, fontSize: fontSize, shown: shown, width: hearingWidth(shown), natural: $lineWidth)
+                .transition(dissolve)
+        case .status(let title):
+            status(title, shimmer: shimmer && animated).id(title).transition(dissolve)
+        }
     }
 
     @ViewBuilder
-    private func status(_ title: String) -> some View {
-        if title == "Done" {
-            HStack(spacing: 5) {
-                Image(systemName: "checkmark").font(.system(size: fontSize * 0.8, weight: .semibold))
-                Text(title)
-            }
-        } else {
-            ShimmerText(title, active: shimmer && animated)
+    private func status(_ title: String, shimmer: Bool) -> some View {
+        switch title {
+        case "Muted":
+            Text(title).opacity(0.7).fixedSize()
+        default:
+            ShimmerText(title, active: shimmer)
                 .truncationMode(.tail)
                 .frame(maxWidth: fontSize * 17)
                 .fixedSize()
         }
     }
 
+    /// The old words leave quickly and the new ones only start arriving once they're mostly gone, so two
+    /// lines never sit garbled on top of each other.
     private var dissolve: AnyTransition {
         reduceMotion ? .opacity : .asymmetric(
-            insertion: .modifier(active: Emerge(scale: 0.96, blur: 6, offsetY: 0, anchor: .center), identity: .identity),
+            insertion: .modifier(active: Emerge(scale: 0.96, blur: 6, offsetY: 0, anchor: .center), identity: .identity)
+                .animation(.spring(response: 0.42, dampingFraction: 0.9).delay(0.1)),
+            // Leaving is quicker than arriving, so the old words are gone before the new ones settle.
             removal: .modifier(active: Emerge(scale: 1.02, blur: 6, offsetY: 0, anchor: .center), identity: .identity)
+                .animation(.easeOut(duration: 0.12))
         )
     }
 }
 
-/// The last few spoken words. Each word blurs up into place as it's recognised, revisions morph in
-/// place, and older words slide out through a soft left edge once the row reaches its cap.
-private struct SpeechTicker: View {
-    let words: [SpokenWord]
+/// The mic at the pill's leading edge, on the centre of its round end: shown while muted (slashed) or while
+/// the pointer is over the pill, to mute with. Muted, the agent hears only silence.
+struct PillMicButton: View {
+    let mic: PillMic
     let fontSize: CGFloat
-    let reduceMotion: Bool
-    @State private var natural: CGFloat = 0
-    @State private var width: CGFloat = 0
-    @State private var lastWordID: Int = -1
-
-    private var cap: CGFloat { fontSize * 12.5 }
-    private var overflowing: Bool { natural > cap }
+    let action: () -> Void
 
     var body: some View {
-        HStack(spacing: fontSize * 0.3) {
-            ForEach(words) { word in
-                Text(word.text)
-                    .contentTransition(reduceMotion ? .opacity : .interpolate)
-                    .transition(reduceMotion ? .opacity : .asymmetric(
-                        insertion: .modifier(active: Emerge(scale: 1, blur: 4, offsetY: fontSize * 0.35, anchor: .center), identity: .identity),
-                        removal: .modifier(active: Emerge(scale: 1, blur: 4, offsetY: 0, anchor: .center, offsetX: -fontSize * 0.6), identity: .identity)
-                    ))
+        Button(action: action) {
+            Image(systemName: mic == .muted ? "mic.slash.fill" : "mic.fill")
+                .font(.system(size: fontSize * 0.85, weight: .medium))
+                .foregroundStyle(mic == .live(speaking: true) ? LiveVisualTokens.accent : Color.primary.opacity(mic == .muted ? 0.75 : 0.6))
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: fontSize * 1.6, height: fontSize * 1.6)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(mic == .muted ? "Unmute microphone" : "Mute microphone")
+        .accessibilityLabel(mic == .muted ? "Unmute microphone" : "Mute microphone")
+    }
+}
+
+/// Speech as one line. It's revealed by a soft right edge that follows the transcript on the pill's one
+/// follower: while words are still arriving the edge fades them in, and once they've all arrived it's
+/// crisp. Past the pill's room the line slides left under that same edge and older words fade out at
+/// the left. Named apps show their icon, sized to sit inside the line so it never changes height.
+struct SpeechLine: View {
+    let text: String
+    let fontSize: CGFloat
+    /// How much of the line is shown, and the pill's width for it: both from the pill's follower.
+    let shown: CGFloat
+    let width: CGFloat
+    @Binding var natural: CGFloat
+
+    /// Plenty for one utterance; past this the oldest words, long out of sight, are let go.
+    private static let keep = 80
+
+    var body: some View {
+        let all = text.split(separator: " ").map(String.init)
+        let scroll = max(0, shown - width)
+        let feather = min(fontSize * 2, width / 2)
+        // The right edge fades exactly like the left: fully soft whenever words run past it, easing off over
+        // the last few points as the line catches up, so a settled line ends crisp.
+        let arriving = min(1, max(0, (natural - shown) / 3))
+        let leaving = min(1, scroll / feather)
+        line(all, from: max(0, all.count - Self.keep))
+            .fixedSize()
+            .onGeometryChange(for: CGFloat.self, of: \.size.width) { natural = $0 }
+            .offset(x: -scroll)
+            .frame(width: width, alignment: .leading)
+            .clipped()
+            .mask {
+                LinearGradient(stops: [
+                    .init(color: .black.opacity(1 - leaving), location: 0),
+                    .init(color: .black, location: feather / width),
+                    .init(color: .black, location: 1 - feather / width),
+                    .init(color: .black.opacity(1 - arriving), location: 1),
+                ], startPoint: .leading, endPoint: .trailing)
+            }
+    }
+
+    /// The words, with a named app's icon before its name.
+    private func line(_ all: [String], from first: Int) -> Text {
+        let apps = Dictionary(AppLexicon.shared.matches(in: all).filter { $0.words.lowerBound >= first }.map { ($0.words.lowerBound, $0) },
+                              uniquingKeysWith: { a, _ in a })
+        var out = Text(verbatim: "")
+        var i = first
+        while i < all.count {
+            if i > first { out = Text("\(out)\(Text(verbatim: apps[i] != nil ? " \u{200A}" : " "))") }
+            if let app = apps[i] {
+                let icon = Self.appIcon(AppLexicon.shared.icon(app.name, size: Self.iconSide(fontSize)), fontSize: fontSize)
+                out = Text("\(out)\(icon)\u{2009}\(Text(verbatim: all[app.words].joined(separator: " ")))")
+                i = app.words.upperBound
+            } else {
+                out = Text("\(out)\(Text(verbatim: all[i]))")
+                i += 1
             }
         }
-        .fixedSize()
-        .onChange(of: words.last?.id) { _, newLast in
-            let nextID = newLast ?? -1
-            if nextID < lastWordID {
-                // A fresh utterance started with lower word indices: release the old monotonic width.
-                let target = min(natural, cap)
-                if reduceMotion { width = target } else {
-                    withAnimation(.spring(response: 0.45, dampingFraction: 0.9)) { width = target }
-                }
-            }
-            lastWordID = nextID
-        }
-        .onGeometryChange(for: CGFloat.self, of: \.size.width) { w in
-            natural = w
-            // Grow only while talking: a revised, shorter word never pulls the pill back in.
-            let next = max(width, min(w, cap))
-            guard next != width else { return }
-            if width == 0 || reduceMotion { width = next } else {
-                withAnimation(.spring(response: 0.5, dampingFraction: 0.9)) { width = next }
-            }
-        }
-        .frame(width: width > 0 ? width : nil, alignment: overflowing ? .trailing : .leading)
-        .mask {
-            HStack(spacing: 0) {
-                LinearGradient(colors: [.black.opacity(overflowing ? 0 : 1), .black], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: fontSize * 1.4)
-                Rectangle()
-            }
-        }
+        return out
+    }
+}
+
+extension SpeechLine {
+    /// Sits on the baseline a little taller than the capitals and below the line's ascent. Any baseline
+    /// offset would make the line taller (and the words hop when the icon appears), so there's none.
+    static func iconSide(_ fontSize: CGFloat) -> CGFloat { (fontSize * 0.82).rounded() }
+
+    static func appIcon(_ image: NSImage, fontSize: CGFloat) -> Text {
+        Text(Image(nsImage: image))
+    }
+}
+
+/// A critically damped spring, stepped once per display frame. Re-targeting keeps its velocity, so bursts
+/// of recognition blend into one even motion.
+final class LineFollower {
+    private var x: CGFloat = 0
+    private var v: CGFloat = 0
+    private var last: Double?
+
+    func reset(to value: CGFloat) {
+        x = value
+        v = 0
+        last = nil
+    }
+
+    func step(toward target: CGFloat, at t: Double) -> CGFloat {
+        let dt = CGFloat(min(1.0 / 30, max(0, t - (last ?? t))))
+        last = t
+        let w: CGFloat = 9
+        v += (w * w * (target - x) - 2 * w * v) * dt
+        x += v * dt
+        return x
     }
 }
 
@@ -1692,25 +1984,6 @@ enum CursorSpeedSetting {
     }
 }
 
-/// Live voice glyph: four bars that follow the microphone, settling into dots between words.
-struct VoiceBarsGlyph: View {
-    let bands: [Float]
-    let level: Float
-
-    var body: some View {
-        HStack(spacing: 2.6) {
-            ForEach(0..<4, id: \.self) { i in
-                let band = i < bands.count ? CGFloat(bands[min(bands.count - 1, i * 2)]) : 0
-                let energy = min(1, max(0, band * 0.7 + CGFloat(level) * 0.6))
-                Capsule()
-                    .frame(width: 2.6, height: 3.6 + 12 * energy)
-            }
-        }
-        .frame(height: 18)
-        .animation(.spring(response: 0.16, dampingFraction: 0.7), value: bands)
-    }
-}
-
 /// Text with a soft highlight sweeping across it while something is in progress.
 struct ShimmerText: View {
     let text: String
@@ -1721,23 +1994,21 @@ struct ShimmerText: View {
         self.active = active
     }
 
+    /// Always the same view: the sweep pauses and flattens when inactive, so turning it on or off never
+    /// swaps one text for another mid-animation (which leaves a ghost of the old one fading behind).
     var body: some View {
-        if active {
-            TimelineView(.animation) { tl in
-                let t = tl.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.8) / 1.8
-                let x = -0.4 + 1.8 * t
-                Text(text).foregroundStyle(LinearGradient(
-                    stops: [
-                        .init(color: .primary.opacity(0.84), location: 0),
-                        .init(color: .primary, location: 0.5),
-                        .init(color: .primary.opacity(0.84), location: 1)
-                    ],
-                    startPoint: UnitPoint(x: x - 0.35, y: 0.5),
-                    endPoint: UnitPoint(x: x + 0.35, y: 0.5)
-                ))
-            }
-        } else {
-            Text(text)
+        TimelineView(.animation(paused: !active)) { tl in
+            let t = tl.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.8) / 1.8
+            let x = -0.4 + 1.8 * t
+            Text(text).foregroundStyle(LinearGradient(
+                stops: [
+                    .init(color: .primary.opacity(active ? 0.84 : 1), location: 0),
+                    .init(color: .primary, location: 0.5),
+                    .init(color: .primary.opacity(active ? 0.84 : 1), location: 1)
+                ],
+                startPoint: UnitPoint(x: x - 0.35, y: 0.5),
+                endPoint: UnitPoint(x: x + 0.35, y: 0.5)
+            ))
         }
     }
 }
