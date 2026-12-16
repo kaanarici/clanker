@@ -248,6 +248,8 @@ public enum CapturePipelineState: String, Sendable {
 
 public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
     public let mailbox = LatestFrameMailbox()
+    // Immutable so no pending capture or cached stream can cross a change of scope.
+    let sharedApplicationID: String?
     private let stateLock = NSLock()
 
     public private(set) var state: CapturePipelineState = .idle
@@ -260,7 +262,8 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
     /// Auto-stop the warm display stream after this many seconds of inactivity so idle CPU & capture indicator stay off.
     public var warmStreamIdleTimeoutSec: Double = 15.0
 
-    public override init() {
+    public init(sharedApplicationID: String? = nil) {
+        self.sharedApplicationID = sharedApplicationID
         super.init()
         registerScreenLockObservers()
     }
@@ -302,6 +305,10 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         stateLock.withLock { excludedWindowNumbers }
     }
 
+    static func includes(_ owner: String?, in app: String, frame: CGRect, display: CGRect, excluded: Bool) -> Bool {
+        !excluded && owner == app && !app.isEmpty && !frame.isEmpty && display.intersects(frame)
+    }
+
     /// Captures a full-display JPEG via a warm per-display `SCStream` (~10–30 ms after first frame) with
     /// automatic one-shot `SCScreenshotManager` fallback. Every window our process owns (composer,
     /// overlays, ink, widgets) is left out except `keepingOwnWindows` (practice surfaces).
@@ -320,7 +327,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         let excludedIDs = stateLock.withLock { excludedWindowNumbers }
 
         // Fast path: reuse warm SCStream for this exact display + exclusion set.
-        if let existing = stateLock.withLock({ warmStream }),
+        if sharedApplicationID == nil, let existing = stateLock.withLock({ warmStream }),
            existing.matches(displayID: displayID, maxSide: maxSide, excludedIDs: excludedIDs, keepingOwnWindows: keepingOwnWindows) {
             scheduleWarmStreamIdleStop()
             if let hit = await existing.latestJPEG(minFrameNS: minFrameNS, waitMS: minFrameNS > 0 ? 70 : 120, maxSide: maxSide, quality: quality) {
@@ -330,21 +337,32 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
 
         // Start (or switch) a warm SCStream for this display so subsequent steps take ~15 ms instead of ~230 ms.
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let display = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first else {
+        guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
             throw NSError(domain: "ScreenCapturePipeline", code: 2, userInfo: [NSLocalizedDescriptionKey: "Display \(displayID) not found"])
         }
-        let ownPID = ProcessInfo.processInfo.processIdentifier
-        let excludedSCWindows = content.windows.filter {
-            excludedIDs.contains($0.windowID)
-                || ($0.owningApplication?.processID == ownPID && !keepingOwnWindows.contains($0.windowID))
+        let filter: SCContentFilter
+        if let app = sharedApplicationID {
+            let included = content.windows.filter { window in
+                Self.includes(window.owningApplication?.bundleIdentifier, in: app, frame: window.frame,
+                              display: display.frame, excluded: excludedIDs.contains(window.windowID))
+            }
+            guard !included.isEmpty else { throw CocoaError(.fileNoSuchFile) }
+            filter = SCContentFilter(display: display, including: included)
+            filter.includeMenuBar = false
+        } else {
+            let ownPID = ProcessInfo.processInfo.processIdentifier
+            let excluded = content.windows.filter {
+                excludedIDs.contains($0.windowID)
+                    || ($0.owningApplication?.processID == ownPID && !keepingOwnWindows.contains($0.windowID))
+            }
+            filter = SCContentFilter(display: display, excludingWindows: excluded)
         }
-        let filter = SCContentFilter(display: display, excludingWindows: excludedSCWindows)
         let bounds = display.frame
         let scale = min(1.0, CGFloat(maxSide) / max(1.0, max(bounds.width, bounds.height)))
         let outW = max(64, Int(bounds.width * scale) & ~1)
         let outH = max(64, Int(bounds.height * scale) & ~1)
 
-        if let started = try? await WarmDisplayStream.start(
+        if sharedApplicationID == nil, let started = try? await WarmDisplayStream.start(
             displayID: display.displayID,
             boundsCG: bounds,
             width: outW,
@@ -368,6 +386,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
 
         // Reliable one-shot fallback if stream startup didn't yield a frame yet.
         let cfg = SCStreamConfiguration()
+        if sharedApplicationID != nil { cfg.includeChildWindows = false }
         cfg.width = outW
         cfg.height = outH
         cfg.showsCursor = false

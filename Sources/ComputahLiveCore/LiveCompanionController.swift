@@ -37,8 +37,17 @@ public final class LiveCompanionController: ObservableObject {
     /// Latest full screenshot, used to crop what the user points at ("this one").
     public var latestFrameCGImage: CGImage?
 
-    @Published public var preferences: CompanionPreferences {
-        didSet {
+    @Published private var currentPreferences: CompanionPreferences
+    public var preferences: CompanionPreferences {
+        get { currentPreferences }
+        set {
+            let oldValue = currentPreferences
+            var next = newValue
+            if let app = capturePipeline.sharedApplicationID {
+                next.sharedApplicationID = app
+                next.readOnlyGuidanceOnly = true
+            }
+            currentPreferences = next
             if let preferencesFile, preferences != oldValue { PreferencesStore.save(preferences, to: preferencesFile) }
             coordinator.updatePreferences(preferences)
             if preferences.guideOnly && !oldValue.guideOnly {
@@ -283,10 +292,10 @@ public final class LiveCompanionController: ObservableObject {
         self.runtimeAPIKey = runtimeAPIKey
         self.openAIAPIKey = openAIAPIKey ?? (preferences.model.provider == .openAIResponses ? runtimeAPIKey : nil)
         self.budget = budget
-        self.preferences = preferences
+        self.currentPreferences = preferences
         self.coordinator = LiveSessionCoordinator(preferences: preferences)
         self.overlayEngine = OverlayStageEngine()
-        self.capturePipeline = ScreenCapturePipeline()
+        self.capturePipeline = ScreenCapturePipeline(sharedApplicationID: preferences.sharedApplicationID)
         self.audioPipeline = AudioVoicePipeline(audioWindowSeconds: preferences.audioWindowSeconds)
         self.fixtureDriver = FixtureComputahDriver()
         self.cursorLog = CursorTrajectoryLog()
@@ -609,6 +618,9 @@ public final class LiveCompanionController: ObservableObject {
     }
 
     private func deskMap(windows: [ComputahWindowInfo], shownDisplayID: UInt32) -> String {
+        if let app = capturePipeline.sharedApplicationID {
+            return "Sharing only \(app). Guide-only mode is active. Explain and annotate only."
+        }
         let descriptors = displayDescriptorsOverride ?? ComputahDesktopContext.describeLiveDisplays(cachedDisplays)
         let displayNames = Dictionary(uniqueKeysWithValues: descriptors.map { ($0.info.displayID, $0.name) })
         let map = ComputahDesktopContext.format(
@@ -690,7 +702,10 @@ public final class LiveCompanionController: ObservableObject {
 
         let windows: [ComputahWindowInfo]
         let shot: (jpegData: Data, width: Int, height: Int, boundsCG: CGRect)
-        if displayID == nil, followWorkWindow, let kt = keyboardTarget {
+        if capturePipeline.sharedApplicationID != nil {
+            windows = []
+            shot = try await captureScreen(target, minFrameNS: minFrameNS)
+        } else if displayID == nil, followWorkWindow, let kt = keyboardTarget {
             windows = (try? await client.listWindows()) ?? []
             if let work = windows.first(where: { $0.windowID == kt.windowID && reachableOffSpace($0) }),
                let seen = try? await observeOffSpaceWindow(work, windows: windows, client: client) {
@@ -712,7 +727,7 @@ public final class LiveCompanionController: ObservableObject {
 
         let display = cachedDisplays.first { $0.displayID == target }
         let boundsCG = display?.bounds.cgRect ?? shot.boundsCG
-        let name = (displayDescriptorsOverride ?? ComputahDesktopContext.describeLiveDisplays(cachedDisplays))
+        let name = capturePipeline.sharedApplicationID ?? (displayDescriptorsOverride ?? ComputahDesktopContext.describeLiveDisplays(cachedDisplays))
             .first { $0.info.displayID == target }?.name ?? "Display \(target)"
         nextScreenFrameID += 1
         let frameID = nextScreenFrameID
@@ -3245,7 +3260,12 @@ extension LiveCompanionController {
         if !CGPreflightScreenCaptureAccess() {
             pauseForPermission(.screenRecordingOff)
         } else {
-            issue = LiveIssue(.captureFailed)
+            if let app = capturePipeline.sharedApplicationID {
+                issue = LiveIssue(kind: .captureFailed, title: "Can’t see the shared app",
+                                  detail: "Show a window of \(app) on this display and retry.", actions: [.retry])
+            } else {
+                issue = LiveIssue(.captureFailed)
+            }
             taskLabel = "Couldn't capture the screen"
         }
     }

@@ -241,15 +241,25 @@ public enum AppLaunch {
         return ctrl
     }
 
-    public static let userFlags: Set<String> = ["--voice", "--read-only"]
+    public static let userFlags: Set<String> = ["--voice", "--read-only", "--share-app"]
 
     /// The first argument the app doesn't know, if any. Values of --voice and --api-key-file are skipped,
     /// and the arguments macOS itself adds (-psn_…, -NS… and -Apple… with their values) are allowed.
     public static func unknownOption(_ args: [String]) -> String? {
+        if args.filter({ $0 == "--share-app" }).count > 1 { return "--share-app" }
         var i = 1
         while i < args.count {
             let a = args[i]
-            if a == "--voice" || a == "--api-key-file" || a.hasPrefix("-NS") || a.hasPrefix("-Apple") { i += 2; continue }
+            if a == "--share-app" {
+                guard i + 1 < args.count, args[i+1].range(of: #"^[A-Za-z0-9][A-Za-z0-9.-]+$"#, options: .regularExpression) != nil else { return a }
+                i += 2
+                continue
+            }
+            if a == "--voice" || a == "--api-key-file" || a.hasPrefix("-NS") || a.hasPrefix("-Apple") {
+                guard i + 1 < args.count, args[i+1] != "--share-app" else { return a }
+                i += 2
+                continue
+            }
             if !["--practice", "--read-only", "--help", "-h"].contains(a) && !a.hasPrefix("-psn_") { return a }
             i += 1
         }
@@ -321,6 +331,10 @@ public enum AppLaunch {
                 i += 1
             case "--cursor-speed" where i + 1 < args.count:
                 if let c = CursorSpeedPreset(rawValue: args[i + 1]) { prefs.cursorSpeed = c }
+                i += 1
+            case "--share-app" where i + 1 < args.count:
+                prefs.sharedApplicationID = args[i+1]
+                prefs.readOnlyGuidanceOnly = true
                 i += 1
             case "--read-only":
                 prefs.readOnlyGuidanceOnly = true

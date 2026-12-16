@@ -21,7 +21,10 @@ public enum PreferencesStore {
     }
 
     public static func save(_ prefs: CompanionPreferences, to url: URL = fileURL) {
-        guard let data = try? JSONEncoder().encode(prefs) else { return }
+        var saved = prefs
+        saved.sharedApplicationID = nil
+        saved.readOnlyGuidanceOnly = false
+        guard let data = try? JSONEncoder().encode(saved) else { return }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
         try? data.write(to: url, options: .atomic)

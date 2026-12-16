@@ -595,6 +595,26 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         await ctrl.stopLiveSession()
     }
 
+    @MainActor
+    func testSharedAppOmitsUnrelatedDesktopMetadataAfterPreferenceReplacement() async throws {
+        let prefs = AppLaunch.parsePreferences(["app", "--share-app", "org.example.Shared"], hasKey: false)
+        let ctrl = LiveCompanionController(preferences: prefs, transcriber: OfflineStubTranscriber())
+        let jpeg = try makeJPEG()
+        ctrl.displayForNewTask = { 1 }
+        ctrl.displayScreenshotProvider = { _ in (jpeg, 1440, 900, Self.mainBounds) }
+        let driver = ComputahProcessClient(transport: makeScriptedDriver(appName: "PrivateMail"))
+        await ctrl.startLiveSession(driver: driver)
+        ctrl.preferences = CompanionPreferences()
+        XCTAssertTrue(ctrl.preferences.guideOnly)
+        let screen = try await ctrl.observeScreen()
+        XCTAssertEqual(screen.observation.windowTitle, "org.example.Shared")
+        let context = try XCTUnwrap(screen.observation.desktopContext)
+        XCTAssertTrue(context.contains("org.example.Shared"))
+        XCTAssertFalse(context.contains("PrivateMail"))
+        XCTAssertFalse(context.contains("Running apps"))
+        await ctrl.stopLiveSession()
+    }
+
     // MARK: - 8. Mid-Turn Follow-Up on HTTP Provider & Headless UI Instantiation
 
     @MainActor

@@ -913,11 +913,12 @@ public struct CompanionPreferences: Equatable, Codable, Sendable {
     public var audioWindowSeconds: Double = 8.0
     /// The command-line override lasts one launch. Only the user's setting persists.
     public var readOnlyGuidanceOnly: Bool = false
+    public internal(set) var sharedApplicationID: String?
     public var guideOnlyEnabled = false
     public var useOfflinePractice = false
     public var compatibleServerIsKeyless = false
     public var guideOnly: Bool {
-        get { readOnlyGuidanceOnly || guideOnlyEnabled }
+        get { sharedApplicationID != nil || readOnlyGuidanceOnly || guideOnlyEnabled }
         set { guideOnlyEnabled = newValue }
     }
     /// Use foreground control (real cursor, active focus, Escape-abort lock) by default during live tasks.
