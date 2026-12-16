@@ -1863,6 +1863,17 @@ public struct SettingsPopover: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                row("Take focus for actions") {
+                    Toggle("Take focus for actions", isOn: $controller.preferences.preferForegroundControl)
+                        .disabled(controller.preferences.guideOnly)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+                Text(foregroundCaption)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 SharingSettingsSection(controller: controller)
                 Divider()
                 row("Cursor speed") {
@@ -1943,13 +1954,22 @@ public struct SettingsPopover: View {
     /// Why Guide only is on, and why the switch can't be turned off when it's locked for this launch.
     private var guideOnlyCaption: String {
         let what = "Draws, spotlights, and answers on screen without clicking or typing."
-        if controller.preferences.sharedApplicationID != nil {
-            return what + " Stays on while sharing one app."
+        if controller.preferences.sharedApplicationID != nil || !controller.preferences.excludedApplicationIDs.isEmpty {
+            return what + " Stays on while sharing is limited."
         }
         if controller.preferences.readOnlyGuidanceOnly {
             return what + " Set by --read-only for this launch."
         }
         return what
+    }
+
+    /// What the main task does when an action needs focus. Helpers wait for focus on their own either way.
+    private var foregroundCaption: String {
+        if controller.preferences.guideOnly { return "Off while guiding: nothing is clicked or typed." }
+        return controller.preferences.preferForegroundControl
+            ? "When a click or shortcut needs focus, the main task brings that window forward for that one action. "
+                + "Your mouse and keyboard wait until it's done; Esc stops it."
+            : "The main task tries in the background first and takes focus only when an app won't accept background input."
     }
 
     private var voiceSection: some View {
@@ -1980,7 +2000,7 @@ public struct SettingsPopover: View {
                         }
                     }
                     .labelsHidden()
-                    .fixedSize()
+                    .frame(maxWidth: 200, alignment: .trailing)
                     .accessibilityLabel("Language you speak")
                 }
                 Text("The language you speak. Some languages need a one-time download in System Settings > Keyboard > Dictation.")
