@@ -63,6 +63,36 @@ public struct LiveIssue: Equatable, Sendable {
             self.init(kind: kind, title: "Restarting the controls", detail: "The task continues in a moment.")
         }
     }
+
+    public static func keyMissing(for provider: ModelProviderKind) -> LiveIssue {
+        guard provider != .openAIResponses && provider != .offlineRehearsal else { return LiveIssue(.keyMissing) }
+        return LiveIssue(
+            kind: .keyMissing,
+            title: "Add your \(provider.shortName) key",
+            detail: "A key is needed to see and act on your screen with \(provider.shortName).",
+            actions: [.enterKey]
+        )
+    }
+
+    public static func keyRejected(for provider: ModelProviderKind) -> LiveIssue {
+        guard provider != .openAIResponses && provider != .offlineRehearsal else { return LiveIssue(.keyRejected) }
+        return LiveIssue(
+            kind: .keyRejected,
+            title: "Your \(provider.shortName) key was rejected",
+            detail: "Check your \(provider.shortName) key or model settings to continue.",
+            actions: [.enterKey]
+        )
+    }
+
+    public static func quotaExhausted(for provider: ModelProviderKind) -> LiveIssue {
+        let name = provider == .offlineRehearsal ? "OpenAI" : provider.shortName
+        return LiveIssue(
+            kind: .serviceUnavailable,
+            title: "Your \(name) account is out of credit",
+            detail: "Add credit to your \(name) account, then try again.",
+            actions: [.retry]
+        )
+    }
 }
 
 public extension LiveIssue.Action {

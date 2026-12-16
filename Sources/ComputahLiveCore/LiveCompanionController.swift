@@ -94,6 +94,14 @@ public final class LiveCompanionController: ObservableObject {
     // MARK: Recovery state
     /// Where preference changes are saved (set by the app; tests leave it nil and nothing is written).
     public var preferencesFile: URL?
+    /// Where per-app notes are saved (set by the app; tests leave it nil and nothing is written).
+    public var appNotesFile: URL?
+    /// Per-app preferences included in context only when a matching app is visible or targeted.
+    @Published public var appNotes: [String: [String]] = [:] {
+        didSet {
+            if let appNotesFile, appNotes != oldValue { AppNotesStore.save(appNotes, to: appNotesFile) }
+        }
+    }
     /// Recover from drops, takeovers, the spend cap and driver crashes on its own (set by the app).
     public var autoRecover = false
     /// Makes a new driver client after a crash (tests inject a scripted one; nil finds the bundled binary).
@@ -191,6 +199,14 @@ public final class LiveCompanionController: ObservableObject {
     private var leaseID: String = "lease-practice-1"
 
     internal var runtimeAPIKey: String?
+    /// Optional OpenAI key kept separately so OpenAI voice transcription & pill polish stay available
+    /// (and never receive another provider's API key) when Anthropic, Gemini, OpenRouter, or a local model is active.
+    internal var openAIAPIKey: String?
+    public var effectiveOpenAIAPIKey: String? {
+        preferences.model.provider == .openAIResponses ? runtimeAPIKey : openAIAPIKey
+    }
+    /// Injectable HTTP stream transport factory for helper agents on HTTP providers (used by tests).
+    public var helperHTTPTransportFactory: (() -> LiveHTTPStreamTransport)?
     private var isRebuildingAdapterFromSetAPIKey = false
     public let budget: LiveBudget?
     public private(set) var computahClient: ComputahProcessClient?
@@ -256,9 +272,11 @@ public final class LiveCompanionController: ObservableObject {
         modelAdapter: LiveModelAdapter? = nil,
         transcriber: StreamingTranscriber? = nil,
         runtimeAPIKey: String? = nil,
+        openAIAPIKey: String? = nil,
         budget: LiveBudget? = nil
     ) {
         self.runtimeAPIKey = runtimeAPIKey
+        self.openAIAPIKey = openAIAPIKey ?? (preferences.model.provider == .openAIResponses ? runtimeAPIKey : nil)
         self.budget = budget
         self.preferences = preferences
         self.coordinator = LiveSessionCoordinator(preferences: preferences)
@@ -270,7 +288,8 @@ public final class LiveCompanionController: ObservableObject {
         self.deicticResolver = DeicticPointerResolver()
         self.activeDriver = fixtureDriver
         self.modelAdapter = modelAdapter ?? Self.makeAdapter(preferences.model, voiceMode: preferences.voiceMode, allowHelpers: preferences.enableHelpers, key: runtimeAPIKey, budget: budget, deltaIntervalMS: deltaIntervalMS)
-        self.transcriber = transcriber ?? Self.makeTranscriber(for: preferences.transcriptionBackend, allowNetwork: preferences.model.allowNetworkTransmission, key: runtimeAPIKey)
+        let voiceKey = preferences.model.provider == .openAIResponses ? runtimeAPIKey : self.openAIAPIKey
+        self.transcriber = transcriber ?? Self.makeTranscriber(for: preferences.transcriptionBackend, allowNetwork: preferences.model.allowNetworkTransmission && (voiceKey?.isEmpty == false), key: voiceKey)
         self.renderSnapshot = overlayEngine.tick()
         self.frame = OverlayFrame(renderSnapshot)
         spentUSD = budget?.spentUSD ?? 0
@@ -439,7 +458,7 @@ public final class LiveCompanionController: ObservableObject {
                 self.showBriefly(LiveIssue(.displayChanged))
             }
             if self.isSessionRunning && !self.stoppedByUser, let screen = try? await self.observeScreen() {
-                await (self.modelAdapter as? OpenAIResponsesWebSocketAdapter)?.answerPendingCalls(
+                await (self.modelAdapter as? LiveModelLifecycle)?.answerPendingCalls(
                     Self.json(ok: false, error: "display_changed: the displays changed; check the desk map and screenshot again"),
                     observation: screen.observation, steeringRevision: self.coordinator.steeringRevision,
                     displayGeneration: self.coordinator.displayGeneration, connectionNamespace: self.coordinator.connectionNamespace)
@@ -621,6 +640,25 @@ public final class LiveCompanionController: ObservableObject {
         }
         if !elsewhere.isEmpty { lines.append("Windows on other desktops (open brings one here): \(elsewhere.joined(separator: ", "))") }
         if let w = offSpaceWorkWindow { lines.append(Self.offSpaceLine(app: appName(w.pid) ?? "the app", title: w.title)) }
+        if preferences.appNotesEnabled, !appNotes.isEmpty {
+            var visibleNames: [String] = []
+            if let front = appName(NSWorkspace.shared.frontmostApplication.map { UInt32($0.processIdentifier) }) {
+                visibleNames.append(front)
+            }
+            if let focus = appName(systemFocusedPID?()) { visibleNames.append(focus) }
+            if let kt = keyboardTarget, let targetName = appName(kt.pid) { visibleNames.append(targetName) }
+            for w in windows where !hiddenFromAgent(w) && w.onScreen {
+                if let name = appName(w.pid) ?? cachedApps.first(where: { $0.pid == w.pid })?.name {
+                    visibleNames.append(name)
+                }
+            }
+            if let section = AppNotesStore.promptSection(forActiveApps: visibleNames, notes: appNotes) {
+                lines.append(section)
+            }
+        }
+        if preferences.readOnlyGuidanceOnly {
+            lines.append("Guide-only mode is active: explain, point, circle, spotlight, label, or show widgets only; never click, drag, scroll, type, or press keys.")
+        }
         if let drawings = drawingsSummary() { lines.append(drawings) }
         return lines.joined(separator: "\n")
     }
@@ -882,9 +920,10 @@ public final class LiveCompanionController: ObservableObject {
 
     /// The server refused the API key: stop and say so.
     func handleKeyRejected() {
-        issue = LiveIssue(.keyRejected)
+        let provider = preferences.model.provider
+        issue = LiveIssue.keyRejected(for: provider)
         isSessionRunning = false
-        taskLabel = "Your OpenAI key was rejected. Add a new one in Settings."
+        taskLabel = "Your \(provider == .offlineRehearsal ? "OpenAI" : provider.shortName) key was rejected. Check Settings."
         refreshUIState()
     }
 
@@ -1328,7 +1367,7 @@ public final class LiveCompanionController: ObservableObject {
         var step = StepTiming(kind: kind ?? receipt.method, actionMS: receipt.elapsedMS, doneNS: doneNS)
         step.actions = (pendingStep?.sentNS == nil ? pendingStep?.actions ?? 0 : 0) + 1
         // More actions follow in this reply: the screenshot waits for the last of them. A failure skips them.
-        let later = (screenshotLastActionOnly || receipt.refusalCode == "interrupted") ? await (modelAdapter as? OpenAIResponsesWebSocketAdapter)?.laterActions(after: callID) ?? [] : []
+        let later = (screenshotLastActionOnly || receipt.refusalCode == "interrupted") ? await (modelAdapter as? LiveModelLifecycle)?.laterActions(after: callID) ?? [] : []
         guard isCurrent(epoch) else { return }
         if !later.isEmpty {
             if receipt.ok {
@@ -1391,13 +1430,19 @@ public final class LiveCompanionController: ObservableObject {
             return RehearsalScriptAdapter(configuration: config, deltaIntervalMS: deltaIntervalMS)
         }
         var config = config
-        if voiceMode == .native {
-            let network = config.allowNetworkTransmission
-            config = .realtimeNative
-            config.allowNetworkTransmission = network
+        if config.provider == .openAIResponses {
+            if voiceMode == .native {
+                let network = config.allowNetworkTransmission
+                config = .realtimeNative
+                config.allowNetworkTransmission = network
+            }
+            log("model: \(config.modelID)")
+            let adapter = OpenAIResponsesWebSocketAdapter(configuration: config, runtimeAPIKey: key, allowHelpers: allowHelpers)
+            adapter.budget = budget
+            return adapter
         }
-        log("model: \(config.modelID)")
-        let adapter = OpenAIResponsesWebSocketAdapter(configuration: config, runtimeAPIKey: key, allowHelpers: allowHelpers)
+        log("model: \(config.provider.rawValue)/\(config.modelID)")
+        let adapter = HTTPStreamingModelAdapter(configuration: config, runtimeAPIKey: key, allowHelpers: allowHelpers)
         adapter.budget = budget
         return adapter
     }
@@ -1418,31 +1463,72 @@ public final class LiveCompanionController: ObservableObject {
         wireModelAdapterCallbacks()
     }
 
-    /// Replaces the API key in place: rebuilds the live adapter with the existing budget and re-warms it.
+    /// Replaces the API key in place for the current provider (or switches from offline rehearsal to OpenAI).
     public func setAPIKey(_ key: String) {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        runtimeAPIKey = trimmed.isEmpty ? nil : trimmed
-        if issue?.kind == .keyRejected || issue?.kind == .keyMissing { issue = trimmed.isEmpty ? LiveIssue(.keyMissing) : nil }
-
         var modelCfg = preferences.model
         if modelCfg.provider == .offlineRehearsal {
             modelCfg = .preferredTerraFast
         }
-        modelCfg.allowNetworkTransmission = !trimmed.isEmpty
-        setModelAdapter(Self.makeAdapter(modelCfg, voiceMode: preferences.voiceMode, allowHelpers: preferences.enableHelpers, key: runtimeAPIKey, budget: budget))
+        setProviderConfiguration(modelCfg, apiKey: trimmed.isEmpty ? nil : trimmed)
+    }
+
+    /// Switches provider, model ID, endpoint URL, and key cleanly in place, keeping voice and visuals working.
+    public func setProviderConfiguration(_ config: ModelConfiguration, apiKey: String?) {
+        let trimmed = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        runtimeAPIKey = trimmed.isEmpty ? nil : trimmed
+        if config.provider == .openAIResponses {
+            openAIAPIKey = runtimeAPIKey
+        }
+        let hasValidTarget = config.provider == .offlineRehearsal
+            ? false
+            : (!config.requiresAPIKey || !trimmed.isEmpty) && !config.modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        var modelCfg = config
+        modelCfg.allowNetworkTransmission = hasValidTarget
+
+        if issue?.kind == .keyRejected || issue?.kind == .keyMissing {
+            if config.requiresAPIKey && trimmed.isEmpty {
+                issue = LiveIssue.keyMissing(for: config.provider)
+            } else {
+                issue = nil
+            }
+        } else if config.requiresAPIKey && trimmed.isEmpty && config.provider != .offlineRehearsal {
+            issue = LiveIssue.keyMissing(for: config.provider)
+        }
+
+        let nextVoiceMode: VoiceMode = modelCfg.provider.supportsNativeAudio ? preferences.voiceMode : .transcribe
+        setModelAdapter(Self.makeAdapter(modelCfg, voiceMode: nextVoiceMode, allowHelpers: preferences.enableHelpers, key: runtimeAPIKey, budget: budget))
+        isRebuildingAdapterFromSetAPIKey = true
         if preferences.model != modelCfg {
-            isRebuildingAdapterFromSetAPIKey = true
             preferences.model = modelCfg
-            isRebuildingAdapterFromSetAPIKey = false
         }
-        // Always upgrade local/stub voice backends to GPT-Live-Transcribe once a live key is entered,
-        // and restart the live transcriber immediately if the mic is already listening.
-        if !trimmed.isEmpty, preferences.transcriptionBackend == .offlineStub || preferences.transcriptionBackend == .appleOnDevice {
-            preferences.transcriptionBackend = .gptLiveTranscribe
+        if preferences.voiceMode != nextVoiceMode {
+            preferences.voiceMode = nextVoiceMode
+        }
+        isRebuildingAdapterFromSetAPIKey = false
+
+        // Keep voice working cleanly across every provider: OpenAI upgrades to GPT-Live-Transcribe;
+        // other providers use Apple On-Device automatically unless an OpenAI key is available.
+        let openAIKey = effectiveOpenAIAPIKey
+        if modelCfg.provider == .openAIResponses, !trimmed.isEmpty {
+            if preferences.transcriptionBackend == .offlineStub || preferences.transcriptionBackend == .appleOnDevice {
+                preferences.transcriptionBackend = .gptLiveTranscribe
+            } else if preferences.transcriptionBackend == .gptLiveTranscribe {
+                setTranscriber(Self.makeTranscriber(for: .gptLiveTranscribe, allowNetwork: true, key: trimmed))
+            }
+        } else if modelCfg.provider != .offlineRehearsal {
+            if (openAIKey ?? "").isEmpty {
+                if preferences.transcriptionBackend != .appleOnDevice {
+                    preferences.transcriptionBackend = .appleOnDevice
+                }
+            } else if preferences.transcriptionBackend == .gptLiveTranscribe {
+                setTranscriber(Self.makeTranscriber(for: .gptLiveTranscribe, allowNetwork: modelCfg.allowNetworkTransmission, key: openAIKey))
+            }
         } else if preferences.transcriptionBackend == .gptLiveTranscribe {
-            setTranscriber(Self.makeTranscriber(for: .gptLiveTranscribe, allowNetwork: !trimmed.isEmpty, key: runtimeAPIKey))
+            setTranscriber(Self.makeTranscriber(for: .gptLiveTranscribe, allowNetwork: false, key: nil))
         }
-        if !trimmed.isEmpty {
+
+        if hasValidTarget {
             if voiceState == .listening, nativeAdapter == nil {
                 let active = transcriber
                 Task { try? await active.start() }
@@ -1544,40 +1630,41 @@ public final class LiveCompanionController: ObservableObject {
         modelAdapter.setUpdateHandler { [weak self] update in
             Task { @MainActor [weak self] in self?.handleIncomingUpdate(update) }
         }
-        (modelAdapter as? OpenAIResponsesWebSocketAdapter)?.onConnectionReset = { [weak self] _ in
+        guard let live = modelAdapter as? LiveModelLifecycle else { return }
+        live.onConnectionReset = { [weak self] _ in
             Task { @MainActor [weak self] in
                 _ = self?.coordinator.beginNewConnectionNamespace()
                 // The conversation lived on that socket; start a new one and carry on.
                 self?.handleSocketDropped(immediate: true)
             }
         }
-        (modelAdapter as? OpenAIResponsesWebSocketAdapter)?.onTaskFinished = { [weak self] in
+        live.onTaskFinished = { [weak self] in
             Task { @MainActor [weak self] in self?.finishTask() }
         }
-        (modelAdapter as? OpenAIResponsesWebSocketAdapter)?.onAuthRejected = { [weak self] in
+        live.onAuthRejected = { [weak self] in
             Task { @MainActor [weak self] in self?.handleKeyRejected() }
         }
-        (modelAdapter as? OpenAIResponsesWebSocketAdapter)?.onDisconnected = { [weak self] in
+        live.onDisconnected = { [weak self] in
             Task { @MainActor [weak self] in self?.handleSocketDropped() }
         }
-        (modelAdapter as? OpenAIResponsesWebSocketAdapter)?.onServerError = { [weak self] code, message in
+        live.onServerError = { [weak self] code, message in
             Task { @MainActor [weak self] in self?.handleServerError(code: code, message: message) }
         }
-        (modelAdapter as? OpenAIResponsesWebSocketAdapter)?.onReplyLatency = { [weak self] ms in
+        live.onReplyLatency = { [weak self] ms in
             Task { @MainActor [weak self] in self?.noteReplyLatency(ms) }
         }
-        (modelAdapter as? OpenAIResponsesWebSocketAdapter)?.onOutputsSent = { [weak self] in
+        live.onOutputsSent = { [weak self] in
             let now = LiveClock.monotonicNanoseconds()
             Task { @MainActor [weak self] in
                 guard let self, self.pendingStep != nil, self.pendingStep?.sentNS == nil else { return }
                 self.pendingStep?.sentNS = now
             }
         }
-        (modelAdapter as? OpenAIResponsesWebSocketAdapter)?.onToolCallReady = { [weak self] tool in
+        live.onToolCallReady = { [weak self] tool in
             let now = LiveClock.monotonicNanoseconds()
             Task { @MainActor [weak self] in self?.logStep(nextNS: now, next: tool) }
         }
-        (modelAdapter as? OpenAIResponsesWebSocketAdapter)?.onToolCallStarted = { [weak self] in
+        live.onToolCallStarted = { [weak self] in
             let now = LiveClock.monotonicNanoseconds()
             Task { @MainActor [weak self] in
                 guard let self, self.timeline.submitNS != nil, self.timeline.firstToolCallNS == nil else { return }
@@ -1611,7 +1698,7 @@ public final class LiveCompanionController: ObservableObject {
         speechCleanTask?.cancel()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard preferences.model.allowNetworkTransmission,
-              let key = runtimeAPIKey, !key.isEmpty,
+              let key = effectiveOpenAIAPIKey, !key.isEmpty,
               trimmed.split(whereSeparator: \.isWhitespace).count >= 3 else { return }
         let summarizer = pillSummarizer
         speechCleanTask = Task { @MainActor [weak self] in
@@ -1630,7 +1717,7 @@ public final class LiveCompanionController: ObservableObject {
         let immediate = fallback ?? PillSummarizer.localTaskLabel(for: raw)
         taskLabel = immediate
         guard preferences.model.allowNetworkTransmission,
-              let key = runtimeAPIKey, !key.isEmpty else { return }
+              let key = effectiveOpenAIAPIKey, !key.isEmpty else { return }
         let expectedRev = coordinator.steeringRevision
         let summarizer = pillSummarizer
         pillSummaryTask = Task { @MainActor [weak self] in
@@ -1652,7 +1739,8 @@ public final class LiveCompanionController: ObservableObject {
 
     private func rebuildTranscriberIfNeeded(oldValue: TranscriptionBackendKind, newValue: TranscriptionBackendKind) {
         guard oldValue != newValue else { return }
-        setTranscriber(Self.makeTranscriber(for: newValue, allowNetwork: preferences.model.allowNetworkTransmission, key: runtimeAPIKey))
+        let voiceKey = effectiveOpenAIAPIKey
+        setTranscriber(Self.makeTranscriber(for: newValue, allowNetwork: preferences.model.allowNetworkTransmission && (voiceKey?.isEmpty == false), key: voiceKey))
     }
 
     public func refreshPermissions() {
@@ -2008,7 +2096,7 @@ public final class LiveCompanionController: ObservableObject {
         isSessionRunning = true
         summarizeTaskForPill(raw)
 
-        if (modelAdapter as? OpenAIResponsesWebSocketAdapter)?.isBusy == true, let obs = coordinator.latestObservation {
+        if (modelAdapter as? LiveModelLifecycle)?.isBusy == true, let obs = coordinator.latestObservation {
             let adapter = modelAdapter
             let rev = coordinator.steeringRevision, dispGen = coordinator.displayGeneration, ns = coordinator.connectionNamespace
             // Register the correction before releasing the wait's output. Never wake a later delay.
@@ -2033,7 +2121,7 @@ public final class LiveCompanionController: ObservableObject {
         if timeline.finalTranscriptNS == nil { timeline = TurnTimeline(); timeline.mode = "typed" }
         timeline.submitNS = LiveClock.monotonicNanoseconds()
         let steerRev = coordinator.steer(instruction: raw).steeringRevision
-        if !(modelAdapter is OpenAIResponsesWebSocketAdapter) {
+        if !(modelAdapter is LiveModelLifecycle) {
             // The offline rehearsal replays a scripted answer, so a new prompt replaces the old drawing.
             overlayEngine.cancelActiveInProgress(immediateRemove: false)
             drawQueue.removeAll()
@@ -3013,7 +3101,7 @@ extension LiveCompanionController {
     }
 
     private func attemptReconnect() async {
-        guard let adapter = modelAdapter as? OpenAIResponsesWebSocketAdapter else { return }
+        guard let adapter = modelAdapter as? LiveModelLifecycle else { return }
         issue = LiveIssue(.reconnecting(secondsLeft: 0))
         let ok = await adapter.reconnect(timeoutMS: reconnectTimeoutMS)
         reconnectTask = nil
@@ -3112,8 +3200,7 @@ extension LiveCompanionController {
             unsentText = taskText
             issue = LiveIssue(.requestTooLong)
         } else if code == "insufficient_quota" {
-            issue = LiveIssue(kind: .serviceUnavailable, title: "Your OpenAI account is out of credit",
-                              detail: "Add credit to your OpenAI account, then try again.", actions: [.retry])
+            issue = LiveIssue.quotaExhausted(for: preferences.model.provider)
         } else if ["server_error", "service_unavailable", "overloaded", "rate_limit_exceeded"].contains(code)
                     || lower.contains("overloaded") || lower.contains("try again") {
             issue = LiveIssue(.serviceUnavailable)
@@ -3154,7 +3241,7 @@ extension LiveCompanionController {
     func spendLimitRaised() {
         guard issue?.kind == .limitReached, budget?.allowsMore != false else { return }
         issue = nil
-        guard let adapter = modelAdapter as? OpenAIResponsesWebSocketAdapter, adapter.unsentPayload != nil else { return }
+        guard let adapter = modelAdapter as? LiveModelLifecycle, adapter.hasUnsentTurn else { return }
         isSessionRunning = true
         taskLabel = taskText ?? "Continuing"
         Task { _ = await adapter.resendUnsent() }

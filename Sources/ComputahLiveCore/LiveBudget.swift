@@ -35,12 +35,31 @@ public final class LiveBudget: @unchecked Sendable {
     public var spentUSD: Double { lock.withLock { spent } }
     public var allowsMore: Bool { lock.withLock { spent < cap } }
 
-    /// Per-million-token USD rates. Fast doubles Standard.
-    public static func rates(model: String, tier: ModelSpeedTier) -> Rates {
-        if model.contains("realtime") {
+    /// Per-million-token USD rates. Fast doubles Standard on OpenAI models; local loopback endpoints bill $0.
+    public static func rates(model: String, tier: ModelSpeedTier, isLocal: Bool = false) -> Rates {
+        if isLocal {
+            return Rates(input: 0, cachedInput: 0, output: 0)
+        }
+        let lower = model.lowercased()
+        if lower.contains("realtime") {
             return Rates(input: 4.0, cachedInput: 0.40, output: 24.0, audioInput: 32.0, imageInput: 5.0)
         }
-        let base: Rates = model.contains("terra")
+        if lower.contains("claude") {
+            if lower.contains("haiku") {
+                return Rates(input: 1.0, cachedInput: 0.10, output: 5.0)
+            }
+            if lower.contains("opus") || lower.contains("fable") {
+                return Rates(input: 15.0, cachedInput: 1.50, output: 75.0)
+            }
+            return Rates(input: 3.0, cachedInput: 0.30, output: 15.0)
+        }
+        if lower.contains("gemini") {
+            if lower.contains("flash") {
+                return Rates(input: 0.30, cachedInput: 0.075, output: 2.50)
+            }
+            return Rates(input: 2.0, cachedInput: 0.50, output: 12.0)
+        }
+        let base: Rates = lower.contains("terra")
             ? Rates(input: 1.0, cachedInput: 0.05, output: 5.0)
             : Rates(input: 2.0, cachedInput: 0.10, output: 10.0)
         let m: Double = tier == .fast ? 2 : 1
@@ -48,12 +67,12 @@ public final class LiveBudget: @unchecked Sendable {
     }
 
     @discardableResult
-    public func record(usage: [String: Any], model: String, tier: ModelSpeedTier) -> Double {
+    public func record(usage: [String: Any], model: String, tier: ModelSpeedTier, isLocal: Bool = false) -> Double {
         let input = (usage["input_tokens"] as? Int) ?? 0
         let details = usage["input_tokens_details"] as? [String: Any]
         let cached = (details?["cached_tokens"] as? Int) ?? 0
         let output = (usage["output_tokens"] as? Int) ?? 0
-        let r = Self.rates(model: model, tier: tier)
+        let r = Self.rates(model: model, tier: tier, isLocal: isLocal)
         // Realtime splits fresh input into audio and image tokens; priced as fresh (cache hits cost far less).
         let audio = r.audioInput > 0 ? (details?["audio_tokens"] as? Int) ?? 0 : 0
         let image = r.imageInput > 0 ? (details?["image_tokens"] as? Int) ?? 0 : 0

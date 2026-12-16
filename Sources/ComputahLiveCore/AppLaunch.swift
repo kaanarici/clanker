@@ -5,13 +5,25 @@ import Foundation
 public enum AppLaunch {
     /// Key from --api-key-file (saved to the key file), then OPENAI_API_KEY, then the key file.
     public static func resolveAPIKey(_ args: [String]) -> String? {
+        resolveAPIKey(args, for: .openAIResponses)
+    }
+
+    /// Key for `provider`: --api-key-file (when OpenAI or active), then provider env var, then the private key file.
+    public static func resolveAPIKey(_ args: [String], for provider: ModelProviderKind) -> String? {
         if let i = args.firstIndex(of: "--api-key-file"), i + 1 < args.count,
            let fileKey = try? String(contentsOfFile: args[i + 1], encoding: .utf8) {
             let key = fileKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            APIKeyStore.save(key)
-            return key
+            APIKeyStore.save(key, for: provider)
+            return key.isEmpty ? nil : key
         }
-        return ProcessInfo.processInfo.environment["OPENAI_API_KEY"] ?? APIKeyStore.load()
+        let env = ProcessInfo.processInfo.environment
+        if let envName = provider.envVarName, let value = env[envName]?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
+            return value
+        }
+        if provider == .gemini, let value = env["GOOGLE_API_KEY"]?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
+            return value
+        }
+        return APIKeyStore.load(for: provider)
     }
 
     /// High-level category for a macOS app so the agent recognizes custom browsers (Aside, Dia, Arc,
@@ -196,9 +208,13 @@ public enum AppLaunch {
     }
 
     @MainActor public static func makeController(_ prefs: CompanionPreferences, key: String?) -> LiveCompanionController {
+        let openAIKey = prefs.model.provider == .openAIResponses
+            ? key
+            : (ProcessInfo.processInfo.environment["OPENAI_API_KEY"] ?? APIKeyStore.load(for: .openAIResponses))
         let ctrl = LiveCompanionController(
             preferences: prefs,
             runtimeAPIKey: key,
+            openAIAPIKey: openAIKey,
             budget: LiveBudget(capUSD: prefs.spendCapUSD)
         )
         // Always wire live macOS hooks (launchApp, focus/window queries, pointer, recovery) even when
@@ -211,6 +227,8 @@ public enum AppLaunch {
         ctrl.launchApp = { name in await AppLaunch.openOrFindApp(named: name) }
         ctrl.autoRecover = true
         ctrl.preferencesFile = PreferencesStore.fileURL
+        ctrl.appNotesFile = AppNotesStore.fileURL
+        ctrl.appNotes = AppNotesStore.load()
         ctrl.currentPointer = { CGEvent(source: nil)?.location ?? .zero }
         ctrl.movePointer = { point in
             CGWarpMouseCursorPosition(point)
@@ -218,7 +236,9 @@ public enum AppLaunch {
         }
         if prefs.model.allowNetworkTransmission {
             ctrl.startNetworkWatch()
-        } else if (key ?? "").isEmpty {
+        } else if prefs.model.requiresAPIKey && (key ?? "").isEmpty {
+            ctrl.issue = LiveIssue.keyMissing(for: prefs.model.provider)
+        } else if prefs.model.provider == .offlineRehearsal && (key ?? "").isEmpty {
             ctrl.issue = LiveIssue(.keyMissing)
         }
         return ctrl
@@ -247,15 +267,29 @@ public enum AppLaunch {
         }?.pid
     }
 
-    /// Launch preferences: the saved ones (or defaults), then live or practice from the key, then flags.
+    /// Launch preferences: the saved ones (or defaults), then live or practice from the key/provider, then flags.
     public static func parsePreferences(_ args: [String], hasKey: Bool, devFlags: Bool = false,
-                                        saved: CompanionPreferences? = nil) -> CompanionPreferences {
+                                        saved: CompanionPreferences? = nil,
+                                        hasOpenAIKey: Bool? = nil) -> CompanionPreferences {
         var prefs = saved ?? CompanionPreferences()
+        let savedModel = saved?.model
         prefs.model = CompanionPreferences().model
-        // Live with Terra by default once a key exists; --practice keeps the offline rehearsal.
-        if hasKey, !args.contains("--practice") {
-            prefs.model = .preferredTerraFast
-            prefs.model.allowNetworkTransmission = true
+        if !args.contains("--practice") {
+            if let savedModel, savedModel.provider != .offlineRehearsal {
+                if savedModel.provider == .openAIResponses {
+                    if hasKey {
+                        prefs.model = savedModel
+                        prefs.model.allowNetworkTransmission = true
+                    }
+                } else if hasKey || !savedModel.requiresAPIKey {
+                    prefs.model = savedModel
+                    prefs.model.allowNetworkTransmission = !savedModel.modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
+            } else if hasKey {
+                // Live with Terra by default once an OpenAI key exists; --practice keeps offline rehearsal.
+                prefs.model = .preferredTerraFast
+                prefs.model.allowNetworkTransmission = true
+            }
         }
         var i = 1
         while i < args.count {
@@ -266,6 +300,14 @@ public enum AppLaunch {
                 switch args[i + 1].lowercased() {
                 case "terra-fast", "terra":
                     prefs.model = .preferredTerraFast
+                case "anthropic", "claude":
+                    prefs.model = .defaultAnthropic
+                case "gemini":
+                    prefs.model = .defaultGemini
+                case "openrouter":
+                    prefs.model = .defaultOpenRouter
+                case "local", "ollama":
+                    prefs.model = .defaultLocalCompatible
                 case "rehearsal", "offline":
                     prefs.model = .defaultOfflineRehearsal
                 default:
@@ -304,11 +346,22 @@ public enum AppLaunch {
             }
             i += 1
         }
-        // Live sessions hear the user through GPT-Live-Transcribe by default; practice stays on-device.
+        // Native realtime audio is OpenAI-specific; other providers stay in transcribe mode.
+        if !prefs.model.provider.supportsNativeAudio {
+            prefs.voiceMode = .transcribe
+        }
+        // Live OpenAI sessions hear the user through GPT-Live-Transcribe by default; other providers
+        // default to Apple On-Device transcription unless an OpenAI key is explicitly present and selected.
+        let openAIKeyPresent = hasOpenAIKey ?? (prefs.model.provider == .openAIResponses && hasKey)
         if prefs.model.allowNetworkTransmission,
-           saved == nil || prefs.transcriptionBackend == .offlineStub || prefs.transcriptionBackend == .appleOnDevice,
            !(devFlags && args.contains("--transcriber")) {
-            prefs.transcriptionBackend = .gptLiveTranscribe
+            if prefs.model.provider == .openAIResponses {
+                if saved == nil || prefs.transcriptionBackend == .offlineStub || prefs.transcriptionBackend == .appleOnDevice {
+                    prefs.transcriptionBackend = .gptLiveTranscribe
+                }
+            } else if !openAIKeyPresent && (prefs.transcriptionBackend == .gptLiveTranscribe || prefs.transcriptionBackend == .offlineStub) {
+                prefs.transcriptionBackend = .appleOnDevice
+            }
         }
         // Migrate the old 420/900 ms aggressive endpointing defaults to the calmer human-paced values.
         if prefs.endOfSpeechSilenceMS == 420 {

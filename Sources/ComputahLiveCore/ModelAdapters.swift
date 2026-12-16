@@ -49,6 +49,45 @@ public extension LiveModelAdapter {
     func silenceImmediately() {}
 }
 
+/// Shared lifecycle, telemetry, and recovery surface adopted by all live network model adapters
+/// (persistent OpenAI Responses WebSocket and streaming HTTP providers).
+public protocol LiveModelLifecycle: LiveModelAdapter {
+    var isBusy: Bool { get }
+    var hasUnsentTurn: Bool { get }
+    var budget: LiveBudget? { get set }
+
+    var onConnectionReset: (@Sendable (String) -> Void)? { get set }
+    var onTaskFinished: (@Sendable () -> Void)? { get set }
+    var onAuthRejected: (@Sendable () -> Void)? { get set }
+    var onDisconnected: (@Sendable () -> Void)? { get set }
+    var onServerError: (@Sendable (_ code: String, _ message: String) -> Void)? { get set }
+    var onReplyLatency: (@Sendable (Double) -> Void)? { get set }
+    var onToolCallStarted: (@Sendable () -> Void)? { get set }
+    var onToolCallReady: (@Sendable (String) -> Void)? { get set }
+    var onOutputsSent: (@Sendable () -> Void)? { get set }
+
+    func laterActions(after callID: String, timeoutMS: Int) async -> [String]
+    func answerPendingCalls(
+        _ json: String,
+        observation: Observation,
+        steeringRevision: UInt64,
+        displayGeneration: UInt64,
+        connectionNamespace: UInt64
+    ) async
+    func resendUnsent() async -> Bool
+    func reconnect(timeoutMS: Int) async -> Bool
+}
+
+public extension LiveModelLifecycle {
+    func laterActions(after callID: String) async -> [String] {
+        await laterActions(after: callID, timeoutMS: 2_000)
+    }
+
+    func reconnect() async -> Bool {
+        await reconnect(timeoutMS: 5_000)
+    }
+}
+
 // MARK: - Practice Target Regions (Normalized [0, 1] in Practice Studio)
 
 public enum PracticeFixtureTargets {
@@ -516,7 +555,7 @@ public enum ModelAdapterError: Error, LocalizedError, Equatable {
         case .budgetExhausted(let spent, let cap):
             return String(format: "Live API budget reached: $%.2f of $%.2f spent.", spent, cap)
         case .networkTransmissionDisabled:
-            return "Network transmission is disabled by default. Enable explicit consent in Settings to contact OpenAI."
+            return "Network transmission is disabled by default. Enable explicit consent in Settings to contact the model provider."
         case .missingRuntimeAPIKey:
             return "No runtime API key was supplied for this session."
         case .invalidEndpointURL(let url):
@@ -649,7 +688,7 @@ public enum PartialToolArgumentExtractor {
 /// One persistent Responses WebSocket to Terra. Warms up with `generate: false`, chains turns with
 /// `previous_response_id`, streams tool arguments into `CommandUpdate`s, and steers with `response.steer`.
 /// Terra never sees frame ids: every call is stamped with the screenshot it was grounded on.
-public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked Sendable {
+public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @unchecked Sendable {
     public struct SteerFailureInfo: Equatable, Sendable {
         public let code: String
         public let message: String
@@ -841,6 +880,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
     public var onReplyLatency: (@Sendable (Double) -> Void)?
     /// A turn that couldn't be sent (spend cap reached); `resendUnsent()` sends it later.
     public private(set) var unsentPayload: [String: Any]?
+    public var hasUnsentTurn: Bool { lock.withLock { unsentPayload != nil } }
     private var closingOnPurpose = false
     private var turnSentNS: UInt64?
     private var lastServerEventNS: UInt64 = 0
@@ -1447,7 +1487,9 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelAdapter, @unchecked
         case "response.incomplete", "response.failed", "error":
             let err = (obj["error"] as? [String: Any]) ?? ((obj["response"] as? [String: Any])?["error"] as? [String: Any])
             if type != "response.incomplete", let code = err?["code"] as? String, code != "invalid_api_key" {
-                onServerError?(code, err?["message"] as? String ?? "")
+                let rawMessage = err?["message"] as? String ?? ""
+                let cleanMessage = SecretScrubber.scrub(rawMessage, knownSecrets: runtimeAPIKey.map { [$0] } ?? [])
+                onServerError?(code, cleanMessage)
             }
             let reason = ((obj["response"] as? [String: Any])?["incomplete_details"] as? [String: Any])?["reason"] as? String
             // Codes only: server messages can quote the request.

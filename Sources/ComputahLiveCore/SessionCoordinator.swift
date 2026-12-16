@@ -674,14 +674,17 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                         : pt
                 } ?? mergedPayload.elementToken.flatMap { sourceObs.elementCenterCG(forToken: $0) }
 
-                // Check Action Review policy for external/destructive/explicit confirm commands
+                // Check Action Review policy for external/destructive clicks and guarded keyboard shortcuts
                 if shouldRequireActionReview(kind: update.kind, payload: mergedPayload) {
+                    let hotkeySummary = update.kind == .hotkey
+                        ? mergedPayload.hotkeyChord.flatMap(Self.guardedHotkeySummary(for:))
+                        : nil
                     let review = ActionReviewRequest(
                         commandID: update.commandID,
                         kind: update.kind,
-                        title: mergedPayload.targetLabel ?? update.kind.rawValue.capitalized,
-                        summary: mergedPayload.reviewSummary ?? "Review before executing \(update.kind.rawValue) on \(mergedPayload.targetLabel ?? sourceObs.windowTitle)",
-                        targetDescription: mergedPayload.targetLabel ?? sourceObs.windowTitle,
+                        title: mergedPayload.targetLabel ?? (hotkeySummary != nil ? "Keyboard shortcut" : update.kind.rawValue.capitalized),
+                        summary: mergedPayload.reviewSummary ?? hotkeySummary ?? "Review before executing \(update.kind.rawValue) on \(mergedPayload.targetLabel ?? sourceObs.windowTitle)",
+                        targetDescription: mergedPayload.targetLabel ?? mergedPayload.hotkeyChord ?? sourceObs.windowTitle,
                         sourceObservation: sourceObs
                     )
                     pendingReview = review
@@ -846,8 +849,56 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
         return false
     }
 
+    /// Returns a human-readable confirmation prompt when a key chord (or any step in a comma-separated run)
+    /// quits an app, closes a window/tab, deletes/empties Trash, or triggers a send shortcut.
+    public static func guardedHotkeySummary(for chordRun: String) -> String? {
+        for rawStep in chordRun.split(separator: ",") {
+            let tokens = rawStep
+                .lowercased()
+                .replacingOccurrences(of: " ", with: "")
+                .split(separator: "+")
+                .map { token -> String in
+                    switch String(token) {
+                    case "command", "meta", "super", "⌘": return "cmd"
+                    case "option", "alt", "⌥": return "opt"
+                    case "control", "⌃": return "ctrl"
+                    case "shift", "⇧": return "shift"
+                    case "backspace", "delete", "del", "⌫": return "backspace"
+                    case "escape", "esc", "⎋": return "esc"
+                    default: return String(token)
+                    }
+                }
+            guard !tokens.isEmpty else { continue }
+            let mods = Set(tokens.dropLast())
+            let key = tokens.last ?? ""
+            guard mods.contains("cmd") else { continue }
+            if key == "q" && mods == ["cmd"] {
+                return "Quit app (⌘Q)?"
+            }
+            if key == "w" && (mods == ["cmd"] || mods == ["cmd", "shift"]) {
+                return "Close window or tab (⌘W)?"
+            }
+            if key == "esc" && mods == ["cmd", "opt"] {
+                return "Force quit app (⌥⌘⎋)?"
+            }
+            if key == "backspace" && mods.contains("shift") {
+                return "Empty Trash (⇧⌘⌫)?"
+            }
+            if key == "backspace" && mods == ["cmd"] {
+                return "Delete or move to Trash (⌘⌫)?"
+            }
+            if key == "d" && mods == ["cmd", "shift"] {
+                return "Send message or email (⇧⌘D)?"
+            }
+        }
+        return nil
+    }
+
     private func shouldRequireActionReview(kind: CommandKind, payload: CommandPayload) -> Bool {
         if payload.requiresReview {
+            return true
+        }
+        if kind == .hotkey, let chord = payload.hotkeyChord, Self.guardedHotkeySummary(for: chord) != nil {
             return true
         }
         // Only what is being clicked or pressed counts; ordinary typed prose never triggers a review.

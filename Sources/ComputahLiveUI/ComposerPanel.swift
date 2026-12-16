@@ -914,6 +914,7 @@ public struct ComposerDockView: View {
             .background { ComposerMenuAnchor {
                 Button("Settings…") { showSettingsPopover = true }
                 Button("Clear Drawings") { controller.clearOverlay() }
+                Toggle("Guide Only (No Clicks)", isOn: $controller.preferences.readOnlyGuidanceOnly)
                 Button("Permissions…") { NotificationCenter.default.post(name: PermissionsWindowController.openRequest, object: nil) }
                 Button("Practice Studio") { onOpenPracticeStudio?() }
                 ShowInRecordingsToggle()
@@ -1828,13 +1829,139 @@ public struct ActionReviewCardView: View {
 public struct SettingsPopover: View {
     @ObservedObject public var controller: LiveCompanionController
     @State private var wakeWordsText = ""
+    @State private var modelIDDraft = ""
+    @State private var endpointDraft = ""
+    @State private var showAppNotes = false
+    @State private var newNoteApp = ""
+    @State private var newNoteText = ""
 
     public init(controller: LiveCompanionController) {
         self.controller = controller
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                modelSection
+                Divider()
+                voiceSection
+                row("Guide only") {
+                    Toggle("Guide only", isOn: $controller.preferences.readOnlyGuidanceOnly)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+                if controller.preferences.readOnlyGuidanceOnly {
+                    Text("Draws, spotlights, and answers on screen without clicking or typing.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                row("Cursor speed") {
+                    Picker("Cursor speed", selection: Binding(
+                        get: { controller.preferences.cursorSpeed },
+                        set: { CursorSpeedSetting.set($0, on: controller) }
+                    )) {
+                        ForEach(CursorSpeedPreset.allCases) { Text($0.displayName).tag($0) }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .controlSize(.small)
+                    .fixedSize()
+                }
+                row("Show in screen recordings") {
+                    ShowInRecordingsSwitch()
+                }
+                row("Parallel helpers") {
+                    Toggle("Parallel helpers", isOn: $controller.preferences.enableHelpers)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+                wakeWord
+                appNotesSection
+                spendingLimit
+
+                Divider()
+
+                HStack(spacing: 8) {
+                    Button("API Key…") { NotificationCenter.default.post(name: OnboardingWindowController.apiKeyRequest, object: nil) }
+                    Button("Permissions…") { NotificationCenter.default.post(name: PermissionsWindowController.openRequest, object: nil) }
+                }
+                .controlSize(.small)
+
+                if controller.preferences.showLatencyHUD {
+                    Divider()
+                    Text("Epoch \(controller.coordinator.stateEpoch) · Steering \(controller.coordinator.steeringRevision) · Driver \(controller.driverHealth.ok ? "ok" : "unavailable")")
+                        .font(.system(size: 10.5).monospaced())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.system(size: 13))
+            .padding(16)
+        }
+        .frame(width: 376, alignment: .leading)
+        .frame(maxHeight: 540)
+        .onAppear {
+            modelIDDraft = controller.preferences.model.modelID
+            endpointDraft = controller.preferences.model.endpointURL
+        }
+    }
+
+    private var modelSection: some View {
+        let activeProvider = controller.preferences.model.provider
+        return VStack(alignment: .leading, spacing: 8) {
+            row("Provider") {
+                Picker("Provider", selection: Binding(
+                    get: { controller.preferences.model.provider },
+                    set: { switchProvider(to: $0) }
+                )) {
+                    ForEach(ModelProviderKind.configurableLiveProviders) { p in
+                        Text(p.displayName).tag(p)
+                    }
+                    Divider()
+                    Text(ModelProviderKind.offlineRehearsal.displayName).tag(ModelProviderKind.offlineRehearsal)
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+            if activeProvider != .offlineRehearsal {
+                HStack(spacing: 6) {
+                    TextField("Model ID", text: $modelIDDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12).monospaced())
+                        .onSubmit(applyModelEdits)
+                    if !activeProvider.suggestedModelIDs.isEmpty {
+                        Menu("Pick") {
+                            ForEach(activeProvider.suggestedModelIDs, id: \.self) { id in
+                                Button(id) {
+                                    modelIDDraft = id
+                                    applyModelEdits()
+                                }
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                .controlSize(.small)
+            }
+            if activeProvider == .customCompatible {
+                TextField("http://127.0.0.1:11434/v1/chat/completions", text: $endpointDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11.5).monospaced())
+                    .controlSize(.small)
+                    .onSubmit(applyModelEdits)
+            }
+            Text(activeProvider.capabilityDisclosure)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var voiceSection: some View {
+        let needsOpenAIKey = controller.preferences.transcriptionBackend == .gptLiveTranscribe
+            && (controller.effectiveOpenAIAPIKey ?? "").isEmpty
+        return VStack(alignment: .leading, spacing: 6) {
             row("Voice") {
                 Picker("Voice", selection: $controller.preferences.transcriptionBackend) {
                     Text("On this Mac").tag(TranscriptionBackendKind.appleOnDevice)
@@ -1843,48 +1970,103 @@ public struct SettingsPopover: View {
                 .labelsHidden()
                 .fixedSize()
             }
-            row("Cursor speed") {
-                Picker("Cursor speed", selection: Binding(
-                    get: { controller.preferences.cursorSpeed },
-                    set: { CursorSpeedSetting.set($0, on: controller) }
-                )) {
-                    ForEach(CursorSpeedPreset.allCases) { Text($0.displayName).tag($0) }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .controlSize(.small)
-                .fixedSize()
-            }
-            row("Show in screen recordings") {
-                ShowInRecordingsSwitch()
-            }
-            row("Parallel helpers") {
-                Toggle("Parallel helpers", isOn: $controller.preferences.enableHelpers)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-            }
-            wakeWord
-            spendingLimit
-
-            Divider()
-
-            HStack(spacing: 8) {
-                Button("API Key…") { NotificationCenter.default.post(name: OnboardingWindowController.apiKeyRequest, object: nil) }
-                Button("Permissions…") { NotificationCenter.default.post(name: PermissionsWindowController.openRequest, object: nil) }
-            }
-            .controlSize(.small)
-
-            if controller.preferences.showLatencyHUD {
-                Divider()
-                Text("Epoch \(controller.coordinator.stateEpoch) · Steering \(controller.coordinator.steeringRevision) · Driver \(controller.driverHealth.ok ? "ok" : "unavailable")")
-                    .font(.system(size: 10.5).monospaced())
-                    .foregroundStyle(.secondary)
+            if needsOpenAIKey {
+                Text("GPT-Live-Transcribe needs an OpenAI API key. Switch to On this Mac or add an OpenAI key.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .font(.system(size: 13))
-        .padding(16)
-        .frame(width: 360, alignment: .leading)
+    }
+
+    private var appNotesSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            row("App notes") {
+                HStack(spacing: 8) {
+                    Button(showAppNotes ? "Hide" : "Edit (\(controller.appNotes.values.reduce(0) { $0 + $1.count }))") {
+                        showAppNotes.toggle()
+                    }
+                    .controlSize(.small)
+                    Toggle("App notes", isOn: $controller.preferences.appNotesEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+            }
+            if showAppNotes {
+                Text("Sent only while that app is visible. Never weakens confirmations.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 6) {
+                    TextField("App (e.g. Mail)", text: $newNoteApp)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 108)
+                    TextField("Preference note", text: $newNoteText)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit(addAppNote)
+                    Button("Add", action: addAppNote)
+                        .disabled(newNoteApp.trimmingCharacters(in: .whitespaces).isEmpty
+                                  || newNoteText.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                .controlSize(.small)
+                ForEach(controller.appNotes.keys.sorted(), id: \.self) { app in
+                    ForEach(controller.appNotes[app] ?? [], id: \.self) { note in
+                        HStack(alignment: .top, spacing: 6) {
+                            Text(app)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Text(note)
+                                .font(.system(size: 11.5))
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 4)
+                            Button {
+                                controller.appNotes = AppNotesStore.removeNote(note, forApp: app, in: controller.appNotes)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Remove note for \(app)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func switchProvider(to provider: ModelProviderKind) {
+        var cfg = ModelConfiguration.defaultConfiguration(for: provider)
+        let savedKey = KeySource.loadProvider(provider)
+        modelIDDraft = cfg.modelID
+        endpointDraft = cfg.endpointURL
+        if provider == .offlineRehearsal {
+            controller.setProviderConfiguration(cfg, apiKey: nil)
+            return
+        }
+        cfg.allowNetworkTransmission = !cfg.requiresAPIKey || !(savedKey ?? "").isEmpty
+        controller.setProviderConfiguration(cfg, apiKey: savedKey)
+    }
+
+    private func applyModelEdits() {
+        var cfg = controller.preferences.model
+        let cleanModel = modelIDDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanModel.isEmpty { cfg.modelID = cleanModel }
+        if cfg.provider == .customCompatible {
+            let cleanURL = endpointDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanURL.isEmpty { cfg.endpointURL = cleanURL }
+        }
+        let savedKey = KeySource.loadProvider(cfg.provider)
+        controller.setProviderConfiguration(cfg, apiKey: savedKey)
+    }
+
+    private func addAppNote() {
+        let updated = AppNotesStore.addNote(newNoteText, forApp: newNoteApp, in: controller.appNotes)
+        if updated != controller.appNotes {
+            controller.appNotes = updated
+            newNoteText = ""
+        }
     }
 
     /// Say "computer" (or your own phrase) to summon the composer and start listening. Runs on this Mac only.

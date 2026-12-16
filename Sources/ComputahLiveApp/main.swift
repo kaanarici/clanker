@@ -58,8 +58,24 @@ final class ComputahLiveAppDelegate: NSObject, NSApplicationDelegate {
 
         NSApp.mainMenu = buildMainMenu()
         NotificationCenter.default.addObserver(forName: APIKeyStore.didChange, object: nil, queue: .main) { [weak self] note in
-            guard let key = note.object as? String else { return }
-            MainActor.assumeIsolated { self?.controller.setAPIKey(key) }
+            let key = note.object as? String ?? ""
+            let info = note.userInfo
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let rawProvider = info?["provider"] as? String,
+                   let provider = ModelProviderKind(rawValue: rawProvider) {
+                    var cfg = ModelConfiguration.defaultConfiguration(for: provider)
+                    if let modelID = info?["modelID"] as? String, !modelID.isEmpty {
+                        cfg.modelID = modelID
+                    }
+                    if let endpoint = info?["endpointURL"] as? String, !endpoint.isEmpty {
+                        cfg.endpointURL = endpoint
+                    }
+                    self.controller.setProviderConfiguration(cfg, apiKey: key)
+                } else {
+                    self.controller.setAPIKey(key)
+                }
+            }
         }
         // "Computer": bring the composer out of the Dock and start listening. The wake engine has
         // already let go of the microphone by the time this runs.
@@ -212,7 +228,15 @@ final class ComputahLiveAppDelegate: NSObject, NSApplicationDelegate {
 // MARK: - Entry Point
 
 let args = CommandLine.arguments
-let resolvedAPIKey = AppLaunch.resolveAPIKey(args)
+let savedPreferences = PreferencesStore.load()
+let startupProvider: ModelProviderKind = {
+    if let saved = savedPreferences?.model.provider, saved != .offlineRehearsal {
+        return saved
+    }
+    return .openAIResponses
+}()
+let resolvedAPIKey = AppLaunch.resolveAPIKey(args, for: startupProvider)
+let resolvedOpenAIKey = startupProvider == .openAIResponses ? resolvedAPIKey : AppLaunch.resolveAPIKey(args, for: .openAIResponses)
 
 if args.contains("--help") || args.contains("-h") {
     print("""
@@ -244,7 +268,12 @@ if let other = AppLaunch.otherInstance(
     exit(0)
 }
 
-let prefs = AppLaunch.parsePreferences(args, hasKey: resolvedAPIKey != nil, saved: PreferencesStore.load())
+let prefs = AppLaunch.parsePreferences(
+    args,
+    hasKey: resolvedAPIKey != nil,
+    saved: savedPreferences,
+    hasOpenAIKey: resolvedOpenAIKey != nil
+)
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     let delegate = ComputahLiveAppDelegate(preferences: prefs)

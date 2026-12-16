@@ -129,6 +129,7 @@ struct OnboardingView: View {
     var dismiss: () -> Void = {}
 
     @State private var step: OnboardingStep
+    @State private var selectedProvider: ModelProviderKind
     @State private var taskIndex = 0
     @State private var taskDone = false
     @State private var baseline = PracticeBaseline()
@@ -154,6 +155,8 @@ struct OnboardingView: View {
         self.dismiss = dismiss
         self.singleStep = singleStep
         self._step = State(initialValue: startAt)
+        let current = controller.preferences.model.provider
+        self._selectedProvider = State(initialValue: current == .offlineRehearsal ? .openAIResponses : current)
     }
 
     var body: some View {
@@ -204,12 +207,12 @@ struct OnboardingView: View {
                     permissionChip(.microphone, symbol: "mic")
                 }
             case .apiKey:
-                let connected = KeySource.load() != nil
+                let connected = isProviderReady
                 VStack(spacing: 10) {
                     Image(systemName: connected ? "checkmark" : "key.horizontal")
                         .font(.system(size: 30, weight: .regular))
                         .contentTransition(.symbolEffect(.replace))
-                    Text(connected ? "Model connected" : "OpenAI API key").font(.system(size: 13, weight: .medium))
+                    Text(connected ? "Model connected" : "\(selectedProvider.shortName) model").font(.system(size: 13, weight: .medium))
                 }
                 .foregroundStyle(.white)
                 .frame(width: 180, height: 120)
@@ -393,7 +396,10 @@ struct OnboardingView: View {
             }
             return "Open Settings for screen access and Accessibility. Allow the microphone here."
         case .apiKey:
-            return "Paste an API key from your OpenAI account."
+            if selectedProvider == .customCompatible {
+                return "Connect Ollama, LM Studio, vLLM, or any OpenAI-compatible server."
+            }
+            return "Paste an API key from your \(selectedProvider.shortName) account, or choose another provider."
         case .shortcut:
             if let candidate, let app = candidate.systemConflict { return "That one is already used for \(app). Try another." }
             if !recording, shortcut?.registrationFailed == true { return "Another app already uses \(keys). Pick a different shortcut." }
@@ -427,16 +433,21 @@ struct OnboardingView: View {
                 }
             }
         case .apiKey:
-            VStack(spacing: 12) {
-                APIKeyPanel(onConnected: { tick &+= 1 })
+            VStack(spacing: 10) {
+                APIKeyPanel(
+                    initialProvider: selectedProvider,
+                    initialModelID: controller.preferences.model.provider == selectedProvider ? controller.preferences.model.modelID : nil,
+                    initialEndpointURL: controller.preferences.model.provider == selectedProvider ? controller.preferences.model.endpointURL : nil,
+                    onProviderChanged: { next in selectedProvider = next; tick &+= 1 },
+                    onConnected: { tick &+= 1 }
+                )
                 // What happens with your data and money, said plainly before anything is sent.
-                Label("Your screenshots and voice go to OpenAI to run the model. It's billed to your OpenAI account; set a spending limit in Settings.",
-                      systemImage: "info.circle")
+                Label(providerDisclosure, systemImage: "info.circle")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: 430)
+                    .frame(maxWidth: 440)
                     .fixedSize(horizontal: false, vertical: true)
-                if KeySource.load() != nil {
+                if isProviderReady {
                     if singleStep {
                         prominent("Done") { finish() }
                     } else {
@@ -493,11 +504,32 @@ struct OnboardingView: View {
         .buttonStyle(OnboardingSecondaryStyle())
     }
 
+    private var isProviderReady: Bool {
+        if selectedProvider == .customCompatible {
+            return controller.preferences.model.provider == .customCompatible
+                && !controller.preferences.model.modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return KeySource.loadProvider(selectedProvider) != nil
+    }
+
+    private var providerDisclosure: String {
+        switch selectedProvider {
+        case .openAIResponses:
+            return "Your screenshots and voice go to OpenAI to run the model. It's billed to your OpenAI account; set a spending limit in Settings."
+        case .customCompatible:
+            return "Screenshots go only to the server URL you enter. On localhost, frames and voice stay on this Mac with zero API spend."
+        case .anthropic, .gemini, .openRouter:
+            return "Your screenshots go to \(selectedProvider.shortName) to run the model. Voice stays on this Mac by default; set a spending limit in Settings."
+        case .offlineRehearsal:
+            return "Offline practice runs locally with zero network requests."
+        }
+    }
+
     private var secondaryTitle: String? {
         switch step {
         case .welcome, .finish: return nil
         case .permissions: return nil
-        case .apiKey: return singleStep || KeySource.load() != nil ? nil : "Later"
+        case .apiKey: return singleStep || isProviderReady ? nil : "Later"
         case .shortcut: return nil
         case .voice: return controller.voiceState == .listening ? nil : "Continue without voice"
         case .practice: return taskDone ? nil : "Skip"

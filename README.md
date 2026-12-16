@@ -18,23 +18,38 @@ A native macOS screen companion you can talk to. Ask a question and it points th
 
 ## About
 
-Computah Live is an open-source attempt at recreating the idea behind OpenAI's Skydive using only the public OpenAI API.
+Computah Live is an open-source macOS screen companion built on standard public model APIs and a native background input driver:
 
-This isn't a reverse engineering of Skydive, and it doesn't use any of its code, assets, or model. Skydive runs on its own dedicated model built on GPT-6.1 Terra and is noticeably faster. Computah Live approximates that loop with off-the-shelf APIs and a native macOS driver:
-
-- **Voice:** `gpt-live-transcribe` streams speech to text over WebSockets (with an optional `gpt-realtime-2.1` native audio mode).
-- **Vision and planning:** `gpt-6.1-terra` receives screenshots of the active display along with a map of your displays and windows, then decides whether to annotate the screen or take action.
+- **Voice:** `gpt-live-transcribe` streams speech to text over WebSockets (with an optional `gpt-realtime-2.1` native audio mode), or **Apple On-Device** transcription runs locally on your Mac with any model provider and no OpenAI key.
+- **Vision and planning:** defaults to OpenAI `gpt-6.1-terra` with a single OpenAI API key, and also supports **Anthropic Claude**, **Google Gemini**, **OpenRouter**, and **local OpenAI-compatible servers** (Ollama, LM Studio, vLLM) in onboarding and Settings.
 - **Execution:** [`computah`](https://github.com/kaanarici/computah), a Rust computer-use driver, carries out clicks, typing, scrolling, and keystrokes.
 
-End-to-end latency from finishing a sentence to the first on-screen action is around two seconds, most of which is waiting on the API.
+End-to-end latency from finishing a sentence to the first on-screen action is around two seconds with OpenAI's default setup, most of which is waiting on the API.
 
-## Powered by `computah`
+## Models and providers
+
+Computah Live works out of the box with a single OpenAI API key, and lets you switch providers anytime in **Settings → Provider** or **API Key…**:
+
+| Provider | Transport & streaming | Mid-turn follow-ups | Voice default | Key required |
+|---|---|---|---|---|
+| **OpenAI (default)** (`gpt-6.1-terra`) | Persistent Responses WebSocket with screen preloading | Native `response.steer` mid-turn | `gpt-live-transcribe` (or On-Device / `gpt-realtime-2.1`) | OpenAI API key |
+| **Anthropic** (`claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-opus-5-5`) | Streaming Messages API over HTTPS | Cancels in-flight stream and replans with latest screen | Apple On-Device (or `gpt-live-transcribe` with an OpenAI key) | Anthropic API key |
+| **Google Gemini** (`gemini-3.8-flash`, `gemini-4-carbon`, `gemini-4-neon`) | Streaming Gemini API over HTTPS | Cancels in-flight stream and replans with latest screen | Apple On-Device (or `gpt-live-transcribe` with an OpenAI key) | Gemini API key |
+| **OpenRouter** (`anthropic/claude-sonnet-5.5`, `google/gemini-3.8-flash`, …) | Streaming Chat Completions over HTTPS | Cancels in-flight stream and replans with latest screen | Apple On-Device (or `gpt-live-transcribe` with an OpenAI key) | OpenRouter API key |
+| **Local / Compatible** (Ollama, LM Studio, vLLM) | Streaming Chat Completions over HTTP/HTTPS (bypasses proxy on loopback) | Cancels in-flight stream and replans with latest screen | Apple On-Device | None on localhost (optional) |
+
+All providers share the same visual overlay (live-streamed ink, frost spotlights, pressed-well confirmations, and native Liquid Glass widgets) and the same `computah` safety boundaries.
+
+## Controls and guardrails
 
 Instead of hijacking your cursor and warping it across the screen, Computah Live delegates actions to [`computah`](https://github.com/kaanarici/computah) (bundled in `driver/`). `computah` talks to macOS apps directly through Accessibility, so your real mouse stays yours while it works in the background. It only briefly takes focus for system surfaces like Spotlight.
 
-`computah` also enforces a few guardrails on its own:
+Built-in controls and guardrails:
 
 - **Hard-blocked targets:** password managers, password fields, login screens, and system security prompts are refused by the driver no matter what the model asks for.
+- **Confirmation on risky clicks and shortcuts:** destructive or external clicks (send, delete, purchase, publish) and shortcuts that quit an app (`⌘Q`), close a window or tab (`⌘W`), delete/empty Trash (`⌘⌫`, `⇧⌘⌫`), or send mail (`⇧⌘D`) pause for approval before running.
+- **Guide-only mode:** flip **Guide only** in Settings or the composer menu to draw, circle, spotlight, label, and show widgets while blocking every click, scroll, and keystroke.
+- **Per-app notes:** add short preferences per app in **Settings → App notes** (for example, a sign-off for Mail). Notes are sent only when that app is visible or targeted and never weaken confirmations.
 - **Stale-context checks:** if a window moves or changes after the last screenshot, the action is rejected instead of clicking the wrong spot.
 - **Instant override:** touch your mouse or keyboard to pause, or press `Esc` to stop immediately.
 
@@ -44,11 +59,11 @@ Instead of hijacking your cursor and warping it across the screen, Computah Live
 
 Unzip the download and move ComputahLive.app to Applications. The driver is included. This first release is ad-hoc signed and hasn’t been notarized by Apple, so macOS may block it on first launch. Read the [installation notes and checksum instructions](https://github.com/kaanarici/computah-live/releases/tag/v0.1.0) before opening it.
 
-Live mode uses your OpenAI API key. You can try practice mode offline without a key.
+Live mode defaults to your OpenAI API key, and also works with Anthropic, Gemini, OpenRouter, or a local model server. You can try practice mode offline without a key.
 
 ### Build from source
 
-Requires **macOS 26+**, **Xcode 26**, **Rust**, and an **OpenAI API key**.
+Requires **macOS 26+**, **Xcode 26**, **Rust**, and an API key for your chosen provider (or a local OpenAI-compatible server).
 
 ```bash
 git clone https://github.com/kaanarici/computah-live.git
@@ -63,11 +78,11 @@ No API key handy? Skip the key step to run in **practice mode**, which plays a s
 
 ## Privacy and cost
 
-While a session is active, Computah Live sends OpenAI a screenshot of the target display, a list of open windows and displays, and your spoken or typed request (plus microphone audio when voice is enabled). Nothing else leaves your Mac, and there is no analytics or telemetry.
+While a session is active, Computah Live sends your chosen model provider a screenshot of the target display, a list of open windows and displays, any matching per-app notes you configured, and your spoken or typed request (plus microphone audio when OpenAI voice transcription is selected; Apple On-Device voice stays on your Mac). With a local server on `localhost`, frames and voice stay on your Mac. Nothing else leaves your Mac, and there is no analytics or telemetry.
 
-Local logs at `~/Library/Logs/ComputahLive/live.log` record timings and status codes only, never prompts or screenshots.
+API keys are stored only on your Mac with owner-only file permissions (`0600`) and are scrubbed from error messages. Local logs at `~/Library/Logs/ComputahLive/live.log` record timings and status codes only, never prompts, screenshots, or keys.
 
-You pay OpenAI directly through your own API key. Short 1 to 2 step tasks typically cost $0.01 to $0.03, and a built-in spend cap ($30 by default, configurable in Settings) stops requests once reached.
+You pay your model provider directly through your own API key (or `$0` with a local model). Short 1 to 2 step tasks typically cost $0.01 to $0.03 on OpenAI's default model, and a built-in spend cap ($30 by default, configurable in Settings) stops requests once reached.
 
 ## Troubleshooting
 

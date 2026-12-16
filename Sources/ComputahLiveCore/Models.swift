@@ -597,16 +597,122 @@ public enum ModelSpeedTier: String, Codable, Sendable, CaseIterable, Identifiabl
 public enum ModelProviderKind: String, Codable, Sendable, CaseIterable, Identifiable {
     case offlineRehearsal
     case openAIResponses
+    case anthropic
+    case gemini
+    case openRouter
     case customCompatible
 
     public var id: String { rawValue }
 
+    /// Live providers shown in onboarding and Settings.
+    public static let configurableLiveProviders: [ModelProviderKind] = [
+        .openAIResponses,
+        .anthropic,
+        .gemini,
+        .openRouter,
+        .customCompatible
+    ]
+
+    public var shortName: String {
+        switch self {
+        case .offlineRehearsal: return "Practice"
+        case .openAIResponses: return "OpenAI"
+        case .anthropic: return "Anthropic"
+        case .gemini: return "Gemini"
+        case .openRouter: return "OpenRouter"
+        case .customCompatible: return "Local / Compatible"
+        }
+    }
+
     public var displayName: String {
         switch self {
-        case .offlineRehearsal: return "Offline Rehearsal"
-        case .openAIResponses: return "OpenAI Responses WebSocket (Terra)"
-        case .customCompatible: return "Custom Responses WebSocket"
+        case .offlineRehearsal: return "Offline Practice"
+        case .openAIResponses: return "OpenAI (Default)"
+        case .anthropic: return "Anthropic (Claude)"
+        case .gemini: return "Google Gemini"
+        case .openRouter: return "OpenRouter"
+        case .customCompatible: return "Local / OpenAI-Compatible"
         }
+    }
+
+    public var defaultModelID: String {
+        switch self {
+        case .offlineRehearsal: return "gpt-6.1-terra (rehearsal)"
+        case .openAIResponses: return "gpt-6.1-terra"
+        case .anthropic: return "claude-sonnet-5-5"
+        case .gemini: return "gemini-3.8-flash"
+        case .openRouter: return "anthropic/claude-sonnet-5.5"
+        case .customCompatible: return ""
+        }
+    }
+
+    public var suggestedModelIDs: [String] {
+        switch self {
+        case .offlineRehearsal:
+            return ["gpt-6.1-terra (rehearsal)"]
+        case .openAIResponses:
+            return ["gpt-6.1-terra"]
+        case .anthropic:
+            return ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5"]
+        case .gemini:
+            return ["gemini-3.8-flash", "gemini-4-carbon", "gemini-4-neon"]
+        case .openRouter:
+            return [
+                "anthropic/claude-sonnet-5.5",
+                "anthropic/claude-haiku-5.5",
+                "google/gemini-3.8-flash",
+                "openai/gpt-6.1-terra"
+            ]
+        case .customCompatible:
+            return []
+        }
+    }
+
+    public var defaultEndpointURL: String {
+        switch self {
+        case .offlineRehearsal: return "local://rehearsal"
+        case .openAIResponses: return "wss://api.openai.com/v1/responses"
+        case .anthropic: return "https://api.anthropic.com/v1/messages"
+        case .gemini: return "https://generativelanguage.googleapis.com/v1beta/models"
+        case .openRouter: return "https://openrouter.ai/api/v1/chat/completions"
+        case .customCompatible: return "http://127.0.0.1:11434/v1/chat/completions"
+        }
+    }
+
+    public var apiKeyPageURL: URL? {
+        switch self {
+        case .openAIResponses: return URL(string: "https://platform.openai.com/api-keys")
+        case .anthropic: return URL(string: "https://console.anthropic.com/settings/keys")
+        case .gemini: return URL(string: "https://aistudio.google.com/apikey")
+        case .openRouter: return URL(string: "https://openrouter.ai/keys")
+        case .offlineRehearsal, .customCompatible: return nil
+        }
+    }
+
+    public var envVarName: String? {
+        switch self {
+        case .offlineRehearsal: return nil
+        case .openAIResponses: return "OPENAI_API_KEY"
+        case .anthropic: return "ANTHROPIC_API_KEY"
+        case .gemini: return "GEMINI_API_KEY"
+        case .openRouter: return "OPENROUTER_API_KEY"
+        case .customCompatible: return "COMPUTAH_COMPATIBLE_API_KEY"
+        }
+    }
+
+    public var requiresAPIKey: Bool {
+        switch self {
+        case .offlineRehearsal, .customCompatible: return false
+        case .openAIResponses, .anthropic, .gemini, .openRouter: return true
+        }
+    }
+
+    public var usesPersistentWebSocket: Bool {
+        self == .openAIResponses
+    }
+
+    public var supportsNativeAudio: Bool {
+        self == .openAIResponses
     }
 
     public var capabilityDisclosure: String {
@@ -614,10 +720,26 @@ public enum ModelProviderKind: String, Codable, Sendable, CaseIterable, Identifi
         case .offlineRehearsal:
             return "100% local deterministic script & steering engine. Zero network traffic, zero spend."
         case .openAIResponses:
-            return "Persistent Responses WebSocket actor (gpt-6.1-terra / no reasoning / Fast tier). Streams custom function tool calls and mid-turn response.steer updates with screen frames and changed-region crops. No speech output."
+            return "Persistent Responses WebSocket (gpt-6.1-terra, Fast tier) with screen preloading, native mid-turn steering, and GPT-Live-Transcribe voice."
+        case .anthropic:
+            return "Streaming Messages API over HTTPS with full vision and tool streaming. Uses On-Device voice by default; follow-ups steer the next step."
+        case .gemini:
+            return "Streaming Gemini API over HTTPS with vision and tool calling. Uses On-Device voice by default; follow-ups steer the next step."
+        case .openRouter:
+            return "Streaming Chat Completions via OpenRouter with vision and tool calling. Uses On-Device voice by default; follow-ups steer the next step."
         case .customCompatible:
-            return "Any OpenAI Responses WebSocket-compatible server or local model endpoint."
+            return "Any OpenAI-compatible Chat Completions server (Ollama, LM Studio, vLLM, or custom). No API key needed for localhost; frames stay local on loopback."
         }
+    }
+
+    public static func isLocalEndpoint(_ urlString: String) -> Bool {
+        guard let url = URL(string: urlString), let host = url.host?.lowercased() else { return false }
+        return host == "localhost"
+            || host == "127.0.0.1"
+            || host == "::1"
+            || host == "[::1]"
+            || host == "0.0.0.0"
+            || host.hasPrefix("127.")
     }
 }
 
@@ -698,7 +820,68 @@ public struct ModelConfiguration: Equatable, Codable, Sendable {
         allowNetworkTransmission: false
     )
 
-    public var isRealtime: Bool { endpointURL.contains("/v1/realtime") }
+    public var isRealtime: Bool { provider == .openAIResponses && endpointURL.contains("/v1/realtime") }
+    public var isLocalEndpoint: Bool { ModelProviderKind.isLocalEndpoint(endpointURL) }
+    public var requiresAPIKey: Bool { provider.requiresAPIKey }
+
+    public static let defaultAnthropic = ModelConfiguration(
+        provider: .anthropic,
+        modelID: ModelProviderKind.anthropic.defaultModelID,
+        reasoningEffort: .none,
+        speedTier: .default,
+        endpointURL: ModelProviderKind.anthropic.defaultEndpointURL,
+        streamID: "main",
+        promptCacheKey: "computah-live-anthropic-v1",
+        imageMaxSide: 1024,
+        allowNetworkTransmission: false
+    )
+
+    public static let defaultGemini = ModelConfiguration(
+        provider: .gemini,
+        modelID: ModelProviderKind.gemini.defaultModelID,
+        reasoningEffort: .none,
+        speedTier: .default,
+        endpointURL: ModelProviderKind.gemini.defaultEndpointURL,
+        streamID: "main",
+        promptCacheKey: "computah-live-gemini-v1",
+        imageMaxSide: 1024,
+        allowNetworkTransmission: false
+    )
+
+    public static let defaultOpenRouter = ModelConfiguration(
+        provider: .openRouter,
+        modelID: ModelProviderKind.openRouter.defaultModelID,
+        reasoningEffort: .none,
+        speedTier: .default,
+        endpointURL: ModelProviderKind.openRouter.defaultEndpointURL,
+        streamID: "main",
+        promptCacheKey: "computah-live-openrouter-v1",
+        imageMaxSide: 1024,
+        allowNetworkTransmission: false
+    )
+
+    public static let defaultLocalCompatible = ModelConfiguration(
+        provider: .customCompatible,
+        modelID: ModelProviderKind.customCompatible.defaultModelID,
+        reasoningEffort: .none,
+        speedTier: .default,
+        endpointURL: ModelProviderKind.customCompatible.defaultEndpointURL,
+        streamID: "main",
+        promptCacheKey: "computah-live-local-v1",
+        imageMaxSide: 1024,
+        allowNetworkTransmission: false
+    )
+
+    public static func defaultConfiguration(for provider: ModelProviderKind) -> ModelConfiguration {
+        switch provider {
+        case .offlineRehearsal: return .defaultOfflineRehearsal
+        case .openAIResponses: return .preferredTerraFast
+        case .anthropic: return .defaultAnthropic
+        case .gemini: return .defaultGemini
+        case .openRouter: return .defaultOpenRouter
+        case .customCompatible: return .defaultLocalCompatible
+        }
+    }
 
     public static let defaultOfflineRehearsal = ModelConfiguration(
         provider: .offlineRehearsal,
@@ -747,6 +930,8 @@ public struct CompanionPreferences: Equatable, Codable, Sendable {
     public var wakeWordEnabled: Bool = false
     public var wakeWords: [String] = ["computer"]
     public var wakeWordSensitivity: WakeWordSensitivity = .balanced
+    /// Include user-authored per-app instructions when that app is active or visible on screen.
+    public var appNotesEnabled: Bool = true
 
     public init() {}
 }

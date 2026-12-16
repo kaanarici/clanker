@@ -372,9 +372,9 @@ extension LiveCompanionController {
               !audioPipeline.meter.isSpeaking,
               !isSessionRunning,
               !hasWaitingConfirm,
-              let adapter = modelAdapter as? OpenAIResponsesWebSocketAdapter,
+              let adapter = modelAdapter as? LiveModelLifecycle,
               !adapter.isBusy,
-              preferences.model.allowNetworkTransmission || helperTransportFactory != nil else { return }
+              preferences.model.allowNetworkTransmission || helperTransportFactory != nil || helperHTTPTransportFactory != nil else { return }
         let reports = pendingHelperReports
         pendingHelperReports.removeAll()
         let note = "Helper update (summarize briefly for the user if helpful, or leave quiet if already visible):\n"
@@ -408,7 +408,7 @@ internal final class HelperSessionRunner {
     let taskText: String
     let color: AgentColor
     private weak var controller: LiveCompanionController?
-    private var adapter: OpenAIResponsesWebSocketAdapter?
+    private var adapter: LiveModelLifecycle?
     private var runTask: Task<Void, Never>?
     private var helperLeases: [String] = []
     private var cancelled = false
@@ -429,18 +429,31 @@ internal final class HelperSessionRunner {
             + "\nAll drawings, frost spotlights, and labels you create are tinted \(color.rawValue)."
             + "\nFinish concisely and stop calling tools once your sub-task is done."
 
-        let transport = controller.helperTransportFactory?()
         let config = controller.preferences.model.modelID.contains("realtime")
             ? ModelConfiguration.preferredTerraFast
             : controller.preferences.model
-        let adapter = OpenAIResponsesWebSocketAdapter(
-            configuration: config,
-            runtimeAPIKey: controller.runtimeAPIKey,
-            transport: transport,
-            instructions: helperInstructions,
-            allowHelpers: false
-        )
-        adapter.budget = controller.budget
+        let adapter: LiveModelLifecycle
+        if config.provider == .openAIResponses || config.provider == .offlineRehearsal {
+            let wsAdapter = OpenAIResponsesWebSocketAdapter(
+                configuration: config,
+                runtimeAPIKey: controller.runtimeAPIKey,
+                transport: controller.helperTransportFactory?(),
+                instructions: helperInstructions,
+                allowHelpers: false
+            )
+            wsAdapter.budget = controller.budget
+            adapter = wsAdapter
+        } else {
+            let httpAdapter = HTTPStreamingModelAdapter(
+                configuration: config,
+                runtimeAPIKey: controller.runtimeAPIKey,
+                transport: controller.helperHTTPTransportFactory?(),
+                instructions: helperInstructions,
+                allowHelpers: false
+            )
+            httpAdapter.budget = controller.budget
+            adapter = httpAdapter
+        }
         self.adapter = adapter
 
         adapter.onTaskFinished = { [weak self] in
@@ -459,7 +472,7 @@ internal final class HelperSessionRunner {
 
         runTask = Task { @MainActor [weak self] in
             guard let self, let controller = self.controller else { return }
-            guard controller.preferences.model.allowNetworkTransmission || controller.helperTransportFactory != nil else {
+            guard controller.preferences.model.allowNetworkTransmission || controller.helperTransportFactory != nil || controller.helperHTTPTransportFactory != nil else {
                 // Offline practice mode: move shard cleanly onto the practice window and stay active until stopped.
                 let bounds = controller.targetWindowBoundsCG
                 let pt = CGPoint(x: bounds.midX + 90, y: bounds.midY - 30)
@@ -475,7 +488,9 @@ internal final class HelperSessionRunner {
                         await self?.handleHelperUpdate(update)
                     }
                 }
-                try await adapter.ensureConnected()
+                if let wsAdapter = adapter as? OpenAIResponsesWebSocketAdapter {
+                    try await wsAdapter.ensureConnected()
+                }
                 guard !self.cancelled else { return }
                 controller.updateHelperState(id: self.id, phase: .thinking)
                 let obs = controller.coordinator.latestObservation ?? controller.publishFreshFixtureObservation()
@@ -719,7 +734,7 @@ internal final class HelperSessionRunner {
         controller.renderSnapshot = controller.overlayEngine.tick(reduceMotion: reduceMotion)
     }
 
-    private func acknowledge(_ adapter: OpenAIResponsesWebSocketAdapter, callID: String, json: String) async {
+    private func acknowledge(_ adapter: LiveModelLifecycle, callID: String, json: String) async {
         guard let controller else { return }
         let obs = controller.coordinator.latestObservation ?? controller.publishFreshFixtureObservation()
         await adapter.submitToolOutput(
