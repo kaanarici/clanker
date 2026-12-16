@@ -694,26 +694,6 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         public let message: String
     }
 
-    /// The turn a tool call belongs to: steering revision, display generation, connection and screenshot.
-    struct TurnContext {
-        var rev: UInt64 = 0
-        var dispGen: UInt64 = 0
-        var ns: UInt64 = 1
-        var obs: Observation?
-    }
-
-    struct OpenCall {
-        let callID: String
-        let tool: TerraToolName
-        let responseID: String
-        let ctx: TurnContext
-        var kind: CommandKind
-        var args = ""
-        var emittedPoints = 0
-        var emittedText = 0
-        var emittedStrokes = 0
-    }
-
     /// One response's function calls. Their outputs go back together in one `response.create`.
     struct Batch {
         var callIDs: [String] = []
@@ -891,7 +871,6 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     private var isConnected = false
     private var isWarmedUp = false
     private var receiveTask: Task<Void, Never>?
-    private var nextSeq: UInt64 = 1
 
     public private(set) var previousResponseID: String?
     public private(set) var activeResponseID: String?
@@ -911,7 +890,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     private var unansweredCallIDs: Set<String> = []
     /// Set by Stop: drop the rest of the current reply and send nothing back until the next task.
     private var stoppedByUser = false
-    private var openCalls: [String: OpenCall] = [:]
+    private var stream = ToolCallStream()
 
     /// `generate: false` requests sent and not created yet, oldest first, with the frame each one carries.
     private var pendingPreloads: [UInt64?] = []
@@ -1444,7 +1423,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             isWarmedUp = false
             activeResponseID = nil
             previousResponseID = nil
-            openCalls.removeAll()
+            stream.reset()
             batches.removeAll()
             queuedUserItems.removeAll()
             awaitingResponse = false
@@ -1628,126 +1607,26 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
 
     // MARK: - Tool Call Streaming
 
-    private func update(_ call: OpenCall, _ op: CommandUpdateOp, id: String? = nil, kind: CommandKind? = nil,
-                        payload: CommandPayload = CommandPayload(), acknowledges: Bool = true) -> CommandUpdate {
-        var payload = payload
-        payload.toolCallID = acknowledges ? call.callID : nil
-        return CommandUpdate(
-            connectionNamespace: call.ctx.ns,
-            sequenceID: takeSeqLocked(),
-            commandID: id ?? call.callID,
-            op: op,
-            kind: kind ?? call.kind,
-            sourceFrameID: call.ctx.obs?.frameID ?? 0,
-            inputVideoCaptureNTPMilliseconds: call.ctx.obs?.captureNTPMS ?? LiveClock.ntpMilliseconds(),
-            steeringRevision: call.ctx.rev,
-            displayGeneration: call.ctx.dispGen,
-            payload: payload
-        )
-    }
-
     private func beginCall(itemID: String, callID: String, tool: TerraToolName) -> [CommandUpdate] {
         lock.withLock {
             unansweredCallIDs.insert(callID)
             if stoppedByUser { return [] }
-            let call = OpenCall(callID: callID, tool: tool, responseID: activeResponseID ?? "", ctx: active, kind: tool.commandKind)
-            openCalls[itemID] = call
             onToolCallStarted?()
-            // Only tools with a live preview (pointer target, typed text) announce themselves early.
-            guard [.move, .click, .drag, .scroll, .type].contains(tool) else { return [] }
-            return [update(call, .begin, payload: CommandPayload(beginsTyping: tool == .type))]
+            return stream.begin(itemID: itemID, callID: callID, tool: tool, responseID: activeResponseID ?? "", context: active)
         }
     }
 
-    /// Streams visible progress: pointer targets, typed text, and each ink stroke as soon as it is complete.
     private func ingestDelta(itemID: String, delta: String) -> [CommandUpdate] {
-        lock.withLock {
-            guard var call = openCalls[itemID] else { return [] }
-            call.args += delta
-            defer { openCalls[itemID] = call }
-            switch call.tool {
-            case .ink:
-                return newStrokes(&call, PartialToolArgumentExtractor.extractCompletedObjects(named: "strokes", from: call.args))
-            case .move, .click, .drag, .scroll:
-                guard call.emittedPoints == 0,
-                      let x = PartialToolArgumentExtractor.extractNumber(named: "x", from: call.args),
-                      let y = PartialToolArgumentExtractor.extractNumber(named: "y", from: call.args)
-                else { return [] }
-                call.emittedPoints = 1
-                return [update(call, .delta, payload: CommandPayload(points: [CGPoint(x: x, y: y)]))]
-            case .type:
-                guard let text = PartialToolArgumentExtractor.extractPartialString(named: "text", from: call.args),
-                      text.value.count > call.emittedText
-                else { return [] }
-                let fresh = String(text.value.dropFirst(call.emittedText))
-                call.emittedText = text.value.count
-                return [update(call, .delta, payload: CommandPayload(text: fresh, beginsTyping: true))]
-            case .showWidget:
-                // Stream the glass card + each completed native SwiftUI block as it arrives — never raw HTML/JSON.
-                let titleField = PartialToolArgumentExtractor.extractPartialString(named: "title", from: call.args)
-                let title = titleField?.isComplete == true ? titleField?.value : nil
-                let rawBlocks = PartialToolArgumentExtractor.extractCompletedObjects(named: "blocks", from: call.args)
-                let parsedBlocks = rawBlocks.compactMap(WidgetBlock.decode(from:))
-                let positioned = call.args.contains("\"blocks\"") || call.args.contains("\"html\"")
-                let hasNewTitle = call.emittedPoints == 0 && positioned && (title?.isEmpty == false)
-                let hasNewBlocks = parsedBlocks.count > call.emittedStrokes
-                guard hasNewTitle || hasNewBlocks else { return [] }
-                let x = PartialToolArgumentExtractor.extractNumber(named: "x", from: call.args)
-                let y = PartialToolArgumentExtractor.extractNumber(named: "y", from: call.args)
-                call.emittedPoints = 1
-                call.emittedStrokes = parsedBlocks.count
-                var p = CommandPayload(points: (x != nil && y != nil) ? [CGPoint(x: x!, y: y!)] : [CGPoint(x: 0.5, y: 0.5)])
-                p.widgetTitle = title
-                if !parsedBlocks.isEmpty { p.widgetBlocks = parsedBlocks }
-                // A nested control id is never a panel identity.
-                let header = call.args.components(separatedBy: "\"blocks\"")[0].components(separatedBy: "\"html\"")[0]
-                if let id = PartialToolArgumentExtractor.extractPartialString(named: "id", from: header), id.isComplete {
-                    p.drawingID = id.value.isEmpty ? nil : id.value
-                }
-                if let w = PartialToolArgumentExtractor.extractNumber(named: "width", from: call.args),
-                   let h = PartialToolArgumentExtractor.extractNumber(named: "height", from: call.args) {
-                    p.widgetSize = CGSize(width: w, height: h)
-                }
-                return [update(call, .delta, payload: p)]
-            default:
-                return []
-            }
-        }
-    }
-
-    /// One ready command per not-yet-emitted stroke. Strokes don't answer the call; the call's own ready does.
-    private func newStrokes(_ call: inout OpenCall, _ strokes: [[String: Any]]) -> [CommandUpdate] {
-        guard strokes.count > call.emittedStrokes else { return [] }
-        let fresh = strokes[call.emittedStrokes...].enumerated().map { offset, stroke -> CommandUpdate in
-            let shape = (stroke["shape"] as? String)?.lowercased()
-            let points = ((stroke["points"] as? [[NSNumber]]) ?? []).compactMap {
-                $0.count >= 2 ? CGPoint(x: $0[0].doubleValue, y: $0[1].doubleValue) : nil
-            }
-            var style = Self.inkStyle(color: stroke["color"] as? String)
-            if let w = (stroke["width"] as? NSNumber)?.doubleValue, w > 0 { style.strokeWidth = CGFloat(min(40, max(1, w))) }
-            var p = CommandPayload(points: points, inkKind: Self.inkPrimitive(shape), inkStyle: style)
-            p.highlighter = shape == "highlight"
-            p.drawingID = (stroke["id"] as? String)?.trimmingCharacters(in: .whitespaces).nilIfEmpty
-            p.requestedColorHex = stroke["color"] as? String
-            // Style is for labels and fill for rects and circles; anything else ignores them.
-            p.labelStyle = shape == "label" ? (stroke["style"] as? String).flatMap(LabelStyle.init(rawValue:)) : nil
-            p.fillHex = shape == "rect" || shape == "circle" ? (stroke["fill"] as? String).flatMap { $0.hasPrefix("#") ? $0 : nil } : nil
-            p.labelText = stroke["text"] as? String
-            p.labelFontSize = (stroke["size"] as? NSNumber).map { CGFloat(min(160, max(9, $0.doubleValue))) }
-            return update(call, .ready, id: "\(call.callID)/\(call.emittedStrokes + offset)", kind: Self.inkCommandKind(shape),
-                          payload: p, acknowledges: false)
-        }
-        call.emittedStrokes = strokes.count
-        return fresh
+        lock.withLock { stream.ingest(itemID: itemID, delta: delta) }
     }
 
     private func finishCall(itemID: String, arguments: String) -> [CommandUpdate] {
         lock.withLock { () -> [CommandUpdate] in
-            guard var call = openCalls.removeValue(forKey: itemID) else { return [] }
+            guard let call = stream.take(itemID) else { return [] }
             onToolCallReady?(call.tool.rawValue)
             guard let data = arguments.data(using: .utf8),
                   let args = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { return [update(call, .cancelled)] }
+            else { return [stream.update(call, .cancelled)] }
             if let i = batches.firstIndex(where: { $0.responseID == call.responseID }) {
                 batches[i].batch.callIDs.append(call.callID)
                 batches[i].batch.tools[call.callID] = call.tool
@@ -1755,110 +1634,12 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
                 batches.append((call.responseID, Batch(callIDs: [call.callID], tools: [call.callID: call.tool])))
             }
 
-            func num(_ key: String) -> Double? { (args[key] as? NSNumber)?.doubleValue }
-            func str(_ key: String) -> String? {
-                guard let s = (args[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
-                return s
-            }
-            func point(_ xKey: String, _ yKey: String) -> CGPoint? {
-                guard let x = num(xKey), let y = num(yKey) else { return nil }
-                return CGPoint(x: x, y: y)
-            }
-
-            var kind = call.kind
-            var points = [point("x", "y")].compactMap { $0 }
-            var p = CommandPayload()
-            var strokes: [CommandUpdate] = []
-            switch call.tool {
-            case .move:
-                p.labelText = str("label")
-            case .confirm:
-                p.labelText = str("label")
-                if let w = num("width"), let h = num("height"), w > 0, h > 0, let center = points.first {
-                    p.targetRect = CGRect(x: center.x - w / 2, y: center.y - h / 2, width: w, height: h)
-                }
-            case .click:
-                kind = str("button") == "right" ? .rightClick : ((num("count") ?? 1) >= 2 ? .doubleClick : .click)
-                p.activateTarget = args["focus"] as? Bool ?? false
-            case .drag:
-                points += [point("to_x", "to_y")].compactMap { $0 }
-            case .scroll:
-                p.scrollDirection = str("direction")
-                p.scrollAmount = num("amount")
-            case .type:
-                p.text = args["text"] as? String
-                p.beginsTyping = true
-                p.submitAfterTyping = args["submit"] as? Bool ?? false
-            case .key:
-                p.hotkeyChord = str("keys")
-            case .ink:
-                strokes = newStrokes(&call, (args["strokes"] as? [[String: Any]]) ?? [])
-                points = []
-            case .look:
-                p.targetDisplayID = num("display").flatMap { UInt32(exactly: $0.rounded()) }
-            case .wait:
-                p.durationMS = Int(min(30, max(0, num("seconds") ?? 1)) * 1000)
-            case .open:
-                p.text = str("app")
-            case .clear:
-                p.clearIDs = (args["ids"] as? [String]).map { $0.map { $0.trimmingCharacters(in: .whitespaces) } }
-                p.clearAll = args["all"] as? Bool ?? false
-                p.targetDisplayID = num("display").flatMap { UInt32(exactly: $0.rounded()) }
-            case .status:
-                p.taskTitle = str("title")
-            case .cancelConfirm:
-                break
-            case .showWidget:
-                p.drawingID = str("id")
-                p.widgetTitle = str("title") ?? "Interactive view"
-                let rawBlocks = (args["blocks"] as? [[String: Any]]) ?? []
-                let decodedBlocks = rawBlocks.compactMap(WidgetBlock.decode(from:))
-                if !decodedBlocks.isEmpty { p.widgetBlocks = decodedBlocks }
-                p.widgetHTML = args["html"] as? String ?? ""
-                if let w = num("width"), let h = num("height") {
-                    p.widgetSize = CGSize(width: w, height: h)
-                }
-                // Always send final anchor point even if a building preview already emitted one.
-                call.emittedPoints = 0
-            case .spawnHelper:
-                p.helperName = str("name") ?? "Helper"
-                p.helperTask = str("task") ?? ""
-            case .stopHelper:
-                p.helperID = str("helper_id")
-            case .steerHelper:
-                p.helperName = str("name")
-                p.helperTask = str("text")
-            }
-            p.points = Array(points.dropFirst(call.emittedPoints))
-            return strokes + [update(call, .ready, kind: kind, payload: p)]
+            return stream.finish(call, args: args)
         }
-    }
-
-    private static func inkCommandKind(_ shape: String?) -> CommandKind {
-        switch shape {
-        case "eraser": return .eraseInk
-        case "label": return .label
-        case "circle": return .circle
-        case "frost": return .frost
-        case "highlight": return .polyline
-        default: return .ink
-        }
-    }
-
-    private static func inkPrimitive(_ shape: String?) -> InkPrimitiveKind {
-        if shape == "highlight" { return .polyline }
-        return shape.flatMap(InkPrimitiveKind.init(rawValue:)) ?? .polyline
-    }
-
-    private static func inkStyle(color: String?) -> InkStyle {
-        color.map { InkStyle(colorHex: $0) } ?? InkStyle()
     }
 
     private func cancelOpenCalls(responseID: String?) -> [CommandUpdate] {
-        lock.withLock {
-            let matching = openCalls.filter { responseID == nil || $0.value.responseID == responseID }
-            return matching.keys.compactMap { openCalls.removeValue(forKey: $0) }.map { update($0, .cancelled) }
-        }
+        lock.withLock { stream.cancel(responseID: responseID) }
     }
 
     private func sendJSON(_ obj: [String: Any]) async throws {
@@ -1868,11 +1649,6 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         let data = try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
         guard let str = String(data: data, encoding: .utf8) else { return }
         try await transport.send(text: str)
-    }
-
-    private func takeSeqLocked() -> UInt64 {
-        defer { nextSeq += 1 }
-        return nextSeq
     }
 
     private func emit(_ update: CommandUpdate) {
