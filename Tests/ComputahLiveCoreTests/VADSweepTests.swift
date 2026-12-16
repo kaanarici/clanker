@@ -25,6 +25,7 @@ final class VADSweepTests: XCTestCase {
         p.arguments = ["-r", String(rate), "-o", url.path, "--file-format=WAVE", "--data-format=LEI16@24000", text]
         try p.run()
         p.waitUntilExit()
+        XCTAssertEqual(p.terminationStatus, 0)
         let data = try Data(contentsOf: url)
         guard let range = data.range(of: Data("data".utf8)) else { return [] }
         let pcm = data[(range.upperBound + 4)...]
@@ -42,6 +43,14 @@ final class VADSweepTests: XCTestCase {
         }.count
     }
 
+    private static func isSingleTurn(_ samples: [Float], at ms: Int) -> Bool {
+        ends(samples, endSilenceMS: ms) == 1
+    }
+
+    func testSilenceCannotPassAsASpokenTurn() {
+        XCTAssertFalse(Self.isSingleTurn([], at: VoiceActivityMeter.defaultEndSilenceMS))
+    }
+
     func testSaySweep() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["VAD_SWEEP"] == "1", "set VAD_SWEEP=1 to run the sweep")
         var clips: [(String, [Float])] = []
@@ -49,12 +58,16 @@ final class VADSweepTests: XCTestCase {
             for s in Self.sentences { clips.append(("\(rate) \(s.prefix(32))", try Self.say(s, rate: rate))) }
         }
         var shortestClean: Int?
-        for ms in stride(from: 100, through: 800, by: 20) {
-            let split = clips.filter { Self.ends($0.1, endSilenceMS: ms) > 1 }
-            print("end_silence=\(ms)ms split \(split.count)/\(clips.count)" + (split.isEmpty ? "" : " e.g. \(split[0].0)"))
+        let baseline = VoiceActivityMeter.defaultEndSilenceMS
+        for (clip, samples) in clips {
+            XCTAssertTrue(Self.isSingleTurn(samples, at: baseline), clip)
+        }
+        for ms in stride(from: 100, through: max(800, baseline), by: 20) {
+            let split = clips.filter { !Self.isSingleTurn($0.1, at: ms) }
+            print("end_silence=\(ms)ms invalid \(split.count)/\(clips.count)" + (split.isEmpty ? "" : " e.g. \(split[0].0)"))
             if split.isEmpty && shortestClean == nil { shortestClean = ms }
         }
-        print("VAD sweep: shortest end silence with no split \(shortestClean ?? -1) ms; default \(VoiceActivityMeter.defaultEndSilenceMS) ms")
+        print("VAD sweep: shortest end silence with one turn per clip \(shortestClean ?? -1) ms; default \(VoiceActivityMeter.defaultEndSilenceMS) ms")
         XCTAssertLessThanOrEqual(shortestClean ?? .max, VoiceActivityMeter.defaultEndSilenceMS)
     }
 }

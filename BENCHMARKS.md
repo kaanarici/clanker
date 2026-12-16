@@ -25,3 +25,7 @@ The JSON records the case, ordered effects and nanoseconds spent resolving the r
 The second command emits a JSON report and four offscreen images. A failed check returns a nonzero exit status. It exercises mid-stroke cancellation, display transforms, stale content, interrupted typing, replay after disconnect, overlay state updates and voice detection with a bounded queue. The images check whether rendering succeeded. Inspect them separately for visual quality.
 
 The qualification report includes macOS version, permission flags and display count. Review those details before sharing it. Neither command measures end-to-end model speed or establishes behavior in a real third-party app.
+
+## Does the voice meter hear one complete request?
+
+Run `VAD_SWEEP=1 swift test --filter VADSweepTests` to synthesize seven requests at three speaking rates into temporary files. The configured endpoint must detect exactly one turn per clip. Silence and split sentences both fail. The shortest passing pause is specific to this synthetic voice and cannot predict microphone performance.
