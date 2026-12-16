@@ -733,13 +733,14 @@ public enum ModelProviderKind: String, Codable, Sendable, CaseIterable, Identifi
     }
 
     public static func isLocalEndpoint(_ urlString: String) -> Bool {
-        guard let url = URL(string: urlString), let host = url.host?.lowercased() else { return false }
-        return host == "localhost"
-            || host == "127.0.0.1"
-            || host == "::1"
-            || host == "[::1]"
-            || host == "0.0.0.0"
-            || host.hasPrefix("127.")
+        guard let url = URL(string: urlString), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", let host = url.host?.lowercased() else { return false }
+        if ["localhost", "::1", "[::1]"].contains(host) { return true }
+        let octets = host.split(separator: ".", omittingEmptySubsequences: false)
+        return octets.count == 4 && octets.first == "127" && octets.allSatisfy {
+            guard let value = UInt8($0) else { return false }
+            return String(value) == $0
+        }
     }
 }
 
@@ -910,7 +911,13 @@ public struct CompanionPreferences: Equatable, Codable, Sendable {
     public var rasterSpeedMultiplier: CGFloat = 1.0
     public var voiceCuesEnabled: Bool = true
     public var audioWindowSeconds: Double = 8.0
+    /// The command-line override lasts one launch. Only the user's setting persists.
     public var readOnlyGuidanceOnly: Bool = false
+    public var guideOnlyEnabled = false
+    public var guideOnly: Bool {
+        get { readOnlyGuidanceOnly || guideOnlyEnabled }
+        set { guideOnlyEnabled = newValue }
+    }
     /// Use foreground control (real cursor, active focus, Escape-abort lock) by default during live tasks.
     public var preferForegroundControl: Bool = true
     /// Let screen recordings show our overlays. Terra's screenshots leave them out either way.

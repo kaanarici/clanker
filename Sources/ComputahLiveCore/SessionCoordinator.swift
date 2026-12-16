@@ -637,7 +637,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                 }
 
                 // Read-only guidance mode blocks OS input injection
-                if preferences.readOnlyGuidanceOnly && update.kind.injectsOSInput {
+                if preferences.guideOnly && (update.kind.injectsOSInput || update.kind == .openApp) {
                     telemetry.staleCommandsRejected += 1
                     recordEventLocked("reject", "[\(update.commandID)] blocked by read-only guidance mode")
                     return .rejected(commandID: update.commandID, reason: .readOnlyModeActive)
@@ -894,7 +894,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
         return nil
     }
 
-    private func shouldRequireActionReview(kind: CommandKind, payload: CommandPayload) -> Bool {
+    func shouldRequireActionReview(kind: CommandKind, payload: CommandPayload) -> Bool {
         if payload.requiresReview {
             return true
         }

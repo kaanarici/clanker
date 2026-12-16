@@ -41,6 +41,10 @@ public final class LiveCompanionController: ObservableObject {
         didSet {
             if let preferencesFile, preferences != oldValue { PreferencesStore.save(preferences, to: preferencesFile) }
             coordinator.updatePreferences(preferences)
+            if preferences.guideOnly && !oldValue.guideOnly {
+                // Invalidate approved and queued input before the next guided turn.
+                halt(.stopped, reason: .stopButton)
+            }
             overlayEngine.cursorEngine.setTreatment(preferences.cursorTreatment)
             computahClient?.foregroundPerAction = preferences.preferForegroundControl
             rebuildModelAdapterIfNeeded(oldValue: oldValue.model, newValue: preferences.model)
@@ -203,7 +207,8 @@ public final class LiveCompanionController: ObservableObject {
     /// (and never receive another provider's API key) when Anthropic, Gemini, OpenRouter, or a local model is active.
     internal var openAIAPIKey: String?
     public var effectiveOpenAIAPIKey: String? {
-        preferences.model.provider == .openAIResponses ? runtimeAPIKey : openAIAPIKey
+        guard !preferences.model.isLocalEndpoint else { return nil }
+        return preferences.model.provider == .openAIResponses ? runtimeAPIKey : openAIAPIKey
     }
     /// Injectable HTTP stream transport factory for helper agents on HTTP providers (used by tests).
     public var helperHTTPTransportFactory: (() -> LiveHTTPStreamTransport)?
@@ -288,7 +293,7 @@ public final class LiveCompanionController: ObservableObject {
         self.deicticResolver = DeicticPointerResolver()
         self.activeDriver = fixtureDriver
         self.modelAdapter = modelAdapter ?? Self.makeAdapter(preferences.model, voiceMode: preferences.voiceMode, allowHelpers: preferences.enableHelpers, key: runtimeAPIKey, budget: budget, deltaIntervalMS: deltaIntervalMS)
-        let voiceKey = preferences.model.provider == .openAIResponses ? runtimeAPIKey : self.openAIAPIKey
+        let voiceKey = preferences.model.isLocalEndpoint ? nil : (preferences.model.provider == .openAIResponses ? runtimeAPIKey : self.openAIAPIKey)
         self.transcriber = transcriber ?? Self.makeTranscriber(for: preferences.transcriptionBackend, allowNetwork: preferences.model.allowNetworkTransmission && (voiceKey?.isEmpty == false), key: voiceKey)
         self.renderSnapshot = overlayEngine.tick()
         self.frame = OverlayFrame(renderSnapshot)
@@ -656,8 +661,8 @@ public final class LiveCompanionController: ObservableObject {
                 lines.append(section)
             }
         }
-        if preferences.readOnlyGuidanceOnly {
-            lines.append("Guide-only mode is active: explain, point, circle, spotlight, label, or show widgets only; never click, drag, scroll, type, or press keys.")
+        if preferences.guideOnly {
+            lines.append("Guide-only mode is active: explain, point, circle, spotlight, label, or show widgets only; never open apps, click, drag, scroll, type, or press keys.")
         }
         if let drawings = drawingsSummary() { lines.append(drawings) }
         return lines.joined(separator: "\n")
@@ -1475,6 +1480,7 @@ public final class LiveCompanionController: ObservableObject {
 
     /// Switches provider, model ID, endpoint URL, and key cleanly in place, keeping voice and visuals working.
     public func setProviderConfiguration(_ config: ModelConfiguration, apiKey: String?) {
+        let switchingProvider = config.provider != preferences.model.provider
         let trimmed = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         runtimeAPIKey = trimmed.isEmpty ? nil : trimmed
         if config.provider == .openAIResponses {
@@ -1508,7 +1514,7 @@ public final class LiveCompanionController: ObservableObject {
         isRebuildingAdapterFromSetAPIKey = false
 
         // Keep voice working cleanly across every provider: OpenAI upgrades to GPT-Live-Transcribe;
-        // other providers use Apple On-Device automatically unless an OpenAI key is available.
+        // choose on-device voice when switching away, even with a saved OpenAI key.
         let openAIKey = effectiveOpenAIAPIKey
         if modelCfg.provider == .openAIResponses, !trimmed.isEmpty {
             if preferences.transcriptionBackend == .offlineStub || preferences.transcriptionBackend == .appleOnDevice {
@@ -1517,7 +1523,7 @@ public final class LiveCompanionController: ObservableObject {
                 setTranscriber(Self.makeTranscriber(for: .gptLiveTranscribe, allowNetwork: true, key: trimmed))
             }
         } else if modelCfg.provider != .offlineRehearsal {
-            if (openAIKey ?? "").isEmpty {
+            if switchingProvider || (openAIKey ?? "").isEmpty {
                 if preferences.transcriptionBackend != .appleOnDevice {
                     preferences.transcriptionBackend = .appleOnDevice
                 }
@@ -1697,7 +1703,7 @@ public final class LiveCompanionController: ObservableObject {
         liveSpeechDisplay = text
         speechCleanTask?.cancel()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard preferences.model.allowNetworkTransmission,
+        guard preferences.model.provider == .openAIResponses, preferences.model.allowNetworkTransmission,
               let key = effectiveOpenAIAPIKey, !key.isEmpty,
               trimmed.split(whereSeparator: \.isWhitespace).count >= 3 else { return }
         let summarizer = pillSummarizer
@@ -1716,7 +1722,7 @@ public final class LiveCompanionController: ObservableObject {
         pillSummaryTask?.cancel()
         let immediate = fallback ?? PillSummarizer.localTaskLabel(for: raw)
         taskLabel = immediate
-        guard preferences.model.allowNetworkTransmission,
+        guard preferences.model.provider == .openAIResponses, preferences.model.allowNetworkTransmission,
               let key = effectiveOpenAIAPIKey, !key.isEmpty else { return }
         let expectedRev = coordinator.steeringRevision
         let summarizer = pillSummarizer
@@ -2701,10 +2707,6 @@ public final class LiveCompanionController: ObservableObject {
         proposal: ValidatedActionProposal,
         pointsCG: [CGPoint]
     ) async -> ComputahActionReceipt {
-        guard isLive, let client = computahClient else {
-            let liveObs = coordinator.latestObservation ?? proposal.sourceObservation
-            return await activeDriver.execute(proposal: proposal, liveObservation: liveObs, coordinator: coordinator)
-        }
         let epoch = coordinator.stateEpoch
         let startNS = LiveClock.monotonicNanoseconds()
         func refused(_ code: String, _ message: String) -> ComputahActionReceipt {
@@ -2713,6 +2715,16 @@ public final class LiveCompanionController: ObservableObject {
                 method: proposal.kind.rawValue, elapsedMS: LiveClock.elapsedMilliseconds(since: startNS),
                 refusalCode: code, message: message, effectKind: "refused"
             )
+        }
+        if preferences.guideOnly && (proposal.kind.injectsOSInput || proposal.kind == .openApp) {
+            return refused("guide_only", "Guide only is on. Explain or point instead.")
+        }
+        if coordinator.shouldRequireActionReview(kind: proposal.kind, payload: proposal.payload) {
+            return refused("review_required", "Ask the main assistant to request approval for this action.")
+        }
+        guard isLive, let client = computahClient else {
+            let liveObs = coordinator.latestObservation ?? proposal.sourceObservation
+            return await activeDriver.execute(proposal: proposal, liveObservation: liveObs, coordinator: coordinator)
         }
         do {
             let windows = try await client.listWindows()

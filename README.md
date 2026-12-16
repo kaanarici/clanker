@@ -48,7 +48,7 @@ Built-in controls and guardrails:
 
 - **Hard-blocked targets:** password managers, password fields, login screens, and system security prompts are refused by the driver no matter what the model asks for.
 - **Confirmation on risky clicks and shortcuts:** destructive or external clicks (send, delete, purchase, publish) and shortcuts that quit an app (`⌘Q`), close a window or tab (`⌘W`), delete/empty Trash (`⌘⌫`, `⇧⌘⌫`), or send mail (`⇧⌘D`) pause for approval before running.
-- **Guide-only mode:** flip **Guide only** in Settings or the composer menu to draw, circle, spotlight, label, and show widgets while blocking every click, scroll, and keystroke.
+- **Guide-only mode:** flip **Guide only** in Settings or the composer menu to draw, circle, spotlight, label, and show widgets without opening apps, clicking, scrolling or typing. Turning it on stops pending actions. The setting stays on across launches. The `--read-only` flag applies to one launch.
 - **Per-app notes:** add short preferences per app in **Settings → App notes** (for example, a sign-off for Mail). Notes are sent only when that app is visible or targeted and never weaken confirmations.
 - **Stale-context checks:** if a window moves or changes after the last screenshot, the action is rejected instead of clicking the wrong spot.
 - **Instant override:** touch your mouse or keyboard to pause, or press `Esc` to stop immediately.
@@ -78,7 +78,7 @@ No API key handy? Skip the key step to run in **practice mode**, which plays a s
 
 ## Privacy and cost
 
-While a session is active, Computah Live sends your chosen model provider a screenshot of the target display, a list of open windows and displays, any matching per-app notes you configured, and your spoken or typed request (plus microphone audio when OpenAI voice transcription is selected; Apple On-Device voice stays on your Mac). With a local server on `localhost`, frames and voice stay on your Mac. Nothing else leaves your Mac, and there is no analytics or telemetry.
+While a session is active, Computah Live sends your chosen model provider a screenshot of the target display, a list of open windows and displays, any matching per-app notes you configured, and your spoken or typed request (plus microphone audio when OpenAI voice transcription is selected; Apple On-Device voice stays on your Mac). For loopback endpoints, the app uses on-device voice and sends frames to your local server. Check whether that server forwards requests to a cloud provider. The app has no analytics or telemetry.
 
 API keys are stored only on your Mac with owner-only file permissions (`0600`) and are scrubbed from error messages. Local logs at `~/Library/Logs/ComputahLive/live.log` record timings and status codes only, never prompts, screenshots, or keys.
 

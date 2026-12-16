@@ -8,9 +8,9 @@ public enum AppLaunch {
         resolveAPIKey(args, for: .openAIResponses)
     }
 
-    /// Key for `provider`: --api-key-file (when OpenAI or active), then provider env var, then the private key file.
+    /// Key for `provider`: --api-key-file (OpenAI only), then provider env var, then the private key file.
     public static func resolveAPIKey(_ args: [String], for provider: ModelProviderKind) -> String? {
-        if let i = args.firstIndex(of: "--api-key-file"), i + 1 < args.count,
+        if provider == .openAIResponses, let i = args.firstIndex(of: "--api-key-file"), i + 1 < args.count,
            let fileKey = try? String(contentsOfFile: args[i + 1], encoding: .utf8) {
             let key = fileKey.trimmingCharacters(in: .whitespacesAndNewlines)
             APIKeyStore.save(key, for: provider)
@@ -359,7 +359,7 @@ public enum AppLaunch {
                 if saved == nil || prefs.transcriptionBackend == .offlineStub || prefs.transcriptionBackend == .appleOnDevice {
                     prefs.transcriptionBackend = .gptLiveTranscribe
                 }
-            } else if !openAIKeyPresent && (prefs.transcriptionBackend == .gptLiveTranscribe || prefs.transcriptionBackend == .offlineStub) {
+            } else if (prefs.model.isLocalEndpoint || !openAIKeyPresent) && (prefs.transcriptionBackend == .gptLiveTranscribe || prefs.transcriptionBackend == .offlineStub) {
                 prefs.transcriptionBackend = .appleOnDevice
             }
         }

@@ -914,7 +914,8 @@ public struct ComposerDockView: View {
             .background { ComposerMenuAnchor {
                 Button("Settings…") { showSettingsPopover = true }
                 Button("Clear Drawings") { controller.clearOverlay() }
-                Toggle("Guide Only (No Clicks)", isOn: $controller.preferences.readOnlyGuidanceOnly)
+                Toggle("Guide Only (No Clicks)", isOn: $controller.preferences.guideOnly)
+                    .disabled(controller.preferences.readOnlyGuidanceOnly)
                 Button("Permissions…") { NotificationCenter.default.post(name: PermissionsWindowController.openRequest, object: nil) }
                 Button("Practice Studio") { onOpenPracticeStudio?() }
                 ShowInRecordingsToggle()
@@ -1846,12 +1847,13 @@ public struct SettingsPopover: View {
                 Divider()
                 voiceSection
                 row("Guide only") {
-                    Toggle("Guide only", isOn: $controller.preferences.readOnlyGuidanceOnly)
+                    Toggle("Guide only", isOn: $controller.preferences.guideOnly)
+                        .disabled(controller.preferences.readOnlyGuidanceOnly)
                         .labelsHidden()
                         .toggleStyle(.switch)
                         .controlSize(.small)
                 }
-                if controller.preferences.readOnlyGuidanceOnly {
+                if controller.preferences.guideOnly {
                     Text("Draws, spotlights, and answers on screen without clicking or typing.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
@@ -1965,7 +1967,9 @@ public struct SettingsPopover: View {
             row("Voice") {
                 Picker("Voice", selection: $controller.preferences.transcriptionBackend) {
                     Text("On this Mac").tag(TranscriptionBackendKind.appleOnDevice)
-                    Text("GPT-Live-Transcribe").tag(TranscriptionBackendKind.gptLiveTranscribe)
+                    if !controller.preferences.model.isLocalEndpoint {
+                        Text("GPT-Live-Transcribe").tag(TranscriptionBackendKind.gptLiveTranscribe)
+                    }
                 }
                 .labelsHidden()
                 .fixedSize()

@@ -9,6 +9,16 @@ import XCTest
 /// per-provider keys & validation, voice fallback, secret scrubbing, per-app notes, Guide mode, and
 /// destructive keyboard shortcut confirmation guardrails. Zero network traffic, zero spend.
 final class MultiProviderAndSafetyTests: XCTestCase {
+    func testLocalProviderRecognizesOnlyLoopbackHTTPAddresses() {
+        for endpoint in ["http://localhost:11434", "http://127.0.0.1/v1", "http://127.0.1.2", "https://[::1]:1234"] {
+            XCTAssertTrue(ModelProviderKind.isLocalEndpoint(endpoint), endpoint)
+        }
+        for endpoint in ["https://127.example.com", "https://127.0.0.1.example.com", "http://0.0.0.0",
+                         "https://127.0.0.256", "http://192.168.1.1", "file://localhost/test"] {
+            XCTAssertFalse(ModelProviderKind.isLocalEndpoint(endpoint), endpoint)
+        }
+    }
+
     private static let mainBounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
     private static let notesRect = CGRect(x: 100, y: 100, width: 600, height: 500)
 
@@ -425,7 +435,70 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         XCTAssertNil(ctrl.effectiveOpenAIAPIKey, "Anthropic key must never be used as an OpenAI key")
     }
 
+    @MainActor
+    func testSwitchingWithSavedOpenAIKeyUsesOnDeviceVoiceAndKeepsLocalRequestsLocal() {
+        let ctrl = LiveCompanionController(deltaIntervalMS: 0, transcriber: OfflineStubTranscriber())
+        ctrl.setProviderConfiguration(.preferredTerraFast, apiKey: "fixture-openai")
+        XCTAssertEqual(ctrl.preferences.transcriptionBackend, .gptLiveTranscribe)
+        ctrl.setProviderConfiguration(.defaultAnthropic, apiKey: "fixture-anthropic")
+        XCTAssertEqual(ctrl.preferences.transcriptionBackend, .appleOnDevice)
+        ctrl.preferences.transcriptionBackend = .gptLiveTranscribe
+        var local = ModelConfiguration.defaultLocalCompatible
+        local.modelID = "fixture-model"
+        ctrl.setProviderConfiguration(local, apiKey: nil)
+        XCTAssertEqual(ctrl.preferences.transcriptionBackend, .appleOnDevice)
+        XCTAssertNil(ctrl.effectiveOpenAIAPIKey)
+        var saved = ctrl.preferences
+        saved.transcriptionBackend = .gptLiveTranscribe
+        let relaunched = AppLaunch.parsePreferences(["app"], hasKey: false, saved: saved, hasOpenAIKey: true)
+        XCTAssertEqual(relaunched.transcriptionBackend, .appleOnDevice)
+        ctrl.setProviderConfiguration(.preferredTerraFast, apiKey: "fixture-openai")
+        XCTAssertEqual(ctrl.preferences.transcriptionBackend, .gptLiveTranscribe)
+    }
+
     // MARK: - 6. Hardened Keyboard Shortcut Safety Gate
+
+    @MainActor
+    func testGuideOnlySurvivesRelaunchAndAppliesToMainAndHelperActions() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let before = LiveCompanionController()
+        before.preferencesFile = url
+        before.isSessionRunning = true
+        let epoch = before.coordinator.stateEpoch
+        before.preferences.guideOnly = true
+        XCTAssertFalse(before.isSessionRunning)
+        XCTAssertGreaterThan(before.coordinator.stateEpoch, epoch)
+
+        let stored = try XCTUnwrap(PreferencesStore.load(from: url))
+        let prefs = AppLaunch.parsePreferences(["app"], hasKey: false, saved: stored)
+        XCTAssertTrue(prefs.guideOnly)
+        XCTAssertFalse(prefs.readOnlyGuidanceOnly)
+        let controller = LiveCompanionController(preferences: prefs)
+        let obs = controller.publishFreshFixtureObservation()
+        for (i, kind) in [CommandKind.openApp, .click, .hotkey, .text, .drag, .scroll].enumerated() {
+            let id = "guided-\(i)"
+            let outcome = controller.coordinator.ingest(
+                CommandUpdate(sequenceID: UInt64(i + 1), commandID: id, op: .ready, kind: kind,
+                              sourceFrameID: obs.frameID, payload: CommandPayload()),
+                liveObservation: obs
+            )
+            XCTAssertEqual(outcome, .rejected(commandID: id, reason: .readOnlyModeActive))
+            let proposal = ValidatedActionProposal(
+                commandID: id, toolCallID: id, kind: kind, sourceObservation: obs,
+                validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(), payload: CommandPayload(),
+                targetPointCG: nil, approvedByReview: nil)
+            let result = await controller.executeHelperAction(proposal: proposal, pointsCG: [])
+            XCTAssertEqual(result.refusalCode, "guide_only")
+        }
+        controller.preferences.guideOnly = false
+        let hotkey = ValidatedActionProposal(
+            commandID: "quit", toolCallID: "quit", kind: .hotkey, sourceObservation: obs,
+            validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
+            payload: CommandPayload(hotkeyChord: "cmd+q"), targetPointCG: nil, approvedByReview: nil)
+        let result = await controller.executeHelperAction(proposal: hotkey, pointsCG: [])
+        XCTAssertEqual(result.refusalCode, "review_required")
+    }
 
     func testDestructiveKeyboardShortcutsRequireActionReviewWhileBenignChordsPass() {
         let coordinator = LiveSessionCoordinator()
