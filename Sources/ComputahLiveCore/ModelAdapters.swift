@@ -115,7 +115,6 @@ public final class RehearsalScriptAdapter: LiveModelAdapter, @unchecked Sendable
     private var onUpdate: (@Sendable (CommandUpdate) -> Void)?
     private var activeTask: Task<Void, Never>?
     private var nextSeq: UInt64 = 1
-    private var currentSteeringRevision: UInt64 = 0
     /// Configurable inter-delta delay (ms) to simulate realistic incremental token streaming.
     public var deltaIntervalMS: UInt64
 
@@ -158,13 +157,7 @@ public final class RehearsalScriptAdapter: LiveModelAdapter, @unchecked Sendable
     ) async {}
 
     public func cancelInFlight(steeringRevision: UInt64) async {
-        let taskToCancel: Task<Void, Never>? = lock.withLock {
-            currentSteeringRevision = steeringRevision
-            let t = activeTask
-            activeTask = nil
-            return t
-        }
-        taskToCancel?.cancel()
+        await disconnect()
     }
 
     public func disconnect() async {
@@ -191,182 +184,83 @@ public final class RehearsalScriptAdapter: LiveModelAdapter, @unchecked Sendable
         let task = Task { [weak self] in
             guard let self else { return }
 
+            func send(_ id: String, _ kind: CommandKind, _ payload: CommandPayload, op: CommandUpdateOp = .ready) {
+                guard !Task.isCancelled else { return }
+                self.emit(CommandUpdate(
+                    connectionNamespace: connectionNamespace, sequenceID: self.takeSeq(), commandID: id,
+                    op: op, kind: kind, sourceFrameID: observation.frameID,
+                    inputVideoCaptureNTPMilliseconds: observation.captureNTPMS, steeringRevision: steeringRevision,
+                    displayGeneration: displayGeneration, payload: payload
+                ))
+            }
+
+            func title(_ text: String) {
+                send("task-\(steeringRevision)", .task, CommandPayload(taskTitle: text))
+            }
+
+            func circle(_ id: String, rect: CGRect, color: String, label: String) async {
+                let points = PracticeFixtureTargets.circlePoints(around: rect, padding: 0.015, segments: 32)
+                let style = InkStyle(colorHex: color, strokeWidth: 4.2, opacity: 0.94, smoothing: 0.44, speedMultiplier: 1.0)
+                let chunk = 5
+                for start in stride(from: 0, to: points.count, by: chunk) {
+                    if start > 0 && self.deltaIntervalMS > 0 {
+                        try? await Task.sleep(nanoseconds: self.deltaIntervalMS * 1_000_000)
+                    }
+                    guard !Task.isCancelled else { return }
+                    let slice = Array(points[start...].prefix(chunk))
+                    send(id, .circle, CommandPayload(points: slice, inkKind: .circle, inkStyle: style,
+                        labelText: start == 0 ? label : nil, targetLabel: label), op: start == 0 ? .begin : .delta)
+                }
+                send(id, .circle, CommandPayload(inkKind: .circle, inkStyle: style, labelText: label, targetLabel: label))
+                let anchor = CGPoint(x: rect.midX, y: min(0.95, rect.maxY + 0.045))
+                send("\(id)-label", .label, CommandPayload(points: [anchor], inkKind: .label, labelText: label))
+            }
+
             if lower.contains("clear") {
-                self.emit(
-                    CommandUpdate(
-                        connectionNamespace: connectionNamespace,
-                        sequenceID: self.takeSeq(),
-                        commandID: "clear-\(steeringRevision)",
-                        op: .ready,
-                        kind: .clearAnnotations,
-                        sourceFrameID: observation.frameID,
-                        inputVideoCaptureNTPMilliseconds: observation.captureNTPMS,
-                        steeringRevision: steeringRevision,
-                        displayGeneration: displayGeneration
-                    )
-                )
+                send("clear-\(steeringRevision)", .clearAnnotations, CommandPayload())
                 return
             }
 
             if lower.contains("send") || lower.contains("share") || lower.contains("delete") {
-                let targetRect = PracticeFixtureTargets.shareSendButton
-                let center = CGPoint(x: targetRect.midX, y: targetRect.midY)
-                self.emitTaskTitle(
-                    "Preparing external action",
-                    obs: observation,
-                    rev: steeringRevision,
-                    dispGen: displayGeneration,
-                    ns: connectionNamespace
-                )
-                await self.streamCircle(
-                    commandID: "ink-send-\(steeringRevision)",
-                    rect: targetRect,
-                    colorHex: "#F59E0B",
-                    label: "Share & Send (requires review)",
-                    obs: observation,
-                    rev: steeringRevision,
-                    dispGen: displayGeneration,
-                    ns: connectionNamespace
-                )
-                guard !Task.isCancelled else { return }
-                self.emit(
-                    CommandUpdate(
-                        connectionNamespace: connectionNamespace,
-                        sequenceID: self.takeSeq(),
-                        commandID: "confirm-send-\(steeringRevision)",
-                        op: .ready,
-                        kind: .click,
-                        sourceFrameID: observation.frameID,
-                        inputVideoCaptureNTPMilliseconds: observation.captureNTPMS,
-                        steeringRevision: steeringRevision,
-                        displayGeneration: displayGeneration,
-                        payload: CommandPayload(
-                            points: [center],
-                            normalizedCoordinates: true,
-                            elementToken: observation.elementToken ?? "btn-share-send",
-                            targetLabel: "Send Report",
-                            requiresReview: true,
-                            reviewSummary: "Click \"Share & Send\" to send the current draft externally?"
-                        )
-                    )
-                )
+                let rect = PracticeFixtureTargets.shareSendButton
+                title("Preparing external action")
+                await circle("ink-send-\(steeringRevision)", rect: rect, color: "#F59E0B", label: "Share & Send (requires review)")
+                send("confirm-send-\(steeringRevision)", .click, CommandPayload(
+                    points: [CGPoint(x: rect.midX, y: rect.midY)], elementToken: observation.elementToken ?? "btn-share-send",
+                    targetLabel: "Send Report", requiresReview: true,
+                    reviewSummary: "Click \"Share & Send\" to send the current draft externally?"
+                ))
                 return
             }
 
             if lower.contains("type") || lower.contains("write") {
-                let textToType: String
-                if let range = instruction.range(of: "type ", options: .caseInsensitive) {
-                    textToType = String(instruction[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                } else {
-                    textToType = "Launch checklist verified on macOS 27."
-                }
-                let editorCenter = CGPoint(x: PracticeFixtureTargets.noteEditorArea.midX, y: PracticeFixtureTargets.noteEditorArea.midY)
-                self.emitTaskTitle(
-                    "Typing into draft",
-                    obs: observation,
-                    rev: steeringRevision,
-                    dispGen: displayGeneration,
-                    ns: connectionNamespace
-                )
-                let cmdID = "type-\(steeringRevision)"
-                self.emit(
-                    CommandUpdate(
-                        connectionNamespace: connectionNamespace,
-                        sequenceID: self.takeSeq(),
-                        commandID: cmdID,
-                        op: .begin,
-                        kind: .text,
-                        sourceFrameID: observation.frameID,
-                        inputVideoCaptureNTPMilliseconds: observation.captureNTPMS,
-                        steeringRevision: steeringRevision,
-                        displayGeneration: displayGeneration,
-                        payload: CommandPayload(
-                            points: [editorCenter],
-                            normalizedCoordinates: true,
-                            text: "",
-                            elementToken: observation.elementToken ?? "editor-draft",
-                            targetLabel: "Draft Note",
-                            beginsTyping: true
-                        )
-                    )
-                )
+                let rect = PracticeFixtureTargets.noteEditorArea
+                var payload = CommandPayload(points: [CGPoint(x: rect.midX, y: rect.midY)], text: "",
+                    elementToken: observation.elementToken ?? "editor-draft", targetLabel: "Draft Note", beginsTyping: true)
+                title("Typing into draft")
+                send("type-\(steeringRevision)", .text, payload, op: .begin)
                 try? await Task.sleep(nanoseconds: self.deltaIntervalMS * 1_000_000)
-                guard !Task.isCancelled else { return }
-                self.emit(
-                    CommandUpdate(
-                        connectionNamespace: connectionNamespace,
-                        sequenceID: self.takeSeq(),
-                        commandID: cmdID,
-                        op: .ready,
-                        kind: .text,
-                        sourceFrameID: observation.frameID,
-                        inputVideoCaptureNTPMilliseconds: observation.captureNTPMS,
-                        steeringRevision: steeringRevision,
-                        displayGeneration: displayGeneration,
-                        payload: CommandPayload(
-                            points: [editorCenter],
-                            normalizedCoordinates: true,
-                            text: textToType,
-                            elementToken: observation.elementToken ?? "editor-draft",
-                            targetLabel: "Draft Note",
-                            beginsTyping: true
-                        )
-                    )
-                )
-                return
-            }
-
-            if lower.contains("click") {
-                let isSave = lower.contains("save") || lower.contains("draft") || lower.contains("other")
-                let targetRect = isSave ? PracticeFixtureTargets.saveDraftButton : PracticeFixtureTargets.exportButton
-                let label = isSave ? "Save Draft" : "Export PDF"
-                let center = deicticCrop?.normalizedPoint ?? CGPoint(x: targetRect.midX, y: targetRect.midY)
-                self.emitTaskTitle(
-                    "Clicking \(label)",
-                    obs: observation,
-                    rev: steeringRevision,
-                    dispGen: displayGeneration,
-                    ns: connectionNamespace
-                )
-                self.emit(
-                    CommandUpdate(
-                        connectionNamespace: connectionNamespace,
-                        sequenceID: self.takeSeq(),
-                        commandID: "move-\(steeringRevision)",
-                        op: .ready,
-                        kind: .move,
-                        sourceFrameID: observation.frameID,
-                        inputVideoCaptureNTPMilliseconds: observation.captureNTPMS,
-                        steeringRevision: steeringRevision,
-                        displayGeneration: displayGeneration,
-                        payload: CommandPayload(points: [center], normalizedCoordinates: true, targetLabel: label)
-                    )
-                )
-                try? await Task.sleep(nanoseconds: self.deltaIntervalMS * 2 * 1_000_000)
-                guard !Task.isCancelled else { return }
-                self.emit(
-                    CommandUpdate(
-                        connectionNamespace: connectionNamespace,
-                        sequenceID: self.takeSeq(),
-                        commandID: "click-\(steeringRevision)",
-                        op: .ready,
-                        kind: .click,
-                        sourceFrameID: observation.frameID,
-                        inputVideoCaptureNTPMilliseconds: observation.captureNTPMS,
-                        steeringRevision: steeringRevision,
-                        displayGeneration: displayGeneration,
-                        payload: CommandPayload(
-                            points: [center],
-                            normalizedCoordinates: true,
-                            elementToken: observation.elementToken ?? (isSave ? "btn-save-draft" : "btn-export-pdf"),
-                            targetLabel: label
-                        )
-                    )
-                )
+                payload.text = instruction.range(of: "type ", options: .caseInsensitive).map {
+                    String(instruction[$0.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                } ?? "Launch checklist verified on macOS 27."
+                send("type-\(steeringRevision)", .text, payload)
                 return
             }
 
             let isOtherOrSave = lower.contains("other") || lower.contains("save") || lower.contains("draft")
+            if lower.contains("click") {
+                let rect = isOtherOrSave ? PracticeFixtureTargets.saveDraftButton : PracticeFixtureTargets.exportButton
+                let label = isOtherOrSave ? "Save Draft" : "Export PDF"
+                let point = deicticCrop?.normalizedPoint ?? CGPoint(x: rect.midX, y: rect.midY)
+                title("Clicking \(label)")
+                var payload = CommandPayload(points: [point], targetLabel: label)
+                send("move-\(steeringRevision)", .move, payload)
+                try? await Task.sleep(nanoseconds: self.deltaIntervalMS * 2_000_000)
+                payload.elementToken = observation.elementToken ?? (isOtherOrSave ? "btn-save-draft" : "btn-export-pdf")
+                send("click-\(steeringRevision)", .click, payload)
+                return
+            }
+
             let isCalendar = lower.contains("calendar") || lower.contains("standup") || lower.contains("critique")
 
             let rect: CGRect
@@ -401,131 +295,11 @@ public final class RehearsalScriptAdapter: LiveModelAdapter, @unchecked Sendable
                 taskTitle = "Circling Export PDF"
             }
 
-            self.emitTaskTitle(taskTitle, obs: observation, rev: steeringRevision, dispGen: displayGeneration, ns: connectionNamespace)
-            await self.streamCircle(
-                commandID: "circle-\(steeringRevision)-\(isOtherOrSave ? "save" : "export")",
-                rect: rect,
-                colorHex: color,
-                label: label,
-                obs: observation,
-                rev: steeringRevision,
-                dispGen: displayGeneration,
-                ns: connectionNamespace
-            )
+            title(taskTitle)
+            await circle("circle-\(steeringRevision)-\(isOtherOrSave ? "save" : "export")",
+                         rect: rect, color: color, label: label)
         }
-
         lock.withLock { activeTask = task }
-    }
-
-    private func streamCircle(
-        commandID: String,
-        rect: CGRect,
-        colorHex: String,
-        label: String,
-        obs: Observation,
-        rev: UInt64,
-        dispGen: UInt64,
-        ns: UInt64
-    ) async {
-        let allPoints = PracticeFixtureTargets.circlePoints(around: rect, padding: 0.015, segments: 32)
-        let style = InkStyle(colorHex: colorHex, strokeWidth: 4.2, opacity: 0.94, smoothing: 0.44, speedMultiplier: 1.0)
-        let chunkSize = 5
-        var idx = 0
-
-        while idx < allPoints.count {
-            if Task.isCancelled { return }
-            let end = min(allPoints.count, idx + chunkSize)
-            let slice = Array(allPoints[idx..<end])
-            let op: CommandUpdateOp = idx == 0 ? .begin : .delta
-
-            emit(
-                CommandUpdate(
-                    connectionNamespace: ns,
-                    sequenceID: takeSeq(),
-                    commandID: commandID,
-                    op: op,
-                    kind: .circle,
-                    sourceFrameID: obs.frameID,
-                    inputVideoCaptureNTPMilliseconds: obs.captureNTPMS,
-                    steeringRevision: rev,
-                    displayGeneration: dispGen,
-                    payload: CommandPayload(
-                        points: slice,
-                        normalizedCoordinates: true,
-                        inkKind: .circle,
-                        inkStyle: style,
-                        labelText: idx == 0 ? label : nil,
-                        targetLabel: label
-                    )
-                )
-            )
-
-            idx = end
-            if idx < allPoints.count && deltaIntervalMS > 0 {
-                try? await Task.sleep(nanoseconds: deltaIntervalMS * 1_000_000)
-            }
-        }
-
-        guard !Task.isCancelled else { return }
-        emit(
-            CommandUpdate(
-                connectionNamespace: ns,
-                sequenceID: takeSeq(),
-                commandID: commandID,
-                op: .ready,
-                kind: .circle,
-                sourceFrameID: obs.frameID,
-                inputVideoCaptureNTPMilliseconds: obs.captureNTPMS,
-                steeringRevision: rev,
-                displayGeneration: dispGen,
-                payload: CommandPayload(
-                    points: [],
-                    normalizedCoordinates: true,
-                    inkKind: .circle,
-                    inkStyle: style,
-                    labelText: label,
-                    targetLabel: label
-                )
-            )
-        )
-
-        let labelAnchor = CGPoint(x: rect.midX, y: min(0.95, rect.maxY + 0.045))
-        emit(
-            CommandUpdate(
-                connectionNamespace: ns,
-                sequenceID: takeSeq(),
-                commandID: "\(commandID)-label",
-                op: .ready,
-                kind: .label,
-                sourceFrameID: obs.frameID,
-                inputVideoCaptureNTPMilliseconds: obs.captureNTPMS,
-                steeringRevision: rev,
-                displayGeneration: dispGen,
-                payload: CommandPayload(
-                    points: [labelAnchor],
-                    normalizedCoordinates: true,
-                    inkKind: .label,
-                    labelText: label
-                )
-            )
-        )
-    }
-
-    private func emitTaskTitle(_ title: String, obs: Observation, rev: UInt64, dispGen: UInt64, ns: UInt64) {
-        emit(
-            CommandUpdate(
-                connectionNamespace: ns,
-                sequenceID: takeSeq(),
-                commandID: "task-\(rev)-\(takeSeq())",
-                op: .ready,
-                kind: .task,
-                sourceFrameID: obs.frameID,
-                inputVideoCaptureNTPMilliseconds: obs.captureNTPMS,
-                steeringRevision: rev,
-                displayGeneration: dispGen,
-                payload: CommandPayload(taskTitle: title)
-            )
-        )
     }
 
     private func takeSeq() -> UInt64 {
