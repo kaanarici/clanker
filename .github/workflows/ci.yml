@@ -26,7 +26,9 @@ jobs:
       - name: Build with warnings as errors
         run: swift build -Xswiftc -warnings-as-errors
       - name: Tests (no network, no real input)
-        run: swift test
+        run: swift test -Xswiftc -warnings-as-errors
+      - name: Offline qualification
+        run: swift run --skip-build computah-live-probe --qualify "$RUNNER_TEMP/qualification"
       - name: Release build
         run: swift build -c release -Xswiftc -warnings-as-errors
 

@@ -224,7 +224,7 @@ enum QualificationRunner {
         // 6. Audio VAD & independent bounded stream benchmark
         do {
             let audio = AudioVoicePipeline(audioWindowSeconds: 4.0)
-            // Feed 4 silent frames then 4 speech frames (440 Hz tone)
+            // An 80 ms transient must stay quiet. Continuing the same signal must start a turn.
             let silent = [Float](repeating: 0.001, count: 480)
             var speech = [Float](repeating: 0, count: 480)
             for i in 0..<480 {
@@ -233,8 +233,13 @@ enum QualificationRunner {
             for _ in 0..<4 { _ = audio.ingestFloatSamples(silent) }
             let wasSilent = !audio.meter.isSpeaking
             for _ in 0..<4 { _ = audio.ingestFloatSamples(speech) }
-            let detectedSpeech = audio.meter.isSpeaking && audio.queue.count() == 8
-            passed["audio_vad_and_bounded_queue"] = wasSilent && detectedSpeech
+            let rejectedTransient = !audio.meter.isSpeaking
+            for _ in 0..<4 { _ = audio.ingestFloatSamples(speech) }
+            let detectedSpeech = audio.meter.isSpeaking
+            // 210 chunks of 20 ms in a four-second queue must retire exactly ten chunks.
+            for _ in 12..<210 { _ = audio.ingestFloatSamples(silent) }
+            passed["audio_vad_and_bounded_queue"] = wasSilent && rejectedTransient && detectedSpeech
+                && !audio.meter.isSpeaking && audio.queue.count() == 200 && audio.queue.droppedChunks == 10
         }
 
         // 7. Visual qualification gallery (renders real native @2x PNG frames via SwiftUI/AppKit)
@@ -242,15 +247,10 @@ enum QualificationRunner {
         passed["visual_snapshots_generated"] = snapshots.count == 4
 
         let perms = PermissionSnapshot.currentReadOnly()
-        var limitations: [String] = []
-        if !perms.screenRecordingGranted {
-            limitations.append("Screen Recording permission is not granted in this execution context; live SCStream capture was not exercised.")
-        }
-        if !perms.accessibilityGranted {
-            limitations.append("Accessibility permission is not granted in this execution context; live third-party OS AX input dispatch was not exercised.")
-        }
-        limitations.append("Responses WebSocket adapter (gpt-6.1-terra, Fast tier) and gpt-live-transcribe client are verified offline for payloads, streaming tool arguments, steering, and opt-in network guardrails; no real data or API keys were read or transmitted.")
-        limitations.append("Live checks still needed with a real key: whether response.steer accepts input_image parts on Terra, async/parallel tool call behavior on Terra, and end-to-end latency.")
+        let limitations = [
+            "This run used synthetic audio, fixture observations and a simulated driver. It did not exercise a live provider, microphone, screen capture or desktop input.",
+            "Overlay ticks measure state updates only. The four images check offscreen rendering. Neither measures display presentation latency."
+        ]
 
         let report = QualificationReport(
             timestampISO: ISO8601DateFormatter().string(from: Date()),
