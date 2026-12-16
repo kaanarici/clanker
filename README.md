@@ -40,6 +40,14 @@ Instead of hijacking your cursor and warping it across the screen, Computah Live
 
 ## Getting started
 
+**[Download Computah Live for Apple silicon](https://github.com/kaanarici/computah-live/releases/download/v0.1.0/ComputahLive-0.1.0-macOS-arm64.zip)** · macOS 26 or later
+
+Unzip the download and move ComputahLive.app to Applications. The driver is included. This first release is ad-hoc signed and hasn’t been notarized by Apple, so macOS may block it on first launch. Read the [installation notes and checksum instructions](https://github.com/kaanarici/computah-live/releases/tag/v0.1.0) before opening it.
+
+Live mode uses your OpenAI API key. You can try practice mode offline without a key.
+
+### Build from source
+
 Requires **macOS 26+**, **Xcode 26**, **Rust**, and an **OpenAI API key**.
 
 ```bash
