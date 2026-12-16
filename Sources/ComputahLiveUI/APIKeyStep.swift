@@ -252,7 +252,7 @@ struct APIKeyPanel: View {
                      : "This server is outside your Mac. Check the address before connecting.")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
-                Text("Key stored only on this Mac.").font(.callout).foregroundStyle(.secondary)
+                Text("Saved in your login Keychain.").font(.callout).foregroundStyle(.secondary)
             }
         case .connected?:
             if provider == .customCompatible {
@@ -308,9 +308,8 @@ struct APIKeyPanel: View {
             let response = await validator.check(provider: selection, rawKey: key, endpointURL: endpoint, modelID: model)
             guard !Task.isCancelled, setup.finish(id, response, provider: selection, model: model) else { return }
             if !useSaved && !key.isEmpty {
-                APIKeyStore.save(key, for: selection)
-                guard APIKeyStore.load(for: selection) == key else {
-                    setup.fail("Couldn’t save the key. Check available disk space and try again.")
+                guard APIKeyStore.save(key, for: selection) else {
+                    setup.fail("Couldn’t save the key. Unlock your login Keychain and try again.")
                     return
                 }
                 existing = APIKeyValidator.masked(key)

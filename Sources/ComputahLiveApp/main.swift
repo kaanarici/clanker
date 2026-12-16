@@ -18,7 +18,7 @@ final class ComputahLiveAppDelegate: NSObject, NSApplicationDelegate {
     private let permissions = PermissionsWindowController()
 
     init(preferences: CompanionPreferences) {
-        self.controller = AppLaunch.makeController(preferences, key: resolvedAPIKey)
+        self.controller = AppLaunch.makeController(preferences, key: resolvedAPIKey, openAIKey: resolvedOpenAIKey)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -228,17 +228,6 @@ final class ComputahLiveAppDelegate: NSObject, NSApplicationDelegate {
 // MARK: - Entry Point
 
 let args = CommandLine.arguments
-let savedPreferences = PreferencesStore.load()
-let startupProvider: ModelProviderKind = {
-    if let saved = savedPreferences?.model.provider, saved != .offlineRehearsal {
-        return saved
-    }
-    return .openAIResponses
-}()
-let useKeylessServer = startupProvider == .customCompatible && savedPreferences?.compatibleServerIsKeyless == true
-let resolvedAPIKey = useKeylessServer ? nil : AppLaunch.resolveAPIKey(args, for: startupProvider)
-let resolvedOpenAIKey = startupProvider == .openAIResponses ? resolvedAPIKey : AppLaunch.resolveAPIKey(args, for: .openAIResponses)
-
 if args.contains("--help") || args.contains("-h") {
     print("""
     Computah Live: a voice and text companion that sees your screen and acts on it.
@@ -268,6 +257,19 @@ if let other = AppLaunch.otherInstance(
     NSRunningApplication(processIdentifier: other)?.activate()
     exit(0)
 }
+
+let savedPreferences = PreferencesStore.load()
+let startupProvider: ModelProviderKind = {
+    if let saved = savedPreferences?.model.provider, saved != .offlineRehearsal {
+        return saved
+    }
+    return .openAIResponses
+}()
+let useKeylessServer = startupProvider == .customCompatible && savedPreferences?.compatibleServerIsKeyless == true
+let offline = args.contains("--practice") || savedPreferences?.useOfflinePractice == true
+let resolvedAPIKey = offline || useKeylessServer ? nil : AppLaunch.resolveAPIKey(args, for: startupProvider)
+let resolvedOpenAIKey = startupProvider == .openAIResponses ? resolvedAPIKey
+    : (offline || savedPreferences?.model.isLocalEndpoint == true ? nil : AppLaunch.resolveAPIKey(args, for: .openAIResponses))
 
 let prefs = AppLaunch.parsePreferences(
     args,

@@ -366,15 +366,17 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("keys-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        APIKeyStore.save("sk-openai-1111111111111111", for: .openAIResponses, directory: dir)
-        APIKeyStore.save("sk-ant-22222222222222222", for: .anthropic, directory: dir)
-        APIKeyStore.save("AIzaSy33333333333333333333", for: .gemini, directory: dir)
-        APIKeyStore.save("sk-or-v1-4444444444444444", for: .openRouter, directory: dir)
+        var entries = [String: String]()
+        let vault = ProviderKeyVault(directory: dir, read: { entries[$0] }, write: { entries[$0] = $1 })
+        try vault.save("sk-openai-1111111111111111", for: .openAIResponses)
+        try vault.save("sk-ant-22222222222222222", for: .anthropic)
+        try vault.save("AIzaSy33333333333333333333", for: .gemini)
+        try vault.save("sk-or-v1-4444444444444444", for: .openRouter)
 
-        XCTAssertEqual(APIKeyStore.load(for: .openAIResponses, directory: dir), "sk-openai-1111111111111111")
-        XCTAssertEqual(APIKeyStore.load(for: .anthropic, directory: dir), "sk-ant-22222222222222222")
-        XCTAssertEqual(APIKeyStore.load(for: .gemini, directory: dir), "AIzaSy33333333333333333333")
-        XCTAssertEqual(APIKeyStore.load(for: .openRouter, directory: dir), "sk-or-v1-4444444444444444")
+        XCTAssertEqual(try vault.load(.openAIResponses), "sk-openai-1111111111111111")
+        XCTAssertEqual(try vault.load(.anthropic), "sk-ant-22222222222222222")
+        XCTAssertEqual(try vault.load(.gemini), "AIzaSy33333333333333333333")
+        XCTAssertEqual(try vault.load(.openRouter), "sk-or-v1-4444444444444444")
         XCTAssertEqual(APIKeyValidator.masked("sk-ant-22222222222222222"), "sk-ant-…2222")
         XCTAssertEqual(APIKeyValidator.masked("sk-or-v1-4444444444444444"), "sk-or-…4444")
 

@@ -82,7 +82,7 @@ No API key handy? Skip the key step to run in **practice mode**, which plays a s
 
 While a session is active, Computah Live sends your chosen model provider a screenshot of the target display, a list of open windows and displays, any matching per-app notes you configured, and your spoken or typed request (plus microphone audio when OpenAI voice transcription is selected; Apple On-Device voice stays on your Mac). For loopback endpoints, the app uses on-device voice and sends frames to your local server. Check whether that server forwards requests to a cloud provider. The app has no analytics or telemetry.
 
-API keys are stored only on your Mac with owner-only file permissions (`0600`) and are scrubbed from error messages. Local logs at `~/Library/Logs/ComputahLive/live.log` record timings and status codes only, never prompts, screenshots, or keys.
+The app saves provider keys in your macOS login Keychain. When you use a provider from an older installation, the app moves its key to Keychain and verifies it before removing the old file. If the move fails, unlock your login Keychain and try again. Environment variables apply to the current process. Local logs at `~/Library/Logs/ComputahLive/live.log` record timings and status codes only, never prompts, screenshots, or keys.
 
 You pay your model provider directly through your own API key (or `$0` with a local model). Short 1 to 2 step tasks typically cost $0.01 to $0.03 on OpenAI's default model, and the app stops new requests when its usage estimate reaches your limit ($30 by default). In-flight requests, missing usage data and custom pricing can put the final bill above that estimate.
 

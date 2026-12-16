@@ -3,18 +3,18 @@ import Foundation
 
 /// Launch-time setup shared by the app and the developer probes: the API key, flags, and the live controller.
 public enum AppLaunch {
-    /// Key from --api-key-file (saved to the key file), then OPENAI_API_KEY, then the key file.
+    /// Key from --api-key-file (saved to the login Keychain), then OPENAI_API_KEY, then the login Keychain.
     public static func resolveAPIKey(_ args: [String]) -> String? {
         resolveAPIKey(args, for: .openAIResponses)
     }
 
-    /// Key for `provider`: --api-key-file (OpenAI only), then provider env var, then the private key file.
+    /// Key for `provider`: --api-key-file (OpenAI only), then provider env var, then the login Keychain.
     public static func resolveAPIKey(_ args: [String], for provider: ModelProviderKind) -> String? {
         if provider == .openAIResponses, let i = args.firstIndex(of: "--api-key-file"), i + 1 < args.count,
            let fileKey = try? String(contentsOfFile: args[i + 1], encoding: .utf8) {
             let key = fileKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            APIKeyStore.save(key, for: provider)
-            return key.isEmpty ? nil : key
+            guard !key.isEmpty, APIKeyStore.save(key, for: provider) else { return nil }
+            return key
         }
         let env = ProcessInfo.processInfo.environment
         if let envName = provider.envVarName, let value = env[envName]?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
@@ -207,10 +207,7 @@ public enum AppLaunch {
         }
     }
 
-    @MainActor public static func makeController(_ prefs: CompanionPreferences, key: String?) -> LiveCompanionController {
-        let openAIKey = prefs.model.provider == .openAIResponses
-            ? key
-            : (ProcessInfo.processInfo.environment["OPENAI_API_KEY"] ?? APIKeyStore.load(for: .openAIResponses))
+    @MainActor public static func makeController(_ prefs: CompanionPreferences, key: String?, openAIKey: String? = nil) -> LiveCompanionController {
         let ctrl = LiveCompanionController(
             preferences: prefs,
             runtimeAPIKey: key,

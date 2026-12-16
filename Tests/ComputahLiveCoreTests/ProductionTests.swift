@@ -128,13 +128,16 @@ final class ProductionTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("key-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("openai-api-key")
-        APIKeyStore.save("sk-test", to: url)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("sk-test".utf8).write(to: url, options: .atomic)
+        _ = APIKeyStore.load(from: url)
         let mode = { (try? FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int) ?? -1 }
         XCTAssertEqual(mode(), 0o600)
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
         XCTAssertEqual(APIKeyStore.load(from: url), "sk-test")
         XCTAssertEqual(mode(), 0o600, "loading narrows it back")
-        APIKeyStore.save("sk-other", to: url)
+        try Data("sk-other".utf8).write(to: url, options: .atomic)
+        XCTAssertEqual(APIKeyStore.load(from: url), "sk-other")
         XCTAssertEqual(mode(), 0o600, "overwriting keeps it private")
     }
 
