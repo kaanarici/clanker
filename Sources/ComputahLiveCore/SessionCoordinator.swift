@@ -226,7 +226,14 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
         "pay", "checkout", "publish", "post", "transfer", "wire"
     ]
 
-    public init(preferences: CompanionPreferences = CompanionPreferences()) {
+    private let inputClock: @Sendable () -> UInt64
+
+    public convenience init(preferences: CompanionPreferences = CompanionPreferences()) {
+        self.init(preferences: preferences, inputClock: { LiveClock.monotonicNanoseconds() })
+    }
+
+    init(preferences: CompanionPreferences, inputClock: @escaping @Sendable () -> UInt64) {
+        self.inputClock = inputClock
         self.preferences = preferences
         self.replyProgress = ReplyProgress(steeringRevision: 0, displayGeneration: 0)
     }
@@ -335,7 +342,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     public func physicalTakeover(reason: InterruptionReason) -> (epoch: UInt64, cancelledIDs: [String], cancelLatencyMS: Double) {
         let startNS = LiveClock.monotonicNanoseconds()
         return withLock {
-            let nowNS = LiveClock.monotonicNanoseconds()
+            let nowNS = inputClock()
             switch reason {
             case .physicalPointerMoved:
                 lastPhysicalPointerNS = nowNS
@@ -647,7 +654,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                 }
 
                 // Quiet period check against recent physical user input
-                if isInsideQuietPeriodLocked(for: update.kind, nowNS: nowNS) {
+                if isInsideQuietPeriodLocked(for: update.kind, nowNS: inputClock()) {
                     telemetry.staleCommandsRejected += 1
                     recordEventLocked("reject", "[\(update.commandID)] blocked by physical input quiet period")
                     return .rejected(commandID: update.commandID, reason: .quietPeriodActive)

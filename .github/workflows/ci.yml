@@ -26,7 +26,10 @@ jobs:
       - name: Build with warnings as errors
         run: swift build -Xswiftc -warnings-as-errors
       - name: Tests (no network, no real input)
-        run: swift test -Xswiftc -warnings-as-errors
+        run: |
+          export COMPUTAH_REVIEW_TRACE="$RUNNER_TEMP/reviews.json"
+          swift test -Xswiftc -warnings-as-errors
+          python3 scripts/review_benchmark.py --check "$COMPUTAH_REVIEW_TRACE"
       - name: Offline qualification
         run: swift run --skip-build computah-live-probe --qualify "$RUNNER_TEMP/qualification"
       - name: Release build

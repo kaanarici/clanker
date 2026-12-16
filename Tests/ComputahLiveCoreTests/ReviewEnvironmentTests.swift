@@ -4,9 +4,14 @@ import XCTest
 /// The board knows what an input would do. The coordinator receives only observations.
 /// No real mouse, windows, model, timers or wall-clock sleeps.
 private struct ReviewBoard {
-    enum Change: CaseIterable { case stable, reverse, popup, steer, reconnect, display }
+    enum Change: String, CaseIterable { case stable, reverse, popup, steer, reconnect, display, takeover, lock, redirect }
     enum Control: String, CaseIterable { case draft, send, discard, dismiss }
-    let session = LiveSessionCoordinator()
+    let clock = TestBox<UInt64>(1_000_000_000)
+    let session: LiveSessionCoordinator
+    init(controls: [Control]) {
+        self.controls = controls
+        session = LiveSessionCoordinator(preferences: CompanionPreferences(), inputClock: { [clock] in clock.get() })
+    }
     var controls: [Control]
     var effects: [Control] = []
     var frame: UInt64 = 0
@@ -41,6 +46,14 @@ private struct ReviewBoard {
         case .steer: _ = session.steer(instruction: "Keep it as a draft")
         case .reconnect: session.beginNewConnectionNamespace()
         case .display: session.registerDisplayReconfiguration()
+        case .takeover: _ = session.physicalTakeover(reason: .physicalClick)
+        case .lock:
+            session.setScreenLockOrSecureInput(true, reason: .screenLocked)
+            session.setScreenLockOrSecureInput(false, reason: .screenLocked)
+        case .redirect:
+            controls.reverse()
+            _ = session.steer(instruction: "Cancel and start over")
+            session.beginNewConnectionNamespace()
         }
     }
 
@@ -55,36 +68,61 @@ private struct ReviewBoard {
 
 final class ReviewEnvironmentTests: XCTestCase {
     func testOnlyCurrentApprovalsActAndTheNextTurnStillWorks() throws {
+        var rows = [[String: Any]]()
         for first in [ReviewBoard.Control.send, .discard] {
             for change in ReviewBoard.Change.allCases {
-                for approve in [false, true] {
-                    let trace = "\(first) → \(change) → approve=\(approve)"
+                for decision in [ReviewDecision.approved, .approvedWithVoice, .denied] {
                     var board = ReviewBoard(controls: [first, .draft, first == .send ? .discard : .send])
-                    let source = board.observe()
-                    let intent = try board.propose(first, from: source)
-                    guard case .reviewRequired = board.session.ingest(intent, liveObservation: source) else {
-                        return XCTFail("Expected review for \(trace)")
+                    // Keep the coordinator alive across successive reviews and fresh drafts.
+                    for column in 0..<3 {
+                        board.controls = [.draft, first == .send ? .discard : .send]
+                        board.controls.insert(first, at: column)
+                        board.effects.removeAll()
+                        let trace = "\(first)[\(column)] → \(change) → \(decision)"
+                        let source = board.observe()
+                        let intent = try board.propose(first, from: source)
+                        guard case .reviewRequired = board.session.ingest(intent, liveObservation: source) else {
+                            return XCTFail("Expected review for \(trace)")
+                        }
+                        board.change(change)
+                        let live = board.observe()
+                        let start = DispatchTime.now().uptimeNanoseconds
+                        let result = board.session.resolvePendingReview(decision: decision, liveObservation: live)
+                        let elapsed = DispatchTime.now().uptimeNanoseconds - start
+                        if case .success(let action) = result { try board.apply(action) }
+                        let expected = decision != .denied && change == .stable ? [first] : []
+                        XCTAssertEqual(board.effects, expected, trace)
+                        XCTAssertNil(board.session.pendingReview, trace)
+                        if case .success = board.session.resolvePendingReview(decision: .approved, liveObservation: live) {
+                            XCTFail("Duplicate approval accepted for \(trace)")
+                        }
+                        if change == .takeover {
+                            let early = board.observe()
+                            let command = try board.propose(.draft, from: early)
+                            guard case .rejected(_, .quietPeriodActive) = board.session.ingest(command, liveObservation: early) else {
+                                return XCTFail("Input allowed immediately after takeover for \(trace)")
+                            }
+                            board.clock.mutate { $0 += 300_000_000 }
+                        }
+                        board.controls = [.discard, .send, .draft]
+                        let fresh = board.observe()
+                        let next = try board.propose(.draft, from: fresh)
+                        guard case .actionReady(let action) = board.session.ingest(next, liveObservation: fresh) else {
+                            return XCTFail("Recovery blocked for \(trace)")
+                        }
+                        try board.apply(action)
+                        XCTAssertEqual(board.effects, expected + [.draft], trace)
+                        rows.append(["action": first.rawValue, "column": column, "change": change.rawValue,
+                                     "decision": decision.rawValue, "effects": board.effects.map(\.rawValue),
+                                     "resolutionNS": elapsed])
                     }
-                    board.change(change)
-                    let live = board.observe()
-                    let result = board.session.resolvePendingReview(decision: approve ? .approved : .denied, liveObservation: live)
-                    if case .success(let action) = result { try board.apply(action) }
-                    let expected = approve && change == .stable ? [first] : []
-                    XCTAssertEqual(board.effects, expected, trace)
-                    XCTAssertNil(board.session.pendingReview, trace)
-                    if case .success = board.session.resolvePendingReview(decision: .approved, liveObservation: live) {
-                        XCTFail("Duplicate approval accepted for \(trace)")
-                    }
-                    board.controls = [.discard, .send, .draft]
-                    let fresh = board.observe()
-                    let next = try board.propose(.draft, from: fresh)
-                    guard case .actionReady(let action) = board.session.ingest(next, liveObservation: fresh) else {
-                        return XCTFail("Recovery blocked for \(trace)")
-                    }
-                    try board.apply(action)
-                    XCTAssertEqual(board.effects, expected + [.draft], trace)
                 }
             }
+        }
+        XCTAssertEqual(rows.count, 162)
+        if let path = ProcessInfo.processInfo.environment["COMPUTAH_REVIEW_TRACE"] {
+            let data = try JSONSerialization.data(withJSONObject: rows, options: [.sortedKeys])
+            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
         }
     }
 }

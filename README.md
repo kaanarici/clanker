@@ -78,6 +78,8 @@ On first launch choose a model and grant **Screen Recording** to see your displa
 
 No API key handy? Skip the key step to run in **practice mode**, which plays a scripted local demo and makes zero network requests.
 
+[Run the offline benchmarks](BENCHMARKS.md) to replay action reviews and check interruptions, display mapping, audio and rendering without an account.
+
 ## Privacy and cost
 
 While a session is active, Computah Live sends your chosen model provider a screenshot of the target display, a list of open windows and displays, any matching per-app notes you configured, and your spoken or typed request (plus microphone audio when OpenAI voice transcription is selected; Apple On-Device voice stays on your Mac). For loopback endpoints, the app uses on-device voice and sends frames to your local server. Check whether that server forwards requests to a cloud provider. The app has no analytics or telemetry.
