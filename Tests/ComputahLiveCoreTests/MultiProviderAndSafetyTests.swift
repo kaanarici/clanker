@@ -22,6 +22,26 @@ final class MultiProviderAndSafetyTests: XCTestCase {
     private static let mainBounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
     private static let notesRect = CGRect(x: 100, y: 100, width: 600, height: 500)
 
+    @MainActor
+    func testLocalInferenceContinuesWithoutInternetAndRetiresCloudRecovery() async {
+        let cloud = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: MockLiveWebSocketTransport())
+        let ctrl = LiveCompanionController(modelAdapter: cloud, transcriber: OfflineStubTranscriber())
+        ctrl.autoRecover = true
+        ctrl.networkPathChanged(online: false)
+        XCTAssertEqual(ctrl.issue?.kind, .offline)
+
+        let local = HTTPStreamingModelAdapter(configuration: .defaultLocalCompatible, runtimeAPIKey: nil,
+                                              transport: MockLiveHTTPStreamTransport())
+        ctrl.setModelAdapter(local)
+        XCTAssertNil(ctrl.issue)
+        ctrl.isSessionRunning = true
+        ctrl.networkPathChanged(online: true)
+        ctrl.networkPathChanged(online: false)
+        XCTAssertTrue(ctrl.isSessionRunning)
+        XCTAssertNil(ctrl.issue)
+        ctrl.stopSession()
+    }
+
     private func makeJPEG() throws -> Data {
         let img = try XCTUnwrap(FrameChangeDetector.makeSyntheticCGImage(width: 64, height: 40))
         return try XCTUnwrap(FrameChangeDetector.encodeJPEG(cgImage: img))

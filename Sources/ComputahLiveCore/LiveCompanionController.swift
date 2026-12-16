@@ -131,7 +131,12 @@ public final class LiveCompanionController: ObservableObject {
     private(set) var taskText: String?
     /// Text that couldn't be sent (too long, screen couldn't be captured), for the person to edit.
     @Published public internal(set) var unsentText: String?
-    private var isOnline = true
+    private var internetAvailable = true
+    private var usesInternet: Bool {
+        let model = modelAdapter.configuration
+        return model.provider != .offlineRehearsal && !model.isLocalEndpoint
+    }
+    private var isOnline: Bool { !usesInternet || internetAvailable }
     /// The task to resume once the connection, driver or spend limit allows.
     private var resumeTaskText: String?
     private var voiceStoppedForConnection = false
@@ -1487,7 +1492,13 @@ public final class LiveCompanionController: ObservableObject {
     public func setModelAdapter(_ adapter: LiveModelAdapter) {
         let previous = modelAdapter
         Task { await previous.disconnect() }
+        resetRecovery()
         modelAdapter = adapter
+        switch issue?.kind {
+        case .offline, .reconnecting, .connectionFailed:
+            issue = isOnline ? nil : LiveIssue(.offline)
+        default: break
+        }
         wireModelAdapterCallbacks()
     }
 
@@ -1543,6 +1554,7 @@ public final class LiveCompanionController: ObservableObject {
         applyPreferences(next, credentialsChanged: true)
 
         if hasValidTarget {
+            if autoRecover && usesInternet { startNetworkWatch() }
             if voiceState == .listening, nativeAdapter == nil {
                 let active = transcriber
                 Task { try? await active.start() }
@@ -3044,9 +3056,9 @@ extension LiveCompanionController {
     }
 
     public func networkPathChanged(online: Bool) {
-        guard online != isOnline else { return }
-        isOnline = online
-        guard autoRecover else { return }
+        guard online != internetAvailable else { return }
+        internetAvailable = online
+        guard autoRecover, usesInternet else { return }
         if online {
             if issue?.kind == .offline { scheduleReconnect() }
         } else {
