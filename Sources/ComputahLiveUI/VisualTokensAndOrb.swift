@@ -193,9 +193,8 @@ public struct LiveStopButton: View {
                 .fill(colorScheme == .dark ? Color.white : Color.black)
                 .frame(width: diameter, height: diameter)
                 .overlay {
-                    RoundedRectangle(cornerRadius: diameter * 0.1, style: .continuous)
+                    StopGlyph()
                         .fill(colorScheme == .dark ? LiveVisualTokens.stopFace : Color.white)
-                        .frame(width: diameter * 0.36, height: diameter * 0.36)
                 }
                 .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
                 .contentShape(Circle())
@@ -203,6 +202,18 @@ public struct LiveStopButton: View {
         .buttonStyle(.plain)
         .help("Stop (Esc, or ⌘⇧. from anywhere)")
         .accessibilityLabel("Stop")
+    }
+}
+
+// Use the face's whole layout box. A separately laid-out 7.2 pt frame can
+// round to different pixel edges as the parent moves through a fraction of a point.
+private struct StopGlyph: Shape {
+    func path(in rect: CGRect) -> Path {
+        let diameter = min(rect.width, rect.height)
+        let side = diameter * 0.36
+        let box = CGRect(x: rect.midX - side / 2, y: rect.midY - side / 2,
+                         width: side, height: side)
+        return RoundedRectangle(cornerRadius: diameter * 0.1, style: .continuous).path(in: box)
     }
 }
 
