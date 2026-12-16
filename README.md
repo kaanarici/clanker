@@ -33,23 +33,24 @@ Computah Live works out of the box with a single OpenAI API key, and lets you sw
 | Provider | Transport & streaming | Mid-turn follow-ups | Voice default | Key required |
 |---|---|---|---|---|
 | **OpenAI (default)** (`gpt-6.1-terra`) | Persistent Responses WebSocket with screen preloading | Native `response.steer` mid-turn | `gpt-live-transcribe` (or On-Device / `gpt-realtime-2.1`) | OpenAI API key |
-| **Anthropic** (`claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-opus-5-5`) | Streaming Messages API over HTTPS | Cancels in-flight stream and replans with latest screen | Apple On-Device (or `gpt-live-transcribe` with an OpenAI key) | Anthropic API key |
-| **Google Gemini** (`gemini-3.8-flash`, `gemini-4-carbon`, `gemini-4-neon`) | Streaming Gemini API over HTTPS | Cancels in-flight stream and replans with latest screen | Apple On-Device (or `gpt-live-transcribe` with an OpenAI key) | Gemini API key |
-| **OpenRouter** (`anthropic/claude-sonnet-5.5`, `google/gemini-3.8-flash`, …) | Streaming Chat Completions over HTTPS | Cancels in-flight stream and replans with latest screen | Apple On-Device (or `gpt-live-transcribe` with an OpenAI key) | OpenRouter API key |
-| **Local / Compatible** (Ollama, LM Studio, vLLM) | Streaming Chat Completions over HTTP/HTTPS (bypasses proxy on loopback) | Cancels in-flight stream and replans with latest screen | Apple On-Device | None on localhost (optional) |
+| **Anthropic** (`claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-opus-5-5`) | Streaming Messages API over HTTPS | Replans during streaming, queues after a complete tool call | Apple On-Device (or `gpt-live-transcribe` with an OpenAI key) | Anthropic API key |
+| **Google Gemini** (`gemini-3.8-flash`, `gemini-4-carbon`, `gemini-4-neon`) | Streaming Gemini API over HTTPS | Replans during streaming, queues after a complete tool call | Apple On-Device (or `gpt-live-transcribe` with an OpenAI key) | Gemini API key |
+| **OpenRouter** (`anthropic/claude-sonnet-5.5`, `google/gemini-3.8-flash`, …) | Streaming Chat Completions over HTTPS | Replans during streaming, queues after a complete tool call | Apple On-Device (or `gpt-live-transcribe` with an OpenAI key) | OpenRouter API key |
+| **Local / Compatible** (Ollama, LM Studio, vLLM) | Streaming Chat Completions over HTTP/HTTPS (bypasses proxy on loopback) | Replans during streaming, queues after a complete tool call | Apple On-Device | None on localhost (optional) |
 
-For a local server, start the server and load a model that supports both images and tool calls. Choose **Local**, enter the server URL and click **Find**. Pick a model from the list, then click **Use**. Discovery checks the model list only. Try a simple request in Guide only before allowing clicks. To disconnect, choose **Switch to offline practice** in Settings.
+For a local server, start the server and load a model that supports both images and tool calls. Choose **Local**, enter the server URL and click **Find**. Pick a model from the list, then click **Use**. Discovery checks the model list only. Developers can [test the actual model on generated screens](BENCHMARKS.md#can-a-local-model-see-and-act). Try a simple request in Guide only before allowing clicks. To disconnect, choose **Switch to offline practice** in Settings.
 
 All providers share the same visual overlay (live-streamed ink, frost spotlights, pressed-well confirmations, and native Liquid Glass widgets) and the same `computah` safety boundaries.
 
 ## Controls and guardrails
 
-Instead of hijacking your cursor and warping it across the screen, Computah Live delegates actions to [`computah`](https://github.com/kaanarici/computah) (bundled in `driver/`). `computah` talks to macOS apps directly through Accessibility, so your real mouse stays yours while it works in the background. It only briefly takes focus for system surfaces like Spotlight.
+Computah Live uses the bundled [`computah`](https://github.com/kaanarici/computah) driver to interact with apps through macOS Accessibility. Ordinary actions use background control. By default, **Take focus for actions** allows the main task to bring a window forward for a focus click or system shortcut. A desktop switch can move the pointer to the selected display. With that switch off, clicks and keystrokes stay in the background and system shortcuts are blocked. Launching apps and running helpers can still change focus.
 
 Built-in controls and guardrails:
 
 - **Hard-blocked targets:** password managers, password fields, login screens, and system security prompts are refused by the driver no matter what the model asks for.
 - **Confirmation on risky clicks and shortcuts:** destructive or external clicks (send, delete, purchase, publish) and shortcuts that quit an app (`⌘Q`), close a window or tab (`⌘W`), delete/empty Trash (`⌘⌫`, `⇧⌘⌫`), or send mail (`⇧⌘D`) pause for approval before running.
+- **Quick navigation.** When idle, say or type “scroll down”, “scroll up a bit”, “scroll down 5”, “next tab” or “previous tab”. Scroll targets the middle of the chosen display. Tab commands use Control-Tab and Control-Shift-Tab. These exact commands skip the planner and still pass the normal input checks. Longer requests go to your model. Voice transcription still uses your chosen service.
 - **Guide-only mode:** flip **Guide only** in Settings or the composer menu to draw, circle, spotlight, label, and show widgets without opening apps, clicking, scrolling or typing. Turning it on stops pending actions. The setting stays on across launches. The `--read-only` flag applies to one launch.
 - **Per-app notes:** add short preferences per app in **Settings → App notes** (for example, a sign-off for Mail). Notes are sent only when that app is visible or targeted and never weaken confirmations.
 - **Stale-context checks:** if a window moves or changes after the last screenshot, the action is rejected instead of clicking the wrong spot.
@@ -84,7 +85,13 @@ No API key handy? Skip the key step to run in **practice mode**, which plays a s
 
 While a session is active, Computah Live sends your chosen model provider a screenshot of the target display, a list of open windows and displays, any matching per-app notes you configured, and your spoken or typed request (plus microphone audio when OpenAI voice transcription is selected; Apple On-Device voice stays on your Mac). For loopback endpoints, the app uses on-device voice and sends frames to your local server. Check whether that server forwards requests to a cloud provider. The app has no analytics or telemetry.
 
-For app-only guidance, quit Computah Live first. In Terminal, start a new session with `open -a ComputahLive --args --share-app com.apple.Safari` (replace the bundle identifier to choose another app). The app must have a window on the chosen display. This launch locks Guide only on, shares windows belonging to that bundle on the target display and omits the desktop map and app notes. **All matching windows can appear, including covered content.** If no matching window is available, capture stops. Relaunch normally to restore full-display sharing. This choice does not change microphone or provider settings.
+In **Settings → Share**, choose one app or exclude apps from a display. **Now** shows what this session captures. Quit and reopen to apply a new selection. Either restriction locks Guide only on and omits the desktop map and app notes. The app needs a matching window on the chosen display. If none is available, capture stops. Exclusions cover the selected bundle ID and IDs beginning with that ID plus a dot, including helpers. An exclusion wins over a conflicting selection.
+
+**Covered content can appear.** A shared app can expose windows behind other windows. Removing an excluded app from the image can reveal what was behind it. Typed requests and voice settings still apply.
+
+For a single launch, quit the app and run `open -a ComputahLive --args --share-app com.apple.Safari`. Add `--exclude-app com.apple.Notes` to exclude an app. You can repeat that flag. Normal launches use your saved selection again.
+
+With **On this Mac** voice, choose a recognition language in Settings. Some languages need a Dictation download. **Speak replies** is optional and uses macOS speech. While it speaks, microphone input is silenced to prevent echo. Type a new request or press Stop to interrupt.
 
 The app saves provider keys in your macOS login Keychain. When you use a provider from an older installation, the app moves its key to Keychain and verifies it before removing the old file. If the move fails, unlock your login Keychain and try again. Environment variables apply to the current process. Local logs at `~/Library/Logs/ComputahLive/live.log` record timings and status codes only, never prompts, screenshots, or keys.
 

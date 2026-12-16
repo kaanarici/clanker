@@ -9,7 +9,7 @@ swift run -c release computah-live-probe --qualify "$(mktemp -d)"
 
 ## Can an old approval act on the new screen?
 
-The first command runs the release build of [ReviewEnvironmentTests](Tests/ComputahLiveCoreTests/ReviewEnvironmentTests.swift). It prints a temporary trace path and checks every row independently. To check an existing trace, run `python3 scripts/review_benchmark.py --check /path/to/trace.json`.
+The first command runs the release build of [ReviewEnvironmentTests](Tests/ComputahLiveCoreTests/ReviewEnvironmentTests.swift). It prints a temporary trace path and checks every row against the expected effects. This validates a trace from the test environment. It does not observe another app. To check an existing trace, run `python3 scripts/review_benchmark.py --check /path/to/trace.json`.
 
 The 162 cases combine Send and Discard, three button positions, keyboard approval, voice approval or denial, and nine transitions. Each group of three positions shares a coordinator. The board lives on a simulated display to the left of the main screen. It computes the actual button hit from the proposed coordinates. A retry cannot erase an incorrect effect.
 
@@ -29,3 +29,33 @@ The qualification report includes macOS version, permission flags and display co
 ## Does the voice meter hear one complete request?
 
 Run `VAD_SWEEP=1 swift test --filter VADSweepTests` to synthesize seven requests at three speaking rates into temporary files. The configured endpoint must detect exactly one turn per clip. Silence and split sentences both fail. The shortest passing pause is specific to this synthetic voice and cannot predict microphone performance.
+
+
+## Can a local model see and act?
+
+Start a trusted OpenAI-compatible server with a vision model that supports tools. Substitute its model ID and loopback URL below. The server receives generated images and prompts. Check whether it forwards requests elsewhere.
+
+```sh
+swift run -c release computah-live-probe --check-local http://127.0.0.1:11434/v1 MODEL_ID
+swift run -c release computah-live-probe --check-local http://127.0.0.1:11434/v1 MODEL_ID --workflow
+```
+
+The first command shuffles four blue rectangles and grades the first proposed tool call in each fresh session. Each click must land inside its target within 25 seconds. Time includes request processing and tool decoding. No click is sent.
+
+The workflow keeps one controller and conversation across three turns. A simulated browser must accept a click and the text Paris, submit the query with Return, then open Settings. Each turn must end within 40 seconds with the expected driver actions in order, the correct screen, no pending review and no refusal. Extra actions fail even if the last screenshot looks right. First receipt includes model, controller and simulated driver time. Neither test measures a physical click or speech recognition.
+
+## Does sharing one app hide the rest of a real display?
+
+Run `sh scripts/check_sharing.sh "Display Name"` with the exact name of a connected, unmirrored display. This opt-in test requires Screen Recording access. It briefly shows two colored windows, leaves focus and the pointer alone, and uses the production capture filter scoped to the fixture. No frames are saved or sent to a model.
+
+The check samples the window interior and surrounding background before and after moving, resizing and recoloring a window. A second window checks relative placement. It also verifies app exclusion, window exclusion, restoration and refusal during the close animation. A matching frame must have the expected color at the expected location and black pixels outside a narrow JPEG tolerance band. This does not cover other apps' sheets, Spaces or every window type.
+
+## Where did the time go?
+
+Run `python3 scripts/replay_timings.py ~/Library/Logs/ComputahLive/live.log` to read the timing lines locally. No actions run again. The report shows sample counts, medians, nearest-rank p95s and maxima. Missing timestamps and skipped captures stay out of timing distributions. Separate logs by build and model before comparing runs.
+
+* **Turn** starts at the end of speech or typed submission and ends at the first completed action. It omits turns with no recorded action.
+* **Continue** measures the gap from an action finishing to the next complete tool call.
+* **Finish** measures the gap from an action finishing until the model ends the turn.
+
+For the last two groups, action time is listed separately and falls outside the gap total. For a batch, the action column measures only the last action. The model column includes transport, queueing and decoding. The app cannot time those components individually.

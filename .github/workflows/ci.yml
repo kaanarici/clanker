@@ -30,6 +30,7 @@ jobs:
           export COMPUTAH_REVIEW_TRACE="$RUNNER_TEMP/reviews.json"
           swift test -Xswiftc -warnings-as-errors
           python3 scripts/review_benchmark.py --check "$COMPUTAH_REVIEW_TRACE"
+          python3 -m doctest scripts/replay_timings.py
       - name: Offline qualification
         run: swift run --skip-build computah-live-probe --qualify "$RUNNER_TEMP/qualification"
       - name: Release build

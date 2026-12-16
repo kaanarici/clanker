@@ -6,6 +6,14 @@ import Foundation
 // Developer probes and benchmarks. Not shipped in the app.
 let args = CommandLine.arguments
 
+if args.contains("--check-local") {
+    MainActor.assumeIsolated {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        Task { @MainActor in exit(await LocalModelCheck.run(args)) }
+        NSApplication.shared.run()
+    }
+}
+
 if args.contains("--step-probe") {
     MainActor.assumeIsolated {
         NSApplication.shared.setActivationPolicy(.prohibited)
@@ -150,6 +158,7 @@ computah-live-probe: developer checks for Computah Live (not part of the app)
   --motion <pill|typing|wave|orb|labeldrag> <dir>         Scripted moments as movies: the pill, typing, the cursor's wave and orb landing, a dragged label
   --editor-shots <dir>                                    The expanded editor empty, long Markdown and @ list, light and dark
   --glass-shots <dir>                                     Frost, labels, confirm, helpers and widgets over real windows, light and dark
+  --check-local <loopback URL> <model ID> [--workflow]    Test tool calls against generated screens
   --live --probe <image> <instruction>                    One live model turn against a still image
   --live --probe-window frontmost <instruction> [--log-file <path>] [--max-steps <n>]
                                                           One live task on the composer's display through the driver

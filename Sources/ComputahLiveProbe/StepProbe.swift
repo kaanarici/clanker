@@ -8,10 +8,7 @@ import Foundation
 @MainActor
 enum StepProbe {
     static func run(args: [String]) async -> Int32 {
-        let keyURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/ComputahLive/openai-api-key")
-        guard let key = (try? String(contentsOf: keyURL, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
-            print("no key file"); return 1
-        }
+        guard let key = AppLaunch.resolveAPIKey(args) else { print("No OpenAI key configured"); return 1 }
         let logURL = FileManager.default.temporaryDirectory.appendingPathComponent("computah-step-probe.log")
         try? FileManager.default.removeItem(at: logURL)
         setenv("COMPUTAH_LIVE_LOG", logURL.path, 1)
@@ -36,12 +33,7 @@ enum StepProbe {
         prefs.model = config
         let ctrl = LiveCompanionController(preferences: prefs, modelAdapter: adapter, transcriber: OfflineStubTranscriber(), budget: budget)
         ctrl.screenshotLastActionOnly = !before
-        ctrl.displayForNewTask = { 1 }
-        ctrl.displayScreenshotProvider = { _ in
-            let shot = browser.screenshot(maxSide: side)
-            return (shot.jpeg, shot.width, shot.height, CGRect(x: 0, y: 0, width: 1440, height: 900))
-        }
-        ctrl.systemWindowAt = { p in MockBrowser.window.bounds.cgRect.contains(p) ? MockBrowser.window : nil }
+        browser.attach(to: ctrl, side: side)
 
         var replies = 0, calls: [String] = []
         var done = false
@@ -97,7 +89,9 @@ final class MockBrowser: @unchecked Sendable {
     private var submitted = false
     private var focused = false
     private var settings = false
-    private(set) var actions = 0
+    private var methods: [String] = []
+    var actionLog: [String] { lock.withLock { methods } }
+    var actions: Int { lock.withLock { methods.count } }
     /// Where each click landed: field, link or miss.
     private(set) var clickLog: [String] = []
     /// Targets in window points (top-left origin): the search field and the small Settings link.
@@ -110,7 +104,7 @@ final class MockBrowser: @unchecked Sendable {
 
     func act(_ kind: [String: Any]) {
         lock.withLock {
-            actions += 1
+            methods.append(kind["action"] as? String ?? "unknown")
             switch kind["action"] as? String {
             case "click":
                 let t = kind["target"] as? [String: Any]
@@ -123,6 +117,16 @@ final class MockBrowser: @unchecked Sendable {
             default: break
             }
         }
+    }
+
+    @MainActor func attach(to ctrl: LiveCompanionController, side: Int) {
+        ctrl.fixtureDesktopContext = "Display 1 (shown), 1440 × 900. Search is the only app. Its window is focused."
+        ctrl.displayForNewTask = { 1 }
+        ctrl.displayScreenshotProvider = { _ in
+            let shot = self.screenshot(maxSide: side)
+            return (shot.jpeg, shot.width, shot.height, CGRect(x: 0, y: 0, width: 1440, height: 900))
+        }
+        ctrl.systemWindowAt = { p in MockBrowser.window.bounds.cgRect.contains(p) ? MockBrowser.window : nil }
     }
 
     func screenshot(maxSide: Int) -> (jpeg: Data, width: Int, height: Int) {
