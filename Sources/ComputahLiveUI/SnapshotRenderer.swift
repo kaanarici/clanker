@@ -2,6 +2,10 @@ import AppKit
 import ComputahLiveCore
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var renderingSnapshotPNG = false
+}
+
 /// Renders native SwiftUI/AppKit views at 2x Retina scale to PNG files on disk
 /// so visual quality, glass materials, orb lighting, ink tapering, cursor hotspot,
 /// and Action review cards can be inspected visually.
@@ -14,7 +18,9 @@ public enum LiveSnapshotRenderer {
         scale: CGFloat = 2.0,
         to url: URL
     ) throws -> URL {
-        let renderer = ImageRenderer(content: view.frame(width: size.width, height: size.height))
+        let renderer = ImageRenderer(content: view
+            .environment(\.renderingSnapshotPNG, true)
+            .frame(width: size.width, height: size.height))
         renderer.scale = scale
         guard let cgImage = renderer.cgImage else {
             throw NSError(domain: "LiveSnapshotRenderer", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to rasterize SwiftUI view"])

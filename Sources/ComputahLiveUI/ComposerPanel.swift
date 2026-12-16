@@ -804,6 +804,7 @@ public struct ComposerDockView: View {
     @State private var showsEditorWords = false
     @Namespace private var glassNS
     @ObservedObject private var flight: ComposerFlight
+    @Environment(\.renderingSnapshotPNG) private var renderingSnapshotPNG
     public var isStaticSnapshot: Bool
     public var onRequestFocus: ((Bool) -> Void)?
     public var onOpenPracticeStudio: (() -> Void)?
@@ -912,7 +913,7 @@ public struct ComposerDockView: View {
             .blur(radius: min(1.5, abs(flight.velocity) * 0.25))
             .opacity(flight.inPlace ? Double(min(1, max(0, flight.progress))) : Double(min(1, max(0, flight.progress) / 0.03)))
             // The AppKit menu anchor has no pixels and cannot be rendered by ImageRenderer.
-            .background { if !isStaticSnapshot { menuAnchor } }
+            .background { if !renderingSnapshotPNG { menuAnchor } }
 
             if let issue = shownIssue, flight.progress > 0.9, !flight.onboardingVisible {
                 IssueBanner(issue: issue, perform: { action in
