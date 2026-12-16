@@ -40,40 +40,48 @@ public final class LiveCompanionController: ObservableObject {
     @Published private var currentPreferences: CompanionPreferences
     public var preferences: CompanionPreferences {
         get { currentPreferences }
-        set {
-            let oldValue = currentPreferences
-            var next = newValue
-            if let app = capturePipeline.sharedApplicationID {
-                next.sharedApplicationID = app
-                next.readOnlyGuidanceOnly = true
-            }
-            currentPreferences = next
-            if let preferencesFile, preferences != oldValue { PreferencesStore.save(preferences, to: preferencesFile) }
-            coordinator.updatePreferences(preferences)
-            if preferences.guideOnly && !oldValue.guideOnly {
-                // Invalidate approved and queued input before the next guided turn.
-                halt(.stopped, reason: .stopButton)
-            }
-            overlayEngine.cursorEngine.setTreatment(preferences.cursorTreatment)
-            computahClient?.foregroundPerAction = preferences.preferForegroundControl
-            rebuildModelAdapterIfNeeded(oldValue: oldValue.model, newValue: preferences.model)
-            if oldValue.voiceMode != preferences.voiceMode || oldValue.enableHelpers != preferences.enableHelpers {
-                setModelAdapter(Self.makeAdapter(preferences.model, voiceMode: preferences.voiceMode, allowHelpers: preferences.enableHelpers, key: runtimeAPIKey, budget: budget))
-            }
-            audioPipeline.meter.endSilenceMS = preferences.endOfSpeechSilenceMS
-            audioPipeline.meter.holdSilenceMS = preferences.endOfSpeechHoldMS
-            budget?.capUSD = preferences.spendCapUSD
-            if oldValue.spendCapUSD != preferences.spendCapUSD {
-                spendLimitRaised()
-                checkSpendLimit()
-            }
-            rebuildTranscriberIfNeeded(oldValue: oldValue.transcriptionBackend, newValue: preferences.transcriptionBackend)
-            if oldValue.wakeWordEnabled != preferences.wakeWordEnabled || oldValue.wakeWords != preferences.wakeWords
-                || oldValue.wakeWordSensitivity != preferences.wakeWordSensitivity {
-                syncWakeWord()
-            }
+        set { applyPreferences(newValue) }
+    }
+
+    private func applyPreferences(_ value: CompanionPreferences, credentialsChanged: Bool = false) {
+        let oldValue = currentPreferences
+        var next = value
+        if let app = capturePipeline.sharedApplicationID {
+            next.sharedApplicationID = app
+            next.readOnlyGuidanceOnly = true
+        }
+        currentPreferences = next
+        if let preferencesFile, preferences != oldValue { PreferencesStore.save(preferences, to: preferencesFile) }
+        coordinator.updatePreferences(preferences)
+        if preferences.guideOnly && !oldValue.guideOnly {
+            // Invalidate approved and queued input before the next guided turn.
+            halt(.stopped, reason: .stopButton)
+        }
+        overlayEngine.cursorEngine.setTreatment(preferences.cursorTreatment)
+        computahClient?.foregroundPerAction = preferences.preferForegroundControl
+        if credentialsChanged || oldValue.model != next.model || oldValue.voiceMode != next.voiceMode
+            || oldValue.enableHelpers != next.enableHelpers {
+            setModelAdapter(Self.makeAdapter(preferences.model, voiceMode: preferences.voiceMode, allowHelpers: preferences.enableHelpers, key: runtimeAPIKey, budget: budget))
+        }
+        audioPipeline.meter.endSilenceMS = preferences.endOfSpeechSilenceMS
+        audioPipeline.meter.holdSilenceMS = preferences.endOfSpeechHoldMS
+        budget?.capUSD = preferences.spendCapUSD
+        if oldValue.spendCapUSD != preferences.spendCapUSD {
+            spendLimitRaised()
+            checkSpendLimit()
+        }
+        if next.transcriptionBackend != oldValue.transcriptionBackend ||
+            (credentialsChanged && next.transcriptionBackend == .gptLiveTranscribe) {
+            let key = effectiveOpenAIAPIKey
+            setTranscriber(Self.makeTranscriber(for: next.transcriptionBackend,
+                allowNetwork: next.model.allowNetworkTransmission && key?.isEmpty == false, key: key))
+        }
+        if oldValue.wakeWordEnabled != preferences.wakeWordEnabled || oldValue.wakeWords != preferences.wakeWords
+            || oldValue.wakeWordSensitivity != preferences.wakeWordSensitivity {
+            syncWakeWord()
         }
     }
+
     @Published public var promptText: String = "" {
         didSet { if oldValue.isEmpty && !promptText.isEmpty { beginTurn(mode: "typed") } }
     }
@@ -221,7 +229,6 @@ public final class LiveCompanionController: ObservableObject {
     }
     /// Injectable HTTP stream transport factory for helper agents on HTTP providers (used by tests).
     public var helperHTTPTransportFactory: (() -> LiveHTTPStreamTransport)?
-    private var isRebuildingAdapterFromSetAPIKey = false
     public let budget: LiveBudget?
     public private(set) var computahClient: ComputahProcessClient?
     /// Fired whenever an action receipt is recorded (probes and tests).
@@ -436,6 +443,7 @@ public final class LiveCompanionController: ObservableObject {
 
     /// Stops every cached lease and shuts down the driver process.
     public func stopLiveSession() async {
+        resetRecovery()
         cancelAllInFlightTasks()
         if let obs = screenReconfigObserver {
             NotificationCenter.default.removeObserver(obs)
@@ -1496,7 +1504,7 @@ public final class LiveCompanionController: ObservableObject {
     /// Switches provider, model ID, endpoint URL, and key cleanly in place, keeping voice and visuals working.
     public func setProviderConfiguration(_ config: ModelConfiguration, apiKey: String?) {
         let switchingProvider = config.provider != preferences.model.provider
-        if isSessionRunning || coordinator.pendingReview != nil {
+        if isSessionRunning || coordinator.pendingReview != nil || reconnectTask != nil || resumeTaskText != nil {
             halt(.stopped, reason: .stopButton)
         }
         let trimmed = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1520,37 +1528,19 @@ public final class LiveCompanionController: ObservableObject {
             issue = LiveIssue.keyMissing(for: config.provider)
         }
 
-        let nextVoiceMode: VoiceMode = modelCfg.provider.supportsNativeAudio ? preferences.voiceMode : .transcribe
-        setModelAdapter(Self.makeAdapter(modelCfg, voiceMode: nextVoiceMode, allowHelpers: preferences.enableHelpers, key: runtimeAPIKey, budget: budget))
-        isRebuildingAdapterFromSetAPIKey = true
         var next = preferences
         next.model = modelCfg
-        next.voiceMode = nextVoiceMode
+        if !modelCfg.provider.supportsNativeAudio { next.voiceMode = .transcribe }
         next.useOfflinePractice = config.provider == .offlineRehearsal
         next.compatibleServerIsKeyless = config.provider == .customCompatible && trimmed.isEmpty
-        preferences = next
-        isRebuildingAdapterFromSetAPIKey = false
-
-        // Keep voice working cleanly across every provider: OpenAI upgrades to GPT-Live-Transcribe;
-        // choose on-device voice when switching away, even with a saved OpenAI key.
-        let openAIKey = effectiveOpenAIAPIKey
-        if modelCfg.provider == .openAIResponses, !trimmed.isEmpty {
-            if preferences.transcriptionBackend == .offlineStub || preferences.transcriptionBackend == .appleOnDevice {
-                preferences.transcriptionBackend = .gptLiveTranscribe
-            } else if preferences.transcriptionBackend == .gptLiveTranscribe {
-                setTranscriber(Self.makeTranscriber(for: .gptLiveTranscribe, allowNetwork: true, key: trimmed))
-            }
-        } else if modelCfg.provider != .offlineRehearsal {
-            if switchingProvider || (openAIKey ?? "").isEmpty {
-                if preferences.transcriptionBackend != .appleOnDevice {
-                    preferences.transcriptionBackend = .appleOnDevice
-                }
-            } else if preferences.transcriptionBackend == .gptLiveTranscribe {
-                setTranscriber(Self.makeTranscriber(for: .gptLiveTranscribe, allowNetwork: modelCfg.allowNetworkTransmission, key: openAIKey))
-            }
-        } else {
-            preferences.transcriptionBackend = .offlineStub
+        if next.useOfflinePractice {
+            next.transcriptionBackend = .offlineStub
+        } else if modelCfg.provider == .openAIResponses {
+            if !trimmed.isEmpty { next.transcriptionBackend = .gptLiveTranscribe }
+        } else if switchingProvider || modelCfg.isLocalEndpoint || (openAIAPIKey ?? "").isEmpty {
+            next.transcriptionBackend = .appleOnDevice
         }
+        applyPreferences(next, credentialsChanged: true)
 
         if hasValidTarget {
             if voiceState == .listening, nativeAdapter == nil {
@@ -1758,17 +1748,6 @@ public final class LiveCompanionController: ObservableObject {
                   self.taskLabel == immediate else { return }
             self.taskLabel = label
         }
-    }
-
-    private func rebuildModelAdapterIfNeeded(oldValue: ModelConfiguration, newValue: ModelConfiguration) {
-        guard !isRebuildingAdapterFromSetAPIKey, oldValue != newValue else { return }
-        setModelAdapter(Self.makeAdapter(newValue, voiceMode: preferences.voiceMode, allowHelpers: preferences.enableHelpers, key: runtimeAPIKey, budget: budget))
-    }
-
-    private func rebuildTranscriberIfNeeded(oldValue: TranscriptionBackendKind, newValue: TranscriptionBackendKind) {
-        guard oldValue != newValue else { return }
-        let voiceKey = effectiveOpenAIAPIKey
-        setTranscriber(Self.makeTranscriber(for: newValue, allowNetwork: preferences.model.allowNetworkTransmission && (voiceKey?.isEmpty == false), key: voiceKey))
     }
 
     public func refreshPermissions() {
@@ -2263,9 +2242,7 @@ public final class LiveCompanionController: ObservableObject {
         takeoverResumeTask?.cancel()
         takeoverResumeTask = nil
         if [.stopButton, .stopShortcut, .escapeKey].contains(reason) {
-            reconnectTask?.cancel()
-            reconnectTask = nil
-            resumeTaskText = nil
+            resetRecovery()
             if case .reconnecting? = issue?.kind { issue = nil }
         }
         stoppedByUser = true
@@ -3073,6 +3050,8 @@ extension LiveCompanionController {
         if online {
             if issue?.kind == .offline { scheduleReconnect() }
         } else {
+            reconnectTask?.cancel()
+            reconnectTask = nil
             pauseForConnection()
             var offline = LiveIssue(.offline)
             if voiceStoppedForConnection {
@@ -3095,7 +3074,7 @@ extension LiveCompanionController {
         releaseAndQuiet()
         if voiceState == .listening || voiceState == .muted {
             Task { await self.capturePipeline.stopWarmStream() }
-        audioPipeline.stopMicrophone(playCue: false)
+            audioPipeline.stopMicrophone(playCue: false)
             let active = transcriber
             Task { await active.stop() }
             voiceState = .off
@@ -3125,6 +3104,7 @@ extension LiveCompanionController {
         let seconds = countdown ?? min(30, reconnectCountdownSeconds << min(reconnectFailures, 4))
         let tick = countdownTickNS
         reconnectTask = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
             for left in stride(from: seconds, to: 0, by: -1) {
                 self?.issue = LiveIssue(.reconnecting(secondsLeft: left))
                 try? await Task.sleep(nanoseconds: tick)
@@ -3135,11 +3115,11 @@ extension LiveCompanionController {
     }
 
     private func attemptReconnect() async {
-        guard let adapter = modelAdapter as? LiveModelLifecycle else { return }
+        guard !Task.isCancelled, isOnline, let adapter = modelAdapter as? LiveModelLifecycle else { return }
         issue = LiveIssue(.reconnecting(secondsLeft: 0))
         let ok = await adapter.reconnect(timeoutMS: reconnectTimeoutMS)
+        guard !Task.isCancelled, isOnline, modelAdapter === adapter else { return }
         reconnectTask = nil
-        guard !Task.isCancelled else { return }
         if ok {
             reconnectFailures = 0
             issue = nil
@@ -3152,15 +3132,24 @@ extension LiveCompanionController {
 
     func retryConnection() {
         reconnectFailures = 0
-        if issue?.kind == .captureFailed { issue = nil; return }
+        if issue?.kind == .captureFailed {
+            issue = nil
+            submitOrSteerPrompt()
+        } else if isOnline {
+            scheduleReconnect(countdown: 0)
+        }
+    }
+
+    private func resetRecovery() {
         reconnectTask?.cancel()
-        reconnectTask = Task { @MainActor [weak self] in await self?.attemptReconnect() }
+        reconnectTask = nil
+        reconnectFailures = 0
+        voiceStoppedForConnection = false
+        resumeTaskText = nil
     }
 
     func cancelReconnect() {
-        reconnectTask?.cancel()
-        reconnectTask = nil
-        resumeTaskText = nil
+        resetRecovery()
         issue = nil
         taskLabel = "Paused"
     }

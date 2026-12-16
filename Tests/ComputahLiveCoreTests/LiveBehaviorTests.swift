@@ -1484,6 +1484,40 @@ final class LiveBehaviorTests: XCTestCase {
     }
 
     @MainActor
+    func testRetryAfterCaptureFailureUsesTheEditedDraftOnce() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, _, ws) = try await live(d)
+        ctrl.unsentText = "First draft"
+        ctrl.issue = LiveIssue(.captureFailed)
+        ctrl.promptText = "Corrected draft"
+        let preloaded = await waitUntil { self.generateFalse(ws).count == 1 }
+        XCTAssertTrue(preloaded)
+        ws.pushIncomingJSON(["type": "response.created", "response": ["id": "resp_pre"]])
+        ws.pushIncomingJSON(["type": "response.completed", "response": ["id": "resp_pre", "output": []]])
+        ctrl.perform(.retry)
+        let sent = await waitUntil(1) { !self.turns(ws).isEmpty }
+        XCTAssertTrue(sent)
+        XCTAssertNil(ctrl.issue)
+        XCTAssertTrue(sentTexts(ws).contains { $0.contains("Corrected draft") })
+        XCTAssertFalse(sentTexts(ws).contains { $0.contains("First draft") })
+        XCTAssertEqual(turns(ws).count, 1)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testOfflineDuringCountdownDoesNotReconnectOrOverrideOfflineState() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, _, ws) = try await recovering(d)
+        ctrl.handleSocketDropped()
+        ctrl.networkPathChanged(online: false)
+        let attempted = await waitUntil(0.2) { ws.connectCount > 1 || ctrl.issue?.kind != .offline }
+        XCTAssertFalse(attempted)
+        XCTAssertEqual(ctrl.issue?.kind, .offline)
+        ctrl.stopSession()
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
     func testOfflineMidTaskPausesThenReconnectsAndResumesWithAFreshScreenshot() async throws {
         let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
         let (ctrl, adapter, ws) = try await recovering(d)
