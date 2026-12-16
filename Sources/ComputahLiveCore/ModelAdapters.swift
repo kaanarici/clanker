@@ -476,8 +476,9 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         var finished = false
     }
 
-    public static let instructions = """
-    You are Computah Live, a silent macOS agent. You act only through tools and never reply in text.
+    public static let instructions = "You are Computah Live, a silent macOS agent. You act only through tools and never reply in text.\n" + desktopInstructions
+
+    static let desktopInstructions = """
     Each turn you get a screenshot of one display and a desk map.
     The desk map lists every display (name, id, rotation, where it sits relative to the others) and its windows front to back.
     The screenshot shows the display marked "shown". "composer" marks where the user typed; "cursor" marks their pointer.

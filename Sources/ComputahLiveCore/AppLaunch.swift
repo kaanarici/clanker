@@ -241,7 +241,7 @@ public enum AppLaunch {
         return ctrl
     }
 
-    public static let userFlags: Set<String> = ["--voice", "--read-only", "--share-app"]
+    public static let userFlags: Set<String> = ["--voice", "--read-only", "--share-app", "--exclude-app"]
 
     /// The first argument the app doesn't know, if any. Values of --voice and --api-key-file are skipped,
     /// and the arguments macOS itself adds (-psn_…, -NS… and -Apple… with their values) are allowed.
@@ -250,13 +250,13 @@ public enum AppLaunch {
         var i = 1
         while i < args.count {
             let a = args[i]
-            if a == "--share-app" {
+            if a == "--share-app" || a == "--exclude-app" {
                 guard i + 1 < args.count, args[i+1].range(of: #"^[A-Za-z0-9][A-Za-z0-9.-]+$"#, options: .regularExpression) != nil else { return a }
                 i += 2
                 continue
             }
             if a == "--voice" || a == "--api-key-file" || a.hasPrefix("-NS") || a.hasPrefix("-Apple") {
-                guard i + 1 < args.count, args[i+1] != "--share-app" else { return a }
+                guard i + 1 < args.count, !["--share-app", "--exclude-app"].contains(args[i+1]) else { return a }
                 i += 2
                 continue
             }
@@ -279,6 +279,9 @@ public enum AppLaunch {
                                         saved: CompanionPreferences? = nil,
                                         hasOpenAIKey: Bool? = nil) -> CompanionPreferences {
         var prefs = saved ?? CompanionPreferences()
+        prefs.sharedApplicationID = prefs.preferredSharedApplicationID
+        prefs.excludedApplicationIDs = prefs.preferredExcludedApplicationIDs
+        if prefs.sharedApplicationID != nil || !prefs.excludedApplicationIDs.isEmpty { prefs.readOnlyGuidanceOnly = true }
         let savedModel = saved?.model
         prefs.model = CompanionPreferences().model
         if !args.contains("--practice") && !prefs.useOfflinePractice {
@@ -332,6 +335,10 @@ public enum AppLaunch {
             case "--cursor-speed" where i + 1 < args.count:
                 if let c = CursorSpeedPreset(rawValue: args[i + 1]) { prefs.cursorSpeed = c }
                 i += 1
+            case "--exclude-app" where i + 1 < args.count:
+                prefs.excludedApplicationIDs.append(args[i+1])
+                prefs.readOnlyGuidanceOnly = true
+                i += 1
             case "--share-app" where i + 1 < args.count:
                 prefs.sharedApplicationID = args[i+1]
                 prefs.readOnlyGuidanceOnly = true
@@ -360,7 +367,7 @@ public enum AppLaunch {
         if prefs.model.allowNetworkTransmission,
            !(devFlags && args.contains("--transcriber")) {
             if prefs.model.provider == .openAIResponses {
-                if saved == nil || prefs.transcriptionBackend == .offlineStub || prefs.transcriptionBackend == .appleOnDevice {
+                if saved?.model.provider != .openAIResponses || prefs.transcriptionBackend == .offlineStub {
                     prefs.transcriptionBackend = .gptLiveTranscribe
                 }
             } else if (prefs.model.isLocalEndpoint || !openAIKeyPresent) && (prefs.transcriptionBackend == .gptLiveTranscribe || prefs.transcriptionBackend == .offlineStub) {

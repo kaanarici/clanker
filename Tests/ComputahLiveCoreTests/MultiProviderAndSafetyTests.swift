@@ -38,6 +38,8 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         ctrl.networkPathChanged(online: true)
         ctrl.networkPathChanged(online: false)
         XCTAssertTrue(ctrl.isSessionRunning)
+        ctrl.noteReplyLatency(5_000)
+        ctrl.noteReplyLatency(5_000)
         XCTAssertNil(ctrl.issue)
         ctrl.stopSession()
     }
@@ -47,7 +49,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         return try XCTUnwrap(FrameChangeDetector.encodeJPEG(cgImage: img))
     }
 
-    private func makeScriptedDriver(appName: String = "Notes") -> MockComputahNDJSONTransport {
+    private func makeScriptedDriver(appName: String = "Notes", bounds: CGRect = notesRect) -> MockComputahNDJSONTransport {
         let rectDict: (CGRect) -> [String: Any] = { ["x": $0.minX, "y": $0.minY, "width": $0.width, "height": $0.height] }
         return MockComputahNDJSONTransport { req in
             let reqID = (req["request_id"] as? String) ?? "req"
@@ -63,14 +65,14 @@ final class MultiProviderAndSafetyTests: XCTestCase {
             case "apps":
                 return ok([["app_id": "com.apple.\(appName.lowercased())", "name": appName, "pid": 101, "active": true, "hidden": false]])
             case "windows":
-                return ok([["window_id": 10, "pid": 101, "title": appName, "bounds": rectDict(Self.notesRect),
+                return ok([["window_id": 10, "pid": 101, "title": appName, "bounds": rectDict(bounds),
                             "focused": true, "selectable": true, "minimized": false, "on_screen": true, "off_space": false, "layer": 0]])
             case "start":
                 return ok(["lease_id": "lease-10", "generation": 1, "window_id": 10, "delivery_mode": "background",
                            "app": ["app_id": "com.apple.\(appName.lowercased())", "name": appName, "pid": 101, "active": true, "hidden": false]])
             case "observe":
                 return ok(["snapshot_id": "snap-10-1", "lease_id": "lease-10", "generation": 1, "window_id": 10,
-                           "title": appName, "bounds": rectDict(Self.notesRect), "scale_x": 1.0, "scale_y": 1.0,
+                           "title": appName, "bounds": rectDict(bounds), "scale_x": 1.0, "scale_y": 1.0,
                            "root_kind": "window", "output_mode": "full", "tree_markdown": "", "traversal_complete": true,
                            "truncated": false, "total_nodes": 0, "shown_nodes": 0, "elements": [], "elapsed_ms": 1])
             case "act":
@@ -83,6 +85,94 @@ final class MultiProviderAndSafetyTests: XCTestCase {
                 return ok(["ok": true, "shutdown": true])
             }
         }
+    }
+
+    @MainActor
+    func testLengthLimitNeverExecutesPartialCallsOrShowsPartialText() async throws {
+        for streaming in [true, false] {
+            let http = MockLiveHTTPStreamTransport()
+            let message: [String: Any] = [
+                "content": "I sent the message.",
+                "tool_calls": [["id": "cut", "index": 0, "type": "function",
+                                "function": ["name": "click", "arguments": #"{"x":0.5,"y":0.5}"#]]]
+            ]
+            if streaming {
+                http.enqueueSSE([["choices": [["delta": message]]], ["choices": [["finish_reason": "length"]]]])
+            } else {
+                http.enqueueJSON(["choices": [["message": message, "finish_reason": "length"]]])
+            }
+            var prefs = CompanionPreferences()
+            prefs.model = .defaultLocalCompatible
+            prefs.model.modelID = "fixture"
+            prefs.model.allowNetworkTransmission = true
+            let adapter = HTTPStreamingModelAdapter(configuration: prefs.model, transport: http)
+            let ctrl = LiveCompanionController(preferences: prefs, modelAdapter: adapter, transcriber: OfflineStubTranscriber())
+            let d = makeScriptedDriver(bounds: Self.mainBounds)
+            let jpeg = try makeJPEG()
+            ctrl.displayForNewTask = { 1 }
+            ctrl.displayScreenshotProvider = { _ in (jpeg, 1440, 900, Self.mainBounds) }
+            await ctrl.startLiveSession(driver: ComputahProcessClient(transport: d))
+            ctrl.submitOrSteerPrompt("Check the message")
+            let stopped = await waitUntil { !ctrl.isSessionRunning }
+            XCTAssertTrue(stopped)
+            XCTAssertEqual(ctrl.issue?.title, "Reply cut short")
+            XCTAssertNil(ctrl.overlayEngine.label(id: "assistant-reply"))
+            XCTAssertNil(ctrl.lastReceipt)
+            XCTAssertFalse(d.sentRequests.contains { $0["method"] as? String == "act" })
+            XCTAssertFalse(adapter.isBusy)
+            ctrl.stopSession()
+            await ctrl.stopLiveSession()
+        }
+    }
+
+    @MainActor
+    func testInstantNavigationUsesDriverAndKeepsModelSequenceIndependent() async throws {
+        for text in ["scroll down and buy", "click", "next tab?", "please scroll", "scroll down 100",
+                     "type scroll down", "scroll up. Then stop.", "press Return", "again"] {
+            XCTAssertNil(InstantCommand(text), text)
+        }
+        XCTAssertEqual(InstantCommand("Scroll up a bit."), .scroll(direction: "up", amount: 1))
+        XCTAssertEqual(InstantCommand("scroll down 5"), .scroll(direction: "down", amount: 5))
+        let jpeg = try makeJPEG()
+        let http = MockLiveHTTPStreamTransport()
+        var prefs = CompanionPreferences()
+        prefs.model = .defaultLocalCompatible
+        prefs.model.allowNetworkTransmission = true
+        prefs.model.modelID = "fixture"
+        let adapter = HTTPStreamingModelAdapter(configuration: prefs.model, transport: http)
+        let driver = makeScriptedDriver(bounds: Self.mainBounds)
+        let ctrl = LiveCompanionController(preferences: prefs, modelAdapter: adapter, transcriber: OfflineStubTranscriber())
+        ctrl.displayForNewTask = { 1 }
+        ctrl.displayScreenshotProvider = { _ in (jpeg, 1440, 900, Self.mainBounds) }
+        await ctrl.startLiveSession(driver: ComputahProcessClient(transport: driver))
+        var receipts = [ComputahActionReceipt]()
+        ctrl.onActionReceipt = { receipts.append($0) }
+        for text in ["next tab", "scroll down", "previous tab", "Scroll up a bit."] {
+            let before = receipts.count
+            let start = ContinuousClock.now
+            ctrl.submitOrSteerPrompt(text)
+            let done = await waitUntil(2) { !ctrl.isSessionRunning }
+            print("Fixture navigation", text, start.duration(to: .now))
+            XCTAssertTrue(done)
+            XCTAssertEqual(receipts.count, before + 1)
+            XCTAssertEqual(receipts.last?.ok, true, receipts.last?.refusalCode ?? "missing receipt")
+        }
+        XCTAssertTrue(http.recordedRequests.isEmpty)
+        let obs = try XCTUnwrap(ctrl.coordinator.latestObservation)
+        let update = CommandUpdate(connectionNamespace: ctrl.coordinator.connectionNamespace, sequenceID: 1,
+                                   commandID: "provider-first", op: .ready, kind: .task, sourceFrameID: obs.frameID,
+                                   steeringRevision: ctrl.coordinator.steeringRevision, displayGeneration: ctrl.coordinator.displayGeneration,
+                                   payload: CommandPayload(taskTitle: "New turn"))
+        guard case .taskStatusUpdated = ctrl.coordinator.ingest(update) else { return XCTFail("Sequence collision") }
+        ctrl.preferences.guideOnlyEnabled = true
+        ctrl.submitOrSteerPrompt("Scroll down")
+        let blocked = await waitUntil(2) { !ctrl.isSessionRunning }
+        XCTAssertTrue(blocked)
+        XCTAssertEqual(ctrl.lastProblem, "Guide only is on.")
+        XCTAssertEqual(driver.sentRequests.filter { ($0["method"] as? String) == "act" }.count, 4)
+        XCTAssertTrue(http.recordedRequests.isEmpty)
+        ctrl.stopSession()
+        await ctrl.stopLiveSession()
     }
 
     // MARK: - 1. Anthropic Messages Streaming Tool Loop
@@ -666,13 +756,18 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         )
         let frame = CapturedFrame(frameID: 1, width: 64, height: 40, windowID: 1, windowBoundsCG: Self.mainBounds, displayID: 1, displayScale: 2, lumaGrid16x16: [], targetCropHash: 1, jpegData: jpeg)
 
+        let started = expectation(description: "tool call is open")
+        adapter.onToolCallStarted = { started.fulfill() }
         await adapter.submitInstruction("Click the left button", observation: obs, frame: frame, deicticCrop: nil, steeringRevision: 1, displayGeneration: 0, connectionNamespace: 1)
-        _ = await waitUntil(2) { http.recordedRequests.count == 1 }
-        try? await Task.sleep(nanoseconds: 40_000_000)
+        await fulfillment(of: [started], timeout: 4)
 
         await adapter.submitInstruction("Actually cancel that", observation: obs, frame: frame, deicticCrop: nil, steeringRevision: 2, displayGeneration: 0, connectionNamespace: 1)
         let settled = await waitUntil(3) { http.recordedRequests.count == 2 && !adapter.isBusy }
         XCTAssertTrue(settled)
+        let followup = try XCTUnwrap(http.recordedRequests.last?.jsonBody()?["messages"] as? [[String: Any]])
+        let blocks = followup.flatMap { $0["content"] as? [[String: Any]] ?? [] }
+        XCTAssertFalse(blocks.contains { $0["tool_use_id"] as? String == "toolu_old" })
+        XCTAssertFalse(blocks.contains { $0["id"] as? String == "toolu_old" })
 
         let original = KeySource.loadProvider
         KeySource.loadProvider = { _ in nil }

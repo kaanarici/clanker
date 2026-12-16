@@ -161,7 +161,7 @@ struct IssueBanner: View {
         switch action {
         case .retry: "Try Again"
         case .cancelReconnect: "Cancel"
-        case .openMicrophoneSettings, .openScreenRecordingSettings, .openAccessibilitySettings: "Open Settings"
+        case .openMicrophoneSettings, .openSpeechSettings, .openScreenRecordingSettings, .openAccessibilitySettings: "Open Settings"
         case .openSpendLimit: "Change Limit"
         case .enterKey: "Enter Key"
         case .chooseModel: "Change Model"
@@ -176,7 +176,7 @@ struct IssueBanner: View {
         case .serviceUnavailable: "cloud"
         case .keyMissing, .keyRejected: "key"
         case .limitReached: "dollarsign.circle"
-        case .microphoneOff: "mic.slash"
+        case .microphoneOff, .speechUnavailable: "mic.slash"
         case .screenRecordingOff: "rectangle.dashed"
         case .accessibilityOff: "cursorarrow.click.2"
         case .captureFailed: "camera.metering.unknown"
@@ -190,7 +190,7 @@ struct IssueBanner: View {
     /// Things only the user can fix get a warm tint; connection weather stays grey.
     static func attention(_ kind: LiveIssue.Kind) -> Bool {
         switch kind {
-        case .modelUnavailable, .keyMissing, .keyRejected, .limitReached, .microphoneOff, .screenRecordingOff, .accessibilityOff, .requestTooLong: true
+        case .modelUnavailable, .keyMissing, .keyRejected, .limitReached, .microphoneOff, .speechUnavailable, .screenRecordingOff, .accessibilityOff, .requestTooLong: true
         default: false
         }
     }

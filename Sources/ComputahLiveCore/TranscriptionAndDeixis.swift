@@ -817,9 +817,10 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
 /// (read-only permission check; never triggers unexpected system prompts).
 /// Converts native `SFTranscriptionSegment` timestamps directly into `TimedWord`s.
 public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Sendable {
+    enum StartError: Error { case permission, language }
     private let lock = NSLock()
     public let backend: TranscriptionBackendKind = .appleOnDevice
-    private let localeIdentifier: String
+    let localeIdentifier: String
 
     private var onDelta: (@Sendable (TranscriptUtterance) -> Void)?
     private var onFinal: (@Sendable (TranscriptUtterance) -> Void)?
@@ -846,11 +847,11 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
     public func start() async throws {
         // Read-only permission check: never prompt unexpectedly in headless or unauthorized sessions.
         guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
-            return
+            throw StartError.permission
         }
         guard let rec = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier)),
               rec.supportsOnDeviceRecognition
-        else { return }
+        else { throw StartError.language }
         lock.withLock {
             self.recognizer = rec
         }

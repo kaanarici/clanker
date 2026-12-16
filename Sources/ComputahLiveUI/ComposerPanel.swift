@@ -921,6 +921,7 @@ public struct ComposerDockView: View {
                     case .openScreenRecordingSettings: PermissionKind.screen.request()
                     case .openAccessibilitySettings: PermissionKind.accessibility.request()
                     case .openMicrophoneSettings: PermissionKind.microphone.request()
+                    case .openSpeechSettings: PermissionKind.speech.request()
                     default: controller.perform(action)
                     }
                 }, dismiss: { dismissedIssue = issue })
@@ -1969,7 +1970,7 @@ public struct SettingsPopover: View {
         return controller.preferences.preferForegroundControl
             ? "When a click or shortcut needs focus, the main task brings that window forward for that one action. "
                 + "Your mouse and keyboard wait until it's done; Esc stops it."
-            : "The main task tries in the background first and takes focus only when an app won't accept background input."
+            : "Clicks and keys for the main task stay in the background. System shortcuts are off. Opening an app can still bring it forward."
     }
 
     private var voiceSection: some View {

@@ -237,6 +237,7 @@ if args.contains("--help") || args.contains("-h") {
       --voice <transcribe|native>
                               transcribe (default): your words are transcribed, then the model acts;
                               native: a speech model hears you directly
+      --exclude-app <id>      Hide an app’s windows and lock Guide only (repeatable)
       --share-app <bundle-id> Show only this app’s windows in Guide only mode for this launch
       --read-only             Draw and point only; never click or type
       --api-key-file <path>   Save an OpenAI API key from a file, then start
@@ -255,8 +256,8 @@ let ownExecutable = Bundle.main.executableURL?.lastPathComponent ?? "computah-li
 if let other = AppLaunch.otherInstance(
     bundleID: Bundle.main.bundleIdentifier, executable: ownExecutable, ownPID: ProcessInfo.processInfo.processIdentifier,
     running: NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0.bundleIdentifier, $0.executableURL?.lastPathComponent) }) {
-    if args.contains("--share-app") {
-        fputs("Quit the running copy of Computah Live before starting app-only sharing.\n", stderr)
+    if args.contains("--share-app") || args.contains("--exclude-app") {
+        fputs("Quit the running copy of Computah Live before changing sharing.\n", stderr)
         exit(1)
     }
     NSRunningApplication(processIdentifier: other)?.activate()

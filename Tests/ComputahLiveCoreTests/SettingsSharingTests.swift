@@ -87,6 +87,8 @@ final class SettingsSharingTests: XCTestCase {
         let scope = SharingScope(current: nil, next: helper, excludedNow: [], excludedNext: [safari],
                                  startedWithFlag: false)
         XCTAssertEqual(scope.conflictNext, helper)
+        XCTAssertEqual(scope.blockingParent, safari)
+        XCTAssertTrue(scope.conflict?.contains("helpers") == true)
         let lookalike = SharedApp(id: "com.apple.SafariTechnologyPreview", name: "Safari Technology Preview")
         XCTAssertNil(SharingScope(current: nil, next: lookalike, excludedNext: [safari], startedWithFlag: false).conflictNext)
     }

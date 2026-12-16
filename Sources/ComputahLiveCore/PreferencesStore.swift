@@ -17,12 +17,14 @@ public enum PreferencesStore {
         else { return nil }
         // Read-only is a per-launch choice (--read-only), never carried over.
         prefs.readOnlyGuidanceOnly = false
+        prefs.excludedApplicationIDs = []
         return prefs
     }
 
     public static func save(_ prefs: CompanionPreferences, to url: URL = fileURL) {
         var saved = prefs
         saved.sharedApplicationID = nil
+        saved.excludedApplicationIDs = []
         saved.readOnlyGuidanceOnly = false
         guard let data = try? JSONEncoder().encode(saved) else { return }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,

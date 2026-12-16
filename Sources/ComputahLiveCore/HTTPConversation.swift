@@ -7,6 +7,11 @@ struct HTTPConversation {
     private var turns: [Turn] = []
     private var imageTurns: [Int] = []
 
+    var endsInToolResults: Bool {
+        if case .toolResults = turns.last { return true }
+        return false
+    }
+
     mutating func append(_ turn: Turn) {
         switch turn {
         case .user(_, let images, _) where !images.isEmpty:
@@ -266,7 +271,7 @@ struct HTTPRequestBody {
                 }
                 if trailingContext != nil || !trailingImages.isEmpty || records.contains(where: \.omittedImage) {
                     var content: [[String: Any]] = [
-                        ["type": "text", "text": "Updated screen after action." + (trailingContext.map { "\n" + $0 } ?? "")]
+                        ["type": "text", "text": "Updated screen after action. Check the result. If the request is complete, reply only OK. Otherwise continue with tools." + (trailingContext.map { "\n" + $0 } ?? "")]
                     ]
                     if !records.contains(where: \.omittedImage) {
                         for jpeg in trailingImages {

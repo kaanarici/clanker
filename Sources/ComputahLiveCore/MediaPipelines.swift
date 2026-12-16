@@ -250,6 +250,27 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
     public let mailbox = LatestFrameMailbox()
     // Immutable so no pending capture or cached stream can cross a change of scope.
     let sharedApplicationID: String?
+    let excludedApplicationIDs: [String]
+    var restricted: Bool { sharedApplicationID != nil || !excludedApplicationIDs.isEmpty }
+
+    public static func exclusion(_ bundle: String, covers id: String) -> Bool {
+        id == bundle || id.hasPrefix(bundle + ".")
+    }
+
+    func excludes(_ id: String) -> Bool {
+        excludedApplicationIDs.contains { Self.exclusion($0, covers: id) }
+    }
+
+    // ScreenCaptureKit reports closing windows as on-screen and can return
+    // their full-opacity contents even when WindowServer has faded them out.
+    private static func visibleWindows() -> Set<CGWindowID> {
+        let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]
+        return Set((windows ?? []).compactMap { window in
+            guard let alpha = window[kCGWindowAlpha as String] as? Double, alpha >= 0.95 else { return nil }
+            return window[kCGWindowNumber as String] as? CGWindowID
+        })
+    }
+    private static let maskColor = CGColor(gray: 0, alpha: 1)
     private let stateLock = NSLock()
 
     public private(set) var state: CapturePipelineState = .idle
@@ -262,7 +283,8 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
     /// Auto-stop the warm display stream after this many seconds of inactivity so idle CPU & capture indicator stay off.
     public var warmStreamIdleTimeoutSec: Double = 15.0
 
-    public init(sharedApplicationID: String? = nil) {
+    public init(sharedApplicationID: String? = nil, excludedApplicationIDs: [String] = []) {
+        self.excludedApplicationIDs = excludedApplicationIDs
         self.sharedApplicationID = sharedApplicationID
         super.init()
         registerScreenLockObservers()
@@ -327,7 +349,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         let excludedIDs = stateLock.withLock { excludedWindowNumbers }
 
         // Fast path: reuse warm SCStream for this exact display + exclusion set.
-        if sharedApplicationID == nil, let existing = stateLock.withLock({ warmStream }),
+        if !restricted, let existing = stateLock.withLock({ warmStream }),
            existing.matches(displayID: displayID, maxSide: maxSide, excludedIDs: excludedIDs, keepingOwnWindows: keepingOwnWindows) {
             scheduleWarmStreamIdleStop()
             if let hit = await existing.latestJPEG(minFrameNS: minFrameNS, waitMS: minFrameNS > 0 ? 70 : 120, maxSide: maxSide, quality: quality) {
@@ -341,12 +363,24 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
             throw NSError(domain: "ScreenCapturePipeline", code: 2, userInfo: [NSLocalizedDescriptionKey: "Display \(displayID) not found"])
         }
         let filter: SCContentFilter
-        if let app = sharedApplicationID {
+        var sharedWindowIDs = Set<CGWindowID>()
+        var group = CGRect.null
+        if restricted {
+            let visible = Self.visibleWindows()
+            // Freeze a positive list for this one shot. Windows created later and
+            // windows without an identifiable owner are never part of this frame.
             let included = content.windows.filter { window in
-                Self.includes(window.owningApplication?.bundleIdentifier, in: app, frame: window.frame,
-                              display: display.frame, excluded: excludedIDs.contains(window.windowID))
+                guard window.isOnScreen, visible.contains(window.windowID), let owner = window.owningApplication,
+                      !owner.bundleIdentifier.isEmpty, !excludes(owner.bundleIdentifier),
+                      owner.processID != ProcessInfo.processInfo.processIdentifier || keepingOwnWindows.contains(window.windowID)
+                else { return false }
+                return Self.includes(owner.bundleIdentifier, in: sharedApplicationID ?? owner.bundleIdentifier,
+                                     frame: window.frame, display: display.frame,
+                                     excluded: excludedIDs.contains(window.windowID))
             }
             guard !included.isEmpty else { throw CocoaError(.fileNoSuchFile) }
+            group = included.reduce(CGRect.null) { $0.union($1.frame) }.intersection(display.frame)
+            sharedWindowIDs = Set(included.map(\.windowID))
             filter = SCContentFilter(display: display, including: included)
             filter.includeMenuBar = false
         } else {
@@ -362,7 +396,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         let outW = max(64, Int(bounds.width * scale) & ~1)
         let outH = max(64, Int(bounds.height * scale) & ~1)
 
-        if sharedApplicationID == nil, let started = try? await WarmDisplayStream.start(
+        if !restricted, let started = try? await WarmDisplayStream.start(
             displayID: display.displayID,
             boundsCG: bounds,
             width: outW,
@@ -386,12 +420,32 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
 
         // Reliable one-shot fallback if stream startup didn't yield a frame yet.
         let cfg = SCStreamConfiguration()
-        if sharedApplicationID != nil { cfg.includeChildWindows = false }
-        cfg.width = outW
-        cfg.height = outH
+        if restricted {
+            cfg.includeChildWindows = false
+            cfg.backgroundColor = Self.maskColor
+            cfg.ignoreShadowsDisplay = true
+        }
+        cfg.width = restricted ? max(1, Int(group.width.rounded(.up))) : outW
+        cfg.height = restricted ? max(1, Int(group.height.rounded(.up))) : outH
         cfg.showsCursor = false
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
-        let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+        var cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+        if restricted {
+            guard sharedWindowIDs.isSubset(of: Self.visibleWindows()),
+                  currentExcludedWindowNumbers.isDisjoint(with: sharedWindowIDs) else { throw CocoaError(.fileNoSuchFile) }
+            // A positive window list yields a tight group anchored at (0, 0).
+            // Restore the display origin before mapping model points to screen points.
+            guard let canvas = CGContext(data: nil, width: outW, height: outH, bitsPerComponent: 8, bytesPerRow: 0,
+                                         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+            else { throw CocoaError(.fileReadCorruptFile) }
+            canvas.setFillColor(Self.maskColor)
+            canvas.fill(CGRect(x: 0, y: 0, width: outW, height: outH))
+            canvas.scaleBy(x: CGFloat(outW) / bounds.width, y: CGFloat(outH) / bounds.height)
+            canvas.draw(cgImage, in: CGRect(x: group.minX - bounds.minX, y: bounds.maxY - group.maxY,
+                                            width: group.width, height: group.height))
+            guard let composite = canvas.makeImage() else { throw CocoaError(.fileReadCorruptFile) }
+            cgImage = composite
+        }
         guard let jpeg = FrameChangeDetector.encodeJPEG(cgImage: cgImage, maxSide: maxSide, quality: quality) else {
             throw NSError(domain: "ScreenCapturePipeline", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to encode display screenshot"])
         }
@@ -900,6 +954,9 @@ public final class AudioVoicePipeline: @unchecked Sendable {
     }
 
     /// Muted, the microphone keeps running but only silence goes out, so nothing can interrupt the model.
+    private var playingReply = false
+    func setPlayingReply(_ value: Bool) { lock.withLock { playingReply = value } }
+
     public func setMuted(_ muted: Bool) {
         lock.withLock {
             if muted, voiceState == .listening { voiceState = .muted }
@@ -946,7 +1003,7 @@ public final class AudioVoicePipeline: @unchecked Sendable {
     /// Feeds PCM float samples (either from live AVAudioEngine tap or synthetic offline rehearsal tests).
     @discardableResult
     public func ingestFloatSamples(_ samples: [Float], sampleRate: Double = 24_000.0) -> AudioChunk {
-        let isMuted = lock.withLock { voiceState == .muted }
+        let isMuted = lock.withLock { voiceState == .muted || playingReply }
         let effective = isMuted ? Array(repeating: Float(0), count: samples.count) : samples
         let analysis = meter.analyze(samples: effective, sampleRate: sampleRate)
 

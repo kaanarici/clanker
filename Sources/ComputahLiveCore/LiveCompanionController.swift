@@ -46,11 +46,11 @@ public final class LiveCompanionController: ObservableObject {
     private func applyPreferences(_ value: CompanionPreferences, credentialsChanged: Bool = false) {
         let oldValue = currentPreferences
         var next = value
-        if let app = capturePipeline.sharedApplicationID {
-            next.sharedApplicationID = app
-            next.readOnlyGuidanceOnly = true
-        }
+        next.sharedApplicationID = capturePipeline.sharedApplicationID
+        next.excludedApplicationIDs = capturePipeline.excludedApplicationIDs
+        next.readOnlyGuidanceOnly = next.readOnlyGuidanceOnly || oldValue.readOnlyGuidanceOnly || capturePipeline.restricted
         currentPreferences = next
+        if !next.speakReplies || credentialsChanged || next.model != oldValue.model { stopReply() }
         if let preferencesFile, preferences != oldValue { PreferencesStore.save(preferences, to: preferencesFile) }
         coordinator.updatePreferences(preferences)
         if preferences.guideOnly && !oldValue.guideOnly {
@@ -71,9 +71,10 @@ public final class LiveCompanionController: ObservableObject {
             checkSpendLimit()
         }
         if next.transcriptionBackend != oldValue.transcriptionBackend ||
+            (next.transcriptionBackend == .appleOnDevice && next.speechLocaleIdentifier != oldValue.speechLocaleIdentifier) ||
             (credentialsChanged && next.transcriptionBackend == .gptLiveTranscribe) {
             let key = effectiveOpenAIAPIKey
-            setTranscriber(Self.makeTranscriber(for: next.transcriptionBackend,
+            setTranscriber(Self.makeTranscriber(for: next.transcriptionBackend, locale: next.speechLocaleIdentifier,
                 allowNetwork: next.model.allowNetworkTransmission && key?.isEmpty == false, key: key))
         }
         if oldValue.wakeWordEnabled != preferences.wakeWordEnabled || oldValue.wakeWords != preferences.wakeWords
@@ -241,6 +242,8 @@ public final class LiveCompanionController: ObservableObject {
     /// Display screenshot override for offline tests.
     public var displayScreenshotProvider: ((CGDirectDisplayID) async throws -> (jpegData: Data, width: Int, height: Int, boundsCG: CGRect))?
     /// Display names, rotation and mirroring override for offline tests.
+    /// A synthetic screen must never be paired with the user's real application list.
+    public var fixtureDesktopContext: String?
     public var displayDescriptorsOverride: [ComputahDisplayDescriptor]?
     /// Window numbers of our own windows Terra may see and act on (practice surfaces). Set by the app.
     public var agentVisibleOwnWindowNumbers: (() -> Set<UInt32>)?
@@ -307,7 +310,7 @@ public final class LiveCompanionController: ObservableObject {
         self.currentPreferences = preferences
         self.coordinator = LiveSessionCoordinator(preferences: preferences)
         self.overlayEngine = OverlayStageEngine()
-        self.capturePipeline = ScreenCapturePipeline(sharedApplicationID: preferences.sharedApplicationID)
+        self.capturePipeline = ScreenCapturePipeline(sharedApplicationID: preferences.sharedApplicationID, excludedApplicationIDs: preferences.excludedApplicationIDs)
         self.audioPipeline = AudioVoicePipeline(audioWindowSeconds: preferences.audioWindowSeconds)
         self.fixtureDriver = FixtureComputahDriver()
         self.cursorLog = CursorTrajectoryLog()
@@ -315,7 +318,7 @@ public final class LiveCompanionController: ObservableObject {
         self.activeDriver = fixtureDriver
         self.modelAdapter = modelAdapter ?? Self.makeAdapter(preferences.model, voiceMode: preferences.voiceMode, allowHelpers: preferences.enableHelpers, key: runtimeAPIKey, budget: budget, deltaIntervalMS: deltaIntervalMS)
         let voiceKey = preferences.model.isLocalEndpoint ? nil : (preferences.model.provider == .openAIResponses ? runtimeAPIKey : self.openAIAPIKey)
-        self.transcriber = transcriber ?? Self.makeTranscriber(for: preferences.transcriptionBackend, allowNetwork: preferences.model.allowNetworkTransmission && (voiceKey?.isEmpty == false), key: voiceKey)
+        self.transcriber = transcriber ?? Self.makeTranscriber(for: preferences.transcriptionBackend, locale: preferences.speechLocaleIdentifier, allowNetwork: preferences.model.allowNetworkTransmission && (voiceKey?.isEmpty == false), key: voiceKey)
         self.renderSnapshot = overlayEngine.tick()
         self.frame = OverlayFrame(renderSnapshot)
         spentUSD = budget?.spentUSD ?? 0
@@ -353,7 +356,7 @@ public final class LiveCompanionController: ObservableObject {
     private func voiceSessionChanged() {
         wakeRearmTask?.cancel()
         wakeRearmTask = nil
-        if isVoiceSessionActive { wakeWordEngine.setVoiceSessionActive(true); return }
+        if isVoiceSessionActive || replyID != nil { wakeWordEngine.setVoiceSessionActive(true); return }
         guard wakeRearmDelay > 0 else { wakeWordEngine.setVoiceSessionActive(false); return }
         let delay = wakeRearmDelay
         wakeRearmTask = Task { @MainActor [weak self] in
@@ -388,7 +391,10 @@ public final class LiveCompanionController: ObservableObject {
         return task
     }
 
+    private var instantCallID: String?
+
     private func cancelAllInFlightTasks() {
+        instantCallID = nil
         inFlightTasks.values.forEach { $0.cancel() }
         inFlightTasks.removeAll()
     }
@@ -634,6 +640,8 @@ public final class LiveCompanionController: ObservableObject {
         if let app = capturePipeline.sharedApplicationID {
             return "Sharing only \(app). Guide-only mode is active. Explain and annotate only."
         }
+        if capturePipeline.restricted { return "Some apps are hidden. Guide only. Explain and annotate only." }
+        if displayScreenshotProvider != nil, let fixtureDesktopContext { return fixtureDesktopContext }
         let descriptors = displayDescriptorsOverride ?? ComputahDesktopContext.describeLiveDisplays(cachedDisplays)
         let displayNames = Dictionary(uniqueKeysWithValues: descriptors.map { ($0.info.displayID, $0.name) })
         let map = ComputahDesktopContext.format(
@@ -715,7 +723,7 @@ public final class LiveCompanionController: ObservableObject {
 
         let windows: [ComputahWindowInfo]
         let shot: (jpegData: Data, width: Int, height: Int, boundsCG: CGRect)
-        if capturePipeline.sharedApplicationID != nil {
+        if capturePipeline.restricted {
             windows = []
             shot = try await captureScreen(target, minFrameNS: minFrameNS)
         } else if displayID == nil, followWorkWindow, let kt = keyboardTarget {
@@ -910,6 +918,7 @@ public final class LiveCompanionController: ObservableObject {
     /// Plain words for a refusal code, for the person rather than the model.
     nonisolated static func plainProblem(_ code: String?) -> String {
         switch code ?? "" {
+        case "foreground_disabled": return "Turn on Take focus for actions to use this shortcut."
         case "covered_target": return "That window is covered by another window."
         case "no_window_at_point": return "There's no app window at that spot."
         case "no_focused_window": return "There's no window to type into yet."
@@ -1159,6 +1168,10 @@ public final class LiveCompanionController: ObservableObject {
             let tList = LiveClock.elapsedMilliseconds(since: startNS)
             let anchor = proposal.kind == .drag ? pointsCG.first : proposal.targetPointCG
             let systemChord = proposal.kind == .hotkey && Self.isSystemChord(proposal.payload.hotkeyChord)
+            if systemChord && !preferences.preferForegroundControl {
+                throw ComputahClientError.driverError(ComputahProtocolError(
+                    code: "foreground_disabled", message: "System shortcuts require Take focus for actions."))
+            }
             // Spaces switch on the display under the pointer: put it on the display Terra is looking at.
             if systemChord, Self.isSpacesChord(proposal.payload.hotkeyChord), let shown = shownDisplayID,
                let bounds = cachedDisplays.first(where: { $0.displayID == shown })?.bounds.cgRect,
@@ -1182,14 +1195,20 @@ public final class LiveCompanionController: ObservableObject {
             }
             // Never type into whatever the user happens to have focused: keys go to the agent's work
             // window, or follow focus only right after the agent itself moved it with a system shortcut.
-            if !usesPointer, !systemChord, keysFollowFocus, let before = focusBeforeChord, systemFocusedPID?() == before {
+            if !usesPointer, !systemChord, proposal.toolCallID != instantCallID, keysFollowFocus, let before = focusBeforeChord, systemFocusedPID?() == before {
                 throw ComputahClientError.driverError(ComputahProtocolError(
                     code: "focus_unchanged", message: "Focus didn't move after the shortcut; check the screenshot before typing."))
             }
             if systemChord { focusBeforeChord = systemFocusedPID?() }
-            let target = (systemChord ? nil : offSpaceTarget) ?? (usesPointer
-                ? anchor.flatMap { topmostWindow(at: $0, in: windows) }
-                : (systemChord || keysFollowFocus ? focusedWindow(in: windows) : workWindow))
+            let target: ComputahWindowInfo?
+            if proposal.toolCallID == instantCallID, proposal.kind == .hotkey {
+                let visible = windows.filter { $0.bounds.cgRect.intersects(source.windowBoundsCG) }
+                target = offSpaceTarget ?? focusedWindow(in: visible)
+            } else {
+                target = (systemChord ? nil : offSpaceTarget) ?? (usesPointer
+                    ? anchor.flatMap { topmostWindow(at: $0, in: windows) }
+                    : (systemChord || keysFollowFocus ? focusedWindow(in: windows) : workWindow))
+            }
             if let target {
                 // Snapshots from before a Stop, takeover or display change belong to a dead epoch and lease.
                 let cached = windowSnapshots[target.windowID].flatMap { $0.epoch == coordinator.stateEpoch ? $0 : nil }
@@ -1213,7 +1232,7 @@ public final class LiveCompanionController: ObservableObject {
                     commandID: proposal.commandID, toolCallID: proposal.toolCallID, kind: proposal.kind,
                     sourceObservation: windowObs, validatedAtMonotonicNS: proposal.validatedAtMonotonicNS,
                     payload: try forOffSpace(windowObs), targetPointCG: usesPointer ? proposal.targetPointCG : nil,
-                    approvedByReview: proposal.approvedByReview, stayInBackground: offSpace
+                    approvedByReview: proposal.approvedByReview, stayInBackground: offSpace || !preferences.preferForegroundControl
                 )
                 receipt = await client.execute(proposal: windowProposal, liveObservation: windowObs, coordinator: coordinator)
                 var acted = target
@@ -1224,7 +1243,7 @@ public final class LiveCompanionController: ObservableObject {
                         commandID: proposal.commandID, toolCallID: proposal.toolCallID, kind: proposal.kind,
                         sourceObservation: windowObs, validatedAtMonotonicNS: proposal.validatedAtMonotonicNS,
                         payload: try forOffSpace(windowObs), targetPointCG: usesPointer ? proposal.targetPointCG : nil,
-                        approvedByReview: proposal.approvedByReview, stayInBackground: offSpace)
+                        approvedByReview: proposal.approvedByReview, stayInBackground: offSpace || !preferences.preferForegroundControl)
                     receipt = await client.execute(proposal: retry, liveObservation: windowObs, coordinator: coordinator)
                 }
                 if !receipt.ok, !offSpace, receipt.refusalCode == "covered_target", isCurrent(epoch),
@@ -1237,11 +1256,11 @@ public final class LiveCompanionController: ObservableObject {
                         commandID: proposal.commandID, toolCallID: proposal.toolCallID, kind: proposal.kind,
                         sourceObservation: topObs, validatedAtMonotonicNS: proposal.validatedAtMonotonicNS,
                         payload: payload, targetPointCG: usesPointer ? proposal.targetPointCG : nil,
-                        approvedByReview: proposal.approvedByReview)
+                        approvedByReview: proposal.approvedByReview, stayInBackground: !preferences.preferForegroundControl)
                     receipt = await client.execute(proposal: retry, liveObservation: topObs, coordinator: coordinator)
                     acted = top
                 }
-                if !receipt.ok, !offSpace, receipt.refusalCode == "covered_target", isCurrent(epoch), usesPointer {
+                if !receipt.ok, preferences.preferForegroundControl, !offSpace, receipt.refusalCode == "covered_target", isCurrent(epoch), usesPointer {
                     // Another app's window overlaps the target: bring the target's app forward for this one click.
                     var raised = payload
                     raised.activateTarget = true
@@ -1397,6 +1416,12 @@ public final class LiveCompanionController: ObservableObject {
             lastProblem = Self.plainProblem(receipt.refusalCode)
             if receipt.refusalCode == "permission_denied" { return pauseForPermission(.accessibilityOff) }
         }
+        if callID == instantCallID {
+            instantCallID = nil
+            markFirstActionDone()
+            finishTask()
+            return
+        }
         var step = StepTiming(kind: kind ?? receipt.method, actionMS: receipt.elapsedMS, doneNS: doneNS)
         step.actions = (pendingStep?.sentNS == nil ? pendingStep?.actions ?? 0 : 0) + 1
         // More actions follow in this reply: the screenshot waits for the last of them. A failure skips them.
@@ -1480,10 +1505,10 @@ public final class LiveCompanionController: ObservableObject {
         return adapter
     }
 
-    private static func makeTranscriber(for backend: TranscriptionBackendKind, allowNetwork: Bool, key: String?) -> StreamingTranscriber {
+    private static func makeTranscriber(for backend: TranscriptionBackendKind, locale: String, allowNetwork: Bool, key: String?) -> StreamingTranscriber {
         log("voice: \(backend.rawValue)")
         switch backend {
-        case .appleOnDevice: return AppleOnDeviceTranscriber()
+        case .appleOnDevice: return AppleOnDeviceTranscriber(localeIdentifier: locale)
         case .gptLiveTranscribe: return GPTLiveTranscribeClient(allowNetworkTransmission: allowNetwork, runtimeAPIKey: key)
         case .offlineStub: return OfflineStubTranscriber()
         }
@@ -1494,8 +1519,9 @@ public final class LiveCompanionController: ObservableObject {
         Task { await previous.disconnect() }
         resetRecovery()
         modelAdapter = adapter
+        slowStreak = 0
         switch issue?.kind {
-        case .offline, .reconnecting, .connectionFailed:
+        case .offline, .reconnecting, .connectionFailed, .slowConnection:
             issue = isOnline ? nil : LiveIssue(.offline)
         default: break
         }
@@ -1547,7 +1573,7 @@ public final class LiveCompanionController: ObservableObject {
         if next.useOfflinePractice {
             next.transcriptionBackend = .offlineStub
         } else if modelCfg.provider == .openAIResponses {
-            if !trimmed.isEmpty { next.transcriptionBackend = .gptLiveTranscribe }
+            if !trimmed.isEmpty && (switchingProvider || next.transcriptionBackend == .offlineStub) { next.transcriptionBackend = .gptLiveTranscribe }
         } else if switchingProvider || modelCfg.isLocalEndpoint || (openAIAPIKey ?? "").isEmpty {
             next.transcriptionBackend = .appleOnDevice
         }
@@ -1555,10 +1581,6 @@ public final class LiveCompanionController: ObservableObject {
 
         if hasValidTarget {
             if autoRecover && usesInternet { startNetworkWatch() }
-            if voiceState == .listening, nativeAdapter == nil {
-                let active = transcriber
-                Task { try? await active.start() }
-            }
             Task { @MainActor [weak self] in
                 guard let self, self.preferences.model == modelCfg else { return }
                 if !self.isLiveCapture { await self.startLiveSession() }
@@ -1578,9 +1600,39 @@ public final class LiveCompanionController: ObservableObject {
 
     public func setTranscriber(_ newTranscriber: StreamingTranscriber) {
         let previous = transcriber
-        Task { await previous.stop() }
         transcriber = newTranscriber
         wireTranscriberCallbacks()
+        Task { [weak self] in
+            await previous.stop()
+            guard let self, self.transcriber === newTranscriber, self.nativeAdapter == nil,
+                  self.voiceState == .listening || self.voiceState == .muted else { return }
+            await self.startTranscriber(newTranscriber)
+        }
+    }
+
+    private func startTranscriber(_ source: StreamingTranscriber) async {
+        guard transcriber === source, voiceState == .listening || voiceState == .muted else { return }
+        do {
+            try await source.start()
+        } catch {
+            guard transcriber === source, voiceState == .listening || voiceState == .muted else { return }
+            audioPipeline.stopMicrophone(playCue: false)
+            voiceState = .unavailable
+            isCompactVoiceMode = false
+            switch error {
+            case AppleOnDeviceTranscriber.StartError.permission:
+                issue = LiveIssue(kind: .speechUnavailable, title: "Speech Recognition is off",
+                                  detail: "Allow speech recognition to dictate on this Mac.",
+                                  actions: [.openSpeechSettings], dismissible: true)
+            case AppleOnDeviceTranscriber.StartError.language:
+                issue = LiveIssue(kind: .speechUnavailable, title: "Language unavailable on this Mac",
+                                  detail: "Choose another voice language or download it in Dictation settings.", dismissible: true)
+            default:
+                issue = LiveIssue(.speechUnavailable)
+            }
+            refreshUIState()
+            await source.stop()
+        }
     }
 
     private func wireCallbacks() {
@@ -1660,6 +1712,43 @@ public final class LiveCompanionController: ObservableObject {
         flushHelperReportsIfIdle()
     }
 
+    var replySpeech: ReplySpeech?
+    private var replyID: UUID?
+
+    func stopReply() {
+        guard replyID != nil else { return }
+        replyID = nil
+        replySpeech?.stop()
+        audioPipeline.setPlayingReply(false)
+        voiceSessionChanged()
+    }
+
+    func speakReply(_ text: String) {
+        guard preferences.speakReplies, !isUserSpeaking, !stoppedByUser, !text.isEmpty else { return }
+        stopReply()
+        let id = UUID()
+        replyID = id
+        voiceSessionChanged()
+        audioPipeline.setPlayingReply(true)
+        if replySpeech == nil { replySpeech = MacReplySpeech() }
+        replySpeech?.speak(String(text.prefix(1500)), language: preferences.speechLocaleIdentifier) { [weak self] in
+            guard let self, self.replyID == id else { return }
+            self.replyID = nil
+            self.audioPipeline.setPlayingReply(false)
+            self.voiceSessionChanged()
+        }
+    }
+
+    private func showTextReply(_ text: String, context: TurnContext) {
+        guard !stoppedByUser, isSessionRunning, context.rev == coordinator.steeringRevision,
+              context.ns == coordinator.connectionNamespace, context.dispGen == coordinator.displayGeneration,
+              let transform = context.obs?.transform else { return }
+        let anchor = transform.normalizedToCGDesktop(CGPoint(x: 0.5, y: 0.28))
+        overlayEngine.upsertLabel(id: "assistant-reply", anchorCG: anchor, text: text, reduceMotion: effectiveReduceMotion)
+        speakReply(text)
+        refreshUIState()
+    }
+
     private func wireModelAdapterCallbacks() {
         // A provider can change between the network callback and its turn on the main actor.
         let deliver: @Sendable (@escaping @MainActor @Sendable (LiveCompanionController) -> Void) -> Void = {
@@ -1678,6 +1767,9 @@ public final class LiveCompanionController: ObservableObject {
                 controller.cancelConfirm()
                 controller.handleSocketDropped(immediate: true)
             }
+        }
+        (live as? HTTPStreamingModelAdapter)?.onTextReply = { text, context in
+            deliver { $0.showTextReply(text, context: context) }
         }
         live.onTaskFinished = { deliver { $0.finishTask() } }
         live.onAuthRejected = { deliver { $0.handleKeyRejected() } }
@@ -1705,17 +1797,18 @@ public final class LiveCompanionController: ObservableObject {
 
     private func wireTranscriberCallbacks() {
         transcriber.setHandlers(
-            onDelta: { [weak self] partial in
-                // A transcript that stops mid-phrase holds the end of speech a little longer.
-                self?.audioPipeline.meter.transcriptLooksUnfinished = SpeechEndpointer.looksUnfinished(partial.text)
-                Task { @MainActor [weak self] in
-                    self?.updateLiveSpeechVisual(partial.text)
+            onDelta: { [weak self, weak source = transcriber] partial in
+                Task { @MainActor [weak self, weak source] in
+                    guard let self, let source, self.transcriber === source else { return }
+                    self.audioPipeline.meter.transcriptLooksUnfinished = SpeechEndpointer.looksUnfinished(partial.text)
+                    self.updateLiveSpeechVisual(partial.text)
                 }
             },
-            onFinal: { [weak self] utterance in
-                let wordCount = utterance.text.split(separator: " ").count
-                Self.log("heard \(wordCount) words")
-                Task { @MainActor [weak self] in self?.handleFinalTranscript(utterance) }
+            onFinal: { [weak self, weak source = transcriber] utterance in
+                Task { @MainActor [weak self, weak source] in
+                    guard let self, let source, self.transcriber === source else { return }
+                    self.handleFinalTranscript(utterance)
+                }
             }
         )
     }
@@ -2089,6 +2182,7 @@ public final class LiveCompanionController: ObservableObject {
     ) {
         let raw = (text ?? promptText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return }
+        stopReply()
         if stopCurrentTaskIfRequested(raw) { return }
         if !preserveVoiceContinuationState {
             lastVoiceSubmit = nil
@@ -2112,10 +2206,15 @@ public final class LiveCompanionController: ObservableObject {
             liveTranscript = ""
             liveSpeechDisplay = ""
         }
+        let busy = (modelAdapter as? LiveModelLifecycle)?.isBusy == true
+        let canNavigate = isLive && !busy && !isSessionRunning && pendingReview == nil && deicticCrop == nil
+            && nativeAdapter == nil && modelAdapter.configuration.provider != .offlineRehearsal
+        let instant = canNavigate ? InstantCommand(raw) : nil
         isSessionRunning = true
-        summarizeTaskForPill(raw)
+        if instant == nil { summarizeTaskForPill(raw) }
+        else { taskLabel = PillSummarizer.localTaskLabel(for: raw) }
 
-        if (modelAdapter as? LiveModelLifecycle)?.isBusy == true, let obs = coordinator.latestObservation {
+        if busy, let obs = coordinator.latestObservation {
             let adapter = modelAdapter
             let rev = coordinator.steeringRevision, dispGen = coordinator.displayGeneration, ns = coordinator.connectionNamespace
             // Register the correction before releasing the wait's output. Never wake a later delay.
@@ -2175,6 +2274,14 @@ public final class LiveCompanionController: ObservableObject {
             }
             guard self.isCurrent(epoch), self.coordinator.steeringRevision == steerRev else { return }
             self.refreshUIState()
+            if let instant {
+                let update = instant.update(for: obs, revision: steerRev, namespace: self.coordinator.connectionNamespace,
+                                            generation: self.coordinator.displayGeneration)
+                self.timeline.firstToolCallNS = LiveClock.monotonicNanoseconds()
+                self.instantCallID = update.commandID
+                self.handleIncomingUpdate(update, origin: .instant)
+                return
+            }
             await self.modelAdapter.submitInstruction(
                 raw, observation: obs, frame: frame, deicticCrop: deicticCrop,
                 steeringRevision: steerRev, displayGeneration: self.coordinator.displayGeneration,
@@ -2251,6 +2358,7 @@ public final class LiveCompanionController: ObservableObject {
     }
 
     private func halt(_ state: ControllerHaltState, reason: InterruptionReason) {
+        stopReply()
         takeoverResumeTask?.cancel()
         takeoverResumeTask = nil
         if [.stopButton, .stopShortcut, .escapeKey].contains(reason) {
@@ -2287,6 +2395,7 @@ public final class LiveCompanionController: ObservableObject {
     }
 
     public func toggleVoice() {
+        stopReply()
         if voiceState == .listening || voiceState == .muted {
             audioPipeline.stopMicrophone(playCue: preferences.voiceCuesEnabled)
             let activeTranscriber = transcriber
@@ -2296,16 +2405,18 @@ public final class LiveCompanionController: ObservableObject {
             return
         }
         refreshPermissions()
-        guard permissions.microphoneGranted, (try? audioPipeline.startMicrophone(playCue: preferences.voiceCuesEnabled)) != nil else {
+        guard permissions.microphoneGranted, (try? audioPipeline.startMicrophone(playCue: preferences.voiceCuesEnabled)) != nil,
+              audioPipeline.voiceState == .listening else {
             voiceState = .unavailable
-            if !permissions.microphoneGranted { issue = LiveIssue(.microphoneOff) }
+            issue = LiveIssue(permissions.microphoneGranted ? .speechUnavailable : .microphoneOff)
             return
         }
+        if issue?.kind == .speechUnavailable || issue?.kind == .microphoneOff { issue = nil }
         voiceState = audioPipeline.voiceState
         isCompactVoiceMode = true
         let activeTranscriber = transcriber
         if nativeAdapter == nil {
-            Task { try? await activeTranscriber.start() }
+            Task { await self.startTranscriber(activeTranscriber) }
         } else {
             warmUpModelConnection()
         }
@@ -2347,9 +2458,13 @@ public final class LiveCompanionController: ObservableObject {
     // MARK: - Streamed Commands
 
     public func handleIncomingUpdate(_ update: CommandUpdate) {
+        handleIncomingUpdate(update, origin: .provider)
+    }
+
+    private func handleIncomingUpdate(_ update: CommandUpdate, origin: LiveSessionCoordinator.Origin) {
         // After Stop or takeover nothing draws, moves, acts, or goes back to Terra.
         if stoppedByUser { return }
-        let outcome = coordinator.ingest(update, liveObservation: coordinator.latestObservation)
+        let outcome = coordinator.ingest(update, liveObservation: coordinator.latestObservation, origin: origin)
         let reduceMotion = effectiveReduceMotion
         let callID = update.payload.toolCallID
 
@@ -2387,6 +2502,7 @@ public final class LiveCompanionController: ObservableObject {
             default:
                 // Drawing is acknowledged as soon as its arguments are in, not when the pen finishes.
                 draw(cmd)
+                if cmd.kind == .label, let text = cmd.labelText { speakReply(text) }
                 reply(callID, Self.json(ok: true))
             }
 
@@ -2453,6 +2569,12 @@ public final class LiveCompanionController: ObservableObject {
             overlayEngine.cancelActiveInProgress(immediateRemove: false)
 
         case .rejected(_, let reason):
+            if origin == .instant {
+                instantCallID = nil
+                lastProblem = reason == .readOnlyModeActive ? "Guide only is on." : "The screen changed or input is paused."
+                finishTask()
+                break
+            }
             // Calls from a superseded reply or connection get no answer; every other refusal goes back to Terra.
             guard update.op == .ready, let callID,
                   ![.staleSteeringRevision, .staleConnectionNamespace, .duplicateOrOutOfOrderSequence].contains(reason)
@@ -3082,6 +3204,7 @@ extension LiveCompanionController {
 
     /// Pauses the task for a lost connection: actions stop, held keys and buttons are released, voice stops.
     func pauseForConnection() {
+        stopReply()
         if isSessionRunning, let text = taskText { resumeTaskText = text }
         releaseAndQuiet()
         if voiceState == .listening || voiceState == .muted {
@@ -3219,6 +3342,7 @@ extension LiveCompanionController {
     }
 
     func noteReplyLatency(_ ms: Double) {
+        guard !modelAdapter.configuration.isLocalEndpoint else { return }
         if ms > slowReplyMS {
             slowStreak += 1
             if slowStreak >= 2, issue == nil { issue = LiveIssue(.slowConnection) }
@@ -3234,6 +3358,9 @@ extension LiveCompanionController {
             || lower.contains("too long") || lower.contains("maximum context") {
             unsentText = taskText
             issue = LiveIssue(.requestTooLong)
+        } else if code == "output_truncated" {
+            issue = LiveIssue(kind: .modelUnavailable, title: "Reply cut short",
+                              detail: "The model hit its output limit. Check the last step before continuing.", dismissible: true)
         } else if code == "insufficient_quota" {
             issue = LiveIssue.quotaExhausted(for: preferences.model.provider)
         } else if ["server_error", "service_unavailable", "overloaded", "rate_limit_exceeded"].contains(code)

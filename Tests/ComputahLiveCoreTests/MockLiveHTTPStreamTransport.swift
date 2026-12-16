@@ -30,7 +30,8 @@ final class MockLiveHTTPStreamTransport: LiveHTTPStreamTransport, @unchecked Sen
     }
 
     private let lock = NSLock()
-    private(set) var recordedRequests: [RecordedRequest] = []
+    private var requests: [RecordedRequest] = []
+    var recordedRequests: [RecordedRequest] { lock.withLock { requests } }
     private var queued: [ScriptedResponse] = []
 
     init() {}
@@ -77,7 +78,7 @@ final class MockLiveHTTPStreamTransport: LiveHTTPStreamTransport, @unchecked Sen
 
     func stream(request: URLRequest) async throws -> HTTPStreamResponse {
         let scripted: ScriptedResponse? = lock.withLock {
-            recordedRequests.append(RecordedRequest(
+            requests.append(RecordedRequest(
                 url: request.url,
                 method: request.httpMethod,
                 headers: request.allHTTPHeaderFields ?? [:],

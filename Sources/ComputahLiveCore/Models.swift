@@ -914,14 +914,24 @@ public struct CompanionPreferences: Equatable, Codable, Sendable {
     /// The command-line override lasts one launch. Only the user's setting persists.
     public var readOnlyGuidanceOnly: Bool = false
     public internal(set) var sharedApplicationID: String?
+    /// The preference store merges only keys present in encoded defaults.
+    private var sharingBundleID = ""
+    public var preferredSharedApplicationID: String? {
+        get { sharingBundleID.isEmpty ? nil : sharingBundleID }
+        set { sharingBundleID = newValue ?? "" }
+    }
+    public var preferredExcludedApplicationIDs: [String] = []
+    public internal(set) var excludedApplicationIDs: [String] = []
+    public var speakReplies = false
+    public var speechLocaleIdentifier = "en-US"
     public var guideOnlyEnabled = false
     public var useOfflinePractice = false
     public var compatibleServerIsKeyless = false
     public var guideOnly: Bool {
-        get { sharedApplicationID != nil || readOnlyGuidanceOnly || guideOnlyEnabled }
+        get { sharedApplicationID != nil || !excludedApplicationIDs.isEmpty || readOnlyGuidanceOnly || guideOnlyEnabled }
         set { guideOnlyEnabled = newValue }
     }
-    /// Use foreground control (real cursor, active focus, Escape-abort lock) by default during live tasks.
+    /// When enabled, the main task can request foreground control for actions.
     public var preferForegroundControl: Bool = true
     /// Let screen recordings show our overlays. Terra's screenshots leave them out either way.
     public var showOverlaysInRecordings: Bool = false

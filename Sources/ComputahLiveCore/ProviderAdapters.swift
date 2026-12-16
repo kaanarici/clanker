@@ -50,6 +50,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
 
     private var onUpdate: (@Sendable (CommandUpdate) -> Void)?
     public var onConnectionReset: (@Sendable (String) -> Void)?
+    var onTextReply: (@Sendable (String, TurnContext) -> Void)?
     public var onTaskFinished: (@Sendable () -> Void)?
     public var onAuthRejected: (@Sendable () -> Void)?
     public var onDisconnected: (@Sendable () -> Void)?
@@ -71,7 +72,6 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
     private var unsentNeedsRetry = false
     private var batches: [(responseID: String, batch: Batch)] = []
     private var queuedUserTurns: [(text: String, images: [Data])] = []
-    private var unansweredCalls: [String: TerraToolName] = [:]
     private var stream = ToolCallStream()
 
     public var isBusy: Bool {
@@ -93,7 +93,11 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         self.dialect = HTTPProviderDialect.dialect(for: configuration.provider)
         self.allowHelpers = allowHelpers
         self.runtimeAPIKey = runtimeAPIKey
-        self.instructions = custom ?? OpenAIResponsesWebSocketAdapter.instructions
+        self.instructions = custom ?? """
+        You are Computah Live, a macOS assistant. Use tools for actions. Never claim an action without a result.
+        Answer questions briefly. After a successful action, if the request is fully satisfied, reply only OK.
+        \(OpenAIResponsesWebSocketAdapter.desktopInstructions)
+        """
         self.transport = transport ?? URLSessionLiveHTTPStreamTransport()
         self.usesCustomTransport = transport != nil
     }
@@ -221,17 +225,6 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             activeTask = nil
             activeResponseID = nil
             let cancelled = cancelOpenCallsLocked(responseID: nil)
-            if !unansweredCalls.isEmpty {
-                let reason = stoppedByUser ? "{\"ok\":false,\"stopped_by_user\":true}" : "{\"ok\":false,\"interrupted\":true}"
-                let synthetic = unansweredCalls.keys.sorted().compactMap { id -> ToolOutputRecord? in
-                    guard let tool = unansweredCalls[id] else { return nil }
-                    return ToolOutputRecord(callID: id, tool: tool, outputJSON: reason, postActionJPEG: nil, desktopContext: nil)
-                }
-                if !synthetic.isEmpty {
-                    history.append(.toolResults(synthetic))
-                }
-                unansweredCalls.removeAll()
-            }
             stoppedByUser = false
             batches.removeAll()
             queuedUserTurns.removeAll()
@@ -262,7 +255,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
     ) async {
         let shouldSend: Bool = lock.withLock {
             guard !stoppedByUser, let i = batches.firstIndex(where: { $0.batch.callIDs.contains(callID) }) else { return false }
-            let tool = batches[i].batch.tools[callID] ?? unansweredCalls[callID] ?? .click
+            guard let tool = batches[i].batch.tools[callID] else { return false }
             batches[i].batch.outputs[callID] = ToolOutputRecord(
                 callID: callID,
                 tool: tool,
@@ -333,7 +326,6 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             history.removeAll()
             batches.removeAll()
             queuedUserTurns.removeAll()
-            unansweredCalls.removeAll()
             stream.reset()
             activeResponseID = nil
             awaitingResponse = false
@@ -347,6 +339,17 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             stoppedByUser = true
             awaitingResponse = false
             activeResponseID = nil
+            // Only a completed assistant turn exists in history. A partially
+            // streamed tool use must never acquire a standalone tool result.
+            if let batch = batches.first?.batch, batch.finished {
+                let results = batch.callIDs.compactMap { id -> ToolOutputRecord? in
+                    if let actual = batch.outputs[id] { return actual }
+                    guard let tool = batch.tools[id] else { return nil }
+                    return ToolOutputRecord(callID: id, tool: tool, outputJSON: #"{"ok":false,"stopped_by_user":true}"#,
+                                            postActionJPEG: nil, desktopContext: nil)
+                }
+                history.append(.toolResults(results))
+            }
             batches.removeAll()
             queuedUserTurns.removeAll()
             let t = activeTask
@@ -370,7 +373,6 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             stream.reset()
             batches.removeAll()
             queuedUserTurns.removeAll()
-            unansweredCalls.removeAll()
             history.removeAll()
             let t = activeTask
             activeTask = nil
@@ -387,7 +389,6 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         else { return false }
         batches.removeFirst()
         let records = first.batch.callIDs.compactMap { first.batch.outputs[$0] }
-        for id in first.batch.callIDs { unansweredCalls.removeValue(forKey: id) }
         if !records.isEmpty {
             history.append(.toolResults(records))
         }
@@ -494,6 +495,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             guard activeResponseID == responseID else { return nil }
             activeResponseID = nil
             awaitingResponse = false
+            batches.removeAll { $0.responseID == responseID }
             return cancelOpenCallsLocked(responseID: responseID)
         }
         guard let cancelled else { return false }
@@ -751,6 +753,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         var firstOutputLogged = false
         var rawLines: [String] = []
         var sawSSE = false
+        var truncated = false
 
         func markFirstOutput() {
             guard !firstOutputLogged else { return }
@@ -788,9 +791,9 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
                 cachedTokens = (details?["cached_tokens"] as? Int) ?? cachedTokens
             }
 
-            guard let choices = obj["choices"] as? [[String: Any]],
-                  let delta = choices.first?["delta"] as? [String: Any]
-            else { continue }
+            guard let choice = (obj["choices"] as? [[String: Any]])?.first else { continue }
+            if choice["finish_reason"] as? String == "length" { truncated = true }
+            guard let delta = choice["delta"] as? [String: Any] else { continue }
 
             if let content = delta["content"] as? String, !content.isEmpty {
                 markFirstOutput()
@@ -846,8 +849,9 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
                 let details = usage["prompt_tokens_details"] as? [String: Any]
                 cachedTokens = (details?["cached_tokens"] as? Int) ?? 0
             }
-            if let choices = obj["choices"] as? [[String: Any]],
-               let message = choices.first?["message"] as? [String: Any] {
+            let choice = (obj["choices"] as? [[String: Any]])?.first
+            truncated = choice?["finish_reason"] as? String == "length"
+            if let message = choice?["message"] as? [String: Any] {
                 if let content = message["content"] as? String { assistantText += content }
                 for (idx, tc) in ((message["tool_calls"] as? [[String: Any]]) ?? []).enumerated() {
                     guard let fn = tc["function"] as? [String: Any],
@@ -869,18 +873,6 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             }
         }
 
-        var completedCalls: [CompletedToolCall] = []
-        for idx in indexOrder {
-            guard let entry = pendingByIndex[idx], let tool = entry.tool ?? TerraToolName(rawValue: entry.name) else { continue }
-            if !entry.began {
-                beginCall(itemID: entry.itemID, callID: entry.callID, tool: tool, responseID: responseID).forEach(emit)
-            }
-            let rawArgs = entry.args.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "{}" : entry.args
-            let (updates, completed) = finishCall(itemID: entry.itemID, callID: entry.callID, tool: tool, arguments: rawArgs)
-            updates.forEach(emit)
-            if let completed { completedCalls.append(completed) }
-        }
-
         if promptTokens > 0 || completionTokens > 0 {
             budget?.record(
                 usage: [
@@ -893,11 +885,29 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
                 isLocal: configuration.isLocalEndpoint
             )
         }
+        // Charge reported usage, but never promote a partial call to executable input.
+        if truncated {
+            if clearActiveResponse(responseID) { onServerError?("output_truncated", "The model reached its output limit.") }
+            return
+        }
+
+        var completedCalls: [CompletedToolCall] = []
+        for idx in indexOrder {
+            guard let entry = pendingByIndex[idx], let tool = entry.tool ?? TerraToolName(rawValue: entry.name) else { continue }
+            if !entry.began {
+                beginCall(itemID: entry.itemID, callID: entry.callID, tool: tool, responseID: responseID).forEach(emit)
+            }
+            let rawArgs = entry.args.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "{}" : entry.args
+            let (updates, completed) = finishCall(itemID: entry.itemID, callID: entry.callID, tool: tool, arguments: rawArgs)
+            updates.forEach(emit)
+            if let completed { completedCalls.append(completed) }
+        }
+
         await completeResponse(responseID: responseID, assistantText: assistantText, completedCalls: completedCalls)
     }
 
     private func completeResponse(responseID: String, assistantText: String, completedCalls: [CompletedToolCall]) async {
-        enum NextStep { case ignore, unusable, done, sendOutputs, waitForOutputs }
+        enum NextStep { case ignore, unusable, done(TurnContext, silent: Bool), sendOutputs, waitForOutputs }
         let (cancelled, next): ([CommandUpdate], NextStep) = lock.withLock {
             guard !Task.isCancelled, !stoppedByUser, activeResponseID == responseID else { return ([], .ignore) }
             let leftover = cancelOpenCallsLocked(responseID: responseID)
@@ -906,9 +916,10 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             guard !assistantText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !completedCalls.isEmpty else {
                 return (leftover, .unusable)
             }
+            let silent = history.endsInToolResults && assistantText.trimmingCharacters(in: .whitespacesAndNewlines) == "OK"
             history.append(.assistant(text: assistantText.isEmpty ? nil : assistantText, calls: completedCalls))
             guard !completedCalls.isEmpty else {
-                return (leftover, .done)
+                return (leftover, .done(activeContext, silent: silent))
             }
             if let i = batches.firstIndex(where: { $0.responseID == responseID }) {
                 batches[i].batch.finished = true
@@ -923,7 +934,9 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         case .ignore: return
         case .unusable:
             onServerError?("unusable_response", "No text or supported tool call was returned.")
-        case .done:
+        case .done(let context, let silent):
+            let reply = SecretScrubber.scrub(assistantText, knownSecrets: runtimeAPIKey.map { [$0] } ?? [])
+            if !silent { onTextReply?(reply, context) }
             LiveCompanionController.log("turn ended: no more actions")
             onTaskFinished?()
         case .sendOutputs:
@@ -937,8 +950,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
 
     private func beginCall(itemID: String, callID: String, tool: TerraToolName, responseID: String) -> [CommandUpdate] {
         lock.withLock {
-            unansweredCalls[callID] = tool
-            if stoppedByUser { return [] }
+            guard !stoppedByUser, activeResponseID == responseID else { return [] }
             onToolCallStarted?()
             return stream.begin(itemID: itemID, callID: callID, tool: tool, responseID: responseID, context: activeContext)
         }
@@ -956,7 +968,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         thoughtSignature: String? = nil
     ) -> ([CommandUpdate], CompletedToolCall?) {
         lock.withLock {
-            guard let call = stream.take(itemID) else { return ([], nil) }
+            guard let call = stream.take(itemID), !stoppedByUser, activeResponseID == call.responseID else { return ([], nil) }
             onToolCallReady?(call.tool.rawValue)
             guard let data = arguments.data(using: .utf8),
                   let args = try? JSONSerialization.jsonObject(with: data) as? [String: Any]

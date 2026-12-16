@@ -432,6 +432,28 @@ final class LiveBehaviorTests: XCTestCase {
     }
 
     @MainActor
+    func testBackgroundControlDoesNotMovePointerOrRetryInForeground() async throws {
+        let left = CGRect(x: -1440, y: -300, width: 1440, height: 900)
+        let d = driver(displays: [display(1, Self.main, main: true), display(2, left)], windows: [Self.notes]) { _, _ in
+            ["effect": "refused", "code": "background_unavailable", "reason": "requires focus"]
+        }
+        let (ctrl, adapter, _) = try await live(d)
+        ctrl.preferences.preferForegroundControl = false
+        ctrl.currentPointer = { CGPoint(x: 500, y: 500) }
+        ctrl.movePointer = { _ in XCTFail("Background control moved the pointer") }
+        await startTask(ctrl, "Check the other desktop", on: self.socket!)
+        let click = try await receipt(ctrl, adapter, "bg_click", "click", Self.norm(350, 350, in: Self.main))
+        XCTAssertFalse(click.ok)
+        XCTAssertEqual(acts(d).map(\.mode), ["background"])
+        await call(ctrl, adapter, "look_left", "look", ["display": 2])
+        let space = try await receipt(ctrl, adapter, "bg_space", "key", ["keys": "ctrl+right"])
+        XCTAssertEqual(space.refusalCode, "foreground_disabled")
+        XCTAssertEqual(acts(d).count, 1)
+        XCTAssertFalse(d.sentRequests.contains { $0["method"] as? String == "foreground" })
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
     func testSpacesSwitchMovesThePointerToTheShownDisplayBeforePosting() async throws {
         let left = CGRect(x: -1440, y: -300, width: 1440, height: 900)
         let d = driver(displays: [display(1, Self.main, main: true), display(2, left)], windows: [Self.notes])

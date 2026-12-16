@@ -5,12 +5,12 @@ import Foundation
 public struct LiveIssue: Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
         case offline, slowConnection, reconnecting(secondsLeft: Int), connectionFailed, serviceUnavailable,
-             keyMissing, keyRejected, limitReached, microphoneOff, screenRecordingOff, accessibilityOff, captureFailed,
+             keyMissing, keyRejected, limitReached, microphoneOff, speechUnavailable, screenRecordingOff, accessibilityOff, captureFailed,
              displayChanged, requestTooLong, driverRestarting, modelUnavailable
     }
 
     public enum Action: Equatable, Sendable {
-        case retry, cancelReconnect, openMicrophoneSettings, openScreenRecordingSettings, openAccessibilitySettings,
+        case retry, cancelReconnect, openMicrophoneSettings, openSpeechSettings, openScreenRecordingSettings, openAccessibilitySettings,
              openSpendLimit, enterKey, chooseModel
     }
 
@@ -47,6 +47,8 @@ public struct LiveIssue: Equatable, Sendable {
             self.init(kind: kind, title: "Your OpenAI key was rejected", detail: "Add a new key to continue.", actions: [.enterKey])
         case .limitReached:
             self.init(kind: kind, title: "Spending limit reached", detail: "Raise the limit to continue this task.", actions: [.openSpendLimit])
+        case .speechUnavailable:
+            self.init(kind: kind, title: "Voice couldn't start", detail: "Check your voice settings or type your request.", dismissible: true)
         case .microphoneOff:
             self.init(kind: kind, title: "Microphone access is off", detail: "Allow microphone access to use voice.", actions: [.openMicrophoneSettings])
         case .screenRecordingOff:
@@ -102,6 +104,7 @@ public extension LiveIssue.Action {
     var settingsURL: URL? {
         let base = "x-apple.systempreferences:com.apple.preference.security?"
         switch self {
+        case .openSpeechSettings: return URL(string: base + "Privacy_SpeechRecognition")
         case .openMicrophoneSettings: return URL(string: base + "Privacy_Microphone")
         case .openScreenRecordingSettings: return URL(string: base + "Privacy_ScreenCapture")
         case .openAccessibilitySettings: return URL(string: base + "Privacy_Accessibility")

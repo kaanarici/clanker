@@ -27,6 +27,16 @@ public enum LiveHTTPStreamTransportError: Error, LocalizedError, Equatable {
     }
 }
 
+// Requests may contain private images. Require the configured endpoint to
+// answer directly, including when the user chose a loopback server.
+private final class DirectRequest: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 public final class URLSessionLiveHTTPStreamTransport: LiveHTTPStreamTransport, @unchecked Sendable {
     private let remoteSession: URLSession
     private let localSession: URLSession
@@ -53,7 +63,7 @@ public final class URLSessionLiveHTTPStreamTransport: LiveHTTPStreamTransport, @
     public func stream(request: URLRequest) async throws -> HTTPStreamResponse {
         let isLocal = request.url.map { ModelProviderKind.isLocalEndpoint($0.absoluteString) } ?? false
         let session = isLocal ? localSession : remoteSession
-        let (bytes, response) = try await session.bytes(for: request)
+        let (bytes, response) = try await session.bytes(for: request, delegate: DirectRequest())
         guard let http = response as? HTTPURLResponse else {
             throw LiveHTTPStreamTransportError.invalidResponse
         }

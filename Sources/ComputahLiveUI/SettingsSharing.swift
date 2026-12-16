@@ -65,8 +65,16 @@ struct SharingScope: Equatable {
         return "Next launch: \(what). Quit and reopen Computah Live to switch."
     }
 
+    var blockingParent: SharedApp? {
+        guard let next else { return nil }
+        return excludedNext.first { $0.id != next.id && ScreenCapturePipeline.exclusion($0.id, covers: next.id) }
+    }
+
     var conflict: String? {
-        conflictNext.map { "\(label($0)) is chosen to share and also excluded. Choose one before relaunching." }
+        if let parent = blockingParent {
+            return "Excluding \(label(parent)) also excludes its helpers. Remove it from Exclude to share this app."
+        }
+        return conflictNext.map { "\(label($0)) is chosen to share and also excluded. Choose one before relaunching." }
     }
 
     /// The name, plus the bundle ID when another app here has the same name.
@@ -88,7 +96,7 @@ struct SharingScope: Equatable {
 
     /// Matches capture: excluding an app also excludes bundle IDs under it, such as its helpers.
     static func blocks(_ excluded: [SharedApp], _ id: String) -> Bool {
-        excluded.contains { id == $0.id || id.hasPrefix($0.id + ".") }
+        excluded.contains { ScreenCapturePipeline.exclusion($0.id, covers: id) }
     }
 }
 
@@ -188,8 +196,10 @@ struct SharingSettingsSection: View {
             if let conflict = scope.conflict, let app = scope.conflictNext {
                 warning(conflict)
                 HStack(spacing: 8) {
-                    Button("Share \(scope.label(app))") {
-                        controller.preferences.preferredExcludedApplicationIDs.removeAll { $0 == app.id }
+                    if scope.blockingParent == nil {
+                        Button("Share \(scope.label(app))") {
+                            controller.preferences.preferredExcludedApplicationIDs.removeAll { $0 == app.id }
+                        }
                     }
                     Button("Keep it excluded") { controller.preferences.preferredSharedApplicationID = nil }
                 }

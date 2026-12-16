@@ -194,7 +194,8 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     public private(set) var latestObservation: Observation?
 
     // Ordering & deduplication per connection namespace
-    private var lastSequenceByNamespace: [UInt64: UInt64] = [:]
+    enum Origin { case provider, instant }
+    private var lastSequence: [Origin: UInt64] = [:]
     private var consumedCommandIDs: Set<String> = []
     private var inFlightDispatchedCommandIDs: Set<String> = []
     private var orphanedCommandIDsAfterDisconnect: Set<String> = []
@@ -288,7 +289,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
             // A pending approval belongs to the connection that requested it.
             invalidateLocked(reason: .disconnected, bumpEpoch: false, bumpSteering: false)
             connectionNamespace += 1
-            lastSequenceByNamespace[connectionNamespace] = 0
+            lastSequence.removeAll()
             recordEventLocked("connection", "Started connection namespace \(connectionNamespace)")
             return connectionNamespace
         }
@@ -403,6 +404,11 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
         _ update: CommandUpdate,
         liveObservation: Observation? = nil
     ) -> CommandIngestionOutcome {
+        ingest(update, liveObservation: liveObservation, origin: .provider)
+    }
+
+    // One local action per steering revision. It must never consume the provider's next sequence ID.
+    func ingest(_ update: CommandUpdate, liveObservation: Observation?, origin: Origin) -> CommandIngestionOutcome {
         withLock {
             let nowNS = LiveClock.monotonicNanoseconds()
 
@@ -434,7 +440,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
             }
 
             // 5. Monotonic sequence check within current connection namespace
-            let lastSeq = lastSequenceByNamespace[connectionNamespace] ?? 0
+            let lastSeq = lastSequence[origin] ?? 0
             if update.sequenceID <= lastSeq {
                 telemetry.staleCommandsRejected += 1
                 recordEventLocked("reject", "[\(update.commandID)] out-of-order seq \(update.sequenceID) <= \(lastSeq)")
@@ -456,21 +462,21 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
 
             // 7. Handle immediate session/control commands
             if update.kind == .clearAnnotations && update.op == .ready {
-                lastSequenceByNamespace[connectionNamespace] = update.sequenceID
+                lastSequence[origin] = update.sequenceID
                 consumedCommandIDs.insert(update.commandID)
                 activePreviews.removeAll()
                 return .annotationsCleared(update.payload)
             }
 
             if update.kind == .task, let title = update.payload.taskTitle, !title.isEmpty {
-                lastSequenceByNamespace[connectionNamespace] = update.sequenceID
+                lastSequence[origin] = update.sequenceID
                 activeTaskLabel = title
                 if update.op == .ready { consumedCommandIDs.insert(update.commandID) }
                 return .taskStatusUpdated(title)
             }
 
             if update.kind == .cancelConfirmation {
-                lastSequenceByNamespace[connectionNamespace] = update.sequenceID
+                lastSequence[origin] = update.sequenceID
                 if update.op == .ready {
                     consumedCommandIDs.insert(update.commandID)
                     let cancelledID = pendingReview?.commandID ?? update.commandID
@@ -483,7 +489,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
 
             // 8. Handle cancellation of an in-progress command
             if update.op == .cancelled {
-                lastSequenceByNamespace[connectionNamespace] = update.sequenceID
+                lastSequence[origin] = update.sequenceID
                 activePreviews.removeValue(forKey: update.commandID)
                 consumedCommandIDs.insert(update.commandID)
                 return .cancelled(commandID: update.commandID)
@@ -510,7 +516,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
             }
 
             // Sequence accepted
-            lastSequenceByNamespace[connectionNamespace] = update.sequenceID
+            lastSequence[origin] = update.sequenceID
             telemetry.acceptedCommands += 1
 
             let pictureAgeMS = LiveClock.elapsedMilliseconds(since: sourceObs.captureMonotonicNS, now: nowNS)
