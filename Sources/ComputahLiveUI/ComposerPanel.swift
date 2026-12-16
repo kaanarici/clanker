@@ -911,21 +911,8 @@ public struct ComposerDockView: View {
             // A whisper of motion blur at top speed; the orb stays crisp enough to read as the orb.
             .blur(radius: min(1.5, abs(flight.velocity) * 0.25))
             .opacity(flight.inPlace ? Double(min(1, max(0, flight.progress))) : Double(min(1, max(0, flight.progress) / 0.03)))
-            .background { ComposerMenuAnchor {
-                Button("Settings…") { showSettingsPopover = true }
-                Button("Clear Drawings") { controller.clearOverlay() }
-                Toggle("Guide Only (No Clicks)", isOn: $controller.preferences.guideOnly)
-                    .disabled(controller.preferences.readOnlyGuidanceOnly)
-                Button("Permissions…") { NotificationCenter.default.post(name: PermissionsWindowController.openRequest, object: nil) }
-                Button("Practice Studio") { onOpenPracticeStudio?() }
-                ShowInRecordingsToggle()
-                Button("Model & API Key…") { NotificationCenter.default.post(name: OnboardingWindowController.apiKeyRequest, object: nil) }
-                Button("Set Up Again…") { NotificationCenter.default.post(name: OnboardingWindowController.openRequest, object: nil) }
-                if let onHide { Button("Hide Composer", action: onHide) }
-                Button(controller.isCompactVoiceMode ? "Show Composer" : "Fold to Orb") {
-                    controller.isCompactVoiceMode.toggle()
-                }
-            } }
+            // The AppKit menu anchor has no pixels and cannot be rendered by ImageRenderer.
+            .background { if !isStaticSnapshot { menuAnchor } }
 
             if let issue = shownIssue, flight.progress > 0.9, !flight.onboardingVisible {
                 IssueBanner(issue: issue, perform: { action in
@@ -1037,6 +1024,24 @@ public struct ComposerDockView: View {
 
 
     /// The focus ring: shown only while the field really has the keyboard.
+    private var menuAnchor: some View {
+        ComposerMenuAnchor {
+            Button("Settings…") { showSettingsPopover = true }
+            Button("Clear Drawings") { controller.clearOverlay() }
+            Toggle("Guide Only (No Clicks)", isOn: $controller.preferences.guideOnly)
+                .disabled(controller.preferences.readOnlyGuidanceOnly)
+            Button("Permissions…") { NotificationCenter.default.post(name: PermissionsWindowController.openRequest, object: nil) }
+            Button("Practice Studio") { onOpenPracticeStudio?() }
+            ShowInRecordingsToggle()
+            Button("Model & API Key…") { NotificationCenter.default.post(name: OnboardingWindowController.apiKeyRequest, object: nil) }
+            Button("Set Up Again…") { NotificationCenter.default.post(name: OnboardingWindowController.openRequest, object: nil) }
+            if let onHide { Button("Hide Composer", action: onHide) }
+            Button(controller.isCompactVoiceMode ? "Show Composer" : "Fold to Orb") {
+                controller.isCompactVoiceMode.toggle()
+            }
+        }
+    }
+
     private var showsHalo: Bool { isOpen && !editorMounted && (isStaticSnapshot ? isEditingPrompt : fieldFocused) }
 
     /// The field, as its own capsule of glass that slides out from under the orb while typing.

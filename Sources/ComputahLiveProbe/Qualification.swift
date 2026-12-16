@@ -20,6 +20,22 @@ struct QualificationReport: Codable {
 
 @MainActor
 enum QualificationRunner {
+    // ImageRenderer substitutes a yellow rectangle with a red slash for AppKit views.
+    // These synthetic scenes contain no large yellow surfaces. Sample only the composer area.
+    private static func validSnapshot(_ url: URL) -> Bool {
+        guard let data = try? Data(contentsOf: url), let image = NSBitmapImageRep(data: data),
+              image.pixelsWide >= 1_360, image.pixelsHigh >= 520 else { return false }
+        for y in stride(from: 0, to: 500, by: 12) {
+            var yellow = 0
+            for x in stride(from: image.pixelsWide / 2 - 320, to: image.pixelsWide / 2 + 320, by: 12) {
+                guard let c = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                if c.redComponent > 0.9 && c.greenComponent > 0.65 && c.blueComponent < 0.15 { yellow += 1 }
+            }
+            if yellow > 16 { return false }
+        }
+        return true
+    }
+
     static func run(outputDirectory: URL) async throws -> QualificationReport {
         var passed: [String: Bool] = [:]
         var metrics: [String: Double] = [:]
@@ -243,8 +259,8 @@ enum QualificationRunner {
         }
 
         // 7. Visual qualification gallery (renders real native @2x PNG frames via SwiftUI/AppKit)
-        let snapshots = try await LiveSnapshotRenderer.generateVisualQualificationGallery(in: outputDirectory)
-        passed["visual_snapshots_generated"] = snapshots.count == 4
+        let snapshots = try generateVisualQualificationGallery(in: outputDirectory)
+        passed["visual_snapshots_generated"] = snapshots.count == 4 && snapshots.allSatisfy(validSnapshot)
 
         let perms = PermissionSnapshot.currentReadOnly()
         let limitations = [

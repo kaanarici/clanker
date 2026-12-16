@@ -22,7 +22,7 @@ The JSON records the case, ordered effects and nanoseconds spent resolving the r
 
 ## Does the rest of the pipeline still work?
 
-The second command emits a JSON report and four offscreen images. A failed check returns a nonzero exit status. It exercises mid-stroke cancellation, display transforms, stale content, interrupted typing, replay after disconnect, overlay state updates and voice detection with a bounded queue. The images check whether rendering succeeded. Inspect them separately for visual quality.
+The second command emits a JSON report and four offscreen images. A failed check returns a nonzero exit status. It exercises mid-stroke cancellation, display transforms, stale content, interrupted typing, replay after disconnect, overlay state updates and voice detection with a bounded queue. Each image must decode, meet a minimum size and pass a check for the yellow placeholder SwiftUI draws for unsupported views. The gallery omits the invisible AppKit menu anchor and uses a dark appearance. Inspect the images separately for visual quality. They cannot verify that the menu opens.
 
 The qualification report includes macOS version, permission flags and display count. Review those details before sharing it. Neither command measures end-to-end model speed or establishes behavior in a real third-party app.
 
