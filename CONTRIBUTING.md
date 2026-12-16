@@ -31,7 +31,7 @@ swift test --filter ProviderSetupTests
 swift test --filter HTTPConversationTests
 ```
 
-The review test runs 162 sequences with a simulated board on a display left of the main display. Each sequence starts with Send or Discard. The board can move controls, show a popup or stay still. The user can change their mind and the app can reconnect or change displays. The test approves by keyboard or voice, or denies the request, tries to reuse the approval, then saves a draft on the new board. The board computes the effect from the proposed screen coordinates. A successful return code alone cannot pass.
+[Offline benchmarks](BENCHMARKS.md) explains the simulated display, approval cases, trace checker and voice sweep.
 
 For a new regression, reproduce the event order, record the expected effects after each step and include a successful recovery turn. Keep incorrect clicks in the trace even if a later click reaches the intended destination. Avoid sleeps to simulate event ordering.
 

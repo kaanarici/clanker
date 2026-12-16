@@ -18,13 +18,13 @@ A native macOS screen companion you can talk to. Ask a question and it points th
 
 ## About
 
+**Using the [0.1.0 download](#getting-started)?** It supports OpenAI and offline practice. This page describes the development build. [Build from source](#build-from-source) for additional providers, app-only guidance and Keychain storage.
+
 Computah Live is an open-source macOS screen companion built on standard public model APIs and a native background input driver:
 
 - **Voice:** `gpt-live-transcribe` streams speech to text over WebSockets (with an optional `gpt-realtime-2.1` native audio mode), or **Apple On-Device** transcription runs locally on your Mac with any model provider and no OpenAI key.
 - **Vision and planning:** defaults to OpenAI `gpt-6.1-terra` with a single OpenAI API key, and also supports **Anthropic Claude**, **Google Gemini**, **OpenRouter**, and **local OpenAI-compatible servers** (Ollama, LM Studio, vLLM) in onboarding and Settings.
 - **Execution:** [`computah`](https://github.com/kaanarici/computah), a Rust computer-use driver, carries out clicks, typing, scrolling, and keystrokes.
-
-End-to-end latency from finishing a sentence to the first on-screen action is around two seconds with OpenAI's default setup, most of which is waiting on the API.
 
 ## Models and providers
 
@@ -61,7 +61,7 @@ Built-in controls and guardrails:
 
 Unzip the download and move ComputahLive.app to Applications. The driver is included. This first release is ad-hoc signed and hasn’t been notarized by Apple, so macOS may block it on first launch. Read the [installation notes and checksum instructions](https://github.com/kaanarici/computah-live/releases/tag/v0.1.0) before opening it.
 
-Live mode defaults to your OpenAI API key, and also works with Anthropic, Gemini, OpenRouter, or a local model server. You can try practice mode offline without a key.
+In 0.1.0, enter an OpenAI API key for live mode or skip the key step for offline practice.
 
 ### Build from source
 
