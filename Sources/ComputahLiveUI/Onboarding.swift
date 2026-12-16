@@ -513,6 +513,13 @@ struct OnboardingView: View {
     }
 
     private var providerDisclosure: String {
+        guard selectedProvider == .offlineRehearsal else {
+            return networkDisclosure + " To send only one app, choose it under Share in Settings."
+        }
+        return networkDisclosure
+    }
+
+    private var networkDisclosure: String {
         switch selectedProvider {
         case .openAIResponses:
             return "OpenAI processes screenshots and, by default, voice. Set a spending limit in Settings."

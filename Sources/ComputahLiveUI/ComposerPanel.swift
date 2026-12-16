@@ -1858,10 +1858,13 @@ public struct SettingsPopover: View {
                         .controlSize(.small)
                 }
                 if controller.preferences.guideOnly {
-                    Text("Draws, spotlights, and answers on screen without clicking or typing.")
+                    Text(guideOnlyCaption)
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                SharingSettingsSection(controller: controller)
+                Divider()
                 row("Cursor speed") {
                     Picker("Cursor speed", selection: Binding(
                         get: { controller.preferences.cursorSpeed },
@@ -1937,6 +1940,18 @@ public struct SettingsPopover: View {
         }
     }
 
+    /// Why Guide only is on, and why the switch can't be turned off when it's locked for this launch.
+    private var guideOnlyCaption: String {
+        let what = "Draws, spotlights, and answers on screen without clicking or typing."
+        if controller.preferences.sharedApplicationID != nil {
+            return what + " Stays on while sharing one app."
+        }
+        if controller.preferences.readOnlyGuidanceOnly {
+            return what + " Set by --read-only for this launch."
+        }
+        return what
+    }
+
     private var voiceSection: some View {
         let needsOpenAIKey = controller.preferences.transcriptionBackend == .gptLiveTranscribe
             && (controller.effectiveOpenAIAPIKey ?? "").isEmpty
@@ -1957,6 +1972,34 @@ public struct SettingsPopover: View {
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if controller.preferences.transcriptionBackend == .appleOnDevice {
+                row("Language") {
+                    Picker("Language", selection: $controller.preferences.speechLocaleIdentifier) {
+                        ForEach(SpeechLanguages.choices(keeping: controller.preferences.speechLocaleIdentifier), id: \.id) {
+                            Text($0.name).tag($0.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    .accessibilityLabel("Language you speak")
+                }
+                Text("The language you speak. Some languages need a one-time download in System Settings > Keyboard > Dictation.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            row("Speak replies") {
+                Toggle("Speak replies", isOn: $controller.preferences.speakReplies)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+            Text(controller.preferences.speakReplies
+                 ? "Replies are read aloud by this Mac's voice; the text never leaves your Mac to be spoken."
+                 : "Off: replies are shown on screen only.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
