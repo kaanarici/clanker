@@ -1082,8 +1082,13 @@ public struct ExpandedComposerView: View {
             image.draw(in: CGRect(x: 0, y: 0, width: w, height: h))
             NSGraphicsContext.current = nil
         }
-        let first = (0..<w).first { x in (0..<h).contains { alpha[$0 * w + x] > 64 } } ?? 0
-        return (control - image.size.width) / 2 + CGFloat(first) / CGFloat(scale)
+        let inset: CGFloat = (control - image.size.width) / 2
+        for x in 0..<w {
+            for y in 0..<h where alpha[y * w + x] > 64 {
+                return inset + CGFloat(x) / CGFloat(scale)
+            }
+        }
+        return inset
     }
 
     private func formatButton(_ symbol: String, _ help: String, _ format: ExpandedComposerModel.Format) -> some View {
