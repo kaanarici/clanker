@@ -235,7 +235,8 @@ let startupProvider: ModelProviderKind = {
     }
     return .openAIResponses
 }()
-let resolvedAPIKey = AppLaunch.resolveAPIKey(args, for: startupProvider)
+let useKeylessServer = startupProvider == .customCompatible && savedPreferences?.compatibleServerIsKeyless == true
+let resolvedAPIKey = useKeylessServer ? nil : AppLaunch.resolveAPIKey(args, for: startupProvider)
 let resolvedOpenAIKey = startupProvider == .openAIResponses ? resolvedAPIKey : AppLaunch.resolveAPIKey(args, for: .openAIResponses)
 
 if args.contains("--help") || args.contains("-h") {

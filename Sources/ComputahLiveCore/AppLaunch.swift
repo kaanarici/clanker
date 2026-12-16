@@ -238,7 +238,7 @@ public enum AppLaunch {
             ctrl.startNetworkWatch()
         } else if prefs.model.requiresAPIKey && (key ?? "").isEmpty {
             ctrl.issue = LiveIssue.keyMissing(for: prefs.model.provider)
-        } else if prefs.model.provider == .offlineRehearsal && (key ?? "").isEmpty {
+        } else if prefs.model.provider == .offlineRehearsal && !prefs.useOfflinePractice && (key ?? "").isEmpty {
             ctrl.issue = LiveIssue(.keyMissing)
         }
         return ctrl
@@ -274,19 +274,12 @@ public enum AppLaunch {
         var prefs = saved ?? CompanionPreferences()
         let savedModel = saved?.model
         prefs.model = CompanionPreferences().model
-        if !args.contains("--practice") {
-            if let savedModel, savedModel.provider != .offlineRehearsal {
-                if savedModel.provider == .openAIResponses {
-                    if hasKey {
-                        prefs.model = savedModel
-                        prefs.model.allowNetworkTransmission = true
-                    }
-                } else if hasKey || !savedModel.requiresAPIKey {
-                    prefs.model = savedModel
-                    prefs.model.allowNetworkTransmission = !savedModel.modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                }
+        if !args.contains("--practice") && !prefs.useOfflinePractice {
+            if var savedModel, savedModel.provider != .offlineRehearsal {
+                savedModel.allowNetworkTransmission = (hasKey || !savedModel.requiresAPIKey)
+                    && !savedModel.modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                prefs.model = savedModel
             } else if hasKey {
-                // Live with Terra by default once an OpenAI key exists; --practice keeps offline rehearsal.
                 prefs.model = .preferredTerraFast
                 prefs.model.allowNetworkTransmission = true
             }

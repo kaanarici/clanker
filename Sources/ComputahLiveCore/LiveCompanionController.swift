@@ -915,7 +915,7 @@ public final class LiveCompanionController: ObservableObject {
             return
         }
         switch action {
-        case .enterKey: NotificationCenter.default.post(name: .liveIssueEnterKey, object: nil)
+        case .enterKey, .chooseModel: NotificationCenter.default.post(name: .liveIssueEnterKey, object: nil)
         case .openSpendLimit: NotificationCenter.default.post(name: .liveIssueOpenSpendLimit, object: nil)
         case .retry: retryConnection()
         case .cancelReconnect: cancelReconnect()
@@ -1481,6 +1481,9 @@ public final class LiveCompanionController: ObservableObject {
     /// Switches provider, model ID, endpoint URL, and key cleanly in place, keeping voice and visuals working.
     public func setProviderConfiguration(_ config: ModelConfiguration, apiKey: String?) {
         let switchingProvider = config.provider != preferences.model.provider
+        if isSessionRunning || coordinator.pendingReview != nil {
+            halt(.stopped, reason: .stopButton)
+        }
         let trimmed = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         runtimeAPIKey = trimmed.isEmpty ? nil : trimmed
         if config.provider == .openAIResponses {
@@ -1492,7 +1495,7 @@ public final class LiveCompanionController: ObservableObject {
         var modelCfg = config
         modelCfg.allowNetworkTransmission = hasValidTarget
 
-        if issue?.kind == .keyRejected || issue?.kind == .keyMissing {
+        if issue?.kind == .keyRejected || issue?.kind == .keyMissing || issue?.kind == .modelUnavailable {
             if config.requiresAPIKey && trimmed.isEmpty {
                 issue = LiveIssue.keyMissing(for: config.provider)
             } else {
@@ -1505,12 +1508,12 @@ public final class LiveCompanionController: ObservableObject {
         let nextVoiceMode: VoiceMode = modelCfg.provider.supportsNativeAudio ? preferences.voiceMode : .transcribe
         setModelAdapter(Self.makeAdapter(modelCfg, voiceMode: nextVoiceMode, allowHelpers: preferences.enableHelpers, key: runtimeAPIKey, budget: budget))
         isRebuildingAdapterFromSetAPIKey = true
-        if preferences.model != modelCfg {
-            preferences.model = modelCfg
-        }
-        if preferences.voiceMode != nextVoiceMode {
-            preferences.voiceMode = nextVoiceMode
-        }
+        var next = preferences
+        next.model = modelCfg
+        next.voiceMode = nextVoiceMode
+        next.useOfflinePractice = config.provider == .offlineRehearsal
+        next.compatibleServerIsKeyless = config.provider == .customCompatible && trimmed.isEmpty
+        preferences = next
         isRebuildingAdapterFromSetAPIKey = false
 
         // Keep voice working cleanly across every provider: OpenAI upgrades to GPT-Live-Transcribe;
@@ -1530,8 +1533,8 @@ public final class LiveCompanionController: ObservableObject {
             } else if preferences.transcriptionBackend == .gptLiveTranscribe {
                 setTranscriber(Self.makeTranscriber(for: .gptLiveTranscribe, allowNetwork: modelCfg.allowNetworkTransmission, key: openAIKey))
             }
-        } else if preferences.transcriptionBackend == .gptLiveTranscribe {
-            setTranscriber(Self.makeTranscriber(for: .gptLiveTranscribe, allowNetwork: false, key: nil))
+        } else {
+            preferences.transcriptionBackend = .offlineStub
         }
 
         if hasValidTarget {
@@ -1540,9 +1543,17 @@ public final class LiveCompanionController: ObservableObject {
                 Task { try? await active.start() }
             }
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.preferences.model == modelCfg else { return }
                 if !self.isLiveCapture { await self.startLiveSession() }
+                guard self.preferences.model == modelCfg else { return }
                 self.warmUpModelConnection()
+            }
+        } else if config.provider == .offlineRehearsal {
+            halt(.stopped, reason: .stopButton)
+            activeDriver = fixtureDriver
+            Task { @MainActor [weak self] in
+                guard let self, self.preferences.useOfflinePractice else { return }
+                await self.stopLiveSession()
             }
         }
         refreshUIState()
@@ -1633,48 +1644,44 @@ public final class LiveCompanionController: ObservableObject {
     }
 
     private func wireModelAdapterCallbacks() {
-        modelAdapter.setUpdateHandler { [weak self] update in
-            Task { @MainActor [weak self] in self?.handleIncomingUpdate(update) }
+        // A provider can change between the network callback and its turn on the main actor.
+        let deliver: @Sendable (@escaping @MainActor @Sendable (LiveCompanionController) -> Void) -> Void = {
+            [weak self, weak source = modelAdapter] body in
+            Task { @MainActor [weak self, weak source] in
+                guard let self, let source, self.modelAdapter === source else { return }
+                body(self)
+            }
         }
+        modelAdapter.setUpdateHandler { update in deliver { $0.handleIncomingUpdate(update) } }
         guard let live = modelAdapter as? LiveModelLifecycle else { return }
-        live.onConnectionReset = { [weak self] _ in
-            Task { @MainActor [weak self] in
-                _ = self?.coordinator.beginNewConnectionNamespace()
-                // The conversation lived on that socket; start a new one and carry on.
-                self?.handleSocketDropped(immediate: true)
+        live.onConnectionReset = { _ in
+            deliver { controller in
+                controller.coordinator.beginNewConnectionNamespace()
+                controller.pendingReview = nil
+                controller.cancelConfirm()
+                controller.handleSocketDropped(immediate: true)
             }
         }
-        live.onTaskFinished = { [weak self] in
-            Task { @MainActor [weak self] in self?.finishTask() }
-        }
-        live.onAuthRejected = { [weak self] in
-            Task { @MainActor [weak self] in self?.handleKeyRejected() }
-        }
-        live.onDisconnected = { [weak self] in
-            Task { @MainActor [weak self] in self?.handleSocketDropped() }
-        }
-        live.onServerError = { [weak self] code, message in
-            Task { @MainActor [weak self] in self?.handleServerError(code: code, message: message) }
-        }
-        live.onReplyLatency = { [weak self] ms in
-            Task { @MainActor [weak self] in self?.noteReplyLatency(ms) }
-        }
-        live.onOutputsSent = { [weak self] in
+        live.onTaskFinished = { deliver { $0.finishTask() } }
+        live.onAuthRejected = { deliver { $0.handleKeyRejected() } }
+        live.onDisconnected = { deliver { $0.handleSocketDropped() } }
+        live.onServerError = { code, message in deliver { $0.handleServerError(code: code, message: message) } }
+        live.onReplyLatency = { ms in deliver { $0.noteReplyLatency(ms) } }
+        live.onOutputsSent = {
             let now = LiveClock.monotonicNanoseconds()
-            Task { @MainActor [weak self] in
-                guard let self, self.pendingStep != nil, self.pendingStep?.sentNS == nil else { return }
-                self.pendingStep?.sentNS = now
+            deliver { controller in
+                if controller.pendingStep?.sentNS == nil { controller.pendingStep?.sentNS = now }
             }
         }
-        live.onToolCallReady = { [weak self] tool in
+        live.onToolCallReady = { tool in
             let now = LiveClock.monotonicNanoseconds()
-            Task { @MainActor [weak self] in self?.logStep(nextNS: now, next: tool) }
+            deliver { $0.logStep(nextNS: now, next: tool) }
         }
-        live.onToolCallStarted = { [weak self] in
+        live.onToolCallStarted = {
             let now = LiveClock.monotonicNanoseconds()
-            Task { @MainActor [weak self] in
-                guard let self, self.timeline.submitNS != nil, self.timeline.firstToolCallNS == nil else { return }
-                self.timeline.firstToolCallNS = now
+            deliver { controller in
+                guard controller.timeline.submitNS != nil, controller.timeline.firstToolCallNS == nil else { return }
+                controller.timeline.firstToolCallNS = now
             }
         }
     }
@@ -1946,11 +1953,11 @@ public final class LiveCompanionController: ObservableObject {
         accentColor: AgentColor = .cobalt
     ) async -> ConfirmToolOutcome {
         let slotOwner = ownerID ?? "main"
-        let acquired = await arbitrator.acquireConfirm(ownerID: slotOwner, isMain: ownerID == nil)
-        guard acquired, !Task.isCancelled, !stoppedByUser, coordinator.stateEpoch == startEpoch else {
-            return .cancelled
-        }
+        let connection = coordinator.connectionNamespace
+        guard await arbitrator.acquireConfirm(ownerID: slotOwner, isMain: ownerID == nil) else { return .cancelled }
         defer { Task { await self.arbitrator.releaseConfirm(ownerID: slotOwner) } }
+        guard !Task.isCancelled, !stoppedByUser, coordinator.stateEpoch == startEpoch,
+              coordinator.connectionNamespace == connection else { return .cancelled }
 
         activeConfirm = (id: id, anchorCG: anchorCG, label: label)
         overlayEngine.presentConfirm(
@@ -1968,7 +1975,7 @@ public final class LiveCompanionController: ObservableObject {
         defer { if activeConfirm?.id == id { activeConfirm = nil } }
 
         var outcome = ConfirmToolOutcome.cancelled
-        waiting: while !Task.isCancelled && !stoppedByUser && coordinator.stateEpoch == startEpoch {
+        waiting: while !Task.isCancelled && !stoppedByUser && coordinator.stateEpoch == startEpoch && coordinator.connectionNamespace == connection {
             renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
             switch overlayEngine.confirmState(id: id)?.outcome {
             case .waiting?:
@@ -2421,11 +2428,11 @@ public final class LiveCompanionController: ObservableObject {
             let bounds = review.sourceObservation.windowBoundsCG
             let anchorCG = coordinator.pendingReviewTargetPointCG ?? CGPoint(x: bounds.midX, y: bounds.midY)
             trackTask { [weak self] in
-                guard let self, self.isCurrent(epoch) else { return }
+                guard let self, self.isCurrent(epoch), self.coordinator.pendingReview == review else { return }
                 let outcome = await self.awaitOverlayConfirm(id: review.commandID, anchorCG: anchorCG, label: review.summary,
                                                              durationMS: self.defaultConfirmDurationMS, startEpoch: epoch)
                 // Skip if it was already resolved by hand.
-                guard self.pendingReview?.commandID == review.commandID else { return }
+                guard self.coordinator.pendingReview == review else { return }
                 outcome == .approved ? self.approvePendingReview() : self.denyPendingReview(outcome: outcome)
             }
 
@@ -3216,6 +3223,14 @@ extension LiveCompanionController {
         } else if ["server_error", "service_unavailable", "overloaded", "rate_limit_exceeded"].contains(code)
                     || lower.contains("overloaded") || lower.contains("try again") {
             issue = LiveIssue(.serviceUnavailable)
+        } else if preferences.model.provider != .openAIResponses && preferences.model.provider != .offlineRehearsal {
+            unsentText = taskText
+            if code == "model_not_found" {
+                issue = LiveIssue(kind: .modelUnavailable, title: "Model not found",
+                                  detail: "Check the model name and server address.", actions: [.chooseModel], dismissible: true)
+            } else {
+                issue = LiveIssue(.modelUnavailable)
+            }
         } else {
             return
         }

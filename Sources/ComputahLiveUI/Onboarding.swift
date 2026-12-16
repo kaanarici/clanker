@@ -130,6 +130,7 @@ struct OnboardingView: View {
 
     @State private var step: OnboardingStep
     @State private var selectedProvider: ModelProviderKind
+    @State private var editingProvider = false
     @State private var taskIndex = 0
     @State private var taskDone = false
     @State private var baseline = PracticeBaseline()
@@ -162,7 +163,7 @@ struct OnboardingView: View {
     var body: some View {
         VStack(spacing: 0) {
             hero
-                .frame(height: step == .practice ? 300 : step == .permissions ? 180 : step == .apiKey ? 190 : 280)
+                .frame(height: step == .practice ? 300 : step == .permissions ? 180 : step == .apiKey ? 150 : 280)
                 .clipped()
                 .overlay(alignment: .topLeading) { closeButton }
             card
@@ -207,17 +208,17 @@ struct OnboardingView: View {
                     permissionChip(.microphone, symbol: "mic")
                 }
             case .apiKey:
-                let connected = isProviderReady
-                VStack(spacing: 10) {
-                    Image(systemName: connected ? "checkmark" : "key.horizontal")
-                        .font(.system(size: 30, weight: .regular))
+                VStack(spacing: 12) {
+                    Image(systemName: isProviderReady ? "checkmark.circle" : selectedProvider == .customCompatible ? "desktopcomputer" : "key.horizontal")
+                        .font(.system(size: 32, weight: .medium))
                         .contentTransition(.symbolEffect(.replace))
-                    Text(connected ? "Model connected" : "\(selectedProvider.shortName) model").font(.system(size: 13, weight: .medium))
+                        .accessibilityHidden(true)
+                    Text(isProviderReady ? controller.preferences.model.modelID : selectedProvider.shortName)
+                        .font(.headline)
+                        .lineLimit(1).truncationMode(.middle)
+                        .frame(maxWidth: 400)
                 }
                 .foregroundStyle(.white)
-                .frame(width: 180, height: 120)
-                .liveGlass(RoundedRectangle(cornerRadius: 26, style: .continuous), tint: connected ? Color.green.opacity(0.35) : nil)
-                .id(tick)
             case .shortcut:
                 VStack(spacing: 18) {
                     HStack(spacing: 10) {
@@ -377,7 +378,7 @@ struct OnboardingView: View {
         switch step {
         case .welcome: return "Your Mac, one sentence away"
         case .permissions: return allGranted ? "All set" : "Three quick permissions"
-        case .apiKey: return "Connect the model"
+        case .apiKey: return isProviderReady ? "Model selected" : "Connect a model"
         case .shortcut: return recording ? "Press your new shortcut" : "Call it from anywhere"
         case .voice: return "Talk instead of type"
         case .practice: return taskDone ? "Nice." : "Say “\(practiceTasks[taskIndex].say)”"
@@ -396,10 +397,11 @@ struct OnboardingView: View {
             }
             return "Open Settings for screen access and Accessibility. Allow the microphone here."
         case .apiKey:
+            if isProviderReady { return "You can change your model anytime in Settings." }
             if selectedProvider == .customCompatible {
-                return "Connect Ollama, LM Studio, vLLM, or any OpenAI-compatible server."
+                return "Start your local server, then find a vision model."
             }
-            return "Paste an API key from your \(selectedProvider.shortName) account, or choose another provider."
+            return "Use your \(selectedProvider.shortName) account or choose another provider."
         case .shortcut:
             if let candidate, let app = candidate.systemConflict { return "That one is already used for \(app). Try another." }
             if !recording, shortcut?.registrationFailed == true { return "Another app already uses \(keys). Pick a different shortcut." }
@@ -438,8 +440,8 @@ struct OnboardingView: View {
                     initialProvider: selectedProvider,
                     initialModelID: controller.preferences.model.provider == selectedProvider ? controller.preferences.model.modelID : nil,
                     initialEndpointURL: controller.preferences.model.provider == selectedProvider ? controller.preferences.model.endpointURL : nil,
-                    onProviderChanged: { next in selectedProvider = next; tick &+= 1 },
-                    onConnected: { tick &+= 1 }
+                    onProviderChanged: { next in selectedProvider = next; editingProvider = true },
+                    onConnected: { editingProvider = false; tick &+= 1 }
                 )
                 // What happens with your data and money, said plainly before anything is sent.
                 Label(providerDisclosure, systemImage: "info.circle")
@@ -505,21 +507,19 @@ struct OnboardingView: View {
     }
 
     private var isProviderReady: Bool {
-        if selectedProvider == .customCompatible {
-            return controller.preferences.model.provider == .customCompatible
-                && !controller.preferences.model.modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-        return KeySource.loadProvider(selectedProvider) != nil
+        let active = controller.preferences.model
+        return !editingProvider && active.provider == selectedProvider && active.allowNetworkTransmission
+            && !active.modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var providerDisclosure: String {
         switch selectedProvider {
         case .openAIResponses:
-            return "Your screenshots and voice go to OpenAI to run the model. It's billed to your OpenAI account; set a spending limit in Settings."
+            return "OpenAI processes screenshots and, by default, voice. Set a spending limit in Settings."
         case .customCompatible:
-            return "Screenshots go only to the server URL you enter. On localhost, frames and voice stay on this Mac with zero API spend."
+            return "Screenshots go to the server you choose. Use a model that supports images and tools. A local server can forward requests to the cloud."
         case .anthropic, .gemini, .openRouter:
-            return "Your screenshots go to \(selectedProvider.shortName) to run the model. Voice stays on this Mac by default; set a spending limit in Settings."
+            return "Your screenshots go to \(selectedProvider.shortName) to run the model. Voice stays on this Mac by default."
         case .offlineRehearsal:
             return "Offline practice runs locally with zero network requests."
         }

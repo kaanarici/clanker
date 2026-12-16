@@ -919,7 +919,7 @@ public struct ComposerDockView: View {
                 Button("Permissions…") { NotificationCenter.default.post(name: PermissionsWindowController.openRequest, object: nil) }
                 Button("Practice Studio") { onOpenPracticeStudio?() }
                 ShowInRecordingsToggle()
-                Button("API Key…") { NotificationCenter.default.post(name: OnboardingWindowController.apiKeyRequest, object: nil) }
+                Button("Model & API Key…") { NotificationCenter.default.post(name: OnboardingWindowController.apiKeyRequest, object: nil) }
                 Button("Set Up Again…") { NotificationCenter.default.post(name: OnboardingWindowController.openRequest, object: nil) }
                 if let onHide { Button("Hide Composer", action: onHide) }
                 Button(controller.isCompactVoiceMode ? "Show Composer" : "Fold to Orb") {
@@ -1830,8 +1830,6 @@ public struct ActionReviewCardView: View {
 public struct SettingsPopover: View {
     @ObservedObject public var controller: LiveCompanionController
     @State private var wakeWordsText = ""
-    @State private var modelIDDraft = ""
-    @State private var endpointDraft = ""
     @State private var showAppNotes = false
     @State private var newNoteApp = ""
     @State private var newNoteText = ""
@@ -1886,7 +1884,6 @@ public struct SettingsPopover: View {
                 Divider()
 
                 HStack(spacing: 8) {
-                    Button("API Key…") { NotificationCenter.default.post(name: OnboardingWindowController.apiKeyRequest, object: nil) }
                     Button("Permissions…") { NotificationCenter.default.post(name: PermissionsWindowController.openRequest, object: nil) }
                 }
                 .controlSize(.small)
@@ -1903,60 +1900,34 @@ public struct SettingsPopover: View {
         }
         .frame(width: 376, alignment: .leading)
         .frame(maxHeight: 540)
-        .onAppear {
-            modelIDDraft = controller.preferences.model.modelID
-            endpointDraft = controller.preferences.model.endpointURL
-        }
     }
 
     private var modelSection: some View {
-        let activeProvider = controller.preferences.model.provider
-        return VStack(alignment: .leading, spacing: 8) {
-            row("Provider") {
-                Picker("Provider", selection: Binding(
-                    get: { controller.preferences.model.provider },
-                    set: { switchProvider(to: $0) }
-                )) {
-                    ForEach(ModelProviderKind.configurableLiveProviders) { p in
-                        Text(p.displayName).tag(p)
-                    }
-                    Divider()
-                    Text(ModelProviderKind.offlineRehearsal.displayName).tag(ModelProviderKind.offlineRehearsal)
+        let model = controller.preferences.model
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(model.provider.displayName).fontWeight(.medium)
+                    Text(model.provider == .offlineRehearsal ? "Practice on this Mac" : model.modelID)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                        .help(model.modelID)
                 }
-                .labelsHidden()
-                .fixedSize()
-            }
-            if activeProvider != .offlineRehearsal {
-                HStack(spacing: 6) {
-                    TextField("Model ID", text: $modelIDDraft)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12).monospaced())
-                        .onSubmit(applyModelEdits)
-                    if !activeProvider.suggestedModelIDs.isEmpty {
-                        Menu("Pick") {
-                            ForEach(activeProvider.suggestedModelIDs, id: \.self) { id in
-                                Button(id) {
-                                    modelIDDraft = id
-                                    applyModelEdits()
-                                }
-                            }
-                        }
-                        .controlSize(.small)
-                    }
+                Spacer()
+                Button("Change…") {
+                    NotificationCenter.default.post(name: OnboardingWindowController.apiKeyRequest, object: nil)
                 }
+                .accessibilityLabel("Change model or API key")
                 .controlSize(.small)
             }
-            if activeProvider == .customCompatible {
-                TextField("http://127.0.0.1:11434/v1/chat/completions", text: $endpointDraft)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 11.5).monospaced())
-                    .controlSize(.small)
-                    .onSubmit(applyModelEdits)
+            if model.provider != .offlineRehearsal {
+                Text(model.isLocalEndpoint ? "On-device voice · Local server" : "Screenshots go to " + (URL(string: model.endpointURL)?.host ?? model.provider.shortName))
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Switch to offline practice") {
+                    controller.setProviderConfiguration(.defaultConfiguration(for: .offlineRehearsal), apiKey: nil)
+                }
+                .buttonStyle(.link).font(.caption)
             }
-            Text(activeProvider.capabilityDisclosure)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -2038,31 +2009,6 @@ public struct SettingsPopover: View {
                 }
             }
         }
-    }
-
-    private func switchProvider(to provider: ModelProviderKind) {
-        var cfg = ModelConfiguration.defaultConfiguration(for: provider)
-        let savedKey = KeySource.loadProvider(provider)
-        modelIDDraft = cfg.modelID
-        endpointDraft = cfg.endpointURL
-        if provider == .offlineRehearsal {
-            controller.setProviderConfiguration(cfg, apiKey: nil)
-            return
-        }
-        cfg.allowNetworkTransmission = !cfg.requiresAPIKey || !(savedKey ?? "").isEmpty
-        controller.setProviderConfiguration(cfg, apiKey: savedKey)
-    }
-
-    private func applyModelEdits() {
-        var cfg = controller.preferences.model
-        let cleanModel = modelIDDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleanModel.isEmpty { cfg.modelID = cleanModel }
-        if cfg.provider == .customCompatible {
-            let cleanURL = endpointDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleanURL.isEmpty { cfg.endpointURL = cleanURL }
-        }
-        let savedKey = KeySource.loadProvider(cfg.provider)
-        controller.setProviderConfiguration(cfg, apiKey: savedKey)
     }
 
     private func addAppNote() {

@@ -164,6 +164,7 @@ struct IssueBanner: View {
         case .openMicrophoneSettings, .openScreenRecordingSettings, .openAccessibilitySettings: "Open Settings"
         case .openSpendLimit: "Change Limit"
         case .enterKey: "Enter Key"
+        case .chooseModel: "Change Model"
         }
     }
 
@@ -182,13 +183,14 @@ struct IssueBanner: View {
         case .displayChanged: "display.2"
         case .requestTooLong: "text.badge.minus"
         case .driverRestarting: "arrow.clockwise"
+        case .modelUnavailable: "slider.horizontal.3"
         }
     }
 
     /// Things only the user can fix get a warm tint; connection weather stays grey.
     static func attention(_ kind: LiveIssue.Kind) -> Bool {
         switch kind {
-        case .keyMissing, .keyRejected, .limitReached, .microphoneOff, .screenRecordingOff, .accessibilityOff, .requestTooLong: true
+        case .modelUnavailable, .keyMissing, .keyRejected, .limitReached, .microphoneOff, .screenRecordingOff, .accessibilityOff, .requestTooLong: true
         default: false
         }
     }

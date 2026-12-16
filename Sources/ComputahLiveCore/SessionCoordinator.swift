@@ -278,11 +278,8 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                 orphanedCommandIDsAfterDisconnect.insert(cmdID)
             }
             inFlightDispatchedCommandIDs.removeAll()
-            activePreviews.removeAll()
-            if var typing = activeTyping, !typing.isComplete {
-                typing.interrupt(reason: .disconnected)
-                activeTyping = typing
-            }
+            // A pending approval belongs to the connection that requested it.
+            invalidateLocked(reason: .disconnected, bumpEpoch: false, bumpSteering: false)
             connectionNamespace += 1
             lastSequenceByNamespace[connectionNamespace] = 0
             recordEventLocked("connection", "Started connection namespace \(connectionNamespace)")

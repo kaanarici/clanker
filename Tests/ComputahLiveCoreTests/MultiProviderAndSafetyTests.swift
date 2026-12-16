@@ -632,7 +632,9 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         let settled = await waitUntil(3) { http.recordedRequests.count == 2 && !adapter.isBusy }
         XCTAssertTrue(settled)
 
-        // Headless instantiation of SettingsPopover & APIKeyPanel across providers (no visible windows)
+        let original = KeySource.loadProvider
+        KeySource.loadProvider = { _ in nil }
+        defer { KeySource.loadProvider = original }
         let ctrl = LiveCompanionController(deltaIntervalMS: 0, transcriber: OfflineStubTranscriber())
         for provider in ModelProviderKind.configurableLiveProviders {
             ctrl.preferences.model = ModelConfiguration.defaultConfiguration(for: provider)

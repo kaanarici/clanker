@@ -1,303 +1,6 @@
 import CoreGraphics
 import Foundation
 
-// MARK: - Injectable HTTP Streaming Transport (Offline-Testable, Loopback-Proxy-Safe)
-
-public struct HTTPStreamResponse: Sendable {
-    public let statusCode: Int
-    public let contentType: String?
-    public let lines: AsyncThrowingStream<String, Error>
-
-    public init(statusCode: Int, contentType: String?, lines: AsyncThrowingStream<String, Error>) {
-        self.statusCode = statusCode
-        self.contentType = contentType
-        self.lines = lines
-    }
-}
-
-public protocol LiveHTTPStreamTransport: AnyObject, Sendable {
-    func stream(request: URLRequest) async throws -> HTTPStreamResponse
-}
-
-public enum LiveHTTPStreamTransportError: Error, LocalizedError, Equatable {
-    case invalidResponse
-    case noQueuedResponse
-
-    public var errorDescription: String? {
-        switch self {
-        case .invalidResponse: return "The model server returned a malformed HTTP response."
-        case .noQueuedResponse: return "No scripted HTTP response was queued."
-        }
-    }
-}
-
-public final class URLSessionLiveHTTPStreamTransport: LiveHTTPStreamTransport, @unchecked Sendable {
-    private let remoteSession: URLSession
-    private let localSession: URLSession
-
-    public init(session: URLSession? = nil) {
-        if let session {
-            self.remoteSession = session
-            self.localSession = session
-        } else {
-            let remoteCfg = URLSessionConfiguration.ephemeral
-            remoteCfg.timeoutIntervalForRequest = 60
-            remoteCfg.timeoutIntervalForResource = 180
-            self.remoteSession = URLSession(configuration: remoteCfg)
-
-            // Bypass system/environment proxies for local loopback model servers (Ollama, LM Studio, vLLM).
-            let localCfg = URLSessionConfiguration.ephemeral
-            localCfg.timeoutIntervalForRequest = 120
-            localCfg.timeoutIntervalForResource = 300
-            localCfg.connectionProxyDictionary = [:]
-            self.localSession = URLSession(configuration: localCfg)
-        }
-    }
-
-    public func stream(request: URLRequest) async throws -> HTTPStreamResponse {
-        let isLocal = request.url.map { ModelProviderKind.isLocalEndpoint($0.absoluteString) } ?? false
-        let session = isLocal ? localSession : remoteSession
-        let (bytes, response) = try await session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw LiveHTTPStreamTransportError.invalidResponse
-        }
-        let contentType = http.value(forHTTPHeaderField: "Content-Type")
-        let lineStream = AsyncThrowingStream<String, Error> { continuation in
-            let task = Task {
-                do {
-                    var buffer = Data()
-                    for try await byte in bytes {
-                        if Task.isCancelled { break }
-                        if byte == 0x0A { // '\n'
-                            if buffer.last == 0x0D { buffer.removeLast() }
-                            continuation.yield(String(decoding: buffer, as: UTF8.self))
-                            buffer.removeAll(keepingCapacity: true)
-                        } else {
-                            buffer.append(byte)
-                        }
-                    }
-                    if !buffer.isEmpty {
-                        if buffer.last == 0x0D { buffer.removeLast() }
-                        continuation.yield(String(decoding: buffer, as: UTF8.self))
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
-        return HTTPStreamResponse(statusCode: http.statusCode, contentType: contentType, lines: lineStream)
-    }
-}
-
-/// Deterministic offline HTTP stream transport for unit tests (zero network traffic).
-public final class MockLiveHTTPStreamTransport: LiveHTTPStreamTransport, @unchecked Sendable {
-    public struct RecordedRequest: Sendable {
-        public let url: URL?
-        public let method: String?
-        public let headers: [String: String]
-        public let bodyData: Data?
-
-        public func jsonBody() -> [String: Any]? {
-            guard let bodyData else { return nil }
-            return try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any]
-        }
-    }
-
-    public struct ScriptedResponse: Sendable {
-        public let statusCode: Int
-        public let contentType: String?
-        public let lines: [String]
-        public let delayPerLineNS: UInt64
-
-        public init(statusCode: Int = 200, contentType: String? = "text/event-stream", lines: [String], delayPerLineNS: UInt64 = 0) {
-            self.statusCode = statusCode
-            self.contentType = contentType
-            self.lines = lines
-            self.delayPerLineNS = delayPerLineNS
-        }
-    }
-
-    private let lock = NSLock()
-    public private(set) var recordedRequests: [RecordedRequest] = []
-    private var queued: [ScriptedResponse] = []
-
-    public init() {}
-
-    public func enqueue(_ response: ScriptedResponse) {
-        lock.withLock { queued.append(response) }
-    }
-
-    public func enqueueSSE(_ jsonEvents: [[String: Any]], statusCode: Int = 200, delayPerLineNS: UInt64 = 0) {
-        var lines: [String] = []
-        for obj in jsonEvents {
-            if let data = try? JSONSerialization.data(withJSONObject: obj),
-               let str = String(data: data, encoding: .utf8) {
-                lines.append("data: \(str)")
-                lines.append("")
-            }
-        }
-        enqueue(ScriptedResponse(statusCode: statusCode, contentType: "text/event-stream", lines: lines, delayPerLineNS: delayPerLineNS))
-    }
-
-    public func enqueueAnthropicSSE(_ events: [(event: String, data: [String: Any])], statusCode: Int = 200, delayPerLineNS: UInt64 = 0) {
-        var lines: [String] = []
-        for item in events {
-            if let data = try? JSONSerialization.data(withJSONObject: item.data),
-               let str = String(data: data, encoding: .utf8) {
-                lines.append("event: \(item.event)")
-                lines.append("data: \(str)")
-                lines.append("")
-            }
-        }
-        enqueue(ScriptedResponse(statusCode: statusCode, contentType: "text/event-stream", lines: lines, delayPerLineNS: delayPerLineNS))
-    }
-
-    public func enqueueJSON(_ obj: [String: Any], statusCode: Int = 200) {
-        let line: String
-        if let data = try? JSONSerialization.data(withJSONObject: obj),
-           let str = String(data: data, encoding: .utf8) {
-            line = str
-        } else {
-            line = "{}"
-        }
-        enqueue(ScriptedResponse(statusCode: statusCode, contentType: "application/json", lines: [line]))
-    }
-
-    public func stream(request: URLRequest) async throws -> HTTPStreamResponse {
-        let scripted: ScriptedResponse? = lock.withLock {
-            recordedRequests.append(RecordedRequest(
-                url: request.url,
-                method: request.httpMethod,
-                headers: request.allHTTPHeaderFields ?? [:],
-                bodyData: request.httpBody
-            ))
-            guard !queued.isEmpty else { return nil }
-            return queued.removeFirst()
-        }
-        guard let scripted else { throw LiveHTTPStreamTransportError.noQueuedResponse }
-        let stream = AsyncThrowingStream<String, Error> { continuation in
-            let task = Task {
-                for line in scripted.lines {
-                    if Task.isCancelled { break }
-                    if scripted.delayPerLineNS > 0 {
-                        try? await Task.sleep(nanoseconds: scripted.delayPerLineNS)
-                    }
-                    if Task.isCancelled { break }
-                    continuation.yield(line)
-                }
-                continuation.finish()
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
-        return HTTPStreamResponse(statusCode: scripted.statusCode, contentType: scripted.contentType, lines: stream)
-    }
-}
-
-// MARK: - Provider Dialect Mapping
-
-public enum HTTPProviderDialect: String, Equatable, Sendable {
-    case anthropicMessages
-    case geminiGenerateContent
-    case openAIChatCompletions
-
-    public static func dialect(for provider: ModelProviderKind) -> HTTPProviderDialect {
-        switch provider {
-        case .anthropic: return .anthropicMessages
-        case .gemini: return .geminiGenerateContent
-        case .openRouter, .customCompatible, .openAIResponses, .offlineRehearsal: return .openAIChatCompletions
-        }
-    }
-
-    /// Normalizes a user-supplied endpoint URL for Chat Completions or Gemini streaming.
-    public static func resolvedEndpointURL(for config: ModelConfiguration, dialect: HTTPProviderDialect) -> URL? {
-        let trimmed = config.endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        switch dialect {
-        case .anthropicMessages:
-            let base = trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
-            let path = base.hasSuffix("/messages") ? base : (base.hasSuffix("/v1") ? base + "/messages" : base)
-            return URL(string: path)
-        case .geminiGenerateContent:
-            if trimmed.contains(":streamGenerateContent") {
-                return URL(string: trimmed.contains("alt=sse") ? trimmed : trimmed + (trimmed.contains("?") ? "&alt=sse" : "?alt=sse"))
-            }
-            if trimmed.contains(":generateContent") {
-                let streaming = trimmed.replacingOccurrences(of: ":generateContent", with: ":streamGenerateContent")
-                return URL(string: streaming.contains("alt=sse") ? streaming : streaming + (streaming.contains("?") ? "&alt=sse" : "?alt=sse"))
-            }
-            let base = trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
-            let modelName = config.modelID.trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: "^models/", with: "", options: .regularExpression)
-            guard !modelName.isEmpty else { return nil }
-            let encodedModel = modelName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? modelName
-            let full = base.hasSuffix("/models") ? "\(base)/\(encodedModel):streamGenerateContent?alt=sse" : "\(base)/models/\(encodedModel):streamGenerateContent?alt=sse"
-            return URL(string: full)
-        case .openAIChatCompletions:
-            let base = trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
-            if base.hasSuffix("/chat/completions") { return URL(string: base) }
-            if base.hasSuffix("/v1") { return URL(string: base + "/chat/completions") }
-            return URL(string: base + "/v1/chat/completions")
-        }
-    }
-
-    /// Maps the canonical tool schemas into Anthropic's `{name, description, input_schema}` format.
-    public static func anthropicTools(includeHelpers: Bool) -> [[String: Any]] {
-        OpenAIResponsesWebSocketAdapter.toolSchemas(includeHelpers: includeHelpers).map { schema in
-            [
-                "name": schema["name"] ?? "",
-                "description": schema["description"] ?? "",
-                "input_schema": schema["parameters"] ?? ["type": "object", "properties": [:]]
-            ]
-        }
-    }
-
-    /// Maps the canonical tool schemas into OpenAI Chat Completions `{type: "function", function: ...}` format.
-    public static func openAIChatTools(includeHelpers: Bool) -> [[String: Any]] {
-        OpenAIResponsesWebSocketAdapter.toolSchemas(includeHelpers: includeHelpers).map { schema in
-            [
-                "type": "function",
-                "function": [
-                    "name": schema["name"] ?? "",
-                    "description": schema["description"] ?? "",
-                    "parameters": schema["parameters"] ?? ["type": "object", "properties": [:]]
-                ]
-            ]
-        }
-    }
-
-    /// Maps the canonical tool schemas into Gemini `functionDeclarations`, removing unsupported JSON Schema keys.
-    public static func geminiTools(includeHelpers: Bool) -> [[String: Any]] {
-        let decls: [[String: Any]] = OpenAIResponsesWebSocketAdapter.toolSchemas(includeHelpers: includeHelpers).map { schema in
-            let params = sanitizeForGeminiSchema(schema["parameters"] ?? ["type": "object", "properties": [:]])
-            return [
-                "name": schema["name"] ?? "",
-                "description": schema["description"] ?? "",
-                "parameters": params
-            ]
-        }
-        return [["functionDeclarations": decls]]
-    }
-
-    /// Gemini rejects `additionalProperties` inside function parameter schemas.
-    public static func sanitizeForGeminiSchema(_ value: Any) -> Any {
-        if let dict = value as? [String: Any] {
-            var out: [String: Any] = [:]
-            for (k, v) in dict where k != "additionalProperties" {
-                out[k] = sanitizeForGeminiSchema(v)
-            }
-            return out
-        }
-        if let arr = value as? [Any] {
-            return arr.map(sanitizeForGeminiSchema)
-        }
-        return value
-    }
-}
-
-// MARK: - Streaming HTTP Multi-Provider Adapter (Anthropic, Gemini, OpenRouter, Local / Compatible)
-
 /// Drives Anthropic Messages, Google Gemini, OpenRouter, and local OpenAI-compatible servers
 /// (Ollama, LM Studio, vLLM) over streaming HTTP/SSE using the same tool schema, live ink/widget
 /// previews, spend tracking, and action coordinator as the default OpenAI WebSocket adapter.
@@ -333,7 +36,8 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         let callID: String
         let tool: TerraToolName
         let outputJSON: String
-        let postActionJPEG: Data?
+        var postActionJPEG: Data?
+        var omittedImage = false
         let desktopContext: String?
     }
 
@@ -345,7 +49,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
     }
 
     enum HistoryTurn {
-        case user(text: String, images: [Data])
+        case user(text: String, images: [Data], omitted: Bool = false)
         case assistant(text: String?, calls: [CompletedToolCall])
         case toolResults([ToolOutputRecord])
     }
@@ -377,7 +81,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
 
     private var nextSeq: UInt64 = 1
     private var nextResponseSeq: UInt64 = 1
-    private var history: [HistoryTurn] = []
+    private var history = HTTPConversation()
     private var activeTask: Task<Void, Never>?
     private var activeResponseID: String?
     private var activeContext = TurnContext()
@@ -488,277 +192,9 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
     }
 
     func buildRequestBody() -> [String: Any] {
-        let turns = lock.withLock { history }
-        let keptImageTurnIndices = retainedImageTurnIndices(in: turns)
-        switch dialect {
-        case .anthropicMessages:
-            return buildAnthropicBody(turns: turns, keptImageTurns: keptImageTurnIndices)
-        case .geminiGenerateContent:
-            return buildGeminiBody(turns: turns, keptImageTurns: keptImageTurnIndices)
-        case .openAIChatCompletions:
-            return buildOpenAIChatBody(turns: turns, keptImageTurns: keptImageTurnIndices)
-        }
-    }
-
-    private func retainedImageTurnIndices(in turns: [HistoryTurn]) -> Set<Int> {
-        var imageIndices: [Int] = []
-        for (idx, turn) in turns.enumerated() {
-            switch turn {
-            case .user(_, let imgs) where !imgs.isEmpty:
-                imageIndices.append(idx)
-            case .toolResults(let recs) where recs.contains(where: { $0.postActionJPEG != nil }):
-                imageIndices.append(idx)
-            default:
-                break
-            }
-        }
-        return Set(imageIndices.suffix(max(1, maxRetainedImageTurns)))
-    }
-
-    private func buildAnthropicBody(turns: [HistoryTurn], keptImageTurns: Set<Int>) -> [String: Any] {
-        var messages: [[String: Any]] = []
-        for (idx, turn) in turns.enumerated() {
-            let keepImages = keptImageTurns.contains(idx)
-            switch turn {
-            case .user(let text, let images):
-                var blocks: [[String: Any]] = [["type": "text", "text": text]]
-                if keepImages {
-                    for jpeg in images {
-                        blocks.append([
-                            "type": "image",
-                            "source": [
-                                "type": "base64",
-                                "media_type": "image/jpeg",
-                                "data": jpeg.base64EncodedString()
-                            ]
-                        ])
-                    }
-                } else if !images.isEmpty {
-                    blocks.append(["type": "text", "text": "[earlier screenshot omitted]"])
-                }
-                messages.append(["role": "user", "content": blocks])
-
-            case .assistant(let text, let calls):
-                var blocks: [[String: Any]] = []
-                if let text, !text.isEmpty {
-                    blocks.append(["type": "text", "text": text])
-                }
-                for call in calls {
-                    blocks.append([
-                        "type": "tool_use",
-                        "id": call.callID,
-                        "name": call.tool.rawValue,
-                        "input": call.parsedArguments
-                    ])
-                }
-                if !blocks.isEmpty {
-                    messages.append(["role": "assistant", "content": blocks])
-                }
-
-            case .toolResults(let records):
-                var blocks: [[String: Any]] = []
-                for rec in records {
-                    let text = rec.outputJSON + (rec.desktopContext.map { "\n" + $0 } ?? "")
-                    var content: [[String: Any]] = [["type": "text", "text": text]]
-                    if let jpeg = rec.postActionJPEG {
-                        if keepImages {
-                            content.append([
-                                "type": "image",
-                                "source": [
-                                    "type": "base64",
-                                    "media_type": "image/jpeg",
-                                    "data": jpeg.base64EncodedString()
-                                ]
-                            ])
-                        } else {
-                            content.append(["type": "text", "text": "[earlier screenshot omitted]"])
-                        }
-                    }
-                    blocks.append([
-                        "type": "tool_result",
-                        "tool_use_id": rec.callID,
-                        "content": content
-                    ])
-                }
-                if !blocks.isEmpty {
-                    messages.append(["role": "user", "content": blocks])
-                }
-            }
-        }
-        return [
-            "model": configuration.modelID,
-            "max_tokens": 4096,
-            "stream": true,
-            "system": instructions,
-            "tools": HTTPProviderDialect.anthropicTools(includeHelpers: allowHelpers),
-            "messages": messages
-        ]
-    }
-
-    private func buildGeminiBody(turns: [HistoryTurn], keptImageTurns: Set<Int>) -> [String: Any] {
-        var contents: [[String: Any]] = []
-        for (idx, turn) in turns.enumerated() {
-            let keepImages = keptImageTurns.contains(idx)
-            switch turn {
-            case .user(let text, let images):
-                var parts: [[String: Any]] = [["text": text]]
-                if keepImages {
-                    for jpeg in images {
-                        parts.append([
-                            "inline_data": [
-                                "mime_type": "image/jpeg",
-                                "data": jpeg.base64EncodedString()
-                            ]
-                        ])
-                    }
-                } else if !images.isEmpty {
-                    parts.append(["text": "[earlier screenshot omitted]"])
-                }
-                contents.append(["role": "user", "parts": parts])
-
-            case .assistant(let text, let calls):
-                var parts: [[String: Any]] = []
-                if let text, !text.isEmpty {
-                    parts.append(["text": text])
-                }
-                for call in calls {
-                    var part: [String: Any] = [
-                        "functionCall": [
-                            "name": call.tool.rawValue,
-                            "args": call.parsedArguments
-                        ]
-                    ]
-                    if let sig = call.thoughtSignature, !sig.isEmpty {
-                        part["thoughtSignature"] = sig
-                    }
-                    parts.append(part)
-                }
-                if !parts.isEmpty {
-                    contents.append(["role": "model", "parts": parts])
-                }
-
-            case .toolResults(let records):
-                var parts: [[String: Any]] = []
-                var trailingContext: String?
-                var trailingImages: [Data] = []
-                for rec in records {
-                    let parsed = (try? JSONSerialization.jsonObject(with: Data(rec.outputJSON.utf8)) as? [String: Any])
-                        ?? ["result": rec.outputJSON]
-                    parts.append([
-                        "functionResponse": [
-                            "name": rec.tool.rawValue,
-                            "response": parsed
-                        ]
-                    ])
-                    if let ctx = rec.desktopContext, !ctx.isEmpty { trailingContext = ctx }
-                    if let jpeg = rec.postActionJPEG { trailingImages.append(jpeg) }
-                }
-                if let trailingContext {
-                    parts.append(["text": trailingContext])
-                }
-                if keepImages {
-                    for jpeg in trailingImages {
-                        parts.append([
-                            "inline_data": [
-                                "mime_type": "image/jpeg",
-                                "data": jpeg.base64EncodedString()
-                            ]
-                        ])
-                    }
-                } else if !trailingImages.isEmpty {
-                    parts.append(["text": "[earlier screenshot omitted]"])
-                }
-                if !parts.isEmpty {
-                    contents.append(["role": "user", "parts": parts])
-                }
-            }
-        }
-        return [
-            "systemInstruction": ["parts": [["text": instructions]]],
-            "tools": HTTPProviderDialect.geminiTools(includeHelpers: allowHelpers),
-            "toolConfig": ["functionCallingConfig": ["mode": "AUTO"]],
-            "contents": contents
-        ]
-    }
-
-    private func buildOpenAIChatBody(turns: [HistoryTurn], keptImageTurns: Set<Int>) -> [String: Any] {
-        var messages: [[String: Any]] = [
-            ["role": "system", "content": instructions]
-        ]
-        for (idx, turn) in turns.enumerated() {
-            let keepImages = keptImageTurns.contains(idx)
-            switch turn {
-            case .user(let text, let images):
-                var content: [[String: Any]] = [["type": "text", "text": text]]
-                if keepImages {
-                    for jpeg in images {
-                        content.append([
-                            "type": "image_url",
-                            "image_url": ["url": "data:image/jpeg;base64,\(jpeg.base64EncodedString())"]
-                        ])
-                    }
-                } else if !images.isEmpty {
-                    content.append(["type": "text", "text": "[earlier screenshot omitted]"])
-                }
-                messages.append(["role": "user", "content": content])
-
-            case .assistant(let text, let calls):
-                var msg: [String: Any] = ["role": "assistant"]
-                msg["content"] = (text?.isEmpty == false) ? text! : NSNull()
-                if !calls.isEmpty {
-                    msg["tool_calls"] = calls.map { call in
-                        [
-                            "id": call.callID,
-                            "type": "function",
-                            "function": [
-                                "name": call.tool.rawValue,
-                                "arguments": call.rawArguments
-                            ]
-                        ]
-                    }
-                }
-                messages.append(msg)
-
-            case .toolResults(let records):
-                var trailingContext: String?
-                var trailingImages: [Data] = []
-                for rec in records {
-                    messages.append([
-                        "role": "tool",
-                        "tool_call_id": rec.callID,
-                        "content": rec.outputJSON
-                    ])
-                    if let ctx = rec.desktopContext, !ctx.isEmpty { trailingContext = ctx }
-                    if let jpeg = rec.postActionJPEG { trailingImages.append(jpeg) }
-                }
-                if trailingContext != nil || !trailingImages.isEmpty {
-                    var content: [[String: Any]] = [
-                        ["type": "text", "text": "Updated screen after action." + (trailingContext.map { "\n" + $0 } ?? "")]
-                    ]
-                    if keepImages {
-                        for jpeg in trailingImages {
-                            content.append([
-                                "type": "image_url",
-                                "image_url": ["url": "data:image/jpeg;base64,\(jpeg.base64EncodedString())"]
-                            ])
-                        }
-                    } else if !trailingImages.isEmpty {
-                        content.append(["type": "text", "text": "[earlier screenshot omitted]"])
-                    }
-                    messages.append(["role": "user", "content": content])
-                }
-            }
-        }
-        var body: [String: Any] = [
-            "model": configuration.modelID,
-            "stream": true,
-            "tools": HTTPProviderDialect.openAIChatTools(includeHelpers: allowHelpers),
-            "messages": messages
-        ]
-        if configuration.provider == .openRouter {
-            body["stream_options"] = ["include_usage": true]
-        }
-        return body
+        let turns = lock.withLock { history.snapshot(keepingImagesIn: maxRetainedImageTurns) }
+        return HTTPRequestBody(configuration: configuration, instructions: instructions, allowHelpers: allowHelpers)
+            .encode(turns)
     }
 
     // MARK: - LiveModelAdapter
@@ -803,6 +239,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             }
             let prevTask = activeTask
             activeTask = nil
+            activeResponseID = nil
             let cancelled = cancelOpenCallsLocked(responseID: nil)
             if !unansweredCalls.isEmpty {
                 let reason = stoppedByUser ? "{\"ok\":false,\"stopped_by_user\":true}" : "{\"ok\":false,\"interrupted\":true}"
@@ -1022,7 +459,9 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             guard let self else { return }
             await self.runHTTPStream(request: request, responseID: responseID, sentNS: sentNS)
         }
-        lock.withLock { activeTask = task }
+        lock.withLock {
+            if activeResponseID == responseID { activeTask = task } else { task.cancel() }
+        }
     }
 
     private func runHTTPStream(request: URLRequest, responseID: String, sentNS: UInt64) async {
@@ -1031,14 +470,14 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             if response.statusCode == 401 || response.statusCode == 403 {
                 var bodyLines: [String] = []
                 for try await line in response.lines { bodyLines.append(line) }
-                clearActiveResponse(responseID)
+                guard clearActiveResponse(responseID) else { return }
                 onAuthRejected?()
                 return
             }
             if !(200...299).contains(response.statusCode) {
                 var bodyLines: [String] = []
                 for try await line in response.lines { bodyLines.append(line) }
-                clearActiveResponse(responseID)
+                guard clearActiveResponse(responseID) else { return }
                 let rawBody = bodyLines.joined(separator: "\n")
                 let (code, msg) = Self.extractHTTPError(statusCode: response.statusCode, body: rawBody)
                 let clean = SecretScrubber.scrub(msg, knownSecrets: runtimeAPIKey.map { [$0] } ?? [])
@@ -1058,7 +497,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         } catch is CancellationError {
             clearActiveResponse(responseID)
         } catch {
-            clearActiveResponse(responseID)
+            guard clearActiveResponse(responseID) else { return }
             let isStopped = lock.withLock { stoppedByUser }
             if !isStopped {
                 let clean = SecretScrubber.scrub(error.localizedDescription, knownSecrets: runtimeAPIKey.map { [$0] } ?? [])
@@ -1068,13 +507,18 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         }
     }
 
-    private func clearActiveResponse(_ responseID: String) {
-        let cancelled = lock.withLock { () -> [CommandUpdate] in
-            if activeResponseID == responseID { activeResponseID = nil }
+    /// A cancelled request can still deliver its final callback after the next turn starts.
+    @discardableResult
+    private func clearActiveResponse(_ responseID: String) -> Bool {
+        let cancelled = lock.withLock { () -> [CommandUpdate]? in
+            guard activeResponseID == responseID else { return nil }
+            activeResponseID = nil
             awaitingResponse = false
             return cancelOpenCallsLocked(responseID: responseID)
         }
+        guard let cancelled else { return false }
         cancelled.forEach(emit)
+        return !Task.isCancelled
     }
 
     // MARK: - Anthropic Stream Parser
@@ -1095,7 +539,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         }
 
         for try await line in lines {
-            if Task.isCancelled || lock.withLock({ stoppedByUser }) { return }
+            if Task.isCancelled || lock.withLock({ stoppedByUser || activeResponseID != responseID }) { return }
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
             guard trimmed.hasPrefix("data:") else {
@@ -1163,7 +607,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
                 let err = obj["error"] as? [String: Any]
                 let errType = (err?["type"] as? String) ?? "server_error"
                 let errMsg = SecretScrubber.scrub((err?["message"] as? String) ?? "", knownSecrets: runtimeAPIKey.map { [$0] } ?? [])
-                clearActiveResponse(responseID)
+                guard clearActiveResponse(responseID) else { return }
                 if errType == "authentication_error" { onAuthRejected?() }
                 else { onServerError?(errType, errMsg) }
                 return
@@ -1269,7 +713,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         }
 
         for try await line in lines {
-            if Task.isCancelled || lock.withLock({ stoppedByUser }) { return }
+            if Task.isCancelled || lock.withLock({ stoppedByUser || activeResponseID != responseID }) { return }
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
             guard trimmed.hasPrefix("data:") else {
@@ -1335,7 +779,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         }
 
         for try await line in lines {
-            if Task.isCancelled || lock.withLock({ stoppedByUser }) { return }
+            if Task.isCancelled || lock.withLock({ stoppedByUser || activeResponseID != responseID }) { return }
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
             guard trimmed.hasPrefix("data:") else {
@@ -1352,7 +796,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             if let err = obj["error"] as? [String: Any] {
                 let code = (err["code"] as? String) ?? "server_error"
                 let msg = SecretScrubber.scrub((err["message"] as? String) ?? "", knownSecrets: runtimeAPIKey.map { [$0] } ?? [])
-                clearActiveResponse(responseID)
+                guard clearActiveResponse(responseID) else { return }
                 if code == "invalid_api_key" { onAuthRejected?() } else { onServerError?(code, msg) }
                 return
             }
@@ -1473,14 +917,16 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
     }
 
     private func completeResponse(responseID: String, assistantText: String, completedCalls: [CompletedToolCall]) async {
-        enum NextStep { case done, sendOutputs, waitForOutputs }
+        enum NextStep { case ignore, unusable, done, sendOutputs, waitForOutputs }
         let (cancelled, next): ([CommandUpdate], NextStep) = lock.withLock {
+            guard !Task.isCancelled, !stoppedByUser, activeResponseID == responseID else { return ([], .ignore) }
             let leftover = cancelOpenCallsLocked(responseID: responseID)
-            if activeResponseID == responseID { activeResponseID = nil }
+            activeResponseID = nil
             awaitingResponse = false
-            if !assistantText.isEmpty || !completedCalls.isEmpty {
-                history.append(.assistant(text: assistantText.isEmpty ? nil : assistantText, calls: completedCalls))
+            guard !assistantText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !completedCalls.isEmpty else {
+                return (leftover, .unusable)
             }
+            history.append(.assistant(text: assistantText.isEmpty ? nil : assistantText, calls: completedCalls))
             guard !completedCalls.isEmpty else {
                 return (leftover, .done)
             }
@@ -1494,6 +940,9 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         }
         cancelled.forEach(emit)
         switch next {
+        case .ignore: return
+        case .unusable:
+            onServerError?("unusable_response", "No text or supported tool call was returned.")
         case .done:
             LiveCompanionController.log("turn ended: no more actions")
             onTaskFinished?()
@@ -1744,6 +1193,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
     }
 
     static func extractHTTPError(statusCode: Int, body: String) -> (code: String, message: String) {
+        if statusCode == 404 { return ("model_not_found", "Check the model or server URL.") }
         if let data = body.data(using: .utf8),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let err = obj["error"] as? [String: Any] {
@@ -1766,13 +1216,5 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         case 429: return ("rate_limit_exceeded", "Provider is rate limiting requests.")
         default: return ("service_unavailable", "Model server returned HTTP \(statusCode).")
         }
-    }
-}
-
-private extension NSLock {
-    func withLock<T>(_ body: () -> T) -> T {
-        lock()
-        defer { unlock() }
-        return body()
     }
 }

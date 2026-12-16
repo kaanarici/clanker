@@ -28,7 +28,7 @@ End-to-end latency from finishing a sentence to the first on-screen action is ar
 
 ## Models and providers
 
-Computah Live works out of the box with a single OpenAI API key, and lets you switch providers anytime in **Settings → Provider** or **API Key…**:
+Computah Live works out of the box with a single OpenAI API key, and lets you switch providers anytime in **Settings → Change…** or **Model & API Key…**:
 
 | Provider | Transport & streaming | Mid-turn follow-ups | Voice default | Key required |
 |---|---|---|---|---|
@@ -37,6 +37,8 @@ Computah Live works out of the box with a single OpenAI API key, and lets you sw
 | **Google Gemini** (`gemini-3.8-flash`, `gemini-4-carbon`, `gemini-4-neon`) | Streaming Gemini API over HTTPS | Cancels in-flight stream and replans with latest screen | Apple On-Device (or `gpt-live-transcribe` with an OpenAI key) | Gemini API key |
 | **OpenRouter** (`anthropic/claude-sonnet-5.5`, `google/gemini-3.8-flash`, …) | Streaming Chat Completions over HTTPS | Cancels in-flight stream and replans with latest screen | Apple On-Device (or `gpt-live-transcribe` with an OpenAI key) | OpenRouter API key |
 | **Local / Compatible** (Ollama, LM Studio, vLLM) | Streaming Chat Completions over HTTP/HTTPS (bypasses proxy on loopback) | Cancels in-flight stream and replans with latest screen | Apple On-Device | None on localhost (optional) |
+
+For a local server, start the server and load a model that supports both images and tool calls. Choose **Local**, enter the server URL and click **Find**. Pick a model from the list, then click **Use**. Discovery checks the model list only. Try a simple request in Guide only before allowing clicks. To disconnect, choose **Switch to offline practice** in Settings.
 
 All providers share the same visual overlay (live-streamed ink, frost spotlights, pressed-well confirmations, and native Liquid Glass widgets) and the same `computah` safety boundaries.
 
@@ -63,7 +65,7 @@ Live mode defaults to your OpenAI API key, and also works with Anthropic, Gemini
 
 ### Build from source
 
-Requires **macOS 26+**, **Xcode 26**, **Rust**, and an API key for your chosen provider (or a local OpenAI-compatible server).
+You need **macOS 26+**, **Xcode 26** or newer, and **Rust**. Building, testing and offline practice need no API key.
 
 ```bash
 git clone https://github.com/kaanarici/computah-live.git
@@ -72,7 +74,7 @@ scripts/bundle.sh
 open build/ComputahLive.app
 ```
 
-On first launch, Computah Live walks you through adding your API key and granting three macOS permissions: **Screen Recording** (to see your display), **Accessibility** (to interact with apps), and **Microphone** (for voice).
+On first launch choose a model and grant **Screen Recording** to see your display and **Accessibility** to interact with apps. For voice, grant **Microphone** and, for on-device transcription, **Speech Recognition**. You can type without either voice permission.
 
 No API key handy? Skip the key step to run in **practice mode**, which plays a scripted local demo and makes zero network requests.
 
@@ -82,13 +84,15 @@ While a session is active, Computah Live sends your chosen model provider a scre
 
 API keys are stored only on your Mac with owner-only file permissions (`0600`) and are scrubbed from error messages. Local logs at `~/Library/Logs/ComputahLive/live.log` record timings and status codes only, never prompts, screenshots, or keys.
 
-You pay your model provider directly through your own API key (or `$0` with a local model). Short 1 to 2 step tasks typically cost $0.01 to $0.03 on OpenAI's default model, and a built-in spend cap ($30 by default, configurable in Settings) stops requests once reached.
+You pay your model provider directly through your own API key (or `$0` with a local model). Short 1 to 2 step tasks typically cost $0.01 to $0.03 on OpenAI's default model, and the app stops new requests when its usage estimate reaches your limit ($30 by default). In-flight requests, missing usage data and custom pricing can put the final bill above that estimate.
 
 ## Troubleshooting
 
 - **Can't see the screen:** allow Screen Recording in System Settings, then relaunch the app.
 - **Can't click or type:** enable Accessibility in System Settings. After a fresh local rebuild, macOS sometimes keeps a stale permission entry, so toggling Accessibility off and back on usually fixes it.
-- **API key rejected:** verify the key has active billing in your OpenAI dashboard and re-enter it in Settings.
+- **API key rejected:** open **Settings → Change…**, select the provider that issued the key, and check its billing and model access.
+- **Model not found:** check the model ID and server address. For a local server, clear the model ID and click **Find** to refresh the list.
+- **Model answers but never acts:** check whether Guide only is active and whether your model supports both vision and tool calls. Server discovery alone can’t verify those capabilities.
 
 ## Contributing and license
 

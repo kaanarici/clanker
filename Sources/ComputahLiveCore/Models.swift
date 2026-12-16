@@ -675,7 +675,7 @@ public enum ModelProviderKind: String, Codable, Sendable, CaseIterable, Identifi
         case .anthropic: return "https://api.anthropic.com/v1/messages"
         case .gemini: return "https://generativelanguage.googleapis.com/v1beta/models"
         case .openRouter: return "https://openrouter.ai/api/v1/chat/completions"
-        case .customCompatible: return "http://127.0.0.1:11434/v1/chat/completions"
+        case .customCompatible: return "http://127.0.0.1:11434/v1"
         }
     }
 
@@ -914,6 +914,8 @@ public struct CompanionPreferences: Equatable, Codable, Sendable {
     /// The command-line override lasts one launch. Only the user's setting persists.
     public var readOnlyGuidanceOnly: Bool = false
     public var guideOnlyEnabled = false
+    public var useOfflinePractice = false
+    public var compatibleServerIsKeyless = false
     public var guideOnly: Bool {
         get { readOnlyGuidanceOnly || guideOnlyEnabled }
         set { guideOnlyEnabled = newValue }

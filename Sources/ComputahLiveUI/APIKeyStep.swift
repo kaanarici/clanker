@@ -2,193 +2,6 @@ import AppKit
 import ComputahLiveCore
 import SwiftUI
 
-/// Validates provider credentials and endpoint reachability without sending prompts or screenshots.
-/// Messages never contain the key.
-public struct APIKeyValidator: Sendable {
-    public static let requiredModel = "gpt-6.1-terra"
-    public static let endpoint = URL(string: "https://api.openai.com/v1/models")!
-    public static let getKeyPage = URL(string: "https://platform.openai.com/api-keys")!
-
-    public enum Result: Equatable, Sendable {
-        case connected
-        case noModelAccess
-        case rejected
-        case malformed
-        case unreachable(String)
-    }
-
-    public struct ProviderCheckResult: Equatable, Sendable {
-        public let result: Result
-        public let discoveredModels: [String]
-
-        public init(result: Result, discoveredModels: [String] = []) {
-            self.result = result
-            self.discoveredModels = discoveredModels
-        }
-    }
-
-    let session: URLSession
-
-    public init(session: URLSession = .shared) {
-        self.session = session
-    }
-
-    public static func looksLikeKey(_ key: String) -> Bool {
-        looksLikeKey(key, for: .openAIResponses)
-    }
-
-    public static func looksLikeKey(_ key: String, for provider: ModelProviderKind) -> Bool {
-        guard !key.contains(where: \.isWhitespace) else { return false }
-        switch provider {
-        case .openAIResponses:
-            return key.hasPrefix("sk-") && key.count >= 20
-        case .anthropic:
-            return key.hasPrefix("sk-ant-") && key.count >= 20
-        case .gemini:
-            return key.count >= 16
-        case .openRouter:
-            return key.hasPrefix("sk-or-") && key.count >= 20
-        case .customCompatible:
-            return true
-        case .offlineRehearsal:
-            return true
-        }
-    }
-
-    /// "sk-…ab12": enough to recognise the key, never enough to use it.
-    public static func masked(_ key: String) -> String {
-        guard key.count > 4 else { return "••••" }
-        if key.hasPrefix("sk-ant-") { return "sk-ant-…" + String(key.suffix(4)) }
-        if key.hasPrefix("sk-or-") { return "sk-or-…" + String(key.suffix(4)) }
-        if key.hasPrefix("sk-") { return "sk-…" + String(key.suffix(4)) }
-        return "••••" + String(key.suffix(4))
-    }
-
-    /// OpenAI default check (kept compatible with existing callers and tests).
-    public func check(_ rawKey: String) async -> Result {
-        await check(provider: .openAIResponses, rawKey: rawKey, endpointURL: ModelProviderKind.openAIResponses.defaultEndpointURL, modelID: Self.requiredModel).result
-    }
-
-    /// Checks key / reachability for any supported provider and discovers available model IDs where supported.
-    public func check(
-        provider: ModelProviderKind,
-        rawKey: String,
-        endpointURL: String,
-        modelID: String
-    ) async -> ProviderCheckResult {
-        let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let targetModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if provider.requiresAPIKey {
-            guard Self.looksLikeKey(key, for: provider) else {
-                return ProviderCheckResult(result: .malformed)
-            }
-        }
-
-        guard let probeURL = Self.modelsProbeURL(for: provider, endpointURL: endpointURL) else {
-            return ProviderCheckResult(result: .unreachable("Check the server URL and try again."))
-        }
-
-        var request = URLRequest(url: probeURL, timeoutInterval: 15)
-        switch provider {
-        case .openAIResponses, .openRouter:
-            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        case .anthropic:
-            request.setValue(key, forHTTPHeaderField: "x-api-key")
-            request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-        case .gemini:
-            request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
-        case .customCompatible:
-            if !key.isEmpty {
-                request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-            }
-        case .offlineRehearsal:
-            return ProviderCheckResult(result: .connected)
-        }
-
-        let name = provider.shortName
-        do {
-            let (data, response) = try await session.data(for: request)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            switch status {
-            case 200:
-                let models = Self.parseModelIDs(from: data, provider: provider)
-                if provider == .openAIResponses {
-                    let required = targetModel.isEmpty ? Self.requiredModel : targetModel
-                    return ProviderCheckResult(
-                        result: models.contains(required) ? .connected : .noModelAccess,
-                        discoveredModels: models
-                    )
-                }
-                if provider == .anthropic, !targetModel.isEmpty, !models.isEmpty, !models.contains(targetModel) {
-                    return ProviderCheckResult(result: .noModelAccess, discoveredModels: models)
-                }
-                if provider == .gemini, !targetModel.isEmpty, !models.isEmpty {
-                    let norm = targetModel.replacingOccurrences(of: "^models/", with: "", options: .regularExpression)
-                    let matched = models.contains { $0 == norm || $0 == "models/\(norm)" }
-                    return ProviderCheckResult(result: matched ? .connected : .noModelAccess, discoveredModels: models)
-                }
-                return ProviderCheckResult(result: .connected, discoveredModels: models)
-            case 401, 403:
-                return ProviderCheckResult(result: .rejected)
-            case 429:
-                return ProviderCheckResult(result: .unreachable("\(name) is rate limiting this key right now. Try again in a minute."))
-            default:
-                return ProviderCheckResult(result: .unreachable("\(name) answered with an error (\(status)). Try again shortly."))
-            }
-        } catch {
-            if provider == .customCompatible {
-                return ProviderCheckResult(result: .unreachable("Couldn't reach the server. Check that it is running and the URL is right."))
-            }
-            return ProviderCheckResult(result: .unreachable("Couldn't reach \(name). Check your connection and try again."))
-        }
-    }
-
-    static func modelsProbeURL(for provider: ModelProviderKind, endpointURL: String) -> URL? {
-        switch provider {
-        case .openAIResponses:
-            return Self.endpoint
-        case .anthropic:
-            return URL(string: "https://api.anthropic.com/v1/models")
-        case .gemini:
-            return URL(string: "https://generativelanguage.googleapis.com/v1beta/models")
-        case .openRouter:
-            return URL(string: "https://openrouter.ai/api/v1/auth/key")
-        case .customCompatible:
-            let trimmed = endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return nil }
-            let base = trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
-            let modelsPath: String
-            if base.hasSuffix("/chat/completions") {
-                modelsPath = String(base.dropLast("/chat/completions".count)) + "/models"
-            } else if base.hasSuffix("/v1") {
-                modelsPath = base + "/models"
-            } else {
-                modelsPath = base + "/v1/models"
-            }
-            guard let url = URL(string: modelsPath), url.scheme == "http" || url.scheme == "https" else { return nil }
-            return url
-        case .offlineRehearsal:
-            return nil
-        }
-    }
-
-    static func listsRequiredModel(_ data: Data) -> Bool {
-        parseModelIDs(from: data, provider: .openAIResponses).contains(requiredModel)
-    }
-
-    static func parseModelIDs(from data: Data, provider: ModelProviderKind) -> [String] {
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
-        if provider == .gemini, let models = obj["models"] as? [[String: Any]] {
-            return models.compactMap { ($0["name"] as? String)?.replacingOccurrences(of: "^models/", with: "", options: .regularExpression) }
-        }
-        if let list = obj["data"] as? [[String: Any]] {
-            return list.compactMap { $0["id"] as? String }
-        }
-        return []
-    }
-}
-
 /// Where the UI reads saved keys. Design shots swap in a fake one so no real key is ever read or shown.
 @MainActor
 enum KeySource {
@@ -201,12 +14,9 @@ enum KeySource {
 /// The model & key step: defaults to OpenAI, with a clean provider picker for Anthropic, Gemini,
 /// OpenRouter, or a local OpenAI-compatible server (Ollama, LM Studio, vLLM).
 struct APIKeyPanel: View {
-    var validator = APIKeyValidator()
-    var initialProvider: ModelProviderKind = .openAIResponses
-    var initialModelID: String? = nil
-    var initialEndpointURL: String? = nil
-    var onProviderChanged: (ModelProviderKind) -> Void = { _ in }
-    var onConnected: () -> Void = {}
+    let validator: APIKeyValidator
+    let onProviderChanged: (ModelProviderKind) -> Void
+    let onConnected: () -> Void
 
     @State private var provider: ModelProviderKind
     @State private var modelID: String
@@ -214,9 +24,11 @@ struct APIKeyPanel: View {
     @State private var existing: String?
     @State private var replacing = false
     @State private var entry = ""
-    @State private var checking = false
-    @State private var result: APIKeyValidator.Result?
-    @State private var discoveredModels: [String] = []
+    @State private var setup = ProviderSetup()
+    @State private var request: Task<Void, Never>?
+    private var checking: Bool { setup.checking }
+    private var result: APIKeyValidator.Result? { setup.result }
+    private var discoveredModels: [String] { setup.models }
     @FocusState private var fieldFocused: Bool
 
     init(
@@ -228,9 +40,6 @@ struct APIKeyPanel: View {
         onConnected: @escaping () -> Void = {}
     ) {
         self.validator = validator
-        self.initialProvider = initialProvider
-        self.initialModelID = initialModelID
-        self.initialEndpointURL = initialEndpointURL
         self.onProviderChanged = onProviderChanged
         self.onConnected = onConnected
         let active = initialProvider == .offlineRehearsal ? .openAIResponses : initialProvider
@@ -241,19 +50,28 @@ struct APIKeyPanel: View {
         _existing = State(initialValue: KeySource.loadProvider(active).map(APIKeyValidator.masked))
     }
 
-    var isConnected: Bool {
-        if provider == .customCompatible { return result == .connected && !modelID.trimmingCharacters(in: .whitespaces).isEmpty }
-        return existing != nil && !replacing
+    private func edit(clearModels: Bool = false) {
+        request?.cancel()
+        setup.edit(clearModels: clearModels)
+        onProviderChanged(provider)
+    }
+
+    private func draft(_ value: Binding<String>, clearModels: Bool = false) -> Binding<String> {
+        Binding(get: { value.wrappedValue }, set: { updated in
+            edit(clearModels: clearModels)
+            value.wrappedValue = updated
+        })
     }
 
     var body: some View {
         VStack(spacing: 10) {
             Picker("Provider", selection: $provider) {
                 ForEach(ModelProviderKind.configurableLiveProviders) { item in
-                    Text(item.shortName).tag(item)
+                    Text(item == .customCompatible ? "Local" : item.shortName).tag(item)
                 }
             }
             .pickerStyle(.segmented)
+            .fixedSize(horizontal: false, vertical: true)
             .controlSize(.small)
             .frame(width: 416)
             .onChange(of: provider) { _, next in
@@ -263,9 +81,7 @@ struct APIKeyPanel: View {
                 existing = KeySource.loadProvider(next).map(APIKeyValidator.masked)
                 replacing = false
                 entry = ""
-                result = nil
-                discoveredModels = []
-                onProviderChanged(next)
+                edit(clearModels: true)
             }
 
             if provider == .customCompatible {
@@ -276,7 +92,7 @@ struct APIKeyPanel: View {
                 hostedKeyEntryPanel
             }
         }
-        .animation(.spring(response: 0.3, dampingFraction: 0.85), value: result)
+        .onDisappear { request?.cancel(); setup.edit() }
         .animation(.spring(response: 0.3, dampingFraction: 0.85), value: replacing)
         .animation(.spring(response: 0.3, dampingFraction: 0.85), value: provider)
     }
@@ -284,28 +100,28 @@ struct APIKeyPanel: View {
     private func connectedHostedPanel(maskedKey: String) -> some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                Text("Connected").font(.system(size: 13.5, weight: .semibold))
+                Image(systemName: "key.fill").foregroundStyle(.secondary)
+                Text("Saved key").font(.system(size: 13.5, weight: .semibold))
                 Text(maskedKey).font(.system(size: 13.5).monospaced()).foregroundStyle(.secondary)
             }
             if provider != .openAIResponses {
                 modelPickerRow
             }
             HStack(spacing: 14) {
-                Button("Use \(provider.shortName)") {
-                    applySavedHostedProvider()
-                }
+                Button(checking ? "Checking…" : "Use \(provider.shortName)") { check() }
+                .disabled(checking)
                 .buttonStyle(OnboardingPrimaryStyle())
                 .font(.system(size: 12.5, weight: .semibold))
                 .controlSize(.small)
                 Button("Replace key") {
                     replacing = true
-                    result = nil
+                    edit()
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(.secondary)
             }
+            if result != nil { statusLine }
         }
     }
 
@@ -315,28 +131,17 @@ struct APIKeyPanel: View {
                 modelPickerRow
             }
             HStack(spacing: 8) {
-                // System font for the hint; monospace only for the key itself.
-                SecureField("", text: $entry)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 14).monospaced())
+                SecureField("Paste your \(provider.shortName) API key", text: draft($entry, clearModels: true))
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.large)
                     .focused($fieldFocused)
                     .onAppear { fieldFocused = true }
-                    .background(alignment: .leading) {
-                        if entry.isEmpty {
-                            Text("Paste your \(provider.shortName) API key")
-                                .font(.system(size: 14))
-                                .foregroundStyle(.primary.opacity(0.5))
-                                .allowsHitTesting(false)
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .frame(width: 330, height: 36)
-                    .liveGlass(Capsule())
+                    .frame(width: 330)
                     .onSubmit(check)
                     .disabled(checking)
                 Button(action: check) {
                     Group {
-                        if checking { ProgressView().controlSize(.small) } else { Text("Check") }
+                        if checking { ProgressView().controlSize(.small) } else { Text("Connect") }
                     }
                     .font(.system(size: 14, weight: .semibold))
                     .frame(width: 78, height: 36)
@@ -351,7 +156,7 @@ struct APIKeyPanel: View {
                     Link("Get a key", destination: page)
                 }
                 if existing != nil {
-                    Button("Keep current key") { replacing = false; entry = ""; result = nil }
+                    Button("Keep current key") { replacing = false; entry = ""; edit() }
                         .buttonStyle(.plain)
                         .foregroundStyle(.secondary)
                 }
@@ -363,13 +168,22 @@ struct APIKeyPanel: View {
     private var localServerPanel: some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
-                TextField("http://127.0.0.1:11434/v1/chat/completions", text: $endpointURL)
+                Menu {
+                    Button("Ollama") { selectServer(port: 11434) }
+                    Button("LM Studio") { selectServer(port: 1234) }
+                    Button("vLLM") { selectServer(port: 8000) }
+                } label: {
+                    Label("Server presets", systemImage: "server.rack")
+                        .labelStyle(.iconOnly)
+                }
+                .fixedSize()
+                .help("Fill in a local server address")
+                TextField("Server URL", text: draft($endpointURL, clearModels: true))
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12.5).monospaced())
-                    .frame(width: 330)
                 Button(action: check) {
                     Group {
-                        if checking { ProgressView().controlSize(.small) } else { Text("Check") }
+                        if checking { ProgressView().controlSize(.small) } else { Text(modelID.isEmpty ? "Find" : "Use") }
                     }
                     .font(.system(size: 13.5, weight: .semibold))
                     .frame(width: 78, height: 32)
@@ -377,20 +191,21 @@ struct APIKeyPanel: View {
                 .buttonStyle(OnboardingPrimaryStyle())
                 .disabled(endpointURL.trimmingCharacters(in: .whitespaces).isEmpty || checking)
             }
+            .frame(width: 416)
             HStack(spacing: 8) {
-                TextField("Model ID (e.g. qwen2.5vl)", text: $modelID)
+                TextField("Model ID", text: draft($modelID))
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12.5).monospaced())
-                    .frame(width: 246)
+                    .frame(maxWidth: .infinity)
                 if !discoveredModels.isEmpty {
                     Menu("Pick") {
-                        ForEach(discoveredModels.prefix(20), id: \.self) { id in
-                            Button(id) { modelID = id }
+                        ForEach(discoveredModels, id: \.self) { id in
+                            Button(id) { edit(); modelID = id }
                         }
                     }
                     .controlSize(.small)
                 }
-                SecureField("Optional key", text: $entry)
+                SecureField("Optional key", text: draft($entry, clearModels: true))
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12).monospaced())
                     .frame(width: 112)
@@ -400,18 +215,25 @@ struct APIKeyPanel: View {
         }
     }
 
+    private func selectServer(port: Int) {
+        edit(clearModels: true)
+        endpointURL = "http://127.0.0.1:\(port)/v1"
+        entry = ""
+        modelID = ""
+    }
+
     private var modelPickerRow: some View {
         HStack(spacing: 8) {
             Text("Model").font(.system(size: 12.5, weight: .medium)).foregroundStyle(.secondary)
-            TextField("Model ID", text: $modelID)
+            TextField("Model ID", text: draft($modelID))
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 12.5).monospaced())
                 .frame(width: 270)
-            let choices = discoveredModels.isEmpty ? provider.suggestedModelIDs : discoveredModels
+            let choices = discoveredModels.isEmpty || provider == .openRouter ? provider.suggestedModelIDs : discoveredModels
             if !choices.isEmpty {
                 Menu("Presets") {
                     ForEach(choices.prefix(20), id: \.self) { id in
-                        Button(id) { modelID = id }
+                        Button(id) { edit(); modelID = id }
                     }
                 }
                 .controlSize(.small)
@@ -424,13 +246,23 @@ struct APIKeyPanel: View {
     private var statusLine: some View {
         switch result {
         case .none:
-            Text(provider == .customCompatible ? "No key needed for Ollama or LM Studio on localhost." : "Stored only on this Mac.")
-                .font(.system(size: 13)).foregroundStyle(.primary.opacity(0.6))
+            if provider == .customCompatible {
+                Text(ModelProviderKind.isLocalEndpoint(endpointURL)
+                     ? "Choose a server preset or enter an address."
+                     : "This server is outside your Mac. Check the address before connecting.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                Text("Key stored only on this Mac.").font(.callout).foregroundStyle(.secondary)
+            }
         case .connected?:
-            status(provider == .customCompatible ? "Server reachable." : "Connected to \(provider.shortName).", ok: true)
+            if provider == .customCompatible {
+                status(modelID.isEmpty ? "Choose a model, then click Use." : "Model found. Vision and tools are untested.", ok: true)
+            } else {
+                status("Account verified.", ok: true)
+            }
         case .noModelAccess?:
             let target = modelID.isEmpty ? provider.defaultModelID : modelID
-            status("This key works, but the account doesn't have access to \(target) yet.", ok: false)
+            status(provider == .customCompatible ? "Model not found. Choose one from the list." : "This account can’t access \(target). Choose another model or key.", ok: false)
         case .rejected?:
             status("\(provider.shortName) didn't accept this key. Check it was copied in full.", ok: false)
         case .malformed?:
@@ -457,68 +289,39 @@ struct APIKeyPanel: View {
             .transition(.opacity)
     }
 
-    private func applySavedHostedProvider() {
-        guard let saved = KeySource.loadProvider(provider) else { return }
-        let chosenModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveModel = chosenModel.isEmpty ? provider.defaultModelID : chosenModel
-        NotificationCenter.default.post(
-            name: APIKeyStore.didChange,
-            object: saved,
-            userInfo: [
-                "provider": provider.rawValue,
-                "modelID": effectiveModel,
-                "endpointURL": endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            ]
-        )
-        onConnected()
-    }
-
     private func check() {
-        let key = entry.trimmingCharacters(in: .whitespacesAndNewlines)
-        if provider.requiresAPIKey && key.isEmpty { return }
         guard !checking else { return }
-        checking = true
-        result = nil
-        let activeProvider = provider
-        let activeEndpoint = endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let activeModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
-        Task {
-            let checkOutcome = await validator.check(
-                provider: activeProvider,
-                rawKey: key,
-                endpointURL: activeEndpoint,
-                modelID: activeModel
-            )
-            checking = false
-            result = checkOutcome.result
-            discoveredModels = checkOutcome.discoveredModels
-            if checkOutcome.result == .connected {
-                let resolvedModel: String
-                if !activeModel.isEmpty {
-                    resolvedModel = activeModel
-                } else if let first = checkOutcome.discoveredModels.first {
-                    modelID = first
-                    resolvedModel = first
-                } else {
-                    resolvedModel = activeProvider.defaultModelID
+        let useSaved = provider.requiresAPIKey && existing != nil && !replacing
+        let key = (useSaved ? KeySource.loadProvider(provider) ?? "" : entry)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !provider.requiresAPIKey || !key.isEmpty else {
+            setup.fail("No key found. Enter a key and try again.")
+            return
+        }
+        let selection = provider
+        let endpoint = endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typedModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = typedModel.isEmpty ? selection.defaultModelID : typedModel
+        let id = setup.begin()
+        onProviderChanged(selection)
+        request = Task {
+            let response = await validator.check(provider: selection, rawKey: key, endpointURL: endpoint, modelID: model)
+            guard !Task.isCancelled, setup.finish(id, response, provider: selection, model: model) else { return }
+            if !useSaved && !key.isEmpty {
+                APIKeyStore.save(key, for: selection)
+                guard APIKeyStore.load(for: selection) == key else {
+                    setup.fail("Couldn’t save the key. Check available disk space and try again.")
+                    return
                 }
-                if !key.isEmpty {
-                    APIKeyStore.save(key, for: activeProvider)
-                    existing = APIKeyValidator.masked(key)
-                }
-                entry = ""
-                replacing = false
-                NotificationCenter.default.post(
-                    name: APIKeyStore.didChange,
-                    object: key,
-                    userInfo: [
-                        "provider": activeProvider.rawValue,
-                        "modelID": resolvedModel,
-                        "endpointURL": activeEndpoint
-                    ]
-                )
-                onConnected()
+                existing = APIKeyValidator.masked(key)
             }
+            modelID = model
+            replacing = false
+            entry = ""
+            NotificationCenter.default.post(name: APIKeyStore.didChange, object: key, userInfo: [
+                "provider": selection.rawValue, "modelID": model, "endpointURL": endpoint
+            ])
+            onConnected()
         }
     }
 }
