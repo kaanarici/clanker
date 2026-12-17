@@ -72,6 +72,7 @@ extension LiveCompanionController {
         case "permission_denied": return "macOS permissions blocked that step."
         case "app_not_found": return "That app isn't installed."
         case "read_only_mode": return "Read-only mode is on, so nothing was clicked or typed."
+        case "repeat_loop": return "That step kept doing nothing, so it stopped repeating it."
         default: return "That step didn't work."
         }
     }
@@ -157,6 +158,13 @@ extension LiveCompanionController {
         let source = proposal.sourceObservation
         let pointsCG = proposal.payload.points.map { source.transform.normalizedToCGDesktop($0) }
         let usesPointer = proposal.usesPointer
+        let step = Self.stepSignature(proposal, pointsCG: pointsCG)
+        let before = lastScreenGrid
+        if loopGuard.isLoop(step, on: before, revision: coordinator.steeringRevision) {
+            let receipt = refused("repeat_loop", "This exact step already left the screen unchanged \(ActionLoopGuard.limit) times, so it was not sent again. "
+                + "Use a different control, key or approach, or tell the user what is blocking.")
+            return await replyWithScreen(receipt, callID: proposal.toolCallID, epoch: epoch, before: before, step: step)
+        }
         var receipt: ComputahActionReceipt
         do {
             // An earlier action may have changed the screen since this one was issued.
@@ -278,7 +286,35 @@ extension LiveCompanionController {
         // Background input leaves focus where it was; only a system shortcut or a focus click moves it.
         let movesFocus = proposal.kind == .hotkey && Self.isSystemChord(proposal.payload.hotkeyChord) || proposal.payload.activateTarget
         await replyWithScreen(receipt, callID: proposal.toolCallID, epoch: epoch, followFocus: receipt.ok && movesFocus, doneNS: doneNS,
-                              minFrameNS: doneNS + settleNS, kind: proposal.kind.rawValue)
+                              minFrameNS: doneNS + settleNS, before: before, step: step, kind: proposal.kind.rawValue)
+    }
+
+    /// What an action does, coarse enough that the same click a few points off counts as the same step.
+    nonisolated static func stepSignature(_ proposal: ValidatedActionProposal, pointsCG: [CGPoint]) -> String {
+        let p = proposal.payload
+        let points = pointsCG.map { "\(Int(($0.x / 12).rounded())),\(Int(($0.y / 12).rounded()))" }.joined(separator: ";")
+        return [proposal.kind.rawValue, points, p.text ?? "", normalizedChord(p.hotkeyChord) ?? "", p.scrollDirection ?? "",
+                p.scrollAmount.map { "\($0)" } ?? ""].joined(separator: "|")
+    }
+
+    /// The tool output for a step: whether it worked, whether the screen changed, and whether it is looping.
+    nonisolated static func stepJSON(_ receipt: ComputahActionReceipt, changed: Bool?, repeats: Int) -> String {
+        var obj: [String: Any] = ["ok": receipt.ok]
+        let error = receipt.ok ? nil : [receipt.refusalCode, receipt.message].compactMap { $0 }.joined(separator: ": ")
+        if let error, !error.isEmpty { obj["error"] = error }
+        var notes: [String] = []
+        if let changed, receipt.ok {
+            obj["screen_changed"] = changed
+            if !changed { notes.append("Nothing on screen changed after this step. Look at the screenshot before retrying; it may have missed.") }
+        }
+        if repeats >= 2 {
+            obj["repeat"] = repeats
+            notes.append(repeats >= ActionLoopGuard.limit
+                ? "This exact step has left the screen the same \(repeats) times. Stop repeating it: try a different control, key or approach, or tell the user what is blocking."
+                : "This exact step already led to this same screen before.")
+        }
+        if !notes.isEmpty { obj["note"] = notes.joined(separator: " ") }
+        return (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? "{\"ok\":\(receipt.ok)}"
     }
 
     /// `look(display)`: switch which display Terra sees; later actions map through that display.
@@ -298,7 +334,8 @@ extension LiveCompanionController {
 
     /// Replies to a tool call with a fresh screenshot of the shown display (live) or the practice frame.
     func replyWithScreen(_ receipt: ComputahActionReceipt, callID: String, epoch: UInt64, followFocus: Bool = false,
-                                 doneNS: UInt64 = LiveClock.monotonicNanoseconds(), minFrameNS: UInt64 = 0, kind: String? = nil) async {
+                                 doneNS: UInt64 = LiveClock.monotonicNanoseconds(), minFrameNS: UInt64 = 0,
+                                 before: LumaGrid? = nil, step stepKey: String? = nil, kind: String? = nil) async {
         guard isCurrent(epoch) else { return }
         lastReceipt = receipt
         onActionReceipt?(receipt)
@@ -320,6 +357,7 @@ extension LiveCompanionController {
         guard isCurrent(epoch) else { return }
         if !later.isEmpty {
             if receipt.ok {
+                if let stepKey { loopGuard.add(stepKey) }
                 pendingStep = step
                 reply(callID, json)
                 return refreshUIState()
@@ -333,7 +371,11 @@ extension LiveCompanionController {
             step.capturedNS = LiveClock.monotonicNanoseconds()
             step.jpegBytes = screen?.frame.jpegData?.count
             pendingStep = step
-            reply(callID, json, obs: screen?.observation, frame: screen?.frame)
+            // Whether the screenshot differs from the one the action was issued on, and how often this step looped.
+            let changed = stepKey == nil || !receipt.ok || screen == nil ? nil : before.map { lastScreenGrid?.differs(from: $0) ?? true }
+            let repeats = stepKey.map { loopGuard.record($0, screen: changed == nil ? nil : lastScreenGrid, revision: coordinator.steeringRevision) } ?? 0
+            let out = stepKey == nil ? json : Self.stepJSON(receipt, changed: changed, repeats: repeats)
+            reply(callID, out, obs: screen?.observation, frame: screen?.frame)
         } else {
             reply(callID, json, frame: capturePipeline.mailbox.peekLatest())
         }

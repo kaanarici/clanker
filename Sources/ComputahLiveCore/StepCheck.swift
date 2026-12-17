@@ -1,0 +1,60 @@
+import Foundation
+import ImageIO
+
+/// Mean luma per cell of a screenshot: enough to tell a changed screen from an unchanged one. Cells are
+/// about 10 px on a 1280 px capture, so one typed character shows.
+public struct LumaGrid: Equatable, Sendable {
+    static let columns = 128, rows = 80
+    /// The menu bar's clock and status icons change on their own, so its rows (up to 40 pt) never count.
+    static let skippedRows = 3
+    let cells: [UInt8]
+
+    public init?(jpeg: Data?) {
+        guard let jpeg, let src = CGImageSourceCreateWithData(jpeg as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(src, 0, nil),
+              let ctx = CGContext(data: nil, width: Self.columns, height: Self.rows, bitsPerComponent: 8, bytesPerRow: Self.columns,
+                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+        else { return nil }
+        ctx.interpolationQuality = .medium
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: Self.columns, height: Self.rows))
+        guard let data = ctx.data else { return nil }
+        cells = Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: Self.columns * Self.rows))
+    }
+
+    /// Whether any cell below the menu bar moved by more than `threshold` levels. JPEG noise stays under it;
+    /// a typed character, a highlight or a new page don't. A blinking caret can cross it, which only ever
+    /// reports a change that didn't happen, never hides one that did.
+    public func differs(from other: LumaGrid?, threshold: Int = 12) -> Bool {
+        guard let other else { return true }
+        return (Self.skippedRows * Self.columns..<cells.count).contains { abs(Int(cells[$0]) - Int(other.cells[$0])) > threshold }
+    }
+}
+
+/// Recent steps and the screens they led to. A step that lands on the same screen again is called out;
+/// after the third time it is refused instead of retried, until the screen or the instruction changes.
+struct ActionLoopGuard {
+    static let limit = 3
+    private var revision: UInt64 = 0
+    private var recent: [(step: String, screen: LumaGrid)] = []
+    private var pending: [String] = []
+
+    /// An action whose reply continues: it counts as part of the step that ends with the screenshot.
+    mutating func add(_ step: String) { pending.append(step) }
+
+    /// Records a step that ended on `screen`; returns how many times it has now led to this screen.
+    mutating func record(_ step: String, screen: LumaGrid?, revision: UInt64) -> Int {
+        if revision != self.revision { self.revision = revision; recent = [] }
+        let step = (pending + [step]).joined(separator: " > ")
+        pending = []
+        guard let screen else { return 1 }
+        let n = 1 + recent.filter { $0.step == step && !$0.screen.differs(from: screen) }.count
+        recent = (recent + [(step, screen)]).suffix(8)
+        return n
+    }
+
+    /// Whether `step` already led from this screen to this same screen `limit` times.
+    func isLoop(_ step: String, on screen: LumaGrid?, revision: UInt64) -> Bool {
+        guard revision == self.revision, pending.isEmpty, let screen else { return false }
+        return recent.filter { $0.step == step && !$0.screen.differs(from: screen) }.count >= Self.limit
+    }
+}

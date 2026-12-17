@@ -483,6 +483,10 @@ public final class LiveCompanionController: ObservableObject {
     public var systemFocusedPID: (() -> UInt32?)?
     public var systemFrontWindow: ((UInt32) -> ComputahWindowInfo?)?
 
+    /// The last screenshot sent to the model, to tell whether the next one shows any change.
+    var lastScreenGrid: LumaGrid?
+    var loopGuard = ActionLoopGuard()
+
     /// Reads and moves the real pointer (set by the app; tests inject fakes so nothing moves).
     public var currentPointer: (() -> CGPoint)?
 

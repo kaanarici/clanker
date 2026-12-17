@@ -512,7 +512,7 @@ final class LiveBehaviorTests: XCTestCase {
         let r = try await receipt(ctrl, adapter, "c_dialog", "click", Self.norm(500, 350, in: Self.main))
         XCTAssertTrue(r.ok)
         XCTAssertEqual(acts(d).map(\.lease), ["lease-10", "lease-20"])
-        XCTAssertTrue(output(ws, "c_dialog")?.hasPrefix("{\"ok\":true}") ?? false)
+        XCTAssertTrue(output(ws, "c_dialog")?.contains("\"ok\":true") ?? false)
 
         // The window that took the click is where typing goes.
         await call(ctrl, adapter, "t_dialog", "type", ["text": "yes"])
@@ -759,7 +759,7 @@ final class LiveBehaviorTests: XCTestCase {
             XCTAssertEqual(r.effectKind, "suspected_noop")
             XCTAssertEqual(acts(d).count, n + 1, "\(id) is not retried")
             XCTAssertLessThanOrEqual(observes() - o, 1, "\(id) is not re-observed for a retry")
-            XCTAssertTrue(output(ws, id)?.hasPrefix("{\"ok\":true}") ?? false, id)
+            XCTAssertTrue(output(ws, id)?.contains("\"ok\":true") ?? false, id)
         }
         XCTAssertEqual(acts(d).map(\.lease), ["lease-10", "lease-10", "lease-10"])
         assertCleanLabels()
@@ -1163,6 +1163,66 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertEqual(outputItem(ws, "c1")?.image, true, "the failure carries the screenshot")
         XCTAssertTrue(outputItem(ws, "t1")?.text.contains("skipped") == true)
         XCTAssertTrue(outputItem(ws, "k1")?.text.contains("skipped") == true)
+        await ctrl.stopLiveSession()
+    }
+
+    // MARK: - Change facts and the loop breaker
+
+    private static func frame(_ seed: UInt8) -> Data {
+        FrameChangeDetector.makeSyntheticCGImage(width: 160, height: 100, seed: seed).flatMap { FrameChangeDetector.encodeJPEG(cgImage: $0) }!
+    }
+
+    @MainActor
+    func testAClickThatChangedNothingSaysSoAndOneThatDidSaysThat() async throws {
+        let wins = [Self.notes]
+        let screen = TestBox(Self.frame(1))
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins,
+                       effect: { _, n in if n == 2 { screen.set(Self.frame(120)) }; return nil })
+        let (ctrl, adapter, ws) = try await live(d, shots: TestBox(nil))
+        ctrl.displayScreenshotProvider = { _ in (screen.get(), 1440, 900, .zero) }
+        ctrl.systemWindowAt = { p in wins.first { $0.rect.contains(p) }?.info }
+        await startTask(ctrl, "Press the button", on: ws)
+
+        try await receipt(ctrl, adapter, "c1", "click", Self.norm(400, 350, in: Self.main))
+        let dead = try XCTUnwrap(output(ws, "c1"))
+        XCTAssertTrue(dead.contains("\"screen_changed\":false"), dead)
+        XCTAssertTrue(dead.lowercased().contains("nothing on screen changed"), dead)
+        XCTAssertTrue(dead.contains("\"ok\":true"), "the driver delivered it; the fact says what the screen shows")
+
+        try await receipt(ctrl, adapter, "c2", "click", Self.norm(420, 360, in: Self.main))
+        let live = try XCTUnwrap(output(ws, "c2"))
+        XCTAssertTrue(live.contains("\"screen_changed\":true"), live)
+        XCTAssertFalse(live.lowercased().contains("nothing on screen changed"), live)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testTheSameDeadStepThreeTimesStopsTheLoopInsteadOfRetrying() async throws {
+        let wins = [Self.notes]
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins)
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.systemWindowAt = { p in wins.first { $0.rect.contains(p) }?.info }
+        await startTask(ctrl, "Press the button", on: ws)
+        let spot = Self.norm(400, 350, in: Self.main)
+
+        try await receipt(ctrl, adapter, "c1", "click", spot)
+        try await receipt(ctrl, adapter, "c2", "click", spot)
+        XCTAssertTrue(output(ws, "c2")?.contains("\"repeat\":2") == true, output(ws, "c2") ?? "")
+        try await receipt(ctrl, adapter, "c3", "click", spot)
+        let third = try XCTUnwrap(output(ws, "c3"))
+        XCTAssertTrue(third.contains("\"repeat\":3"), third)
+        XCTAssertTrue(third.lowercased().contains("stop repeating"), third)
+        XCTAssertEqual(acts(d).count, 3)
+
+        let fourth = try await receipt(ctrl, adapter, "c4", "click", spot)
+        XCTAssertFalse(fourth.ok)
+        XCTAssertEqual(fourth.refusalCode, "repeat_loop")
+        XCTAssertEqual(acts(d).count, 3, "the fourth identical step is not sent to the app")
+        XCTAssertNotEqual(ctrl.lastProblem, nil)
+
+        let other = try await receipt(ctrl, adapter, "c5", "click", Self.norm(500, 400, in: Self.main))
+        XCTAssertTrue(other.ok, "a different step still runs")
+        XCTAssertEqual(acts(d).count, 4)
         await ctrl.stopLiveSession()
     }
 

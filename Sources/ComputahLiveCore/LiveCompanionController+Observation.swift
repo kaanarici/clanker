@@ -254,6 +254,7 @@ extension LiveCompanionController {
                                     displayID: UInt32, scale: CGFloat, snapshotPrefix: String,
                                     windows: [ComputahWindowInfo], deskMapDisplayID: UInt32) -> (observation: Observation, frame: CapturedFrame) {
         nextScreenFrameID += 1
+        lastScreenGrid = LumaGrid(jpeg: jpeg)
         let frameID = nextScreenFrameID
         latestFrameCGImage = CGImageSourceCreateWithData(jpeg as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
         let frame = CapturedFrame(
