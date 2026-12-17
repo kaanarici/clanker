@@ -14,9 +14,8 @@ enum VoiceProbe {
     }
 
     static func run(args: [String]) async -> Int32 {
-        let keyURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/ComputahLive/openai-api-key")
-        guard let key = (try? String(contentsOf: keyURL, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
-            print("no key file"); return 1
+        guard let key = AppLaunch.resolveAPIKey(args, for: .openAIResponses), !key.isEmpty else {
+            print("no OpenAI API key configured"); return 1
         }
         func arg(_ name: String) -> String? { args.firstIndex(of: name).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil } }
         let budget = LiveBudget(capUSD: Double(arg("--cap") ?? "") ?? 0.45,

@@ -1,76 +1,46 @@
+import Darwin
 import Foundation
-import Security
 
-/// The app uses the login Keychain. Offline tests inject isolated storage.
+/// Stores provider API keys in private 0600 files inside a 0700 folder so ad-hoc signed rebuilds
+/// and developer probes never trigger repeated macOS Keychain ACL prompts.
 struct ProviderKeyVault {
     let directory: URL
-    let read: (String) throws -> String?
-    let write: (String, String?) throws -> Void
 
     func load(_ provider: ModelProviderKind) throws -> String? {
         guard provider != .offlineRehearsal else { return nil }
-        let file = APIKeyStore.fileURL(for: provider, directory: directory)
-        if let current = try read(provider.rawValue) {
-            // Retry cleanup after interrupted migration. Never erase a conflicting legacy copy.
-            if APIKeyStore.load(from: file) == current { try FileManager.default.removeItem(at: file) }
-            return current
-        }
-        guard let old = APIKeyStore.load(from: file) else { return nil }
-        try save(old, for: provider)
-        return old
+        return APIKeyStore.load(from: APIKeyStore.fileURL(for: provider, directory: directory))
     }
 
     func save(_ value: String?, for provider: ModelProviderKind) throws {
         guard provider != .offlineRehearsal else { return }
         let file = APIKeyStore.fileURL(for: provider, directory: directory)
-        let exists = FileManager.default.fileExists(atPath: file.path)
-        // Deleting in this order prevents an old file from restoring a removed key.
-        if exists && value == nil { try FileManager.default.removeItem(at: file) }
-        try write(provider.rawValue, value)
-        guard try read(provider.rawValue) == value else { throw CocoaError(.fileWriteUnknown) }
-        if exists && value != nil { try FileManager.default.removeItem(at: file) }
-    }
-
-    static let login = ProviderKeyVault(directory: APIKeyStore.directoryURL, read: { account in
-        var request = query(account)
-        request[kSecReturnData] = true
-        request[kSecMatchLimit] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(request as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        try check(status)
-        guard let bytes = result as? Data, let key = String(data: bytes, encoding: .utf8), !key.isEmpty
-        else { throw CocoaError(.fileReadCorruptFile) }
-        return key
-    }, write: { account, value in
-        let request = query(account)
         guard let value else {
-            let status = SecItemDelete(request as CFDictionary)
-            if status != errSecItemNotFound { try check(status) }
+            if FileManager.default.fileExists(atPath: file.path) {
+                try FileManager.default.removeItem(at: file)
+            }
             return
         }
-        let data = [kSecValueData: Data(value.utf8)]
-        let status = SecItemUpdate(request as CFDictionary, data as CFDictionary)
-        if status == errSecItemNotFound {
-            try check(SecItemAdd(request.merging(data) { _, new in new } as CFDictionary, nil))
-        } else {
-            try check(status)
+        try APIKeyStore.writePrivateFile(value, to: file)
+        guard APIKeyStore.load(from: file) == value else {
+            throw CocoaError(.fileWriteUnknown)
         }
-    })
-
-    private static func query(_ account: String) -> [CFString: Any] {
-        [kSecClass: kSecClassGenericPassword, kSecAttrService: "ComputahLive.provider", kSecAttrAccount: account]
     }
 
-    private static func check(_ status: OSStatus) throws {
-        guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+    static var defaultVault: ProviderKeyVault {
+        ProviderKeyVault(directory: APIKeyStore.directoryURL)
     }
 }
 
 public enum APIKeyStore {
     public static var directoryURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/ComputahLive")
+        let home: URL
+        if let envHome = ProcessInfo.processInfo.environment["HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !envHome.isEmpty {
+            home = URL(fileURLWithPath: envHome, isDirectory: true)
+        } else {
+            home = FileManager.default.homeDirectoryForCurrentUser
+        }
+        return home.appendingPathComponent("Library/Application Support/ComputahLive", isDirectory: true)
     }
 
     public static func fileURL(for provider: ModelProviderKind, directory: URL? = nil) -> URL {
@@ -89,24 +59,64 @@ public enum APIKeyStore {
         }
     }
 
-    /// The saved OpenAI key (or any key at `url`). A file others could read is narrowed back to 0600 first.
+    /// The saved key at `url`. A file others could read is narrowed back to 0600 first.
     static func load(from url: URL) -> String? {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        restrict(url)
+        restrict(url, mode: 0o600)
         guard let key = try? String(contentsOf: url, encoding: .utf8) else { return nil }
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    /// Atomically writes `value` to `url` with 0600 permissions inside a 0700 parent folder.
+    static func writePrivateFile(_ value: String, to url: URL) throws {
+        let fm = FileManager.default
+        let dir = url.deletingLastPathComponent()
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        restrict(dir, mode: 0o700)
+
+        let tmpURL = dir.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        let fd = open(tmpURL.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        var closed = false
+        defer {
+            if !closed { _ = close(fd) }
+            if fm.fileExists(atPath: tmpURL.path) { try? fm.removeItem(at: tmpURL) }
+        }
+        let bytes = Array(value.utf8)
+        var written = 0
+        while written < bytes.count {
+            let n = bytes.withUnsafeBytes { buf in
+                write(fd, buf.baseAddress!.advanced(by: written), bytes.count - written)
+            }
+            if n < 0 {
+                if errno == EINTR { continue }
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+            written += n
+        }
+        guard close(fd) == 0 else {
+            closed = true
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        closed = true
+        guard rename(tmpURL.path, url.path) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        restrict(url, mode: 0o600)
+    }
+
     public static func load(for provider: ModelProviderKind = .openAIResponses) -> String? {
-        try? ProviderKeyVault.login.load(provider)
+        try? ProviderKeyVault.defaultVault.load(provider)
     }
 
     @discardableResult public static func save(_ key: String, for provider: ModelProviderKind) -> Bool {
         guard provider != .offlineRehearsal else { return false }
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            try ProviderKeyVault.login.save(trimmed.isEmpty ? nil : trimmed, for: provider)
+            try ProviderKeyVault.defaultVault.save(trimmed.isEmpty ? nil : trimmed, for: provider)
             return true
         } catch { return false }
     }
@@ -116,10 +126,10 @@ public enum APIKeyStore {
     /// `"provider"` (`ModelProviderKind.rawValue`), `"modelID"`, and `"endpointURL"`.
     public static let didChange = Notification.Name("ComputahLive.apiKeyDidChange")
 
-    private static func restrict(_ url: URL) {
+    private static func restrict(_ url: URL, mode: Int) {
         let perms = (try? FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int) ?? 0
         if perms & 0o077 != 0 {
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            try? FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
         }
     }
 }

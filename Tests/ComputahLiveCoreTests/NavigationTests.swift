@@ -513,4 +513,82 @@ final class NavigationTests: XCTestCase {
             .ambiguous(["Google Chrome", "Google Drive"])
         )
     }
+
+    /// Reproduces the "app in front, window not on screen" failure (e.g. AppleSpacesSwitchOnActivate=0
+    /// or a dropped Space swoosh): activation makes the app frontmost while its window stays off-Space,
+    /// and open must actively surface the off-Space window instead of passively timing out.
+    @MainActor
+    func testAppInFrontWithOffSpaceWindowActivelySurfacesAndSucceeds() async throws {
+        let winState = TestBox<[FakeWin]>([
+            FakeWin(id: 701, pid: 207, title: "Aside — Research", rect: Self.mainBounds,
+                    onScreen: false, offSpace: true)
+        ])
+        let frontPID = TestBox<UInt32?>(207)
+        let surfaceCalls = TestBox<[(UInt32, String?)]>([])
+        let prevSurfacer = Navigation.surfaceOffSpaceWindow
+        Navigation.surfaceOffSpaceWindow = { pid, title in
+            surfaceCalls.mutate { $0.append((pid, title)) }
+            Task {
+                try? await Task.sleep(for: .milliseconds(120))
+                winState.set([
+                    FakeWin(id: 701, pid: 207, title: "Aside — Research", rect: Self.mainBounds,
+                            onScreen: true, offSpace: false, focused: true)
+                ])
+            }
+            return true
+        }
+        defer { Navigation.surfaceOffSpaceWindow = prevSurfacer }
+
+        let d = makeDriver(
+            displays: [displayDict(1, Self.mainBounds, main: true)],
+            windowsProvider: { winState.get() },
+            foregroundError: { _ in ("refused", "covered_target", "already frontmost without on-screen window") }
+        )
+        let (ctrl, adapter, ws) = try await makeLiveController(driver: d)
+        ctrl.frontAppPID = { frontPID.get() }
+        ctrl.systemFocusedPID = { frontPID.get() }
+        ctrl.systemFrontWindow = { pid in
+            winState.get().first { UInt32($0.pid) == pid && $0.onScreen && !$0.offSpace }?.info
+        }
+        // launchApp leaves app frontmost with its window still off-Space (no automatic Space switch).
+        ctrl.launchApp = { _ in 207 }
+        await startTask(ctrl, "Open Aside", on: ws)
+
+        let rec = try await runOpen(ctrl, adapter, ws, app: "Aside")
+        XCTAssertTrue(rec.ok, "front-but-offscreen window must be surfaced; got \(rec.refusalCode ?? "nil"): \(rec.message ?? "")")
+        XCTAssertEqual(ctrl.keyboardTarget?.windowID, 701)
+        let calls = surfaceCalls.get()
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(calls.first?.0, 207)
+        XCTAssertEqual(calls.first?.1, "Aside — Research")
+        await ctrl.stopLiveSession()
+    }
+
+    func testPickWindowMenuItemMatchesExactTruncatedAndFallbackAfterSeparator() {
+        let items = [
+            "Minimize", "Zoom", "", "Bring All to Front", "",
+            "Inbox — Mail", "Project Roadmap: Quarterly… — Docs"
+        ]
+        let enabled = [true, true, false, true, false, true, true]
+
+        // Exact title match
+        XCTAssertEqual(
+            AppLaunch.pickWindowMenuItemIndex(titles: items, preferredTitles: ["Inbox — Mail"], enabledFlags: enabled),
+            5
+        )
+        // Truncated ellipsis match
+        XCTAssertEqual(
+            AppLaunch.pickWindowMenuItemIndex(
+                titles: items,
+                preferredTitles: ["Project Roadmap: Quarterly Release Notes — Docs"],
+                enabledFlags: enabled
+            ),
+            6
+        )
+        // Fallback when off-Space window title is unknown: first enabled item after last separator
+        XCTAssertEqual(
+            AppLaunch.pickWindowMenuItemIndex(titles: items, preferredTitles: [], enabledFlags: enabled),
+            5
+        )
+    }
 }

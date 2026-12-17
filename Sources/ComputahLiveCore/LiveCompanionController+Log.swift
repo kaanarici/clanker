@@ -2,13 +2,52 @@ import Foundation
 
 /// The live log: one line per action in ~/Library/Logs/ComputahLive/live.log, capped in size.
 extension LiveCompanionController {
+    nonisolated private static let appBundleIdentifiers: Set<String> = [
+        "io.github.kaanarici.computah-live",
+    ]
+    nonisolated private static let appExecutableNames: Set<String> = [
+        "ComputahLive",
+        "computah-live",
+    ]
+
+    /// Returns the log destination for the current process, or `nil` for tests, probes, and helper scripts.
+    /// Only the real app writes to `~/Library/Logs/ComputahLive/live.log`; probes may opt into a temp path
+    /// via `COMPUTAH_LIVE_LOG`.
+    nonisolated static func resolveLogURL(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        bundlePath: String = Bundle.main.bundlePath,
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier,
+        executableName: String? = Bundle.main.executableURL?.lastPathComponent,
+        processName: String = ProcessInfo.processInfo.processName,
+        hasXCTestClass: Bool = (NSClassFromString("XCTestCase") != nil),
+        fallbackHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> URL? {
+        if environment["XCTestConfigurationFilePath"] != nil
+            || bundlePath.hasSuffix(".xctest")
+            || hasXCTestClass {
+            return nil
+        }
+        if let override = environment["COMPUTAH_LIVE_LOG"] {
+            let trimmed = override.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed == "/dev/null" { return nil }
+            return URL(fileURLWithPath: trimmed)
+        }
+        let isRealApp = bundleIdentifier.map(appBundleIdentifiers.contains) == true
+            || executableName.map(appExecutableNames.contains) == true
+            || appExecutableNames.contains(processName)
+        guard isRealApp else { return nil }
+        let home: URL
+        if let envHome = environment["HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines), !envHome.isEmpty {
+            home = URL(fileURLWithPath: envHome, isDirectory: true)
+        } else {
+            home = fallbackHomeDirectory
+        }
+        return home.appendingPathComponent("Library/Logs/ComputahLive/live.log")
+    }
+
     /// Appends one line per action to ~/Library/Logs/ComputahLive/live.log (timings and outcomes, never typed text).
     nonisolated static func log(_ line: String) {
-        // Tests never write to the user's log.
-        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
-              !Bundle.main.bundlePath.hasSuffix(".xctest"), NSClassFromString("XCTestCase") == nil else { return }
-        let url = ProcessInfo.processInfo.environment["COMPUTAH_LIVE_LOG"].map(URL.init(fileURLWithPath:))
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/ComputahLive/live.log")
+        guard let url = resolveLogURL() else { return }
         let stamp = ISO8601DateFormatter()
         stamp.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         appendLogLine("\(stamp.string(from: Date())) \(line)\n", to: url)

@@ -439,4 +439,24 @@ extension GlassToolsAndWidgetsTests {
         XCTAssertEqual(ctrl.activeWidgets.map(\.id), ["price"])
         XCTAssertEqual(ctrl.activeWidgets.first?.phase, .ready)
     }
+
+    @MainActor
+    func testHandleServerErrorClearsBuildingWidgets() {
+        let ctrl = LiveCompanionController(deltaIntervalMS: 0)
+        let obs = ctrl.publishFreshFixtureObservation()
+        var p = CommandPayload(points: [CGPoint(x: 0.5, y: 0.5)])
+        p.widgetBlocks = [.text(body: "Loading…", icon: nil)]
+        p.drawingID = "stuck-card"
+        p.widgetTitle = "Summary"
+        let cmd = ActivePreviewCommand(
+            commandID: "w_err", connectionNamespace: 1, sequenceID: 1, kind: .showWidget,
+            sourceObservation: obs, steeringRevision: 0, displayGeneration: 0, startedMonotonicNS: 0,
+            points: p.points, inkKind: nil, inkStyle: InkStyle(), labelText: nil, payload: p
+        )
+        ctrl.previewWidgetBuilding(from: cmd)
+        XCTAssertEqual(ctrl.activeWidgets.filter { $0.phase == .building }.count, 1)
+
+        ctrl.handleServerError(code: "server_error", message: "boom")
+        XCTAssertTrue(ctrl.activeWidgets.filter { $0.phase == .building }.isEmpty, "errored stream must not leave a stuck building widget")
+    }
 }

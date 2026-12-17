@@ -124,6 +124,61 @@ final class ProductionTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path + ".2"), "one backup only")
     }
 
+    func testProbesScriptsAndTestsNeverWriteToUsersLiveLog() {
+        let fakeHome = URL(fileURLWithPath: "/tmp/fake-user-home", isDirectory: true)
+        XCTAssertNil(LiveCompanionController.resolveLogURL(
+            environment: ["HOME": fakeHome.path],
+            bundlePath: "/tmp/computah-live-probe",
+            bundleIdentifier: nil,
+            executableName: "computah-live-probe",
+            processName: "computah-live-probe",
+            hasXCTestClass: false,
+            fallbackHomeDirectory: fakeHome
+        ), "probe must not write to live.log without explicit COMPUTAH_LIVE_LOG")
+
+        XCTAssertNil(LiveCompanionController.resolveLogURL(
+            environment: ["HOME": fakeHome.path],
+            bundlePath: "/tmp/NavRealAppCheck",
+            bundleIdentifier: nil,
+            executableName: "NavRealAppCheck",
+            processName: "NavRealAppCheck",
+            hasXCTestClass: false,
+            fallbackHomeDirectory: fakeHome
+        ), "real-app check scripts must not write to live.log")
+
+        XCTAssertNil(LiveCompanionController.resolveLogURL(
+            environment: ["HOME": fakeHome.path],
+            bundlePath: "/Applications/ComputahLive.app",
+            bundleIdentifier: "io.github.kaanarici.computah-live",
+            executableName: "ComputahLive",
+            processName: "ComputahLive",
+            hasXCTestClass: true,
+            fallbackHomeDirectory: fakeHome
+        ), "XCTest must never write to live.log")
+
+        let probeTempLog = LiveCompanionController.resolveLogURL(
+            environment: ["HOME": fakeHome.path, "COMPUTAH_LIVE_LOG": "/tmp/step-probe.log"],
+            bundlePath: "/tmp/computah-live-probe",
+            bundleIdentifier: nil,
+            executableName: "computah-live-probe",
+            processName: "computah-live-probe",
+            hasXCTestClass: false,
+            fallbackHomeDirectory: fakeHome
+        )
+        XCTAssertEqual(probeTempLog?.path, "/tmp/step-probe.log")
+
+        let bundledAppLog = LiveCompanionController.resolveLogURL(
+            environment: ["HOME": fakeHome.path],
+            bundlePath: "/Applications/ComputahLive.app",
+            bundleIdentifier: "io.github.kaanarici.computah-live",
+            executableName: "ComputahLive",
+            processName: "ComputahLive",
+            hasXCTestClass: false,
+            fallbackHomeDirectory: URL(fileURLWithPath: "/Users/ignored", isDirectory: true)
+        )
+        XCTAssertEqual(bundledAppLog?.path, "/tmp/fake-user-home/Library/Logs/ComputahLive/live.log")
+    }
+
     func testTheKeyFileStaysPrivate() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("key-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }

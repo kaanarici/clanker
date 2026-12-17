@@ -476,8 +476,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("keys-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        var entries = [String: String]()
-        let vault = ProviderKeyVault(directory: dir, read: { entries[$0] }, write: { entries[$0] = $1 })
+        let vault = ProviderKeyVault(directory: dir)
         try vault.save("sk-openai-1111111111111111", for: .openAIResponses)
         try vault.save("sk-ant-22222222222222222", for: .anthropic)
         try vault.save("AIzaSy33333333333333333333", for: .gemini)

@@ -39,6 +39,12 @@ enum Navigation {
         return nil
     }
 
+    /// Surfaces an off-Space or full-screen window when its app is already frontmost without an on-screen window.
+    /// Injectable so unit tests verify the recovery path without touching live macOS windows.
+    @MainActor static var surfaceOffSpaceWindow: (_ pid: UInt32, _ preferredTitle: String?) -> Bool = { pid, title in
+        AppLaunch.surfaceOffSpaceWindow(pid: pid, preferredTitle: title)
+    }
+
     @MainActor static func verify(
         pid: UInt32,
         valid: () -> Bool,
@@ -199,7 +205,13 @@ extension LiveCompanionController {
                     openedWindow = w
                 } else if await raiseViaDriver(w) {
                     guard isCurrent(epoch) else { return }
-                    openedWindow = usableFrontWindow() ?? w
+                    if systemFrontWindow == nil || isFrontmost() {
+                        openedWindow = usableFrontWindow() ?? w
+                    } else {
+                        let settled = await pollForLandedWindow(attempts: 24)
+                        openedWindow = settled.window
+                        if let updated = settled.lastPick { lastPick = updated }
+                    }
                 } else {
                     let result = await pollForLandedWindow(attempts: 60)
                     openedWindow = result.window
@@ -208,10 +220,18 @@ extension LiveCompanionController {
 
             case .offSpace(let w):
                 if isFrontmost() {
-                    // Activation already switched frontmost app; wait for macOS Space / full-screen animation.
-                    let result = await pollForLandedWindow(attempts: 64)
-                    openedWindow = result.window
-                    if let updated = result.lastPick { lastPick = updated }
+                    // Brief wait for an in-flight Space / full-screen animation.
+                    let initial = await pollForLandedWindow(attempts: 10)
+                    openedWindow = initial.window
+                    if let updated = initial.lastPick { lastPick = updated }
+                    // App is in front but its window stayed off screen (e.g. AppleSpacesSwitchOnActivate=0
+                    // or a dropped Space swoosh): actively surface the off-Space window, then wait for it to land.
+                    if openedWindow == nil, isCurrent(epoch) {
+                        _ = Navigation.surfaceOffSpaceWindow(pid, w.title)
+                        let result = await pollForLandedWindow(attempts: 64)
+                        openedWindow = result.window
+                        if let updated = result.lastPick { lastPick = updated }
+                    }
                     if openedWindow == nil, isCurrent(epoch), await raiseViaDriver(w) {
                         if systemFrontWindow == nil {
                             openedWindow = w
@@ -226,15 +246,27 @@ extension LiveCompanionController {
                     if systemFrontWindow == nil {
                         openedWindow = w
                     } else {
-                        let settled = await pollForLandedWindow(attempts: 40)
+                        let settled = await pollForLandedWindow(attempts: 20)
                         openedWindow = settled.window
                         if let updated = settled.lastPick { lastPick = updated }
+                        if openedWindow == nil, isCurrent(epoch), isFrontmost() {
+                            _ = Navigation.surfaceOffSpaceWindow(pid, w.title)
+                            let surfaced = await pollForLandedWindow(attempts: 64)
+                            openedWindow = surfaced.window
+                            if let updated = surfaced.lastPick { lastPick = updated }
+                        }
                     }
                 } else {
                     // Driver foreground failed (e.g. user_active or 200ms Space race); wait for the Space switch.
                     let result = await pollForLandedWindow(attempts: 64)
                     openedWindow = result.window
                     if let updated = result.lastPick { lastPick = updated }
+                    if openedWindow == nil, isCurrent(epoch), isFrontmost() {
+                        _ = Navigation.surfaceOffSpaceWindow(pid, w.title)
+                        let surfaced = await pollForLandedWindow(attempts: 64)
+                        openedWindow = surfaced.window
+                        if let updated = surfaced.lastPick { lastPick = updated }
+                    }
                 }
 
             case .minimized:

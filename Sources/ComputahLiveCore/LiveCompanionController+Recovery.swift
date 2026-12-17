@@ -213,6 +213,7 @@ extension LiveCompanionController {
         } else {
             return
         }
+        activeWidgets.removeAll { $0.phase == .building }
         isSessionRunning = false
         taskLabel = "Stopped"
         refreshUIState()

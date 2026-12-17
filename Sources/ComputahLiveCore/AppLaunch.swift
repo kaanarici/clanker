@@ -4,12 +4,12 @@ import Foundation
 
 /// Launch-time setup shared by the app and the developer probes: the API key, flags, and the live controller.
 public enum AppLaunch {
-    /// Key from --api-key-file (saved to the login Keychain), then OPENAI_API_KEY, then the login Keychain.
+    /// Key from --api-key-file (saved to the private key file), then OPENAI_API_KEY, then the private key file.
     public static func resolveAPIKey(_ args: [String]) -> String? {
         resolveAPIKey(args, for: .openAIResponses)
     }
 
-    /// Key for `provider`: --api-key-file (OpenAI only), then provider env var, then the login Keychain.
+    /// Key for `provider`: --api-key-file (OpenAI only), then provider env var, then the private key file.
     public static func resolveAPIKey(_ args: [String], for provider: ModelProviderKind) -> String? {
         if provider == .openAIResponses, let i = args.firstIndex(of: "--api-key-file"), i + 1 < args.count,
            let fileKey = try? String(contentsOfFile: args[i + 1], encoding: .utf8) {
@@ -498,23 +498,15 @@ public enum AppLaunch {
         let pid = UInt32(app.processIdentifier)
         if app.isHidden { app.unhide() }
 
-        let hadOnScreenWindow = hasOnScreenStandardWindow(pid: pid)
-        if !hadOnScreenWindow {
-            // If all windows of this app are minimized in the Dock, unminimize the frontmost one directly.
-            unminimizeFirstStandardWindow(pid: pid)
-        }
-
-        // Fast in-process raise via Accessibility + AppKit activation.
-        raiseAppViaAccessibility(pid: pid)
-        let activated = app.activate()
-
         func isFrontNow() -> Bool {
             app.isActive || NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
         }
 
+        let hadOnScreenWindow = hasOnScreenStandardWindow(pid: pid)
         if hadOnScreenWindow {
-            // Give WindowServer a short window (~64ms) to finish promoting z-order before falling back
-            // to LaunchServices reopen. Same-Space switches usually land on tick 1-2 (~8-24ms).
+            // Fast in-process raise via Accessibility + AppKit activation for same-Space windows.
+            raiseAppViaAccessibility(pid: pid)
+            let activated = app.activate()
             for attempt in 0..<8 {
                 if isFrontNow() && isTopmostStandardWindowOnOwnDisplay(pid: pid) {
                     return
@@ -524,22 +516,211 @@ public enum AppLaunch {
                 }
                 try? await Task.sleep(for: .milliseconds(8))
             }
+            let isActiveAndRaised = (activated || isFrontNow()) && isFrontNow() && isTopmostStandardWindowOnOwnDisplay(pid: pid)
+            if let bundleURL = app.bundleURL,
+               needsBundleReopen(hasOnScreenStandardWindow: true, isActiveAndRaised: isActiveAndRaised) {
+                let config = NSWorkspace.OpenConfiguration()
+                config.activates = true
+                _ = try? await NSWorkspace.shared.openApplication(at: bundleURL, configuration: config)
+                if hasOnScreenStandardWindow(pid: pid) {
+                    raiseAppViaAccessibility(pid: pid)
+                    for _ in 0..<12 {
+                        if isFrontNow() && isTopmostStandardWindowOnOwnDisplay(pid: pid) { break }
+                        try? await Task.sleep(for: .milliseconds(10))
+                    }
+                }
+            }
+            return
         }
 
-        let isActiveAndRaised = (activated || isFrontNow()) && isFrontNow() && isTopmostStandardWindowOnOwnDisplay(pid: pid)
-        if let bundleURL = app.bundleURL,
-           needsBundleReopen(hasOnScreenStandardWindow: hadOnScreenWindow, isActiveAndRaised: isActiveAndRaised) {
+        // Off-Space, full-screen, minimized, or windowless: deminiaturize first, then ask LaunchServices
+        // to reopen without poisoning frontmost state via app.activate() beforehand.
+        unminimizeFirstStandardWindow(pid: pid)
+        if let bundleURL = app.bundleURL {
             let config = NSWorkspace.OpenConfiguration()
             config.activates = true
             _ = try? await NSWorkspace.shared.openApplication(at: bundleURL, configuration: config)
-            if hasOnScreenStandardWindow(pid: pid) {
-                raiseAppViaAccessibility(pid: pid)
-                for _ in 0..<12 {
-                    if isFrontNow() && isTopmostStandardWindowOnOwnDisplay(pid: pid) { break }
-                    try? await Task.sleep(for: .milliseconds(10))
+        } else {
+            _ = app.activate()
+        }
+
+        for _ in 0..<16 {
+            if hasOnScreenStandardWindow(pid: pid) { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+
+        // App is in front (or activated) but its window stayed off screen (e.g. AppleSpacesSwitchOnActivate=0
+        // or macOS dropped the Space swoosh). Actively surface it via its Window menu, then Dock icon.
+        if !hasOnScreenStandardWindow(pid: pid) {
+            if !isFrontNow() {
+                _ = app.activate()
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            if surfaceOffSpaceWindowViaWindowMenu(pid: pid, preferredTitle: nil) {
+                for _ in 0..<24 {
+                    if hasOnScreenStandardWindow(pid: pid) { break }
+                    try? await Task.sleep(for: .milliseconds(25))
+                }
+            }
+            if !hasOnScreenStandardWindow(pid: pid), pressDockIcon(forPID: pid) {
+                for _ in 0..<28 {
+                    if hasOnScreenStandardWindow(pid: pid) { break }
+                    try? await Task.sleep(for: .milliseconds(25))
                 }
             }
         }
+
+        if hasOnScreenStandardWindow(pid: pid) {
+            raiseAppViaAccessibility(pid: pid)
+            for _ in 0..<12 {
+                if isFrontNow() && isTopmostStandardWindowOnOwnDisplay(pid: pid) { break }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+    }
+
+    /// Pure selection of which item in an app's `Window` menu represents an off-Space window.
+    /// Prefers an exact or truncated ("…") match against `preferredTitles`, falling back to the
+    /// first enabled window entry after the last separator (where macOS lists open windows).
+    static func pickWindowMenuItemIndex(
+        titles: [String],
+        preferredTitles: [String],
+        enabledFlags: [Bool]
+    ) -> Int? {
+        let count = min(titles.count, enabledFlags.count)
+        let normalizedPrefs = preferredTitles
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+        let skipNames: Set<String> = [
+            "bring all to front", "arrange in front", "minimize", "minimize all", "zoom",
+            "fill", "center", "move & resize", "tile window to left of screen", "tile window to right of screen"
+        ]
+
+        func matchesPreferred(_ rawTitle: String) -> Bool {
+            let t = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !t.isEmpty, !skipNames.contains(t) else { return false }
+            for pref in normalizedPrefs {
+                if t == pref || pref.contains(t) || t.contains(pref) { return true }
+                // Handle macOS/browser middle or trailing ellipsis truncation ("Prefix…Suffix" or "Prefix…")
+                if t.contains("…") {
+                    let parts = t.split(separator: "…", omittingEmptySubsequences: true).map(String.init)
+                    if !parts.isEmpty && parts.allSatisfy({ pref.contains($0) }) { return true }
+                }
+            }
+            return false
+        }
+
+        for i in 0..<count where enabledFlags[i] {
+            if matchesPreferred(titles[i]) { return i }
+        }
+        if let lastSep = (0..<count).last(where: { titles[$0].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            for i in (lastSep + 1)..<count where enabledFlags[i] {
+                let t = titles[i].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty && !skipNames.contains(t.lowercased()) {
+                    return i
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Surfaces an off-Space or full-screen window of `pid` even when `AppleSpacesSwitchOnActivate == 0`
+    /// or macOS left the app frontmost without switching Spaces. Tries the app's `Window` menu first
+    /// (targeting `preferredTitle` if given), then falls back to pressing its Dock icon.
+    @MainActor static func surfaceOffSpaceWindow(pid: UInt32, preferredTitle: String? = nil) -> Bool {
+        if surfaceOffSpaceWindowViaWindowMenu(pid: pid, preferredTitle: preferredTitle) {
+            return true
+        }
+        return pressDockIcon(forPID: pid)
+    }
+
+    private static func axCopyAttr(_ el: AXUIElement, _ attr: String) -> CFTypeRef? {
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, attr as CFString, &ref) == .success else { return nil }
+        return ref
+    }
+
+    private static func offSpaceStandardWindowTitles(pid: UInt32) -> [String] {
+        let onList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let onIDs = Set(onList.compactMap { $0[kCGWindowNumber as String] as? Int })
+        let allList = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return allList.compactMap { w in
+            guard (w[kCGWindowOwnerPID as String] as? Int).map({ UInt32($0) == pid }) == true,
+                  let num = w[kCGWindowNumber as String] as? Int, !onIDs.contains(num),
+                  let layer = w[kCGWindowLayer as String] as? Int, layer == 0,
+                  let b = w[kCGWindowBounds as String] as? [String: Double],
+                  (b["Width"] ?? 0) > 90, (b["Height"] ?? 0) > 90,
+                  let name = w[kCGWindowName as String] as? String, !name.isEmpty else { return nil }
+            return name
+        }
+    }
+
+    @MainActor static func surfaceOffSpaceWindowViaWindowMenu(pid: UInt32, preferredTitle: String?) -> Bool {
+        let appAX = AXUIElementCreateApplication(pid_t(pid))
+        AXUIElementSetMessagingTimeout(appAX, 0.35)
+        guard let menuBarRef = axCopyAttr(appAX, kAXMenuBarAttribute),
+              CFGetTypeID(menuBarRef) == AXUIElementGetTypeID(),
+              let barItems = axCopyAttr(menuBarRef as! AXUIElement, kAXChildrenAttribute) as? [AXUIElement] else {
+            return false
+        }
+        var preferred: [String] = []
+        if let t = preferredTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+            preferred.append(t)
+        }
+        preferred.append(contentsOf: offSpaceStandardWindowTitles(pid: pid))
+
+        // Prefer the "Window" menu, falling back to the menu right before "Help" (handles localized UI).
+        var orderedMenus: [AXUIElement] = []
+        if let winMenu = barItems.first(where: { (axCopyAttr($0, kAXTitleAttribute) as? String ?? "").lowercased() == "window" }) {
+            orderedMenus.append(winMenu)
+        }
+        if barItems.count >= 2 {
+            let secondLast = barItems[barItems.count - 2]
+            if !orderedMenus.contains(where: { CFEqual($0, secondLast) }) {
+                orderedMenus.append(secondLast)
+            }
+        }
+        for barItem in orderedMenus {
+            guard let submenus = axCopyAttr(barItem, kAXChildrenAttribute) as? [AXUIElement],
+                  let menu = submenus.first,
+                  let items = axCopyAttr(menu, kAXChildrenAttribute) as? [AXUIElement], !items.isEmpty else {
+                continue
+            }
+            let titles = items.map { (axCopyAttr($0, kAXTitleAttribute) as? String) ?? "" }
+            let enabledFlags = items.map { (axCopyAttr($0, kAXEnabledAttribute) as? NSNumber)?.boolValue ?? true }
+            if let idx = pickWindowMenuItemIndex(titles: titles, preferredTitles: preferred, enabledFlags: enabledFlags) {
+                if AXUIElementPerformAction(items[idx], kAXPressAction as CFString) == .success {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    @MainActor static func pressDockIcon(forPID pid: UInt32) -> Bool {
+        guard let targetApp = NSRunningApplication(processIdentifier: pid_t(pid)),
+              let dock = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.apple.dock" }) else {
+            return false
+        }
+        let targetURL = targetApp.bundleURL?.standardizedFileURL
+        let targetName = targetApp.localizedName ?? ""
+        let dockAX = AXUIElementCreateApplication(dock.processIdentifier)
+        AXUIElementSetMessagingTimeout(dockAX, 0.35)
+        guard let lists = axCopyAttr(dockAX, kAXChildrenAttribute) as? [AXUIElement] else { return false }
+        for list in lists {
+            guard let items = axCopyAttr(list, kAXChildrenAttribute) as? [AXUIElement] else { continue }
+            for item in items {
+                if let targetURL, let urlRef = axCopyAttr(item, kAXURLAttribute) as? URL,
+                   urlRef.standardizedFileURL == targetURL {
+                    return AXUIElementPerformAction(item, kAXPressAction as CFString) == .success
+                }
+                if !targetName.isEmpty, let title = axCopyAttr(item, kAXTitleAttribute) as? String,
+                   title.caseInsensitiveCompare(targetName) == .orderedSame {
+                    return AXUIElementPerformAction(item, kAXPressAction as CFString) == .success
+                }
+            }
+        }
+        return false
     }
 
     /// Sets AXFrontmost on the application and AXRaise on its focused/main/first standard window.

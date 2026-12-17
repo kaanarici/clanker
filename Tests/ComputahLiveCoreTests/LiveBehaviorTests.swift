@@ -271,7 +271,45 @@ final class LiveBehaviorTests: XCTestCase {
         await ctrl.stopLiveSession()
     }
 
-    /// cmd+tab is an ordinary app shortcut now: it goes to the work window in the background, takes no
+    @MainActor
+    func testSpotlightSystemOverlayReceivesTypingWithZeroLeakToUnderlyingWindow() async throws {
+        let wins = [Self.notes, Self.mail]
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins)
+        let (ctrl, adapter, _) = try await live(d)
+        let focus = TestBox<UInt32?>(102)
+        ctrl.frontAppPID = { 102 }
+        ctrl.systemFocusedPID = { focus.get() }
+
+        var overlayCalls: [(pid: UInt32, kind: CommandKind, text: String?, chord: String?)] = []
+        SystemOverlayKeyboard.testOverride = { proposal, pid in
+            overlayCalls.append((pid, proposal.kind, proposal.payload.text, proposal.payload.hotkeyChord))
+            return ComputahActionReceipt(ok: true, commandID: proposal.commandID, toolCallID: proposal.toolCallID,
+                                         method: proposal.kind.rawValue, elapsedMS: 1,
+                                         typedTextCommitted: proposal.payload.text)
+        }
+        defer { SystemOverlayKeyboard.testOverride = nil }
+
+        await startTask(ctrl, "Open Spotlight and search Safari", on: self.socket!)
+        await call(ctrl, adapter, "k_spot", "key", ["keys": "cmd+space"])
+        let driverActsAfterCmdSpace = acts(d).count
+        XCTAssertEqual(driverActsAfterCmdSpace, 1)
+
+        // Spotlight/Siri takes keyboard focus at layer > 0 (absent from layer-0 driver windows).
+        focus.set(769)
+        let rType = try await receipt(ctrl, adapter, "t_spot", "type", ["text": "Safari"])
+        XCTAssertTrue(rType.ok)
+        let rReturn = try await receipt(ctrl, adapter, "k_ret", "key", ["keys": "return"])
+        XCTAssertTrue(rReturn.ok)
+
+        XCTAssertEqual(acts(d).count, driverActsAfterCmdSpace, "zero characters or keys may leak to underlying layer-0 windows")
+        XCTAssertEqual(overlayCalls.count, 2)
+        XCTAssertEqual(overlayCalls[0].pid, 769)
+        XCTAssertEqual(overlayCalls[0].text, "Safari")
+        XCTAssertEqual(overlayCalls[1].pid, 769)
+        XCTAssertEqual(overlayCalls[1].chord, "return")
+        assertCleanLabels()
+        await ctrl.stopLiveSession()
+    }
     /// lock, and keys keep going to the work window afterwards.
     @MainActor
     func testCmdTabIsAnOrdinaryAppShortcut() async throws {
@@ -572,6 +610,49 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertEqual(observes(), o + 2)
         XCTAssertEqual(acts(d).count, n + 2)
         XCTAssertEqual(Set(acts(d).suffix(2).map(\.lease)), ["lease-20"])
+        assertCleanLabels()
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testUserActiveRefusalWaitsForQuietWindowBeforeRetrying() async throws {
+        let idle = TestBox<Double>(0.05)
+        let queue = TestBox<[[String: Any]]>([
+            ["effect": "refused", "code": "user_active", "reason": "human interacted with target"]
+        ])
+        let actTimes = TestBox<[UInt64]>([])
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes]) { _, _ in
+            actTimes.mutate { $0.append(LiveClock.monotonicNanoseconds()) }
+            return queue.mutate { q -> [String: Any]? in q.isEmpty ? nil : q.removeFirst() }
+        }
+        let (ctrl, adapter, _) = try await live(d)
+        ctrl.userIdleSeconds = { idle.get() }
+        await startTask(ctrl, "Click Notes", on: self.socket!)
+
+        // Simulate user touching the mouse for 200ms then stopping (idle rises past quiet window).
+        Task {
+            try? await Task.sleep(for: .milliseconds(220))
+            idle.set(0.8)
+        }
+
+        let r = try await receipt(ctrl, adapter, "c_quiet", "click", Self.norm(400, 350, in: Self.main))
+        XCTAssertTrue(r.ok)
+        let times = actTimes.get()
+        XCTAssertEqual(times.count, 2, "must retry once after quiet window")
+        let gapMS = Double(times[1] - times[0]) / 1_000_000.0
+        XCTAssertGreaterThanOrEqual(gapMS, 180.0, "must wait for user quiet instead of retrying immediately; got \(gapMS)ms")
+
+        // If the user keeps moving the mouse past the max backoff wait, back off without slamming a retry.
+        let prevMax = LiveCompanionController.userActiveMaxWaitSeconds
+        LiveCompanionController.userActiveMaxWaitSeconds = 0.2
+        defer { LiveCompanionController.userActiveMaxWaitSeconds = prevMax }
+        idle.set(0.05)
+        queue.set([["effect": "refused", "code": "user_active", "reason": "human still moving mouse"]])
+        let beforeCount = actTimes.get().count
+        let rBusy = try await receipt(ctrl, adapter, "c_busy", "click", Self.norm(400, 350, in: Self.main))
+        XCTAssertFalse(rBusy.ok)
+        XCTAssertEqual(rBusy.refusalCode, "user_active")
+        XCTAssertEqual(actTimes.get().count, beforeCount + 1, "must not retry while the user is still actively moving the mouse")
         assertCleanLabels()
         await ctrl.stopLiveSession()
     }
