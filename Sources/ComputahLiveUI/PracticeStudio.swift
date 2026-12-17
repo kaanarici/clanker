@@ -2,7 +2,7 @@ import AppKit
 import ComputahLiveCore
 import SwiftUI
 
-// MARK: - Onboarding & Interactive Practice Studio Window
+// MARK: - Interactive Practice Studio Window
 
 @MainActor
 public final class PracticeStudioWindowController {
