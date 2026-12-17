@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import CoreGraphics
 import CoreMedia
@@ -6,7 +7,6 @@ import Foundation
 import ImageIO
 import ScreenCaptureKit
 import ApplicationServices
-import VideoToolbox
 
 // MARK: - Read-Only Permission Preflight (Never mutates or prompts unexpectedly)
 
@@ -156,16 +156,22 @@ public enum FrameChangeDetector {
         let clampedW = max(0.01, min(1.0 - clampedX, normalizedCrop.size.width))
         let clampedH = max(0.01, min(1.0 - clampedY, normalizedCrop.size.height))
 
-        let imgW = CGFloat(cgImage.width)
-        let imgH = CGFloat(cgImage.height)
-        let cropPx = CGRect(
-            x: floor(clampedX * imgW),
-            y: floor(clampedY * imgH),
-            width: max(1, ceil(clampedW * imgW)),
-            height: max(1, ceil(clampedH * imgH))
-        ).intersection(CGRect(x: 0, y: 0, width: imgW, height: imgH))
-
-        guard let cropped = cgImage.cropping(to: cropPx) else { return nil }
+        let cropped: CGImage
+        let isFullFrame = clampedX <= 0.0001 && clampedY <= 0.0001 && clampedW >= 0.9999 && clampedH >= 0.9999
+        if isFullFrame {
+            cropped = cgImage
+        } else {
+            let imgW = CGFloat(cgImage.width)
+            let imgH = CGFloat(cgImage.height)
+            let cropPx = CGRect(
+                x: floor(clampedX * imgW),
+                y: floor(clampedY * imgH),
+                width: max(1, ceil(clampedW * imgW)),
+                height: max(1, ceil(clampedH * imgH))
+            ).intersection(CGRect(x: 0, y: 0, width: imgW, height: imgH))
+            guard let sub = cgImage.cropping(to: cropPx) else { return nil }
+            cropped = sub
+        }
 
         let targetImage: CGImage
         let longest = max(cropped.width, cropped.height)
@@ -203,6 +209,136 @@ public enum FrameChangeDetector {
         return data as Data
     }
 
+    /// Computes a downsampled grayscale luma grid directly from a `32BGRA` `CVPixelBuffer` using
+    /// Accelerate (`vImageScale_ARGB8888`) with zero JPEG decode or `CGImage` conversion.
+    public static func lumaGrid(
+        from pixelBuffer: CVPixelBuffer,
+        columns: Int,
+        rows: Int,
+        normalizedRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+    ) -> [UInt8]? {
+        guard columns > 0, rows > 0 else { return nil }
+        let pixelFormat = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        guard pixelFormat == kCVPixelFormatType_32BGRA else { return nil }
+
+        let lockStatus = CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        guard lockStatus == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+
+        guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        guard width > 0, height > 0 else { return nil }
+
+        let clampedX = max(0.0, min(1.0, normalizedRect.origin.x))
+        let clampedY = max(0.0, min(1.0, normalizedRect.origin.y))
+        let clampedW = max(0.001, min(1.0 - clampedX, normalizedRect.size.width))
+        let clampedH = max(0.001, min(1.0 - clampedY, normalizedRect.size.height))
+
+        let x0 = min(width - 1, max(0, Int(floor(clampedX * Double(width)))))
+        let y0 = min(height - 1, max(0, Int(floor(clampedY * Double(height)))))
+        let cropW = max(1, min(width - x0, Int(ceil(clampedW * Double(width)))))
+        let cropH = max(1, min(height - y0, Int(ceil(clampedH * Double(height)))))
+
+        let srcPtr = baseAddress.advanced(by: y0 * bytesPerRow + x0 * 4)
+        var srcBuffer = vImage_Buffer(
+            data: srcPtr,
+            height: vImagePixelCount(cropH),
+            width: vImagePixelCount(cropW),
+            rowBytes: bytesPerRow
+        )
+
+        let cellCount = columns * rows
+        var scaledBGRA = [UInt8](repeating: 0, count: cellCount * 4)
+        let scaleErr: vImage_Error = scaledBGRA.withUnsafeMutableBytes { dstBytes in
+            guard let dstPtr = dstBytes.baseAddress else { return kvImageNullPointerArgument }
+            var dstBuffer = vImage_Buffer(
+                data: dstPtr,
+                height: vImagePixelCount(rows),
+                width: vImagePixelCount(columns),
+                rowBytes: columns * 4
+            )
+            return vImageScale_ARGB8888(&srcBuffer, &dstBuffer, nil, vImage_Flags(kvImageNoFlags))
+        }
+        guard scaleErr == kvImageNoError else { return nil }
+
+        var luma = [UInt8](repeating: 0, count: cellCount)
+        for i in 0..<cellCount {
+            let off = i * 4
+            let b = Int(scaledBGRA[off])
+            let g = Int(scaledBGRA[off + 1])
+            let r = Int(scaledBGRA[off + 2])
+            luma[i] = UInt8((29 * b + 150 * g + 77 * r + 128) >> 8)
+        }
+        return luma
+    }
+
+    /// Computes a downsampled grayscale luma grid from a `CGImage` (used on one-shot capture fallback).
+    public static func lumaGrid(from cgImage: CGImage, columns: Int, rows: Int) -> [UInt8]? {
+        guard columns > 0, rows > 0 else { return nil }
+        guard let ctx = CGContext(
+            data: nil,
+            width: columns,
+            height: rows,
+            bitsPerComponent: 8,
+            bytesPerRow: columns,
+            space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else { return nil }
+        ctx.interpolationQuality = .medium
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: columns, height: rows))
+        guard let data = ctx.data else { return nil }
+        return Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: columns * rows))
+    }
+
+    /// Copies a `32BGRA` `CVPixelBuffer` into an owned `CGImage` backed by plain memory so the caller
+    /// and snapshot cache never pin `SCStream`'s `IOSurface` pool buffers.
+    public static func copyOwnedCGImage(from pixelBuffer: CVPixelBuffer) -> CGImage? {
+        guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else { return nil }
+        guard CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+
+        guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        guard width > 0, height > 0, bytesPerRow >= width * 4 else { return nil }
+
+        let totalBytes = bytesPerRow * height
+        let copiedData = Data(bytes: baseAddress, count: totalBytes)
+        guard let provider = CGDataProvider(data: copiedData as CFData) else { return nil }
+
+        let colorSpace = CVImageBufferGetColorSpace(pixelBuffer)?.takeUnretainedValue()
+            ?? CGColorSpace(name: CGColorSpace.sRGB)
+            ?? CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        return CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: bytesPerRow,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo,
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: true,
+            intent: .defaultIntent
+        )
+    }
+
+    /// Maximum per-cell absolute luma difference between two equal-sized grids.
+    public static func maxCellDelta(_ a: [UInt8], _ b: [UInt8]) -> Int {
+        guard !a.isEmpty, a.count == b.count else { return 255 }
+        var maxDiff = 0
+        for i in 0..<a.count {
+            let d = abs(Int(a[i]) - Int(b[i]))
+            if d > maxDiff { maxDiff = d }
+        }
+        return maxDiff
+    }
+
     /// Creates a small solid/patterned CGImage in memory for offline crop & JPEG pipeline tests.
     public static func makeSyntheticCGImage(width: Int = 320, height: Int = 200, seed: UInt8 = 42) -> CGImage? {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
@@ -235,6 +371,68 @@ public enum FrameChangeDetector {
 }
 
 // MARK: - Display Screenshots + Controlled Fixture Source
+
+/// Rich display capture payload produced directly from the warm `SCStream`'s `CVPixelBuffer`
+/// (or one-shot fallback) so callers never need to decode JPEG back to `CGImage` or recompute luma grids.
+public struct DisplaySnapshot: @unchecked Sendable {
+    public let jpegData: Data
+    public let cgImage: CGImage
+    public let width: Int
+    public let height: Int
+    public let boundsCG: CGRect
+    public let captureMonotonicNS: UInt64
+    public let lumaGrid32x18: [UInt8]
+    public let lumaGrid16x16: [UInt8]
+
+    public init(
+        jpegData: Data,
+        cgImage: CGImage,
+        width: Int,
+        height: Int,
+        boundsCG: CGRect,
+        captureMonotonicNS: UInt64,
+        lumaGrid32x18: [UInt8],
+        lumaGrid16x16: [UInt8]
+    ) {
+        self.jpegData = jpegData
+        self.cgImage = cgImage
+        self.width = width
+        self.height = height
+        self.boundsCG = boundsCG
+        self.captureMonotonicNS = captureMonotonicNS
+        self.lumaGrid32x18 = lumaGrid32x18
+        self.lumaGrid16x16 = lumaGrid16x16
+    }
+}
+
+/// Pure freshness state machine for `WarmDisplayStream`. Tracks both pixel-producing `.complete`
+/// frames and compositor-unchanged `.idle` confirmations against host-clock PTS timestamps so a
+/// pre-action frame can never satisfy a post-action `minFrameNS`, while static screens resolve
+/// immediately on the first post-`minFrameNS` `.idle` confirmation without spinning to timeout.
+public struct WarmFrameFreshnessState: Equatable, Sendable {
+    public private(set) var hasBuffer: Bool = false
+    public private(set) var frameSequence: UInt64 = 0
+    public private(set) var latestCompleteNS: UInt64 = 0
+    public private(set) var latestConfirmedNS: UInt64 = 0
+
+    public init() {}
+
+    public mutating func recordComplete(ptsNS: UInt64) {
+        hasBuffer = true
+        frameSequence &+= 1
+        if ptsNS > latestCompleteNS { latestCompleteNS = ptsNS }
+        if ptsNS > latestConfirmedNS { latestConfirmedNS = ptsNS }
+    }
+
+    public mutating func recordIdle(ptsNS: UInt64) {
+        guard hasBuffer else { return }
+        if ptsNS > latestConfirmedNS { latestConfirmedNS = ptsNS }
+    }
+
+    public func isSatisfied(minFrameNS: UInt64) -> Bool {
+        hasBuffer && latestConfirmedNS >= minFrameNS
+    }
+}
 
 public enum CapturePipelineState: String, Sendable {
     case idle
@@ -280,8 +478,13 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
     private var onStateChangeCallback: (@Sendable (CapturePipelineState) -> Void)?
     private var warmStream: WarmDisplayStream?
     private var streamIdleTask: Task<Void, Never>?
+    private var streamRelaxTask: Task<Void, Never>?
+    private var _warmStreamStartCount: Int = 0
+    internal var warmStreamStartCount: Int { stateLock.withLock { _warmStreamStartCount } }
     /// Auto-stop the warm display stream after this many seconds of inactivity so idle CPU & capture indicator stay off.
     public var warmStreamIdleTimeoutSec: Double = 15.0
+    /// Lower warm-stream FPS after this many seconds without captures while keeping it warm.
+    public var warmStreamRelaxTimeoutSec: Double = 3.0
 
     public init(sharedApplicationID: String? = nil, excludedApplicationIDs: [String] = []) {
         self.excludedApplicationIDs = excludedApplicationIDs
@@ -293,6 +496,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
     deinit {
         DistributedNotificationCenter.default().removeObserver(self)
         streamIdleTask?.cancel()
+        streamRelaxTask?.cancel()
         warmStream?.stopDetached()
     }
 
@@ -306,21 +510,84 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         stateLock.unlock()
     }
 
-    public func setExcludedWindowNumbers(_ windowNumbers: Set<CGWindowID>) {
-        let changed: Bool = stateLock.withLock {
-            if excludedWindowNumbers == windowNumbers { return false }
-            excludedWindowNumbers = windowNumbers
-            return true
+    /// Pure decision policy for whether changing `excludedWindowNumbers` requires tearing down the warm `SCStream`.
+    /// When app-level exclusion (`excludingApplications: [ownApp]`) is active, own-process overlay/widget/pill
+    /// churn never needs a stream restart unless a window in `keepingOwnWindows` or a foreign process is affected.
+    static func shouldInvalidateWarmStream(
+        usesAppLevelExclusion: Bool,
+        keepingOwnWindows: Set<UInt32>,
+        previousExcluded: Set<CGWindowID>,
+        newExcluded: Set<CGWindowID>,
+        isForeignWindow: (CGWindowID) -> Bool
+    ) -> Bool {
+        guard previousExcluded != newExcluded else { return false }
+        guard usesAppLevelExclusion else { return true }
+        let changed = previousExcluded.symmetricDifference(newExcluded)
+        for wid in changed {
+            if keepingOwnWindows.contains(wid) { return true }
+            if isForeignWindow(wid) { return true }
         }
-        if changed {
-            // Force filter refresh on next capture so newly opened widgets/overlays stay excluded.
-            let stale = stateLock.withLock { () -> WarmDisplayStream? in
-                let s = warmStream
-                warmStream = nil
-                return s
+        return false
+    }
+
+    private static func isForeignWindow(_ windowID: CGWindowID, ownPID: pid_t) -> Bool {
+        guard windowID != 0,
+              let arr = CGWindowListCopyWindowInfo(.optionIncludingWindow, windowID),
+              CFArrayGetCount(arr) > 0 else {
+            return false
+        }
+        let kPID = Unmanaged.passUnretained(kCGWindowOwnerPID).toOpaque()
+        let dict = unsafeBitCast(CFArrayGetValueAtIndex(arr, 0), to: CFDictionary.self)
+        var pid: Int32 = 0
+        if let v = CFDictionaryGetValue(dict, kPID) {
+            CFNumberGetValue(unsafeBitCast(v, to: CFNumber.self), .sInt32Type, &pid)
+        }
+        return pid > 0 && pid != ownPID
+    }
+
+    private static func hasOwnVisibleWindows(ownPID: pid_t) -> Bool {
+        guard let arr = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) else {
+            return false
+        }
+        let kPID = Unmanaged.passUnretained(kCGWindowOwnerPID).toOpaque()
+        let kAlpha = Unmanaged.passUnretained(kCGWindowAlpha).toOpaque()
+        let count = CFArrayGetCount(arr)
+        for i in 0..<count {
+            let dict = unsafeBitCast(CFArrayGetValueAtIndex(arr, i), to: CFDictionary.self)
+            var pid: Int32 = 0
+            if let v = CFDictionaryGetValue(dict, kPID) {
+                CFNumberGetValue(unsafeBitCast(v, to: CFNumber.self), .sInt32Type, &pid)
             }
-            stale?.stopDetached()
+            if pid == ownPID {
+                var alpha: Double = 1.0
+                if let v = CFDictionaryGetValue(dict, kAlpha) {
+                    CFNumberGetValue(unsafeBitCast(v, to: CFNumber.self), .doubleType, &alpha)
+                }
+                if alpha > 0.01 { return true }
+            }
         }
+        return false
+    }
+
+    public func setExcludedWindowNumbers(_ windowNumbers: Set<CGWindowID>) {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let stale: WarmDisplayStream? = stateLock.withLock {
+            let previous = excludedWindowNumbers
+            if previous == windowNumbers { return nil }
+            excludedWindowNumbers = windowNumbers
+            guard let current = warmStream else { return nil }
+            let mustInvalidate = Self.shouldInvalidateWarmStream(
+                usesAppLevelExclusion: current.usesAppLevelExclusion,
+                keepingOwnWindows: current.keepingOwnWindows,
+                previousExcluded: previous,
+                newExcluded: windowNumbers,
+                isForeignWindow: { Self.isForeignWindow($0, ownPID: ownPID) }
+            )
+            if !mustInvalidate { return nil }
+            warmStream = nil
+            return current
+        }
+        stale?.stopDetached()
     }
 
     public var currentExcludedWindowNumbers: Set<CGWindowID> {
@@ -331,11 +598,38 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         !excluded && owner == app && !app.isEmpty && !frame.isEmpty && display.intersects(frame)
     }
 
-    /// Captures a full-display JPEG via a warm per-display `SCStream` (~10–30 ms after first frame) with
-    /// automatic one-shot `SCScreenshotManager` fallback. Every window our process owns (composer,
-    /// overlays, ink, widgets) is left out except `keepingOwnWindows` (practice surfaces).
-    /// When `minFrameNS` is set (e.g. right after an action), waits briefly (up to 70 ms) for a fresh
-    /// post-action frame before encoding.
+    /// Reads the latest warm `CVPixelBuffer` directly as a downsampled luma grid without encoding JPEG.
+    /// Returns `nil` when no warm stream is active for `displayID`.
+    public func latestWarmLumaGrid(
+        displayID: CGDirectDisplayID,
+        columns: Int = 32,
+        rows: Int = 18
+    ) -> (grid: [UInt8], monotonicNS: UInt64, sequence: UInt64)? {
+        guard let stream = stateLock.withLock({ warmStream }),
+              stream.matchesDisplay(displayID) else { return nil }
+        return stream.latestLumaGrid(columns: columns, rows: rows)
+    }
+
+    /// Reads a normalized ROI luma grid directly from the warm `CVPixelBuffer` without encoding JPEG.
+    public func latestWarmROILumaGrid(
+        displayID: CGDirectDisplayID,
+        normalizedRect: CGRect,
+        columns: Int = 16,
+        rows: Int = 16
+    ) -> (grid: [UInt8], monotonicNS: UInt64)? {
+        guard let stream = stateLock.withLock({ warmStream }),
+              stream.matchesDisplay(displayID) else { return nil }
+        return stream.latestROILumaGrid(normalizedRect: normalizedRect, columns: columns, rows: rows)
+    }
+
+    /// Dynamically boosts (60 fps) or relaxes (4 fps) the warm `SCStream` frame rate.
+    public func setActiveFrameRateBoost(_ boosted: Bool) async {
+        guard let stream = stateLock.withLock({ warmStream }) else { return }
+        await stream.setHighFrameRate(boosted)
+    }
+
+    /// Captures a full-display JPEG via a warm per-display `SCStream` with app-level exclusion of our
+    /// own process windows and automatic one-shot `SCScreenshotManager` fallback.
     public func captureDisplaySnapshot(
         displayID: CGDirectDisplayID,
         maxSide: Int = 1280,
@@ -343,28 +637,58 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         minFrameNS: UInt64 = 0,
         quality: Double = 0.72
     ) async throws -> (jpegData: Data, width: Int, height: Int, boundsCG: CGRect) {
+        let snap = try await captureDisplayFrame(
+            displayID: displayID,
+            maxSide: maxSide,
+            keepingOwnWindows: keepingOwnWindows,
+            minFrameNS: minFrameNS,
+            quality: quality
+        )
+        return (snap.jpegData, snap.width, snap.height, snap.boundsCG)
+    }
+
+    /// Captures a full `DisplaySnapshot` (JPEG, `CGImage`, 32×18 and 16×16 luma grids, host timestamp)
+    /// directly from the warm `SCStream`'s `CVPixelBuffer` off the main actor.
+    public func captureDisplayFrame(
+        displayID: CGDirectDisplayID,
+        maxSide: Int = 1280,
+        keepingOwnWindows: Set<UInt32> = [],
+        minFrameNS: UInt64 = 0,
+        quality: Double = 0.72
+    ) async throws -> DisplaySnapshot {
         guard CGPreflightScreenCaptureAccess() else {
             throw NSError(domain: "ScreenCapturePipeline", code: 1, userInfo: [NSLocalizedDescriptionKey: "Screen Recording permission not granted"])
         }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
         let excludedIDs = stateLock.withLock { excludedWindowNumbers }
 
-        // Fast path: reuse warm SCStream for this exact display + exclusion set.
+        // Fast path: reuse warm SCStream for this display when exclusion semantics still match.
         if !restricted, let existing = stateLock.withLock({ warmStream }),
-           existing.matches(displayID: displayID, maxSide: maxSide, excludedIDs: excludedIDs, keepingOwnWindows: keepingOwnWindows) {
-            scheduleWarmStreamIdleStop()
-            if let hit = await existing.latestJPEG(minFrameNS: minFrameNS, waitMS: minFrameNS > 0 ? 70 : 120, maxSide: maxSide, quality: quality) {
+           existing.matches(
+               displayID: displayID,
+               maxSide: maxSide,
+               excludedIDs: excludedIDs,
+               keepingOwnWindows: keepingOwnWindows,
+               hasOwnVisibleWindows: { Self.hasOwnVisibleWindows(ownPID: ownPID) }
+           ) {
+            existing.boostFrameRateIfNeeded()
+            scheduleWarmStreamTimers()
+            if let hit = await existing.latestSnapshot(minFrameNS: minFrameNS, waitMS: minFrameNS > 0 ? 70 : 120, maxSide: maxSide, quality: quality) {
                 return hit
             }
         }
 
-        // Start (or switch) a warm SCStream for this display so subsequent steps take ~15 ms instead of ~230 ms.
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        // Start (or switch) a warm SCStream for this display using application-level exclusion whenever possible.
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: restricted)
         guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
             throw NSError(domain: "ScreenCapturePipeline", code: 2, userInfo: [NSLocalizedDescriptionKey: "Display \(displayID) not found"])
         }
         let filter: SCContentFilter
         var sharedWindowIDs = Set<CGWindowID>()
         var group = CGRect.null
+        var usesAppLevelExclusion = false
+        let effectiveKeptOwn = keepingOwnWindows.subtracting(excludedIDs)
+
         if restricted {
             let visible = Self.visibleWindows()
             // Freeze a positive list for this one shot. Windows created later and
@@ -372,7 +696,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
             let included = content.windows.filter { window in
                 guard window.isOnScreen, visible.contains(window.windowID), let owner = window.owningApplication,
                       !owner.bundleIdentifier.isEmpty, !excludes(owner.bundleIdentifier),
-                      owner.processID != ProcessInfo.processInfo.processIdentifier || keepingOwnWindows.contains(window.windowID)
+                      owner.processID != ownPID || keepingOwnWindows.contains(window.windowID)
                 else { return false }
                 return Self.includes(owner.bundleIdentifier, in: sharedApplicationID ?? owner.bundleIdentifier,
                                      frame: window.frame, display: display.frame,
@@ -384,12 +708,23 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
             filter = SCContentFilter(display: display, including: included)
             filter.includeMenuBar = false
         } else {
-            let ownPID = ProcessInfo.processInfo.processIdentifier
-            let excluded = content.windows.filter {
-                excludedIDs.contains($0.windowID)
-                    || ($0.owningApplication?.processID == ownPID && !keepingOwnWindows.contains($0.windowID))
+            let foreignExcluded = content.windows.filter {
+                excludedIDs.contains($0.windowID) && $0.owningApplication?.processID != ownPID
             }
-            filter = SCContentFilter(display: display, excludingWindows: excluded)
+            if let ownApp = content.applications.first(where: { $0.processID == ownPID }),
+               foreignExcluded.isEmpty {
+                let excepted = content.windows.filter {
+                    $0.owningApplication?.processID == ownPID && effectiveKeptOwn.contains($0.windowID)
+                }
+                filter = SCContentFilter(display: display, excludingApplications: [ownApp], exceptingWindows: excepted)
+                usesAppLevelExclusion = true
+            } else {
+                let excluded = content.windows.filter {
+                    excludedIDs.contains($0.windowID)
+                        || ($0.owningApplication?.processID == ownPID && !keepingOwnWindows.contains($0.windowID))
+                }
+                filter = SCContentFilter(display: display, excludingWindows: excluded)
+            }
         }
         let bounds = display.frame
         let scale = min(1.0, CGFloat(maxSide) / max(1.0, max(bounds.width, bounds.height)))
@@ -404,21 +739,24 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
             maxSide: maxSide,
             excludedIDs: excludedIDs,
             keepingOwnWindows: keepingOwnWindows,
+            effectiveKeptOwn: effectiveKeptOwn,
+            usesAppLevelExclusion: usesAppLevelExclusion,
             filter: filter
         ) {
             let old = stateLock.withLock { () -> WarmDisplayStream? in
                 let prev = warmStream
                 warmStream = started
+                _warmStreamStartCount += 1
                 return prev
             }
             old?.stopDetached()
-            scheduleWarmStreamIdleStop()
-            if let hit = await started.latestJPEG(minFrameNS: minFrameNS, waitMS: 220, maxSide: maxSide, quality: quality) {
+            scheduleWarmStreamTimers()
+            if let hit = await started.latestSnapshot(minFrameNS: minFrameNS, waitMS: 220, maxSide: maxSide, quality: quality) {
                 return hit
             }
         }
 
-        // Reliable one-shot fallback if stream startup didn't yield a frame yet.
+        // Reliable one-shot fallback if stream startup didn't yield a frame yet or restricted mode is active.
         let cfg = SCStreamConfiguration()
         if restricted {
             cfg.includeChildWindows = false
@@ -430,6 +768,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         cfg.showsCursor = false
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
         var cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+        let capturedNS = LiveClock.monotonicNanoseconds()
         if restricted {
             guard sharedWindowIDs.isSubset(of: Self.visibleWindows()),
                   currentExcludedWindowNumbers.isDisjoint(with: sharedWindowIDs) else { throw CocoaError(.fileNoSuchFile) }
@@ -449,34 +788,57 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         guard let jpeg = FrameChangeDetector.encodeJPEG(cgImage: cgImage, maxSide: maxSide, quality: quality) else {
             throw NSError(domain: "ScreenCapturePipeline", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to encode display screenshot"])
         }
-        return (jpeg, cgImage.width, cgImage.height, bounds)
+        let luma32x18 = FrameChangeDetector.lumaGrid(from: cgImage, columns: 32, rows: 18) ?? []
+        let luma16x16 = FrameChangeDetector.lumaGrid(from: cgImage, columns: 16, rows: 16) ?? []
+        return DisplaySnapshot(
+            jpegData: jpeg,
+            cgImage: cgImage,
+            width: cgImage.width,
+            height: cgImage.height,
+            boundsCG: bounds,
+            captureMonotonicNS: capturedNS,
+            lumaGrid32x18: luma32x18,
+            lumaGrid16x16: luma16x16
+        )
     }
 
-    private func scheduleWarmStreamIdleStop() {
+    private func scheduleWarmStreamTimers() {
         let timeoutSec = warmStreamIdleTimeoutSec
-        let nextTask = Task { [weak self] in
+        let relaxSec = warmStreamRelaxTimeoutSec
+        let nextIdleTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(max(1.0, timeoutSec) * 1_000_000_000))
             guard !Task.isCancelled, let self else { return }
             await self.stopWarmStream()
         }
-        let old = stateLock.withLock { () -> Task<Void, Never>? in
-            let prev = streamIdleTask
-            streamIdleTask = nextTask
-            return prev
+        let nextRelaxTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(0.5, relaxSec) * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            await self.setActiveFrameRateBoost(false)
         }
-        old?.cancel()
+        let (oldIdle, oldRelax) = stateLock.withLock { () -> (Task<Void, Never>?, Task<Void, Never>?) in
+            let prevIdle = streamIdleTask
+            let prevRelax = streamRelaxTask
+            streamIdleTask = nextIdleTask
+            streamRelaxTask = nextRelaxTask
+            return (prevIdle, prevRelax)
+        }
+        oldIdle?.cancel()
+        oldRelax?.cancel()
     }
 
     /// Stops any warm `SCStream` immediately (called on Stop, idle timeout, or screen lock).
     public func stopWarmStream() async {
-        let (stream, timer) = stateLock.withLock { () -> (WarmDisplayStream?, Task<Void, Never>?) in
+        let (stream, idleTimer, relaxTimer) = stateLock.withLock { () -> (WarmDisplayStream?, Task<Void, Never>?, Task<Void, Never>?) in
             let s = warmStream
-            let t = streamIdleTask
+            let t1 = streamIdleTask
+            let t2 = streamRelaxTask
             warmStream = nil
             streamIdleTask = nil
-            return (s, t)
+            streamRelaxTask = nil
+            return (s, t1, t2)
         }
-        timer?.cancel()
+        idleTimer?.cancel()
+        relaxTimer?.cancel()
         await stream?.stop()
     }
 
@@ -547,36 +909,76 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
     }
 }
 
-/// Holds one active 30 fps `SCStream` for a single display, keeping only the latest `CVPixelBuffer`
-/// in memory and encoding JPEG lazily on demand (~10–20 ms instead of ~230 ms cold one-shot capture).
-private final class WarmDisplayStream: NSObject, SCStreamOutput, @unchecked Sendable {
+/// Holds one persistent `SCStream` for a single display with app-level exclusion of our own windows,
+/// zero-copy `CVPixelBuffer` retention, host-clock PTS freshness tracking (including `.idle` confirmations),
+/// instant continuation wakeup, and lazy JPEG + `CGImage` + Accelerate luma materialization.
+private final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    private struct FrameWaiter {
+        let minFrameNS: UInt64
+        let continuation: CheckedContinuation<Void, Never>
+    }
+
+    private struct CachedEncodedSnapshot {
+        let sequence: UInt64
+        let maxSide: Int
+        let quality: Double
+        let snapshot: DisplaySnapshot
+    }
+
     private let lock = NSLock()
     private let displayID: CGDirectDisplayID
     private let boundsCG: CGRect
+    private let width: Int
+    private let height: Int
     private let maxSide: Int
     private let excludedIDs: Set<CGWindowID>
-    private let keepingOwnWindows: Set<UInt32>
-    private let stream: SCStream
+    let keepingOwnWindows: Set<UInt32>
+    private let effectiveKeptOwn: Set<UInt32>
+    let usesAppLevelExclusion: Bool
+    private var stream: SCStream?
     private let queue = DispatchQueue(label: "computah-live.sck.warm", qos: .userInteractive)
     private var latestBuffer: CVPixelBuffer?
-    private var latestNS: UInt64 = 0
+    private var freshness = WarmFrameFreshnessState()
+    private var cachedEncoded: CachedEncodedSnapshot?
+    private var highFrameRate: Bool = true
+    private var nextWaiterID: UInt64 = 1
+    private var waiters: [UInt64: FrameWaiter] = [:]
     private var stopped = false
 
     private init(
         displayID: CGDirectDisplayID,
         boundsCG: CGRect,
+        width: Int,
+        height: Int,
         maxSide: Int,
         excludedIDs: Set<CGWindowID>,
         keepingOwnWindows: Set<UInt32>,
-        stream: SCStream
+        effectiveKeptOwn: Set<UInt32>,
+        usesAppLevelExclusion: Bool
     ) {
         self.displayID = displayID
         self.boundsCG = boundsCG
+        self.width = width
+        self.height = height
         self.maxSide = maxSide
         self.excludedIDs = excludedIDs
         self.keepingOwnWindows = keepingOwnWindows
-        self.stream = stream
+        self.effectiveKeptOwn = effectiveKeptOwn
+        self.usesAppLevelExclusion = usesAppLevelExclusion
         super.init()
+    }
+
+    private static func makeConfiguration(width: Int, height: Int, highFrameRate: Bool) -> SCStreamConfiguration {
+        let cfg = SCStreamConfiguration()
+        cfg.width = width
+        cfg.height = height
+        cfg.showsCursor = false
+        cfg.pixelFormat = kCVPixelFormatType_32BGRA
+        cfg.minimumFrameInterval = highFrameRate
+            ? CMTime(value: 1, timescale: 60)
+            : CMTime(value: 1, timescale: 4)
+        cfg.queueDepth = 4
+        return cfg
     }
 
     static func start(
@@ -587,87 +989,274 @@ private final class WarmDisplayStream: NSObject, SCStreamOutput, @unchecked Send
         maxSide: Int,
         excludedIDs: Set<CGWindowID>,
         keepingOwnWindows: Set<UInt32>,
+        effectiveKeptOwn: Set<UInt32>,
+        usesAppLevelExclusion: Bool,
         filter: SCContentFilter
     ) async throws -> WarmDisplayStream {
-        let cfg = SCStreamConfiguration()
-        cfg.width = width
-        cfg.height = height
-        cfg.showsCursor = false
-        cfg.pixelFormat = kCVPixelFormatType_32BGRA
-        cfg.minimumFrameInterval = CMTime(value: 1, timescale: 30)
-        cfg.queueDepth = 2
-
-        let stream = SCStream(filter: filter, configuration: cfg, delegate: nil)
+        let cfg = makeConfiguration(width: width, height: height, highFrameRate: true)
         let holder = WarmDisplayStream(
             displayID: displayID,
             boundsCG: boundsCG,
+            width: width,
+            height: height,
             maxSide: maxSide,
             excludedIDs: excludedIDs,
             keepingOwnWindows: keepingOwnWindows,
-            stream: stream
+            effectiveKeptOwn: effectiveKeptOwn,
+            usesAppLevelExclusion: usesAppLevelExclusion
         )
+        let stream = SCStream(filter: filter, configuration: cfg, delegate: holder)
+        holder.stream = stream
         try stream.addStreamOutput(holder, type: .screen, sampleHandlerQueue: holder.queue)
         try await stream.startCapture()
         return holder
     }
 
-    func matches(displayID: CGDirectDisplayID, maxSide: Int, excludedIDs: Set<CGWindowID>, keepingOwnWindows: Set<UInt32>) -> Bool {
-        lock.withLock { !stopped }
-            && self.displayID == displayID
-            && self.maxSide == maxSide
-            && self.excludedIDs == excludedIDs
-            && self.keepingOwnWindows == keepingOwnWindows
+    func matchesDisplay(_ displayID: CGDirectDisplayID) -> Bool {
+        lock.withLock { !stopped } && self.displayID == displayID
+    }
+
+    func matches(
+        displayID: CGDirectDisplayID,
+        maxSide: Int,
+        excludedIDs: Set<CGWindowID>,
+        keepingOwnWindows: Set<UInt32>,
+        hasOwnVisibleWindows: () -> Bool
+    ) -> Bool {
+        guard lock.withLock({ !stopped }),
+              self.displayID == displayID,
+              self.maxSide == maxSide,
+              self.keepingOwnWindows == keepingOwnWindows else {
+            return false
+        }
+        if usesAppLevelExclusion {
+            return self.effectiveKeptOwn == keepingOwnWindows.subtracting(excludedIDs)
+        }
+        if self.excludedIDs != excludedIDs { return false }
+        // If stream started when our process had zero windows, upgrade once to app-level exclusion
+        // the moment any own-process window appears on screen.
+        return !hasOwnVisibleWindows()
+    }
+
+    func setHighFrameRate(_ boosted: Bool) async {
+        let (targetStream, shouldUpdate) = lock.withLock { () -> (SCStream?, Bool) in
+            guard !stopped, highFrameRate != boosted else { return (nil, false) }
+            highFrameRate = boosted
+            return (stream, true)
+        }
+        guard shouldUpdate, let targetStream else { return }
+        let cfg = Self.makeConfiguration(width: width, height: height, highFrameRate: boosted)
+        try? await targetStream.updateConfiguration(cfg)
+    }
+
+    func boostFrameRateIfNeeded() {
+        let needsBoost = lock.withLock { !stopped && !highFrameRate }
+        guard needsBoost else { return }
+        Task { [weak self] in
+            await self?.setHighFrameRate(true)
+        }
+    }
+
+    private static func sampleTimestampNS(_ sampleBuffer: CMSampleBuffer, fallbackNow now: UInt64) -> UInt64 {
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        guard pts.isValid, pts.isNumeric else { return now }
+        let scaled = CMTimeConvertScale(pts, timescale: 1_000_000_000, method: .default)
+        guard scaled.isValid, scaled.value > 0 else { return now }
+        let ptsNS = UInt64(scaled.value)
+        let diff = ptsNS > now ? ptsNS - now : now - ptsNS
+        guard diff < 5_000_000_000 else { return now }
+        return min(ptsNS, now)
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        let toWake: [CheckedContinuation<Void, Never>] = lock.withLock {
+            stopped = true
+            let list = waiters.values.map(\.continuation)
+            waiters.removeAll()
+            return list
+        }
+        for cont in toWake { cont.resume() }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, sampleBuffer.isValid else { return }
+        let status: SCFrameStatus
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
            let rawStatus = attachments.first?[.status] as? Int,
-           let status = SCFrameStatus(rawValue: rawStatus),
-           status != .complete {
-            return
+           let parsed = SCFrameStatus(rawValue: rawStatus) {
+            status = parsed
+        } else {
+            status = .complete
         }
-        guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+
         let now = LiveClock.monotonicNanoseconds()
+        let ptsNS = Self.sampleTimestampNS(sampleBuffer, fallbackNow: now)
+
+        switch status {
+        case .complete:
+            guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+            let toWake: [CheckedContinuation<Void, Never>] = lock.withLock {
+                guard !stopped else { return [] }
+                latestBuffer = pb
+                cachedEncoded = nil
+                freshness.recordComplete(ptsNS: ptsNS)
+                return popSatisfiedWaitersLocked()
+            }
+            for cont in toWake { cont.resume() }
+
+        case .idle:
+            let toWake: [CheckedContinuation<Void, Never>] = lock.withLock {
+                guard !stopped else { return [] }
+                freshness.recordIdle(ptsNS: ptsNS)
+                return popSatisfiedWaitersLocked()
+            }
+            for cont in toWake { cont.resume() }
+
+        case .stopped:
+            let toWake: [CheckedContinuation<Void, Never>] = lock.withLock {
+                stopped = true
+                let list = waiters.values.map(\.continuation)
+                waiters.removeAll()
+                return list
+            }
+            for cont in toWake { cont.resume() }
+
+        default:
+            break
+        }
+    }
+
+    private func popSatisfiedWaitersLocked() -> [CheckedContinuation<Void, Never>] {
+        guard !waiters.isEmpty else { return [] }
+        var readyIDs: [UInt64] = []
+        for (id, waiter) in waiters where freshness.isSatisfied(minFrameNS: waiter.minFrameNS) {
+            readyIDs.append(id)
+        }
+        return readyIDs.compactMap { waiters.removeValue(forKey: $0)?.continuation }
+    }
+
+    private func waitForFreshness(minFrameNS: UInt64, waitMS: Int) async {
+        let alreadyReady = lock.withLock { stopped || freshness.isSatisfied(minFrameNS: minFrameNS) }
+        if alreadyReady || waitMS <= 0 { return }
+
+        let waiterID: UInt64 = lock.withLock {
+            let id = nextWaiterID
+            nextWaiterID += 1
+            return id
+        }
+
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                let shouldResumeImmediately: Bool = lock.withLock {
+                    if stopped || freshness.isSatisfied(minFrameNS: minFrameNS) || Task.isCancelled {
+                        return true
+                    }
+                    waiters[waiterID] = FrameWaiter(minFrameNS: minFrameNS, continuation: cont)
+                    return false
+                }
+                if shouldResumeImmediately {
+                    cont.resume()
+                    return
+                }
+                DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + .milliseconds(waitMS)) { [weak self] in
+                    guard let self else { return }
+                    let timedOut = self.lock.withLock { self.waiters.removeValue(forKey: waiterID)?.continuation }
+                    timedOut?.resume()
+                }
+            }
+        } onCancel: { [weak self] in
+            guard let self else { return }
+            let cancelled = self.lock.withLock { self.waiters.removeValue(forKey: waiterID)?.continuation }
+            cancelled?.resume()
+        }
+    }
+
+    func latestLumaGrid(columns: Int, rows: Int) -> (grid: [UInt8], monotonicNS: UInt64, sequence: UInt64)? {
+        let state = lock.withLock { (latestBuffer, freshness.latestConfirmedNS, freshness.frameSequence) }
+        guard let pb = state.0,
+              let grid = FrameChangeDetector.lumaGrid(from: pb, columns: columns, rows: rows) else {
+            return nil
+        }
+        return (grid, state.1, state.2)
+    }
+
+    func latestROILumaGrid(normalizedRect: CGRect, columns: Int, rows: Int) -> (grid: [UInt8], monotonicNS: UInt64)? {
+        let state = lock.withLock { (latestBuffer, freshness.latestConfirmedNS) }
+        guard let pb = state.0,
+              let grid = FrameChangeDetector.lumaGrid(from: pb, columns: columns, rows: rows, normalizedRect: normalizedRect) else {
+            return nil
+        }
+        return (grid, state.1)
+    }
+
+    func latestSnapshot(minFrameNS: UInt64, waitMS: Int, maxSide: Int, quality: Double) async -> DisplaySnapshot? {
+        await waitForFreshness(minFrameNS: minFrameNS, waitMS: waitMS)
+
+        let (pb, seq, confirmedNS, cached) = lock.withLock {
+            (latestBuffer, freshness.frameSequence, freshness.latestConfirmedNS, cachedEncoded)
+        }
+        guard let pb else { return nil }
+
+        if let cached,
+           cached.sequence == seq,
+           cached.maxSide == maxSide,
+           abs(cached.quality - quality) < 0.0001 {
+            let s = cached.snapshot
+            return DisplaySnapshot(
+                jpegData: s.jpegData,
+                cgImage: s.cgImage,
+                width: s.width,
+                height: s.height,
+                boundsCG: s.boundsCG,
+                captureMonotonicNS: confirmedNS,
+                lumaGrid32x18: s.lumaGrid32x18,
+                lumaGrid16x16: s.lumaGrid16x16
+            )
+        }
+
+        guard let encoded = encode(pb, captureNS: confirmedNS, maxSide: maxSide, quality: quality) else {
+            return nil
+        }
         lock.withLock {
-            latestBuffer = pb
-            latestNS = now
+            if !stopped && freshness.frameSequence == seq {
+                cachedEncoded = CachedEncodedSnapshot(sequence: seq, maxSide: maxSide, quality: quality, snapshot: encoded)
+            }
         }
+        return encoded
     }
 
-    func latestJPEG(minFrameNS: UInt64, waitMS: Int, maxSide: Int, quality: Double) async -> (jpegData: Data, width: Int, height: Int, boundsCG: CGRect)? {
-        let deadline = LiveClock.monotonicNanoseconds() + UInt64(max(0, waitMS)) * 1_000_000
-        while true {
-            let (pb, ts) = lock.withLock { (latestBuffer, latestNS) }
-            if let pb, ts >= minFrameNS {
-                return encode(pb, maxSide: maxSide, quality: quality)
-            }
-            if LiveClock.monotonicNanoseconds() >= deadline {
-                if let pb { return encode(pb, maxSide: maxSide, quality: quality) }
-                return nil
-            }
-            try? await Task.sleep(nanoseconds: 4_000_000)
-        }
-    }
-
-    private func encode(_ pb: CVPixelBuffer, maxSide: Int, quality: Double) -> (jpegData: Data, width: Int, height: Int, boundsCG: CGRect)? {
-        var cgImg: CGImage?
-        let status = VTCreateCGImageFromCVPixelBuffer(pb, options: nil, imageOut: &cgImg)
-        guard status == noErr, let cgImage = cgImg,
+    private func encode(_ pb: CVPixelBuffer, captureNS: UInt64, maxSide: Int, quality: Double) -> DisplaySnapshot? {
+        guard let cgImage = FrameChangeDetector.copyOwnedCGImage(from: pb),
               let jpeg = FrameChangeDetector.encodeJPEG(cgImage: cgImage, maxSide: maxSide, quality: quality)
         else { return nil }
-        return (jpeg, cgImage.width, cgImage.height, boundsCG)
+        let luma32x18 = FrameChangeDetector.lumaGrid(from: pb, columns: 32, rows: 18) ?? []
+        let luma16x16 = FrameChangeDetector.lumaGrid(from: pb, columns: 16, rows: 16) ?? []
+        return DisplaySnapshot(
+            jpegData: jpeg,
+            cgImage: cgImage,
+            width: cgImage.width,
+            height: cgImage.height,
+            boundsCG: boundsCG,
+            captureMonotonicNS: captureNS,
+            lumaGrid32x18: luma32x18,
+            lumaGrid16x16: luma16x16
+        )
     }
 
     func stop() async {
-        let shouldStop = lock.withLock { () -> Bool in
-            if stopped { return false }
+        let (targetStream, toWake) = lock.withLock { () -> (SCStream?, [CheckedContinuation<Void, Never>]) in
+            if stopped { return (nil, []) }
             stopped = true
             latestBuffer = nil
-            return true
+            cachedEncoded = nil
+            let s = stream
+            stream = nil
+            let list = waiters.values.map(\.continuation)
+            waiters.removeAll()
+            return (s, list)
         }
-        guard shouldStop else { return }
-        try? await stream.stopCapture()
+        for cont in toWake { cont.resume() }
+        try? await targetStream?.stopCapture()
     }
 
     func stopDetached() {

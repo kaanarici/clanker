@@ -1,5 +1,191 @@
+import AppKit
 import CoreGraphics
 import Foundation
+
+// MARK: - WindowServer Live-State Fingerprint & Display Reconfig Registry
+
+public struct WindowServerWindowRecord: Equatable, Sendable {
+    public let windowID: UInt64
+    public let pid: UInt32
+    public let layer: Int32
+    public let onScreen: Bool
+    public let alpha: Double
+    public let bounds: CGRect
+    public let title: String
+
+    public init(
+        windowID: UInt64,
+        pid: UInt32,
+        layer: Int32,
+        onScreen: Bool,
+        alpha: Double,
+        bounds: CGRect,
+        title: String
+    ) {
+        self.windowID = windowID
+        self.pid = pid
+        self.layer = layer
+        self.onScreen = onScreen
+        self.alpha = alpha
+        self.bounds = bounds
+        self.title = title
+    }
+}
+
+/// Fast (~1-2 ms) WindowServer state fingerprint covering every standard/panel window (`layer 0...20`)
+/// across Spaces, so closed, moved, resized, opened, reordered, or retitled windows never hit a stale cache.
+public enum WindowServerStateFingerprint {
+    private static let fnvOffset: UInt64 = 14_695_981_039_346_656_037
+    private static let fnvPrime: UInt64 = 1_099_511_628_211
+
+    @inline(__always)
+    private static func mix(_ h: inout UInt64, _ value: UInt64) {
+        h ^= value
+        h &*= fnvPrime
+    }
+
+    public static func compute(records: [WindowServerWindowRecord], frontmostPID: UInt32?) -> UInt64 {
+        var h = fnvOffset
+        mix(&h, UInt64(frontmostPID ?? 0))
+        mix(&h, UInt64(records.count))
+        for r in records {
+            if r.layer < 0 || r.layer > 20 { continue }
+            mix(&h, r.windowID)
+            mix(&h, UInt64(r.pid))
+            mix(&h, UInt64(UInt32(bitPattern: r.layer)))
+            mix(&h, r.onScreen ? 1 : 0)
+            mix(&h, UInt64(bitPattern: Int64((r.alpha * 1000.0).rounded())))
+            mix(&h, Double(r.bounds.origin.x).bitPattern)
+            mix(&h, Double(r.bounds.origin.y).bitPattern)
+            mix(&h, Double(r.bounds.size.width).bitPattern)
+            mix(&h, Double(r.bounds.size.height).bitPattern)
+            mix(&h, UInt64(r.title.utf16.count))
+            for unit in r.title.utf16.prefix(128) {
+                mix(&h, UInt64(unit))
+            }
+        }
+        return h
+    }
+
+    public static func liveFingerprint() -> UInt64? {
+        guard let arr = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) else {
+            return nil
+        }
+        let kNum = Unmanaged.passUnretained(kCGWindowNumber).toOpaque()
+        let kPID = Unmanaged.passUnretained(kCGWindowOwnerPID).toOpaque()
+        let kLayer = Unmanaged.passUnretained(kCGWindowLayer).toOpaque()
+        let kOnScreen = Unmanaged.passUnretained(kCGWindowIsOnscreen).toOpaque()
+        let kAlpha = Unmanaged.passUnretained(kCGWindowAlpha).toOpaque()
+        let kBounds = Unmanaged.passUnretained(kCGWindowBounds).toOpaque()
+        let kName = Unmanaged.passUnretained(kCGWindowName).toOpaque()
+
+        var h = fnvOffset
+        let frontPID = NSWorkspace.shared.frontmostApplication.map { UInt32(max(0, $0.processIdentifier)) } ?? 0
+        mix(&h, UInt64(frontPID))
+
+        let count = CFArrayGetCount(arr)
+        var includedCount: UInt64 = 0
+        var titleBuf = [UniChar](repeating: 0, count: 128)
+
+        for i in 0..<count {
+            let dict = unsafeBitCast(CFArrayGetValueAtIndex(arr, i), to: CFDictionary.self)
+            var layer: Int32 = -1
+            if let v = CFDictionaryGetValue(dict, kLayer) {
+                CFNumberGetValue(unsafeBitCast(v, to: CFNumber.self), .sInt32Type, &layer)
+            }
+            if layer < 0 || layer > 20 { continue }
+            includedCount += 1
+
+            var wid: Int64 = 0
+            if let v = CFDictionaryGetValue(dict, kNum) {
+                CFNumberGetValue(unsafeBitCast(v, to: CFNumber.self), .sInt64Type, &wid)
+            }
+            var pid: Int32 = 0
+            if let v = CFDictionaryGetValue(dict, kPID) {
+                CFNumberGetValue(unsafeBitCast(v, to: CFNumber.self), .sInt32Type, &pid)
+            }
+            let onScreen: UInt64 = (CFDictionaryGetValue(dict, kOnScreen).map {
+                CFBooleanGetValue(unsafeBitCast($0, to: CFBoolean.self))
+            } ?? false) ? 1 : 0
+            var alpha: Double = 1.0
+            if let v = CFDictionaryGetValue(dict, kAlpha) {
+                CFNumberGetValue(unsafeBitCast(v, to: CFNumber.self), .doubleType, &alpha)
+            }
+
+            mix(&h, UInt64(bitPattern: wid))
+            mix(&h, UInt64(UInt32(bitPattern: pid)))
+            mix(&h, UInt64(UInt32(bitPattern: layer)))
+            mix(&h, onScreen)
+            mix(&h, UInt64(bitPattern: Int64((alpha * 1000.0).rounded())))
+
+            if let v = CFDictionaryGetValue(dict, kBounds) {
+                var rect = CGRect.zero
+                if CGRectMakeWithDictionaryRepresentation(unsafeBitCast(v, to: CFDictionary.self), &rect) {
+                    mix(&h, Double(rect.origin.x).bitPattern)
+                    mix(&h, Double(rect.origin.y).bitPattern)
+                    mix(&h, Double(rect.size.width).bitPattern)
+                    mix(&h, Double(rect.size.height).bitPattern)
+                }
+            }
+            if let v = CFDictionaryGetValue(dict, kName) {
+                let cfStr = unsafeBitCast(v, to: CFString.self)
+                let len = CFStringGetLength(cfStr)
+                mix(&h, UInt64(len))
+                let take = min(len, titleBuf.count)
+                if take > 0 {
+                    CFStringGetCharacters(cfStr, CFRange(location: 0, length: take), &titleBuf)
+                    for j in 0..<take {
+                        mix(&h, UInt64(titleBuf[j]))
+                    }
+                }
+            } else {
+                mix(&h, 0)
+            }
+        }
+        mix(&h, includedCount)
+        return h
+    }
+}
+
+private final class DisplayReconfigRegistry: @unchecked Sendable {
+    static let shared = DisplayReconfigRegistry()
+    private let lock = NSLock()
+    private var registered = false
+    private var nextID: UInt64 = 1
+    private var listeners: [UInt64: @Sendable () -> Void] = [:]
+
+    func add(_ handler: @escaping @Sendable () -> Void) -> UInt64 {
+        lock.withLock {
+            if !registered {
+                CGDisplayRegisterReconfigurationCallback(displayReconfigTrampoline, nil)
+                registered = true
+            }
+            let id = nextID
+            nextID += 1
+            listeners[id] = handler
+            return id
+        }
+    }
+
+    func remove(_ id: UInt64) {
+        lock.withLock { _ = listeners.removeValue(forKey: id) }
+    }
+
+    fileprivate func notifyAll() {
+        let handlers = lock.withLock { Array(listeners.values) }
+        for h in handlers { h() }
+    }
+}
+
+private func displayReconfigTrampoline(
+    _ display: CGDirectDisplayID,
+    _ flags: CGDisplayChangeSummaryFlags,
+    _ userInfo: UnsafeMutableRawPointer?
+) {
+    if !flags.contains(.beginConfigurationFlag) {
+        DisplayReconfigRegistry.shared.notifyAll()
+    }
+}
 
 // MARK: - App-Facing Action Receipt, Health Summary & Bridge Protocol
 
@@ -214,14 +400,133 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
     public var holdingForeground: Bool { lock.withLock { _holdingForeground } }
     private var _holdingForeground = false
 
-    public init(binaryURL: URL) {
-        self.binaryURL = binaryURL
-        self.transport = ComputahStdioProcessTransport(binaryURL: binaryURL)
+    private struct WindowListCacheKey: Hashable, Sendable {
+        let pid: UInt32?
+        let appID: String?
+        let leaseID: String?
     }
 
-    public init(transport: ComputahNDJSONTransport) {
+    private struct CachedWindowListEntry: Sendable {
+        let windows: [ComputahWindowInfo]
+        let capturedNS: UInt64
+        let generation: UInt64
+        let stateFingerprint: UInt64
+    }
+
+    /// Safety TTL for `listWindows` caching; invalidated immediately on WindowServer state changes,
+    /// workspace/display events, or driver mutations. `0` disables caching.
+    public var windowListCacheTTLSeconds: Double {
+        get { lock.withLock { _windowListCacheTTLSeconds } }
+        set { lock.withLock { _windowListCacheTTLSeconds = max(0, newValue) } }
+    }
+    private var _windowListCacheTTLSeconds: Double
+    private let windowListStateProvider: (@Sendable () -> UInt64?)?
+    private let workspaceCenter: NotificationCenter?
+    private var workspaceObserverTokens: [NSObjectProtocol] = []
+    private var displayReconfigToken: UInt64?
+    private var windowListCache: [WindowListCacheKey: CachedWindowListEntry] = [:]
+    private var windowListCacheGeneration: UInt64 = 1
+    private var windowListCacheHits: UInt64 = 0
+    private var windowListCacheMisses: UInt64 = 0
+    private var windowListCacheInvalidations: UInt64 = 0
+
+    public var windowListCacheStats: (hits: UInt64, misses: UInt64, invalidations: UInt64) {
+        lock.withLock { (windowListCacheHits, windowListCacheMisses, windowListCacheInvalidations) }
+    }
+
+    public convenience init(binaryURL: URL) {
+        self.init(
+            binaryURL: binaryURL,
+            windowListCacheTTLSeconds: 0.5,
+            windowListStateProvider: { WindowServerStateFingerprint.liveFingerprint() },
+            workspaceNotificationCenter: NSWorkspace.shared.notificationCenter,
+            observeDisplayReconfig: true
+        )
+    }
+
+    public init(
+        binaryURL: URL,
+        windowListCacheTTLSeconds: Double,
+        windowListStateProvider: (@Sendable () -> UInt64?)? = { WindowServerStateFingerprint.liveFingerprint() },
+        workspaceNotificationCenter: NotificationCenter? = NSWorkspace.shared.notificationCenter,
+        observeDisplayReconfig: Bool = true
+    ) {
+        self.binaryURL = binaryURL
+        self.transport = ComputahStdioProcessTransport(binaryURL: binaryURL)
+        self._windowListCacheTTLSeconds = max(0, windowListCacheTTLSeconds)
+        self.windowListStateProvider = windowListStateProvider
+        self.workspaceCenter = workspaceNotificationCenter
+        registerWindowListInvalidators(observeDisplayReconfig: observeDisplayReconfig)
+    }
+
+    public convenience init(transport: ComputahNDJSONTransport) {
+        self.init(
+            transport: transport,
+            windowListCacheTTLSeconds: 0.0,
+            windowListStateProvider: nil,
+            workspaceNotificationCenter: nil,
+            observeDisplayReconfig: false
+        )
+    }
+
+    public init(
+        transport: ComputahNDJSONTransport,
+        windowListCacheTTLSeconds: Double,
+        windowListStateProvider: (@Sendable () -> UInt64?)? = nil,
+        workspaceNotificationCenter: NotificationCenter? = nil,
+        observeDisplayReconfig: Bool = false
+    ) {
         self.binaryURL = nil
         self.transport = transport
+        self._windowListCacheTTLSeconds = max(0, windowListCacheTTLSeconds)
+        self.windowListStateProvider = windowListStateProvider
+        self.workspaceCenter = workspaceNotificationCenter
+        registerWindowListInvalidators(observeDisplayReconfig: observeDisplayReconfig)
+    }
+
+    deinit {
+        if let center = workspaceCenter {
+            for token in workspaceObserverTokens {
+                center.removeObserver(token)
+            }
+        }
+        if let id = displayReconfigToken {
+            DisplayReconfigRegistry.shared.remove(id)
+        }
+    }
+
+    private func registerWindowListInvalidators(observeDisplayReconfig: Bool) {
+        if let center = workspaceCenter {
+            let names: [NSNotification.Name] = [
+                NSWorkspace.didActivateApplicationNotification,
+                NSWorkspace.didDeactivateApplicationNotification,
+                NSWorkspace.didLaunchApplicationNotification,
+                NSWorkspace.didTerminateApplicationNotification,
+                NSWorkspace.didHideApplicationNotification,
+                NSWorkspace.didUnhideApplicationNotification,
+                NSWorkspace.activeSpaceDidChangeNotification
+            ]
+            workspaceObserverTokens = names.map { name in
+                center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                    self?.invalidateWindowListCache()
+                }
+            }
+        }
+        if observeDisplayReconfig {
+            displayReconfigToken = DisplayReconfigRegistry.shared.add { [weak self] in
+                self?.invalidateWindowListCache()
+            }
+        }
+    }
+
+    /// Drops all cached `listWindows` entries immediately and bumps the cache generation so any
+    /// in-flight RPC cannot populate stale entries.
+    public func invalidateWindowListCache() {
+        lock.withLock {
+            windowListCacheGeneration &+= 1
+            windowListCache.removeAll(keepingCapacity: true)
+            windowListCacheInvalidations += 1
+        }
     }
 
     public static func locateBinary(repoRoot: URL? = nil) -> URL? {
@@ -319,6 +624,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
     private var closingOnPurpose = false
 
     private func handleTransportClosed(_ reason: String) {
+        invalidateWindowListCache()
         failAllPending(with: ComputahClientError.transportClosed(reason), resetStarted: true)
         if !lock.withLock({ closingOnPurpose }) { onUnexpectedExit?(reason) }
     }
@@ -394,14 +700,63 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         try await call(prefix: "apps", timeout: 5.0) { try ComputahNDJSONWire.encodeEnvelope(requestID: $0, method: "apps") }
     }
 
-    public func listWindows(pid: UInt32? = nil, appID: String? = nil, leaseID: String? = nil) async throws -> [ComputahWindowInfo] {
-        try await call(prefix: "windows", timeout: 5.0) {
+    public func listWindows(
+        pid: UInt32? = nil,
+        appID: String? = nil,
+        leaseID: String? = nil,
+        bypassCache: Bool = false
+    ) async throws -> [ComputahWindowInfo] {
+        let ttlSec = lock.withLock { _windowListCacheTTLSeconds }
+        let canCache = !bypassCache && ttlSec > 0 && windowListStateProvider != nil
+        let key = WindowListCacheKey(pid: pid, appID: appID, leaseID: leaseID)
+        let fpBefore: UInt64? = canCache ? windowListStateProvider?() : nil
+        let genBefore: UInt64 = lock.withLock { windowListCacheGeneration }
+
+        if canCache, let fpBefore {
+            let nowNS = LiveClock.monotonicNanoseconds()
+            let ttlNS = UInt64(ttlSec * 1_000_000_000.0)
+            let hit: [ComputahWindowInfo]? = lock.withLock {
+                if let entry = windowListCache[key],
+                   entry.generation == windowListCacheGeneration,
+                   entry.stateFingerprint == fpBefore,
+                   nowNS >= entry.capturedNS,
+                   nowNS - entry.capturedNS <= ttlNS {
+                    windowListCacheHits += 1
+                    return entry.windows
+                }
+                windowListCacheMisses += 1
+                return nil
+            }
+            if let hit { return hit }
+        } else if !bypassCache && ttlSec > 0 {
+            lock.withLock { windowListCacheMisses += 1 }
+        }
+
+        let windows: [ComputahWindowInfo] = try await call(prefix: "windows", timeout: 5.0) {
             try ComputahNDJSONWire.encodeWindowsEnvelope(requestID: $0, pid: pid, appID: appID, leaseID: leaseID)
         }
+
+        // Only store into cache if neither the OS/driver generation nor the WindowServer state
+        // fingerprint changed while the RPC was in flight (prevents caching torn/stale snapshots).
+        if canCache, let fpBefore, let fpAfter = windowListStateProvider?(), fpAfter == fpBefore {
+            let capturedNS = LiveClock.monotonicNanoseconds()
+            lock.withLock {
+                if windowListCacheGeneration == genBefore {
+                    windowListCache[key] = CachedWindowListEntry(
+                        windows: windows,
+                        capturedNS: capturedNS,
+                        generation: genBefore,
+                        stateFingerprint: fpBefore
+                    )
+                }
+            }
+        }
+        return windows
     }
 
     public func startLease(_ request: ComputahStartRequest) async throws -> ComputahStartResponse {
-        try await call(prefix: "start") { try ComputahNDJSONWire.encodeStartEnvelope(requestID: $0, request: request) }
+        defer { invalidateWindowListCache() }
+        return try await call(prefix: "start") { try ComputahNDJSONWire.encodeStartEnvelope(requestID: $0, request: request) }
     }
 
     public func observe(_ request: ComputahObserveRequest) async throws -> ComputahObserveResponse {
@@ -409,25 +764,29 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
     }
 
     public func foreground(leaseID: String, windowID: UInt64? = nil, reason: String, maxDurationMS: UInt64 = 5_000) async throws -> ComputahForegroundResponse {
-        try await call(prefix: "fg", timeout: 5.0) {
+        defer { invalidateWindowListCache() }
+        return try await call(prefix: "fg", timeout: 5.0) {
             try ComputahNDJSONWire.encodeForegroundEnvelope(requestID: $0, leaseID: leaseID, windowID: windowID, reason: reason, maxDurationMS: maxDurationMS)
         }
     }
 
     public func endForeground(leaseID: String, foregroundID: String? = nil, reason: String? = nil) async throws -> ComputahEndForegroundResponse {
-        try await call(prefix: "endfg", timeout: 5.0) {
+        defer { invalidateWindowListCache() }
+        return try await call(prefix: "endfg", timeout: 5.0) {
             try ComputahNDJSONWire.encodeEndForegroundEnvelope(requestID: $0, leaseID: leaseID, foregroundID: foregroundID, reason: reason)
         }
     }
 
     public func stopLease(leaseID: String, reason: String? = nil, userInitiated: Bool = true) async throws -> ComputahStopResponse {
-        try await call(prefix: "stop", timeout: 5.0) {
+        defer { invalidateWindowListCache() }
+        return try await call(prefix: "stop", timeout: 5.0) {
             try ComputahNDJSONWire.encodeStopEnvelope(requestID: $0, leaseID: leaseID, reason: reason ?? "stopped", userInitiated: userInitiated)
         }
     }
 
     public func actRaw(proposal: ValidatedActionProposal, deliveryMode: ComputahDeliveryMode = .background) async throws -> ComputahDriverActionReceipt {
-        try await call(prefix: "act") {
+        defer { invalidateWindowListCache() }
+        return try await call(prefix: "act") {
             try ComputahNDJSONWire.encodeActEnvelope(requestID: $0, proposal: proposal, deliveryMode: deliveryMode)
         }
     }
