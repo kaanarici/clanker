@@ -2029,13 +2029,19 @@ final class LiveBehaviorTests: XCTestCase {
         let still = Self.gray(0.2)
         let (sent, waited) = try await clickAndWatch(screen: { _ in still }, page: nil)
         XCTAssertEqual(sent, still)
-        XCTAssertGreaterThan(waited, 300, "gives the change time to begin")
-        XCTAssertLessThan(waited, 700, "then sends the unchanged screen instead of waiting on")
+        XCTAssertGreaterThan(waited, 100, "gives the change time to begin")
+        XCTAssertLessThan(waited, 300, "then sends the unchanged screen instead of waiting on")
+        let page = PageState(busy: false, title: "A", url: "a")
+        let (_, webWaited) = try await clickAndWatch(screen: { _ in still }, page: { _ in page })
+        XCTAssertGreaterThan(webWaited, 380, "a page gets longer to start loading")
+        XCTAssertLessThan(webWaited, 700)
     }
 
     @MainActor
     func testEndlessMotionIsCapped() async throws {
-        let motion = try await clickAndWatch(screen: { ms in Self.gray(ms.map { 0.1 + CGFloat(Int($0 / 20) % 2) * 0.5 } ?? 0.3) }, page: nil)
+        let page = PageState(busy: false, title: "Video", url: "v")
+        let motion = try await clickAndWatch(screen: { ms in Self.gray(ms.map { 0.1 + CGFloat(Int($0 / 20) % 2) * 0.5 } ?? 0.3) },
+                                             page: { _ in page })
         XCTAssertGreaterThan(motion.waitedMS, 1_400)
         XCTAssertLessThan(motion.waitedMS, 2_200, "video or a spinner never stalls the step for long")
     }

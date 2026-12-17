@@ -465,18 +465,17 @@ extension LiveCompanionController {
         return zip(a, b).contains { abs(Int($0) - Int($1)) > 16 }
     }
 
-    /// After an action, waits until what it set off has shown. The change has
-    /// `startMS` to begin: the target window's pixels move, its page goes busy, or its title or address changes.
-    /// It has finished once the pixels hold still for `quietMS`, or `loadedQuietMS` after a page stops being busy
-    /// (its last image paints a moment after). Web content keeps watching through `startMS`, since a link's page
-    /// starts loading a moment after the click lands. Never longer than `motionCapMS` of motion without a page
-    /// load (video, spinners) or `loadCapMS` in all. The screenshot is encoded while the still check runs.
+    /// After an action, waits until what it set off has shown. The change has a short window to begin: the target
+    /// window's pixels move, its page goes busy, or its title or address changes. Without web content the first
+    /// changed frame is the result. Web content gets a longer window, since a link's page starts loading a moment
+    /// after the click lands, and is done once it is no longer busy and its pixels have held still (its last image
+    /// paints a moment after). Never longer than `motionCapMS` of motion without a page load (video, spinners)
+    /// or `loadCapMS` in all.
     func awaitActionOutcome(_ baseline: ActionBaseline, doneNS: UInt64, epoch: UInt64) async {
-        let startMS = 400.0, quietMS = 24.0, loadedQuietMS = 100.0, motionCapMS = 1_500.0, loadCapMS = 6_000.0
+        let web = baseline.page != nil
+        let startMS = web ? 400.0 : 120.0, quietMS = web ? 24.0 : 0, loadedQuietMS = 100.0, motionCapMS = 1_500.0, loadCapMS = 6_000.0
         var began = false, loading = false, busy = false, last: [UInt8]? = baseline.grid, lastChangeNS = doneNS
         var trace: [String] = []
-        let prefetch = Prefetcher(), own = agentVisibleOwnWindowNumbers?() ?? [], pipeline = capturePipeline
-        var prefetchedNS: UInt64 = 0
         let ms = { (ns: UInt64) in Double(ns &- doneNS) / 1e6 }
         while isCurrent(epoch), !Task.isCancelled {
             let grid = await regionGrid(baseline.displayID, baseline.region)
@@ -493,13 +492,8 @@ extension LiveCompanionController {
                 began = true
                 trace.append(String(format: "began@%.0f", t))
             }
-            // Encode the newest frame while the still check runs; the capture after it reuses that encode.
-            if began, !busy, prefetchedNS != lastChangeNS, regionLuma == nil,
-               prefetch.start({ _ = try? await pipeline.captureDisplayFrame(displayID: baseline.displayID, maxSide: 1280, keepingOwnWindows: own) }) {
-                prefetchedNS = lastChangeNS
-            }
             let still = t - ms(lastChangeNS) >= (loading ? loadedQuietMS : quietMS)
-            let mayStillStart = baseline.page != nil && !loading && !navigated && t < startMS
+            let mayStillStart = web && !loading && !navigated && t < startMS
             if began, !busy, still, !mayStillStart { break }
             if !began, t >= startMS { break }
             if t >= (loading ? loadCapMS : motionCapMS) { trace.append("cap"); break }
@@ -507,25 +501,5 @@ extension LiveCompanionController {
         }
         Self.log(String(format: "outcome changed=%@ waited=%.0fms %@", began ? "true" : "false",
                         ms(LiveClock.monotonicNanoseconds()), trace.joined(separator: " ")))
-    }
-}
-
-/// Runs one background job at a time.
-private final class Prefetcher: @unchecked Sendable {
-    private let lock = NSLock()
-    private var running = false
-
-    /// Starts `job` unless one is still running.
-    func start(_ job: @escaping @Sendable () async -> Void) -> Bool {
-        let free = lock.withLock { () -> Bool in
-            defer { running = true }
-            return !running
-        }
-        guard free else { return false }
-        Task.detached { [self] in
-            await job()
-            lock.withLock { running = false }
-        }
-        return true
     }
 }
