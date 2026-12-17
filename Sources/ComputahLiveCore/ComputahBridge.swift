@@ -32,6 +32,15 @@ public struct ComputahActionReceipt: Equatable, Codable, Sendable {
         self.message = message; self.typedTextCommitted = typedTextCommitted
         self.effectKind = effectKind; self.nonReplayableID = nonReplayableID
     }
+
+    /// A refusal of `proposal`, timed from `startNS`.
+    static func refused(_ proposal: ValidatedActionProposal, method: String? = nil, since startNS: UInt64,
+                        code: String, message: String) -> ComputahActionReceipt {
+        ComputahActionReceipt(
+            ok: false, commandID: proposal.commandID, toolCallID: proposal.toolCallID,
+            method: method ?? proposal.kind.rawValue, elapsedMS: LiveClock.elapsedMilliseconds(since: startNS),
+            refusalCode: code, message: message, effectKind: "refused")
+    }
 }
 
 public struct ComputahHealthSummary: Equatable, Codable, Sendable {
@@ -455,11 +464,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
     ) async -> ComputahActionReceipt {
         let startNS = LiveClock.monotonicNanoseconds()
         func refused(_ code: String, _ message: String) -> ComputahActionReceipt {
-            ComputahActionReceipt(
-                ok: false, commandID: proposal.commandID, toolCallID: proposal.toolCallID,
-                method: "act", elapsedMS: LiveClock.elapsedMilliseconds(since: startNS),
-                refusalCode: code, message: message, effectKind: "refused"
-            )
+            .refused(proposal, method: "act", since: startNS, code: code, message: message)
         }
 
         guard proposal.sourceObservation.snapshotID == liveObservation.snapshotID else {

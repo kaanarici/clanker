@@ -139,6 +139,18 @@ public struct ValidatedActionProposal: Equatable, Sendable {
         self.approvedByReview = approvedByReview
         self.stayInBackground = stayInBackground
     }
+
+    /// Clicks, drags and scrolls aim at a point; so does typing at a point, which clicks that field first.
+    var usesPointer: Bool { kind != .text && kind != .hotkey || (kind == .text && targetPointCG != nil) }
+
+    /// This action grounded on another observation (a window's own snapshot) with a mapped payload.
+    func regrounded(on observation: Observation, payload: CommandPayload, targetPointCG: CGPoint?,
+                    stayInBackground: Bool = false, validatedAtMonotonicNS: UInt64? = nil) -> ValidatedActionProposal {
+        ValidatedActionProposal(
+            commandID: commandID, toolCallID: toolCallID, kind: kind, sourceObservation: observation,
+            validatedAtMonotonicNS: validatedAtMonotonicNS ?? self.validatedAtMonotonicNS, payload: payload,
+            targetPointCG: targetPointCG, approvedByReview: approvedByReview, stayInBackground: stayInBackground)
+    }
 }
 
 public enum CommandIngestionOutcome: Equatable, Sendable {
