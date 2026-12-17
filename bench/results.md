@@ -79,14 +79,18 @@ Switch row with the start-state precondition (results/trials-switch.csv):
 | switch/space | after | 20 | 20/20 (100%) | 1211 | 1355 | 1544 | 1733 | 10 |
 
 ## Notes
-- Typing 200 chars: after is ~5.7× faster in TextEdit (act p50 323 → 57) and ~6× faster to land in Safari
-  (effect p50 852 → 141). Other actions: no measurable change.
+- Typing 200 chars: after is ~5.7× faster in TextEdit act (323 → 57 ms) and ~2.6× faster in TextEdit effect
+  (435 → 167 ms), and ~6× faster to land in Safari (effect p50 852 → 141 ms). Other actions: no measurable change.
 - Finder drag never lands in background on either build (0/40); the driver reports "unverifiable", not a refusal,
   so the app would not fall back to foreground. Foreground Finder drag: 18/20 before, 17/20 after, ~1.5 s.
 - `delete` chord: 3 of the 4 `delete` trials the page got forward-Delete instead of Backspace (both builds).
 - Observe failed 5× with `permission_denied: window capture failed` (counted as failures).
-- First switch run (in trials.csv) lacked the precondition: after had 5/20 failures (Safari never came forward) and
-  4 trivial 50 ms "successes"; with the precondition, 0 failures in 20+20. Not reproduced, so not called a regression.
+- First switch run (in trials.csv) lacked the start-state precondition: `after` had 5/20 real failures (Safari never
+  came forward — the missing precondition only removes trivial passes and does not explain those 5 failures) plus 4
+  trivial ~50 ms passes. The rerun with the precondition (`trials-switch.csv`) was 20/20 before and 20/20 after (40/40
+  in that run; combined across both runs, `after` is 35/40).
+- Screen capture (`perf(capture)` `20d3330`): see [capture-results.md](capture-results.md) and
+  `results/capture-trials.csv` (reproduced via `bench/capture_run.sh`).
 
 ## Planted faults (results/faults*.csv, after build) — all must fail
 - Wrong button/file/text/key/scroll target/drag source: 21/21 failed. Finder click, both typing rows and key were
