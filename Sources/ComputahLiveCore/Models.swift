@@ -898,8 +898,16 @@ public struct ModelConfiguration: Equatable, Codable, Sendable {
 }
 
 public struct CompanionPreferences: Equatable, Codable, Sendable {
+    private static let currentVoiceBackendMigrationVersion = 1
+
     public var model: ModelConfiguration = .defaultOfflineRehearsal
-    public var transcriptionBackend: TranscriptionBackendKind = .appleOnDevice
+    public var transcriptionBackend: TranscriptionBackendKind = .appleOnDevice {
+        didSet { voiceBackendMigrationVersion = Self.currentVoiceBackendMigrationVersion }
+    }
+    /// Persisted one-time migration marker: pre-migration files omit this key (`0` via defaults),
+    /// upgrading legacy OpenAI `appleOnDevice` setups once to `gptLiveTranscribe` without overriding
+    /// an explicit later choice to use on-device transcription.
+    public var voiceBackendMigrationVersion: Int = 0
     public var cursorSpeed: CursorSpeedPreset = .balanced
     public var cursorTreatment: CursorTreatment = .live
     public var showLatencyHUD: Bool = false
@@ -954,6 +962,70 @@ public struct CompanionPreferences: Equatable, Codable, Sendable {
     public var appNotesEnabled: Bool = true
 
     public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case model, transcriptionBackend, voiceBackendMigrationVersion
+        case cursorSpeed, cursorTreatment, showLatencyHUD, reduceMotionOverride
+        case pointerQuietPeriodMS, keyboardQuietPeriodMS, clickQuietPeriodMS
+        case rasterSmoothing, rasterSpeedMultiplier, voiceCuesEnabled, audioWindowSeconds
+        case readOnlyGuidanceOnly, sharedApplicationID, sharingBundleID
+        case preferredExcludedApplicationIDs, excludedApplicationIDs
+        case speakReplies, speechLocaleIdentifier, guideOnlyEnabled
+        case useOfflinePractice, compatibleServerIsKeyless
+        case preferForegroundControl, showOverlaysInRecordings, voiceMode
+        case spendCapUSD, endOfSpeechSilenceMS, endOfSpeechHoldMS
+        case enableHelpers, wakeWordEnabled, wakeWords, wakeWordSensitivity
+        case appNotesEnabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = CompanionPreferences()
+        model = try c.decodeIfPresent(ModelConfiguration.self, forKey: .model) ?? d.model
+        transcriptionBackend = try c.decodeIfPresent(TranscriptionBackendKind.self, forKey: .transcriptionBackend) ?? d.transcriptionBackend
+        voiceBackendMigrationVersion = try c.decodeIfPresent(Int.self, forKey: .voiceBackendMigrationVersion) ?? 0
+        cursorSpeed = try c.decodeIfPresent(CursorSpeedPreset.self, forKey: .cursorSpeed) ?? d.cursorSpeed
+        cursorTreatment = try c.decodeIfPresent(CursorTreatment.self, forKey: .cursorTreatment) ?? d.cursorTreatment
+        showLatencyHUD = try c.decodeIfPresent(Bool.self, forKey: .showLatencyHUD) ?? d.showLatencyHUD
+        reduceMotionOverride = try c.decodeIfPresent(Bool.self, forKey: .reduceMotionOverride) ?? d.reduceMotionOverride
+        pointerQuietPeriodMS = try c.decodeIfPresent(Int.self, forKey: .pointerQuietPeriodMS) ?? d.pointerQuietPeriodMS
+        keyboardQuietPeriodMS = try c.decodeIfPresent(Int.self, forKey: .keyboardQuietPeriodMS) ?? d.keyboardQuietPeriodMS
+        clickQuietPeriodMS = try c.decodeIfPresent(Int.self, forKey: .clickQuietPeriodMS) ?? d.clickQuietPeriodMS
+        rasterSmoothing = try c.decodeIfPresent(CGFloat.self, forKey: .rasterSmoothing) ?? d.rasterSmoothing
+        rasterSpeedMultiplier = try c.decodeIfPresent(CGFloat.self, forKey: .rasterSpeedMultiplier) ?? d.rasterSpeedMultiplier
+        voiceCuesEnabled = try c.decodeIfPresent(Bool.self, forKey: .voiceCuesEnabled) ?? d.voiceCuesEnabled
+        audioWindowSeconds = try c.decodeIfPresent(Double.self, forKey: .audioWindowSeconds) ?? d.audioWindowSeconds
+        readOnlyGuidanceOnly = try c.decodeIfPresent(Bool.self, forKey: .readOnlyGuidanceOnly) ?? d.readOnlyGuidanceOnly
+        sharedApplicationID = try c.decodeIfPresent(String.self, forKey: .sharedApplicationID)
+        sharingBundleID = try c.decodeIfPresent(String.self, forKey: .sharingBundleID) ?? ""
+        preferredExcludedApplicationIDs = try c.decodeIfPresent([String].self, forKey: .preferredExcludedApplicationIDs) ?? d.preferredExcludedApplicationIDs
+        excludedApplicationIDs = try c.decodeIfPresent([String].self, forKey: .excludedApplicationIDs) ?? d.excludedApplicationIDs
+        speakReplies = try c.decodeIfPresent(Bool.self, forKey: .speakReplies) ?? d.speakReplies
+        speechLocaleIdentifier = try c.decodeIfPresent(String.self, forKey: .speechLocaleIdentifier) ?? d.speechLocaleIdentifier
+        guideOnlyEnabled = try c.decodeIfPresent(Bool.self, forKey: .guideOnlyEnabled) ?? d.guideOnlyEnabled
+        useOfflinePractice = try c.decodeIfPresent(Bool.self, forKey: .useOfflinePractice) ?? d.useOfflinePractice
+        compatibleServerIsKeyless = try c.decodeIfPresent(Bool.self, forKey: .compatibleServerIsKeyless) ?? d.compatibleServerIsKeyless
+        preferForegroundControl = try c.decodeIfPresent(Bool.self, forKey: .preferForegroundControl) ?? d.preferForegroundControl
+        showOverlaysInRecordings = try c.decodeIfPresent(Bool.self, forKey: .showOverlaysInRecordings) ?? d.showOverlaysInRecordings
+        voiceMode = try c.decodeIfPresent(VoiceMode.self, forKey: .voiceMode) ?? d.voiceMode
+        spendCapUSD = try c.decodeIfPresent(Double.self, forKey: .spendCapUSD) ?? d.spendCapUSD
+        endOfSpeechSilenceMS = try c.decodeIfPresent(Int.self, forKey: .endOfSpeechSilenceMS) ?? d.endOfSpeechSilenceMS
+        endOfSpeechHoldMS = try c.decodeIfPresent(Int.self, forKey: .endOfSpeechHoldMS) ?? d.endOfSpeechHoldMS
+        enableHelpers = try c.decodeIfPresent(Bool.self, forKey: .enableHelpers) ?? d.enableHelpers
+        wakeWordEnabled = try c.decodeIfPresent(Bool.self, forKey: .wakeWordEnabled) ?? d.wakeWordEnabled
+        wakeWords = try c.decodeIfPresent([String].self, forKey: .wakeWords) ?? d.wakeWords
+        wakeWordSensitivity = try c.decodeIfPresent(WakeWordSensitivity.self, forKey: .wakeWordSensitivity) ?? d.wakeWordSensitivity
+        appNotesEnabled = try c.decodeIfPresent(Bool.self, forKey: .appNotesEnabled) ?? d.appNotesEnabled
+
+        if voiceBackendMigrationVersion < Self.currentVoiceBackendMigrationVersion {
+            if model.provider == .openAIResponses,
+               !useOfflinePractice,
+               transcriptionBackend == .appleOnDevice {
+                transcriptionBackend = .gptLiveTranscribe
+            }
+            voiceBackendMigrationVersion = Self.currentVoiceBackendMigrationVersion
+        }
+    }
 }
 
 /// `.room` filters low rumble and needs a louder voice, for desks with fans or AC.

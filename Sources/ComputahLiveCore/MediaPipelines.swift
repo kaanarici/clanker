@@ -687,15 +687,23 @@ public struct AudioChunk: Sendable {
     public let isSpeech: Bool
 }
 
-/// Real-time speech activity detector & 8-band energy meter with adaptive noise floor.
-/// A turn ends after `endSilenceMS` of silence, or `holdSilenceMS` while the live transcript ends mid-phrase.
+/// Real-time speech activity detector, 85 Hz high-pass front-end, 8-band energy meter, and
+/// prosodic turn-end model with adaptive noise floor.
+/// A completed utterance commits early once silence passes the turn-end window (`fastEndSilenceMS`),
+/// ambiguous or abrupt stops wait `endSilenceMS`, and mid-phrase transcripts hold to `holdSilenceMS`.
 public final class VoiceActivityMeter: @unchecked Sendable {
-    /// Human-paced end-of-speech silence: lets the user pause mid-sentence to think without being cut off,
-    /// while `defaultHoldSilenceMS` waits longer whenever the partial transcript stops mid-phrase.
+    /// Default fallback end-of-speech silence for ambiguous/abrupt stops.
     public static let defaultEndSilenceMS = 960
     public static let defaultHoldSilenceMS = 1600
+    /// Fast end-of-speech silence used when acoustic/prosodic cues confirm a completed turn.
+    public static let fastEndSilenceMS = 440
+    public static let moderateEndSilenceMS = 540
     /// Minimum sustained voiced duration before raising speech onset (rejects 20–80 ms keyboard/mouse clicks).
     public static let defaultMinOnsetMS = 140
+    /// High-pass cutoff (Hz) suppressing DC offset, desk thumps, 50/60 Hz hum, and HVAC rumble.
+    public static let highPassCutoffHz: Float = 85.0
+
+    private static let bandFreqs: [Float] = [180, 340, 580, 920, 1400, 2100, 3100, 4400]
 
     private let lock = NSLock()
     private var smoothedLevel: Float = 0
@@ -703,6 +711,33 @@ public final class VoiceActivityMeter: @unchecked Sendable {
     private var consecutiveSpeechMS: Double = 0
     private var silentMS: Double = 0
     public private(set) var isSpeaking: Bool = false
+
+    // Causal 2nd-order Butterworth 85 Hz high-pass filter state.
+    private var hpRate: Double = 0
+    private var hpB0: Float = 1
+    private var hpB1: Float = 0
+    private var hpB2: Float = 0
+    private var hpA1: Float = 0
+    private var hpA2: Float = 0
+    private var hpX1: Float = 0
+    private var hpX2: Float = 0
+    private var hpY1: Float = 0
+    private var hpY2: Float = 0
+
+    // Cached Hann window & Goertzel coefficients for fast zero-trig per-frame analysis.
+    private var cachedWindowLength: Int = 0
+    private var cachedHannWindow: [Float] = []
+    private var cachedGoertzelRate: Double = 0
+    private var cachedGoertzelCoeffs: [Float] = []
+
+    // Per-utterance prosodic & cadence state for turn-end estimation.
+    private var utteranceVoicedMS: Double = 0
+    private var longestInternalPauseMS: Double = 0
+    private var recentVoicedRMS: [Float] = []
+    private var utteranceF0History: [Float] = []
+    private var recentVoicedF0: [Float] = []
+    /// Turn-completion probability (0...1) computed at the last turn-end check.
+    public private(set) var lastTurnEndProbability: Float = 0
 
     public var endSilenceMS: Int {
         get { lock.withLock { _endSilenceMS } }
@@ -732,6 +767,7 @@ public final class VoiceActivityMeter: @unchecked Sendable {
     private let releaseCoeff: Float = 0.14
     private let speakingThresholdMultiplier: Float = 2.6
     private let minSpeakingRMS: Float = 0.032
+    private let minHoldRMS: Float = 0.018
 
     public init(
         endSilenceMS: Int = VoiceActivityMeter.defaultEndSilenceMS,
@@ -743,50 +779,275 @@ public final class VoiceActivityMeter: @unchecked Sendable {
         _minOnsetMS = max(20, minOnsetMS)
     }
 
+    private func ensureFilterLocked(sampleRate rate: Double) {
+        guard rate > 0, rate != hpRate else { return }
+        hpRate = rate
+        let w0 = 2.0 * Double.pi * Double(Self.highPassCutoffHz) / rate
+        let c = cos(w0)
+        let s = sin(w0)
+        let alpha = s / sqrt(2.0)
+        let a0 = 1.0 + alpha
+        hpB0 = Float(((1.0 + c) * 0.5) / a0)
+        hpB1 = Float(-(1.0 + c) / a0)
+        hpB2 = Float(((1.0 + c) * 0.5) / a0)
+        hpA1 = Float((-2.0 * c) / a0)
+        hpA2 = Float((1.0 - alpha) / a0)
+        hpX1 = 0; hpX2 = 0; hpY1 = 0; hpY2 = 0
+    }
+
+    private func ensureAnalysisTablesLocked(windowLength n: Int, sampleRate rate: Double) {
+        if cachedWindowLength != n {
+            cachedWindowLength = n
+            if n <= 1 {
+                cachedHannWindow = [Float](repeating: 1.0, count: n)
+            } else {
+                let inv = 2.0 * Float.pi / Float(n - 1)
+                // Multiply by 2.0 to compensate Hann coherent gain (0.5).
+                cachedHannWindow = (0..<n).map { i in 1.0 - cos(inv * Float(i)) }
+            }
+        }
+        if cachedGoertzelRate != rate {
+            cachedGoertzelRate = rate
+            let sr = Float(max(1.0, rate))
+            cachedGoertzelCoeffs = Self.bandFreqs.map { freq in
+                2.0 * cos(2.0 * Float.pi * freq / sr)
+            }
+        }
+    }
+
+    private func highPassLocked(_ samples: [Float], sampleRate rate: Double) -> [Float] {
+        ensureFilterLocked(sampleRate: rate)
+        var out = [Float](repeating: 0, count: samples.count)
+        var x1 = hpX1, x2 = hpX2, y1 = hpY1, y2 = hpY2
+        let b0 = hpB0, b1 = hpB1, b2 = hpB2, a1 = hpA1, a2 = hpA2
+        for i in 0..<samples.count {
+            let x = samples[i]
+            let y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+            x2 = x1; x1 = x
+            y2 = y1; y1 = y
+            out[i] = y
+        }
+        hpX1 = x1; hpX2 = x2; hpY1 = y1; hpY2 = y2
+        return out
+    }
+
+    /// Estimates pitch periodicity (0...1) and fundamental frequency (Hz) via normalized
+    /// autocorrelation on a decimated frame (~6–8 kHz, 75–550 Hz pitch range).
+    private static func estimateVoicing(_ samples: [Float], sampleRate rate: Double) -> (periodicity: Float, f0Hz: Float) {
+        let maxWindow = min(samples.count, max(64, Int(rate * 0.025)))
+        let startIdx = samples.count - maxWindow
+        let dec = rate >= 20_000 ? 4 : 2
+        let decCount = maxWindow / dec
+        guard decCount >= 16 else { return (0, 0) }
+        var decimated = [Float](repeating: 0, count: decCount)
+        let invDec = 1.0 / Float(dec)
+        for i in 0..<decCount {
+            var acc: Float = 0
+            let base = startIdx + i * dec
+            for j in 0..<dec { acc += samples[base + j] }
+            decimated[i] = acc * invDec
+        }
+
+        let decRate = rate / Double(dec)
+        let minLag = max(2, Int(decRate / 550.0))
+        let maxLag = min(decCount - 2, Int(decRate / 75.0))
+        guard minLag <= maxLag else { return (0, 0) }
+
+        var cumSq = [Float](repeating: 0, count: decCount + 1)
+        for i in 0..<decCount {
+            let x = decimated[i]
+            cumSq[i + 1] = cumSq[i] + x * x
+        }
+        guard cumSq[decCount] > 1e-8 else { return (0, 0) }
+
+        var bestR: Float = 0
+        var bestLag = 0
+        for lag in minLag...maxLag {
+            let len = decCount - lag
+            let e1 = cumSq[len]
+            let e2 = cumSq[decCount] - cumSq[lag]
+            let denom = sqrt(e1 * e2)
+            guard denom > 1e-8 else { continue }
+            var num: Float = 0
+            for i in 0..<len {
+                num += decimated[i] * decimated[i + lag]
+            }
+            let r = num / denom
+            if r > bestR {
+                bestR = r
+                bestLag = lag
+            }
+        }
+        let f0 = bestLag > 0 ? Float(decRate / Double(bestLag)) : 0
+        return (max(0, min(1, bestR)), f0)
+    }
+
+    private func resetUtteranceProsodyLocked() {
+        utteranceVoicedMS = 0
+        longestInternalPauseMS = 0
+        recentVoicedRMS.removeAll(keepingCapacity: true)
+        utteranceF0History.removeAll(keepingCapacity: true)
+        recentVoicedF0.removeAll(keepingCapacity: true)
+    }
+
+    /// Evaluates prosodic turn-completion probability (0...1) from trailing energy rolloff,
+    /// syllable amplitude modulation, final F0 lowering/settling, and sustained utterance substance.
+    /// Abrupt mid-vowel stops, unmodulated flat tones, and brief hesitation bursts score low.
+    private func evaluateTurnEndProbabilityLocked() -> Float {
+        guard utteranceVoicedMS >= 320, recentVoicedRMS.count >= 4, utteranceF0History.count >= 4 else {
+            return 0.0
+        }
+        let peakRMS = recentVoicedRMS.max() ?? 0
+        let minRMS = recentVoicedRMS.min() ?? peakRMS
+        guard peakRMS > 1e-5 else { return 0.0 }
+        let lastRMS = recentVoicedRMS.last ?? peakRMS
+        let endRatio = lastRMS / peakRMS
+        let rmsSpread = 1.0 - (minRMS / peakRMS)
+
+        let tailCount = min(2, recentVoicedRMS.count)
+        let tailMean = recentVoicedRMS.suffix(tailCount).reduce(0, +) / Float(tailCount)
+        let bodySlice = recentVoicedRMS.dropLast(tailCount)
+        let bodyMean = bodySlice.isEmpty ? peakRMS : bodySlice.reduce(0, +) / Float(bodySlice.count)
+        let dropRatio = tailMean / max(bodyMean, 1e-5)
+
+        let sortedF0 = utteranceF0History.sorted()
+        let medianF0 = sortedF0[sortedF0.count / 2]
+        let tailF0Slice = recentVoicedF0.suffix(min(4, recentVoicedF0.count))
+        let tailF0 = tailF0Slice.isEmpty ? medianF0 : tailF0Slice.reduce(0, +) / Float(tailF0Slice.count)
+        let f0Ratio = tailF0 / max(medianF0, 1.0)
+
+        // Require clear trailing energy release OR natural syllable modulation with final pitch lowering
+        // (handles final plosive bursts like "export" while rejecting abrupt cutoffs and flat test tones).
+        let hasSmoothRelease = endRatio <= 0.55 && dropRatio <= 0.76
+        let hasModulatedFinalRelease = rmsSpread >= 0.45 && f0Ratio <= 0.85 && utteranceVoicedMS >= 500
+        guard hasSmoothRelease || hasModulatedFinalRelease else { return 0.1 }
+
+        var score: Float = 0.0
+        // Smooth energy release / syllable modulation
+        if endRatio <= 0.25 { score += 0.36 }
+        else if endRatio <= 0.42 { score += 0.28 }
+        else if endRatio <= 0.58 { score += 0.18 }
+        else if rmsSpread >= 0.55 { score += 0.16 }
+
+        // Trailing amplitude rolloff slope
+        if dropRatio <= 0.48 { score += 0.26 }
+        else if dropRatio <= 0.65 { score += 0.20 }
+        else if dropRatio <= 0.78 { score += 0.12 }
+        else if rmsSpread >= 0.55 { score += 0.10 }
+
+        // Declarative / final pitch lowering (rising questions still finish when release + length are strong)
+        if f0Ratio <= 0.80 { score += 0.24 }
+        else if f0Ratio <= 0.92 { score += 0.16 }
+        else if f0Ratio <= 1.05 { score += 0.08 }
+
+        // Utterance substance (complete commands vs brief hesitations)
+        if utteranceVoicedMS >= 800 { score += 0.18 }
+        else if utteranceVoicedMS >= 480 { score += 0.12 }
+        else { score += 0.08 }
+
+        return min(1.0, score)
+    }
+
     public func analyze(samples: [Float], sampleRate rate: Double = 24_000) -> (rms: Float, smoothed: Float, bands: [Float], isSpeech: Bool, speechOnset: Bool, speechEnd: Bool) {
         guard !samples.isEmpty else {
             return (0, 0, Array(repeating: 0, count: 8), false, false, false)
         }
 
-        // Compute RMS
-        var sumSq: Float = 0
-        for s in samples { sumSq += s * s }
-        let rms = sqrt(sumSq / Float(samples.count))
-
-        // Compute 8 coarse speech-range energy bands via Goertzel-style cosine/sine correlations
-        let bandFreqs: [Float] = [180, 340, 580, 920, 1400, 2100, 3100, 4400]
-        let sampleRate: Float = 24_000.0
-        let n = min(samples.count, 256)
-        var bands = [Float](repeating: 0, count: 8)
-        for (bi, freq) in bandFreqs.enumerated() {
-            let omega = 2.0 * Float.pi * freq / sampleRate
-            var real: Float = 0
-            var imag: Float = 0
-            for i in 0..<n {
-                let angle = omega * Float(i)
-                real += samples[i] * cos(angle)
-                imag += samples[i] * sin(angle)
-            }
-            let mag = sqrt(real * real + imag * imag) / Float(max(1, n))
-            bands[bi] = min(1.0, mag * 6.5)
-        }
-
         lock.lock()
         defer { lock.unlock() }
+
+        let filtered = highPassLocked(samples, sampleRate: rate)
+
+        // RMS and zero-crossing rate on the 85 Hz high-passed frame.
+        var sumSq: Float = 0
+        var zeroCrossings = 0
+        var prev = filtered[0]
+        for i in 0..<filtered.count {
+            let s = filtered[i]
+            sumSq += s * s
+            if i > 0, (s >= 0) != (prev >= 0) { zeroCrossings += 1 }
+            prev = s
+        }
+        let rms = sqrt(sumSq / Float(filtered.count))
+        let zcr = filtered.count > 1 ? Float(zeroCrossings) / Float(filtered.count - 1) : 0
+
+        // Hann-windowed 8-band Goertzel speech spectrum (zero per-sample trig).
+        let n = min(filtered.count, 480)
+        ensureAnalysisTablesLocked(windowLength: n, sampleRate: rate)
+        var windowed = [Float](repeating: 0, count: n)
+        for i in 0..<n { windowed[i] = filtered[i] * cachedHannWindow[i] }
+
+        var bands = [Float](repeating: 0, count: 8)
+        var logPowerSum: Double = 0
+        var powerSum: Double = 0
+        let invN = 1.0 / Float(max(1, n))
+        for bi in 0..<8 {
+            let coeff = cachedGoertzelCoeffs[bi]
+            var s1: Float = 0
+            var s2: Float = 0
+            for i in 0..<n {
+                let s0 = windowed[i] + coeff * s1 - s2
+                s2 = s1
+                s1 = s0
+            }
+            let power = max(0, s1 * s1 + s2 * s2 - coeff * s1 * s2)
+            let mag = sqrt(power) * invN
+            bands[bi] = min(1.0, mag * 6.5)
+            let bandPower = Double(mag * mag) + 1e-12
+            logPowerSum += log(bandPower)
+            powerSum += bandPower
+        }
+        let spectralFlatness = Float(exp(logPowerSum / 8.0) / max(powerSum / 8.0, 1e-12))
+        let peakBand = bands.max() ?? 0
+        let (periodicity, f0Hz): (Float, Float) = rms >= minHoldRMS * 0.85
+            ? Self.estimateVoicing(filtered, sampleRate: rate)
+            : (0, 0)
 
         let coeff = rms > smoothedLevel ? attackCoeff : releaseCoeff
         smoothedLevel = smoothedLevel + coeff * (rms - smoothedLevel)
 
         let chunkMS = Double(samples.count) / rate * 1000
-        let speechCutoff = max(minSpeakingRMS, noiseFloor * speakingThresholdMultiplier)
-        let peakBand = bands.max() ?? 0
-        let frameIsSpeech = rms >= speechCutoff && peakBand >= 0.12
+        let onsetCutoff = max(minSpeakingRMS, noiseFloor * speakingThresholdMultiplier)
+        let holdCutoff = max(minHoldRMS, noiseFloor * 1.9)
+
+        // Onset requires speech-band energy, low spectral flatness, non-hiss ZCR, and harmonic voicing.
+        let frameSupportsOnset = rms >= onsetCutoff
+            && peakBand >= 0.12
+            && spectralFlatness <= 0.22
+            && zcr <= 0.28
+            && periodicity >= 0.52
+
+        // Hold during active speech keeps soft trailing consonants/fricatives attached to the utterance.
+        let frameSupportsHold = rms >= holdCutoff
+            && (peakBand >= 0.08 || (zcr > 0.18 && rms >= max(0.024, noiseFloor * 2.4)))
+            && (spectralFlatness <= 0.35 || periodicity >= 0.45)
+
+        let frameIsSpeech = isSpeaking ? frameSupportsHold : frameSupportsOnset
 
         let wasSpeaking = isSpeaking
         if frameIsSpeech {
+            if isSpeaking, silentMS > 0 {
+                longestInternalPauseMS = max(longestInternalPauseMS, silentMS)
+            }
             consecutiveSpeechMS += chunkMS
             silentMS = 0
             noiseFloor = noiseFloor * 0.995 + min(rms, noiseFloor * 1.5) * 0.005
+
+            // Accumulate prosodic envelope & pitch history for active or onset-building speech.
+            utteranceVoicedMS += chunkMS
+            recentVoicedRMS.append(rms)
+            if recentVoicedRMS.count > 16 { recentVoicedRMS.removeFirst() }
+            if periodicity >= 0.52 && f0Hz >= 75 && f0Hz <= 500 {
+                recentVoicedF0.append(f0Hz)
+                if recentVoicedF0.count > 6 { recentVoicedF0.removeFirst() }
+                if utteranceF0History.count < 120 {
+                    utteranceF0History.append(f0Hz)
+                } else {
+                    utteranceF0History.removeFirst()
+                    utteranceF0History.append(f0Hz)
+                }
+            }
+
             if consecutiveSpeechMS >= Double(_minOnsetMS) {
                 // A new utterance starts with no hold left over from the last transcript.
                 if !isSpeaking { _unfinished = false }
@@ -795,12 +1056,39 @@ public final class VoiceActivityMeter: @unchecked Sendable {
         } else {
             silentMS += chunkMS
             consecutiveSpeechMS = 0
-            noiseFloor = max(0.004, noiseFloor * 0.96 + rms * 0.04)
-            let needed = _unfinished ? max(_endSilenceMS, _holdSilenceMS) : _endSilenceMS
-            if isSpeaking && silentMS >= Double(needed) {
-                isSpeaking = false
-                lastEndSilenceMS = needed
-                _unfinished = false
+            if !isSpeaking {
+                resetUtteranceProsodyLocked()
+                // Adapt faster downward, steadily upward so continuous fans/hum settle into the floor.
+                let adapted = rms < noiseFloor
+                    ? noiseFloor * 0.85 + rms * 0.15
+                    : noiseFloor * 0.94 + rms * 0.06
+                noiseFloor = max(0.004, min(0.12, adapted))
+            } else {
+                noiseFloor = max(0.004, noiseFloor * 0.97 + min(rms, noiseFloor * 1.5) * 0.03)
+                let needed: Int
+                if _unfinished {
+                    needed = max(_endSilenceMS, _holdSilenceMS)
+                    lastTurnEndProbability = 0
+                } else if _endSilenceMS <= Self.fastEndSilenceMS {
+                    needed = _endSilenceMS
+                    lastTurnEndProbability = 1
+                } else {
+                    let pComplete = evaluateTurnEndProbabilityLocked()
+                    lastTurnEndProbability = pComplete
+                    if pComplete >= 0.60 {
+                        let baseFast = pComplete >= 0.75 ? Self.fastEndSilenceMS : Self.moderateEndSilenceMS
+                        let cadenceFloor = longestInternalPauseMS > 0 ? Int(longestInternalPauseMS.rounded()) + 200 : 0
+                        needed = min(_endSilenceMS, max(baseFast, cadenceFloor))
+                    } else {
+                        needed = _endSilenceMS
+                    }
+                }
+                if silentMS >= Double(needed) {
+                    isSpeaking = false
+                    lastEndSilenceMS = needed
+                    _unfinished = false
+                    resetUtteranceProsodyLocked()
+                }
             }
         }
 

@@ -523,6 +523,10 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
         ["type": "input_audio_buffer.commit"]
     }
 
+    public func buildAudioClearPayload() -> [String: Any] {
+        ["type": "input_audio_buffer.clear"]
+    }
+
     public func start() async throws {
         if !usesCustomTransport {
             guard allowNetworkTransmission else {
@@ -568,29 +572,83 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
     /// worse tail) with the same accuracy.
     public var sendsOnlySpeech = false
     public var prerollMS: Double = 400
+    /// Maximum idle non-speech audio kept in the server's input buffer before clearing stale silence.
+    public var maxIdleBufferMS: Double = 2_000
     private var preroll: [AudioChunk] = []
     private var inUtterance = false
+    private var appendedAudioBytes = 0
+    private var bufferedIdleMS: Double = 0
+
+    private static func chunkDurationMS(_ chunk: AudioChunk) -> Double {
+        guard chunk.sampleRate > 0 else { return 0 }
+        return Double(chunk.pcm16Data.count / 2) / chunk.sampleRate * 1000.0
+    }
+
+    private func appendPrerollLocked(_ chunk: AudioChunk) {
+        preroll.append(chunk)
+        var kept = preroll.reduce(0.0) { $0 + Self.chunkDurationMS($1) }
+        while kept > prerollMS, let first = preroll.first {
+            kept -= Self.chunkDurationMS(first)
+            preroll.removeFirst()
+        }
+    }
 
     public func appendAudioChunk(_ chunk: AudioChunk, speechOnset: Bool) async {
-        let toSend: [AudioChunk] = lock.withLock {
+        let (shouldClear, toSend): (Bool, [AudioChunk]) = lock.withLock {
             if speechOnset || activeSpeechOnsetNS == 0 {
                 activeSpeechOnsetNS = chunk.captureMonotonicNS
             }
-            guard sendsOnlySpeech, !inUtterance else { return [chunk] }
+            if sendsOnlySpeech {
+                guard !inUtterance else {
+                    appendedAudioBytes += chunk.pcm16Data.count
+                    return (false, [chunk])
+                }
+                if speechOnset {
+                    inUtterance = true
+                    let batch = preroll + [chunk]
+                    preroll.removeAll()
+                    appendedAudioBytes += batch.reduce(0) { $0 + $1.pcm16Data.count }
+                    return (false, batch)
+                }
+                appendPrerollLocked(chunk)
+                return (false, [])
+            }
+
+            // Continuous streaming mode: bound idle silence in the server buffer so long pauses
+            // never bloat post-VAD decode time or trigger empty hallucinations.
             if speechOnset {
                 inUtterance = true
-                defer { preroll.removeAll() }
-                return preroll + [chunk]
+                bufferedIdleMS = 0
+                preroll.removeAll()
+                appendedAudioBytes += chunk.pcm16Data.count
+                return (false, [chunk])
             }
-            preroll.append(chunk)
-            var kept = preroll.reduce(0.0) { $0 + Double($1.pcm16Data.count / 2) / $1.sampleRate * 1000 }
-            while kept > prerollMS, let first = preroll.first {
-                kept -= Double(first.pcm16Data.count / 2) / first.sampleRate * 1000
-                preroll.removeFirst()
+            if inUtterance || chunk.isSpeech {
+                bufferedIdleMS = 0
+                appendedAudioBytes += chunk.pcm16Data.count
+                return (false, [chunk])
             }
-            return []
+
+            let durMS = Self.chunkDurationMS(chunk)
+            if bufferedIdleMS >= maxIdleBufferMS {
+                let batch = preroll + [chunk]
+                preroll.removeAll()
+                appendPrerollLocked(chunk)
+                bufferedIdleMS = batch.reduce(0.0) { $0 + Self.chunkDurationMS($1) }
+                appendedAudioBytes = batch.reduce(0) { $0 + $1.pcm16Data.count }
+                return (true, batch)
+            }
+            appendPrerollLocked(chunk)
+            bufferedIdleMS += durMS
+            appendedAudioBytes += chunk.pcm16Data.count
+            return (false, [chunk])
         }
         guard lock.withLock({ isConnected }) else { return }
+        if shouldClear,
+           let clearData = try? JSONSerialization.data(withJSONObject: buildAudioClearPayload()),
+           let clearStr = String(data: clearData, encoding: .utf8) {
+            try? await transport.send(text: clearStr)
+        }
         for c in toSend {
             if let data = try? JSONSerialization.data(withJSONObject: buildAudioAppendPayload(pcm16Data: c.pcm16Data)),
                let str = String(data: data, encoding: .utf8) {
@@ -600,14 +658,22 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
     }
 
     public func commitTurn(endedAtMonotonicNS: UInt64 = LiveClock.monotonicNanoseconds()) async {
-        lock.withLock {
+        let shouldCommit: Bool = lock.withLock {
             inUtterance = false
+            bufferedIdleMS = 0
+            preroll.removeAll()
+            guard appendedAudioBytes > 0 else {
+                activeSpeechOnsetNS = 0
+                return false
+            }
+            appendedAudioBytes = 0
             let onset = activeSpeechOnsetNS > 0 ? activeSpeechOnsetNS : endedAtMonotonicNS
             activeSpeechEndNS = max(onset, endedAtMonotonicNS)
             pendingCommittedItemQueue.append((onsetNS: onset, endNS: activeSpeechEndNS))
             activeSpeechOnsetNS = 0
+            return true
         }
-        guard lock.withLock({ isConnected }) else { return }
+        guard shouldCommit, lock.withLock({ isConnected }) else { return }
         if let data = try? JSONSerialization.data(withJSONObject: buildAudioCommitPayload()),
            let str = String(data: data, encoding: .utf8) {
             try? await transport.send(text: str)
@@ -617,6 +683,10 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
     public func stop() async {
         let reader = lock.withLock { () -> Task<Void, Never>? in
             isConnected = false
+            inUtterance = false
+            appendedAudioBytes = 0
+            bufferedIdleMS = 0
+            preroll.removeAll()
             let t = receiveTask
             receiveTask = nil
             return t
