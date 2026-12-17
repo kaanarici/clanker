@@ -197,7 +197,7 @@ public struct LiveStopButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help("Stop (Esc, or ⌘⇧. from anywhere)")
+        .help("Stop (Esc or ⌘⇧.)")
         .accessibilityLabel("Stop")
     }
 }

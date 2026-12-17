@@ -109,13 +109,13 @@ struct PracticeBaseline {
 
 @MainActor private let practiceTasks: [PracticeTask] = [
     PracticeTask(id: 0, say: "Circle the Export button",
-                 why: "Computah can point things out right on your screen.",
+                 why: "It can point things out on your screen.",
                  check: { c, b in c.renderSnapshot.strokes.count > b.strokes }),
     PracticeTask(id: 1, say: "Label the 2 PM meeting “moved to Friday”",
-                 why: "It can leave notes next to what it's talking about.",
+                 why: "It can label things on your screen.",
                  check: { c, b in c.renderSnapshot.labels.count > b.labels }),
     PracticeTask(id: 2, say: "Save the draft",
-                 why: "It finds the right button and clicks it for you.",
+                 why: "It finds the button and clicks it.",
                  check: { c, _ in c.practiceLastButtonClicked == "Save Draft" }),
     PracticeTask(id: 3, say: "Add “Ship it Friday” to the notes",
                  why: "It can type into the app you're using.",
@@ -227,7 +227,7 @@ struct OnboardingView: View {
                         }
                     }
                     if tries > 0 {
-                        Label(tries == 1 ? "Composer opened" : "Works every time", systemImage: "checkmark.circle.fill")
+                        Label(tries == 1 ? "Composer opened" : "Shortcut works", systemImage: "checkmark.circle.fill")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(.white.opacity(0.9))
                             .transition(.opacity.combined(with: .scale(scale: 0.9)))
@@ -376,12 +376,12 @@ struct OnboardingView: View {
 
     private var title: String {
         switch step {
-        case .welcome: return "Your Mac, one sentence away"
-        case .permissions: return allGranted ? "All set" : "Three quick permissions"
+        case .welcome: return "Welcome to Computah"
+        case .permissions: return allGranted ? "All set" : "Permissions"
         case .apiKey: return isProviderReady ? "Model selected" : "Connect a model"
-        case .shortcut: return recording ? "Press your new shortcut" : "Call it from anywhere"
-        case .voice: return "Talk instead of type"
-        case .practice: return taskDone ? "Nice." : "Say “\(practiceTasks[taskIndex].say)”"
+        case .shortcut: return recording ? "Press your new shortcut" : "Keyboard shortcut"
+        case .voice: return "Voice"
+        case .practice: return taskDone ? "Done" : "Say “\(practiceTasks[taskIndex].say)”"
         case .finish: return "You're set"
         }
     }
@@ -390,31 +390,31 @@ struct OnboardingView: View {
         let keys = LiveShortcut.saved.keycaps.joined(separator: " ")
         switch step {
         case .welcome:
-            return "Ask out loud or type. Computah sees your screen and clicks for you. Move your mouse to take over."
+            return "Ask by voice or text. Computah sees your screen and can point, click and type for you. Press Esc to stop it."
         case .permissions:
             if allGranted {
-                return screenWasMissing ? "macOS applies Screen Recording after a relaunch. It takes a second." : "Computah can see, act and hear."
+                return screenWasMissing ? "Screen Recording takes effect when the app reopens." : "Everything Computah needs is on."
             }
-            return "Open Settings for screen access and Accessibility. Allow the microphone here."
+            return "Turn on Screen Recording and Accessibility in System Settings. Allow the microphone here."
         case .apiKey:
-            if isProviderReady { return "You can change your model anytime in Settings." }
+            if isProviderReady { return "You can change the model later in Settings." }
             if selectedProvider == .customCompatible {
                 return "Start your local server, then find a vision model."
             }
-            return "Use your \(selectedProvider.shortName) account or choose another provider."
+            return "Add your \(selectedProvider.shortName) API key, or pick another provider."
         case .shortcut:
-            if let candidate, let app = candidate.systemConflict { return "That one is already used for \(app). Try another." }
-            if !recording, shortcut?.registrationFailed == true { return "Another app already uses \(keys). Pick a different shortcut." }
-            if let candidate, !candidate.isUsable { return "Include ⌘, ⌥ or ⌃ so normal typing never triggers it." }
+            if let candidate, let app = candidate.systemConflict { return "\(app) already uses this shortcut. Try another." }
+            if !recording, shortcut?.registrationFailed == true { return "Another app already uses \(keys). Try another." }
+            if let candidate, !candidate.isUsable { return "Include ⌘, ⌥ or ⌃ so typing doesn't trigger it." }
             return recording ? "Hold the modifiers, then press a key." : "Press \(keys) anywhere to open Computah."
         case .voice:
             return controller.voiceState == .listening
-                ? "Listening. Speak naturally. It follows along as you talk."
-                : "Computah works best when you just say what you want."
+                ? "Listening. Say what you want done."
+                : "Speak your request instead of typing it."
         case .practice:
-            return taskDone ? "That's the idea." : practiceTasks[taskIndex].why
+            return taskDone ? "Computah did it." : practiceTasks[taskIndex].why
         case .finish:
-            return "Press \(keys) whenever you need it. Move your mouse or press Esc to take over."
+            return "Press \(keys) to open Computah. Press Esc or ⌘⇧. to stop a task."
         }
     }
 
@@ -514,7 +514,7 @@ struct OnboardingView: View {
 
     private var providerDisclosure: String {
         guard selectedProvider == .offlineRehearsal else {
-            return networkDisclosure + " To send only one app, choose it under Share in Settings."
+            return networkDisclosure + " To share only one app, pick it under Share in Settings."
         }
         return networkDisclosure
     }
@@ -522,13 +522,13 @@ struct OnboardingView: View {
     private var networkDisclosure: String {
         switch selectedProvider {
         case .openAIResponses:
-            return "OpenAI processes screenshots and, by default, voice. Set a spending limit in Settings."
+            return "Screenshots, and by default your voice, go to OpenAI. You can set a spending limit in Settings."
         case .customCompatible:
-            return "Screenshots go to the server you choose. Use a model that supports images and tools. A local server can forward requests to the cloud."
+            return "Screenshots go to the server you choose. Pick a model that handles images and tools. A local server may still send requests to the cloud."
         case .anthropic, .gemini, .openRouter:
-            return "Your screenshots go to \(selectedProvider.shortName) to run the model. Voice stays on this Mac by default."
+            return "Screenshots go to \(selectedProvider.shortName). Voice stays on this Mac by default."
         case .offlineRehearsal:
-            return "Offline practice runs locally with zero network requests."
+            return "Practice mode runs on this Mac and sends nothing."
         }
     }
 

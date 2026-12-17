@@ -270,9 +270,9 @@ struct APIKeyPanel: View {
             }
         case .connected?:
             if provider == .customCompatible {
-                status(modelID.isEmpty ? "Choose a model, then click Use." : "Model found. Vision and tools are untested.", ok: true)
+                status(modelID.isEmpty ? "Choose a model, then click Use." : "Model found. Check that it handles images and tools.", ok: true)
             } else {
-                status("Account verified.", ok: true)
+                status("Key works.", ok: true)
             }
         case .noModelAccess?:
             let target = modelID.isEmpty ? provider.defaultModelID : modelID

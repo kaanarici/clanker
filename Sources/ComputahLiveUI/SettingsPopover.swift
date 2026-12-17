@@ -125,9 +125,9 @@ public struct SettingsPopover: View {
 
     /// Why Guide only is on, and why the switch can't be turned off when it's locked for this launch.
     private var guideOnlyCaption: String {
-        let what = "Draws, spotlights, and answers on screen without clicking or typing."
+        let what = "Points, draws and answers. Never clicks or types."
         if controller.preferences.sharedApplicationID != nil || !controller.preferences.excludedApplicationIDs.isEmpty {
-            return what + " Stays on while sharing is limited."
+            return what + " On while sharing is limited."
         }
         if controller.preferences.readOnlyGuidanceOnly {
             return what + " Set by --read-only for this launch."
@@ -137,11 +137,11 @@ public struct SettingsPopover: View {
 
     /// What the main task does when an action needs focus. Helpers wait for focus on their own either way.
     private var foregroundCaption: String {
-        if controller.preferences.guideOnly { return "Off while guiding: nothing is clicked or typed." }
+        if controller.preferences.guideOnly { return "Off in Guide only." }
         return controller.preferences.preferForegroundControl
-            ? "When a click or shortcut needs focus, the main task brings that window forward for that one action. "
-                + "Your mouse and keyboard wait until it's done; Esc stops it."
-            : "Clicks and keys for the main task stay in the background. System shortcuts are off. Opening an app can still bring it forward."
+            ? "Brings a window to the front when a click or shortcut needs it, for that one action. "
+                + "Esc stops it, and so does using your mouse or keyboard during it."
+            : "Clicks and keys go to windows in the background. System shortcuts are off. Opening an app still brings it to the front."
     }
 
     private var voiceSection: some View {
@@ -187,8 +187,8 @@ public struct SettingsPopover: View {
                     .controlSize(.small)
             }
             Text(controller.preferences.speakReplies
-                 ? "Replies are read aloud by this Mac's voice; the text never leaves your Mac to be spoken."
-                 : "Off: replies are shown on screen only.")
+                 ? "Your Mac reads replies aloud. The text isn't sent anywhere to be spoken."
+                 : "Replies appear on screen only.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -210,7 +210,7 @@ public struct SettingsPopover: View {
                 }
             }
             if showAppNotes {
-                Text("Sent only while that app is visible. Never weakens confirmations.")
+                Text("Sent only while that app is on screen. Confirmations still apply.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

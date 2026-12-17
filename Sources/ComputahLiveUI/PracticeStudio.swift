@@ -119,7 +119,7 @@ public struct PracticeStudioView: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.92))
             Text(missingPermissions.isEmpty
-                 ? "Try a rehearsal below. Move your mouse or press Esc to take over."
+                 ? "Try a rehearsal below. Press Esc to stop it."
                  : "\(missingPermissions.joined(separator: ", ")) is off. Rehearsals still run.")
                 .font(.system(size: 12))
                 .foregroundStyle(.white.opacity(0.5))
