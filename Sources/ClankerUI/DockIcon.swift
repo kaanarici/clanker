@@ -21,9 +21,9 @@ struct AppIconTile: View {
     }
 }
 
-/// The icon while the orb is out (fallback when the rendered images aren't bundled): the same tile
-/// and well, now holding only the orb's clear glass shell, with a pearl-blue chevron (the orb is
-/// out) or stop square (a task is running; clicking the tile stops it).
+/// The icon while the orb is out (fallback when the rendered images aren't bundled): the same tile with
+/// a dimple where the orb sat, and a quiet chevron (the orb is out) or stop square (a task is running;
+/// clicking the tile stops it).
 struct EmptyDockIconArt: View {
     /// The sphere's width as a fraction of the icon (561 of 1024 px on the rendered AppIcon.icon).
     /// The flying orb leaves the tile at exactly this size.
@@ -32,36 +32,27 @@ struct EmptyDockIconArt: View {
     /// The well is about 3.5% wider than the orb: a thin, just-visible rim round it.
     static let wellDiameter: CGFloat = orbDiameter * 1.035
     var running = false
-    var glyph = true
 
     var body: some View {
-        let pearl = Color(red: 0.16, green: 0.36, blue: 0.86)
+        let ink = Color(red: 0.36, green: 0.43, blue: 0.58)
         ZStack {
             AppIconTile()
             Circle()
-                .fill(Color(red: 0.72, green: 0.79, blue: 0.94))
+                .fill(Color(red: 0.84, green: 0.87, blue: 0.93))
                 .overlay {
-                    // A soft recess: a faint shadow under the top rim, light along the lower lip.
-                    Circle().strokeBorder(LinearGradient(colors: [.black.opacity(0.16), .clear, .white.opacity(0.6)],
-                                                         startPoint: .top, endPoint: .bottom), lineWidth: 4)
-                        .blur(radius: 1.5)
+                    // Pressed in: shadow under the upper rim, a little light on the lower lip.
+                    Circle().strokeBorder(LinearGradient(colors: [.black.opacity(0.35), .clear, .white.opacity(0.5)],
+                                                         startPoint: .top, endPoint: .bottom), lineWidth: 14)
+                        .blur(radius: 8)
                 }
                 .clipShape(Circle())
                 .frame(width: Self.wellDiameter, height: Self.wellDiameter)
-            // The orb's clear glass shell, left behind when the pearl flies out.
-            Circle()
-                .strokeBorder(LinearGradient(colors: [.white, .white.opacity(0.35), .white.opacity(0.75)],
-                                             startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 5)
-                .frame(width: Self.orbDiameter, height: Self.orbDiameter)
-                .shadow(color: pearl.opacity(0.25), radius: 4)
-            if glyph {
-                if running {
-                    let side = Self.wellDiameter * 0.24
-                    RoundedRectangle(cornerRadius: side * 0.25, style: .continuous).fill(pearl).frame(width: side, height: side)
-                } else {
-                    Image(systemName: "chevron.down").font(.system(size: Self.wellDiameter * 0.34, weight: .bold))
-                        .foregroundStyle(pearl)
-                }
+            if running {
+                let side = Self.wellDiameter * 0.19
+                RoundedRectangle(cornerRadius: side * 0.23, style: .continuous).fill(ink).frame(width: side, height: side)
+            } else {
+                Image(systemName: "chevron.down").font(.system(size: Self.wellDiameter * 0.22, weight: .semibold))
+                    .foregroundStyle(ink)
             }
         }
         .offset(y: -4)
@@ -98,16 +89,15 @@ enum IconStyle {
     }
 }
 
-/// What the Dock tile shows: the full icon while the orb is home; while it is out, the empty glass with
+/// What the Dock tile shows: the full icon while the orb is home; while it is out, the empty dimple with
 /// a chevron, or a stop square during a task (clicking the tile then stops it). Every state is rendered
-/// in each icon style (Resources/DockStates), so the tile matches the rest of the user's Dock.
+/// in each icon style (Resources/DockStates, made by scripts/icons), so the tile matches the user's Dock.
 @MainActor
 enum DockIcon {
-    enum State: String { case home, out, stop, glass }
+    enum State: String { case home, out, stop }
 
     private static var current: (state: State, style: String)?
     private static var cache: [String: NSImage] = [:]
-    private static var timer: Timer?
 
     private static func image(_ state: State, _ style: String) -> NSImage? {
         let key = "\(state.rawValue)-\(style)"
@@ -123,52 +113,19 @@ enum DockIcon {
         if state == .home {
             return Bundle.main.url(forResource: "AppIcon", withExtension: "icns").flatMap(NSImage.init(contentsOf:))
         }
-        let r = ImageRenderer(content: EmptyDockIconArt(running: state == .stop, glyph: state != .glass))
+        let r = ImageRenderer(content: EmptyDockIconArt(running: state == .stop))
         r.scale = 2
         return r.nsImage
     }
 
-    /// Changes glide instead of snapping, always through the empty glass: as the orb lifts off its colour
-    /// drains away and then the chevron appears; as it lands the chevron goes and the colour pours back
-    /// in; when a task starts the chevron gives way to the stop square. A change of icon style just swaps.
+    /// Switches in one step, the moment the orb leaves or lands. Every icon change is a round trip to the
+    /// Dock, so a crossfade of many frames only made the tile lag behind the orb.
     static func set(_ state: State) {
         guard NSApp != nil else { return }   // no app (tests)
         let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let style = IconStyle.current(darkMode: dark)
         guard current?.state != state || current?.style != style, let target = image(state, style) else { return }
-        let previous = current
         current = (state, style)
-        timer?.invalidate()
-        guard let previous, previous.style == style, let from = image(previous.state, style),
-              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            NSApp.applicationIconImage = target
-            return
-        }
-        let glass = image(.glass, style)
-        // The orb physically lifts out and drops in, so leaving and landing are near-instant (never two
-        // orbs at once); only the chevron giving way to the stop square takes a breath.
-        let duration = state == .home || previous.state == .home ? 0.12 : 0.4
-        let start = CACurrentMediaTime()
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { t in
-            MainActor.assumeIsolated {
-                let p = min(1, (CACurrentMediaTime() - start) / duration)
-                guard p < 1 else { NSApp.applicationIconImage = target; t.invalidate(); return }
-                let e = p * p * (3 - 2 * p)
-                if let glass {
-                    NSApp.applicationIconImage = e < 0.5 ? blend(from, glass, e * 2) : blend(glass, target, e * 2 - 1)
-                } else {
-                    NSApp.applicationIconImage = blend(from, target, e)
-                }
-            }
-        }
-    }
-
-    /// The two icons share the same tile, so drawing one over the other only changes what differs.
-    private static func blend(_ a: NSImage, _ b: NSImage, _ t: Double) -> NSImage {
-        NSImage(size: NSSize(width: 512, height: 512), flipped: false) { r in
-            a.draw(in: r)
-            b.draw(in: r, from: .zero, operation: .sourceOver, fraction: t)
-            return true
-        }
+        NSApp.applicationIconImage = target
     }
 }
