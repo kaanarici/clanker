@@ -240,17 +240,25 @@ enum QualificationRunner {
         // 6. Audio VAD & independent bounded stream benchmark
         do {
             let audio = AudioVoicePipeline(audioWindowSeconds: 4.0)
-            // An 80 ms transient must stay quiet. Continuing the same signal must start a turn.
+            // Voiced speech (180 Hz fundamental + harmonics) with continuous phase across 20 ms chunks.
+            // An 80 ms transient must stay quiet; continuing the same signal must start a turn.
             let silent = [Float](repeating: 0.001, count: 480)
-            var speech = [Float](repeating: 0, count: 480)
-            for i in 0..<480 {
-                speech[i] = 0.22 * sin(2.0 * Float.pi * 440.0 * Float(i) / 24_000.0)
+            func speechChunk(_ index: Int) -> [Float] {
+                var samples = [Float](repeating: 0, count: 480)
+                for i in 0..<480 {
+                    let t = Float(index * 480 + i) / 24_000.0
+                    samples[i] = 0.14 * sin(2.0 * Float.pi * 180.0 * t)
+                        + 0.11 * sin(2.0 * Float.pi * 360.0 * t)
+                        + 0.08 * sin(2.0 * Float.pi * 540.0 * t)
+                        + 0.05 * sin(2.0 * Float.pi * 900.0 * t)
+                }
+                return samples
             }
             for _ in 0..<4 { _ = audio.ingestFloatSamples(silent) }
             let wasSilent = !audio.meter.isSpeaking
-            for _ in 0..<4 { _ = audio.ingestFloatSamples(speech) }
+            for k in 0..<4 { _ = audio.ingestFloatSamples(speechChunk(k)) }
             let rejectedTransient = !audio.meter.isSpeaking
-            for _ in 0..<4 { _ = audio.ingestFloatSamples(speech) }
+            for k in 4..<8 { _ = audio.ingestFloatSamples(speechChunk(k)) }
             let detectedSpeech = audio.meter.isSpeaking
             // 210 chunks of 20 ms in a four-second queue must retire exactly ten chunks.
             for _ in 12..<210 { _ = audio.ingestFloatSamples(silent) }
