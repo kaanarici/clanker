@@ -214,6 +214,8 @@ struct ToolCallStream {
         case .type:
             p.text = args["text"] as? String
             p.beginsTyping = true
+            // Models send 0,0 or -1,-1 to mean "no point": the menu bar corner or off the screenshot, never a field.
+            if let pt = points.first, pt == .zero || !(0...1).contains(pt.x) || !(0...1).contains(pt.y) { points = [] }
             p.submitAfterTyping = args["submit"] as? Bool ?? false
         case .key:
             p.hotkeyChord = str("keys")
