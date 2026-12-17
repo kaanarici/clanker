@@ -598,8 +598,13 @@ public final class LiveCompanionController: ObservableObject {
         updatePhase()
         telemetry = coordinator.snapshotTelemetry()
         pendingReview = coordinator.pendingReview
-        renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
+        redrawOverlay()
         drainDrawQueue()
+    }
+
+    /// Draws the overlay's next frame now, between render-clock ticks.
+    func redrawOverlay() {
+        renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
     }
 
     public var effectiveReduceMotion: Bool {

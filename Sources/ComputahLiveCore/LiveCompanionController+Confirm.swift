@@ -6,7 +6,7 @@ extension LiveCompanionController {
     private func resolveActiveConfirm(approved: Bool) {
         guard let active = activeConfirm else { return }
         _ = overlayEngine.resolveConfirm(id: active.id, approved: approved)
-        renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
+        redrawOverlay()
     }
 
     /// Clicks that land on our own composer or floating widget panels must never be intercepted
@@ -41,7 +41,7 @@ extension LiveCompanionController {
     @discardableResult
     public func cancelConfirm(id: String? = nil) -> Bool {
         let resolved = overlayEngine.resolveConfirm(id: id ?? activeConfirm?.id, approved: false)
-        renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
+        redrawOverlay()
         return resolved != nil
     }
 
@@ -93,14 +93,14 @@ extension LiveCompanionController {
             ownerID: ownerID,
             accentColor: accentColor
         )
-        renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
+        redrawOverlay()
         taskLabel = "Confirm: \(label)"
         refreshUIState()
         defer { if activeConfirm?.id == id { activeConfirm = nil } }
 
         var outcome = ConfirmToolOutcome.cancelled
         waiting: while !Task.isCancelled && !stoppedByUser && coordinator.stateEpoch == startEpoch && coordinator.connectionNamespace == connection {
-            renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
+            redrawOverlay()
             switch overlayEngine.confirmState(id: id)?.outcome {
             case .waiting?:
                 try? await Task.sleep(nanoseconds: 20_000_000)
@@ -113,7 +113,7 @@ extension LiveCompanionController {
             return outcome
         }
         _ = overlayEngine.resolveConfirm(id: id, approved: false)
-        renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
+        redrawOverlay()
         lastConfirmOutcome = .cancelled
         return .cancelled
     }

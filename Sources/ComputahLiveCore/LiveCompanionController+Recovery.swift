@@ -46,12 +46,9 @@ extension LiveCompanionController {
         stopReply()
         if isSessionRunning, let text = taskText { resumeTaskText = text }
         releaseAndQuiet()
-        if voiceState == .listening || voiceState == .muted {
+        if micIsOn {
             Task { await self.capturePipeline.stopWarmStream() }
-            audioPipeline.stopMicrophone(playCue: false)
-            let active = transcriber
-            Task { await active.stop() }
-            voiceState = .off
+            stopListening(playCue: false)
             voiceStoppedForConnection = true
         }
         let adapter = modelAdapter

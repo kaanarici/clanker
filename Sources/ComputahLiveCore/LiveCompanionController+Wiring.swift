@@ -224,17 +224,17 @@ extension LiveCompanionController {
         Task { [weak self] in
             await previous.stop()
             guard let self, self.transcriber === newTranscriber, self.nativeAdapter == nil,
-                  self.voiceState == .listening || self.voiceState == .muted else { return }
+                  self.micIsOn else { return }
             await self.startTranscriber(newTranscriber)
         }
     }
 
     func startTranscriber(_ source: StreamingTranscriber) async {
-        guard transcriber === source, voiceState == .listening || voiceState == .muted else { return }
+        guard transcriber === source, micIsOn else { return }
         do {
             try await source.start()
         } catch {
-            guard transcriber === source, voiceState == .listening || voiceState == .muted else { return }
+            guard transcriber === source, micIsOn else { return }
             audioPipeline.stopMicrophone(playCue: false)
             voiceState = .unavailable
             isCompactVoiceMode = false

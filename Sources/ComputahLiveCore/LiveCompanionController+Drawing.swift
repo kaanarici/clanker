@@ -96,7 +96,7 @@ extension LiveCompanionController {
             let beforeWidgets = activeWidgets.count
             activeWidgets.removeAll { !$0.pinned && $0.phase == .ready && $0.ownerID == nil && previousRect.contains($0.anchorCG) }
             if faded > 0 || activeWidgets.count != beforeWidgets {
-                renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
+                redrawOverlay()
             }
         } else {
             pendingDisplaySwitch = (rect: currentRect, enteredAtNS: nowNS)
@@ -106,7 +106,7 @@ extension LiveCompanionController {
     public func clearOverlay() {
         drawQueue.removeAll()
         overlayEngine.clearAllAnnotations()
-        renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
+        redrawOverlay()
     }
 
     /// Strokes already on screen as live previews finish in place; new ones wait for the pen.
@@ -128,7 +128,7 @@ extension LiveCompanionController {
     func drainDrawQueue() {
         while !drawQueue.isEmpty && !penIsBusy {
             renderPreviewOnOverlay(drawQueue.removeFirst(), isFinalized: true, reduceMotion: effectiveReduceMotion)
-            renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
+            redrawOverlay()
         }
     }
 

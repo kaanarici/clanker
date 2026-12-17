@@ -245,10 +245,7 @@ extension LiveCompanionController {
         activeWidgets.removeAll { $0.phase == .building }
         halt(.stopped, reason: reason)
         Task { await self.capturePipeline.stopWarmStream() }
-        audioPipeline.stopMicrophone(playCue: false)
-        let activeTranscriber = transcriber
-        Task { await activeTranscriber.stop() }
-        voiceState = .off
+        stopListening(playCue: false)
         voiceLevel = 0
         voiceBands = Array(repeating: 0, count: 8)
         isUserSpeaking = false
@@ -333,13 +330,21 @@ extension LiveCompanionController {
         }
     }
 
+    /// Listening or muted: the mic session is open.
+    var micIsOn: Bool { voiceState == .listening || voiceState == .muted }
+
+    /// Closes the mic and the transcriber.
+    func stopListening(playCue: Bool) {
+        audioPipeline.stopMicrophone(playCue: playCue)
+        let activeTranscriber = transcriber
+        Task { await activeTranscriber.stop() }
+        voiceState = .off
+    }
+
     public func toggleVoice() {
         stopReply()
-        if voiceState == .listening || voiceState == .muted {
-            audioPipeline.stopMicrophone(playCue: preferences.voiceCuesEnabled)
-            let activeTranscriber = transcriber
-            Task { await activeTranscriber.stop() }
-            voiceState = .off
+        if micIsOn {
+            stopListening(playCue: preferences.voiceCuesEnabled)
             isCompactVoiceMode = false
             return
         }
@@ -506,7 +511,7 @@ extension LiveCompanionController {
     /// Mutes or unmutes the mic without stopping voice or the task. While muted the model hears silence,
     /// so talking to someone else can't interrupt it.
     public func toggleMicMute() {
-        guard voiceState == .listening || voiceState == .muted else { return }
+        guard micIsOn else { return }
         let mute = voiceState == .listening
         audioPipeline.setMuted(mute)
         voiceState = mute ? .muted : .listening

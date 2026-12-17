@@ -57,7 +57,7 @@ extension LiveCompanionController {
 
         let marble = marbleHomeCG(for: helperID)
         overlayEngine.registerHelper(id: helperID, name: displayName, color: color, orbOriginCG: marble)
-        renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
+        redrawOverlay()
 
         let runner = HelperSessionRunner(
             id: helperID,
@@ -104,7 +104,7 @@ extension LiveCompanionController {
         activeWidgets.removeAll { $0.ownerID == id }
         overlayEngine.cancelOwner(id, toOrbCG: marbleHomeCG(for: id), reduceMotion: effectiveReduceMotion)
         activeHelpers.removeAll { $0.id == id }
-        renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
+        redrawOverlay()
         Task { await self.arbitrator.cancelAll(for: id) }
     }
 
@@ -128,7 +128,7 @@ extension LiveCompanionController {
             if let note { activeHelpers[idx].statusNote = note }
         }
         overlayEngine.setHelperPhase(id: id, phase: phase)
-        renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
+        redrawOverlay()
     }
 
     /// The helper's own marble beside the orb: its cursor launches from there and shrinks back into it.
@@ -147,7 +147,7 @@ extension LiveCompanionController {
             guard let self else { return }
             self.overlayEngine.retireHelper(id: id, toOrbCG: self.marbleHomeCG(for: id), reduceMotion: self.effectiveReduceMotion)
             self.activeHelpers.removeAll { $0.id == id }
-            self.renderSnapshot = self.overlayEngine.tick(reduceMotion: self.effectiveReduceMotion)
+            self.redrawOverlay()
         }
     }
 
