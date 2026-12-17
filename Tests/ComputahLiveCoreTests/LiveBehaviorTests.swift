@@ -1343,7 +1343,7 @@ final class LiveBehaviorTests: XCTestCase {
     func testInstructionsAskForChainedPredictableSteps() {
         let text = OpenAIResponsesWebSocketAdapter.instructions
         XCTAssertTrue(text.contains("submit=true"))
-        XCTAssertTrue(text.contains("several tools in one reply"))
+        XCTAssertTrue(text.contains("together in one reply"))
         XCTAssertFalse(text.contains("Do one app action"))
     }
 

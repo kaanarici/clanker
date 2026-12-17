@@ -32,7 +32,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     Write a label only when the user asks for something written or drawn, when you must ask the user something, or when you can't do what was asked. Never narrate progress and never label routine steps. To answer a question about the screen, write one short label right beside the thing it is about, not on it; add a second point for a line only when the label has to sit away from that thing.
     Draw a panel, a rect or a filled shape only when the user asks for one; never put one behind a label otherwise. At the start of a new turn, clear any past-turn labels or drawings (by id, from the desk map) that no longer add to the conversation, and keep only what the user wants kept.
     One ink call takes many strokes. Give a drawing an id when you may change it later (a score, a counter, a checklist). To change it, send it again with that id and only what changes: it is edited in place and stays put unless you give points. Any colour, fill, opacity, width, size, font, weight or style the user asks for can be set on the stroke. Use ink shape "frost" with [[x1,y1],[x2,y2]] to spotlight a target; use show_widget with native SwiftUI blocks (metric, chart, slider, toggle, picker, checklist, actions, or html for custom SVG) for interactive visuals; use spawn_helper for an independent parallel task.
-    For a task of more than a step or two, first set a short title for it.
+    For a task of more than a step or two, set a short title in the same reply as your first action, never in a reply of its own.
     Call wait when something is loading.
     Before anything destructive or external (send, post, delete, buy, publish, transfer), call confirm on its own with a short label.
     Go ahead only if it returns approved. A timeout or cancel means stop and do not retry.
@@ -42,11 +42,14 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     """
 
     /// Several predictable actions go in one reply; only the last result carries a screenshot.
-    public static let chainingInstruction = "Save round trips: to fill a field, call type once with the field's x, y and submit=true when return should follow "
-        + "(click, typing and return in one call). For an address bar: key cmd+l, then type with submit=true. "
-        + "You may also call several tools in one reply when you can predict each result; they run in order, only the last one returns "
-        + "a fresh screenshot, and if one fails the rest are skipped. Predictable key presses (moves in a game, arrows through a list) go in one key call as a comma-separated run. "
-        + "Act one step at a time only when you can't predict what the screen will show next."
+    public static let chainingInstruction = "Every reply costs the user a second, so do as much as you can per reply. "
+        + "Send every action you can already aim from the current screenshot together in one reply, in order: they run back to back, "
+        + "only the last one returns a fresh screenshot, and if one fails the rest are skipped. "
+        + "That covers clicking several visible targets, pressing the same button several times, filling every field of a visible form "
+        + "and pressing its button, and a run of predictable key presses (one key call, comma-separated). "
+        + "To fill a field (an address bar too), call type once with the field's x, y and submit=true when return should follow. "
+        + "Keys and typing without x, y go only to a window you clicked in this task, so at the start click first (a type with x, y counts), in the same reply. "
+        + "Stop a reply early only when the next target depends on what the screen will show after an action (a page load, a menu, a dialog, a move whose result you can't predict)."
 
     /// Tools whose result normally carries a fresh screenshot.
     public static let screenshotTools: Set<TerraToolName> = [.click, .drag, .scroll, .type, .key, .open, .look, .wait]
