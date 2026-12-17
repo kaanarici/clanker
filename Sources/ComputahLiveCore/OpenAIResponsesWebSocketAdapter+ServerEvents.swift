@@ -1,0 +1,204 @@
+import Foundation
+
+/// Server events: response lifecycle, streamed tool-call arguments, errors and usage.
+extension OpenAIResponsesWebSocketAdapter {
+    /// Processes one raw server event and returns the `CommandUpdate`s it produced.
+    @discardableResult
+    public func handleServerEventJSON(_ jsonString: String) -> [CommandUpdate] {
+        guard let data = jsonString.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let type = obj["type"] as? String
+        else { return [] }
+
+        lock.withLock { lastServerEventNS = LiveClock.monotonicNanoseconds() }
+        let response = obj["response"] as? [String: Any]
+        let respID = response?["id"] as? String
+        if let usage = response?["usage"] as? [String: Any], type == "response.completed" || type == "response.incomplete" {
+            budget?.record(usage: usage, model: configuration.modelID, tier: configuration.speedTier)
+        }
+        onRawEvent?(type, obj)
+        switch type {
+        case "response.completed":
+            let output = (obj["response"] as? [String: Any])?["output"] as? [[String: Any]] ?? []
+            let isPreload = respID.map { id in lock.withLock { openPreloads[id] != nil } } ?? false
+            if !isPreload, !output.contains(where: { ($0["type"] as? String) == "function_call" }) {
+                LiveCompanionController.log("turn ended: no more actions")
+                onTaskFinished?()
+            }
+        case "response.incomplete", "response.failed", "error":
+            let err = (obj["error"] as? [String: Any]) ?? ((obj["response"] as? [String: Any])?["error"] as? [String: Any])
+            if type != "response.incomplete", let code = err?["code"] as? String, code != "invalid_api_key" {
+                let rawMessage = err?["message"] as? String ?? ""
+                let cleanMessage = SecretScrubber.scrub(rawMessage, knownSecrets: runtimeAPIKey.map { [$0] } ?? [])
+                onServerError?(code, cleanMessage)
+            }
+            let reason = ((obj["response"] as? [String: Any])?["incomplete_details"] as? [String: Any])?["reason"] as? String
+            // Codes only: server messages can quote the request.
+            LiveCompanionController.log("model \(type): \(err?["code"] as? String ?? reason ?? "")")
+        default:
+            break
+        }
+
+        var emitted: [CommandUpdate] = []
+        switch type {
+        case "response.created":
+            if let respID, lock.withLock({ () -> Bool in
+                guard !pendingPreloads.isEmpty else { return false }
+                openPreloads[respID] = pendingPreloads.removeFirst()
+                return true
+            }) {
+                break
+            }
+            if let respID {
+                let late: [[String: Any]] = lock.withLock {
+                    activeResponseID = respID
+                    active = lastSent
+                    awaitingResponse = false
+                    defer { queuedUserItems.removeAll() }
+                    return batches.isEmpty ? queuedUserItems : []
+                }
+                if !late.isEmpty {
+                    Task { try? await self.sendJSON(Self.buildSteerPayload(previousResponseID: respID, input: late)) }
+                }
+            }
+
+        case "response.output_item.added" where lock.withLock({ turnSentNS != nil }):
+            if let sent = lock.withLock({ () -> UInt64? in defer { turnSentNS = nil }; return turnSentNS }) {
+                onReplyLatency?(Double(LiveClock.monotonicNanoseconds() - sent) / 1e6)
+            }
+            fallthrough
+        case "response.output_item.added":
+            if let item = obj["item"] as? [String: Any],
+               (item["type"] as? String) == "function_call",
+               let tool = (item["name"] as? String).flatMap(TerraToolName.init(rawValue:)) {
+                let itemID = (item["id"] as? String) ?? UUID().uuidString
+                emitted += beginCall(itemID: itemID, callID: (item["call_id"] as? String) ?? itemID, tool: tool)
+            }
+
+        case "response.function_call_arguments.delta":
+            if let itemID = obj["item_id"] as? String, let delta = obj["delta"] as? String {
+                emitted += ingestDelta(itemID: itemID, delta: delta)
+            }
+
+        case "response.function_call_arguments.done":
+            if let itemID = obj["item_id"] as? String, let arguments = obj["arguments"] as? String {
+                emitted += finishCall(itemID: itemID, arguments: arguments)
+            }
+
+        case "response.completed", "response.incomplete":
+            if let respID, lock.withLock({ () -> Bool in
+                guard let frame = openPreloads.removeValue(forKey: respID) else { return false }
+                if type == "response.completed" {
+                    previousResponseID = respID
+                    preloadedFrameID = frame
+                }
+                return true
+            }) {
+                break
+            }
+            if let respID {
+                // Calls still streaming when a reply ends were never issued.
+                emitted += cancelOpenCalls(responseID: respID)
+                lock.withLock {
+                    previousResponseID = respID
+                    if activeResponseID == respID { activeResponseID = nil }
+                }
+                finishBatch(responseID: respID)
+            }
+
+        case "response.failed":
+            if let respID, lock.withLock({ openPreloads.removeValue(forKey: respID) != nil }) { break }
+            emitted += cancelOpenCalls(responseID: respID)
+            lock.withLock {
+                awaitingResponse = false
+                if respID == nil || activeResponseID == respID { activeResponseID = nil }
+                batches.removeAll { $0.responseID == respID }
+            }
+
+        case "response.steer.accepted":
+            if let steerID = (obj["steer"] as? [String: Any])?["id"] as? String {
+                lock.withLock { acceptedSteerIDs.append(steerID) }
+            }
+
+        case "response.steer.pending":
+            // The steered reply waits for its tool outputs; they go out as soon as all are in.
+            if let prev = (obj["steer"] as? [String: Any])?["previous_response_id"] as? String {
+                finishBatch(responseID: prev)
+            }
+
+        case "response.steer.failed":
+            let err = obj["error"] as? [String: Any]
+            let info = SteerFailureInfo(
+                code: (err?["code"] as? String) ?? "steer_failed",
+                message: (err?["message"] as? String) ?? "Steering failed"
+            )
+            lock.withLock { lastSteerFailure = info }
+
+        case "error":
+            let code = ((obj["error"] as? [String: Any])?["code"] as? String) ?? "unknown_error"
+            if code == "invalid_api_key" { onAuthRejected?() }
+            // A refused preload never gets a response; forget it so the next reply isn't taken for one.
+            lock.withLock {
+                if !pendingPreloads.isEmpty && activeResponseID == nil && !awaitingResponse { pendingPreloads.removeFirst() }
+            }
+            if code == "previous_response_not_found" || code == "websocket_connection_limit_reached" {
+                emitted += cancelOpenCalls(responseID: nil)
+                let cb = lock.withLock { () -> (@Sendable (String) -> Void)? in
+                    previousResponseID = nil
+                    activeResponseID = nil
+                    awaitingResponse = false
+                    batches.removeAll()
+                    unansweredCallIDs.removeAll()
+                    pendingPreloads.removeAll()
+                    openPreloads.removeAll()
+                    preloadedFrameID = nil
+                    isWarmedUp = false
+                    connectionHealth = .reconnecting
+                    return onConnectionReset
+                }
+                cb?(code)
+            }
+
+        default:
+            break
+        }
+
+        emitted.forEach(emit)
+        return emitted
+    }
+
+    func beginCall(itemID: String, callID: String, tool: TerraToolName) -> [CommandUpdate] {
+        lock.withLock {
+            unansweredCallIDs.insert(callID)
+            if stoppedByUser { return [] }
+            onToolCallStarted?()
+            return stream.begin(itemID: itemID, callID: callID, tool: tool, responseID: activeResponseID ?? "", context: active)
+        }
+    }
+
+    func ingestDelta(itemID: String, delta: String) -> [CommandUpdate] {
+        lock.withLock { stream.ingest(itemID: itemID, delta: delta) }
+    }
+
+    func finishCall(itemID: String, arguments: String) -> [CommandUpdate] {
+        lock.withLock { () -> [CommandUpdate] in
+            guard let call = stream.take(itemID) else { return [] }
+            onToolCallReady?(call.tool.rawValue)
+            guard let data = arguments.data(using: .utf8),
+                  let args = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return [stream.update(call, .cancelled)] }
+            if let i = batches.firstIndex(where: { $0.responseID == call.responseID }) {
+                batches[i].batch.callIDs.append(call.callID)
+                batches[i].batch.tools[call.callID] = call.tool
+            } else {
+                batches.append((call.responseID, Batch(callIDs: [call.callID], tools: [call.callID: call.tool])))
+            }
+
+            return stream.finish(call, args: args)
+        }
+    }
+
+    func cancelOpenCalls(responseID: String?) -> [CommandUpdate] {
+        lock.withLock { stream.cancel(responseID: responseID) }
+    }
+}

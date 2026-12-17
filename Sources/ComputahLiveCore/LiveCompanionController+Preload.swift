@@ -34,7 +34,6 @@ extension LiveCompanionController {
             Task { await active.commitTurn(endedAtMonotonicNS: endNS) }
             // If speech held a prior partial/continuation and the new tail produced no extra words, flush cleanly.
             if pendingVoiceContinuation != nil {
-                continuationFlushTask?.cancel()
                 continuationFlushTask = Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 450_000_000)
                     guard let self, !Task.isCancelled, !self.isUserSpeaking, !self.audioPipeline.meter.isSpeaking,

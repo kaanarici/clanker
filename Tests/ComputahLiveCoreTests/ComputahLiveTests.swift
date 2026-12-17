@@ -470,11 +470,8 @@ final class ComputahLiveTests: XCTestCase {
             targetCropHash: obs.targetRegionHash,
             jpegData: frameJPEG
         )
-        let turn1 = terra.buildTurnCreatePayload(
-            instruction: "Circle export",
-            observation: obs,
-            frame: frame,
-            deicticCrop: nil,
+        let turn1 = terra.buildTurnPayload(
+            input: [OpenAIResponsesWebSocketAdapter.buildUserMessageItem(instruction: "Circle export", observation: obs, frame: frame, deicticCrop: nil)],
             previousResponseID: "resp_warmup"
         )
         XCTAssertEqual(turn1["previous_response_id"] as? String, "resp_warmup")
@@ -499,11 +496,9 @@ final class ComputahLiveTests: XCTestCase {
         XCTAssertTrue(fnOutParts.contains { ($0["type"] as? String) == "input_image" })
 
         // Steer payload contains ONLY type, previous_response_id, and input (never stream_id)
-        let steerPayload = terra.buildSteerPayload(
+        let steerPayload = OpenAIResponsesWebSocketAdapter.buildSteerPayload(
             previousResponseID: "resp_turn_1",
-            instruction: "Actually, the other one",
-            observation: obs,
-            frame: frame
+            input: [OpenAIResponsesWebSocketAdapter.buildUserMessageItem(instruction: "Actually, the other one", observation: obs, frame: frame, deicticCrop: nil)]
         )
         XCTAssertEqual(Set(steerPayload.keys), Set(["type", "previous_response_id", "input"]))
         XCTAssertEqual(steerPayload["type"] as? String, "response.steer")

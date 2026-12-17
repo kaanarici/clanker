@@ -255,16 +255,6 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         XCTAssertEqual(order, ["main", "helper-2", "helper-3"])
     }
 
-    func testForegroundArbitratorAllowsDistinctWindowsInParallel() async {
-        let arb = ForegroundArbitrator()
-        let w1 = await arb.acquireWindow(101, ownerID: "helper-1", isMain: false)
-        let w2 = await arb.acquireWindow(202, ownerID: "helper-2", isMain: false)
-        XCTAssertTrue(w1)
-        XCTAssertTrue(w2)
-        await arb.releaseWindow(101, ownerID: "helper-1")
-        await arb.releaseWindow(202, ownerID: "helper-2")
-    }
-
     // MARK: - Passive Overlay Filter, Luna Pill Summarizer, Anti-Stacking & Draggable Labels
 
     func testPassiveOverlayWindowSkipsUnfocusedAccessoryOverlaysLikeAquaVoiceButKeepsFocusedPanels() {

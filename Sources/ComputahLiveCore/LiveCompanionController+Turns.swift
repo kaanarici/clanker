@@ -12,7 +12,6 @@ extension LiveCompanionController {
     /// The task is done: the pill and agent cursor settle once queued drawing and actions finish.
     func finishTask() {
         logStep(nextNS: LiveClock.monotonicNanoseconds(), next: "done")
-        pillSummaryTask?.cancel()
         pillSummaryTask = nil
         guard isSessionRunning else {
             flushHelperReportsIfIdle()
@@ -33,7 +32,7 @@ extension LiveCompanionController {
     func updateLiveSpeechVisual(_ text: String) {
         liveTranscript = text
         liveSpeechDisplay = text
-        speechCleanTask?.cancel()
+        speechCleanTask = nil
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard preferences.model.provider == .openAIResponses, preferences.model.allowNetworkTransmission,
               let key = effectiveOpenAIAPIKey, !key.isEmpty,
@@ -51,7 +50,7 @@ extension LiveCompanionController {
 
     /// Sets an immediate crisp 1–3 word pill label and refines it asynchronously via `gpt-6-luna` in live mode.
     private func summarizeTaskForPill(_ raw: String, fallback: String? = nil) {
-        pillSummaryTask?.cancel()
+        pillSummaryTask = nil
         let immediate = fallback ?? PillSummarizer.localTaskLabel(for: raw)
         taskLabel = immediate
         guard preferences.model.provider == .openAIResponses, preferences.model.allowNetworkTransmission,
@@ -73,7 +72,6 @@ extension LiveCompanionController {
     /// If the user resumes speaking within 1.5 s of an early voice submission before any visible
     /// action has occurred, cancel the early turn and hold its words to merge into the continuation.
     internal func handleSpeechOnset(atMonotonicNS nowNS: UInt64 = LiveClock.monotonicNanoseconds()) {
-        continuationFlushTask?.cancel()
         continuationFlushTask = nil
         guard let recent = lastVoiceSubmit,
               !recent.hasVisibleAction,
@@ -94,14 +92,13 @@ extension LiveCompanionController {
     public func handleFinalTranscript(_ utterance: TranscriptUtterance) {
         let trimmed = utterance.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        continuationFlushTask?.cancel()
         continuationFlushTask = nil
         if timeline.speechEndNS != nil, timeline.finalTranscriptNS == nil { timeline.finalTranscriptNS = LiveClock.monotonicNanoseconds() }
         // A spoken yes or no answers a waiting confirmation without steering the task.
         if pendingVoiceContinuation == nil, handleConfirmVoiceTranscript(trimmed) {
             liveTranscript = ""
             liveSpeechDisplay = ""
-            speechCleanTask?.cancel()
+            speechCleanTask = nil
             return
         }
         let obs = coordinator.latestObservation ?? publishFreshFixtureObservation(signature: "voice-turn")
@@ -146,7 +143,7 @@ extension LiveCompanionController {
         // Use the same local interruption barrier as Escape without stopping the mic.
         pauseForPhysicalTakeover(reason: .escapeKey)
         activeWidgets.removeAll { $0.phase == .building }
-        pillSummaryTask?.cancel()
+        pillSummaryTask = nil
         lastVoiceSubmit = nil
         pendingVoiceContinuation = nil
         promptText = ""
@@ -170,7 +167,6 @@ extension LiveCompanionController {
         if !preserveVoiceContinuationState {
             lastVoiceSubmit = nil
             pendingVoiceContinuation = nil
-            continuationFlushTask?.cancel()
             continuationFlushTask = nil
         }
         // Over the spend limit nothing is sent; the text stays for when the limit is raised.
@@ -182,7 +178,6 @@ extension LiveCompanionController {
             return refreshUIState()
         }
         promptText = ""
-        speechCleanTask?.cancel()
         speechCleanTask = nil
         // Clear committed speech right away so the pill never reverts to a previous turn's transcription.
         if !isUserSpeaking {
@@ -287,14 +282,11 @@ extension LiveCompanionController {
         isUserSpeaking = false
         liveTranscript = ""
         liveSpeechDisplay = ""
-        speechCleanTask?.cancel()
         speechCleanTask = nil
-        pillSummaryTask?.cancel()
         pillSummaryTask = nil
         pendingHelperReports.removeAll()
         lastVoiceSubmit = nil
         pendingVoiceContinuation = nil
-        continuationFlushTask?.cancel()
         continuationFlushTask = nil
         isCompactVoiceMode = false
         promptText = ""
@@ -453,14 +445,12 @@ extension LiveCompanionController {
             reply(callID, Self.json(ok: removed >= 0, error: removed < 0 ? "Name ids from the Drawings list, a display, or all=true." : nil))
 
         case .taskStatusUpdated(let title):
-            pillSummaryTask?.cancel()
             pillSummaryTask = nil
             taskLabel = Self.pillTitle(title)
             reply(callID, Self.json(ok: true))
 
         case .actionReady(let proposal):
             if let stepLabel = PillSummarizer.localStepLabel(kind: proposal.kind, payload: proposal.payload) {
-                pillSummaryTask?.cancel()
                 pillSummaryTask = nil
                 taskLabel = stepLabel
             }

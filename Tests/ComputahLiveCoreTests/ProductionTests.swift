@@ -142,10 +142,12 @@ final class ProductionTests: XCTestCase {
     }
 
     func testLogLinesNeverCarryTextOrMessages() throws {
-        let sources = try ["LiveCompanionController.swift", "ModelAdapters.swift"].map {
-            try String(contentsOfFile: #filePath.replacingOccurrences(of: "Tests/ComputahLiveCoreTests/ProductionTests.swift",
-                                                                      with: "Sources/ComputahLiveCore/\($0)"), encoding: .utf8)
-        }.joined()
+        let dir = URL(fileURLWithPath: #filePath.replacingOccurrences(of: "Tests/ComputahLiveCoreTests/ProductionTests.swift",
+                                                                   with: "Sources/ComputahLiveCore"))
+        let sources = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "swift" }
+            .map { try String(contentsOf: $0, encoding: .utf8) }
+            .joined(separator: "\n")
         let logCalls = sources.split(separator: "\n").filter { $0.contains(".log(") && !$0.contains("func log") }
         XCTAssertFalse(logCalls.isEmpty)
         for call in logCalls {

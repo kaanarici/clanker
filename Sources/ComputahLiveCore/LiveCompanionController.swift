@@ -94,8 +94,9 @@ public final class LiveCompanionController: ObservableObject {
     @Published public var liveSpeechDisplay: String = ""
 
     public let pillSummarizer = PillSummarizer()
-    var pillSummaryTask: Task<Void, Never>?
-    var speechCleanTask: Task<Void, Never>?
+    /// Replacing or clearing either task cancels the old one.
+    var pillSummaryTask: Task<Void, Never>? { didSet { oldValue?.cancel() } }
+    var speechCleanTask: Task<Void, Never>? { didSet { oldValue?.cancel() } }
     internal var pendingHelperReports: [String] = []
     @Published public var lastDeicticCrop: DeicticCropAttachment?
     @Published public var isCompactVoiceMode: Bool = false
@@ -123,7 +124,6 @@ public final class LiveCompanionController: ObservableObject {
 
     var actionsRunning = 0
 
-    // MARK: Recovery state
     /// Where preference changes are saved (set by the app; tests leave it nil and nothing is written).
     public var preferencesFile: URL?
 
@@ -259,7 +259,7 @@ public final class LiveCompanionController: ObservableObject {
 
     var lastVoiceSubmit: (text: String, submittedAtNS: UInt64, crop: DeicticCropAttachment?, hasVisibleAction: Bool)?
     var pendingVoiceContinuation: (text: String, crop: DeicticCropAttachment?)?
-    var continuationFlushTask: Task<Void, Never>?
+    var continuationFlushTask: Task<Void, Never>? { didSet { oldValue?.cancel() } }
     var activePointerDisplayRect: CGRect?
     var pendingDisplaySwitch: (rect: CGRect, enteredAtNS: UInt64)?
 

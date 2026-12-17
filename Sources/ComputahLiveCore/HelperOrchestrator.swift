@@ -78,10 +78,6 @@ public enum HelperPhase: String, Codable, Equatable, Sendable {
     case waitingForConfirm
     case done
     case stopping
-
-    public var isTerminal: Bool {
-        self == .done || self == .stopping
-    }
 }
 
 /// Lightweight status published on `LiveCompanionController` for the composer orb dots and stop controls.
@@ -173,8 +169,7 @@ public struct HelperCursorState: Equatable, Identifiable, Sendable {
 // MARK: - Foreground & Confirm Arbitrator
 
 /// Coordinates scarce macOS physical resources across the main agent and concurrent helper agents:
-/// - Overlays, screenshots, and background AX actions on distinct windows run in parallel.
-/// - Same-window background actions serialize per window ID.
+/// - Overlays, screenshots, and background AX actions run in parallel.
 /// - Foreground actions (real mouse/keyboard focus) and `Tab` confirm prompts serialize globally
 ///   with main-agent priority and FIFO ordering among helpers.
 public actor ForegroundArbitrator {
@@ -190,9 +185,6 @@ public actor ForegroundArbitrator {
 
     private var confirmOwner: String?
     private var confirmWaiters: [Waiter] = []
-
-    private var windowOwners: [UInt64: String] = [:]
-    private var windowWaiters: [UInt64: [Waiter]] = [:]
 
     public init() {}
 
@@ -262,42 +254,6 @@ public actor ForegroundArbitrator {
         }
     }
 
-    /// Serializes concurrent background actions that target the same window ID while allowing
-    /// actions on distinct windows to proceed in parallel.
-    public func acquireWindow(_ windowID: UInt64, ownerID: String, isMain: Bool) async -> Bool {
-        if windowOwners[windowID] == nil || windowOwners[windowID] == ownerID {
-            windowOwners[windowID] = ownerID
-            return true
-        }
-        let token = UUID()
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { cont in
-                if windowOwners[windowID] == nil || windowOwners[windowID] == ownerID {
-                    windowOwners[windowID] = ownerID
-                    cont.resume(returning: true)
-                    return
-                }
-                var list = windowWaiters[windowID] ?? []
-                insertPriority(Waiter(token: token, ownerID: ownerID, isMain: isMain, continuation: cont), into: &list)
-                windowWaiters[windowID] = list
-            }
-        } onCancel: {
-            Task { await self.cancelWindowWaiter(windowID: windowID, token: token) }
-        }
-    }
-
-    public func releaseWindow(_ windowID: UInt64, ownerID: String) {
-        guard windowOwners[windowID] == ownerID else { return }
-        if var list = windowWaiters[windowID], !list.isEmpty {
-            let next = list.removeFirst()
-            windowWaiters[windowID] = list.isEmpty ? nil : list
-            windowOwners[windowID] = next.ownerID
-            next.continuation.resume(returning: true)
-        } else {
-            windowOwners.removeValue(forKey: windowID)
-        }
-    }
-
     /// Releases every lock and cancels every queued waiter belonging to `ownerID`.
     public func cancelAll(for ownerID: String) {
         let fgCancelled = foregroundWaiters.filter { $0.ownerID == ownerID }
@@ -309,21 +265,7 @@ public actor ForegroundArbitrator {
         confirmWaiters.removeAll { $0.ownerID == ownerID }
         for w in cfCancelled { w.continuation.resume(returning: false) }
         if confirmOwner == ownerID { releaseConfirm(ownerID: ownerID) }
-
-        for (wid, list) in windowWaiters {
-            let matching = list.filter { $0.ownerID == ownerID }
-            let remaining = list.filter { $0.ownerID != ownerID }
-            windowWaiters[wid] = remaining.isEmpty ? nil : remaining
-            for w in matching { w.continuation.resume(returning: false) }
-        }
-        for (wid, owner) in windowOwners where owner == ownerID {
-            releaseWindow(wid, ownerID: ownerID)
-        }
     }
-
-    public var currentForegroundOwner: String? { foregroundOwner }
-    public var currentConfirmOwner: String? { confirmOwner }
-    public var queuedForegroundCount: Int { foregroundWaiters.count }
 
     private func insertPriority(_ waiter: Waiter, into list: inout [Waiter]) {
         if waiter.isMain {
@@ -349,12 +291,4 @@ public actor ForegroundArbitrator {
         removed.continuation.resume(returning: false)
     }
 
-    private func cancelWindowWaiter(windowID: UInt64, token: UUID) {
-        guard var list = windowWaiters[windowID],
-              let idx = list.firstIndex(where: { $0.token == token })
-        else { return }
-        let removed = list.remove(at: idx)
-        windowWaiters[windowID] = list.isEmpty ? nil : list
-        removed.continuation.resume(returning: false)
-    }
 }

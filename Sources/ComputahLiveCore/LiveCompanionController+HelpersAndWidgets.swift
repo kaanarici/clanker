@@ -1,8 +1,6 @@
 import CoreGraphics
 import Foundation
 
-// MARK: - Interactive Glass Widgets & Multi-Cursor Helper Orchestration
-
 extension LiveCompanionController {
 
     // MARK: - Interactive Glass Widgets
