@@ -476,7 +476,7 @@ private struct WidgetGlassButtonStyle: ButtonStyle {
             }
             .glassEffect(accent == nil ? .regular.interactive() : .clear.interactive(), in: Capsule())
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
-            .animation(reduceMotion ? nil : .spring(response: 0.2, dampingFraction: 0.7), value: configuration.isPressed)
+            .animation(reduceMotion ? nil : LiveVisualTokens.press, value: configuration.isPressed)
     }
 }
 

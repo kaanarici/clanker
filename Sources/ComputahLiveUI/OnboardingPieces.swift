@@ -142,8 +142,7 @@ struct OnboardingPrimaryStyle: ButtonStyle {
         configuration.label
             .foregroundStyle(scheme == .dark ? Color.black : Color.white)
             .background(Capsule().fill(scheme == .dark ? Color.white : Color.black))
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.spring(response: 0.2, dampingFraction: 0.7), value: configuration.isPressed)
+            .pressEffect(configuration.isPressed)
     }
 }
 
@@ -153,7 +152,12 @@ struct OnboardingSecondaryStyle: ButtonStyle {
         configuration.label
             .foregroundStyle(.primary)
             .liveGlass(Capsule(), interactive: true)
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.spring(response: 0.2, dampingFraction: 0.7), value: configuration.isPressed)
+            .pressEffect(configuration.isPressed)
+    }
+}
+
+private extension View {
+    func pressEffect(_ pressed: Bool) -> some View {
+        scaleEffect(pressed ? 0.97 : 1).animation(LiveVisualTokens.press, value: pressed)
     }
 }

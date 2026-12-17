@@ -47,7 +47,7 @@ extension LiveDesignShots {
             try await capture(guide, size: CGSize(width: 640, height: 210), to: url)
             urls.append(url)
             // The guide's real window, padded for its shadow exactly as the app builds it, both sides,
-            // light and dark (transparent, to check the corners), plus the old unpadded window.
+            // light and dark (transparent, to check the corners).
             for (name, side, dark) in [("right_light", PermissionGuide.Side.right, false), ("left_dark", .left, true)] {
                 let u = dir.appendingPathComponent("guide_window_\(name).png")
                 try await captureTransparent(PermissionGuideView(kind: .accessibility, side: side).padding(ShadowSafe.margin)
@@ -55,9 +55,6 @@ extension LiveDesignShots {
                                              size: ShadowSafe.windowSize(for: PermissionGuide.cardSize), to: u)
                 urls.append(u)
             }
-            let old = dir.appendingPathComponent("guide_window_unpadded.png")
-            try await captureTransparent(PermissionGuideView(kind: .accessibility), size: PermissionGuide.cardSize, to: old)
-            urls.append(old)
         }
         // Orb at real sizes (menu bar, Dock flight at 64 and 128 pt tiles, composer), idle then
         // listening, and one large listening orb to judge the core inside the glass, on dark and light.

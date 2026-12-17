@@ -48,9 +48,6 @@ public final class OverlayStageManager {
         }
     }
 
-    /// Frames the display wanted but we missed (for checking smoothness during a flight).
-    public var missedFrames: Int { ticker?.missed ?? 0 }
-
     /// Overlays let clicks through except while the pointer is over a finished label or dragging one,
     /// so its × can be clicked or the label dragged. Checked every frame; nothing else on screen is blocked.
     private func updateLabelHover() {
@@ -448,13 +445,11 @@ private struct LiveDisplayOverlayHost: View {
 }
 
 /// A display link on an overlay view: calls back once per refresh with how far ahead the frame will be
-/// shown, and counts refreshes that were missed.
+/// shown.
 @MainActor
 final class FrameTicker: NSObject {
     private var link: CADisplayLink?
     private let step: (Double) -> Void
-    private var lastTimestamp: CFTimeInterval?
-    private(set) var missed = 0
 
     init(view: NSView, step: @escaping (Double) -> Void) {
         self.step = step
@@ -465,12 +460,6 @@ final class FrameTicker: NSObject {
     }
 
     @objc private func tick(_ link: CADisplayLink) {
-        let period = max(1.0 / 240, link.targetTimestamp - link.timestamp)
-        if let last = lastTimestamp {
-            let skipped = Int(((link.timestamp - last) / period).rounded()) - 1
-            if skipped > 0 { missed += skipped }
-        }
-        lastTimestamp = link.timestamp
         step(max(0, link.targetTimestamp - CACurrentMediaTime()))
     }
 

@@ -1045,35 +1045,40 @@ final class DesignTests: XCTestCase {
 
     private let fakeKey = "sk-test-0000000000000000wxyz"
 
+    private func openAICheck(_ v: APIKeyValidator, _ key: String) async -> APIKeyValidator.Result {
+        await v.check(provider: .openAIResponses, rawKey: key,
+                      endpointURL: ModelProviderKind.openAIResponses.defaultEndpointURL, modelID: APIKeyValidator.requiredModel).result
+    }
+
     func testKeyWithModelAccessConnects() async {
         let v = validator(status: 200, body: #"{"data":[{"id":"gpt-4o"},{"id":"gpt-6.1-terra"}]}"#)
-        let result = await v.check(fakeKey)
+        let result = await openAICheck(v, fakeKey)
         XCTAssertEqual(result, .connected)
         XCTAssertEqual(MockModelsProtocol.lastAuthorization, "Bearer \(fakeKey)")
     }
 
     func testKeyWithoutTheModelReportsNoAccess() async {
         let v = validator(status: 200, body: #"{"data":[{"id":"gpt-4o"}]}"#)
-        let result = await v.check(fakeKey)
+        let result = await openAICheck(v, fakeKey)
         XCTAssertEqual(result, .noModelAccess)
     }
 
     func testRejectedKey() async {
         let v = validator(status: 401, body: #"{"error":{"message":"Incorrect API key"}}"#)
-        let result = await v.check(fakeKey)
+        let result = await openAICheck(v, fakeKey)
         XCTAssertEqual(result, .rejected)
     }
 
     func testMalformedKeyIsNotSent() async {
         let v = validator(status: 200, body: "{}")
-        let result = await v.check("not a key")
+        let result = await openAICheck(v, "not a key")
         XCTAssertEqual(result, .malformed)
         XCTAssertEqual(MockModelsProtocol.requests, 0)
     }
 
     func testServerErrorNeverEchoesTheKey() async {
         let v = validator(status: 500, body: "oops")
-        let result = await v.check(fakeKey)
+        let result = await openAICheck(v, fakeKey)
         guard case .unreachable(let message) = result else { return XCTFail("expected unreachable") }
         XCTAssertFalse(message.contains(fakeKey))
         XCTAssertFalse(message.contains("wxyz"))

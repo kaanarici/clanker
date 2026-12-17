@@ -12,11 +12,6 @@ public enum LiveVisualTokens {
     public static let glassLift = Color.white.opacity(0.14)
     public static let focusHalo = Color(red: 0.20, green: 0.50, blue: 0.96)
     public static let stopFace = Color(red: 0.09, green: 0.10, blue: 0.16)
-    public static let softText = Color.white.opacity(0.80)
-    public static let reviewAmber = Color(red: 0.98, green: 0.72, blue: 0.30)
-
-    // Kept for overlay ink defaults.
-    public static let focusRingBlue = accent
 
     /// The cursor's marble blue: mid sweeping to deep, a soft light pool high up and a deep pool low down.
     /// The agent's pointer is drawn with it; `MarbleFill` lays it into any shape.
@@ -37,6 +32,8 @@ public enum LiveVisualTokens {
     }
 
     public static let spring = Animation.spring(response: 0.42, dampingFraction: 0.78)
+    /// A button settling back after a press.
+    public static let press = Animation.spring(response: 0.2, dampingFraction: 0.7)
 
     /// Computah's own backdrop: deep cobalt down to clear azure, cool and without any violet.
     /// Used for heroes and studio surfaces.
@@ -302,30 +299,6 @@ private struct OrbMaterial: ViewModifier {
         } else {
             content.liveGlass(Circle(), tint: LiveVisualTokens.accent.opacity(0.3), interactive: true)
         }
-    }
-}
-
-// MARK: - Glass Microphone Waveform
-
-public struct GlassMicrophoneWaveformView: View {
-    public var bands: [Float]
-    public var isListening: Bool
-
-    public init(bands: [Float], isListening: Bool) {
-        self.bands = bands
-        self.isListening = isListening
-    }
-
-    public var body: some View {
-        HStack(spacing: 2.5) {
-            ForEach(0..<5, id: \.self) { idx in
-                let raw = idx < bands.count ? CGFloat(bands[idx]) : 0.15
-                Capsule(style: .continuous)
-                    .fill(Color.white.opacity(0.9))
-                    .frame(width: 2.4, height: isListening ? max(4, min(16, 4 + raw * 14)) : 4)
-            }
-        }
-        .frame(width: 22, height: 18)
     }
 }
 

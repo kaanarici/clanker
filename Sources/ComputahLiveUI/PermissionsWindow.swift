@@ -69,9 +69,6 @@ enum PermissionKind: CaseIterable, Identifiable {
         }
     }
 
-    /// Screen Recording only takes effect after the app relaunches.
-    var needsRelaunch: Bool { self == .screen }
-
     var symbol: String {
         switch self {
         case .screen: "rectangle.dashed"

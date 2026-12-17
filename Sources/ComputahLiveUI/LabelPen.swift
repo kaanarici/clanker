@@ -8,7 +8,6 @@ import SwiftUI
 /// 3. a fine curved tether connects the capsule back to its exact target dot.
 enum LabelPen {
     static let maxTextWidth: CGFloat = 420
-    static let flightSec: Double = 0.1
 
     struct Layout {
         let label: CalloutLabelState

@@ -2,9 +2,9 @@ import AppKit
 import ComputahLiveCore
 import SwiftUI
 
-/// On-screen captures of the composer chrome with helpers: the marble concepts side by side, the
-/// chosen marbles with 0–3 teammates (a centre guide proves the orb never moves), and a filmstrip of a
-/// helper cursor leaving its marble and shrinking back into it.
+/// On-screen captures of the composer chrome with helpers: the marbles with 0–3 teammates (a centre
+/// guide proves the orb never moves), and a filmstrip of a helper cursor leaving its marble and shrinking
+/// back into it.
 @MainActor
 extension LiveDesignShots {
     static let sampleHelpers: [HelperSummary] = [
@@ -20,14 +20,6 @@ extension LiveDesignShots {
         for dark in [false, true] {
             let suffix = dark ? "dark" : "light"
             let col = CGSize(width: 250, height: 150)
-
-            let concepts = HStack(spacing: 0) {
-                conceptColumn("A  Shoulder marbles") { dock(helpers: sampleHelpers, hover: "h0") }
-                conceptColumn("B  Crown beads") { dock(helpers: []).overlay(alignment: .top) { crownBeads } }
-                conceptColumn("C  Marble rail") { dock(helpers: []).overlay(alignment: .top) { marbleRail } }
-            }
-            urls.append(try await stage(overlay: concepts.padding(.top, 20), dark: dark, name: "chrome_concepts_\(suffix)",
-                                        size: CGSize(width: col.width * 3 + 40, height: 230), in: dir))
 
             let counts = HStack(spacing: 0) {
                 ForEach(0..<5) { i in
@@ -81,38 +73,6 @@ extension LiveDesignShots {
         .frame(width: size.width, height: size.height + 30)
     }
 
-    private static func conceptColumn<V: View>(_ title: String, @ViewBuilder _ content: () -> V) -> some View {
-        ZStack(alignment: .top) {
-            content().frame(width: 250, height: 160, alignment: .top)
-            Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-                .frame(maxHeight: .infinity, alignment: .bottom)
-        }
-        .frame(width: 250 + 13, height: 190)
-    }
-
-    private static func bead(_ h: HelperSummary, size: CGFloat) -> some View {
-        LuminousVoiceOrbView(voiceLevel: 0.15, isListening: false, phase: 0.8, size: size, animated: true)
-            .hueRotation(h.color.hueAngle)
-    }
-
-    /// B: small beads set into the orb's upper rim like a crown.
-    private static var crownBeads: some View {
-        ZStack {
-            ForEach(Array(sampleHelpers.enumerated()), id: \.offset) { i, h in
-                let a = (-150 + 60 * Double(i)) * .pi / 180
-                bead(h, size: 13).offset(x: 31 * cos(a), y: 31 * sin(a))
-            }
-        }
-        .frame(width: 58, height: 58)
-        .padding(.top, 18)
-    }
-
-    /// C: a row of marbles hanging under the pill.
-    private static var marbleRail: some View {
-        HStack(spacing: 8) { ForEach(sampleHelpers) { bead($0, size: 16) } }
-            .padding(.top, 108)
-    }
-
     /// A helper cursor popping out of its marble, flying, working with its tag, then shrinking home.
     private static func launchFilmstrip() -> some View {
         let frame = CGSize(width: 250, height: 300)
@@ -138,7 +98,6 @@ extension LiveDesignShots {
                 return ZStack(alignment: .top) {
                     dock(helpers: [sampleHelpers[0]], task: "Researching flights")
                         .frame(width: frame.width, height: frame.height, alignment: .bottom)
-                        .offset(y: -0)
                     overlay(ctrl)
                     Text(s.0).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary).padding(.top, 8)
                 }

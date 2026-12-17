@@ -6,7 +6,6 @@ import Foundation
 public struct APIKeyValidator: Sendable {
     public static let requiredModel = "gpt-6.1-terra"
     public static let endpoint = URL(string: "https://api.openai.com/v1/models")!
-    public static let getKeyPage = URL(string: "https://platform.openai.com/api-keys")!
 
     public enum Result: Equatable, Sendable {
         case connected
@@ -61,11 +60,6 @@ public struct APIKeyValidator: Sendable {
         if key.hasPrefix("sk-or-") { return "sk-or-…" + String(key.suffix(4)) }
         if key.hasPrefix("sk-") { return "sk-…" + String(key.suffix(4)) }
         return "••••" + String(key.suffix(4))
-    }
-
-    /// OpenAI default check (kept compatible with existing callers and tests).
-    public func check(_ rawKey: String) async -> Result {
-        await check(provider: .openAIResponses, rawKey: rawKey, endpointURL: ModelProviderKind.openAIResponses.defaultEndpointURL, modelID: Self.requiredModel).result
     }
 
     /// Checks key / reachability for any supported provider and discovers available model IDs where supported.
@@ -175,10 +169,6 @@ public struct APIKeyValidator: Sendable {
         case .offlineRehearsal:
             return nil
         }
-    }
-
-    static func listsRequiredModel(_ data: Data) -> Bool {
-        parseModelIDs(from: data, provider: .openAIResponses).contains(requiredModel)
     }
 
     static func parseModelIDs(from data: Data, provider: ModelProviderKind) -> [String] {
