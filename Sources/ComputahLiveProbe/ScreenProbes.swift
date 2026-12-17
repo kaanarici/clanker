@@ -83,6 +83,8 @@ import Foundation
     let spentBefore = budget.spentUSD
     emit("model=\(prefs.model.modelID) effort=\(prefs.model.reasoningEffort.rawValue) tier=\(prefs.model.speedTier.rawValue) fg_per_action=\(prefs.preferForegroundControl) spent_before=$\(String(format: "%.4f", spentBefore))")
 
+    // The latest words the transcriber produced (partials while speaking, then the final transcript).
+    var heard = ""
     let t0 = LiveClock.monotonicNanoseconds()
     let ms = { Double(LiveClock.monotonicNanoseconds() - t0) / 1e6 }
     var warmupDone = false
@@ -143,6 +145,7 @@ import Foundation
         var speechEndAt: Double?
         for (k, offset) in stride(from: 0, to: all.count, by: 480).enumerated() {
             ctrl.audioPipeline.ingestFloatSamples(Array(all[offset..<min(all.count, offset + 480)]))
+            if !ctrl.liveTranscript.isEmpty { heard = ctrl.liveTranscript }
             if speechEndAt == nil, offset >= 12_000 + samples.count {
                 speechEndAt = ms()
                 taskStarted = true
@@ -159,10 +162,9 @@ import Foundation
         ctrl.submitOrSteerPrompt(instruction)
     }
 
-    var heard = ctrl.liveTranscript
     let deadline = ms() + 120_000
     while ms() < deadline, !finished {
-        if heard.isEmpty { heard = ctrl.liveTranscript }
+        if !ctrl.liveTranscript.isEmpty { heard = ctrl.liveTranscript }
         if budget.spentUSD - spentBefore >= 1.0 {
             emit("BUDGET GUARD: reached the $1.00 per-task cap, stopping.")
             break
