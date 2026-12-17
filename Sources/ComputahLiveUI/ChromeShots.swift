@@ -12,8 +12,6 @@ extension LiveDesignShots {
         HelperSummary(id: "h1", name: "Inbox", task: "", color: .amber, phase: .waitingForConfirm),
         HelperSummary(id: "h2", name: "Calendar", task: "", color: .violet, phase: .thinking)
     ]
-    /// The orb's centre inside a composer placed at the top of a column (18 pt padding + radius).
-    static let orbY: CGFloat = 47
 
     static func generateChrome(in dir: URL) async throws -> [URL] {
         var urls: [URL] = []
@@ -76,7 +74,7 @@ extension LiveDesignShots {
     /// A helper cursor popping out of its marble, flying, working with its tag, then shrinking home.
     private static func launchFilmstrip() -> some View {
         let frame = CGSize(width: 250, height: 300)
-        let orb = CGPoint(x: frame.width / 2, y: frame.height - 140 + orbY)
+        let orb = CGPoint(x: frame.width / 2, y: frame.height - 140 + ComposerPanelController.orbCenterFromTop)
         let home = TeammateSlots.point(around: orb, index: 0, count: 1)
         let target = CGPoint(x: 70, y: 40)
         let stops: [(String, CGPoint, Double, Bool)] = [

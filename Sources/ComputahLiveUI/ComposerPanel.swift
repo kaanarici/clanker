@@ -92,7 +92,7 @@ public final class ComposerPanelController: NSObject {
     private let size = ComposerPanelController.panelSize
     /// Distance from the panel top to the orb's centre (dock view top padding + half the orb): the
     /// orb rides the flight path out of the Dock tile's centre.
-    private let capsuleCenterFromTop: CGFloat = 18 + 29
+    nonisolated static let orbCenterFromTop: CGFloat = 18 + 29
     private var openOrigin: CGPoint = .zero
     private var dockPoint: CGPoint?
     private var enterKeyObserver: NSObjectProtocol?
@@ -306,7 +306,7 @@ public final class ComposerPanelController: NSObject {
     // MARK: Open / close
 
     nonisolated static func canResumeFlight(visible: Bool, frame: CGRect, displays: [CGRect]) -> Bool {
-        let orb = CGPoint(x: frame.midX, y: frame.maxY - 47)
+        let orb = CGPoint(x: frame.midX, y: frame.maxY - orbCenterFromTop)
         return visible && displays.contains { $0.contains(orb) }
     }
 
@@ -544,10 +544,10 @@ public final class ComposerPanelController: NSObject {
     private func layout() {
         guard let panel else { return }
         let p = flight.progress
-        let end = CGPoint(x: openOrigin.x + size.width / 2, y: openOrigin.y + size.height - capsuleCenterFromTop)
+        let end = CGPoint(x: openOrigin.x + size.width / 2, y: openOrigin.y + size.height - Self.orbCenterFromTop)
         guard !flight.inPlace, let dock = resolvedDock else {
             DockIcon.set(dockState)
-            panel.setFrameOrigin(CGPoint(x: end.x - size.width / 2, y: end.y - size.height + capsuleCenterFromTop))
+            panel.setFrameOrigin(CGPoint(x: end.x - size.width / 2, y: end.y - size.height + Self.orbCenterFromTop))
             return
         }
         let start = dock.point
@@ -563,7 +563,7 @@ public final class ComposerPanelController: NSObject {
             x: u * u * start.x + 2 * u * p * control.x + p * p * end.x,
             y: u * u * start.y + 2 * u * p * control.y + p * p * end.y
         )
-        panel.setFrameOrigin(CGPoint(x: center.x - size.width / 2, y: center.y - size.height + capsuleCenterFromTop))
+        panel.setFrameOrigin(CGPoint(x: center.x - size.width / 2, y: center.y - size.height + Self.orbCenterFromTop))
     }
 
     // MARK: Dock tile click
