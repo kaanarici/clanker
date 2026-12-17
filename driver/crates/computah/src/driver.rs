@@ -181,6 +181,15 @@ pub trait SurfaceDriver: Send + Sync {
     /// Tear down all session-owned virtual displays on helper shutdown.
     fn clear_virtual_displays(&self) {}
     fn list_windows(&self, pid: Option<u32>) -> Result<Vec<WindowInfo>, DriverError>;
+    /// Lightweight check that `(pid, window_id)` exists (default scans `list_windows`).
+    fn has_window(&self, pid: u32, window_id: u64) -> Result<bool, DriverError> {
+        Ok(self.list_windows(Some(pid))?.iter().any(|win| win.pid == pid && win.window_id == window_id))
+    }
+    /// Lightweight check that `(pid, window_id)` is currently the focused window for `pid`.
+    fn is_window_focused(&self, pid: u32, window_id: u64) -> bool {
+        self.list_windows(Some(pid))
+            .is_ok_and(|windows| windows.iter().any(|win| win.pid == pid && win.window_id == window_id && win.focused))
+    }
     fn window_bounds(&self, pid: u32, window_id: u64) -> Result<Option<Rect>, DriverError>;
     fn verify_app_identity(&self, app: &AppInfo) -> Result<(), RefusalCode>;
     fn human_interacted_since(&self, pid: u32, window_id: u64, since_epoch_ms: u64) -> bool;

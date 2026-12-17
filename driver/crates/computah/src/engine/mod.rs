@@ -418,11 +418,10 @@ impl ComputerEngine {
         let precheck_app = self.lock_leases()?.get_lease(&req.lease_id).map(|lease| lease.app.clone());
         if let Some(app) = precheck_app {
             self.verify_lease_app_identity(&app)?;
-            if let Some(wid) = req.window_id {
-                let windows = self.inner.driver.list_windows(Some(app.pid))?;
-                if !windows.iter().any(|win| win.pid == app.pid && win.window_id == wid) {
-                    return Err(DriverError::refused(RefusalCode::WindowMoved, "the requested window is unavailable"));
-                }
+            if let Some(wid) = req.window_id
+                && !self.inner.driver.has_window(app.pid, wid)?
+            {
+                return Err(DriverError::refused(RefusalCode::WindowMoved, "the requested window is unavailable"));
             }
         }
         let _transition = self.inner.foreground_transition.try_lock().map_err(|_| {
@@ -472,13 +471,10 @@ impl ComputerEngine {
         }
         let activated = target_pid.ok_or("the leased app disappeared").and_then(|pid| {
             self.inner.driver.activate_foreground_app(&lock.foreground_id, pid, target_window_id)?;
-            if let Some(wid) = req.window_id {
-                let focused = self.inner.driver.list_windows(Some(pid)).is_ok_and(|windows| {
-                    windows.iter().any(|win| win.pid == pid && win.window_id == wid && win.focused)
-                });
-                if !focused {
-                    return Err("the requested window did not take focus");
-                }
+            if let Some(wid) = req.window_id
+                && !self.inner.driver.is_window_focused(pid, wid)
+            {
+                return Err("the requested window did not take focus");
             }
             Ok(())
         });

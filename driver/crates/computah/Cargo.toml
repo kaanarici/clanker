@@ -15,6 +15,10 @@ path = "src/lib.rs"
 name = "computah"
 path = "src/main.rs"
 
+[[test]]
+name = "typing_and_click_harness"
+harness = false
+
 [dependencies]
 base64 = "0.22"
 serde.workspace = true

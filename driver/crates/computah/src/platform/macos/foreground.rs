@@ -251,15 +251,50 @@ pub fn test_hid_tap_sequence(self_pid: i64, events: &[(u32, u16, i64)]) -> Optio
     Some(results)
 }
 
+#[cfg(test)]
 fn keyboard_handover(down_secs: f64, up_secs: f64) -> Result<(), DriverError> {
-    if down_secs >= KEYBOARD_QUIET_SECS && up_secs >= KEYBOARD_QUIET_SECS {
+    keyboard_handover_with_self(down_secs, up_secs, down_secs, up_secs, None)
+}
+
+fn keyboard_handover_with_self(
+    combined_down: f64,
+    combined_up: f64,
+    hid_down: f64,
+    hid_up: f64,
+    since_self_secs: Option<f64>,
+) -> Result<(), DriverError> {
+    if combined_down >= KEYBOARD_QUIET_SECS && combined_up >= KEYBOARD_QUIET_SECS {
+        return Ok(());
+    }
+    // If physical HID keyboard is quiet and the combined-session timer matches our own recent
+    // synthetic keystroke (within 200 ms kernel delivery tolerance), do not block on our own input.
+    if hid_down >= KEYBOARD_QUIET_SECS
+        && hid_up >= KEYBOARD_QUIET_SECS
+        && let Some(since_self) = since_self_secs
+        && since_self <= KEYBOARD_QUIET_SECS + 0.25
+        && combined_down + 0.20 >= since_self
+        && combined_up + 0.20 >= since_self
+    {
         return Ok(());
     }
     Err(DriverError::refused(RefusalCode::UserActive, "wait for typing to stop before taking foreground control"))
 }
 
+fn hid_idle_secs(event_type: u32) -> f64 {
+    // SAFETY: Pure read of Quartz hardware HID idle time since the specified event type.
+    unsafe { CGEventSourceSecondsSinceLastEventType(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, event_type) }
+}
+
 pub(super) fn require_quiet_keyboard() -> Result<(), DriverError> {
-    keyboard_handover(session_idle_secs(K_CG_EVENT_KEY_DOWN), session_idle_secs(K_CG_EVENT_KEY_UP))
+    let posted = LAST_SELF_INPUT_EPOCH_MS.load(Ordering::Acquire);
+    let since_self = (posted > 0).then(|| now_epoch_ms().saturating_sub(posted) as f64 / 1000.0);
+    keyboard_handover_with_self(
+        session_idle_secs(K_CG_EVENT_KEY_DOWN),
+        session_idle_secs(K_CG_EVENT_KEY_UP),
+        hid_idle_secs(K_CG_EVENT_KEY_DOWN),
+        hid_idle_secs(K_CG_EVENT_KEY_UP),
+        since_self,
+    )
 }
 
 impl ForegroundGuard {
@@ -531,7 +566,7 @@ fn current_cursor_location_point() -> Option<CGPoint> {
 
 #[cfg(test)]
 mod tests {
-    use super::{RefusalCode, classify_hid_activity, keyboard_handover};
+    use super::{RefusalCode, classify_hid_activity, keyboard_handover, keyboard_handover_with_self};
 
     #[test]
     fn recent_press_or_release_blocks_foreground_until_quiet() {
@@ -539,6 +574,18 @@ mod tests {
             assert_eq!(keyboard_handover(down, up).err().and_then(|err| err.refusal), Some(RefusalCode::UserActive));
         }
         assert!(keyboard_handover(0.6, 0.5).is_ok());
+        // Our own recent synthetic keystroke with quiet physical HID must NOT trigger false UserActive.
+        assert!(keyboard_handover_with_self(0.10, 0.10, 2.0, 2.0, Some(0.12)).is_ok());
+        // Physical HID typing still refuses even when synthetic input was recent.
+        assert_eq!(
+            keyboard_handover_with_self(0.10, 0.10, 0.10, 0.10, Some(0.12)).err().and_then(|e| e.refusal),
+            Some(RefusalCode::UserActive)
+        );
+        // Remote/Screen-Sharing typing (unexplained by our own synthetic timestamp) still refuses.
+        assert_eq!(
+            keyboard_handover_with_self(0.05, 0.05, 2.0, 2.0, Some(0.45)).err().and_then(|e| e.refusal),
+            Some(RefusalCode::UserActive)
+        );
     }
 
     #[test]

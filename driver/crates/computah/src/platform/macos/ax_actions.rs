@@ -524,7 +524,7 @@ fn select_child(el: AXUIElementRef, roles: Option<&[&str]>, max_hops: usize) -> 
     Ok(ChildSelection::Skipped)
 }
 
-fn web_area(el: AXUIElementRef) -> Result<Option<CfRef>, ()> {
+pub(super) fn web_area(el: AXUIElementRef) -> Result<Option<CfRef>, ()> {
     let deadline = Instant::now() + Duration::from_millis(60);
     let mut cur = copy_ax_parent(el, deadline).map_err(|_| ())?.ok_or(())?;
     for _ in 0..40 {

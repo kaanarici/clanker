@@ -19,7 +19,7 @@ pub mod focus_tap;
 pub mod foreground;
 mod indicator;
 pub mod input;
-mod keyboard;
+pub mod keyboard;
 mod objc_rt;
 mod observer;
 mod off_space;
@@ -723,6 +723,21 @@ impl SurfaceDriver for MacOsDriver {
         shutting_down: &AtomicBool,
     ) -> Result<(), DriverError> {
         self.open_background_with_fallback(bundle_id, paths, deadline, shutting_down)
+    }
+
+    fn has_window(&self, pid: u32, window_id: u64) -> Result<bool, DriverError> {
+        let Some(win) = capture::find_nonnegative_layer_window_by_id(pid, window_id)? else {
+            return Ok(false);
+        };
+        Ok(capture::is_supported_cg_window(&win) && (win.on_screen || !cf_helpers::window_is_ordered_out(win.window_id)))
+    }
+
+    fn is_window_focused(&self, pid: u32, window_id: u64) -> bool {
+        if ax::ax_focused_window_id(pid) == Some(window_id) {
+            return true;
+        }
+        self.list_windows(Some(pid))
+            .is_ok_and(|windows| windows.iter().any(|win| win.pid == pid && win.window_id == window_id && win.focused))
     }
 
     fn window_bounds(&self, pid: u32, window_id: u64) -> Result<Option<Rect>, DriverError> {

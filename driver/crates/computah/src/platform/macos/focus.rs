@@ -786,8 +786,9 @@ pub(super) fn restore_user_z_order_if_jumped(user_pid: u32, target_pid: u32, tar
                 }
             }
             // AXFrontmost reports success but does nothing for an app with no windows (Finder on
-            // the desktop); AppKit activation, without raising every window, does.
-            if stole_frontmost && !frontmost_within(user_pid, Duration::from_millis(150)) {
+            // the desktop) or under macOS 14+ Cooperative Activation; fall back promptly to AppKit
+            // activation without blocking `leave_foreground` for 150 ms.
+            if stole_frontmost && !frontmost_within(user_pid, Duration::from_millis(15)) {
                 super::verify::activate_running_application(user_i32, 0);
             }
             let user_win = copy_ax_element(app_el.as_ptr(), "AXFocusedWindow")

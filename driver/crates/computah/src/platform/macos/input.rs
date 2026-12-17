@@ -90,6 +90,86 @@ pub struct MouseEventFieldSnapshot {
     pub field_92_can_handle: i64,
 }
 
+const FG_MOVE_SETTLE: Duration = Duration::from_millis(4);
+
+/// Hidden-window test & timing hook: builds the real foreground click `CGEvent` sequence
+/// (`mouseMoved` -> settle -> `leftMouseDown` -> `leftMouseUp`) and measures `ensure_foreground_mouse_target`
+/// / `PressedButton::release` latency without touching the user's real screen or cursor.
+pub fn benchmark_foreground_click_release_for_test(
+    pid: u32,
+    window_id: u64,
+    win_bounds: Rect,
+    pt: (f64, f64),
+    mut on_event: impl FnMut(CGEventRef),
+) -> Result<Duration, ActionEffect> {
+    let start = Instant::now();
+    let ev_num = next_mouse_event_number();
+    let mv = build_mouse_event(
+        window_id,
+        win_bounds,
+        K_CG_EVENT_MOUSE_MOVED,
+        K_CG_MOUSE_BUTTON_LEFT,
+        pt,
+        0,
+        0,
+        None,
+        None,
+        DeliveryMode::Foreground,
+    )?;
+    on_event(mv.as_mut_ptr());
+    thread::sleep(FG_MOVE_SETTLE);
+    let down = build_mouse_event(
+        window_id,
+        win_bounds,
+        K_CG_EVENT_LEFT_MOUSE_DOWN,
+        K_CG_MOUSE_BUTTON_LEFT,
+        pt,
+        1,
+        0,
+        Some(ev_num),
+        None,
+        DeliveryMode::Foreground,
+    )?;
+    on_event(down.as_mut_ptr());
+    let target = MouseTarget { pid, window_id, win_bounds, mode: DeliveryMode::Foreground };
+    // Simulate foreground MOUSE_UP after MOUSE_DOWN shifted focus/opened a popup: runs the real
+    // foreground `release` verification path without posting to the global HID tap.
+    let res = verify_mouse_event_target(&target, K_CG_EVENT_LEFT_MOUSE_UP, pt);
+    let up = build_mouse_event(
+        window_id,
+        win_bounds,
+        K_CG_EVENT_LEFT_MOUSE_UP,
+        K_CG_MOUSE_BUTTON_LEFT,
+        pt,
+        1,
+        0,
+        Some(ev_num),
+        None,
+        DeliveryMode::Foreground,
+    )?;
+    on_event(up.as_mut_ptr());
+    let elapsed = start.elapsed();
+    res?;
+    Ok(elapsed)
+}
+
+fn verify_mouse_event_target(target: &MouseTarget, event_type: u32, pt: (f64, f64)) -> Result<(), ActionEffect> {
+    if target.mode == DeliveryMode::Background {
+        if optional_spis().cg_event_set_window_location.is_none() {
+            return Err(ActionEffect::refused(
+                RefusalCode::BackgroundUnavailable,
+                "background window-relative coordinate routing SPI unavailable; refusing silent focus steal",
+            ));
+        }
+    } else if !is_mouse_up(event_type) {
+        // Once MOUSE_DOWN passed foreground verification and was delivered, its paired MOUSE_UP
+        // must release immediately without re-running activation/z-order retries (e.g. if
+        // MOUSE_DOWN opened a popup, switched focus, or dismissed a dialog).
+        ensure_foreground_mouse_target(target.pid, target.window_id, pt)?;
+    }
+    Ok(())
+}
+
 /// Construct a real `CGEventRef` for testing field stamping without posting it to the OS.
 #[must_use]
 pub fn inspect_mouse_event_fields_for_test(
@@ -872,16 +952,7 @@ impl MouseTarget {
         if !is_mouse_up(event_type) {
             check_fence()?;
         }
-        if self.mode == DeliveryMode::Background {
-            if optional_spis().cg_event_set_window_location.is_none() {
-                return Err(ActionEffect::refused(
-                    RefusalCode::BackgroundUnavailable,
-                    "background window-relative coordinate routing SPI unavailable; refusing silent focus steal",
-                ));
-            }
-        } else {
-            ensure_foreground_mouse_target(self.pid, self.window_id, pt)?;
-        }
+        verify_mouse_event_target(self, event_type, pt)?;
         let ev = build_mouse_event(
             self.window_id,
             self.win_bounds,
@@ -1168,7 +1239,12 @@ fn perform_pointer_click(
     if let Err(eff) = target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, 0, None, last_self_input) {
         return eff;
     }
-    thread::sleep(Duration::from_millis(8));
+    let move_settle = if target.mode == DeliveryMode::Foreground {
+        FG_MOVE_SETTLE
+    } else {
+        Duration::from_millis(8)
+    };
+    thread::sleep(move_settle);
     if let Err(eff) = click_sequence(target, pt, button, click_count, flags, last_self_input) {
         return eff;
     }
@@ -1925,6 +2001,42 @@ mod tests {
         assert_eq!(res.err().and_then(|e| e.refusal_code()), Some(RefusalCode::LeaseRevoked));
         drop(pressed);
         assert_eq!(posts(), before + 1, "the raw mouse-up for an issued press is never fenced");
+    }
+
+    #[test]
+    fn foreground_mouse_up_does_not_reverify_or_stall() {
+        let fence = RevocationFence::new();
+        let _scope = FenceScope::install(&fence);
+        // Simulate a foreground MOUSE_DOWN that opened a popup or shifted frontmost before MOUSE_UP.
+        let t = target(DeliveryMode::Foreground);
+        let last = Mutex::new(None);
+        let mut pressed = PressedButton::new(&t, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_MOUSE_BUTTON_LEFT, 9, (20.0, 20.0));
+        // Warm CoreGraphics event source once before measuring steady-state release latency.
+        drop(super::build_mouse_event(
+            1,
+            BOUNDS,
+            K_CG_EVENT_LEFT_MOUSE_UP,
+            K_CG_MOUSE_BUTTON_LEFT,
+            (20.0, 20.0),
+            1,
+            0,
+            Some(8),
+            None,
+            DeliveryMode::Foreground,
+        ));
+        let start = std::time::Instant::now();
+        let res = pressed.release(1, 0, &last);
+        let elapsed = start.elapsed();
+        assert!(
+            res.is_ok(),
+            "foreground MOUSE_UP after an already-verified MOUSE_DOWN must release without CoveredTarget stall: {res:?} ({}ms)",
+            elapsed.as_millis()
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(25),
+            "foreground MOUSE_UP must not enter activation retry loop; took {}ms",
+            elapsed.as_millis()
+        );
     }
 
     #[test]

@@ -186,6 +186,7 @@ struct AxObserverHandle {
     state: Arc<ObserverState>,
     stop_flag: Arc<AtomicBool>,
     run_loop: Arc<Mutex<Option<CfRef>>>,
+    ready: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl AxObserverHandle {
@@ -193,11 +194,14 @@ impl AxObserverHandle {
         let state = Arc::new(ObserverState::default());
         let stop_flag = Arc::new(AtomicBool::new(false));
         let run_loop: Arc<Mutex<Option<CfRef>>> = Arc::new(Mutex::new(None));
+        let ready = Arc::new((Mutex::new(false), Condvar::new()));
         let Ok(pid_i32) = i32::try_from(pid) else {
             state.attach_failed.store(true, Ordering::Release);
-            return Self { state, stop_flag, run_loop };
+            if let Ok(mut g) = ready.0.lock() {
+                *g = true;
+            }
+            return Self { state, stop_flag, run_loop, ready };
         };
-        let ready = Arc::new((Mutex::new(false), Condvar::new()));
         let (state_bg, stop_bg, rl_bg, ready_bg) =
             (Arc::clone(&state), Arc::clone(&stop_flag), Arc::clone(&run_loop), Arc::clone(&ready));
 
@@ -279,14 +283,21 @@ impl AxObserverHandle {
             drop(ctx);
         });
 
-        if spawned.is_ok()
-            && let Ok(guard) = ready.0.lock()
-        {
-            drop(ready.1.wait_timeout_while(guard, STARTUP_WAIT, |done| !*done));
-        } else if spawned.is_err() {
+        if spawned.is_err() {
             state.attach_failed.store(true, Ordering::Release);
+            if let Ok(mut g) = ready.0.lock() {
+                *g = true;
+            }
         }
-        Self { state, stop_flag, run_loop }
+        Self { state, stop_flag, run_loop, ready }
+    }
+
+    fn wait_ready(&self) {
+        if let Ok(guard) = self.ready.0.lock()
+            && !*guard
+        {
+            drop(self.ready.1.wait_timeout_while(guard, STARTUP_WAIT, |done| !*done));
+        }
     }
 
     fn stop(&self) {
@@ -310,14 +321,26 @@ pub(super) struct AxObserverRegistry {
 }
 
 impl AxObserverRegistry {
-    fn state_for_pid(&self, pid: u32) -> (Arc<ObserverState>, Arc<AtomicBool>) {
+    fn state_for_pid(&self, pid: u32, wait_for_attach: bool) -> (Arc<ObserverState>, Arc<AtomicBool>) {
         if let Ok(map) = self.handles.lock()
             && let Some(existing) = map.get(&pid)
         {
-            return (Arc::clone(&existing.state), Arc::clone(&existing.stop_flag));
+            let pair = (Arc::clone(&existing.state), Arc::clone(&existing.stop_flag));
+            let ready = Arc::clone(&existing.ready);
+            drop(map);
+            if wait_for_attach
+                && let Ok(guard) = ready.0.lock()
+                && !*guard
+            {
+                drop(ready.1.wait_timeout_while(guard, STARTUP_WAIT, |done| !*done));
+            }
+            return pair;
         }
-        // Start outside `handles` lock so a 250 ms attach wait never serializes other PIDs.
+        // Start outside `handles` lock so observer thread startup never blocks action dispatch.
         let handle = AxObserverHandle::start(pid);
+        if wait_for_attach {
+            handle.wait_ready();
+        }
         let pair = (Arc::clone(&handle.state), Arc::clone(&handle.stop_flag));
         let displaced = self.handles.lock().ok().and_then(|mut map| {
             if let Some(existing) = map.get(&pid) {
@@ -336,7 +359,7 @@ impl AxObserverRegistry {
     }
 
     pub(super) fn note_input(&self, pid: u32, was_navigation: bool) {
-        let (state, _) = self.state_for_pid(pid);
+        let (state, _) = self.state_for_pid(pid, false);
         let now = monotonic_ms();
         state.input_was_nav.store(was_navigation, Ordering::Release);
         state.input_began_at_ms.store(now, Ordering::Release);
@@ -360,7 +383,7 @@ impl AxObserverRegistry {
     }
 
     pub(super) fn settle_after_input(&self, pid: u32) {
-        let (state, stop_flag) = self.state_for_pid(pid);
+        let (state, stop_flag) = self.state_for_pid(pid, true);
         if state.attach_failed.load(Ordering::Acquire) {
             state.pending_settle.store(false, Ordering::Release);
             return;

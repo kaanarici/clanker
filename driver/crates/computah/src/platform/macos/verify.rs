@@ -96,7 +96,7 @@ fn activate_app_and_raise_window_inner(pid: u32, window_id: Option<u64>, fenced:
     let Ok(pid_i32) = i32::try_from(pid) else {
         return Ok(());
     };
-    let activated = activate_running_application(pid_i32, NS_APP_ACTIVATE_ALL_AND_IGNORING_OTHERS);
+    let _activated = activate_running_application(pid_i32, NS_APP_ACTIVATE_ALL_AND_IGNORING_OTHERS);
     // SAFETY: Creates owned AX application handle and requests frontmost + window raise.
     if let Some(app_el) = CfRef::from_owned(unsafe { AXUIElementCreateApplication(pid_i32) }) {
         // SAFETY: `app_el` is a live AXUIElementRef.
@@ -125,7 +125,10 @@ fn activate_app_and_raise_window_inner(pid: u32, window_id: Option<u64>, fenced:
             let _ = AXUIElementPerformAction(win_el.as_ptr(), raise.as_ptr());
         }
     }
-    if !activated && frontmost_application_pid() != Some(pid) {
+    // On macOS 14+, NSRunningApplication.activateWithOptions: often returns YES even when
+    // Cooperative Activation ignores it; try in-process SetFrontProcessWithOptions immediately
+    // whenever the target is still not frontmost to avoid spawning `/usr/bin/open`.
+    if frontmost_application_pid() != Some(pid) {
         if fenced {
             check_fence()?;
         }
@@ -158,8 +161,12 @@ fn activate_via_launch_services(pid: u32) {
     let Ok(mut child) = cmd.spawn() else {
         return;
     };
-    let deadline = Instant::now() + Duration::from_millis(800);
+    let deadline = Instant::now() + Duration::from_millis(300);
     loop {
+        if frontmost_application_pid() == Some(pid) || check_fence().is_err() {
+            drop(child.try_wait());
+            break;
+        }
         if let Ok(Some(_)) = child.try_wait() {
             break;
         }
@@ -168,7 +175,7 @@ fn activate_via_launch_services(pid: u32) {
             drop(child.wait());
             break;
         }
-        thread::sleep(Duration::from_millis(15));
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -254,19 +261,24 @@ pub(super) fn ensure_foreground_mouse_target(pid: u32, window_id: u64, pt: (f64,
         }
     };
     let is_clear = || frontmost_application_pid() == Some(pid) && target_hit(current_hit());
-    if !is_clear() {
-        activate_app_and_raise_window(pid, window_id)?;
-        for attempt in 0..18 {
-            if is_clear() {
-                break;
-            }
-            if attempt == 4 && frontmost_application_pid() != Some(pid) {
-                check_fence()?;
-                activate_via_launch_services(pid);
-                activate_app_and_raise_window(pid, window_id)?;
-            }
-            thread::sleep(Duration::from_millis(8));
+    if is_clear() {
+        return Ok(());
+    }
+    activate_app_and_raise_window(pid, window_id)?;
+    let max_attempts = if frontmost_application_pid() == Some(pid) { 6 } else { 14 };
+    for attempt in 0..max_attempts {
+        if is_clear() {
+            return Ok(());
         }
+        check_fence()?;
+        if attempt == 4 && frontmost_application_pid() != Some(pid) {
+            activate_via_launch_services(pid);
+            activate_app_and_raise_window(pid, window_id)?;
+            if is_clear() {
+                return Ok(());
+            }
+        }
+        thread::sleep(Duration::from_millis(6));
     }
     let front_pid = frontmost_application_pid();
     if front_pid != Some(pid) {
@@ -487,6 +499,17 @@ pub(super) fn recheck_keyboard_recipient(
     background: bool,
     target_el: Option<&CfRef>,
 ) -> Result<(), ActionEffect> {
+    recheck_keyboard_recipient_element(pid, window_id, background, target_el).map(|_| ())
+}
+
+/// Like `recheck_keyboard_recipient`, returning the verified live focused `AXUIElementRef` when
+/// available so callers can attempt verified `AXSelectedText` insertion without a redundant AX IPC.
+pub(super) fn recheck_keyboard_recipient_element(
+    pid: u32,
+    window_id: u64,
+    background: bool,
+    target_el: Option<&CfRef>,
+) -> Result<Option<CfRef>, ActionEffect> {
     let mode = if background { DeliveryMode::Background } else { DeliveryMode::Foreground };
     for attempt in 0..3 {
         if attempt > 0 {
@@ -501,12 +524,14 @@ pub(super) fn recheck_keyboard_recipient(
         }
         if let Some(focused) = keyboard_focus(pid, mode) {
             match verify_focused_element(pid, window_id, &focused, target_el, mode) {
+                Ok(()) => return Ok(Some(focused)),
                 Err(eff) if attempt == 0 && eff.refusal_code() == Some(RefusalCode::StaleElement) => continue,
-                other => return other,
+                Err(eff) => return Err(eff),
             }
         }
         if target_el.is_none() {
-            return verify_window_level_keyboard_focus(pid, window_id, None);
+            verify_window_level_keyboard_focus(pid, window_id, None)?;
+            return Ok(None);
         }
     }
     Err(ActionEffect::refused(RefusalCode::CoveredTarget, "keyboard recipient could not be re-verified mid-typing"))

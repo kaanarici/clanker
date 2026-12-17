@@ -231,6 +231,7 @@ const INTERNED_CF_STRINGS: &[&str] = &[
     "AXScrollUpByPage",
     "AXSearchKey",
     "AXSelected",
+    "AXSelectedText",
     "AXSheets",
     "AXShowMenu",
     "AXSize",

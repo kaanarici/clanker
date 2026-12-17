@@ -10,33 +10,37 @@ use std::time::{Duration, Instant};
 use crate::protocol::{DeliveryMode, ElementSummary, NewlineMode, Rect};
 use crate::receipt::{ActionEffect, ReadbackEvidence, RefusalCode, TextWant, text_readback};
 
-use super::ax::{copy_ax_bool_or_int, copy_ax_string, set_ax_timeout_secs};
-use super::ax_security::{MenuShortcutLookup, find_background_menu_shortcut_item};
-use super::ax_security::check_live_element;
+use super::ax::{copy_ax_bool_or_int, copy_ax_string, is_attr_settable, set_ax_timeout_secs};
+use super::ax_actions::{action_definitely_unrun, web_area};
+use super::ax_security::{MenuShortcutLookup, check_live_element, find_background_menu_shortcut_item};
 use super::cf_helpers::{cf_string, frontmost_application_pid, optional_spis};
 use super::fence::check_fence;
 use super::ffi::{
-    AXUIElementCreateApplication, AXUIElementPerformAction, CGEventCreateKeyboardEvent,
-    CGEventKeyboardSetUnicodeString, CGEventPost, CGEventPostToPid, CGEventSetFlags, CGEventSetIntegerValueField, CfRef,
-    COMPUTAH_SYNTHETIC_EVENT_MAGIC,
-    K_AX_ERROR_ACTION_UNSUPPORTED, K_AX_ERROR_ATTRIBUTE_UNSUPPORTED, K_AX_ERROR_SUCCESS,
-    K_CG_EVENT_FLAG_MASK_ALTERNATE, K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAG_MASK_CONTROL,
-    K_CG_EVENT_FLAG_MASK_SHIFT, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_WINDOW_ID,
-    K_CG_HID_EVENT_TAP,
+    AXUIElementCreateApplication, AXUIElementPerformAction, AXUIElementSetAttributeValue, CGEventCreateKeyboardEvent,
+    CGEventKeyboardSetUnicodeString, CGEventPost, CGEventPostToPid, CGEventRef, CGEventSetFlags,
+    CGEventSetIntegerValueField, CfRef, COMPUTAH_SYNTHETIC_EVENT_MAGIC,
+    K_AX_ERROR_ACTION_UNSUPPORTED, K_AX_ERROR_ATTRIBUTE_UNSUPPORTED, K_AX_ERROR_CANNOT_COMPLETE,
+    K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_SUCCESS, K_CG_EVENT_FLAG_MASK_ALTERNATE,
+    K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAG_MASK_CONTROL, K_CG_EVENT_FLAG_MASK_SHIFT,
+    K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_WINDOW_ID, K_CG_HID_EVENT_TAP,
 };
 use super::focus::{BackgroundFocusScope, MakeKeyState};
 use super::input::{create_synthetic_event_source, post_single_background_click};
 use super::verify::{
     ensure_background_keyboard_target, ensure_foreground_keyboard_target, recheck_keyboard_recipient,
-    values_format_equivalent,
+    recheck_keyboard_recipient_element, values_format_equivalent,
 };
 
 const UNICODE_CHUNK_UNITS: usize = 20;
-const FG_RECHECK_INTERVAL: usize = 8;
-const BG_LIVE_CHECK_INTERVAL: usize = 24;
-const BG_CHAR_DELAY: Duration = Duration::from_millis(1);
-const FG_CHAR_DELAY: Duration = Duration::from_micros(2_500);
+const FG_RECHECK_CHUNKS: usize = 4;
+const BG_LIVE_CHECK_CHUNKS: usize = 4;
+const BG_CHUNK_DELAY: Duration = Duration::from_millis(2);
+const FG_CHUNK_DELAY: Duration = Duration::from_millis(2);
+const FALLBACK_CHAR_DELAY: Duration = Duration::from_millis(2);
 const NAV_SETTLE_DELAY: Duration = Duration::from_millis(30);
+const AX_INSERT_MAX_BEFORE_BYTES: usize = 4_096;
+const AX_INSERT_READBACK_TIMEOUT: Duration = Duration::from_millis(60);
+const AX_INSERT_WEB_REVERT_SETTLE: Duration = Duration::from_millis(20);
 
 #[must_use]
 pub(super) fn background_key_focus_available() -> bool {
@@ -166,8 +170,10 @@ pub(super) fn post_key_pair(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TextSegment {
-    Ascii(String),
-    Unicode(Vec<u16>),
+    /// Single printable ASCII character carrying its US-ANSI virtual keycode and shift flag.
+    AsciiChar(char),
+    /// Batched printable UTF-16 chunk (1..=20 code units, never splitting a surrogate pair).
+    UnicodeChunk(Vec<u16>),
     ControlKey(u16, u64),
 }
 
@@ -288,19 +294,58 @@ pub(super) fn post_text_char(pid: u32, window_id: u64, mode: DeliveryMode, ch: c
     }
 }
 
+/// Hidden-window test & timing hook: runs the driver's real text segmentation, pacing, and
+/// `build_keyboard_event_pair` construction, delivering each `(down, up)` `CGEventRef` to `on_pair`
+/// instead of posting to the global HID tap. Returns the number of key event pairs emitted.
+pub fn deliver_text_events_for_test(
+    text: &str,
+    newline_mode: NewlineMode,
+    mode: DeliveryMode,
+    mut on_pair: impl FnMut(CGEventRef, CGEventRef),
+) -> Result<usize, ActionEffect> {
+    let segments = split_text_segments(text, newline_mode);
+    let chunk_delay = if mode == DeliveryMode::Foreground { FG_CHUNK_DELAY } else { BG_CHUNK_DELAY };
+    let mut pairs = 0usize;
+    for (seg_idx, seg) in segments.iter().enumerate() {
+        if pairs > 0 {
+            thread::sleep(chunk_delay);
+        }
+        let (down, up) = match seg {
+            TextSegment::AsciiChar(ch) => {
+                let (keycode, flags) = macos_ascii_key(*ch).unwrap_or((0, 0));
+                build_keyboard_event_pair(keycode, flags, Some(&[*ch as u16]))?
+            }
+            TextSegment::UnicodeChunk(units) => build_keyboard_event_pair(0, 0, Some(units))?,
+            TextSegment::ControlKey(keycode, flags) => build_keyboard_event_pair(*keycode, *flags, None)?,
+        };
+        on_pair(down.as_mut_ptr(), up.as_mut_ptr());
+        pairs += 1;
+        if matches!(seg, TextSegment::ControlKey(..)) && seg_idx + 1 < segments.len() {
+            thread::sleep(NAV_SETTLE_DELAY);
+        }
+    }
+    Ok(pairs)
+}
+
 /// Split typed text so `\r\n`, `\r`, `\n` become real Return (`36`) key events, `\t` becomes a
-/// real Tab (`48`) key event, printable ASCII runs use real ANSI virtual keycodes + shift flags,
-/// and non-ASCII characters use Unicode string injection.
+/// real Tab (`48`) key event, single-character ASCII runs carry real US-ANSI virtual keycodes +
+/// shift flags, and multi-character printable runs batch up to `UNICODE_CHUNK_UNITS` (20) UTF-16
+/// code units per `CGEventKeyboardSetUnicodeString` event without splitting surrogate pairs.
 fn split_text_segments(text: &str, newline_mode: NewlineMode) -> Vec<TextSegment> {
     let mut out = Vec::new();
-    let mut ascii_buf = String::new();
-    let mut uni_buf: Vec<u16> = Vec::new();
-    let flush = |out: &mut Vec<TextSegment>, ascii: &mut String, uni: &mut Vec<u16>| {
-        if !ascii.is_empty() {
-            out.push(TextSegment::Ascii(std::mem::take(ascii)));
+    let mut run_buf: Vec<u16> = Vec::new();
+    let mut single_ascii: Option<char> = None;
+    let flush = |out: &mut Vec<TextSegment>, buf: &mut Vec<u16>, single: &mut Option<char>| {
+        if let Some(ch) = single.take()
+            && buf.len() == 1
+        {
+            buf.clear();
+            out.push(TextSegment::AsciiChar(ch));
+            return;
         }
-        if !uni.is_empty() {
-            out.push(TextSegment::Unicode(std::mem::take(uni)));
+        *single = None;
+        if !buf.is_empty() {
+            out.push(TextSegment::UnicodeChunk(std::mem::take(buf)));
         }
     };
     let newline_flags = match newline_mode {
@@ -321,27 +366,216 @@ fn split_text_segments(text: &str, newline_mode: NewlineMode) -> Vec<TextSegment
             _ => None,
         };
         if let Some((kc, flags)) = control {
-            flush(&mut out, &mut ascii_buf, &mut uni_buf);
+            flush(&mut out, &mut run_buf, &mut single_ascii);
             out.push(TextSegment::ControlKey(kc, flags));
-        } else if macos_ascii_key(ch).is_some() {
-            if !uni_buf.is_empty() {
-                out.push(TextSegment::Unicode(std::mem::take(&mut uni_buf)));
-            }
-            ascii_buf.push(ch);
-        } else {
-            if !ascii_buf.is_empty() || uni_buf.len() + ch.len_utf16() > UNICODE_CHUNK_UNITS {
-                flush(&mut out, &mut ascii_buf, &mut uni_buf);
-            }
-            let mut tmp = [0u16; 2];
-            uni_buf.extend_from_slice(ch.encode_utf16(&mut tmp));
+            continue;
         }
+        let unit_len = ch.len_utf16();
+        if run_buf.len() + unit_len > UNICODE_CHUNK_UNITS {
+            flush(&mut out, &mut run_buf, &mut single_ascii);
+        }
+        if run_buf.is_empty() && macos_ascii_key(ch).is_some() {
+            single_ascii = Some(ch);
+        } else {
+            single_ascii = None;
+        }
+        let mut tmp = [0u16; 2];
+        run_buf.extend_from_slice(ch.encode_utf16(&mut tmp));
     }
-    flush(&mut out, &mut ascii_buf, &mut uni_buf);
+    flush(&mut out, &mut run_buf, &mut single_ascii);
     out
 }
 
-/// Deliver ASCII hardware-keycode text, Unicode text, and control keys onto an already-acquired
-/// and verified keyboard target. Caller must hold any active `BackgroundFocusScope` across the call.
+#[derive(Debug, Clone, PartialEq)]
+enum AxInsertOutcome {
+    Confirmed(String),
+    FallbackToKeys,
+    KeepUncertain(ActionEffect),
+}
+
+fn classify_ax_selected_text_readback(
+    text: &str,
+    kept: usize,
+    before: &str,
+    after: Option<&str>,
+    element_id: Option<u32>,
+) -> AxInsertOutcome {
+    let want = TextWant::Inserted { kept, text };
+    let equiv = |s: &str| s != before && values_format_equivalent(text, s);
+    match after {
+        Some(obs) if want.holds(obs) || equiv(obs) => AxInsertOutcome::Confirmed(obs.to_string()),
+        Some(obs) if obs == before => AxInsertOutcome::FallbackToKeys,
+        Some(obs) => {
+            let eff = match element_id {
+                Some(id) => text_readback(id, &want, Some(before), Some(obs.to_string())),
+                None => ActionEffect::unverifiable(format!(
+                    "AXSelectedText changed field value to \"{obs}\"; inspect before retrying"
+                )),
+            };
+            AxInsertOutcome::KeepUncertain(eff)
+        }
+        None => AxInsertOutcome::KeepUncertain(ActionEffect::unverifiable(
+            "AXSelectedText dispatched; AXValue became unreadable so keyboard fallback was skipped to avoid double-insertion",
+        )),
+    }
+}
+
+/// Read `AXValue` while stripping any trailing inline autocomplete selection offered after the caret.
+fn read_ax_value_without_autocomplete(el: &CfRef) -> Option<String> {
+    copy_ax_string(el.as_ptr(), "AXValue").map(|v| {
+        let offered = copy_ax_string(el.as_ptr(), "AXSelectedText").unwrap_or_default();
+        if offered.is_empty() {
+            v
+        } else {
+            v.strip_suffix(offered.as_str()).map_or(v.clone(), str::to_string)
+        }
+    })
+}
+
+/// Fast atomic insertion via `AXSelectedText` on verified non-secure text inputs when `text` has no
+/// navigation control keys (`\r`/`\n`/`\t`), `AXSelectedText` is settable, and `AXValue` is readable
+/// so we can prove either exact landing or a definite no-op (zero risk of double-insertion).
+fn try_ax_selected_text_insert(
+    el: &CfRef,
+    text: &str,
+    mode: DeliveryMode,
+    element_id: Option<u32>,
+    last_self_input: &Mutex<Option<Instant>>,
+) -> Result<Option<ActionEffect>, ActionEffect> {
+    if text.contains(['\r', '\n', '\t']) || super::verify::element_inside_virtual_table(el) {
+        return Ok(None);
+    }
+    let role = check_live_element(el.as_ptr(), mode)?;
+    if !crate::policy::is_text_input_role(&role) || !is_attr_settable(el.as_ptr(), "AXSelectedText") {
+        return Ok(None);
+    }
+    let Some(before) = copy_ax_string(el.as_ptr(), "AXValue") else {
+        return Ok(None);
+    };
+    if before.len() > AX_INSERT_MAX_BEFORE_BYTES {
+        return Ok(None);
+    }
+    let Some(kept) = kept_chars(el, Some(&before)) else {
+        return Ok(None);
+    };
+    let (Some(attr), Some(cf_text)) = (cf_string("AXSelectedText"), cf_string(text)) else {
+        return Ok(None);
+    };
+    check_fence()?;
+    set_ax_timeout_secs(el.as_ptr(), 0.5);
+    // SAFETY: `el`, `attr`, and `cf_text` are live verified CF objects belonging to the leased target.
+    let rc = unsafe { AXUIElementSetAttributeValue(el.as_ptr(), attr.as_ptr(), cf_text.as_ptr()) };
+    set_ax_timeout_secs(el.as_ptr(), 0.25);
+    if rc == K_AX_ERROR_INVALID_UI_ELEMENT {
+        return Err(ActionEffect::refused(
+            RefusalCode::StaleElement,
+            "target element became invalid during AXSelectedText insertion (kAXErrorInvalidUIElement / AXError -25202)",
+        ));
+    }
+    if action_definitely_unrun(rc) {
+        return Ok(None);
+    }
+    if rc != K_AX_ERROR_SUCCESS && rc != K_AX_ERROR_CANNOT_COMPLETE {
+        // Non-success error: fall back to keys ONLY if AXValue is provably unchanged.
+        return if copy_ax_string(el.as_ptr(), "AXValue").as_deref() == Some(before.as_str()) {
+            Ok(None)
+        } else {
+            Ok(Some(ActionEffect::unverifiable(format!(
+                "AXSelectedText returned AXError {rc}; skipping keyboard fallback to avoid double-insertion"
+            ))))
+        };
+    }
+
+    let deadline = Instant::now() + AX_INSERT_READBACK_TIMEOUT;
+    let mut attempt = 0u32;
+    let mut observed = loop {
+        let sample = read_ax_value_without_autocomplete(el);
+        let outcome = classify_ax_selected_text_readback(text, kept, &before, sample.as_deref(), element_id);
+        if matches!(outcome, AxInsertOutcome::Confirmed(_))
+            || Instant::now() >= deadline
+            || check_fence().is_err()
+        {
+            break sample;
+        }
+        attempt += 1;
+        thread::sleep(Duration::from_millis(8));
+    };
+
+    // On web areas (Safari/WebKit/Chromium), wait briefly once on an immediate hit to catch
+    // React/SPA controlled inputs that revert synthetic AXSelectedText on their next render frame.
+    if attempt == 0
+        && matches!(
+            classify_ax_selected_text_readback(text, kept, &before, observed.as_deref(), element_id),
+            AxInsertOutcome::Confirmed(_)
+        )
+        && matches!(web_area(el.as_ptr()), Ok(Some(_)))
+        && check_fence().is_ok()
+    {
+        thread::sleep(AX_INSERT_WEB_REVERT_SETTLE);
+        observed = read_ax_value_without_autocomplete(el);
+    }
+
+    match classify_ax_selected_text_readback(text, kept, &before, observed.as_deref(), element_id) {
+        AxInsertOutcome::Confirmed(value) => {
+            if let Ok(mut guard) = last_self_input.lock() {
+                *guard = Some(Instant::now());
+            }
+            let eff = match element_id {
+                Some(id) => ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
+                    element_id: id,
+                    observed_value: value,
+                    expected_value: Some(text.to_string()),
+                }),
+                None => ActionEffect::unverifiable("text inserted via AXSelectedText and verified in focused field"),
+            };
+            Ok(Some(eff))
+        }
+        AxInsertOutcome::FallbackToKeys => Ok(None),
+        AxInsertOutcome::KeepUncertain(eff) => {
+            if let Ok(mut guard) = last_self_input.lock() {
+                *guard = Some(Instant::now());
+            }
+            Ok(Some(eff))
+        }
+    }
+}
+
+fn post_ascii_chars_fallback(
+    pid: u32,
+    window_id: u64,
+    text: &str,
+    mode: DeliveryMode,
+    target_el: Option<&CfRef>,
+) -> Result<u32, ActionEffect> {
+    let background = mode == DeliveryMode::Background;
+    let mut delivered = 0u32;
+    for (idx, ch) in text.chars().enumerate() {
+        if idx > 0 {
+            thread::sleep(FALLBACK_CHAR_DELAY);
+        }
+        if idx % 16 == 0 {
+            if !background && frontmost_application_pid() != Some(pid) {
+                return Err(ActionEffect::refused(
+                    RefusalCode::CoveredTarget,
+                    "frontmost application changed mid-typing; stopped to avoid typing into the wrong app",
+                ));
+            } else if background
+                && let Some(el) = target_el
+            {
+                let _ = check_live_element(el.as_ptr(), mode)?;
+            }
+        }
+        let (keycode, flags) = macos_ascii_key(ch).unwrap_or((0, 0));
+        post_key_pair(pid, window_id, mode, keycode, flags, Some(&[ch as u16]))?;
+        delivered = delivered.saturating_add(1);
+    }
+    Ok(delivered)
+}
+
+/// Deliver text via verified `AXSelectedText` insertion when supported, otherwise batched Unicode
+/// `CGEvent` chunks (<= 20 UTF-16 units/event) with verified per-key ANSI fallback for non-Cocoa
+/// toolkits, onto an already-acquired and verified keyboard target. Caller must hold any active
+/// `BackgroundFocusScope` across the call.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn post_unicode_text_acquired(
     pid: u32,
@@ -360,31 +594,40 @@ pub(super) fn post_unicode_text_acquired(
     let normalized = folded.as_deref().unwrap_or(text);
     let total_units = u32::try_from(normalized.encode_utf16().count()).unwrap_or(u32::MAX);
     let target_el = readback_target.map(|(el, _)| el);
-    let before_val = readback_target.and_then(|(el, _)| copy_ax_string(el.as_ptr(), "AXValue"));
-    let kept = readback_target.and_then(|(el, _)| kept_chars(el, before_val.as_deref()));
     let background = mode == DeliveryMode::Background;
-    let in_virtual_table = target_el.is_some_and(super::verify::element_inside_virtual_table);
-    let pin_field = background
-        && !in_virtual_table
-        && readback_target.is_some_and(|(_, summary)| crate::policy::is_text_input_role(&summary.role));
-    let mut prior = before_val.as_ref().filter(|v| pin_field && v.len() <= 4096).cloned();
-    if let Err(eff) = recheck_keyboard_recipient(pid, window_id, background, target_el) {
-        return eff;
+    let verified_focused = match recheck_keyboard_recipient_element(pid, window_id, background, target_el) {
+        Ok(el) => el,
+        Err(eff) => return eff,
+    };
+
+    // Tier 1: Direct atomic `AXSelectedText` insertion on verified non-secure text inputs.
+    // Falls through cleanly to batched CGEvents if unsupported, unreadable, or provably a no-op.
+    if let Some(ax_el) = target_el.or(verified_focused.as_ref()) {
+        match try_ax_selected_text_insert(
+            ax_el,
+            text,
+            mode,
+            readback_target.map(|(_, summary)| summary.element_id),
+            last_self_input,
+        ) {
+            Ok(Some(effect)) => return effect,
+            Ok(None) => {}
+            Err(refusal) => return refusal,
+        }
     }
 
-    let char_delay = if !background {
-        FG_CHAR_DELAY
-    } else if target_el.is_some() {
-        Duration::from_millis(3)
-    } else {
-        BG_CHAR_DELAY
-    };
+    let before_val = readback_target.and_then(|(el, _)| copy_ax_string(el.as_ptr(), "AXValue"));
+    let kept = readback_target.and_then(|(el, _)| kept_chars(el, before_val.as_deref()));
+
+    // Tier 2: Batched Unicode CGEvent delivery (up to 20 UTF-16 code units per event).
+    let chunk_delay = if background { BG_CHUNK_DELAY } else { FG_CHUNK_DELAY };
     let mut delivered: u32 = 0;
-    let mut since_check: usize = 0;
+    let mut chunks_since_check: usize = 0;
     let mut stopped: Option<ActionEffect> = None;
     let mut navigated = false;
+    let mut used_batched_unicode = false;
     let check_mid_stream = |force: bool, count: &mut usize| -> Result<(), ActionEffect> {
-        let interval = if background { BG_LIVE_CHECK_INTERVAL } else { FG_RECHECK_INTERVAL };
+        let interval = if background { BG_LIVE_CHECK_CHUNKS } else { FG_RECHECK_CHUNKS };
         if !force && *count < interval {
             return Ok(());
         }
@@ -404,51 +647,32 @@ pub(super) fn post_unicode_text_acquired(
 
     for (seg_idx, seg) in segments.iter().enumerate() {
         let result: Result<(), ActionEffect> = match seg {
-            TextSegment::Ascii(ascii) => ascii.bytes().try_for_each(|byte| {
-                check_mid_stream(false, &mut since_check)?;
+            TextSegment::AsciiChar(ch) => (|| {
+                check_mid_stream(false, &mut chunks_since_check)?;
                 if delivered > 0 {
-                    if let (Some(el), Some(last)) = (target_el.filter(|_| !navigated), prior.as_ref()) {
-                        let deadline = Instant::now() + Duration::from_millis(35);
-                        loop {
-                            check_fence()?;
-                            let current = copy_ax_string(el.as_ptr(), "AXValue");
-                            if current.as_ref() != Some(last) || Instant::now() >= deadline {
-                                prior = current.filter(|v| v != last && v.len() <= 4096);
-                                break;
-                            }
-                            thread::sleep(Duration::from_millis(1));
-                        }
-                    } else {
-                        thread::sleep(char_delay);
-                    }
-                    if background && target_el.is_some() {
-                        recheck_keyboard_recipient(
-                            pid,
-                            window_id,
-                            true,
-                            target_el.filter(|_| !navigated && !in_virtual_table),
-                        )?;
-                    }
+                    thread::sleep(chunk_delay);
                 }
-                let (keycode, flags) = macos_ascii_key(char::from(byte)).unwrap_or((0, 0));
-                post_key_pair(pid, window_id, mode, keycode, flags, Some(&[u16::from(byte)]))?;
+                let (keycode, flags) = macos_ascii_key(*ch).unwrap_or((0, 0));
+                post_key_pair(pid, window_id, mode, keycode, flags, Some(&[*ch as u16]))?;
                 delivered = delivered.saturating_add(1);
-                since_check += 1;
+                chunks_since_check += 1;
                 Ok(())
-            }),
-            TextSegment::Unicode(units) => (|| {
-                check_mid_stream(true, &mut since_check)?;
+            })(),
+            TextSegment::UnicodeChunk(units) => (|| {
+                check_mid_stream(false, &mut chunks_since_check)?;
                 if delivered > 0 {
-                    thread::sleep(char_delay);
+                    thread::sleep(chunk_delay);
                 }
                 post_key_pair(pid, window_id, mode, 0, 0, Some(units))?;
                 delivered = delivered.saturating_add(units.len() as u32);
+                chunks_since_check += 1;
+                used_batched_unicode = true;
                 Ok(())
             })(),
             TextSegment::ControlKey(keycode, flags) => (|| {
-                check_mid_stream(true, &mut since_check)?;
+                check_mid_stream(true, &mut chunks_since_check)?;
                 if delivered > 0 {
-                    thread::sleep(char_delay);
+                    thread::sleep(chunk_delay);
                 }
                 post_key_pair(pid, window_id, mode, *keycode, *flags, None)?;
                 delivered = delivered.saturating_add(1);
@@ -483,21 +707,42 @@ pub(super) fn post_unicode_text_acquired(
     if let (Some((el, summary)), Some(kept), false) = (readback_target, kept, navigated) {
         let want = TextWant::Inserted { kept, text };
         let equiv = |s: &str| before_val.as_deref() != Some(s) && values_format_equivalent(text, s);
-        let deadline = Instant::now() + Duration::from_millis(400);
-        let after = loop {
-            // An inline autocomplete suggestion stays selected after the caret; it is offered, not typed.
-            let sample = copy_ax_string(el.as_ptr(), "AXValue").map(|v| {
-                let offered = copy_ax_string(el.as_ptr(), "AXSelectedText").unwrap_or_default();
-                v.strip_suffix(offered.as_str()).map_or(v.clone(), str::to_string)
-            });
-            if sample.as_deref().is_none_or(|s| want.holds(s) || equiv(s))
-                || Instant::now() >= deadline
-                || check_fence().is_err()
-            {
-                break sample;
+        let poll_readback = |budget: Duration| {
+            let deadline = Instant::now() + budget;
+            loop {
+                let sample = read_ax_value_without_autocomplete(el);
+                if sample.as_deref().is_none_or(|s| want.holds(s) || equiv(s))
+                    || Instant::now() >= deadline
+                    || check_fence().is_err()
+                {
+                    break sample;
+                }
+                thread::sleep(Duration::from_millis(10));
             }
-            thread::sleep(Duration::from_millis(25));
         };
+        let mut after = poll_readback(Duration::from_millis(400));
+
+        // Verified fallback for non-Cocoa toolkits (e.g. GTK3/Qt) that ignore multi-char
+        // `CGEventKeyboardSetUnicodeString`: ONLY when readback proves literally 0 characters
+        // landed (`after == before_val`), re-send with per-char ANSI hardware keycodes once.
+        if used_batched_unicode
+            && before_val.is_some()
+            && after == before_val
+            && text.len() > 1
+            && text.chars().all(|c| macos_ascii_key(c).is_some())
+            && check_fence().is_ok()
+        {
+            match post_ascii_chars_fallback(pid, window_id, text, mode, target_el) {
+                Ok(_) => {
+                    if let Ok(mut guard) = last_self_input.lock() {
+                        *guard = Some(Instant::now());
+                    }
+                    after = poll_readback(Duration::from_millis(300));
+                }
+                Err(eff) => return eff,
+            }
+        }
+
         if let Some(ref observed) = after
             && equiv(observed)
         {
@@ -515,7 +760,6 @@ pub(super) fn post_unicode_text_acquired(
         let settle_deadline = Instant::now() + Duration::from_millis(250);
         let mut prev_sample: Option<String> = None;
         let mut stable_ticks = 0u8;
-        thread::sleep(Duration::from_millis(20));
         let expected_trimmed = text.trim_end_matches(['\r', '\n', '\t']);
         let min_len = before_val.as_ref().map_or(0, String::len) + text.len();
         let landed = |value: &str| value.len() >= min_len && value.contains(text);
@@ -531,7 +775,7 @@ pub(super) fn post_unicode_text_acquired(
                 break sample;
             }
             prev_sample = sample;
-            thread::sleep(Duration::from_millis(25));
+            thread::sleep(Duration::from_millis(12));
         };
         return match after_val {
             Some(after) if before_val.as_ref() == Some(&after) && !navigated => {
@@ -941,31 +1185,63 @@ mod tests {
         let prefix = "東".repeat(super::UNICODE_CHUNK_UNITS - 1);
         assert_eq!(
             split_text_segments(&format!("{prefix}📦"), crate::protocol::NewlineMode::Enter),
-            [TextSegment::Unicode(prefix.encode_utf16().collect()), TextSegment::Unicode("📦".encode_utf16().collect())]
+            [
+                TextSegment::UnicodeChunk(prefix.encode_utf16().collect()),
+                TextSegment::UnicodeChunk("📦".encode_utf16().collect())
+            ]
         );
         let segs = split_text_segments("a\nb\r\nc\td—é", crate::protocol::NewlineMode::Enter);
         assert_eq!(
             segs,
             vec![
-                TextSegment::Ascii("a".to_string()),
+                TextSegment::AsciiChar('a'),
                 TextSegment::ControlKey(36, 0),
-                TextSegment::Ascii("b".to_string()),
+                TextSegment::AsciiChar('b'),
                 TextSegment::ControlKey(36, 0),
-                TextSegment::Ascii("c".to_string()),
+                TextSegment::AsciiChar('c'),
                 TextSegment::ControlKey(48, 0),
-                TextSegment::Ascii("d".to_string()),
-                TextSegment::Unicode("—é".encode_utf16().collect()),
+                TextSegment::UnicodeChunk("d—é".encode_utf16().collect()),
             ]
         );
         let shift_segs = split_text_segments("x\ny", crate::protocol::NewlineMode::ShiftEnter);
         assert_eq!(
             shift_segs,
             vec![
-                TextSegment::Ascii("x".to_string()),
+                TextSegment::AsciiChar('x'),
                 TextSegment::ControlKey(36, super::K_CG_EVENT_FLAG_MASK_SHIFT),
-                TextSegment::Ascii("y".to_string()),
+                TextSegment::AsciiChar('y'),
             ]
         );
+        let batched = split_text_segments(&"a".repeat(45), crate::protocol::NewlineMode::Auto);
+        assert_eq!(batched.len(), 3);
+        assert_eq!(batched[0], TextSegment::UnicodeChunk("a".repeat(20).encode_utf16().collect()));
+        assert_eq!(batched[1], TextSegment::UnicodeChunk("a".repeat(20).encode_utf16().collect()));
+        assert_eq!(batched[2], TextSegment::UnicodeChunk("a".repeat(5).encode_utf16().collect()));
+    }
+
+    #[test]
+    fn ax_selected_text_readback_confirms_falls_back_on_noop_and_never_double_inserts() {
+        use super::{AxInsertOutcome, classify_ax_selected_text_readback};
+        // Exact landing at caret -> confirmed.
+        assert_eq!(
+            classify_ax_selected_text_readback("world", 6, "hello ", Some("hello world"), Some(7)),
+            AxInsertOutcome::Confirmed("hello world".to_string())
+        );
+        // Unchanged value -> definite no-op -> safe fallback to batched CGEvents.
+        assert_eq!(
+            classify_ax_selected_text_readback("world", 6, "hello ", Some("hello "), Some(7)),
+            AxInsertOutcome::FallbackToKeys
+        );
+        // Partial/mutated value -> NEVER fall back to keys (avoids double-insertion!).
+        assert!(matches!(
+            classify_ax_selected_text_readback("world", 6, "hello ", Some("hello wo"), Some(7)),
+            AxInsertOutcome::KeepUncertain(_)
+        ));
+        // Unreadable after write -> NEVER fall back to keys.
+        assert!(matches!(
+            classify_ax_selected_text_readback("world", 6, "hello ", None, Some(7)),
+            AxInsertOutcome::KeepUncertain(_)
+        ));
     }
 
     #[test]
@@ -1026,5 +1302,31 @@ mod tests {
         assert!(!super::should_try_background_menu_shortcut("cmd+x", K_CG_EVENT_FLAG_MASK_COMMAND));
         assert!(!super::should_try_background_menu_shortcut("ctrl+s", K_CG_EVENT_FLAG_MASK_CONTROL));
         assert!(!super::should_try_background_menu_shortcut("return", 0));
+    }
+
+    #[test]
+    fn typing_200_ascii_chars_batches_key_events_instead_of_char_by_char() -> Result<(), String> {
+        let payload = "https://example.com/search?q=hello+world&page=1234567890_".repeat(4);
+        let payload = &payload[..200];
+        let start = std::time::Instant::now();
+        let pairs = super::deliver_text_events_for_test(
+            payload,
+            crate::protocol::NewlineMode::Auto,
+            crate::protocol::DeliveryMode::Foreground,
+            |_down, _up| {},
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let elapsed = start.elapsed();
+        assert!(
+            pairs <= 12,
+            "expected batched delivery (<= 12 key pairs for 200 chars), got {pairs} pairs in {}ms",
+            elapsed.as_millis()
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(120),
+            "expected 200-char foreground typing < 120ms, took {}ms ({pairs} pairs)",
+            elapsed.as_millis()
+        );
+        Ok(())
     }
 }
