@@ -22,12 +22,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         let desktopContext: String?
     }
 
-    struct Batch {
-        var callIDs: [String] = []
-        var tools: [String: TerraToolName] = [:]
-        var outputs: [String: ToolOutputRecord] = [:]
-        var finished = false
-    }
+    typealias Batch = ToolCallBatch<ToolOutputRecord>
 
     enum HistoryTurn {
         case user(text: String, images: [Data], omitted: Bool = false)
@@ -272,17 +267,8 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
     }
 
     public func laterActions(after callID: String, timeoutMS: Int = 2_000) async -> [String] {
-        let deadline = LiveClock.monotonicNanoseconds() + UInt64(timeoutMS) * 1_000_000
-        while true {
-            let found: [String]?? = lock.withLock {
-                guard let b = batches.first(where: { $0.batch.callIDs.contains(callID) })?.batch else { return .some(nil) }
-                guard b.finished else { return nil }
-                let after = b.callIDs.drop(while: { $0 != callID }).dropFirst()
-                return .some(after.filter { b.tools[$0].map(OpenAIResponsesWebSocketAdapter.screenshotTools.contains) ?? false })
-            }
-            if let found { return found ?? [] }
-            guard LiveClock.monotonicNanoseconds() < deadline else { return [] }
-            try? await Task.sleep(nanoseconds: 3_000_000)
+        await Batch.laterActions(after: callID, timeoutMS: timeoutMS) { id in
+            lock.withLock { batches.first(where: { $0.batch.callIDs.contains(id) })?.batch }
         }
     }
 
@@ -384,9 +370,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
     // MARK: - Streaming Execution
 
     private func flushReadyBatchLocked() -> Bool {
-        guard let first = batches.first, first.batch.finished,
-              first.batch.callIDs.allSatisfy({ first.batch.outputs[$0] != nil })
-        else { return false }
+        guard let first = batches.first, first.batch.isReady else { return false }
         batches.removeFirst()
         let records = first.batch.callIDs.compactMap { first.batch.outputs[$0] }
         if !records.isEmpty {

@@ -11,12 +11,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     }
 
     /// One response's function calls. Their outputs go back together in one `response.create`.
-    struct Batch {
-        var callIDs: [String] = []
-        var tools: [String: TerraToolName] = [:]
-        var outputs: [String: [String: Any]] = [:]
-        var finished = false
-    }
+    typealias Batch = ToolCallBatch<[String: Any]>
 
     public static let instructions = "You are Computah Live, a silent macOS agent. You act only through tools and never reply in text.\n" + desktopInstructions
 
@@ -638,17 +633,8 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     /// Actions the model issued after `callID` in the same reply, once that reply has finished streaming.
     /// Empty when `callID` is the last action, its reply is gone, or the reply doesn't finish within `timeoutMS`.
     public func laterActions(after callID: String, timeoutMS: Int = 2_000) async -> [String] {
-        let deadline = LiveClock.monotonicNanoseconds() + UInt64(timeoutMS) * 1_000_000
-        while true {
-            let found: [String]?? = lock.withLock {
-                guard let b = batches.first(where: { $0.batch.callIDs.contains(callID) })?.batch else { return .some(nil) }
-                guard b.finished else { return nil }
-                let after = b.callIDs.drop(while: { $0 != callID }).dropFirst()
-                return .some(after.filter { b.tools[$0].map(Self.screenshotTools.contains) ?? false })
-            }
-            if let found { return found ?? [] }
-            guard LiveClock.monotonicNanoseconds() < deadline else { return [] }
-            try? await Task.sleep(nanoseconds: 3_000_000)
+        await Batch.laterActions(after: callID, timeoutMS: timeoutMS) { id in
+            lock.withLock { batches.first(where: { $0.batch.callIDs.contains(id) })?.batch }
         }
     }
 
@@ -670,9 +656,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
 
     /// The oldest finished response whose calls all have outputs, as one `response.create`.
     private func readyBatchPayloadLocked() -> [String: Any]? {
-        guard let first = batches.first, first.batch.finished,
-              first.batch.callIDs.allSatisfy({ first.batch.outputs[$0] != nil })
-        else { return nil }
+        guard let first = batches.first, first.batch.isReady else { return nil }
         batches.removeFirst()
         unansweredCallIDs.subtract(first.batch.callIDs)
         let payload = buildTurnPayload(input: first.batch.callIDs.compactMap { first.batch.outputs[$0] } + queuedUserItems,

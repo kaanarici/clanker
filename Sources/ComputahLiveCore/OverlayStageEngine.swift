@@ -190,21 +190,9 @@ public final class OverlayStageEngine: @unchecked Sendable {
         let expanded: [CGPoint]
         switch kind {
         case .circle where pointsCG.count == 2:
-            let rect = CGRect(
-                x: min(pointsCG[0].x, pointsCG[1].x),
-                y: min(pointsCG[0].y, pointsCG[1].y),
-                width: abs(pointsCG[1].x - pointsCG[0].x),
-                height: abs(pointsCG[1].y - pointsCG[0].y)
-            )
-            expanded = InkPenPhysics.ellipseControlPoints(in: rect)
+            expanded = InkPenPhysics.ellipseControlPoints(in: CGRect(spanning: pointsCG[0], pointsCG[1]))
         case .rect where pointsCG.count == 2, .box where pointsCG.count == 2:
-            let rect = CGRect(
-                x: min(pointsCG[0].x, pointsCG[1].x),
-                y: min(pointsCG[0].y, pointsCG[1].y),
-                width: abs(pointsCG[1].x - pointsCG[0].x),
-                height: abs(pointsCG[1].y - pointsCG[0].y)
-            )
-            expanded = InkPenPhysics.rectControlPoints(in: rect)
+            expanded = InkPenPhysics.rectControlPoints(in: CGRect(spanning: pointsCG[0], pointsCG[1]))
         default:
             expanded = pointsCG
         }

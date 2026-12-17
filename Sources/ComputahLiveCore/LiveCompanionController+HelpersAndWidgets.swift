@@ -55,6 +55,15 @@ extension LiveCompanionController {
         return nil
     }
 
+    /// Where the model placed a widget: its first point, or the middle of the screenshot it saw.
+    private func widgetAnchor(for cmd: ActivePreviewCommand) -> CGPoint {
+        if let pt = cmd.points.first {
+            return cmd.payload.normalizedCoordinates ? cmd.sourceObservation.transform.normalizedToCGDesktop(pt) : pt
+        }
+        let b = cmd.sourceObservation.windowBoundsCG
+        return CGPoint(x: b.midX, y: b.midY)
+    }
+
     /// Opens or updates a floating glass widget in `.building` phase while arguments stream (never raw HTML).
     internal func previewWidgetBuilding(from cmd: ActivePreviewCommand) {
         // Keep the existing card usable until a replacement is complete. Never open a
@@ -62,15 +71,7 @@ extension LiveCompanionController {
         let widgetID = cmd.payload.drawingID ?? "widget-\(cmd.commandID)"
         if activeWidgets.contains(where: { $0.id == widgetID && $0.buildingCallID != cmd.commandID }) { return }
         let title = (cmd.payload.widgetTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawAnchorCG: CGPoint = {
-            if let pt = cmd.points.first {
-                return cmd.payload.normalizedCoordinates
-                    ? cmd.sourceObservation.transform.normalizedToCGDesktop(pt)
-                    : pt
-            }
-            let b = cmd.sourceObservation.windowBoundsCG
-            return CGPoint(x: b.midX, y: b.midY)
-        }()
+        let rawAnchorCG = widgetAnchor(for: cmd)
         let size = OverlayWidgetState.clampedSize(cmd.payload.widgetSize ?? OverlayWidgetState.defaultSize)
         let streamedBlocks = cmd.payload.widgetBlocks ?? []
         if let idx = activeWidgets.firstIndex(where: { $0.buildingCallID == cmd.commandID }) {
@@ -99,15 +100,7 @@ extension LiveCompanionController {
         let title = (cmd.payload.widgetTitle ?? "Interactive view").trimmingCharacters(in: .whitespacesAndNewlines)
         let blocks = cmd.payload.widgetBlocks ?? []
         let html = cmd.payload.widgetHTML ?? ""
-        let rawAnchorCG: CGPoint = {
-            if let pt = cmd.points.first {
-                return cmd.payload.normalizedCoordinates
-                    ? cmd.sourceObservation.transform.normalizedToCGDesktop(pt)
-                    : pt
-            }
-            let b = cmd.sourceObservation.windowBoundsCG
-            return CGPoint(x: b.midX, y: b.midY)
-        }()
+        let rawAnchorCG = widgetAnchor(for: cmd)
         let size = OverlayWidgetState.fittedSize(cmd.payload.widgetSize ?? OverlayWidgetState.defaultSize, blocks: blocks)
         let now = LiveClock.monotonicSeconds()
 
@@ -594,8 +587,7 @@ internal final class HelperSessionRunner {
         case .frost:
             let rect: CGRect? = {
                 if mappedCG.count >= 2 {
-                    return CGRect(x: mappedCG[0].x, y: mappedCG[0].y,
-                                  width: mappedCG[1].x - mappedCG[0].x, height: mappedCG[1].y - mappedCG[0].y).standardized
+                    return CGRect(spanning: mappedCG[0], mappedCG[1])
                 }
                 if let c = mappedCG.first { return CGRect(x: c.x - 130, y: c.y - 32, width: 260, height: 64) }
                 return nil

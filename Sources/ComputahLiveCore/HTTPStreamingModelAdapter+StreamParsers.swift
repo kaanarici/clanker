@@ -7,31 +7,10 @@ extension HTTPStreamingModelAdapter {
         var completedCalls: [CompletedToolCall] = []
         var blockCalls: [Int: (itemID: String, callID: String, tool: TerraToolName, args: String)] = [:]
         var inputTokens = 0, cachedRead = 0, cacheWrite = 0, outputTokens = 0
-        var firstOutputLogged = false
-        var rawLines: [String] = []
-        var sawSSE = false
+        let markFirstOutput = firstOutputMarker(sentNS: sentNS)
 
-        func markFirstOutput() {
-            guard !firstOutputLogged else { return }
-            firstOutputLogged = true
-            onReplyLatency?(Double(LiveClock.monotonicNanoseconds() - sentNS) / 1e6)
-        }
-
-        for try await line in lines {
-            if Task.isCancelled || lock.withLock({ stoppedByUser || activeResponseID != responseID }) { return }
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { continue }
-            guard trimmed.hasPrefix("data:") else {
-                if !trimmed.hasPrefix("event:") && !trimmed.hasPrefix(":") { rawLines.append(trimmed) }
-                continue
-            }
-            sawSSE = true
-            let payload = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            guard let data = payload.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let type = obj["type"] as? String
-            else { continue }
-
+        let end = try await readStream(lines, responseID: responseID) { obj in
+            guard let type = obj["type"] as? String else { return true }
             switch type {
             case "message_start":
                 if let msg = obj["message"] as? [String: Any], let usage = msg["usage"] as? [String: Any] {
@@ -41,7 +20,7 @@ extension HTTPStreamingModelAdapter {
                 }
 
             case "content_block_start":
-                guard let index = obj["index"] as? Int, let block = obj["content_block"] as? [String: Any] else { continue }
+                guard let index = obj["index"] as? Int, let block = obj["content_block"] as? [String: Any] else { return true }
                 if (block["type"] as? String) == "tool_use",
                    let name = block["name"] as? String,
                    let tool = TerraToolName(rawValue: name) {
@@ -53,7 +32,7 @@ extension HTTPStreamingModelAdapter {
                 }
 
             case "content_block_delta":
-                guard let index = obj["index"] as? Int, let delta = obj["delta"] as? [String: Any] else { continue }
+                guard let index = obj["index"] as? Int, let delta = obj["delta"] as? [String: Any] else { return true }
                 switch delta["type"] as? String {
                 case "text_delta":
                     if let text = delta["text"] as? String {
@@ -71,7 +50,7 @@ extension HTTPStreamingModelAdapter {
                 }
 
             case "content_block_stop":
-                guard let index = obj["index"] as? Int, let entry = blockCalls.removeValue(forKey: index) else { continue }
+                guard let index = obj["index"] as? Int, let entry = blockCalls.removeValue(forKey: index) else { return true }
                 let rawArgs = entry.args.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "{}" : entry.args
                 let (updates, completed) = finishCall(itemID: entry.itemID, callID: entry.callID, tool: entry.tool, arguments: rawArgs)
                 updates.forEach(emit)
@@ -86,20 +65,19 @@ extension HTTPStreamingModelAdapter {
                 let err = obj["error"] as? [String: Any]
                 let errType = (err?["type"] as? String) ?? "server_error"
                 let errMsg = SecretScrubber.scrub((err?["message"] as? String) ?? "", knownSecrets: runtimeAPIKey.map { [$0] } ?? [])
-                guard clearActiveResponse(responseID) else { return }
-                if errType == "authentication_error" { onAuthRejected?() }
-                else { onServerError?(errType, errMsg) }
-                return
+                if clearActiveResponse(responseID) {
+                    if errType == "authentication_error" { onAuthRejected?() } else { onServerError?(errType, errMsg) }
+                }
+                return false
 
             default:
                 break
             }
+            return true
         }
+        guard case .finished(let plainBody) = end else { return }
 
-        // Non-streaming JSON fallback
-        if !sawSSE, !rawLines.isEmpty,
-           let data = rawLines.joined(separator: "\n").data(using: .utf8),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        if let data = plainBody, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             markFirstOutput()
             if let usage = obj["usage"] as? [String: Any] {
                 inputTokens = (usage["input_tokens"] as? Int) ?? 0
@@ -115,8 +93,7 @@ extension HTTPStreamingModelAdapter {
                           let tool = TerraToolName(rawValue: name) {
                     let callID = (block["id"] as? String) ?? "ant_\(responseID)_\(idx)"
                     let itemID = "\(responseID)_\(idx)"
-                    let inputDict = (block["input"] as? [String: Any]) ?? [:]
-                    let rawArgs = (try? JSONSerialization.data(withJSONObject: inputDict)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                    let rawArgs = Self.jsonString((block["input"] as? [String: Any]) ?? [:])
                     beginCall(itemID: itemID, callID: callID, tool: tool, responseID: responseID).forEach(emit)
                     let (updates, completed) = finishCall(itemID: itemID, callID: callID, tool: tool, arguments: rawArgs)
                     updates.forEach(emit)
@@ -125,19 +102,7 @@ extension HTTPStreamingModelAdapter {
             }
         }
 
-        let totalInput = inputTokens + cachedRead + cacheWrite
-        if totalInput > 0 || outputTokens > 0 {
-            budget?.record(
-                usage: [
-                    "input_tokens": totalInput,
-                    "output_tokens": outputTokens,
-                    "input_tokens_details": ["cached_tokens": cachedRead, "cache_write_tokens": cacheWrite]
-                ],
-                model: configuration.modelID,
-                tier: configuration.speedTier,
-                isLocal: configuration.isLocalEndpoint
-            )
-        }
+        recordUsage(input: inputTokens + cachedRead + cacheWrite, output: outputTokens, cached: cachedRead, cacheWrite: cacheWrite)
         await completeResponse(responseID: responseID, assistantText: assistantText, completedCalls: completedCalls)
     }
 
@@ -145,16 +110,8 @@ extension HTTPStreamingModelAdapter {
         var assistantText = ""
         var completedCalls: [CompletedToolCall] = []
         var promptTokens = 0, cachedTokens = 0, outputTokens = 0
-        var firstOutputLogged = false
         var callCounter = 0
-        var rawLines: [String] = []
-        var sawSSE = false
-
-        func markFirstOutput() {
-            guard !firstOutputLogged else { return }
-            firstOutputLogged = true
-            onReplyLatency?(Double(LiveClock.monotonicNanoseconds() - sentNS) / 1e6)
-        }
+        let markFirstOutput = firstOutputMarker(sentNS: sentNS)
 
         func ingestGeminiObject(_ obj: [String: Any]) {
             if let usage = obj["usageMetadata"] as? [String: Any] {
@@ -178,8 +135,7 @@ extension HTTPStreamingModelAdapter {
                     callCounter += 1
                     let callID = (fc["id"] as? String) ?? "gem_\(responseID)_\(callCounter)"
                     let itemID = "\(responseID)_\(callCounter)"
-                    let argsDict = (fc["args"] as? [String: Any]) ?? [:]
-                    let rawArgs = (try? JSONSerialization.data(withJSONObject: argsDict)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                    let rawArgs = Self.jsonString((fc["args"] as? [String: Any]) ?? [:])
                     let thoughtSig = part["thoughtSignature"] as? String
                     beginCall(itemID: itemID, callID: callID, tool: tool, responseID: responseID).forEach(emit)
                     let (updates, completed) = finishCall(itemID: itemID, callID: callID, tool: tool, arguments: rawArgs, thoughtSignature: thoughtSig)
@@ -189,24 +145,13 @@ extension HTTPStreamingModelAdapter {
             }
         }
 
-        for try await line in lines {
-            if Task.isCancelled || lock.withLock({ stoppedByUser || activeResponseID != responseID }) { return }
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { continue }
-            guard trimmed.hasPrefix("data:") else {
-                if !trimmed.hasPrefix(":") { rawLines.append(trimmed) }
-                continue
-            }
-            sawSSE = true
-            let payload = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            if payload == "[DONE]" { break }
-            guard let data = payload.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { continue }
+        let end = try await readStream(lines, responseID: responseID) { obj in
             ingestGeminiObject(obj)
+            return true
         }
+        guard case .finished(let plainBody) = end else { return }
 
-        if !sawSSE, !rawLines.isEmpty, let data = rawLines.joined(separator: "\n").data(using: .utf8) {
+        if let data = plainBody {
             if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 ingestGeminiObject(obj)
             } else if let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
@@ -214,18 +159,7 @@ extension HTTPStreamingModelAdapter {
             }
         }
 
-        if promptTokens > 0 || outputTokens > 0 {
-            budget?.record(
-                usage: [
-                    "input_tokens": promptTokens,
-                    "output_tokens": outputTokens,
-                    "input_tokens_details": ["cached_tokens": cachedTokens]
-                ],
-                model: configuration.modelID,
-                tier: configuration.speedTier,
-                isLocal: configuration.isLocalEndpoint
-            )
-        }
+        recordUsage(input: promptTokens, output: outputTokens, cached: cachedTokens)
         await completeResponse(responseID: responseID, assistantText: assistantText, completedCalls: completedCalls)
     }
 
@@ -243,38 +177,17 @@ extension HTTPStreamingModelAdapter {
         var pendingByIndex: [Int: PendingChatCall] = [:]
         var indexOrder: [Int] = []
         var promptTokens = 0, cachedTokens = 0, completionTokens = 0
-        var firstOutputLogged = false
-        var rawLines: [String] = []
-        var sawSSE = false
         var truncated = false
+        let markFirstOutput = firstOutputMarker(sentNS: sentNS)
 
-        func markFirstOutput() {
-            guard !firstOutputLogged else { return }
-            firstOutputLogged = true
-            onReplyLatency?(Double(LiveClock.monotonicNanoseconds() - sentNS) / 1e6)
-        }
-
-        for try await line in lines {
-            if Task.isCancelled || lock.withLock({ stoppedByUser || activeResponseID != responseID }) { return }
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { continue }
-            guard trimmed.hasPrefix("data:") else {
-                if !trimmed.hasPrefix(":") { rawLines.append(trimmed) }
-                continue
-            }
-            sawSSE = true
-            let payload = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            if payload == "[DONE]" { break }
-            guard let data = payload.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { continue }
-
+        let end = try await readStream(lines, responseID: responseID) { obj in
             if let err = obj["error"] as? [String: Any] {
                 let code = (err["code"] as? String) ?? "server_error"
                 let msg = SecretScrubber.scrub((err["message"] as? String) ?? "", knownSecrets: runtimeAPIKey.map { [$0] } ?? [])
-                guard clearActiveResponse(responseID) else { return }
-                if code == "invalid_api_key" { onAuthRejected?() } else { onServerError?(code, msg) }
-                return
+                if clearActiveResponse(responseID) {
+                    if code == "invalid_api_key" { onAuthRejected?() } else { onServerError?(code, msg) }
+                }
+                return false
             }
 
             if let usage = obj["usage"] as? [String: Any] {
@@ -284,9 +197,9 @@ extension HTTPStreamingModelAdapter {
                 cachedTokens = (details?["cached_tokens"] as? Int) ?? cachedTokens
             }
 
-            guard let choice = (obj["choices"] as? [[String: Any]])?.first else { continue }
+            guard let choice = (obj["choices"] as? [[String: Any]])?.first else { return true }
             if choice["finish_reason"] as? String == "length" { truncated = true }
-            guard let delta = choice["delta"] as? [String: Any] else { continue }
+            guard let delta = choice["delta"] as? [String: Any] else { return true }
 
             if let content = delta["content"] as? String, !content.isEmpty {
                 markFirstOutput()
@@ -329,12 +242,11 @@ extension HTTPStreamingModelAdapter {
                     pendingByIndex[idx] = entry
                 }
             }
+            return true
         }
+        guard case .finished(let plainBody) = end else { return }
 
-        // Non-streaming JSON fallback (for servers that ignore `stream: true`)
-        if !sawSSE, !rawLines.isEmpty,
-           let data = rawLines.joined(separator: "\n").data(using: .utf8),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        if let data = plainBody, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             markFirstOutput()
             if let usage = obj["usage"] as? [String: Any] {
                 promptTokens = (usage["prompt_tokens"] as? Int) ?? 0
@@ -355,10 +267,7 @@ extension HTTPStreamingModelAdapter {
                     let itemID = "\(responseID)_\(idx)"
                     let args: String
                     if let s = fn["arguments"] as? String { args = s }
-                    else if let d = fn["arguments"] as? [String: Any],
-                            let jd = try? JSONSerialization.data(withJSONObject: d),
-                            let js = String(data: jd, encoding: .utf8) { args = js }
-                    else { args = "{}" }
+                    else { args = Self.jsonString((fn["arguments"] as? [String: Any]) ?? [:]) }
                     indexOrder.append(idx)
                     pendingByIndex[idx] = PendingChatCall(itemID: itemID, callID: callID, name: name, tool: tool, args: args, began: true)
                     beginCall(itemID: itemID, callID: callID, tool: tool, responseID: responseID).forEach(emit)
@@ -366,18 +275,7 @@ extension HTTPStreamingModelAdapter {
             }
         }
 
-        if promptTokens > 0 || completionTokens > 0 {
-            budget?.record(
-                usage: [
-                    "input_tokens": promptTokens,
-                    "output_tokens": completionTokens,
-                    "input_tokens_details": ["cached_tokens": cachedTokens]
-                ],
-                model: configuration.modelID,
-                tier: configuration.speedTier,
-                isLocal: configuration.isLocalEndpoint
-            )
-        }
+        recordUsage(input: promptTokens, output: completionTokens, cached: cachedTokens)
         // Charge reported usage, but never promote a partial call to executable input.
         if truncated {
             if clearActiveResponse(responseID) { onServerError?("output_truncated", "The model reached its output limit.") }
@@ -397,6 +295,55 @@ extension HTTPStreamingModelAdapter {
         }
 
         await completeResponse(responseID: responseID, assistantText: assistantText, completedCalls: completedCalls)
+    }
+
+    enum StreamEnd { case finished(plainBody: Data?), stopped }
+
+    /// Feeds each server-sent `data:` object to `handle` until the stream ends, `[DONE]` arrives, or `handle`
+    /// returns false. A server that ignored `stream: true` sends plain JSON instead: that body comes back whole.
+    /// `.stopped` means the turn was stopped or superseded, or `handle` ended it.
+    func readStream(_ lines: AsyncThrowingStream<String, Error>, responseID: String,
+                    handle: ([String: Any]) -> Bool) async throws -> StreamEnd {
+        var plainLines: [String] = []
+        var sawSSE = false
+        for try await line in lines {
+            if Task.isCancelled || lock.withLock({ stoppedByUser || activeResponseID != responseID }) { return .stopped }
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            guard trimmed.hasPrefix("data:") else {
+                if !trimmed.hasPrefix("event:") && !trimmed.hasPrefix(":") { plainLines.append(trimmed) }
+                continue
+            }
+            sawSSE = true
+            let payload = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+            if payload == "[DONE]" { break }
+            guard let data = payload.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            if !handle(obj) { return .stopped }
+        }
+        return .finished(plainBody: sawSSE || plainLines.isEmpty ? nil : plainLines.joined(separator: "\n").data(using: .utf8))
+    }
+
+    /// Reports the time to the first streamed output, once per reply.
+    func firstOutputMarker(sentNS: UInt64) -> () -> Void {
+        var logged = false
+        return { [weak self] in
+            guard !logged else { return }
+            logged = true
+            self?.onReplyLatency?(Double(LiveClock.monotonicNanoseconds() - sentNS) / 1e6)
+        }
+    }
+
+    func recordUsage(input: Int, output: Int, cached: Int, cacheWrite: Int? = nil) {
+        guard input > 0 || output > 0 else { return }
+        var details: [String: Any] = ["cached_tokens": cached]
+        if let cacheWrite { details["cache_write_tokens"] = cacheWrite }
+        budget?.record(usage: ["input_tokens": input, "output_tokens": output, "input_tokens_details": details],
+                       model: configuration.modelID, tier: configuration.speedTier, isLocal: configuration.isLocalEndpoint)
+    }
+
+    static func jsonString(_ object: [String: Any]) -> String {
+        (try? JSONSerialization.data(withJSONObject: object)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }
 
     static func extractHTTPError(statusCode: Int, body: String) -> (code: String, message: String) {

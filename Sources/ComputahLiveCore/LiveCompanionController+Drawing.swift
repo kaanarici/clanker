@@ -166,8 +166,7 @@ extension LiveCompanionController {
                     return cmd.payload.normalizedCoordinates ? transform.normalizedRectToCGDesktop(r).standardized : r.standardized
                 }
                 if mappedCG.count >= 2 {
-                    return CGRect(x: mappedCG[0].x, y: mappedCG[0].y,
-                                  width: mappedCG[1].x - mappedCG[0].x, height: mappedCG[1].y - mappedCG[0].y).standardized
+                    return CGRect(spanning: mappedCG[0], mappedCG[1])
                 }
                 if let c = mappedCG.first {
                     return CGRect(x: c.x - 130, y: c.y - 32, width: 260, height: 64)
@@ -208,7 +207,7 @@ extension LiveCompanionController {
                     return cmd.payload.normalizedCoordinates ? transform.normalizedRectToCGDesktop(r).standardized : r
                 }
                 guard cmd.kind == .platter, mappedCG.count >= 2 else { return nil }
-                return CGRect(x: mappedCG[0].x, y: mappedCG[0].y, width: mappedCG[1].x - mappedCG[0].x, height: mappedCG[1].y - mappedCG[0].y).standardized
+                return CGRect(spanning: mappedCG[0], mappedCG[1])
             }()
             // Editing a label by id keeps what the edit leaves out, and moves it only when points are given.
             let existing = cmd.kind == .label && cmd.payload.drawingID != nil ? overlayEngine.label(id: id) : nil

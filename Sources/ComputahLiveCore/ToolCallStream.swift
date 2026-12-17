@@ -8,6 +8,35 @@ struct TurnContext {
     var obs: Observation?
 }
 
+/// One reply's function calls and their outputs. The outputs go back together once every call has one.
+struct ToolCallBatch<Output> {
+    var callIDs: [String] = []
+    var tools: [String: TerraToolName] = [:]
+    var outputs: [String: Output] = [:]
+    var finished = false
+
+    /// The reply finished streaming and every call has its output.
+    var isReady: Bool { finished && callIDs.allSatisfy { outputs[$0] != nil } }
+
+    /// Calls after `callID` in this reply whose results carry a screenshot.
+    func screenshotCalls(after callID: String) -> [String] {
+        callIDs.drop(while: { $0 != callID }).dropFirst()
+            .filter { tools[$0].map(OpenAIResponsesWebSocketAdapter.screenshotTools.contains) ?? false }
+    }
+
+    /// Polls `batch(callID)` until the reply holding `callID` has finished streaming, then returns its later
+    /// screenshot calls; empty for an unknown call or after `timeoutMS`.
+    static func laterActions(after callID: String, timeoutMS: Int, batch: (String) -> ToolCallBatch?) async -> [String] {
+        let deadline = LiveClock.monotonicNanoseconds() + UInt64(timeoutMS) * 1_000_000
+        while true {
+            guard let b = batch(callID) else { return [] }
+            if b.finished { return b.screenshotCalls(after: callID) }
+            guard LiveClock.monotonicNanoseconds() < deadline else { return [] }
+            try? await Task.sleep(nanoseconds: 3_000_000)
+        }
+    }
+}
+
 /// One parser per adapter, mutated under the adapter's lock. Transport-specific
 /// response ordering and acknowledgement batches stay with the adapter.
 struct ToolCallStream {

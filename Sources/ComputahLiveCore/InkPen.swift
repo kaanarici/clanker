@@ -279,3 +279,9 @@ public enum InkPenPhysics {
     }
 }
 
+extension CGRect {
+    /// The rectangle with corners `a` and `b`, in either order.
+    init(spanning a: CGPoint, _ b: CGPoint) {
+        self = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized
+    }
+}
