@@ -69,6 +69,8 @@ extension LiveCompanionController {
 
     public func handleFinalTranscript(_ utterance: TranscriptUtterance) {
         let trimmed = utterance.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Counts only: the log never holds what was said.
+        Self.log("voice: heard \(trimmed.split(whereSeparator: \.isWhitespace).count) words")
         guard !trimmed.isEmpty else { return }
         continuationFlushTask = nil
         if timeline.speechEndNS != nil, timeline.finalTranscriptNS == nil { timeline.finalTranscriptNS = LiveClock.monotonicNanoseconds() }

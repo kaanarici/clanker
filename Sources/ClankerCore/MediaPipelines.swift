@@ -1298,6 +1298,8 @@ public final class VoiceActivityMeter: @unchecked Sendable {
     private var smoothedLevel: Float = 0
     private var noiseFloor: Float = 0.012
     private var consecutiveSpeechMS: Double = 0
+    /// Clearly voiced time inside the onset run: real speech has some, clicks and fans have none.
+    private var onsetVoicedMS: Double = 0
     private var silentMS: Double = 0
     public private(set) var isSpeaking: Bool = false
 
@@ -1599,12 +1601,12 @@ public final class VoiceActivityMeter: @unchecked Sendable {
         let onsetCutoff = max(minSpeakingRMS, noiseFloor * speakingThresholdMultiplier)
         let holdCutoff = max(minHoldRMS, noiseFloor * 1.9)
 
-        // Onset requires speech-band energy, low spectral flatness, non-hiss ZCR, and harmonic voicing.
+        // Onset needs sustained speech-band energy that isn't hiss; a real voice has consonants and
+        // breathy frames, so only some of the run must be clearly voiced (counted in `onsetVoicedMS`).
         let frameSupportsOnset = rms >= onsetCutoff
-            && peakBand >= 0.12
-            && spectralFlatness <= 0.22
-            && zcr <= 0.28
-            && periodicity >= 0.52
+            && peakBand >= 0.06
+            && spectralFlatness <= 0.35
+        let frameIsVoiced = periodicity >= 0.52 && spectralFlatness <= 0.22 && zcr <= 0.28
 
         // Hold during active speech keeps soft trailing consonants/fricatives attached to the utterance.
         let frameSupportsHold = rms >= holdCutoff
@@ -1619,6 +1621,7 @@ public final class VoiceActivityMeter: @unchecked Sendable {
                 longestInternalPauseMS = max(longestInternalPauseMS, silentMS)
             }
             consecutiveSpeechMS += chunkMS
+            if frameIsVoiced { onsetVoicedMS += chunkMS }
             silentMS = 0
             noiseFloor = noiseFloor * 0.995 + min(rms, noiseFloor * 1.5) * 0.005
 
@@ -1637,7 +1640,7 @@ public final class VoiceActivityMeter: @unchecked Sendable {
                 }
             }
 
-            if consecutiveSpeechMS >= Double(_minOnsetMS) {
+            if consecutiveSpeechMS >= Double(_minOnsetMS) && (isSpeaking || onsetVoicedMS >= Double(_minOnsetMS) * 0.4) {
                 // A new utterance starts with no hold left over from the last transcript.
                 if !isSpeaking { _unfinished = false }
                 isSpeaking = true
@@ -1645,12 +1648,14 @@ public final class VoiceActivityMeter: @unchecked Sendable {
         } else {
             silentMS += chunkMS
             consecutiveSpeechMS = 0
+            onsetVoicedMS = 0
             if !isSpeaking {
                 resetUtteranceProsodyLocked()
                 // Adapt faster downward, steadily upward so continuous fans/hum settle into the floor.
+                // Upward only by a bounded step, so a loud word that missed onset can't lift the floor over the voice.
                 let adapted = rms < noiseFloor
                     ? noiseFloor * 0.85 + rms * 0.15
-                    : noiseFloor * 0.94 + rms * 0.06
+                    : noiseFloor * 0.94 + min(rms, noiseFloor * 1.5) * 0.06
                 noiseFloor = max(0.004, min(0.12, adapted))
             } else {
                 noiseFloor = max(0.004, noiseFloor * 0.97 + min(rms, noiseFloor * 1.5) * 0.03)

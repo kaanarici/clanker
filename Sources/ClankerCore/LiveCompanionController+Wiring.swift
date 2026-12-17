@@ -233,7 +233,9 @@ extension LiveCompanionController {
         guard transcriber === source, micIsOn else { return }
         do {
             try await source.start()
+            Self.log("voice on: \(type(of: source))")
         } catch {
+            Self.log("voice failed to start: \(type(of: source)) \(error)")
             guard transcriber === source, micIsOn else { return }
             audioPipeline.stopMicrophone(playCue: false)
             voiceState = .unavailable
@@ -289,6 +291,7 @@ extension LiveCompanionController {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if speechOnset {
+                    Self.log("voice: speech started")
                     self.handleSpeechOnset(atMonotonicNS: chunk.captureMonotonicNS)
                     self.beginTurn(mode: self.nativeAdapter == nil ? "transcribe" : "native")
                 }
@@ -301,6 +304,7 @@ extension LiveCompanionController {
             }
         }
         audioPipeline.onSpeechEnd = { [weak self] endNS in
+            Self.log("voice: speech ended")
             Task { @MainActor [weak self] in self?.handleSpeechEnd(endNS) }
         }
         fixtureDriver.onDocumentChanged = { [weak self] text in

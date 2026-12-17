@@ -187,6 +187,46 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
         XCTAssertEqual(falseTriggers, 0)
     }
 
+    /// A real voice: its pitch sits between the analysis bands' centres, it wobbles, its harmonics are
+    /// shaped by the vowel, and it pauses for breath between sentences. Each sentence must start and end
+    /// a turn; before, frames that just missed onset raised the noise floor until the voice was ignored.
+    func testAVoicePitchedBetweenTheBandsIsHeardSentenceAfterSentence() {
+        let sr = 24_000.0
+        var rng = SeededRNG(state: 0x5EED_0F_5EEC4)
+        // Vowel resonances (centre, width) cycling per syllable: "ah", "ee", "oo".
+        let vowels: [[(Double, Double)]] = [[(730, 90), (1090, 110), (2440, 170)],
+                                            [(270, 60), (2290, 100), (3010, 120)],
+                                            [(300, 70), (870, 90), (2240, 150)]]
+        var samples: [Float] = []
+        var phase = 0.0
+        for sentence in 0..<6 {
+            let length = Int(sr * 1.6)
+            var voice: [Float] = []
+            for i in 0..<length {
+                let t = Double(i) / sr
+                let f0 = (255 + 18 * sin(2 * .pi * 0.7 * t + Double(sentence))) * (1 + 0.01 * Double(rng.nextFloat()))
+                phase += 2 * .pi * f0 / sr
+                let syllable = Int(t * 4.2) % vowels.count
+                let envelope = 0.55 + 0.45 * sin(2 * .pi * 4.2 * t)
+                var v = 0.0
+                for k in 1...16 {
+                    let h = Double(k) * f0
+                    let gain = vowels[syllable].reduce(0.0) { $0 + 1 / (1 + pow((h - $1.0) / $1.1, 2)) } / Double(k).squareRoot()
+                    v += gain * sin(Double(k) * phase)
+                }
+                voice.append(Float(envelope * v))
+            }
+            // An ordinary speaking level at the microphone: about 0.07 RMS.
+            let rms = (voice.reduce(0) { $0 + $1 * $1 } / Float(voice.count)).squareRoot()
+            samples += voice.map { $0 * 0.07 / rms + rng.nextFloat() * 0.004 }
+            // A breath between sentences: quiet noise, long enough to end the turn.
+            samples += (0..<Int(sr * 1.4)).map { _ in rng.nextFloat() * 0.006 }
+        }
+        let res = runVADCount(samples, sampleRate: sr)
+        XCTAssertEqual(res.onsets, 6, "every sentence should start a turn")
+        XCTAssertEqual(res.ends, 6, "every sentence should end its turn")
+    }
+
     // MARK: - 3. GPTLiveTranscribeClient Buffer Hygiene
 
     func testGPTLiveTranscribeSkipsEmptyCommitAndClearsLongIdleSilence() async throws {
