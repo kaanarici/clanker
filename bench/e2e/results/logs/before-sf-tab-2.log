@@ -1,0 +1,68 @@
+driver: backend=computah-process ok=true detail=PID 34398 · AX=ok · Screen=ok · Leases=0
+model=gpt-6.1-terra effort=none tier=fast fg_per_action=true spent_before=$0.8693
+--- warm-up done at 361.6 ms; task: In Safari, open a new tab and go to wikipedia.org.
+   362.3 ms  task_start (typed)
+  1389.9 ms  tool: key
+  1409.1 ms  args: {"keys":"cmd+t"}
+  1433.5 ms  reply 1 (tools=1) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens": 3816, "input_tokens_details": {
+    "cache_write_tokens" = 1520;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1520;
+    };
+    "cached_tokens" = 2293;
+}, "output_tokens": 18, "total_tokens": 3834]
+  1454.8 ms  receipt: hotkey ok=false refusal=no_focused_window msg=Click the field or window you want to type into first.
+  2372.7 ms  tool: click
+  2460.5 ms  args: {"button":"left","count":1,"focus":true,"x":0.658,"y":0.073}
+  2463.5 ms  reply 2 (tools=1) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens_details": {
+    "cache_write_tokens" = 1555;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1555;
+    };
+    "cached_tokens" = 3813;
+}, "input_tokens": 5371, "total_tokens": 5408, "output_tokens": 37]
+  2614.3 ms  receipt: act ok=true refusal=none msg=pointer click sent; observe again to verify the result
+  3457.1 ms  tool: type
+  3616.4 ms  args: {"submit":true,"text":"https://wikipedia.org","x":0.389,"y":0.073}
+  3627.4 ms  reply 3 (tools=1) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens": 6581, "input_tokens_details": {
+    "cache_write_tokens" = 1210;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1210;
+    };
+    "cached_tokens" = 5368;
+}, "output_tokens": 37, "total_tokens": 6618]
+  3742.0 ms  receipt: act ok=true refusal=none msg=text inserted via AXSelectedText and verified in focused field
+  4483.9 ms  tool: wait
+  4513.9 ms  args: {"seconds":5}
+  4544.8 ms  reply 4 (tools=1) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens_details": {
+    "cache_write_tokens" = 1192;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1192;
+    };
+    "cached_tokens" = 6578;
+}, "input_tokens": 7773, "total_tokens": 7790, "output_tokens": 17]
+  9521.5 ms  receipt: wait ok=true refusal=none msg=
+ 10392.2 ms  reply 5 (tools=0) usage=["input_tokens_details": {
+    "cache_write_tokens" = 1519;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1519;
+    };
+    "cached_tokens" = 7770;
+}, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "output_tokens": 4, "total_tokens": 9296, "input_tokens": 9292]
+ 10413.5 ms  task_end finished=true
+summary: replies=5 receipts=4 ok=3 spent_run=$0.0258 spent_total=$0.8952

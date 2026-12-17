@@ -1,0 +1,56 @@
+driver: backend=computah-process ok=true detail=PID 44970 · AX=ok · Screen=ok · Leases=0
+model=gpt-6.1-terra effort=none tier=fast fg_per_action=true spent_before=$1.2107
+--- warm-up done at 1290.9 ms; speaking 4174 ms: On the practice page in Safari, click the plus button five times.
+  5976.7 ms  task_start (speech end)
+  7853.6 ms  tool: click
+  8051.1 ms  args: {"button":"left","count":2,"focus":false,"x":0.214,"y":0.225}
+  8064.0 ms  reply 1 (tools=1) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "output_tokens": 37, "total_tokens": 3862, "input_tokens": 3825, "input_tokens_details": {
+    "cache_write_tokens" = 1529;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1529;
+    };
+    "cached_tokens" = 2293;
+}]
+  8236.6 ms  receipt: act ok=true refusal=none msg=pointer click sent; observe again to verify the result
+  8892.5 ms  tool: click
+  9006.5 ms  args: {"button":"left","count":2,"focus":false,"x":0.214,"y":0.225}
+  9015.7 ms  reply 2 (tools=1) usage=["input_tokens": 5408, "output_tokens": 37, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "total_tokens": 5445, "input_tokens_details": {
+    "cache_write_tokens" = 1583;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1583;
+    };
+    "cached_tokens" = 3822;
+}]
+  9119.0 ms  receipt: act ok=true refusal=none msg=pointer click sent; observe again to verify the result
+  9834.9 ms  tool: click
+  9915.9 ms  args: {"button":"left","count":1,"focus":false,"x":0.214,"y":0.225}
+  9924.9 ms  reply 3 (tools=1) usage=["input_tokens": 5993, "input_tokens_details": {
+    "cache_write_tokens" = 585;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 585;
+    };
+    "cached_tokens" = 5405;
+}, "output_tokens": 37, "total_tokens": 6030, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}]
+ 10007.6 ms  receipt: act ok=true refusal=none msg=pointer click sent; observe again to verify the result
+ 11290.5 ms  reply 4 (tools=0) usage=["total_tokens": 6567, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens": 6563, "input_tokens_details": {
+    "cache_write_tokens" = 570;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 570;
+    };
+    "cached_tokens" = 5990;
+}, "output_tokens": 4]
+heard: 
+ 11313.7 ms  task_end finished=true
+summary: replies=4 receipts=3 ok=3 spent_run=$0.0258 spent_total=$1.2365

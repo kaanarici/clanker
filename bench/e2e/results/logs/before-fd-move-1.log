@@ -1,0 +1,132 @@
+driver: backend=computah-process ok=true detail=PID 81681 · AX=ok · Screen=ok · Leases=0
+model=gpt-6.1-terra effort=none tier=fast fg_per_action=true spent_before=$0.5363
+--- warm-up done at 291.5 ms; task: In the Finder window, move file02.txt into the Inbox folder.
+   291.9 ms  task_start (typed)
+  1306.6 ms  tool: drag
+  1480.8 ms  args: {"to_x":0.224,"to_y":0.184,"x":0.227,"y":0.218}
+  1508.3 ms  reply 1 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 1494;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1494;
+    };
+    "cached_tokens" = 2293;
+}, "total_tokens": 3829, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens": 3790, "output_tokens": 39]
+  3093.5 ms  receipt: act ok=true refusal=none msg=native drag session remained active at release; verify the app before retrying
+  4069.4 ms  tool: wait
+  4069.9 ms  args: {"seconds":1}
+  4073.8 ms  reply 2 (tools=1) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens": 5325, "output_tokens": 17, "total_tokens": 5342, "input_tokens_details": {
+    "cache_write_tokens" = 1535;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1535;
+    };
+    "cached_tokens" = 3787;
+}]
+  5359.1 ms  receipt: wait ok=true refusal=none msg=
+  7274.6 ms  tool: click
+  7413.5 ms  args: {"button":"left","count":1,"focus":true,"x":0.228,"y":0.218}
+  7415.3 ms  reply 3 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 496;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 496;
+    };
+    "cached_tokens" = 5322;
+}, "total_tokens": 5858, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens": 5821, "output_tokens": 37]
+  7512.4 ms  receipt: act ok=true refusal=none msg=pointer click sent; observe again to verify the result
+  8269.0 ms  tool: key
+  8311.9 ms  args: {"keys":"cmd+c"}
+  8332.4 ms  reply 4 (tools=1) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens_details": {
+    "cache_write_tokens" = 1451;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1451;
+    };
+    "cached_tokens" = 5818;
+}, "output_tokens": 18, "total_tokens": 7290, "input_tokens": 7272]
+  8358.4 ms  receipt: act ok=false refusal=blocked_key_chord msg=clipboard key chord "cmd+c" is refused in background mode to preserve the user's clipboard; acquire foreground lock first
+  9074.5 ms  tool: drag
+  9238.5 ms  args: {"to_x":0.22,"to_y":0.184,"x":0.228,"y":0.218}
+  9310.8 ms  reply 5 (tools=1) usage=["total_tokens": 8850, "output_tokens": 39, "input_tokens_details": {
+    "cache_write_tokens" = 1539;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1539;
+    };
+    "cached_tokens" = 7269;
+}, "input_tokens": 8811, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}]
+ 10476.9 ms  receipt: act ok=true refusal=none msg=native drag session remained active at release; verify the app before retrying
+ 11188.5 ms  tool: wait
+ 11258.6 ms  args: {"seconds":2}
+ 11270.9 ms  reply 6 (tools=1) usage=["output_tokens": 17, "input_tokens": 9334, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "total_tokens": 9351, "input_tokens_details": {
+    "cache_write_tokens" = 523;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 523;
+    };
+    "cached_tokens" = 8808;
+}]
+ 13261.1 ms  receipt: wait ok=true refusal=none msg=
+ 14069.4 ms  tool: open
+ 14113.1 ms  args: {"app":"Finder"}
+ 14127.6 ms  receipt: open ok=true refusal=none msg=
+ 14144.7 ms  reply 7 (tools=1) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens": 9830, "output_tokens": 17, "total_tokens": 9847, "input_tokens_details": {
+    "cache_write_tokens" = 496;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 496;
+    };
+    "cached_tokens" = 9331;
+}]
+ 14842.2 ms  tool: click
+ 15077.6 ms  args: {"button":"left","count":1,"focus":false,"x":0.118,"y":0.015}
+ 15078.0 ms  reply 8 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 1508;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1508;
+    };
+    "cached_tokens" = 9827;
+}, "input_tokens": 11338, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "total_tokens": 11375, "output_tokens": 37]
+ 15128.6 ms  receipt: click ok=false refusal=no_window_at_point msg=No app window is under that point (menu bar, Dock and desktop are not clickable here). Use key instead.
+ 16186.9 ms  tool: ink
+ 17373.4 ms  args: {"strokes":[{"color":"#FFCC00","fill":"#00000000","font":"Helvetica","id":"cannot-move","opacity":1,"points":[[0.43,0.27]],"radius":8,"shape":"label","size":16,"style":"dark","text":"I couldn’t move file02.txt into Inbox.","weight":"medium","width":2}]}
+ 17375.7 ms  reply 9 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 541;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 541;
+    };
+    "cached_tokens" = 11335;
+}, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "output_tokens": 95, "total_tokens": 11974, "input_tokens": 11879]
+ 17933.7 ms  reply 10 (tools=0) usage=["input_tokens_details": {
+    "cache_write_tokens" = 111;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 111;
+    };
+    "cached_tokens" = 11876;
+}, "total_tokens": 11994, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens": 11990, "output_tokens": 4]
+ 17935.9 ms  task_end finished=true
+summary: replies=10 receipts=8 ok=6 spent_run=$0.0397 spent_total=$0.5760

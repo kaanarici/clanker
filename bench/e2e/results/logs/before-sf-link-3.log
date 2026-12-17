@@ -1,0 +1,43 @@
+driver: backend=computah-process ok=true detail=PID 44764 · AX=ok · Screen=ok · Leases=0
+model=gpt-6.1-terra effort=none tier=fast fg_per_action=true spent_before=$1.1876
+--- warm-up done at 1653.4 ms; speaking 3838 ms: On the practice page in Safari, click the Second chapter link.
+  5999.9 ms  task_start (speech end)
+  7137.3 ms  tool: click
+  7261.3 ms  args: {"button":"left","count":1,"focus":false,"x":0.266,"y":0.687}
+  7274.0 ms  reply 1 (tools=1) usage=["total_tokens": 3861, "input_tokens_details": {
+    "cache_write_tokens" = 1528;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1528;
+    };
+    "cached_tokens" = 2293;
+}, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "output_tokens": 37, "input_tokens": 3824]
+  7399.4 ms  receipt: act ok=true refusal=none msg=pointer click sent; observe again to verify the result
+  8178.3 ms  tool: wait
+  8200.2 ms  args: {"seconds":1}
+  8210.4 ms  reply 2 (tools=1) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "total_tokens": 5424, "input_tokens_details": {
+    "cache_write_tokens" = 1583;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1583;
+    };
+    "cached_tokens" = 3821;
+}, "output_tokens": 17, "input_tokens": 5407]
+  9201.6 ms  receipt: wait ok=true refusal=none msg=
+  9936.4 ms  reply 3 (tools=0) usage=["input_tokens": 5925, "total_tokens": 5929, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens_details": {
+    "cache_write_tokens" = 518;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 518;
+    };
+    "cached_tokens" = 5404;
+}, "output_tokens": 4]
+heard: 
+  9944.8 ms  task_end finished=true
+summary: replies=3 receipts=2 ok=2 spent_run=$0.0230 spent_total=$1.2107
