@@ -590,6 +590,32 @@ final class ComputahLiveTests: XCTestCase {
         XCTAssertEqual(typeUpdates[2].payload.text, "Terra")
         XCTAssertEqual(typeUpdates[3].payload.text, "Hello Terra")
 
+        // 0,0 (the menu bar corner) and -1,-1 (off the screenshot) mean "no point": type where the focus is.
+        collector.clear()
+        adapter.handleServerEventJSON("""
+        {"type":"response.output_item.added","item":{"id":"item_type0","type":"function_call","call_id":"call_type0","name":"type"}}
+        """)
+        adapter.handleServerEventJSON("""
+        {"type":"response.function_call_arguments.done","item_id":"item_type0","arguments":"{\\"text\\":\\"Goodbye\\",\\"x\\":0,\\"y\\":0}"}
+        """)
+        XCTAssertEqual(collector.snapshot().last?.payload.points, [], "no click at the screen corner")
+        collector.clear()
+        adapter.handleServerEventJSON("""
+        {"type":"response.output_item.added","item":{"id":"item_typeneg","type":"function_call","call_id":"call_typeneg","name":"type"}}
+        """)
+        adapter.handleServerEventJSON("""
+        {"type":"response.function_call_arguments.done","item_id":"item_typeneg","arguments":"{\\"text\\":\\"Hi\\",\\"x\\":-1,\\"y\\":-1}"}
+        """)
+        XCTAssertEqual(collector.snapshot().last?.payload.points, [], "no click off the screenshot")
+        collector.clear()
+        adapter.handleServerEventJSON("""
+        {"type":"response.output_item.added","item":{"id":"item_type1","type":"function_call","call_id":"call_type1","name":"type"}}
+        """)
+        adapter.handleServerEventJSON("""
+        {"type":"response.function_call_arguments.done","item_id":"item_type1","arguments":"{\\"text\\":\\"Hi\\",\\"x\\":0.4,\\"y\\":0.2}"}
+        """)
+        XCTAssertEqual(collector.snapshot().last?.payload.points, [CGPoint(x: 0.4, y: 0.2)])
+
         collector.clear()
         adapter.handleServerEventJSON("""
         {"type":"response.output_item.added","item":{"id":"item_click","type":"function_call","call_id":"call_click","name":"click"}}
