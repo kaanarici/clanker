@@ -141,9 +141,12 @@ public enum LiveDesignShots {
         window.orderOut(nil)
     }
 
+    /// A real wallpaper to judge glass against (CLANKER_SHOT_BACKDROP=/path/to/image), instead of the flat gradients.
+    static let backdrop = ProcessInfo.processInfo.environment["CLANKER_SHOT_BACKDROP"].flatMap(NSImage.init(contentsOfFile:))
+
     static func scene(_ ctrl: LiveCompanionController, editing: Bool, top: CGFloat, light: Bool = false) -> some View {
         ZStack(alignment: .top) {
-            if light { lightWallpaper } else { wallpaper }
+            if let backdrop { Image(nsImage: backdrop).resizable().scaledToFill() } else if light { lightWallpaper } else { wallpaper }
             ComposerDockView(controller: ctrl, initialEditing: editing).padding(.top, top)
         }
         .environment(\.colorScheme, light ? .light : .dark)

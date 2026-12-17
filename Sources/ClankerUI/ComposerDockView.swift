@@ -87,7 +87,7 @@ public struct ComposerDockView: View {
             // No glass container: the shell morphs on its own, and the orb must stay a separate
             // piece of glass in front of the pill rather than fusing with it.
             Group {
-                VStack(spacing: mode == .expanded ? 6 : -6) {
+                VStack(spacing: mode == .expanded ? 6 : -4) {
                     // The orb is always the orb: it flies out of the Dock, lands, and stays. The pill, or
                     // the field while typing, slides out from under it.
                     // Helpers rest beside it as marbles: an overlay, so the orb never moves off the pill's centre.
@@ -169,7 +169,7 @@ public struct ComposerDockView: View {
         // Settings hangs from a fixed spot under the composer that never morphs, blurs or moves.
         .overlay(alignment: .top) {
             Color.clear
-                .frame(width: 58, height: 58)
+                .frame(width: ComposerPanelController.orbSize, height: ComposerPanelController.orbSize)
                 .padding(.top, 18)
                 .allowsHitTesting(false)
                 .popover(isPresented: $showSettingsPopover, arrowEdge: .bottom) {
@@ -275,7 +275,7 @@ public struct ComposerDockView: View {
     /// A few words in, the field widens; a longer request wraps onto more lines, the ends staying round.
     private var composerWidth: CGFloat {
         let text = controller.promptText
-        return text.split(whereSeparator: \.isWhitespace).count > 2 || text.count > 18 ? 420 : 320
+        return text.split(whereSeparator: \.isWhitespace).count > 2 || text.count > 18 ? 336 : 256
     }
 
 
@@ -283,12 +283,12 @@ public struct ComposerDockView: View {
     private var offersEditor: Bool { barHeight >= 80 && !editing }
 
     private var composerShape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: editing ? ExpandedComposerView.cornerRadius : 22, style: .continuous)
+        RoundedRectangle(cornerRadius: editing ? ExpandedComposerView.cornerRadius : 18, style: .continuous)
     }
 
-    /// The bar's first line sits 12pt down (row and field padding); the editor centres its first line on its
+    /// The bar's first line sits 10pt down (row and field padding); the editor centres its first line on its
     /// 32pt corner control. This lines the two up so the words stay put as the bar opens.
-    private static let editorLineShift: CGFloat = 12 + 9.5 - (ExpandedComposerView.textTop + MarkdownTheme.lineHeight / 2)
+    private static let editorLineShift: CGFloat = 10 + 8.5 - (ExpandedComposerView.textTop + MarkdownTheme.lineHeight / 2)
 
     /// One piece of glass that is the bar and, opened up, the expanded editor. It never leaves or comes
     /// back: the same glass resizes (top edge fixed, widening evenly) and rounds its corners, while the
@@ -297,7 +297,7 @@ public struct ComposerDockView: View {
         composerContents
             .frame(width: editing ? ExpandedComposerView.size.width : composerWidth,
                    height: editing ? ExpandedComposerView.size.height : nil, alignment: .topLeading)
-            .frame(minHeight: 44)
+            .frame(minHeight: 36)
             .opacity(showsBarWords ? 1 : 0)
             .overlay(alignment: .topLeading) {
                 if editorMounted {
@@ -316,16 +316,16 @@ public struct ComposerDockView: View {
                 if offersEditor {
                     Button(action: openEditor) {
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(Color.primary.opacity(0.7))
-                            .frame(width: 28, height: 32)
+                            .frame(width: 24, height: 26)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help("Expand")
                     .accessibilityLabel("Expand the composer")
-                    .padding(.top, 6)
-                    .padding(.trailing, 8)
+                    .padding(.top, 5)
+                    .padding(.trailing, 6)
                     .transition(.blurReplace)
                 }
             }
@@ -381,13 +381,13 @@ public struct ComposerDockView: View {
             voiceLevel: mode == .listening ? max(controller.voiceLevel, 0.25) : 0.1,
             isListening: mode == .listening,
             phase: 0.8,
-            size: 58,
+            size: ComposerPanelController.orbSize,
             animated: !isStaticSnapshot && !controller.effectiveReduceMotion,
             bare: true
         )
         // The agent cursor rests inside the orb; the orb swells a little as it leaves or lands.
         // The cursor rests on the orb like a sheet on glass, its shadow falling on the surface.
-        .overlay { ResidentCursorMark(orbSize: 58, animated: !isStaticSnapshot && !controller.effectiveReduceMotion) }
+        .overlay { ResidentCursorMark(orbSize: ComposerPanelController.orbSize, animated: !isStaticSnapshot && !controller.effectiveReduceMotion) }
         .keyframeAnimator(initialValue: 1.0, trigger: cursorHome.isHome) { [still = controller.effectiveReduceMotion] orb, scale in
             orb.scaleEffect(still ? 1 : scale)
         } keyframes: { _ in
@@ -399,7 +399,7 @@ public struct ComposerDockView: View {
     }
 
     private var shellHalo: some View {
-        RoundedRectangle(cornerRadius: (editing ? ExpandedComposerView.cornerRadius : 22) + 3, style: .continuous)
+        RoundedRectangle(cornerRadius: (editing ? ExpandedComposerView.cornerRadius : 18) + 3, style: .continuous)
             .strokeBorder(haloColor.opacity(0.8), lineWidth: 2)
             .padding(-3)
             .shadow(color: haloColor.opacity(0.35), radius: 4)
@@ -410,7 +410,7 @@ public struct ComposerDockView: View {
     /// The orb: one piece of glass that flies out of the Dock and stays. Tapping it opens the field.
     private var morphingShell: some View {
         shellOrbLayer
-            .frame(width: 58, height: 58)
+            .frame(width: ComposerPanelController.orbSize, height: ComposerPanelController.orbSize)
             .clipShape(Circle())
             .contentShape(Circle())
             .gesture(TapGesture().onEnded { expand() })
@@ -427,14 +427,14 @@ public struct ComposerDockView: View {
             promptField
             micButton
             if controller.isSessionRunning {
-                LiveStopButton(diameter: 32) { controller.triggerPhysicalTakeover(reason: .stopButton) }
+                LiveStopButton(diameter: 26) { controller.triggerPhysicalTakeover(reason: .stopButton) }
                     .transition(.scale(scale: 0.5).combined(with: .opacity))
             }
         }
-        .padding(.leading, 20)
+        .padding(.leading, 16)
         // The last control sits on the centre of the field's round end, whichever one it is.
-        .padding(.trailing, controller.isSessionRunning ? 6 : 8)
-        .padding(.vertical, 6)
+        .padding(.trailing, controller.isSessionRunning ? 5 : 6)
+        .padding(.vertical, 4)
     }
 
     @ViewBuilder
@@ -443,13 +443,13 @@ public struct ComposerDockView: View {
         if isStaticSnapshot {
             HStack(spacing: 1) {
                 if isEditingPrompt {
-                    Capsule().fill(LiveVisualTokens.accent).frame(width: 2, height: 19)
+                    Capsule().fill(LiveVisualTokens.accent).frame(width: 2, height: 17)
                 }
                 Text(controller.promptText.isEmpty ? placeholder : controller.promptText)
-                    .foregroundStyle(controller.promptText.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                    .foregroundStyle(controller.promptText.isEmpty ? AnyShapeStyle(.primary.opacity(0.7)) : AnyShapeStyle(.primary))
                 Spacer(minLength: 0)
             }
-            .font(.system(size: 16))
+            .font(.system(size: 14))
             .lineLimit(1...4)
             .padding(.vertical, 6)
         } else {
@@ -460,12 +460,12 @@ public struct ComposerDockView: View {
                 .padding(.vertical, 6)
                 .background(alignment: .leading) {
                     if controller.promptText.isEmpty {
-                        Text(placeholder).foregroundStyle(.secondary).allowsHitTesting(false)
+                        Text(placeholder).foregroundStyle(.primary.opacity(0.7)).allowsHitTesting(false)
                     }
                 }
                 // The placeholder goes with the first keystroke, never lingering as a ghost.
                 .transaction { $0.animation = nil }
-                .font(.system(size: 16))
+                .font(.system(size: 14))
                 .foregroundStyle(.primary)
                 .tint(LiveVisualTokens.accent)
                 .focused($fieldFocused)
@@ -498,11 +498,11 @@ public struct ComposerDockView: View {
     private var micButton: some View {
         Button { controller.toggleVoice() } label: {
             Image(systemName: controller.voiceState == .muted ? "mic.slash" : controller.voiceState == .listening ? "mic.fill" : "mic")
-                .font(.system(size: 18, weight: .light))
+                .font(.system(size: 15, weight: .light))
                 .foregroundStyle(controller.voiceState == .listening ? AnyShapeStyle(LiveVisualTokens.accent) : AnyShapeStyle(.primary))
                 .contentTransition(.symbolEffect(.replace))
             // As tall as Stop, so it shares the round end's centre on the last line of text.
-            .frame(width: 28, height: 32)
+            .frame(width: 24, height: 28)
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -570,12 +570,12 @@ public struct ComposerDockView: View {
     }
 
     private var statusPill: some View {
-        pillLabel(fontSize: 15)
+        pillLabel(fontSize: 13)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Status: \(pillText)")
             .accessibilityAddTraits(.updatesFrequently)
-            .padding(.horizontal, 18)
-            .frame(height: 36)
+            .padding(.horizontal, 15)
+            .frame(height: 30)
             .clipShape(Capsule())
             .liveGlass(Capsule(), id: "status", in: glassNS)
             .transition(.scale(scale: 0.6, anchor: .top).combined(with: .opacity))
@@ -587,26 +587,26 @@ public struct ComposerDockView: View {
             // while the pointer is over the pill (like the hover ×).
             if let mic = StatusLine.mic(controller.voiceState, speaking: controller.isUserSpeaking || speakingHeld),
                mic == .muted || flight.hovering {
-                PillMicButton(mic: mic, fontSize: 13.5) {
+                PillMicButton(mic: mic, fontSize: 12) {
                     controller.toggleMicMute()
                 }
                 // Centred on the pill's round end, mirroring Stop on the other side.
-                .padding(.leading, 15 - 14 - 13.5 * 0.8)
+                .padding(.leading, 12 - 11 - 12 * 0.8)
                 .transition(.blurReplace)
             }
             // Only the text expands the composer; Stop and the mic must always win their own taps.
-            pillLabel(fontSize: 13.5)
+            pillLabel(fontSize: 12)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Status: \(pillText)")
                 .accessibilityHint("Opens the composer")
                 .accessibilityAddTraits([.updatesFrequently, .isButton])
                 .contentShape(Rectangle())
                 .onTapGesture(perform: expand)
-            LiveStopButton(diameter: 20) { controller.triggerPhysicalTakeover(reason: .stopButton) }
+            LiveStopButton(diameter: 16) { controller.triggerPhysicalTakeover(reason: .stopButton) }
         }
-        .padding(.leading, 14)
-        .padding(.trailing, 5)
-        .frame(height: 30)
+        .padding(.leading, 11)
+        .padding(.trailing, 4)
+        .frame(height: 24)
         .clipShape(Capsule())
         .liveGlass(Capsule(), interactive: true, id: "pill", in: glassNS)
         .hoverClose(enabled: onClose != nil, hovering: flight.hovering) { onClose?() }

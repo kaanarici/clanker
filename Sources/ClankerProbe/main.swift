@@ -131,7 +131,7 @@ if let idx = args.firstIndex(of: "--motion"), idx + 2 < args.count {
     }
 }
 
-if let idx = args.firstIndex(where: { ["--design-shots", "--glass-shots", "--editor-shots"].contains($0) }) {
+if let idx = args.firstIndex(where: { ["--design-shots", "--glass-shots", "--editor-shots", "--composer-shots"].contains($0) }) {
     let flag = args[idx]
     let outPath = (idx + 1 < args.count) ? args[idx + 1] : FileManager.default.currentDirectoryPath + "/design_shots"
     MainActor.assumeIsolated {
@@ -143,6 +143,7 @@ if let idx = args.firstIndex(where: { ["--design-shots", "--glass-shots", "--edi
                 let urls = switch flag {
                 case "--glass-shots": try await LiveDesignShots.generateGlass(in: dir)
                 case "--editor-shots": try await LiveDesignShots.generateExpandedComposer(in: dir)
+                case "--composer-shots": try await LiveDesignShots.generateComposerShots(in: dir) + LiveDesignShots.generatePillStates(in: dir)
                 default: try await LiveDesignShots.generate(in: dir)
                 }
                 for url in urls {
@@ -163,6 +164,7 @@ clanker-probe: developer checks for Clanker (not part of the app)
 
   --qualify <dir>                                         Deterministic latency and safety qualification, offline
   --design-shots <dir>                                    Real windows of each composer state, as PNGs
+  --composer-shots <dir>                                  Just the composer and pill states (CLANKER_SHOT_BACKDROP=<image> to judge glass on a photo)
   --motion <pill|typing|wave|orb|labeldrag> <dir>         Scripted moments as movies: the pill, typing, the cursor's wave and orb landing, a dragged label
   --editor-shots <dir>                                    The expanded editor empty, long Markdown and @ list, light and dark
   --glass-shots <dir>                                     Frost, labels, confirm, helpers and widgets over real windows, light and dark

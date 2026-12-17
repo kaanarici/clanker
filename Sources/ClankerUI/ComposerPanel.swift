@@ -92,7 +92,9 @@ public final class ComposerPanelController: NSObject {
     private let size = ComposerPanelController.panelSize
     /// Distance from the panel top to the orb's centre (dock view top padding + half the orb): the
     /// orb rides the flight path out of the Dock tile's centre.
-    nonisolated static let orbCenterFromTop: CGFloat = 18 + 29
+    /// The orb that sits above the field and that the cursor rests in.
+    nonisolated static let orbSize: CGFloat = 46
+    nonisolated static let orbCenterFromTop: CGFloat = 18 + orbSize / 2
     private var openOrigin: CGPoint = .zero
     private var dockPoint: CGPoint?
     private var enterKeyObserver: NSObjectProtocol?
@@ -350,7 +352,7 @@ public final class ComposerPanelController: NSObject {
     private func updateOrbHome(_ panel: NSPanel) {
         guard isOpen, panel.isVisible, flight.progress > 0.98 else { CursorHome.shared.orbCenterCG = nil; return }
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
-        let center = CGPoint(x: panel.frame.midX, y: primaryHeight - (panel.frame.maxY - 18 - 29))
+        let center = CGPoint(x: panel.frame.midX, y: primaryHeight - (panel.frame.maxY - Self.orbCenterFromTop))
         let first = CursorHome.shared.orbCenterCG == nil && !parkedCursor
         CursorHome.shared.orbCenterCG = center
         if first, !controller.isSessionRunning {
@@ -375,7 +377,7 @@ public final class ComposerPanelController: NSObject {
         currentHoveredID: String?
     ) -> String? {
         guard !helpers.isEmpty else { return nil }
-        let orbCenter = CGPoint(x: f.midX, y: f.maxY - 18 - 29)
+        let orbCenter = CGPoint(x: f.midX, y: f.maxY - Self.orbCenterFromTop)
         let marbleR = TeammateSlots.marbleDiameter / 2 + 6
         let count = helpers.count
 
@@ -556,7 +558,7 @@ public final class ComposerPanelController: NSObject {
         // The orb is out of the icon as soon as it leaves; the tile shows its empty hollow until it lands.
         DockIcon.set(dockState)
         if let tile = DockTileLocator.tileFrame() {
-            let s = tile.width * EmptyDockIconArt.orbFraction / 58
+            let s = tile.width * EmptyDockIconArt.orbFraction / Self.orbSize
             if abs(flight.startScale - s) > 0.01 { flight.startScale = s }
         }
         let control = DockGeometry.control(from: start, to: end, edge: dock.edge)

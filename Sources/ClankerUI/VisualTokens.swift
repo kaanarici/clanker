@@ -8,8 +8,6 @@ public enum LiveVisualTokens {
     /// The single accent: focus halo, caret and the orb.
     public static let accent = Color(red: 0.28, green: 0.56, blue: 1.0)
     public static let orbCore = Color(red: 0.62, green: 0.80, blue: 1.0)
-    /// Neutral white lift: brighter than stock `.regular` glass but with no hue.
-    public static let glassLift = Color.white.opacity(0.14)
     public static let focusHalo = Color(red: 0.20, green: 0.50, blue: 0.96)
     public static let stopFace = Color(red: 0.09, green: 0.10, blue: 0.16)
 
@@ -71,8 +69,9 @@ private struct LiveGlassModifier<S: InsettableShape>: ViewModifier {
     let id: String?
     let namespace: Namespace.ID?
 
+    /// System glass with the faintest white lift, so it reads a touch lighter than what's behind it.
     private var glass: Glass {
-        let base = Glass.regular.tint(tint ?? LiveVisualTokens.glassLift)
+        let base = Glass.regular.tint(tint ?? Color.white.opacity(0.08))
         return interactive ? base.interactive() : base
     }
 
@@ -104,10 +103,8 @@ private struct LiveGlassModifier<S: InsettableShape>: ViewModifier {
                 .shadow(color: .black.opacity(0.22), radius: 16, y: 8)
         } else {
             content
-                .background(shape.fill(.white.opacity(0.10)))
                 .glassEffect(glass, in: shape)
                 .glassEffectID(id, in: namespace ?? fallbackNamespace)
-                .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
         }
     }
 }

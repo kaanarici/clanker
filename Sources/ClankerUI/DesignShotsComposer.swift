@@ -4,7 +4,7 @@ import SwiftUI
 
 @MainActor
 extension LiveDesignShots {
-    static func generateComposerShots(in dir: URL) async throws -> [URL] {
+    public static func generateComposerShots(in dir: URL) async throws -> [URL] {
         var urls: [URL] = []
         try await shot(into: &urls, dir, "idle.png", size: CGSize(width: 420, height: 276), top: 76) { _ in }
         do {
