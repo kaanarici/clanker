@@ -34,6 +34,16 @@ extension LiveDesignShots {
                                              startAt: .apiKey, singleStep: true, finish: {}),
                               size: CGSize(width: 700, height: 560), to: url)
             urls.append(url)
+            // Connected: the provider is set up and allowed to send, so the step is ready.
+            let ready = LiveCompanionController(deltaIntervalMS: 0)
+            var prefs = ready.preferences
+            prefs.model = ModelConfiguration.defaultConfiguration(for: .openAIResponses)
+            prefs.model.allowNetworkTransmission = true
+            ready.preferences = prefs
+            let readyURL = dir.appendingPathComponent("onboarding_apikey_ready.png")
+            try await capture(OnboardingView(controller: ready, shortcut: nil, startAt: .apiKey, singleStep: true, finish: {}),
+                              size: CGSize(width: 700, height: 560), to: readyURL)
+            urls.append(readyURL)
             KeySource.load = { APIKeyStore.load() }
         }
         do {

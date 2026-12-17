@@ -164,7 +164,7 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        composerController?.show()
+        composerController?.toggle(from: nil)
         return true
     }
 

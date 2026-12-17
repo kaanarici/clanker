@@ -53,15 +53,19 @@ public enum LiveDesignShots {
         endPoint: .bottom
     )
 
+    /// On a display (capture needs that) but under the desktop picture, so shots never show on the person's screen.
+    static let hiddenOrigin = CGPoint(x: 120, y: 160)
+    static let hiddenLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 1)
+
     public static func capture<V: View>(_ view: V, size: CGSize, to url: URL) async throws {
         let window = NSWindow(
-            contentRect: CGRect(origin: CGPoint(x: 120, y: 160), size: size),
+            contentRect: CGRect(origin: hiddenOrigin, size: size),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
         window.hasShadow = false
-        window.level = .floating
+        window.level = hiddenLevel
         window.contentView = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
         window.orderFrontRegardless()
         try await Task.sleep(for: .milliseconds(1200))
@@ -89,10 +93,10 @@ public enum LiveDesignShots {
     /// Captures a real window at several moments after `change` runs, to see a transition in motion.
     public static func captureTransition<V: View>(_ view: V, size: CGSize, delays: [Double], to dir: URL, name: String,
                                                   change: @escaping () -> Void) async throws -> [URL] {
-        let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: 120, y: 160), size: size),
+        let window = NSWindow(contentRect: CGRect(origin: hiddenOrigin, size: size),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.hasShadow = false
-        window.level = .floating
+        window.level = hiddenLevel
         window.contentView = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
         window.orderFrontRegardless()
         try await Task.sleep(for: .milliseconds(1200))
@@ -119,12 +123,12 @@ public enum LiveDesignShots {
 
     /// Like `capture`, but the window is transparent so the PNG keeps its alpha (for icons).
     public static func captureTransparent<V: View>(_ view: V, size: CGSize, to url: URL) async throws {
-        let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: 120, y: 160), size: size),
+        let window = NSWindow(contentRect: CGRect(origin: hiddenOrigin, size: size),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = false
-        window.level = .floating
+        window.level = hiddenLevel
         window.contentView = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
         window.orderFrontRegardless()
         try await Task.sleep(for: .milliseconds(1500))

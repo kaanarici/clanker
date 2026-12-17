@@ -10,7 +10,7 @@ extension LiveDesignShots {
         do {
             KeySource.load = { nil }
             let onboarding = OnboardingWindowController(controller: LiveCompanionController(deltaIntervalMS: 0), shortcut: nil) {}
-            onboarding.show()
+            onboarding.show(hidden: true)
             try await Task.sleep(for: .milliseconds(1200))
             if let win = onboarding.shownWindow {
                 let url = dir.appendingPathComponent("onboarding_window.png")

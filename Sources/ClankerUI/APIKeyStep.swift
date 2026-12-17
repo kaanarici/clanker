@@ -15,6 +15,8 @@ enum KeySource {
 /// OpenRouter, or a local OpenAI-compatible server (Ollama, LM Studio, vLLM).
 struct APIKeyPanel: View {
     let validator: APIKeyValidator
+    /// The chosen provider already works: show only the saved key, nothing to press here.
+    let ready: Bool
     let onProviderChanged: (ModelProviderKind) -> Void
     let onConnected: () -> Void
 
@@ -33,6 +35,7 @@ struct APIKeyPanel: View {
 
     init(
         validator: APIKeyValidator = APIKeyValidator(),
+        ready: Bool = false,
         initialProvider: ModelProviderKind = .openAIResponses,
         initialModelID: String? = nil,
         initialEndpointURL: String? = nil,
@@ -40,6 +43,7 @@ struct APIKeyPanel: View {
         onConnected: @escaping () -> Void = {}
     ) {
         self.validator = validator
+        self.ready = ready
         self.onProviderChanged = onProviderChanged
         self.onConnected = onConnected
         let active = initialProvider == .offlineRehearsal ? .openAIResponses : initialProvider
@@ -64,67 +68,85 @@ struct APIKeyPanel: View {
     }
 
     var body: some View {
-        VStack(spacing: 10) {
-            Picker("Provider", selection: $provider) {
-                ForEach(ModelProviderKind.configurableLiveProviders) { item in
-                    Text(item == .customCompatible ? "Local" : item.shortName).tag(item)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.large)
-            .frame(width: 440)
-            .onChange(of: provider) { _, next in
-                let defaults = ModelConfiguration.defaultConfiguration(for: next)
-                modelID = defaults.modelID
-                endpointURL = defaults.endpointURL
-                existing = KeySource.loadProvider(next).map(APIKeyValidator.masked)
-                replacing = false
-                entry = ""
-                edit(clearModels: true)
-            }
-
+        VStack(spacing: 14) {
             if provider == .customCompatible {
                 localServerPanel
             } else if let existing, !replacing {
-                connectedHostedPanel(maskedKey: existing)
+                savedKeyPanel(maskedKey: existing)
             } else {
                 hostedKeyEntryPanel
             }
+            footer
+        }
+        .onChange(of: provider) { _, next in
+            let defaults = ModelConfiguration.defaultConfiguration(for: next)
+            modelID = defaults.modelID
+            endpointURL = defaults.endpointURL
+            existing = KeySource.loadProvider(next).map(APIKeyValidator.masked)
+            replacing = false
+            entry = ""
+            edit(clearModels: true)
         }
         .onDisappear { request?.cancel(); setup.edit() }
         .animation(.spring(response: 0.3, dampingFraction: 0.85), value: replacing)
         .animation(.spring(response: 0.3, dampingFraction: 0.85), value: provider)
     }
 
-    private func connectedHostedPanel(maskedKey: String) -> some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "key.fill").foregroundStyle(.secondary)
-                Text("Saved key").font(.system(size: 14, weight: .semibold))
-                Text(maskedKey).font(.system(size: 14).monospaced()).foregroundStyle(.secondary)
+    /// One quiet row of ways to change course: replace or get a key, keep the old one, or switch provider.
+    private var footer: some View {
+        HStack(spacing: 18) {
+            if provider != .customCompatible {
+                if let existing, !replacing {
+                    Label(existing, systemImage: "key")
+                        .font(.system(size: 12.5).monospaced())
+                        .accessibilityLabel("Saved key ending \(existing.suffix(4))")
+                    Button("Replace key") { replacing = true; edit() }
+                } else {
+                    if let page = provider.apiKeyPageURL { Link("Get a key", destination: page) }
+                    if existing != nil {
+                        Button("Keep current key") { replacing = false; entry = ""; edit() }
+                    }
+                }
             }
-            if provider != .openAIResponses {
-                modelPickerRow
+            Menu {
+                ForEach(ModelProviderKind.configurableLiveProviders.filter { $0 != provider }) { item in
+                    Button(Self.name(item)) { provider = item }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text("Other provider")
+                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                }
             }
-            HStack(spacing: 14) {
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .fixedSize()
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 13, weight: .medium))
+        .foregroundStyle(.secondary)
+    }
+
+    static func name(_ provider: ModelProviderKind) -> String {
+        provider == .customCompatible ? "Local server" : provider.shortName
+    }
+
+    @ViewBuilder
+    private func savedKeyPanel(maskedKey: String) -> some View {
+        if !ready {
+            VStack(spacing: 10) {
+                if provider != .openAIResponses { modelPickerRow }
                 Button(action: check) {
                     Text(checking ? "Checking…" : "Use \(provider.shortName)")
                         .font(.system(size: 14, weight: .semibold))
-                        .padding(.horizontal, 20)
-                        .frame(height: 36)
+                        .padding(.horizontal, 22)
+                        .frame(height: 38)
                 }
                 .disabled(checking)
                 .buttonStyle(OnboardingPrimaryStyle())
-                Button("Replace key") {
-                    replacing = true
-                    edit()
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(.secondary)
+                .keyboardShortcut(.defaultAction)
+                if let result, result != .connected { statusLine }
             }
-            if result != nil { statusLine }
         }
     }
 
@@ -159,18 +181,7 @@ struct APIKeyPanel: View {
                 .opacity(entry.isEmpty && !checking ? 0.45 : 1)
                 .disabled(entry.isEmpty || checking)
             }
-            statusLine
-            HStack(spacing: 14) {
-                if let page = provider.apiKeyPageURL {
-                    Link("Get a key", destination: page)
-                }
-                if existing != nil {
-                    Button("Keep current key") { replacing = false; entry = ""; edit() }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .font(.system(size: 12.5, weight: .medium))
+            if result != nil { statusLine }
         }
     }
 
@@ -266,7 +277,7 @@ struct APIKeyPanel: View {
                      : "This server is outside your Mac. Check the address before connecting.")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
-                Text("Saved in your login Keychain.").font(.callout).foregroundStyle(.secondary)
+                EmptyView()
             }
         case .connected?:
             if provider == .customCompatible {
@@ -323,7 +334,7 @@ struct APIKeyPanel: View {
             guard !Task.isCancelled, setup.finish(id, response, provider: selection, model: model) else { return }
             if !useSaved && !key.isEmpty {
                 guard APIKeyStore.save(key, for: selection) else {
-                    setup.fail("Couldn’t save the key. Unlock your login Keychain and try again.")
+                    setup.fail("Couldn’t save the key on this Mac. Check there's free disk space and try again.")
                     return
                 }
                 existing = APIKeyValidator.masked(key)

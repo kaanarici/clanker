@@ -178,7 +178,9 @@ public final class ComposerPanelController: NSObject {
         onboarding?.show()
     }
 
+    /// The Dock tile: open it, or put it back. A running task keeps going, as with the shortcut.
     public func toggle(from point: CGPoint?) {
+        if panel == nil { makePanel() }
         isOpen ? fold(to: point, stopSession: false) : open(from: point)
     }
 

@@ -39,7 +39,8 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
         self.init(controller: controller, shortcut: shortcut, startAt: .welcome, singleStep: false, onFinish: onFinish)
     }
 
-    public func show() {
+    /// `hidden` (design shots) builds the real window under the desktop picture without taking focus.
+    public func show(hidden: Bool = false) {
         if let window {
             AppDisplay.place(window, fromTop: 110)
             window.makeKeyAndOrderFront(nil)
@@ -70,6 +71,11 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
         AppDisplay.place(win, fromTop: 110)
         window = win
         win.sharingType = .readOnly
+        if hidden {
+            win.level = LiveDesignShots.hiddenLevel
+            win.orderFrontRegardless()
+            return
+        }
         win.makeKeyAndOrderFront(nil)
         // The practice tasks live in this window, so the agent must be able to see and act on it.
         PracticeSurfaces.add(win.windowNumber)
@@ -213,7 +219,7 @@ struct OnboardingView: View {
                         .font(.system(size: 32, weight: .medium))
                         .contentTransition(.symbolEffect(.replace))
                         .accessibilityHidden(true)
-                    Text(isProviderReady ? controller.preferences.model.modelID : selectedProvider.shortName)
+                    Text(APIKeyPanel.name(selectedProvider))
                         .font(.headline)
                         .lineLimit(1).truncationMode(.middle)
                         .frame(maxWidth: 400)
@@ -378,7 +384,7 @@ struct OnboardingView: View {
         switch step {
         case .welcome: return "Welcome to Clanker"
         case .permissions: return allGranted ? "All set" : "Permissions"
-        case .apiKey: return isProviderReady ? "Model selected" : "Connect a model"
+        case .apiKey: return isProviderReady ? "Connected" : "Connect a model"
         case .shortcut: return recording ? "Press your new shortcut" : "Keyboard shortcut"
         case .voice: return "Voice"
         case .practice: return taskDone ? "Done" : "Say “\(practiceTasks[taskIndex].say)”"
@@ -397,11 +403,13 @@ struct OnboardingView: View {
             }
             return "Turn on Screen Recording and Accessibility in System Settings. Allow the microphone here."
         case .apiKey:
-            if isProviderReady { return "You can change the model later in Settings." }
-            if selectedProvider == .customCompatible {
-                return "Start your local server, then find a vision model."
+            // Where your screen and voice go, said plainly before anything is sent.
+            switch selectedProvider {
+            case .openAIResponses: return "Screenshots and your voice go to OpenAI."
+            case .customCompatible: return "Screenshots go to the server you choose. Start it, then find a vision model."
+            case .offlineRehearsal: return "Practice mode runs on this Mac and sends nothing."
+            default: return "Screenshots go to \(selectedProvider.shortName). Your voice stays on this Mac."
             }
-            return "Add your \(selectedProvider.shortName) API key, or pick another provider."
         case .shortcut:
             if let candidate, let app = candidate.systemConflict { return "\(app) already uses this shortcut. Try another." }
             if !recording, shortcut?.registrationFailed == true { return "Another app already uses \(keys). Try another." }
@@ -435,20 +443,15 @@ struct OnboardingView: View {
                 }
             }
         case .apiKey:
-            VStack(spacing: 10) {
+            VStack(spacing: 20) {
                 APIKeyPanel(
+                    ready: isProviderReady,
                     initialProvider: selectedProvider,
                     initialModelID: controller.preferences.model.provider == selectedProvider ? controller.preferences.model.modelID : nil,
                     initialEndpointURL: controller.preferences.model.provider == selectedProvider ? controller.preferences.model.endpointURL : nil,
                     onProviderChanged: { next in selectedProvider = next; editingProvider = true },
                     onConnected: { editingProvider = false; tick &+= 1 }
                 )
-                // What happens with your data and money, said plainly before anything is sent.
-                Label(providerDisclosure, systemImage: "info.circle")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: 440)
-                    .fixedSize(horizontal: false, vertical: true)
                 if isProviderReady {
                     if singleStep {
                         prominent("Done") { finish() }
@@ -510,26 +513,6 @@ struct OnboardingView: View {
         let active = controller.preferences.model
         return !editingProvider && active.provider == selectedProvider && active.allowNetworkTransmission
             && !active.modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private var providerDisclosure: String {
-        guard selectedProvider == .offlineRehearsal else {
-            return networkDisclosure + " To share only one app, pick it under Share in Settings."
-        }
-        return networkDisclosure
-    }
-
-    private var networkDisclosure: String {
-        switch selectedProvider {
-        case .openAIResponses:
-            return "Screenshots, and by default your voice, go to OpenAI. You can set a spending limit in Settings."
-        case .customCompatible:
-            return "Screenshots go to the server you choose. Pick a model that handles images and tools. A local server may still send requests to the cloud."
-        case .anthropic, .gemini, .openRouter:
-            return "Screenshots go to \(selectedProvider.shortName). Voice stays on this Mac by default."
-        case .offlineRehearsal:
-            return "Practice mode runs on this Mac and sends nothing."
-        }
     }
 
     private var secondaryTitle: String? {
