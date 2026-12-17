@@ -283,9 +283,12 @@ extension LiveCompanionController {
         }
         guard isCurrent(epoch) else { return }
         let doneNS = LiveClock.monotonicNanoseconds()
-        // Wait for what the action set off to show; without a live baseline (off-Space window) a short pause.
+        // Wait for what the action set off to show before its screenshot. An action with more following in the
+        // same reply gets no screenshot, and an off-Space window has no live baseline: those keep a short pause.
         var settleNS: UInt64 = 0
-        if let baseline, receipt.ok {
+        let later = screenshotLastActionOnly ? await (modelAdapter as? LiveModelLifecycle)?.laterActions(after: proposal.toolCallID) ?? [] : []
+        let screenshotFollows = later.isEmpty
+        if let baseline, receipt.ok, screenshotFollows, isCurrent(epoch) {
             await awaitActionOutcome(baseline, doneNS: doneNS, epoch: epoch)
             guard isCurrent(epoch) else { return }
         } else {

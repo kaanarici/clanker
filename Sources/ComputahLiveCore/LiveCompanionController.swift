@@ -286,6 +286,8 @@ public final class LiveCompanionController: ObservableObject {
 
     /// The page an app's focused window shows, for tests; nil reads it through accessibility.
     public var pageState: (@Sendable (UInt32) -> PageState?)?
+    /// A display region's luma grid, for tests; nil reads the warm capture stream.
+    public var regionLuma: ((UInt32, CGRect) async -> [UInt8]?)?
     /// Display screenshot override for offline tests.
     public var displayScreenshotProvider: ((CGDirectDisplayID) async throws -> (jpegData: Data, width: Int, height: Int, boundsCG: CGRect))?
 

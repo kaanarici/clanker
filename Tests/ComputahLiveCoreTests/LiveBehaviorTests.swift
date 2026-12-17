@@ -1985,6 +1985,11 @@ final class LiveBehaviorTests: XCTestCase {
         ctrl.systemWindowAt = { p in wins.first { $0.rect.contains(p) }?.info }
         let since = { @Sendable in clickedAt.get().map { Double(LiveClock.monotonicNanoseconds() - $0) / 1e6 } }
         ctrl.displayScreenshotProvider = { _ in (screen(since()), 1440, 900, .zero) }
+        ctrl.regionLuma = { _, _ in
+            let jpeg = screen(since())
+            return CGImageSourceCreateWithData(jpeg as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+                .flatMap { FrameChangeDetector.lumaGrid(from: $0, columns: 64, rows: 48) }
+        }
         if let page {
             ctrl.pageState = { pid in
                 XCTAssertEqual(pid, 101, "reads the page of the app the agent acts in")

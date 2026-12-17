@@ -425,7 +425,7 @@ struct ActionBaseline {
     let displayID: UInt32
     /// The target window in the display's normalized space, or the whole display.
     let region: CGRect
-    let grid: [UInt8]?
+    let grid: [UInt8]
     /// Reads the target's page; nil when it shows no web content.
     let readPage: (@Sendable () -> PageState?)?
     let page: PageState?
@@ -447,20 +447,17 @@ extension LiveCompanionController {
         let read: @Sendable () -> PageState? = pageState.map { f in { f(pid) } } ?? PageWatcher(pid: pid).read
         let page = await Task.detached { read() }.value
         var grid = await regionGrid(displayID, region)
-        if grid == nil, (try? await captureScreen(displayID)) != nil { grid = await regionGrid(displayID, region) }
+        if grid == nil, regionLuma == nil, displayScreenshotProvider == nil, (try? await captureScreen(displayID)) != nil {
+            grid = await regionGrid(displayID, region)
+        }
+        guard let grid else { return nil }
         return ActionBaseline(displayID: displayID, region: region, grid: grid, readPage: page == nil ? nil : read, page: page)
     }
 
     /// Mean luma of a 64×48 grid over `region` of the display, from the warm stream's latest frame.
     private func regionGrid(_ displayID: UInt32, _ region: CGRect) async -> [UInt8]? {
-        guard let provider = displayScreenshotProvider else {
-            return capturePipeline.latestWarmROILumaGrid(displayID: displayID, normalizedRect: region, columns: 64, rows: 48)?.grid
-        }
-        guard let shot = try? await provider(displayID), let src = CGImageSourceCreateWithData(shot.jpegData as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
-        let w = CGFloat(image.width), h = CGFloat(image.height)
-        let crop = CGRect(x: region.minX * w, y: region.minY * h, width: region.width * w, height: region.height * h).integral
-        return image.cropping(to: crop).flatMap { FrameChangeDetector.lumaGrid(from: $0, columns: 64, rows: 48) }
+        if let regionLuma { return await regionLuma(displayID, region) }
+        return capturePipeline.latestWarmROILumaGrid(displayID: displayID, normalizedRect: region, columns: 64, rows: 48)?.grid
     }
 
     nonisolated static func differs(_ a: [UInt8]?, _ b: [UInt8]?) -> Bool {
@@ -476,27 +473,31 @@ extension LiveCompanionController {
     /// load (video, spinners) or `loadCapMS` in all. The screenshot is encoded while the still check runs.
     func awaitActionOutcome(_ baseline: ActionBaseline, doneNS: UInt64, epoch: UInt64) async {
         let startMS = 400.0, quietMS = 24.0, loadedQuietMS = 100.0, motionCapMS = 1_500.0, loadCapMS = 6_000.0
-        var began = false, loading = false, busy = false, last = baseline.grid, lastChangeNS = doneNS
+        var began = false, loading = false, busy = false, last: [UInt8]? = baseline.grid, lastChangeNS = doneNS
         var trace: [String] = []
+        let prefetch = Prefetcher(), own = agentVisibleOwnWindowNumbers?() ?? [], pipeline = capturePipeline
+        var prefetchedNS: UInt64 = 0
         let ms = { (ns: UInt64) in Double(ns &- doneNS) / 1e6 }
         while isCurrent(epoch), !Task.isCancelled {
             let grid = await regionGrid(baseline.displayID, baseline.region)
             let read = baseline.readPage
             let page = read == nil ? nil : await Task.detached { read?() }.value
             let now = LiveClock.monotonicNanoseconds(), t = ms(now)
-            var prefetch = false
             if Self.differs(grid, last) { lastChangeNS = now; last = grid; trace.append(String(format: "frame@%.0f", t)) }
             let wasBusy = busy
             busy = page?.busy == true
             if busy, !loading { loading = true; trace.append(String(format: "busy@%.0f", t)) }
-            if wasBusy, !busy { lastChangeNS = now; prefetch = true; trace.append(String(format: "loaded@%.0f", t)) }
+            if wasBusy, !busy { lastChangeNS = now; trace.append(String(format: "loaded@%.0f", t)) }
             let navigated = page.map { $0.title != baseline.page?.title || $0.url != baseline.page?.url } ?? false
             if !began, Self.differs(grid, baseline.grid) || busy || navigated {
                 began = true
-                prefetch = true
                 trace.append(String(format: "began@%.0f", t))
             }
-            if prefetch, !busy { prefetchScreenshot(baseline.displayID) }
+            // Encode the newest frame while the still check runs; the capture after it reuses that encode.
+            if began, !busy, prefetchedNS != lastChangeNS, regionLuma == nil,
+               prefetch.start({ _ = try? await pipeline.captureDisplayFrame(displayID: baseline.displayID, maxSide: 1280, keepingOwnWindows: own) }) {
+                prefetchedNS = lastChangeNS
+            }
             let still = t - ms(lastChangeNS) >= (loading ? loadedQuietMS : quietMS)
             let mayStillStart = baseline.page != nil && !loading && !navigated && t < startMS
             if began, !busy, still, !mayStillStart { break }
@@ -507,11 +508,24 @@ extension LiveCompanionController {
         Self.log(String(format: "outcome changed=%@ waited=%.0fms %@", began ? "true" : "false",
                         ms(LiveClock.monotonicNanoseconds()), trace.joined(separator: " ")))
     }
+}
 
-    /// Encodes the warm stream's latest frame ahead of the capture; the capture reuses it if no newer frame came.
-    private func prefetchScreenshot(_ displayID: UInt32) {
-        guard displayScreenshotProvider == nil else { return }
-        let pipeline = capturePipeline, own = agentVisibleOwnWindowNumbers?() ?? []
-        Task.detached { _ = try? await pipeline.captureDisplayFrame(displayID: displayID, maxSide: 1280, keepingOwnWindows: own) }
+/// Runs one background job at a time.
+private final class Prefetcher: @unchecked Sendable {
+    private let lock = NSLock()
+    private var running = false
+
+    /// Starts `job` unless one is still running.
+    func start(_ job: @escaping @Sendable () async -> Void) -> Bool {
+        let free = lock.withLock { () -> Bool in
+            defer { running = true }
+            return !running
+        }
+        guard free else { return false }
+        Task.detached { [self] in
+            await job()
+            lock.withLock { running = false }
+        }
+        return true
     }
 }
