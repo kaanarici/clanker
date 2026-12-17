@@ -66,7 +66,7 @@ In 0.1.0, enter an OpenAI API key for live mode or skip the key step for offline
 
 ### Build from source
 
-You need **macOS 26+**, **Xcode 26** or newer, and **Rust**. Building, testing and offline practice need no API key.
+You need **macOS 26+** on **Apple silicon**, **Xcode 26** or newer, **Rust 1.89+**, **Python 3** (included with Xcode Command Line Tools), and **zsh** (the default macOS shell). The first build downloads Rust crates from crates.io and takes around a minute. Building, testing and offline practice need no API key.
 
 ```bash
 git clone https://github.com/kaanarici/computah-live.git
@@ -74,6 +74,8 @@ cd computah-live
 scripts/bundle.sh
 open build/ComputahLive.app
 ```
+
+`scripts/bundle.sh` signs the app with your first local **Apple Development** certificate if one is installed, or falls back to ad-hoc signing (`-`). Set `CODESIGN_IDENTITY="Apple Development: …"` to choose a specific certificate so macOS permissions and Keychain items survive rebuilds; with ad-hoc signing, macOS may require toggling Accessibility off and back on after rebuilding.
 
 On first launch choose a model and grant **Screen Recording** to see your display and **Accessibility** to interact with apps. For voice, grant **Microphone** and, for on-device transcription, **Speech Recognition**. You can type without either voice permission.
 
@@ -89,7 +91,7 @@ In **Settings → Share**, choose one app or exclude apps from a display. **Now*
 
 **Covered content can appear.** A shared app can expose windows behind other windows. Removing an excluded app from the image can reveal what was behind it. Typed requests and voice settings still apply.
 
-For a single launch, quit the app and run `open -a ComputahLive --args --share-app com.apple.Safari`. Add `--exclude-app com.apple.Notes` to exclude an app. You can repeat that flag. Normal launches use your saved selection again.
+For a single launch, quit the app and run `open -a ComputahLive --args --share-app com.apple.Safari` (or `open build/ComputahLive.app --args …` if you built from source and also have a copy in Applications). Add `--exclude-app com.apple.Notes` to exclude an app. You can repeat that flag. Normal launches use your saved selection again.
 
 With **On this Mac** voice, choose a recognition language in Settings. Some languages need a Dictation download. **Speak replies** is optional and uses macOS speech. While it speaks, microphone input is silenced to prevent echo. Type a new request or press Stop to interrupt.
 
@@ -104,6 +106,7 @@ You pay your model provider directly through your own API key (or `$0` with a lo
 - **API key rejected:** open **Settings → Change…**, select the provider that issued the key, and check its billing and model access.
 - **Model not found:** check the model ID and server address. For a local server, clear the model ID and click **Find** to refresh the list.
 - **Model answers but never acts:** check whether Guide only is active and whether your model supports both vision and tool calls. Server discovery alone can’t verify those capabilities.
+- **Cargo SSL error during build:** behind a TLS-inspecting proxy, pass your CA bundle via `CARGO_HTTP_CAINFO=/path/to/ca.pem scripts/bundle.sh`.
 
 ## Contributing and license
 

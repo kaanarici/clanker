@@ -4,12 +4,12 @@ Thanks for helping. Small, focused changes with tests are easiest to review.
 
 ## Build and test
 
-The Swift package is at the top of the repository; the driver it uses is the Rust `computah` crate in `driver/`.
+Requires macOS 26+ (Apple silicon), Xcode 26+, Rust 1.89+, Python 3, and zsh. The Swift package is at the top of the repository; the driver it uses is the Rust `computah` crate in `driver/`. The app bundle version (`0.1.0`) is set in `scripts/bundle.sh`, while the vendored `computah` driver crate keeps its own version (`0.1.4`).
 
 ```bash
 swift build                      # the app (computah-live) and the developer probes (computah-live-probe)
 swift test                       # unit and behavior tests; no network, no real input, no screen capture
-scripts/bundle.sh                # the signed app bundle in build/ComputahLive.app
+scripts/bundle.sh                # the signed app bundle in build/ComputahLive.app (override signing with CODESIGN_IDENTITY)
 
 cargo test --manifest-path driver/Cargo.toml   # the driver
 ```
