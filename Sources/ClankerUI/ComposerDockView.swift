@@ -415,7 +415,7 @@ public struct ComposerDockView: View {
             .contentShape(Circle())
             .gesture(TapGesture().onEnded { expand() })
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Computah")
+            .accessibilityLabel("Clanker")
             .accessibilityHint("Opens the composer")
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { expand() }
@@ -439,7 +439,7 @@ public struct ComposerDockView: View {
 
     @ViewBuilder
     private var promptField: some View {
-        let placeholder = "Ask Computah"
+        let placeholder = "Ask Clanker"
         if isStaticSnapshot {
             HStack(spacing: 1) {
                 if isEditingPrompt {
@@ -469,7 +469,7 @@ public struct ComposerDockView: View {
                 .foregroundStyle(.primary)
                 .tint(LiveVisualTokens.accent)
                 .focused($fieldFocused)
-                .accessibilityLabel("Ask Computah")
+                .accessibilityLabel("Ask Clanker")
                 .accessibilityHint("Type a request and press Return")
                 .onAppear { if isEditingPrompt && controller.promptText.isEmpty { fieldFocused = true } }
                 .onChange(of: fieldFocused) { _, focused in

@@ -186,7 +186,7 @@ struct PermissionsView: View {
     private var status: String {
         if granted.count == PermissionKind.allCases.count { return "All permissions granted" }
         if requested?.usesGuide == true { return "Drag the app into Settings if it’s missing." }
-        return "Choose what Computah can access."
+        return "Choose what Clanker can access."
     }
 
     private func row(_ kind: PermissionKind) -> some View {

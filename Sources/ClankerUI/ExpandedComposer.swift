@@ -482,7 +482,7 @@ public struct ExpandedComposerView: View {
                            exclusion: CGSize(width: Self.control + 12, height: MarkdownTheme.lineHeight))
                 .background(alignment: .topLeading) {
                     if text.isEmpty {
-                        Text("Ask Computah. Type @ to mention an app.")
+                        Text("Ask Clanker. Type @ to mention an app.")
                             .font(.system(size: MarkdownTheme.bodySize))
                             .foregroundStyle(.tertiary)
                             .frame(height: MarkdownTheme.lineHeight)

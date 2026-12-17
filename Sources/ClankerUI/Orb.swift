@@ -40,7 +40,7 @@ public struct LuminousVoiceOrbView: View {
         .frame(width: size, height: size)
         .clipShape(Circle())
         .modifier(OrbMaterial(shaderDrawn: !isStatic && MetalOrbView.isAvailable, bare: bare))
-        .accessibilityLabel(isListening ? "Listening" : "Computah")
+        .accessibilityLabel(isListening ? "Listening" : "Clanker")
     }
 
     private func core(phase: Double) -> some View {

@@ -376,7 +376,7 @@ struct OnboardingView: View {
 
     private var title: String {
         switch step {
-        case .welcome: return "Welcome to Computah"
+        case .welcome: return "Welcome to Clanker"
         case .permissions: return allGranted ? "All set" : "Permissions"
         case .apiKey: return isProviderReady ? "Model selected" : "Connect a model"
         case .shortcut: return recording ? "Press your new shortcut" : "Keyboard shortcut"
@@ -390,10 +390,10 @@ struct OnboardingView: View {
         let keys = LiveShortcut.saved.keycaps.joined(separator: " ")
         switch step {
         case .welcome:
-            return "Ask by voice or text. Computah sees your screen and can point, click and type for you. Press Esc to stop it."
+            return "Ask by voice or text. Clanker sees your screen and can point, click and type for you. Press Esc to stop it."
         case .permissions:
             if allGranted {
-                return screenWasMissing ? "Screen Recording takes effect when the app reopens." : "Everything Computah needs is on."
+                return screenWasMissing ? "Screen Recording takes effect when the app reopens." : "Everything Clanker needs is on."
             }
             return "Turn on Screen Recording and Accessibility in System Settings. Allow the microphone here."
         case .apiKey:
@@ -406,15 +406,15 @@ struct OnboardingView: View {
             if let candidate, let app = candidate.systemConflict { return "\(app) already uses this shortcut. Try another." }
             if !recording, shortcut?.registrationFailed == true { return "Another app already uses \(keys). Try another." }
             if let candidate, !candidate.isUsable { return "Include ⌘, ⌥ or ⌃ so typing doesn't trigger it." }
-            return recording ? "Hold the modifiers, then press a key." : "Press \(keys) anywhere to open Computah."
+            return recording ? "Hold the modifiers, then press a key." : "Press \(keys) anywhere to open Clanker."
         case .voice:
             return controller.voiceState == .listening
                 ? "Listening. Say what you want done."
                 : "Speak your request instead of typing it."
         case .practice:
-            return taskDone ? "Computah did it." : practiceTasks[taskIndex].why
+            return taskDone ? "Clanker did it." : practiceTasks[taskIndex].why
         case .finish:
-            return "Press \(keys) to open Computah. Press Esc or ⌘⇧. to stop a task."
+            return "Press \(keys) to open Clanker. Press Esc or ⌘⇧. to stop a task."
         }
     }
 
