@@ -30,7 +30,7 @@ extension LiveDesignShots {
         // Cursor filmstrips from the real engine at real size: consecutive actions, a cross-display
         // hop, scrolling, typing, and the end of a task.
         do {
-            typealias Frame = (label: String, state: CursorState, time: Double)
+            typealias Frame = (label: String, state: CursorState, time: Double, ripples: [ClickRipple])
             func run(_ script: (CursorMotionEngine) -> [Double], displays: [CGRect]) -> (CursorMotionEngine, [Double]) {
                 let stage = OverlayStageEngine()
                 stage.displayBoundsCG = displays
@@ -40,7 +40,8 @@ extension LiveDesignShots {
                 var t = t0, out: [Frame] = []
                 for target in times {
                     while t < target { t += 1.0 / 120; _ = engine.tick(nowSec: t) }
-                    out.append((String(format: "%.2fs", target - t0), engine.tick(nowSec: t).cursor, t))
+                    let tick = engine.tick(nowSec: t)
+                    out.append((String(format: "%.2fs", target - t0), tick.cursor, t, tick.ripples))
                 }
                 return out
             }
@@ -55,6 +56,9 @@ extension LiveDesignShots {
                                     ctx.fill(Path(ellipseIn: CGRect(x: orb.x - 22, y: orb.y - 22, width: 44, height: 44)),
                                              with: .color(Color(red: 0.4, green: 0.6, blue: 1).opacity(0.55)))
                                     ctx.stroke(Path(ellipseIn: CGRect(x: orb.x - 22, y: orb.y - 22, width: 44, height: 44)), with: .color(.white.opacity(0.7)), lineWidth: 1)
+                                }
+                                for r in f.ripples {
+                                    AgentCursorRenderer.drawClickPulse(in: &ctx, at: r.centerCG, progress: Double(r.progress(at: f.time)))
                                 }
                                 AgentCursorRenderer.draw(in: &ctx, at: f.state.positionCG, state: f.state, time: f.time)
                             }
@@ -73,11 +77,11 @@ extension LiveDesignShots {
             do {
                 let (e, _) = run({ _ in [] }, displays: [wide])
                 _ = e.moveTo(CGPoint(x: 120, y: 60), preset: .balanced, nowSec: 0)
-                var f = sample(e, at: [0.5], from: 0).map { (label: "action 1", state: $0.state, time: $0.time) }
+                var f = sample(e, at: [0.5], from: 0).map { (label: "action 1", state: $0.state, time: $0.time, ripples: $0.ripples) }
                 _ = e.moveTo(CGPoint(x: 500, y: 100), preset: .balanced, nowSec: 0.6)
-                f += sample(e, at: [0.75, 0.9, 1.3], from: 0.6).map { (label: "→ action 2  " + $0.label, state: $0.state, time: $0.time) }
+                f += sample(e, at: [0.75, 0.9, 1.3], from: 0.6).map { (label: "→ action 2  " + $0.label, state: $0.state, time: $0.time, ripples: $0.ripples) }
                 _ = e.moveTo(CGPoint(x: 800, y: 50), preset: .balanced, nowSec: 1.4)
-                f += sample(e, at: [1.55, 2.2, 5.0], from: 1.4).map { (label: "→ action 3  " + $0.label, state: $0.state, time: $0.time) }
+                f += sample(e, at: [1.55, 2.2, 5.0], from: 1.4).map { (label: "→ action 3  " + $0.label, state: $0.state, time: $0.time, ripples: $0.ripples) }
                 try await strip("consecutive", f, size: wide.size, orb: CGPoint(x: 40, y: 30))
             }
             // 2. Across displays: it fades and shrinks out on one screen and grows in on the other.
@@ -96,9 +100,9 @@ extension LiveDesignShots {
                 _ = e.moveTo(CGPoint(x: 300, y: 50), preset: .balanced, nowSec: 0)
                 _ = e.tick(nowSec: 1)
                 e.emitGesture(.scroll(dx: 0, dy: 1), durationSec: 0.7, nowSec: 1)
-                var f = sample(e, at: [1.1, 1.3, 1.6], from: 1.0).map { (label: "scroll down " + $0.label, state: $0.state, time: $0.time) }
+                var f = sample(e, at: [1.1, 1.3, 1.6], from: 1.0).map { (label: "scroll down " + $0.label, state: $0.state, time: $0.time, ripples: $0.ripples) }
                 e.emitGesture(.scroll(dx: 0, dy: -1), durationSec: 0.7, nowSec: 2)
-                f += sample(e, at: [2.1, 2.3, 2.6], from: 2.0).map { (label: "scroll up " + $0.label, state: $0.state, time: $0.time) }
+                f += sample(e, at: [2.1, 2.3, 2.6], from: 2.0).map { (label: "scroll up " + $0.label, state: $0.state, time: $0.time, ripples: $0.ripples) }
                 try await strip("scroll", f, size: CGSize(width: 900, height: 120))
             }
             // 4. Typing: the pointer stays at the field while a caret breathes beside it.
@@ -114,12 +118,35 @@ extension LiveDesignShots {
             do {
                 let (e, _) = run({ _ in [] }, displays: [wide])
                 _ = e.moveTo(CGPoint(x: 620, y: 90), preset: .balanced, nowSec: 0)
-                var f = sample(e, at: [1.0, 2.5, 4.0], from: 0).map { (label: "done, resting " + $0.label, state: $0.state, time: $0.time) }
+                var f = sample(e, at: [1.0, 2.5, 4.0], from: 0).map { (label: "done, resting " + $0.label, state: $0.state, time: $0.time, ripples: $0.ripples) }
                 let off = AgentCursorRenderer.bodyCentreOffset
                 let d = e.moveTo(CGPoint(x: 40 - off.width, y: 30 - off.height), preset: .balanced, nowSec: 4.0)
-                f += sample(e, at: [4.0 + d * 0.3, 4.0 + d * 0.65, 4.0 + d + 0.05], from: 4.0).map { (label: "home " + $0.label, state: $0.state, time: $0.time) }
+                f += sample(e, at: [4.0 + d * 0.3, 4.0 + d * 0.65, 4.0 + d + 0.05], from: 4.0).map { (label: "home " + $0.label, state: $0.state, time: $0.time, ripples: $0.ripples) }
                 try await strip("task_end", f, size: wide.size, orb: CGPoint(x: 40, y: 30))
             }
+            // 6. Pace: one click on its own flies calmly; eight clicks and keys in one second keep up,
+            //    each landing (and its pulse fading) before the next fires.
+            func paceStrip(_ name: String, gap: Double, count: Int) async throws {
+                let marks = count == 1 ? [CGPoint(x: 820, y: 75)]
+                    : (0..<count).map { CGPoint(x: 80 + Double($0) * 105, y: $0.isMultiple(of: 2) ? 45 : 105) }
+                let (e, _) = run({ _ in [] }, displays: [wide])
+                _ = e.moveTo(CGPoint(x: 40, y: 75), preset: .balanced, nowSec: 0)
+                _ = e.tick(nowSec: 2)
+                var f: [Frame] = []
+                for i in 0..<count {
+                    let at = 2 + Double(i) * gap
+                    if i > 0 { f += sample(e, at: [at - 0.001], from: 2).map { (label: "before \(i + 1)  " + $0.label, state: $0.state, time: $0.time, ripples: $0.ripples) } }
+                    _ = e.moveTo(marks[i], preset: .balanced, nowSec: at)
+                    if i.isMultiple(of: 2) { e.emitClickRipple(at: marks[i], nowSec: at) } else { e.emitGesture(.key, durationSec: 0.45, nowSec: at) }
+                    if count == 1 {
+                        f += sample(e, at: [2.05, 2.12, 2.2, 2.3, 2.45, 2.7], from: 2).map { (label: "single  " + $0.label, state: $0.state, time: $0.time, ripples: $0.ripples) }
+                    }
+                }
+                if count > 1 { f += sample(e, at: [2 + Double(count) * gap], from: 2).map { (label: "after 8  " + $0.label, state: $0.state, time: $0.time, ripples: $0.ripples) } }
+                try await strip(name, f, size: wide.size, screens: marks.map { CGRect(x: $0.x - 12, y: $0.y - 12, width: 24, height: 24) })
+            }
+            try await paceStrip("pace_single", gap: 1, count: 1)
+            try await paceStrip("pace_burst", gap: 1.0 / 8, count: 8)
         }
         // Agent cursor close-up: rest, moving, pressed with its click pulse, on light and dark.
         do {

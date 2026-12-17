@@ -97,6 +97,42 @@ public final class CursorMotionEngine: @unchecked Sendable {
     private var legReduceMotion = false
     private var trailSamples: [(point: CGPoint, at: Double)] = []
     static let trailSec = 0.085
+    private var lastActionSec: Double?
+    private var paceGapSec: Double?
+
+    /// Actions further apart than this get the calm pace.
+    static let calmGapSec = 1.0
+    /// A move or drag leg lands within this share of the gap between actions, and a cue (ripple,
+    /// key tick, scroll chevrons, caret) ends within `cueShare`, so the next action never meets a
+    /// cursor still busy with the last one.
+    static let moveShare = 0.6, cueShare = 0.8
+    /// The shortest paced flight: still a visible flight, never a hop or a pop.
+    static let minPacedMoveSec = 0.06
+
+    /// Notes an action at `now` (a click's move and ripple count once) and returns the gap the
+    /// cursor has before the next one, judged by the last gap; nil when actions are calm.
+    private func notePace(_ now: Double) -> Double? {
+        if let last = lastActionSec, now - last < 0.02 { return paceGapSec }
+        paceGapSec = lastActionSec.map { now - $0 }.flatMap { $0 < Self.calmGapSec ? $0 : nil }
+        lastActionSec = now
+        // Cues still playing from earlier actions wind down within the new gap too.
+        if let gap = paceGapSec {
+            let end = now + gap * Self.cueShare
+            ripples = ripples.map { r in
+                ClickRipple(id: r.id, centerCG: r.centerCG, createdAtSec: r.createdAtSec,
+                            durationSec: min(r.durationSec, max(0, end - r.createdAtSec)), isRightClick: r.isRightClick)
+            }
+            state.gestures = state.gestures.map { g in
+                CursorGesture(id: g.id, kind: g.kind, createdAtSec: g.createdAtSec, durationSec: min(g.durationSec, max(0, end - g.createdAtSec)))
+            }
+        }
+        return paceGapSec
+    }
+
+    private static func paced(_ duration: Double, share: Double, gap: Double?, floor: Double) -> Double {
+        guard let gap else { return duration }
+        return min(duration, max(floor, gap * share))
+    }
 
     public init(initialPositionCG: CGPoint = CGPoint(x: 400, y: 300), treatment: CursorTreatment = .live) {
         self.state = CursorState(positionCG: initialPositionCG, treatment: treatment)
@@ -163,11 +199,15 @@ public final class CursorMotionEngine: @unchecked Sendable {
 
         legs.removeAll()
         state.holding = false
+        let gap = notePace(nowSec)
         let dist = Double(hypot(targetCG.x - state.positionCG.x, targetCG.y - state.positionCG.y))
         // Across displays, far from a hidden or parked cursor, or with Reduce Motion: a soft hop
         // (fade out here, fade in there), never a flight across the desktop and never a pop.
         let flight = Self.computeMoveDuration(distancePoints: dist, preset: preset,
                                               explicitSpeedPtsPerSec: explicitSpeedPtsPerSec, reduceMotion: false)
+        let calm = Self.computeMoveDuration(distancePoints: dist, preset: preset,
+                                            explicitSpeedPtsPerSec: explicitSpeedPtsPerSec, reduceMotion: reduceMotion)
+        let duration = Self.paced(calm, share: Self.moveShare, gap: gap, floor: Self.minPacedMoveSec)
         // A visible pointer never pops: a move too quick to fly hops too.
         let instant = flight < 0.05 && state.visible && dist > 2
         if (Self.hops(from: state.positionCG, to: targetCG, visible: state.visible, displays: displays, reduceMotion: reduceMotion) || instant),
@@ -184,12 +224,6 @@ public final class CursorMotionEngine: @unchecked Sendable {
             trailSamples.removeAll()   // no streak across the hop
             return CursorHop.totalSec
         }
-        let duration = Self.computeMoveDuration(
-            distancePoints: dist,
-            preset: preset,
-            explicitSpeedPtsPerSec: explicitSpeedPtsPerSec,
-            reduceMotion: reduceMotion
-        )
         state.visible = true
         startPointCG = state.positionCG
         targetPointCG = targetCG
@@ -230,7 +264,8 @@ public final class CursorMotionEngine: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         state.visible = true
-        state.gestures.append(CursorGesture(id: UUID(), kind: kind, createdAtSec: nowSec, durationSec: durationSec))
+        let d = Self.paced(durationSec, share: Self.cueShare, gap: notePace(nowSec), floor: 0)
+        state.gestures.append(CursorGesture(id: UUID(), kind: kind, createdAtSec: nowSec, durationSec: d))
     }
 
     public func snapToDrawingPoint(_ pointCG: CGPoint) {
@@ -259,7 +294,7 @@ public final class CursorMotionEngine: @unchecked Sendable {
                 id: UUID(),
                 centerCG: pointCG,
                 createdAtSec: nowSec,
-                durationSec: 0.42,
+                durationSec: Self.paced(0.42, share: Self.cueShare, gap: notePace(nowSec), floor: 0),
                 isRightClick: isRightClick
             )
         )
@@ -333,7 +368,8 @@ public final class CursorMotionEngine: @unchecked Sendable {
             startPointCG = state.positionCG
             targetPointCG = end
             moveStartSec = nowSec
-            moveDurationSec = legReduceMotion ? 0.001 : min(1.0, max(0.25, dist / 900))
+            moveDurationSec = legReduceMotion ? 0.001
+                : Self.paced(min(1.0, max(0.25, dist / 900)), share: Self.moveShare, gap: paceGapSec, floor: Self.minPacedMoveSec)
             activeAnimation = true
             state.holding = true
             state.pressedAtSec = nowSec
