@@ -8,34 +8,151 @@ use std::time::{Duration, Instant};
 
 use crate::platform::planner::{WindowOverlayRecord, drag_duration_secs, smootherstep};
 use crate::protocol::{DeliveryMode, ElementSummary, ScrollDirection};
-use crate::receipt::{ActionEffect, RefusalCode};
+use crate::receipt::{ActionEffect, ReadbackEvidence, RefusalCode};
 
-use super::ax::check_live_point_target;
+use super::ax::{check_live_point_target, check_live_point_target_hit, copy_ax_string, read_element_bounds};
 use super::ax_actions::{classify_scroll_readback, read_scroll_metric};
+use super::ax_filters::{ax_element_pid_checked, copy_ax_parent};
 use super::capture::query_above_window_records;
-use super::cf_helpers::optional_spis;
+use super::cf_helpers::{cf_string, optional_spis};
 use super::fence::check_fence;
 use super::ffi::{
-    CGEventCreateScrollWheelEvent2, CGEventSetFlags, CGEventSetIntegerValueField, CGEventSetLocation, CGPoint, CfRef,
-    K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_EVENT_MOUSE_MOVED,
-    COMPUTAH_SYNTHETIC_EVENT_MAGIC, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA,
-    K_CG_MOUSE_BUTTON_LEFT, K_CG_SCROLL_EVENT_UNIT_PIXEL,
+    AXUIElementGetAttributeValueCount, CGEventCreateScrollWheelEvent2, CGEventSetFlags, CGEventSetIntegerValueField,
+    CGEventSetLocation, CGPoint, CfRef, COMPUTAH_SYNTHETIC_EVENT_MAGIC, K_AX_ERROR_INVALID_UI_ELEMENT,
+    K_AX_ERROR_SUCCESS, K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_EVENT_LEFT_MOUSE_UP,
+    K_CG_EVENT_MOUSE_MOVED, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_MOUSE_BUTTON_LEFT,
+    K_CG_SCROLL_EVENT_UNIT_PIXEL,
 };
+use super::focus::MakeKeyState;
 use super::input::{
     MouseTarget, PressedButton, background_scope, create_synthetic_event_source, next_mouse_event_number,
-    stamp_background_routing,
+    post_single_background_click, stamp_background_routing,
 };
 use super::verify::ensure_foreground_mouse_target;
 
 const DRAG_POST_PRESS_SETTLE: Duration = Duration::from_millis(40);
+const DRAG_BREAKOUT_SETTLE: Duration = Duration::from_millis(35);
 const DRAG_PRE_RELEASE_PAUSE: Duration = Duration::from_millis(45);
+const DRAG_NATIVE_CONFIRM_PAUSE: Duration = Duration::from_millis(30);
 const DRAG_POST_RELEASE_BG_SETTLE_MAX: Duration = Duration::from_millis(300);
 const DRAG_POST_RELEASE_BG_TICK: Duration = Duration::from_millis(10);
+const DRAG_READBACK_SETTLE_MAX: Duration = Duration::from_millis(280);
+const DRAG_READBACK_POLL: Duration = Duration::from_millis(15);
+const DRAG_MOVE_CONFIRM_MIN_PT: f64 = 4.0;
 const DRAG_HYSTERESIS_BREAKOUT_PT: f64 = 6.0;
 const DRAG_IMAGE_LAYER: i32 = 500;
-const DRAG_SESSION_BUDGET: Duration = Duration::from_millis(700);
-const DRAG_SESSION_TICK: Duration = Duration::from_millis(12);
-const DRAG_SESSION_SETTLE: Duration = Duration::from_millis(250);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DragMotionReport {
+    saw_native_drag: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct DragReadback {
+    pub(super) mode: DeliveryMode,
+    pub(super) interrupted: Option<String>,
+    pub(super) session_still_active: bool,
+    pub(super) saw_native_drag: bool,
+    pub(super) element_id: Option<u32>,
+    pub(super) had_element_before: bool,
+    pub(super) element_removed: bool,
+    pub(super) element_moved: bool,
+    pub(super) value_changed: Option<String>,
+}
+
+/// Classify a completed or interrupted drag strictly: an unconfirmed drag never returns
+/// `Unverifiable { delivery_uncertain: false }`, so the host app never treats it as success.
+#[must_use]
+pub(super) fn classify_drag_outcome(rb: DragReadback) -> ActionEffect {
+    if let Some(why) = rb.interrupted {
+        return ActionEffect::Unverifiable {
+            reason: format!("drag interrupted after mouse-down ({why}); verify the app before retrying"),
+            delivery_uncertain: true,
+        };
+    }
+    if rb.session_still_active {
+        return ActionEffect::Unverifiable {
+            reason: "native drag session remained active at release; verify the app before retrying".to_string(),
+            delivery_uncertain: true,
+        };
+    }
+    if let Some(observed_value) = rb.value_changed {
+        return match rb.element_id {
+            Some(element_id) => ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
+                element_id,
+                observed_value,
+                expected_value: None,
+            }),
+            None => ActionEffect::confirmed_one(ReadbackEvidence::TreeMutated {
+                changed_nodes: 1,
+                added_nodes: 0,
+                removed_nodes: 0,
+            }),
+        };
+    }
+    if rb.element_removed {
+        return ActionEffect::confirmed_one(ReadbackEvidence::TreeMutated {
+            changed_nodes: 0,
+            added_nodes: 0,
+            removed_nodes: 1,
+        });
+    }
+    if rb.element_moved {
+        return ActionEffect::confirmed_one(ReadbackEvidence::TreeMutated {
+            changed_nodes: 1,
+            added_nodes: 0,
+            removed_nodes: 0,
+        });
+    }
+    if rb.had_element_before {
+        if rb.mode == DeliveryMode::Background && !rb.saw_native_drag {
+            return ActionEffect::refused(
+                RefusalCode::BackgroundUnavailable,
+                "background drag did not start a drag session or move the source element; retry in foreground",
+            );
+        }
+        return ActionEffect::suspected_noop(
+            "drag completed but the source element did not move or change; the drop may have been rejected",
+        );
+    }
+    ActionEffect::Unverifiable {
+        reason: "drag events posted, but the driver could not confirm the drop; re-read the app before retrying"
+            .to_string(),
+        delivery_uncertain: true,
+    }
+}
+
+fn ax_children_count(el: &CfRef) -> Option<isize> {
+    let attr = cf_string("AXChildren")?;
+    let mut count: isize = 0;
+    // SAFETY: `el` and `attr` are live CF objects; `count` is writable stack memory.
+    let rc = unsafe { AXUIElementGetAttributeValueCount(el.as_ptr(), attr.as_ptr(), &mut count) };
+    (rc == K_AX_ERROR_SUCCESS).then_some(count)
+}
+
+/// Locate the nearest enclosing list/table/outline container (up to 4 parent hops) and its
+/// `AXChildren` count. Some AppKit views (notably Finder's icon view) keep a removed item's
+/// detached `AXImage` handle alive with stale bounds, while its parent `AXList` drops the child
+/// count immediately after a drop lands.
+fn enclosing_container_child_count(el: &CfRef) -> Option<(CfRef, isize)> {
+    let deadline = Instant::now() + Duration::from_millis(60);
+    let mut cur = el.clone();
+    for _ in 0..4 {
+        let Ok(Some(parent)) = copy_ax_parent(cur.as_ptr(), deadline) else {
+            break;
+        };
+        let role = copy_ax_string(parent.as_ptr(), "AXRole");
+        if matches!(role.as_deref(), Some("AXList" | "AXOutline" | "AXTable" | "AXGrid")) {
+            let count = ax_children_count(&parent)?;
+            return Some((parent, count));
+        }
+        if matches!(role.as_deref(), Some("AXWindow" | "AXScrollArea" | "AXApplication")) {
+            break;
+        }
+        cur = parent;
+    }
+    None
+}
 
 fn target_has_drag_image(target: &MouseTarget) -> bool {
     u32::try_from(target.window_id).ok().is_some_and(|wid| {
@@ -54,32 +171,6 @@ fn drop_point_covered_by_other_app(target: &MouseTarget, point: (f64, f64)) -> b
 #[must_use]
 fn covers_point_from_other_app(above: &[WindowOverlayRecord], target_pid: u32, point: (f64, f64)) -> bool {
     above.iter().any(|w| w.owner_pid != target_pid && w.layer == 0 && w.bounds.contains(point.0, point.1))
-}
-
-fn hold_native_drop(
-    target: &MouseTarget,
-    pressed: &mut PressedButton<'_>,
-    destination: (f64, f64),
-    event_number: i64,
-    last_self_input: &Mutex<Option<Instant>>,
-) -> Result<bool, ActionEffect> {
-    // Each drag event lets AppKit's drag loop run, and the session drops on one of them. The drag image outlives
-    // the session by a few frames, and a drag event the source gets after its session ended starts a second
-    // session, dropping twice. So after each event, wait for the image to go before sending another.
-    let deadline = Instant::now() + DRAG_SESSION_BUDGET;
-    loop {
-        move_drag(target, pressed, destination, event_number, last_self_input)?;
-        let settle = (Instant::now() + DRAG_SESSION_SETTLE).min(deadline);
-        while Instant::now() < settle {
-            thread::sleep(DRAG_SESSION_TICK);
-            if !target_has_drag_image(target) {
-                return Ok(true);
-            }
-        }
-        if Instant::now() >= deadline {
-            return Ok(false);
-        }
-    }
 }
 
 const SCROLL_MAX_PX_PER_TICK: i32 = 240;
@@ -209,13 +300,16 @@ pub(super) fn post_scroll_event(
     ActionEffect::unverifiable("scroll wheel event delivered")
 }
 
-/// Background drag targets a destination directly. Foreground drag follows a smooth path.
-/// A revoked fence stops the steps; only the button release is still sent.
+/// Background drag breaks out near the source (so AppKit/Finder initiates a native drag session)
+/// then targets the destination directly. Foreground drag follows a smooth path. A revoked fence
+/// stops the steps; only the button release is still sent.
 pub(super) fn perform_drag(
     target: &MouseTarget,
     from: (f64, f64),
     to: (f64, f64),
     last_self_input: &Mutex<Option<Instant>>,
+    make_key: &MakeKeyState,
+    from_target: Option<(&CfRef, &ElementSummary)>,
 ) -> ActionEffect {
     if target.mode == DeliveryMode::Background && optional_spis().cg_event_set_window_location.is_none() {
         return ActionEffect::refused(
@@ -223,9 +317,10 @@ pub(super) fn perform_drag(
             "background drag requires CGEventSetWindowLocation SPI",
         );
     }
-    if let Err(eff) = check_live_point_target(target.pid, target.window_id, from, target.mode) {
-        return eff;
-    }
+    let from_hit = match check_live_point_target_hit(target.pid, target.window_id, from, target.mode) {
+        Ok(hit) => hit,
+        Err(eff) => return eff,
+    };
     if let Err(eff) = check_live_point_target(target.pid, target.window_id, to, target.mode) {
         return eff;
     }
@@ -243,10 +338,55 @@ pub(super) fn perform_drag(
             "the target already has an active native drag",
         );
     }
+    if !watch_native_drag {
+        if let Err(eff) = ensure_foreground_mouse_target(target.pid, target.window_id, from) {
+            return eff;
+        }
+        if let Err(eff) = ensure_foreground_mouse_target(target.pid, target.window_id, to) {
+            return eff;
+        }
+    }
+
+    let tracked_el: Option<(&CfRef, Option<u32>)> = from_target
+        .map(|(el, summary)| (el, Some(summary.element_id)))
+        .or_else(|| {
+            from_hit
+                .as_ref()
+                .filter(|(_, role)| !matches!(role.as_str(), "AXWindow" | "AXApplication" | "AXWebArea" | "AXScrollArea"))
+                .map(|(el, _)| (el, None))
+        });
+    let before_bounds = tracked_el.and_then(|(el, _)| read_element_bounds(el.as_ptr()));
+    let before_title = tracked_el.and_then(|(el, _)| copy_ax_string(el.as_ptr(), "AXTitle"));
+    let before_val = tracked_el.and_then(|(el, _)| copy_ax_string(el.as_ptr(), "AXValue"));
+    let before_container = tracked_el.and_then(|(el, _)| enclosing_container_child_count(el));
+    let had_element_before =
+        before_bounds.is_some() || before_title.is_some() || before_val.is_some() || before_container.is_some();
+
     let scope = match background_scope(target.mode, target.pid, target.window_id, true) {
         Ok(scope) => scope,
         Err(eff) => return eff,
     };
+    if watch_native_drag
+        && let Err(eff) = make_key.make_key_window(
+            target.pid,
+            target.window_id,
+            target.win_bounds,
+            true,
+            |act_pt, btn, count| {
+                post_single_background_click(
+                    target.pid,
+                    target.window_id,
+                    target.win_bounds,
+                    act_pt,
+                    btn,
+                    count,
+                    last_self_input,
+                )
+            },
+        )
+    {
+        return eff;
+    }
     let left = K_CG_MOUSE_BUTTON_LEFT;
     if let Err(eff) = target.post(K_CG_EVENT_MOUSE_MOVED, left, from, 0, 0, None, last_self_input) {
         return eff;
@@ -263,14 +403,27 @@ pub(super) fn perform_drag(
     let motion = if watch_native_drag {
         background_drag_motion(target, &mut pressed, to, ev_num, last_self_input)
     } else {
-        foreground_drag_motion(target, &mut pressed, to, ev_num, last_self_input).map(|()| false)
+        foreground_drag_motion(target, &mut pressed, to, ev_num, last_self_input)
     };
 
+    let saw_native_drag = motion.as_ref().is_ok_and(|m| m.saw_native_drag) || target_has_drag_image(target);
+    let motion_err = motion.as_ref().err().map(|e| format!("{e:?}"));
     // A revoked or failed motion still releases the button, without reactivating the window.
-    if motion.is_err() || pressed.release(1, 0, last_self_input).is_err() {
-        return ActionEffect::unverifiable("drag interrupted after mouse-down; verify the app before retrying");
+    let release_err = pressed.release(1, 0, last_self_input).err().map(|e| format!("{e:?}"));
+    if let Some(interrupted) = motion_err.or(release_err) {
+        return classify_drag_outcome(DragReadback {
+            mode: target.mode,
+            interrupted: Some(interrupted),
+            session_still_active: false,
+            saw_native_drag,
+            element_id: tracked_el.and_then(|(_, id)| id),
+            had_element_before,
+            element_removed: false,
+            element_moved: false,
+            value_changed: None,
+        });
     }
-    if watch_native_drag {
+    if watch_native_drag || saw_native_drag {
         // Keep the focus guard alive after mouse-up until AppKit's drag-session teardown is done:
         // the drag image is gone and WindowServer has handed key focus back to the user's app.
         let deadline = Instant::now() + DRAG_POST_RELEASE_BG_SETTLE_MAX;
@@ -282,12 +435,81 @@ pub(super) fn perform_drag(
             }
         }
     }
-    if matches!(motion, Ok(true)) {
-        return ActionEffect::unverifiable(
-            "native drag session remained active at release; verify the app before retrying",
-        );
+    let session_still_active = target_has_drag_image(target);
+    let mut element_removed = false;
+    let mut element_moved = false;
+    let mut value_changed = None;
+
+    if !session_still_active
+        && had_element_before
+        && let Some((el, _)) = tracked_el
+    {
+        let deadline = Instant::now() + DRAG_READBACK_SETTLE_MAX;
+        loop {
+            if let Some((ref container, before_count)) = before_container
+                && let Some(after_count) = ax_children_count(container)
+                && after_count != before_count
+            {
+                if after_count < before_count {
+                    element_removed = true;
+                } else {
+                    element_moved = true;
+                }
+                break;
+            }
+            if ax_element_pid_checked(el.as_ptr()) == Err(K_AX_ERROR_INVALID_UI_ELEMENT) {
+                element_removed = true;
+                break;
+            }
+            if let Some(b0) = before_bounds {
+                match read_element_bounds(el.as_ptr()) {
+                    None => {
+                        element_removed = true;
+                        break;
+                    }
+                    Some(b1) => {
+                        let c0 = b0.center();
+                        let c1 = b1.center();
+                        if (c1.0 - c0.0).hypot(c1.1 - c0.1) >= DRAG_MOVE_CONFIRM_MIN_PT {
+                            element_moved = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if before_title.is_some() && copy_ax_string(el.as_ptr(), "AXTitle") != before_title {
+                element_removed = true;
+                break;
+            }
+            if before_val.is_some() {
+                let after_val = copy_ax_string(el.as_ptr(), "AXValue");
+                if after_val != before_val {
+                    if after_val.is_some() {
+                        value_changed = after_val;
+                    } else {
+                        element_removed = true;
+                    }
+                    break;
+                }
+            }
+            if Instant::now() >= deadline || check_fence().is_err() {
+                break;
+            }
+            thread::sleep(DRAG_READBACK_POLL);
+        }
     }
-    ActionEffect::unverifiable("drag events posted; re-read the app to verify the drop before retrying")
+
+    classify_drag_outcome(DragReadback {
+        mode: target.mode,
+        interrupted: None,
+        session_still_active,
+        saw_native_drag,
+        element_id: tracked_el.and_then(|(_, id)| id),
+        had_element_before,
+        element_removed,
+        element_moved,
+        value_changed,
+    })
 }
 
 fn move_drag(
@@ -318,15 +540,34 @@ fn background_drag_motion(
     destination: (f64, f64),
     event_number: i64,
     last_self_input: &Mutex<Option<Instant>>,
-) -> Result<bool, ActionEffect> {
-    // AppKit can finish a background drag at its first tracked point without processing the
-    // remaining moves. Make that point the requested destination, never an intermediate one.
+) -> Result<DragMotionReport, ActionEffect> {
+    let from = pressed.at;
+    let (dx, dy) = (destination.0 - from.0, destination.1 - from.1);
+    let dist = dx.hypot(dy);
+    let mut saw_native_drag = false;
+
+    // AppKit views (including Finder) require a small breakout drag near `from` to initiate
+    // `NSDraggingSession`; jumping straight to a distant destination never starts the drag.
+    // Staying within `DRAG_HYSTERESIS_BREAKOUT_PT` keeps the breakout on the source item itself,
+    // so the first tracked point inside the drag session is always `destination`.
+    if dist >= DRAG_HYSTERESIS_BREAKOUT_PT + 2.0 {
+        let ratio = DRAG_HYSTERESIS_BREAKOUT_PT / dist;
+        move_drag(target, pressed, (from.0 + dx * ratio, from.1 + dy * ratio), event_number, last_self_input)?;
+        thread::sleep(DRAG_BREAKOUT_SETTLE);
+        saw_native_drag |= target_has_drag_image(target);
+    }
+
     move_drag(target, pressed, destination, event_number, last_self_input)?;
     thread::sleep(DRAG_PRE_RELEASE_PAUSE);
-    if !target_has_drag_image(target) {
-        return Ok(false);
+    let active_after_move = target_has_drag_image(target);
+    saw_native_drag |= active_after_move;
+    if active_after_move {
+        // Send one confirmation drag at `destination` while the native session is active so the
+        // drop target highlights cleanly before `LEFT_MOUSE_UP` finishes the drop.
+        move_drag(target, pressed, destination, event_number, last_self_input)?;
+        thread::sleep(DRAG_NATIVE_CONFIRM_PAUSE);
     }
-    hold_native_drop(target, pressed, destination, event_number, last_self_input).map(|ended| !ended)
+    Ok(DragMotionReport { saw_native_drag })
 }
 
 fn foreground_drag_motion(
@@ -335,18 +576,20 @@ fn foreground_drag_motion(
     destination: (f64, f64),
     event_number: i64,
     last_self_input: &Mutex<Option<Instant>>,
-) -> Result<(), ActionEffect> {
+) -> Result<DragMotionReport, ActionEffect> {
     let from = pressed.at;
     let (dx, dy) = (destination.0 - from.0, destination.1 - from.1);
     let dist = dx.hypot(dy);
     let duration_secs = drag_duration_secs(dist);
     let steps = ((duration_secs * 120.0).round() as usize).clamp(6, 24);
     let step_delay = Duration::from_secs_f64((duration_secs / steps as f64).min(0.012));
+    let mut saw_native_drag = false;
 
     if dist >= DRAG_HYSTERESIS_BREAKOUT_PT + 2.0 {
         let ratio = DRAG_HYSTERESIS_BREAKOUT_PT / dist;
         move_drag(target, pressed, (from.0 + dx * ratio, from.1 + dy * ratio), event_number, last_self_input)?;
-        thread::sleep(Duration::from_millis(12));
+        thread::sleep(DRAG_BREAKOUT_SETTLE);
+        saw_native_drag |= target_has_drag_image(target);
     }
 
     let start = pressed.at;
@@ -357,7 +600,13 @@ fn foreground_drag_motion(
         thread::sleep(step_delay);
     }
     thread::sleep(DRAG_PRE_RELEASE_PAUSE);
-    Ok(())
+    let active_after_move = target_has_drag_image(target);
+    saw_native_drag |= active_after_move;
+    if active_after_move {
+        move_drag(target, pressed, destination, event_number, last_self_input)?;
+        thread::sleep(DRAG_NATIVE_CONFIRM_PAUSE);
+    }
+    Ok(DragMotionReport { saw_native_drag })
 }
 
 #[cfg(test)]
@@ -387,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn background_drag_never_uses_an_intermediate_drop_point() {
+    fn background_drag_breaks_out_near_source_then_targets_destination_directly() {
         let fence = RevocationFence::new();
         let _scope = FenceScope::install(&fence);
         let target = MouseTarget {
@@ -397,15 +646,99 @@ mod tests {
             mode: DeliveryMode::Background,
         };
         drop(take_native_post_locations());
-        let mut pressed =
-            PressedButton::new(&target, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_MOUSE_BUTTON_LEFT, 7, (115.0, 55.0));
+        let from = (115.0, 55.0);
+        let mut pressed = PressedButton::new(&target, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_MOUSE_BUTTON_LEFT, 7, from);
         let endpoint = (280.0, 172.0);
         let last_input = Mutex::new(None);
-        assert!(matches!(background_drag_motion(&target, &mut pressed, endpoint, 7, &last_input), Ok(false)));
-        assert_eq!(take_native_post_locations(), vec![endpoint]);
+        let res = background_drag_motion(&target, &mut pressed, endpoint, 7, &last_input);
+        assert!(res.is_ok(), "background_drag_motion failed: {res:?}");
+        let locs = take_native_post_locations();
+        assert_eq!(locs.len(), 2, "expected breakout move near source then direct move to destination, got {locs:?}");
+        let breakout_dist = (locs[0].0 - from.0).hypot(locs[0].1 - from.1);
+        assert!(
+            (breakout_dist - super::DRAG_HYSTERESIS_BREAKOUT_PT).abs() < 0.5,
+            "first drag move must stay within breakout hysteresis near source (got {breakout_dist:.2} pt)"
+        );
+        assert_eq!(locs[1], endpoint, "second drag move must jump directly to destination");
         fence.revoke();
         drop(pressed);
         assert_eq!(take_native_post_locations(), vec![endpoint]);
+    }
+
+    #[test]
+    fn unconfirmed_or_failed_drag_is_never_reported_as_accepted_success() {
+        use super::{DragReadback, classify_drag_outcome};
+        use crate::receipt::{ActionEffect, RefusalCode};
+
+        let is_app_accepted = |eff: &ActionEffect| {
+            matches!(eff, ActionEffect::Confirmed { .. } | ActionEffect::Unverifiable { delivery_uncertain: false, .. })
+        };
+
+        let base = DragReadback {
+            mode: DeliveryMode::Background,
+            interrupted: None,
+            session_still_active: false,
+            saw_native_drag: false,
+            element_id: None,
+            had_element_before: false,
+            element_removed: false,
+            element_moved: false,
+            value_changed: None,
+        };
+
+        // No element readback -> delivery_uncertain: true (never accepted as success).
+        let unconfirmed = classify_drag_outcome(base.clone());
+        assert!(!is_app_accepted(&unconfirmed), "unconfirmed drag must not be accepted: {unconfirmed:?}");
+        assert!(matches!(unconfirmed, ActionEffect::Unverifiable { delivery_uncertain: true, .. }));
+
+        // Interrupted after mouse-down -> delivery_uncertain: true.
+        let interrupted = classify_drag_outcome(DragReadback {
+            interrupted: Some("covered_target".into()),
+            ..base.clone()
+        });
+        assert!(!is_app_accepted(&interrupted));
+        assert!(matches!(interrupted, ActionEffect::Unverifiable { delivery_uncertain: true, .. }));
+
+        // Active drag session at release -> delivery_uncertain: true.
+        let stuck = classify_drag_outcome(DragReadback { session_still_active: true, ..base.clone() });
+        assert!(!is_app_accepted(&stuck));
+        assert!(matches!(stuck, ActionEffect::Unverifiable { delivery_uncertain: true, .. }));
+
+        // Background element drag that neither started a native drag nor changed the element -> BackgroundUnavailable.
+        let bg_noop = classify_drag_outcome(DragReadback {
+            had_element_before: true,
+            element_id: Some(52),
+            ..base.clone()
+        });
+        assert_eq!(bg_noop.refusal_code(), Some(RefusalCode::BackgroundUnavailable));
+
+        // Native drag ran but source element stayed put (rejected drop / bounce-back) -> SuspectedNoop.
+        let bounced = classify_drag_outcome(DragReadback {
+            had_element_before: true,
+            element_id: Some(52),
+            saw_native_drag: true,
+            ..base.clone()
+        });
+        assert!(matches!(bounced, ActionEffect::SuspectedNoop { .. }));
+        assert!(!is_app_accepted(&bounced));
+
+        // Source element removed (e.g. file dropped into Inbox) -> Confirmed.
+        let moved_into_folder = classify_drag_outcome(DragReadback {
+            had_element_before: true,
+            element_id: Some(52),
+            saw_native_drag: true,
+            element_removed: true,
+            ..base.clone()
+        });
+        assert!(moved_into_folder.is_confirmed());
+
+        // Source element moved >= 4 pt -> Confirmed.
+        let relocated = classify_drag_outcome(DragReadback {
+            had_element_before: true,
+            element_moved: true,
+            ..base
+        });
+        assert!(relocated.is_confirmed());
     }
 
     #[test]

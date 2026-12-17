@@ -1276,7 +1276,7 @@ fn macos_virtual_keycode(key: &str) -> Option<u16> {
         "tab" => 48,
         "space" => 49,
         "`" => 50,
-        "backspace" => 51,
+        "backspace" | "delete" => 51,
         "escape" => 53,
         "f5" => 96,
         "f6" => 97,
@@ -1289,7 +1289,7 @@ fn macos_virtual_keycode(key: &str) -> Option<u16> {
         "f12" => 111,
         "home" => 115,
         "pageup" => 116,
-        "delete" => 117,
+        "forward_delete" => 117,
         "f4" => 118,
         "end" => 119,
         "f2" => 120,
@@ -1324,6 +1324,29 @@ mod tests {
         | K_CG_EVENT_FLAG_MASK_CONTROL
         | K_CG_EVENT_FLAG_MASK_ALTERNATE
         | K_CG_EVENT_FLAG_MASK_COMMAND;
+
+    #[test]
+    fn macos_delete_maps_to_backspace_and_forward_delete_only_when_explicit() -> Result<(), String> {
+        const SECONDARY_FN: u64 = 0x0080_0000;
+        assert_eq!(macos_virtual_keycode("delete"), Some(51), "macOS Delete key is Backspace (kVK_Delete = 51)");
+        assert_eq!(macos_virtual_keycode("backspace"), Some(51));
+        assert_eq!(
+            macos_virtual_keycode("forward_delete"),
+            Some(117),
+            "forward_delete must map to kVK_ForwardDelete (117)"
+        );
+        let (del_down, del_up) = build_keyboard_event_pair(51, 0, None).map_err(|e| format!("{e:?}"))?;
+        for ev in [&del_down, &del_up] {
+            // SAFETY: `ev` is a live owned CGEventRef.
+            assert_eq!(unsafe { CGEventGetFlags(ev.as_mut_ptr()) }, 0);
+        }
+        let (fwd_down, fwd_up) = build_keyboard_event_pair(117, 0, None).map_err(|e| format!("{e:?}"))?;
+        for ev in [&fwd_down, &fwd_up] {
+            // SAFETY: `ev` is a live owned CGEventRef.
+            assert_eq!(unsafe { CGEventGetFlags(ev.as_mut_ptr()) }, SECONDARY_FN);
+        }
+        Ok(())
+    }
 
     #[test]
     fn keyboard_events_unconditionally_stamp_zero_and_explicit_modifier_flags() -> Result<(), String> {

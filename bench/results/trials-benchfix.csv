@@ -1,0 +1,241 @@
+run,row,build,round,trial,fault,ok,act_ms,effect_ms,observe_ms,mode,receipt_effect,receipt_code,reason,detail,foreign_windows,invalid
+20261217T065346,click/safari-point,before,0,1,0,1,148.4,256.8,89.7,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,before,0,2,0,1,71.2,410.1,47.6,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,before,0,3,0,1,74.3,86.3,61.0,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,before,0,4,0,1,100.3,110.3,60.3,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,before,0,5,0,1,80.5,96.1,77.9,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,after,0,6,0,1,118.5,127.0,136.7,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,after,0,7,0,1,27.3,33.4,61.5,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,after,0,8,0,1,78.1,90.4,60.1,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,after,0,9,0,1,121.4,123.0,60.4,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,after,0,10,0,1,74.4,91.8,65.6,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,after,1,11,0,1,111.2,120.4,91.2,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,after,1,12,0,1,27.2,31.5,62.1,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,after,1,13,0,1,73.4,83.6,66.1,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,after,1,14,0,1,95.5,107.1,71.2,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,after,1,15,0,1,26.4,42.3,61.3,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,before,1,16,0,1,109.5,113.6,107.1,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,before,1,17,0,1,28.3,34.5,60.6,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,before,1,18,0,1,73.9,79.5,67.5,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,before,1,19,0,1,74.9,90.1,190.9,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,before,1,20,0,1,89.4,100.8,65.1,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,before,2,21,0,1,122.4,129.1,100.3,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,before,2,22,0,1,27.3,39.0,62.1,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,before,2,23,0,1,73.1,81.2,72.7,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,before,2,24,0,1,105.7,111.0,60.6,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,before,2,25,0,1,75.5,86.8,84.9,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,after,2,26,0,1,110.3,122.7,109.2,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,after,2,27,0,1,26.5,41.6,58.5,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,after,2,28,0,1,75.2,92.2,60.0,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,after,2,29,0,1,93.8,107.5,59.1,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,after,2,30,0,1,31.8,43.1,68.1,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,after,3,31,0,1,128.8,143.0,151.5,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,after,3,32,0,1,86.9,100.2,79.8,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,after,3,33,0,1,77.1,90.8,83.3,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,after,3,34,0,1,77.8,89.7,74.2,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,after,3,35,0,1,82.2,88.5,76.1,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,before,3,36,0,1,140.5,146.0,2142.5,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,before,3,37,0,1,28.9,45.2,59.1,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,before,3,38,0,1,83.6,92.0,73.7,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,before,3,39,0,1,104.0,109.4,57.7,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/safari-point,before,3,40,0,1,86.6,89.4,69.0,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,before,0,1,0,1,152.7,214.6,98.7,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,before,0,2,0,1,29.2,72.3,188.8,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,before,0,3,0,1,36.8,87.8,176.5,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,before,0,4,0,1,37.9,85.2,172.7,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,before,0,5,0,1,36.9,83.7,175.1,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,after,0,6,0,1,136.4,185.2,78.3,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,after,0,7,0,1,32.2,75.3,177.9,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,after,0,8,0,1,50.1,85.9,173.1,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,after,0,9,0,1,37.8,83.2,177.1,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,after,0,10,0,1,41.8,87.0,187.6,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,after,1,11,0,1,116.0,160.1,71.5,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,after,1,12,0,1,31.0,76.6,171.8,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,after,1,13,0,1,39.6,82.3,169.6,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,after,1,14,0,1,86.8,135.5,2743.2,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,after,1,15,0,1,39.3,88.9,180.8,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,before,1,16,0,1,132.8,179.4,76.1,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,before,1,17,0,1,44.9,93.0,174.4,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,before,1,18,0,1,46.0,98.3,173.1,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,before,1,19,0,1,32.8,82.5,189.3,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,before,1,20,0,1,46.0,91.6,81.5,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,before,2,21,0,1,157.9,202.7,76.5,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,before,2,22,0,1,30.8,76.5,75.1,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,before,2,23,0,1,41.1,94.7,92.2,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,before,2,24,0,1,35.2,80.6,175.9,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,before,2,25,0,1,31.1,76.8,173.9,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,after,2,26,0,1,133.0,180.2,70.9,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,after,2,27,0,1,34.4,84.6,171.8,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,after,2,28,0,1,45.8,90.0,170.2,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,after,2,29,0,1,41.0,88.9,172.5,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,after,2,30,0,1,32.4,74.5,35.0,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,after,3,31,0,1,121.5,182.7,67.4,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,after,3,32,0,1,31.3,82.5,177.1,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,after,3,33,0,1,33.0,76.9,175.2,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,after,3,34,0,1,87.1,140.5,3236.1,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,after,3,35,0,1,38.2,97.5,173.2,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,before,3,36,0,1,148.8,195.7,84.2,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,before,3,37,0,1,38.2,95.7,247.0,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,before,3,38,0,1,39.9,104.6,177.8,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,before,3,39,0,1,31.3,76.8,175.2,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,click/finder-element,before,3,40,0,1,31.3,89.6,174.7,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,before,0,1,0,1,88.6,98.7,105.5,background,unverifiable,,,shift+x,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,before,0,2,0,1,66.9,79.1,85.5,background,unverifiable,,,return,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,before,0,3,0,1,100.4,112.3,58.3,background,unverifiable,,,up,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,before,0,4,0,1,6.9,17.6,51.4,background,unverifiable,,,left,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,before,0,5,0,1,5.2,14.9,73.6,background,unverifiable,,,down,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,after,0,6,0,1,89.7,81.8,98.7,background,unverifiable,,,ctrl+k,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,after,0,7,0,1,26.7,17.2,51.9,background,unverifiable,,,alt+c,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,after,0,8,0,1,50.4,63.8,2732.0,background,unverifiable,,,space,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,after,0,9,0,1,49.4,54.6,196.7,background,unverifiable,,,delete,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,after,0,10,0,1,72.2,82.8,90.9,background,unverifiable,,,a,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,after,1,11,0,1,81.1,91.5,85.6,background,unverifiable,,,shift+x,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,after,1,12,0,1,10.4,27.0,53.9,background,unverifiable,,,return,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,after,1,13,0,1,45.6,57.3,74.1,background,unverifiable,,,up,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,after,1,14,0,1,5.4,12.8,54.7,background,unverifiable,,,left,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,after,1,15,0,1,9.6,24.1,61.7,background,unverifiable,,,down,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,before,1,16,0,1,95.2,87.5,79.5,background,unverifiable,,,ctrl+k,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,before,1,17,0,1,108.8,101.9,64.0,background,unverifiable,,,alt+c,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,before,1,18,0,1,76.0,87.1,58.6,background,unverifiable,,,space,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,before,1,19,0,0,80.9,,70.5,background,unverifiable,,"page keydowns [('Delete', ())] want ('Backspace', ())",delete,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,before,1,20,0,1,87.4,100.3,71.7,background,unverifiable,,,a,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,before,2,21,0,1,80.5,95.5,86.6,background,unverifiable,,,shift+x,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,before,2,22,0,1,49.1,61.5,2248.3,background,unverifiable,,,return,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,before,2,23,0,1,53.8,68.0,207.4,background,unverifiable,,,up,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,before,2,24,0,1,464.1,476.8,83.0,background,unverifiable,,,left,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,before,2,25,0,1,61.7,78.7,102.4,background,unverifiable,,,down,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,after,2,26,0,1,107.5,113.5,118.8,background,unverifiable,,,ctrl+k,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,after,2,27,0,1,103.4,97.7,48.4,background,unverifiable,,,alt+c,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,after,2,28,0,1,74.6,86.2,56.6,background,unverifiable,,,space,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,after,2,29,0,1,99.8,106.8,43.8,background,unverifiable,,,delete,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,after,2,30,0,1,8.4,21.1,46.7,background,unverifiable,,,a,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,after,3,31,0,1,96.8,109.9,85.6,background,unverifiable,,,shift+x,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,after,3,32,0,1,60.6,71.1,78.5,background,unverifiable,,,return,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,after,3,33,0,1,4.6,25.3,51.9,background,unverifiable,,,up,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,after,3,34,0,1,50.1,56.3,48.4,background,unverifiable,,,left,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,after,3,35,0,1,6.3,19.4,50.9,background,unverifiable,,,down,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,before,3,36,0,1,105.2,99.6,993.2,background,unverifiable,,,ctrl+k,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,before,3,37,0,1,102.7,98.9,46.0,background,unverifiable,,,alt+c,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,before,3,38,0,1,2.9,21.4,47.1,background,unverifiable,,,space,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,before,3,39,0,0,50.4,,55.5,background,unverifiable,,"page keydowns [('Delete', ())] want ('Backspace', ())",delete,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,key/safari,before,3,40,0,1,2.8,14.4,53.1,background,unverifiable,,,a,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,before,0,1,0,0,177.0,,80.7,background,unverifiable,,page drags [] want bx 207+-3,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,before,0,2,0,1,136.8,130.9,42.8,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,before,0,3,0,1,140.7,131.7,231.0,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,before,0,4,0,1,139.3,130.9,51.4,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,before,0,5,0,1,131.8,125.0,44.4,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,after,0,6,0,1,255.4,247.8,75.7,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,after,0,7,0,1,225.9,215.9,1997.4,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,after,0,8,0,1,181.9,171.1,47.4,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,after,0,9,0,1,169.7,163.3,43.0,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,after,0,10,0,1,169.5,162.7,45.7,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,after,1,11,0,1,256.6,251.6,82.7,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,after,1,12,0,1,172.5,165.2,44.5,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,after,1,13,0,1,178.6,169.3,53.5,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,after,1,14,0,1,177.1,168.4,54.1,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,after,1,15,0,1,166.6,158.3,37.9,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,before,1,16,0,0,188.2,,85.3,background,unverifiable,,page drags [] want bx 493+-3,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,before,1,17,0,1,134.9,134.6,805.2,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,before,1,18,0,1,157.2,150.4,65.5,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,before,1,19,0,1,149.2,137.1,137.6,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,before,1,20,0,1,150.8,146.5,61.0,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,before,2,21,0,0,182.8,,103.2,background,unverifiable,,page drags [] want bx 152+-3,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,before,2,22,0,1,136.9,128.8,53.5,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,before,2,23,0,1,141.0,132.0,53.3,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,before,2,24,0,1,156.5,144.8,91.7,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,before,2,25,0,1,136.0,132.9,50.5,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,after,2,26,0,1,286.5,281.1,121.7,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,after,2,27,0,1,202.8,195.5,1022.7,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,after,2,28,0,1,159.8,154.4,47.7,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,after,2,29,0,1,192.0,180.7,73.6,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,after,2,30,0,1,167.3,156.7,47.2,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,after,3,31,0,1,259.8,250.4,87.7,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,after,3,32,0,1,167.4,156.0,58.0,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,after,3,33,0,1,195.8,185.2,61.9,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,after,3,34,0,1,168.6,159.7,45.2,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,after,3,35,0,1,165.3,157.3,55.0,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,before,3,36,0,0,179.3,,99.4,background,unverifiable,,page drags [] want bx 289+-3,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,before,3,37,0,1,125.7,119.0,48.2,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,before,3,38,0,1,173.5,130.8,1160.6,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,before,3,39,0,1,169.2,133.6,61.5,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/safari,before,3,40,0,1,140.8,132.6,71.0,background,unverifiable,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,before,0,1,0,0,182.7,,62.6,background,unverifiable,,file05.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,before,0,2,0,0,158.3,,41.1,background,unverifiable,,file11.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,before,0,3,0,0,124.4,,41.9,background,unverifiable,,file07.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,before,0,4,0,0,126.0,,35.3,background,unverifiable,,file08.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,before,0,5,0,0,123.5,,33.2,background,unverifiable,,file02.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,after,0,6,0,1,328.2,328.3,68.3,background,confirmed,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,after,0,7,0,1,282.3,282.4,67.6,background,confirmed,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,after,0,8,0,1,564.4,564.5,29.2,background,suspected_noop,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,after,0,9,0,1,541.4,541.5,32.2,background,suspected_noop,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,after,0,10,0,1,585.2,585.3,36.5,background,suspected_noop,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,after,1,11,0,1,412.6,412.7,73.2,background,confirmed,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,after,1,12,0,1,573.2,573.2,355.6,background,suspected_noop,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,after,1,13,0,1,568.8,569.0,65.8,background,suspected_noop,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,after,1,14,0,1,629.6,629.7,43.7,background,suspected_noop,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,after,1,15,0,1,621.9,622.1,34.7,background,suspected_noop,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,before,1,16,0,0,186.6,,56.5,background,unverifiable,,file05.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,before,1,17,0,0,130.9,,34.1,background,unverifiable,,file01.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,before,1,18,0,0,127.6,,56.7,background,unverifiable,,file12.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,before,1,19,0,0,128.3,,34.4,background,unverifiable,,file08.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,before,1,20,0,0,130.4,,27.8,background,unverifiable,,file10.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,before,2,21,0,0,189.6,,68.9,background,unverifiable,,file07.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,before,2,22,0,0,136.7,,44.8,background,unverifiable,,file08.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,before,2,23,0,0,137.7,,26.4,background,unverifiable,,file04.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,before,2,24,0,0,119.6,,31.6,background,unverifiable,,file09.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,before,2,25,0,0,137.2,,29.9,background,unverifiable,,file07.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,after,2,26,0,1,331.8,332.0,70.4,background,confirmed,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,after,2,27,0,1,558.6,558.7,41.5,background,suspected_noop,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,after,2,28,0,1,573.5,573.6,28.0,background,suspected_noop,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,after,2,29,0,1,542.1,542.1,59.4,background,suspected_noop,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,after,2,30,0,1,296.9,296.9,80.4,background,confirmed,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,after,3,31,0,1,295.0,295.1,80.2,background,confirmed,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,after,3,32,0,0,2238.3,,29.3,fallback_foreground,suspected_noop,,file04.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,after,3,33,0,1,290.9,291.0,34.1,background,confirmed,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,after,3,34,0,1,2093.7,2093.8,35.0,fallback_foreground,confirmed,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,after,3,35,0,1,302.6,302.7,33.6,background,confirmed,,,,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,before,3,36,0,0,173.1,,58.9,background,unverifiable,,file06.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,before,3,37,0,0,125.9,,29.1,background,unverifiable,,file10.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,before,3,38,0,0,127.7,,24.9,background,unverifiable,,file01.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,before,3,39,0,0,131.1,,25.7,background,unverifiable,,file12.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-bg,before,3,40,0,0,128.1,,24.5,background,unverifiable,,file10.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,before,0,1,0,0,1282.3,,104.7,foreground,refused,user_active,file10.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,before,0,2,0,0,1154.9,,34.0,foreground,refused,user_active,file09.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,before,0,3,0,0,1222.0,,69.4,foreground,refused,user_active,file07.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,before,0,4,0,0,1321.4,,40.3,foreground,refused,user_active,file01.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,before,0,5,0,0,1557.4,,30.6,foreground,unverifiable,,file06.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,after,0,6,0,0,1277.7,,58.8,foreground,refused,user_active,file10.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,after,0,7,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,after,0,8,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,after,0,9,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,after,0,10,0,0,1273.9,,37.4,foreground,refused,user_active,file10.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,after,1,11,0,1,1755.9,1756.0,65.4,foreground,confirmed,,,,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,after,1,12,0,0,1285.1,,37.8,foreground,refused,user_active,file06.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,after,1,13,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,after,1,14,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,after,1,15,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,before,1,16,0,1,1557.3,1579.5,71.9,foreground,unverifiable,,,,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,before,1,17,0,0,1298.8,,34.5,foreground,refused,user_active,file06.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,before,1,18,0,0,1235.8,,39.1,foreground,refused,user_active,file08.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,before,1,19,0,0,1257.0,,35.9,foreground,refused,user_active,file10.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,before,1,20,0,0,1310.1,,34.0,foreground,refused,user_active,file02.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,before,2,21,0,0,1289.3,,58.4,foreground,refused,user_active,file09.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,before,2,22,0,0,1111.5,,39.7,foreground,refused,user_active,file02.txt not in Inbox after 3 s; Inbox=['.DS_Store'],,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,before,2,23,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,before,2,24,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,before,2,25,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,after,2,26,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,after,2,27,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,after,2,28,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,after,2,29,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,after,2,30,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,after,3,31,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,after,3,32,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,after,3,33,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,after,3,34,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,after,3,35,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,before,3,36,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,before,3,37,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,before,3,38,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,before,3,39,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
+20261217T065346,drag/finder-fg,before,3,40,0,0,,,,,,,"harness/driver error: foreground: {'code': 'user_active', 'message': 'wait for typing to stop before taking foreground control', 'refusal': 'user_active'}",,Safari:file06.txt;Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0

@@ -235,13 +235,13 @@ pub(crate) fn refused_windows_chord(raw: &str, mode: DeliveryMode) -> Option<Str
     let has = |modifier| mods.split('+').any(|m| m == modifier);
     if has("cmd")
         || (has("alt") && matches!(key, "tab" | "escape" | "space" | "f4"))
-        || (has("ctrl") && (key == "escape" || (has("alt") && key == "delete")))
+        || (has("ctrl") && (key == "escape" || (has("alt") && matches!(key, "delete" | "forward_delete"))))
     {
         return Some("Windows system, shell, and session shortcuts are refused".into());
     }
     if mode == DeliveryMode::Background
         && ((has("ctrl") && matches!(key, "c" | "x" | "v" | "insert"))
-            || (has("shift") && matches!(key, "insert" | "delete")))
+            || (has("shift") && matches!(key, "insert" | "delete" | "forward_delete")))
     {
         return Some("Windows clipboard shortcuts are refused in background mode".into());
     }
@@ -272,7 +272,7 @@ pub(crate) fn chord_to_vk(raw: &str) -> Result<Vec<u16>, String> {
                 "right" => 0x27,
                 "down" => 0x28,
                 "insert" => 0x2d,
-                "delete" => 0x2e,
+                "delete" | "forward_delete" => 0x2e,
                 ";" => 0xba,
                 "=" => 0xbb,
                 "," => 0xbc,
@@ -319,7 +319,7 @@ pub(crate) fn background_key_spec(raw: &str) -> Option<BackgroundKeySpec> {
         "escape" => BackgroundKeySpec { vk: 0x1b, extended: false },
         "space" => BackgroundKeySpec { vk: 0x20, extended: false },
         "backspace" => BackgroundKeySpec { vk: 0x08, extended: false },
-        "delete" => BackgroundKeySpec { vk: 0x2e, extended: true },
+        "delete" | "forward_delete" => BackgroundKeySpec { vk: 0x2e, extended: true },
         "left" => BackgroundKeySpec { vk: 0x25, extended: true },
         "up" => BackgroundKeySpec { vk: 0x26, extended: true },
         "right" => BackgroundKeySpec { vk: 0x27, extended: true },

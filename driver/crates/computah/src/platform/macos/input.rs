@@ -206,6 +206,20 @@ fn verify_mouse_event_target(target: &MouseTarget, event_type: u32, pt: (f64, f6
                 "background window-relative coordinate routing SPI unavailable; refusing silent focus steal",
             ));
         }
+    } else if event_type == K_CG_EVENT_LEFT_MOUSE_DRAGGED {
+        // `perform_drag` verifies both `from` and `to` with full z-order/frontmost checks before
+        // `LEFT_MOUSE_DOWN`. Mid-drag steps check only that the leased app stayed frontmost so we
+        // never stall 60+ ms per step or call `AXRaise`/`activate` inside an active drag session.
+        let front_pid = frontmost_application_pid();
+        if front_pid != Some(target.pid) {
+            return Err(ActionEffect::refused(
+                RefusalCode::CoveredTarget,
+                format!(
+                    "leased app pid {} lost frontmost mid-drag (frontmost={front_pid:?}); stopping drag",
+                    target.pid
+                ),
+            ));
+        }
     } else if !is_mouse_up(event_type) {
         // Once MOUSE_DOWN passed foreground verification and was delivered, its paired MOUSE_UP
         // must release immediately without re-running activation/z-order retries (e.g. if
@@ -957,7 +971,14 @@ pub(super) fn dispatch_action(
             let from = avoid_display_hot_corner(from, win_bounds, mode, false);
             let to = avoid_display_hot_corner(to, win_bounds, mode, false);
             let _z_guard = _scope.as_ref().and_then(BackgroundFocusScope::start_popup_z_order_guard);
-            perform_drag(&MouseTarget { pid, window_id, win_bounds, mode }, from, to, last_self_input)
+            perform_drag(
+                &MouseTarget { pid, window_id, win_bounds, mode },
+                from,
+                to,
+                last_self_input,
+                make_key,
+                ax_element.zip(ctx.resolved_element),
+            )
         }
         ActionKind::WindowOp { operation } => perform_window_op(pid, window_id, operation),
     }
@@ -2053,6 +2074,22 @@ mod tests {
         assert_eq!(res.err().and_then(|e| e.refusal_code()), Some(RefusalCode::LeaseRevoked));
         drop(pressed);
         assert_eq!(posts(), before + 1, "the raw mouse-up for an issued press is never fenced");
+    }
+
+    #[test]
+    fn foreground_drag_step_fails_fast_without_activation_stall_when_not_frontmost() {
+        let t = target(DeliveryMode::Foreground);
+        // Warm AppKit once before measuring steady-state mid-drag frontmost check latency.
+        let _ = super::frontmost_application_pid();
+        let start = std::time::Instant::now();
+        let res = super::verify_mouse_event_target(&t, super::K_CG_EVENT_LEFT_MOUSE_DRAGGED, (20.0, 20.0));
+        let elapsed = start.elapsed();
+        assert_eq!(res.err().and_then(|e| e.refusal_code()), Some(RefusalCode::CoveredTarget));
+        assert!(
+            elapsed < std::time::Duration::from_millis(50),
+            "mid-drag check must not enter activation/AXRaise retry loop; took {}ms",
+            elapsed.as_millis()
+        );
     }
 
     #[test]

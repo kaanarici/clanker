@@ -275,10 +275,81 @@ def t_drag_safari(S, pg, i, rng, fault):
                 effect_ms=eff, obs_ms=obs_ms, mode=mode, receipt=r)
 
 
+FINDER_ITEMS = ["Inbox"] + [f"file{k:02d}.txt" for k in range(1, 13)]
+FINDER_SLOTS = {nm: (66 + (idx % 5) * 112, 46 + (idx // 5) * 112) for idx, nm in enumerate(FINDER_ITEMS)}
+
+
+def _unstick_finder_drag():
+    """If an unfixed build (e.g. main) left Finder wedged in a modal CoreDrag session, release it cleanly."""
+    from lib import _cg, _cf
+    import ctypes
+    _cg.CGEventCreateMouseEvent.restype = ctypes.c_void_p
+    _cg.CGEventCreateMouseEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_double * 2, ctypes.c_uint32]
+    # Actually use a tiny Swift/osascript-free CGEventPost via lib's cursor() + CGEventCreateKeyboardEvent
+    _cg.CGEventCreateKeyboardEvent.restype = ctypes.c_void_p
+    _cg.CGEventCreateKeyboardEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool]
+    _cg.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+    for down in (True, False):
+        ev = _cg.CGEventCreateKeyboardEvent(None, 53, down)
+        if ev:
+            _cg.CGEventPost(0, ev)
+            _cf.CFRelease(ev)
+    time.sleep(0.3)
+
+
+def reset_finder_grid():
+    """Ensure Finder shows FINDER_DIR on a static 5x3 grid (`not arranged`, zero reflow)."""
+    wins = ax("wins", PIDS["finder"])
+    if not any(w["title"] == WIN["finder"] for w in wins):
+        if any(w["title"] == "Inbox" for w in wins):
+            ax("close", PIDS["finder"], "Inbox")
+            time.sleep(0.2)
+        subprocess.run(["/usr/bin/open", "-g", FINDER_DIR], timeout=5)
+        time.sleep(0.6)
+        if not any(w["title"] == WIN["finder"] for w in ax("wins", PIDS["finder"])):
+            _unstick_finder_drag()
+            subprocess.run(["/usr/bin/open", "-g", FINDER_DIR], timeout=5)
+            time.sleep(0.6)
+        place("finder")
+    try:
+        osa('''tell application "Finder"
+            set w to window "finder"
+            set current view of w to icon view
+            set arrangement of icon view options of w to not arranged
+            set names to {"Inbox", "file01.txt", "file02.txt", "file03.txt", "file04.txt", "file05.txt", "file06.txt", "file07.txt", "file08.txt", "file09.txt", "file10.txt", "file11.txt", "file12.txt"}
+            repeat with idx from 1 to count of names
+                set nm to item idx of names
+                if exists item nm of w then
+                    set col to (idx - 1) mod 5
+                    set rw to (idx - 1) div 5
+                    set position of item nm of w to {66 + col * 112, 46 + rw * 112}
+                end if
+            end repeat
+        end tell''', timeout=6)
+    except Exception:
+        _unstick_finder_drag()
+
+
 def finder_drag(S, i, rng, fault, mode):
+    restored = []
     for f in os.listdir(f"{FINDER_DIR}/Inbox"):
+        if f.startswith("."):
+            continue
         shutil.move(f"{FINDER_DIR}/Inbox/{f}", f"{FINDER_DIR}/{f}")
-    time.sleep(0.6)  # let Finder show the restored files
+        restored.append(f)
+    if restored:
+        time.sleep(0.5)  # let Finder show the restored files
+        # Return each restored file to its dedicated grid slot so Finder never stacks it on a neighbor.
+        lines = "\n".join(
+            f'if exists item "{f}" of w then set position of item "{f}" of w to {{{FINDER_SLOTS[f][0]}, {FINDER_SLOTS[f][1]}}}'
+            for f in restored if f in FINDER_SLOTS
+        )
+        if lines:
+            try:
+                osa(f'tell application "Finder"\nset w to window "finder"\n{lines}\nend tell', timeout=5)
+            except Exception:
+                pass
+        time.sleep(0.25)
     want = f"file{rng.randrange(1, 13):02d}.txt"
     o, obs_ms = S.observe()
     dest = element(o, "file01.txt" if want != "file01.txt" else "file02.txt") if fault else element(o, "Inbox")
@@ -375,11 +446,13 @@ ROWS = {
 }
 
 
-def setup():
-    PIDS.update(safari=pid_of("Safari"), textedit=pid_of("TextEdit"), finder=pid_of("Finder"))
-    if not [x for x in ax("wins", PIDS["textedit"]) if x["title"] == WIN["textedit"] and not x["fullscreen"]]:
+def setup(apps):
+    for a in apps:
+        name = {"safari": "Safari", "textedit": "TextEdit", "finder": "Finder"}[a]
+        PIDS[a] = pid_of(name)
+    if "textedit" in apps and not [x for x in ax("wins", PIDS["textedit"]) if x["title"] == WIN["textedit"] and not x["fullscreen"]]:
         set_fullscreen(False)
-    for a in ("safari", "textedit", "finder"):
+    for a in apps:
         place(a)
 
 
@@ -412,10 +485,13 @@ def main():
     ap.add_argument("--seed", type=int, default=17)
     a = ap.parse_args()
     rng = random.Random(a.seed)
-    setup()
+    rows = a.rows.split(",")
+    apps = list(dict.fromkeys([ROWS[r][0] for r in rows] + (["textedit"] if "switch/space" in rows else [])))
+    setup(apps)
     front0 = ax("front")
-    pg = Page()
-    pg.command("state")
+    pg = Page() if "safari" in apps else None
+    if pg is not None:
+        pg.command("state")
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
     new = not os.path.exists(a.out)
     f = open(a.out, "a", newline="")
@@ -427,14 +503,24 @@ def main():
     run = time.strftime("%Y%m%dT%H%M%S")
     builds = a.builds.split(",")
     try:
-        for row in a.rows.split(","):
+        for row in rows:
             app, fn, Sess = ROWS[row]
             if row == "switch/space":
                 set_fullscreen(True)
+            if row.startswith("drag/finder"):
+                for fn_name in os.listdir(f"{FINDER_DIR}/Inbox"):
+                    if not fn_name.startswith("."):
+                        shutil.move(f"{FINDER_DIR}/Inbox/{fn_name}", f"{FINDER_DIR}/{fn_name}")
+                time.sleep(0.5)
+                reset_finder_grid()
+                time.sleep(0.3)
             n = 0
             for rd in range(a.rounds):
                 order = builds if rd % 2 == 0 else builds[::-1]
                 for b in order:
+                    if row.startswith("drag/finder"):
+                        reset_finder_grid()
+                        time.sleep(0.2)
                     S = Sess(b, app)
                     try:
                         for k in range(a.per):
@@ -460,7 +546,7 @@ def main():
                 set_fullscreen(False)
     finally:
         f.close()
-        if not [x for x in ax("wins", PIDS["textedit"]) if x["title"] == WIN["textedit"] and not x["fullscreen"]]:
+        if "textedit" in apps and not [x for x in ax("wins", PIDS["textedit"]) if x["title"] == WIN["textedit"] and not x["fullscreen"]]:
             set_fullscreen(False)
         ax("activate", front0["pid"])
 

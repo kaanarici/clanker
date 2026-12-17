@@ -1222,7 +1222,7 @@ fn map_special_virtual_key(vk: i64) -> Option<&'static str> {
         0x35 => "escape",
         0x73 => "home",
         0x74 => "pageup",
-        0x75 => "delete",
+        0x75 => "forward_delete",
         0x77 => "end",
         0x79 => "pagedown",
         0x7A => "f1",
@@ -1250,7 +1250,7 @@ fn map_special_menu_glyph(glyph: i64) -> Option<&'static str> {
         0x02 | 0x03 => "tab",
         0x04 | 0x0B..=0x0D => "return",
         0x09 => "space",
-        0x0A => "delete",
+        0x0A => "forward_delete",
         0x17 => "backspace",
         0x1B => "escape",
         0x62 => "pageup",
@@ -1412,7 +1412,8 @@ pub(super) fn menu_item_matches_shortcut(
     }
     let raw = select_menu_shortcut("AXMenuItem", cmd_char, cmd_mods, cmd_vk, cmd_glyph)?;
     let norm = normalize_key_chord(&raw).ok()?;
-    (norm == target_normalized).then_some(raw)
+    let canon = |s: &str| s.strip_suffix("+delete").map_or_else(|| if s == "delete" { "backspace".to_string() } else { s.to_string() }, |p| format!("{p}+backspace"));
+    (canon(&norm) == canon(target_normalized)).then_some(raw)
 }
 
 /// Walk `pid`'s native `AXMenuBar` in menu-bar DFS order (App -> File -> Edit -> View -> ...,

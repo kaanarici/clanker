@@ -348,6 +348,7 @@ pub fn is_windows_background_postable_key(raw: &str) -> bool {
             | "space"
             | "backspace"
             | "delete"
+            | "forward_delete"
             | "left"
             | "right"
             | "up"

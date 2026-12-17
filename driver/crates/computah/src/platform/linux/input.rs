@@ -164,7 +164,7 @@ pub fn key_keysym(key: &str) -> Option<u64> {
         "escape" => 0xff1b,
         "space" => 0x20,
         "backspace" => 0xff08,
-        "delete" => 0xffff,
+        "delete" | "forward_delete" => 0xffff,
         "left" => 0xff51,
         "up" => 0xff52,
         "right" => 0xff53,

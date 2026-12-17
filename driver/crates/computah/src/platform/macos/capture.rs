@@ -529,6 +529,9 @@ pub(super) enum SystemBackdropKind {
     /// `WindowManager`: click-through everywhere except where an actual visible banner/control
     /// intercepts global AX hit-testing.
     TransparentOverlay,
+    /// Non-blocked floating overlay (`layer > 0`, e.g. click-through HUD) skipped ONLY when
+    /// global AX hit-testing affirmatively resolves to the leased target PID.
+    ClickThroughFloatingOverlay,
 }
 
 #[derive(Default)]
@@ -587,12 +590,19 @@ fn hit_window_at_point(x: f64, y: f64, below_backdrop: Option<&mut BackdropSlot>
             };
             if below_backdrop.is_some()
                 && let Some(kind) = classify_display_sized_system_backdrop(pid, layer, bounds, (x, y))
+                    .or_else(|| (layer > 0 && !is_blocked_overlay_pid(pid)).then_some(SystemBackdropKind::ClickThroughFloatingOverlay))
             {
                 backdrop.get_or_insert((pid, wid));
-                // Upgrade to the stricter `TransparentOverlay` check if any skipped backdrop is one.
-                if kind == SystemBackdropKind::TransparentOverlay || backdrop_kind.is_none() {
-                    backdrop_kind = Some(kind);
-                }
+                // Upgrade to the strictest backdrop check if multiple overlays stack.
+                backdrop_kind = Some(match (backdrop_kind, kind) {
+                    (Some(SystemBackdropKind::ClickThroughFloatingOverlay), _)
+                    | (_, SystemBackdropKind::ClickThroughFloatingOverlay) => {
+                        SystemBackdropKind::ClickThroughFloatingOverlay
+                    }
+                    (Some(SystemBackdropKind::TransparentOverlay), _)
+                    | (_, SystemBackdropKind::TransparentOverlay) => SystemBackdropKind::TransparentOverlay,
+                    _ => SystemBackdropKind::Dock,
+                });
                 continue;
             }
             if let Some(top_backdrop) = backdrop {
@@ -637,6 +647,22 @@ fn is_cursor_window(layer: i64, owner_name: Option<&str>, owner_path: impl FnOnc
 fn own_exe_path() -> Option<&'static str> {
     static OWN: OnceLock<Option<String>> = OnceLock::new();
     OWN.get_or_init(|| process_path(std::process::id())).as_deref()
+}
+
+fn is_blocked_overlay_pid(pid: u32) -> bool {
+    let Some(path) = process_path(pid) else {
+        return true;
+    };
+    if let Some(bundle_root) = super::cf_helpers::bundle_root_from_exec(&path)
+        && let Some(bundle_id) = super::cf_helpers::bundle_identifier_for_path(&bundle_root)
+        && crate::policy::blocked_app_reason(&bundle_id).is_some()
+    {
+        return true;
+    }
+    std::path::Path::new(&path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| crate::policy::blocked_app_reason(name).is_some())
 }
 
 fn classify_system_backdrop_path(path: &str) -> Option<SystemBackdropKind> {
@@ -764,57 +790,34 @@ fn capture_window_impl(
             Ok(()) => DriverError::refused(RefusalCode::PermissionDenied, what.to_string()),
         }
     };
-    let skylight = || capture_via_skylight(pid, wid_u32, bounds_before).map(|img| (img, "skylight"));
-    let sck = || {
-        capture_via_screencapturekit(pid, wid_u32, before.on_screen, bounds_before, max_side)
-            .map(|img| (img, "screencapturekit"))
-    };
-    let cg = || capture_via_cg_window_list(wid_u32).map(|img| (img, "cg_window_list"));
+    let skylight = || capture_via_skylight(pid, wid_u32, bounds_before);
+    let sck = || capture_via_screencapturekit(pid, wid_u32, before.on_screen, bounds_before, max_side);
+    let cg = || capture_via_cg_window_list(wid_u32);
 
     let (cg_image, backend_name) = {
         let _capture_lock = CaptureLock::acquire();
         match preference {
-            CaptureBackendPreference::SkyLightOnly => {
-                skylight().ok_or_else(|| fail("SkyLight hardware window capture unavailable"))?
-            }
-            CaptureBackendPreference::ScreenCaptureKitOnly => {
-                sck().ok_or_else(|| fail("ScreenCaptureKit window capture failed"))?
-            }
-            CaptureBackendPreference::CgWindowListOnly => {
-                cg().ok_or_else(|| fail("CGWindowListCreateImage capture unavailable or blank"))?
-            }
-            CaptureBackendPreference::Auto => match skylight() {
-                Some(found) => found,
-                None => {
-                    // Never fall back if window ownership or bounds changed.
-                    verify_window_unchanged(pid, window_id, bounds_before)?;
-                    if running_inside_app_bundle() {
-                        match sck() {
-                            Some(found) => found,
-                            None => {
-                                verify_window_unchanged(pid, window_id, bounds_before)?;
-                                cg().ok_or_else(|| {
-                                    fail(
-                                        "window capture failed (grant Screen Recording permission or verify window backing store)",
-                                    )
-                                })?
-                            }
-                        }
-                    } else {
-                        // Bare (non-.app) CLI binaries on macOS 15+ hit an infinite ReplayKit
-                        // `RPDaemonProxy issueSandboxExtensionForMainBundleRead` reconnect storm if
-                        // ScreenCaptureKit initializes in-process inside a long-lived daemon. Use
-                        // Apple's signed `/usr/sbin/screencapture -x -o -l <wid>` subprocess instead.
-                        capture_via_screencapture_cli(wid_u32)
-                            .map(|img| (img, "screencapture_cli"))
-                            .ok_or_else(|| {
-                                fail(
-                                    "window capture failed (grant Screen Recording permission or verify window backing store)",
-                                )
-                            })?
-                    }
-                }
-            },
+            CaptureBackendPreference::SkyLightOnly => skylight()
+                .map(|img| (img, "skylight"))
+                .ok_or_else(|| fail("SkyLight hardware window capture unavailable"))?,
+            CaptureBackendPreference::ScreenCaptureKitOnly => sck()
+                .map(|img| (img, "screencapturekit"))
+                .ok_or_else(|| fail("ScreenCaptureKit window capture failed"))?,
+            CaptureBackendPreference::CgWindowListOnly => cg()
+                .map(|img| (img, "cg_window_list"))
+                .ok_or_else(|| fail("CGWindowListCreateImage capture unavailable or blank"))?,
+            CaptureBackendPreference::Auto => capture_auto_with(
+                running_inside_app_bundle(),
+                || verify_window_unchanged(pid, window_id, bounds_before),
+                skylight,
+                sck,
+                || capture_via_screencapture_cli(wid_u32),
+                cg,
+                || thread::sleep(Duration::from_millis(150)),
+            )?
+            .ok_or_else(|| {
+                fail("window capture failed (grant Screen Recording permission or verify window backing store)")
+            })?,
         }
     };
 
@@ -914,6 +917,43 @@ fn capture_window_impl(
     ))
 }
 
+fn capture_auto_with<T>(
+    in_app_bundle: bool,
+    mut verify: impl FnMut() -> Result<(), DriverError>,
+    mut skylight: impl FnMut() -> Option<T>,
+    mut sck: impl FnMut() -> Option<T>,
+    mut screencapture_cli: impl FnMut() -> Option<T>,
+    mut cg: impl FnMut() -> Option<T>,
+    mut on_retry_sleep: impl FnMut(),
+) -> Result<Option<(T, &'static str)>, DriverError> {
+    if let Some(img) = skylight() {
+        return Ok(Some((img, "skylight")));
+    }
+    verify()?;
+    if in_app_bundle {
+        if let Some(img) = sck() {
+            return Ok(Some((img, "screencapturekit")));
+        }
+        verify()?;
+        return Ok(cg().map(|img| (img, "cg_window_list")));
+    }
+    // Bare (non-.app) CLI binaries on macOS 15+ hit an infinite ReplayKit reconnect storm if
+    // ScreenCaptureKit initializes in-process inside a long-lived daemon. Use Apple's signed
+    // `/usr/sbin/screencapture` subprocess, then `CGWindowListCreateImage`, then one post-settle
+    // CLI retry to ride out transient `replayd` XPC stalls.
+    if let Some(img) = screencapture_cli() {
+        return Ok(Some((img, "screencapture_cli")));
+    }
+    verify()?;
+    if let Some(img) = cg() {
+        return Ok(Some((img, "cg_window_list")));
+    }
+    verify()?;
+    on_retry_sleep();
+    verify()?;
+    Ok(screencapture_cli().map(|img| (img, "screencapture_cli")))
+}
+
 fn verify_window_unchanged(pid: u32, window_id: u64, bounds_before: Rect) -> Result<(), DriverError> {
     let after = find_nonnegative_layer_window_by_id(pid, window_id)?.ok_or_else(|| {
         DriverError::refused(RefusalCode::WindowMoved, "window disappeared or changed owner during capture")
@@ -975,6 +1015,23 @@ fn capture_via_skylight(pid: u32, wid: u32, bounds: Rect) -> Option<CfRef> {
         }
     }
     let bounds_by_id: HashMap<u32, Rect> = above.iter().map(|r| (r.window_id, r.bounds)).collect();
+    if let Some(img) = capture_via_skylight_ids(cid_fn, cap_fn, wid, bounds, &ids, &bounds_by_id) {
+        return Some(img);
+    }
+    if ids.len() > 1 && !SKYLIGHT_STALLED.load(Ordering::Acquire) {
+        return capture_via_skylight_ids(cid_fn, cap_fn, wid, bounds, &[wid], &bounds_by_id);
+    }
+    None
+}
+
+fn capture_via_skylight_ids(
+    cid_fn: unsafe extern "C" fn() -> u32,
+    cap_fn: unsafe extern "C" fn(u32, *const u32, i32, u32, CGRect) -> *const std::ffi::c_void,
+    wid: u32,
+    bounds: Rect,
+    ids: &[u32],
+    bounds_by_id: &HashMap<u32, Rect>,
+) -> Option<CfRef> {
     let count = i32::try_from(ids.len()).ok()?;
 
     // Run `SLSHWCaptureWindowListInRect` with a bounded 1.5 s timeout so a SkyLight WindowServer
@@ -982,7 +1039,7 @@ fn capture_via_skylight(pid: u32, wid: u32, bounds: Rect) -> Option<CfRef> {
     if SKYLIGHT_STALLED.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return None;
     }
-    let ids_for_thread = ids.clone();
+    let ids_for_thread = ids.to_vec();
     let rect_for_thread = CGRect::from_rect(bounds);
     let (tx, rx) = mpsc::sync_channel::<usize>(1);
     if thread::Builder::new()
@@ -1138,7 +1195,7 @@ pub fn skylight_image_matches(img_w: f64, img_h: f64, bounds: Rect) -> bool {
         && img_w >= SKYLIGHT_MIN_WIDTH_RATIO * bounds.width
 }
 
-const SCREENCAPTURE_CLI_TIMEOUT: Duration = Duration::from_millis(2_500);
+const SCREENCAPTURE_CLI_TIMEOUT: Duration = Duration::from_millis(4_500);
 static SCREENCAPTURE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// True when the current executable lives inside a macOS `.app` bundle (`.app/Contents/MacOS/`).
@@ -1383,6 +1440,80 @@ fn parse_bounds_dict(dict: CFTypeRef) -> Option<Rect> {
 mod tests {
     use super::{SystemBackdropKind, classify_system_backdrop_path, overlay_cg_draw_rect};
     use crate::protocol::Rect;
+
+    #[test]
+    fn cli_auto_capture_falls_back_to_cg_and_retries_cli_while_propagating_window_moved() {
+        use std::cell::Cell;
+        use super::capture_auto_with;
+        use crate::driver::DriverError;
+        use crate::receipt::RefusalCode;
+
+        // 1. CLI fallback tries CGWindowList when first screencapture CLI fails.
+        let cli_calls = Cell::new(0);
+        let cg_calls = Cell::new(0);
+        let res = capture_auto_with(
+            false,
+            || Ok(()),
+            || None,
+            || panic!("SCK must not run outside .app bundle"),
+            || {
+                cli_calls.set(cli_calls.get() + 1);
+                None
+            },
+            || {
+                cg_calls.set(cg_calls.get() + 1);
+                Some("cg-frame")
+            },
+            || {},
+        );
+        assert_eq!(res.ok().flatten(), Some(("cg-frame", "cg_window_list")));
+        assert_eq!((cli_calls.get(), cg_calls.get()), (1, 1));
+
+        // 2. When both first CLI and CG fail transiently, one bounded CLI retry recovers after settle.
+        let cli_calls = Cell::new(0);
+        let slept = Cell::new(0);
+        let res = capture_auto_with(
+            false,
+            || Ok(()),
+            || None,
+            || None,
+            || {
+                let n = cli_calls.get() + 1;
+                cli_calls.set(n);
+                (n == 2).then_some("cli-retry-frame")
+            },
+            || None,
+            || slept.set(slept.get() + 1),
+        );
+        assert_eq!(res.ok().flatten(), Some(("cli-retry-frame", "screencapture_cli")));
+        assert_eq!((cli_calls.get(), slept.get()), (2, 1));
+
+        // 3. WindowMoved stops all fallbacks immediately without retrying.
+        let verify_calls = Cell::new(0);
+        let cli_calls = Cell::new(0);
+        let res = capture_auto_with::<&str>(
+            false,
+            || {
+                let n = verify_calls.get() + 1;
+                verify_calls.set(n);
+                if n == 2 {
+                    Err(DriverError::refused(RefusalCode::WindowMoved, "moved"))
+                } else {
+                    Ok(())
+                }
+            },
+            || None,
+            || None,
+            || {
+                cli_calls.set(cli_calls.get() + 1);
+                None
+            },
+            || panic!("must not fall back to CG after WindowMoved"),
+            || panic!("must not sleep after WindowMoved"),
+        );
+        assert_eq!(res.err().and_then(|e| e.refusal), Some(RefusalCode::WindowMoved));
+        assert_eq!(cli_calls.get(), 1);
+    }
 
     #[test]
     fn hit_test_looks_through_pointer_and_agent_cursor_windows_only() {

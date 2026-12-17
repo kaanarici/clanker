@@ -240,6 +240,9 @@ pub(super) fn ensure_foreground_mouse_target(pid: u32, window_id: u64, pt: (f64,
             return true;
         }
         let above = u32::try_from(window_id).ok().map(query_above_window_records).unwrap_or_default();
+        if is_same_pid_foreground_target(pid, window_id, top, &above, &[]) {
+            return true;
+        }
         let sheets = attached_sheet_window_ids(pid, window_id);
         is_same_pid_foreground_target(pid, window_id, top, &above, &sheets)
             || super::popup_host::popup_host_window(pid, top_wid, Instant::now() + super::popup_host::PROBE_BUDGET)
@@ -247,10 +250,14 @@ pub(super) fn ensure_foreground_mouse_target(pid: u32, window_id: u64, pt: (f64,
     };
     let current_hit = || {
         let (top, below_backdrop, backdrop_kind) = foreground_window_hits(pt.0, pt.1);
+        if target_hit(top) {
+            return top;
+        }
         // WindowServer can place display-sized click-through system backdrops (Dock,
-        // NotificationCenter, ControlCenter, WindowManager) above uncovered apps. Skip them only
-        // when the window immediately underneath is our target and global AX hit-testing confirms
-        // no real foreground UI (such as a visible notification banner) covers `pt`.
+        // NotificationCenter, ControlCenter, WindowManager) or click-through floating HUDs
+        // (`ignoresMouseEvents`, layer > 0) above uncovered apps. Skip them only when the window
+        // immediately underneath is our target and global AX hit-testing confirms no real UI
+        // intercepts `pt`.
         if let Some((backdrop_pid, _)) = top
             && let Some(below) = below_backdrop
             && let Some(kind) = backdrop_kind
@@ -311,6 +318,7 @@ fn should_skip_system_backdrop(
     match kind {
         SystemBackdropKind::Dock => !matches!(ax_hit_pid, Some(hit_pid) if hit_pid != target_pid && hit_pid != backdrop_pid),
         SystemBackdropKind::TransparentOverlay => !matches!(ax_hit_pid, Some(hit_pid) if hit_pid != target_pid),
+        SystemBackdropKind::ClickThroughFloatingOverlay => ax_hit_pid == Some(target_pid),
     }
 }
 
@@ -1198,6 +1206,33 @@ mod tests {
         assert!(should_skip_system_backdrop(app_pid, dock_pid, SystemBackdropKind::Dock, Some(app_pid)));
         assert!(should_skip_system_backdrop(app_pid, dock_pid, SystemBackdropKind::Dock, Some(dock_pid)));
         assert!(!should_skip_system_backdrop(app_pid, dock_pid, SystemBackdropKind::Dock, Some(other_pid)));
+
+        // Non-Apple floating overlay (layer > 0): click-through ONLY when global AX affirmatively hits target.
+        let hud_pid = 32172;
+        assert!(should_skip_system_backdrop(
+            app_pid,
+            hud_pid,
+            SystemBackdropKind::ClickThroughFloatingOverlay,
+            Some(app_pid)
+        ));
+        assert!(!should_skip_system_backdrop(
+            app_pid,
+            hud_pid,
+            SystemBackdropKind::ClickThroughFloatingOverlay,
+            None
+        ));
+        assert!(!should_skip_system_backdrop(
+            app_pid,
+            hud_pid,
+            SystemBackdropKind::ClickThroughFloatingOverlay,
+            Some(hud_pid)
+        ));
+        assert!(!should_skip_system_backdrop(
+            app_pid,
+            hud_pid,
+            SystemBackdropKind::ClickThroughFloatingOverlay,
+            Some(other_pid)
+        ));
     }
 
     #[test]

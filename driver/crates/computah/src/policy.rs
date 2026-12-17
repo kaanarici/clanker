@@ -176,12 +176,16 @@ const BLOCKED_CHORDS_MACOS: &[&str] = &[
     "ctrl+cmd+power",
     "ctrl+alt+delete",
     // Finder Empty Trash / Delete Immediately chords stay globally refused.
+    "ctrl+alt+forward_delete",
     "shift+cmd+backspace",
     "shift+cmd+delete",
+    "shift+cmd+forward_delete",
     "alt+shift+cmd+backspace",
     "alt+shift+cmd+delete",
+    "alt+shift+cmd+forward_delete",
     "alt+cmd+backspace",
     "alt+cmd+delete",
+    "alt+cmd+forward_delete",
 ];
 
 const BLOCKED_CHORDS_WINDOWS: &[&str] = &[
@@ -198,6 +202,7 @@ const BLOCKED_CHORDS_WINDOWS: &[&str] = &[
     "ctrl+shift+escape",
     "ctrl+escape",
     "ctrl+alt+delete",
+    "ctrl+alt+forward_delete",
     "ctrl+cmd+q",
     "shift+cmd+q",
     "alt+shift+cmd+q",
@@ -215,6 +220,7 @@ const BLOCKED_CHORDS_LINUX: &[&str] = &[
     "alt+f2",
     "ctrl+alt+t",
     "ctrl+alt+delete",
+    "ctrl+alt+forward_delete",
     "ctrl+alt+backspace",
     "ctrl+alt+l",
     "ctrl+cmd+q",
@@ -525,6 +531,7 @@ fn normalize_key_name(key: &str) -> Option<(String, bool)> {
         "space" => ("space", false),
         "backspace" => ("backspace", false),
         "delete" | "del" => ("delete", false),
+        "forwarddelete" | "forward_delete" | "forward-delete" | "fwddelete" | "fwd_delete" => ("forward_delete", false),
         "up" | "arrowup" => ("up", false),
         "down" | "arrowdown" => ("down", false),
         "left" | "arrowleft" => ("left", false),
@@ -701,6 +708,26 @@ fn is_stripped_char(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::normalize_key_chord;
+
+    #[test]
+    fn forward_delete_aliases_normalize_and_blocked_chords_stay_refused() {
+        use super::{PlatformOs, refused_key_chord_for_platform};
+        for raw in ["forward_delete", "forward-delete", "forwarddelete", "ForwardDelete", "fwd_delete", "fwddelete"] {
+            assert_eq!(normalize_key_chord(raw).as_deref(), Ok("forward_delete"), "{raw}");
+        }
+        assert_eq!(normalize_key_chord("delete").as_deref(), Ok("delete"));
+        assert_eq!(normalize_key_chord("backspace").as_deref(), Ok("backspace"));
+        for chord in [
+            "ctrl+alt+forward_delete",
+            "shift+cmd+forward_delete",
+            "alt+cmd+forward_delete",
+            "alt+shift+cmd+forward_delete",
+        ] {
+            assert!(refused_key_chord_for_platform(chord, PlatformOs::MacOs).is_some(), "{chord}");
+        }
+        assert!(refused_key_chord_for_platform("ctrl+alt+forward_delete", PlatformOs::Windows).is_some());
+        assert!(refused_key_chord_for_platform("ctrl+alt+forward_delete", PlatformOs::Linux).is_some());
+    }
 
     #[test]
     fn numpad_enter_aliases_normalize_to_return() {
