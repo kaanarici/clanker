@@ -171,7 +171,7 @@ final class DesignTests: XCTestCase {
         } else {
             XCTFail("Expected capacityReached while 3 marbles are still visible")
         }
-        controller.stopAllHelpers(reason: "test_cleanup")
+        controller.stopAllHelpers()
     }
 
     /// Onboarding asks for the OpenAI API key before permissions so first-run flows cleanly in one window.

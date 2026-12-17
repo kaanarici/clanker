@@ -357,23 +357,10 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
             switch update.op {
             case .begin:
                 let active = ActivePreviewCommand(
-                    commandID: update.commandID,
-                    connectionNamespace: update.connectionNamespace,
-                    sequenceID: update.sequenceID,
-                    kind: update.kind,
-                    sourceObservation: sourceObs,
-                    steeringRevision: update.steeringRevision,
-                    displayGeneration: update.displayGeneration,
-                    startedMonotonicNS: nowNS,
-                    points: update.payload.points,
-                    inkKind: update.payload.inkKind,
-                    inkStyle: update.payload.inkStyle ?? InkStyle(
-                        smoothing: preferences.rasterSmoothing,
-                        speedMultiplier: preferences.rasterSpeedMultiplier
-                    ),
-                    labelText: update.payload.labelText,
-                    payload: update.payload
-                )
+                    update, source: sourceObs, startedMonotonicNS: nowNS, inkKind: update.payload.inkKind,
+                    inkStyle: update.payload.inkStyle ?? InkStyle(smoothing: preferences.rasterSmoothing,
+                                                                  speedMultiplier: preferences.rasterSpeedMultiplier),
+                    labelText: update.payload.labelText)
                 activePreviews[update.commandID] = active
                 replyProgress.previewedInkPoints += update.payload.points.count
                 if update.payload.beginsTyping {
@@ -386,20 +373,8 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                 guard var existing = activePreviews[update.commandID] else {
                     // Treat delta without begin as implicit begin for resilience on partial SSE chunks
                     let active = ActivePreviewCommand(
-                        commandID: update.commandID,
-                        connectionNamespace: update.connectionNamespace,
-                        sequenceID: update.sequenceID,
-                        kind: update.kind,
-                        sourceObservation: sourceObs,
-                        steeringRevision: update.steeringRevision,
-                        displayGeneration: update.displayGeneration,
-                        startedMonotonicNS: nowNS,
-                        points: update.payload.points,
-                        inkKind: update.payload.inkKind,
-                        inkStyle: update.payload.inkStyle ?? InkStyle(),
-                        labelText: update.payload.labelText,
-                        payload: update.payload
-                    )
+                        update, source: sourceObs, startedMonotonicNS: nowNS, inkKind: update.payload.inkKind,
+                        inkStyle: update.payload.inkStyle ?? InkStyle(), labelText: update.payload.labelText)
                     activePreviews[update.commandID] = active
                     return .previewUpdated(active)
                 }
@@ -449,20 +424,10 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                 mergedPayload.beginsTyping = update.payload.beginsTyping || (prior?.beginsTyping ?? false)
 
                 let finalized = ActivePreviewCommand(
-                    commandID: update.commandID,
-                    connectionNamespace: update.connectionNamespace,
-                    sequenceID: update.sequenceID,
-                    kind: update.kind,
-                    sourceObservation: sourceObs,
-                    steeringRevision: update.steeringRevision,
-                    displayGeneration: update.displayGeneration,
-                    startedMonotonicNS: existing?.startedMonotonicNS ?? nowNS,
-                    points: mergedPayload.points,
+                    update, source: sourceObs, startedMonotonicNS: existing?.startedMonotonicNS ?? nowNS, payload: mergedPayload,
                     inkKind: mergedPayload.inkKind ?? existing?.inkKind,
                     inkStyle: mergedPayload.inkStyle ?? existing?.inkStyle ?? InkStyle(),
-                    labelText: mergedPayload.labelText ?? existing?.labelText,
-                    payload: mergedPayload
-                )
+                    labelText: mergedPayload.labelText ?? existing?.labelText)
 
                 // Annotation-only commands commit cleanly to local overlay without touching OS input
                 if update.kind.isAnnotationOnly {

@@ -344,7 +344,7 @@ extension LiveCompanionController {
         haltState = state
         activeConfirm = nil
         cancelAllInFlightTasks()
-        stopAllHelpers(reason: reason.rawValue)
+        stopAllHelpers()
         modelAdapter.silenceImmediately()
         _ = coordinator.physicalTakeover(reason: reason)
         isSessionRunning = false

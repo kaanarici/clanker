@@ -40,9 +40,9 @@ extension LiveCompanionController {
         windowServerFront(ownVisible: [], pid: pid) { $0.width > 90 && $0.height > 90 }
     }
 
-    /// Passive floating overlay windows (e.g. voice-dictation HUDs like Aqua Voice at layer > 0 owned by
-    /// non-regular accessory apps that do not hold keyboard focus) must never steal clicks or typing from
-    /// real app windows underneath them. Focused accessory panels (Spotlight, Raycast) remain clickable.
+    /// Passive floating overlays (a dictation HUD above layer 0, owned by an accessory app without keyboard
+    /// focus) must never take clicks or typing from the app windows under them. Focused accessory panels
+    /// (a search or launcher panel) stay clickable.
     public nonisolated static func isPassiveOverlayWindow(
         layer: Int,
         ownerName: String,

@@ -58,7 +58,7 @@ public final class PillSummarizer: @unchecked Sendable {
         return Self.sanitize(raw, maxWords: 7, maxChars: 44)
     }
 
-    // MARK: - Instant Local Fallbacks (Zero Latency)
+    // MARK: - Local Labels
 
     /// Produces an immediate 1–3 word fallback label from a raw prompt while Luna runs asynchronously.
     public static func localTaskLabel(for rawPrompt: String) -> String {

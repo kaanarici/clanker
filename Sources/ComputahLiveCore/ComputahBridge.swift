@@ -83,7 +83,7 @@ public enum ComputahWindowSelector {
     }
 }
 
-// MARK: - NDJSON Transport (Real Child Process + Offline Mock)
+// MARK: - NDJSON Transport
 
 public protocol ComputahNDJSONTransport: AnyObject, Sendable {
     var isAvailable: Bool { get }
@@ -191,7 +191,7 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
     }
 }
 
-// MARK: - Standalone Computah NDJSON Process Client
+// MARK: - Process Client
 
 public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Sendable {
     private let lock = NSLock()

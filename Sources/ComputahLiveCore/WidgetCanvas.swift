@@ -41,7 +41,7 @@ public struct FrostSpotlightState: Equatable, Identifiable, Sendable {
     }
 }
 
-// MARK: - Native SwiftUI Widget Blocks (Emblem-style Typed Blocks)
+// MARK: - Typed Widget Blocks
 
 public struct WidgetChartPoint: Equatable, Codable, Sendable {
     public var x: String

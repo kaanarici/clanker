@@ -105,6 +105,20 @@ public struct ActivePreviewCommand: Equatable, Sendable {
     public var payload: CommandPayload
 }
 
+extension ActivePreviewCommand {
+    /// A streamed update as a command grounded on `source`; its points come from `payload`.
+    init(_ update: CommandUpdate, commandID: String? = nil, kind: CommandKind? = nil, source: Observation,
+         startedMonotonicNS: UInt64, payload: CommandPayload? = nil, inkKind: InkPrimitiveKind?, inkStyle: InkStyle, labelText: String?) {
+        let payload = payload ?? update.payload
+        self.init(
+            commandID: commandID ?? update.commandID, connectionNamespace: update.connectionNamespace,
+            sequenceID: update.sequenceID, kind: kind ?? update.kind, sourceObservation: source,
+            steeringRevision: update.steeringRevision, displayGeneration: update.displayGeneration,
+            startedMonotonicNS: startedMonotonicNS, points: payload.points, inkKind: inkKind, inkStyle: inkStyle,
+            labelText: labelText, payload: payload)
+    }
+}
+
 public struct ValidatedActionProposal: Equatable, Sendable {
     public let commandID: String
     public let toolCallID: String

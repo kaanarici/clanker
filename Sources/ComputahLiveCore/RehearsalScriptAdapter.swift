@@ -18,7 +18,7 @@ public enum PracticeFixtureTargets {
     }
 }
 
-// MARK: - Offline Rehearsal & Interactive Steering Adapter (Zero Network, Zero Spend)
+// MARK: - Offline Rehearsal Adapter (no network, no spend)
 
 public final class RehearsalScriptAdapter: LiveModelAdapter, @unchecked Sendable {
     private let lock = NSLock()
