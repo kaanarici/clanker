@@ -2040,8 +2040,13 @@ final class LiveBehaviorTests: XCTestCase {
     @MainActor
     func testEndlessMotionIsCapped() async throws {
         let page = PageState(busy: false, title: "Video", url: "v")
-        let motion = try await clickAndWatch(screen: { ms in Self.gray(ms.map { 0.1 + CGFloat(Int($0 / 20) % 2) * 0.5 } ?? 0.3) },
-                                             page: { _ in page })
+        // Every sample differs from the last, so the motion never looks still whatever the sampling rate.
+        let samples = TestBox(0)
+        let motion = try await clickAndWatch(screen: { ms in
+            guard ms != nil else { return Self.gray(0.3) }
+            let n = samples.mutate { n -> Int in n += 1; return n }
+            return Self.gray(0.1 + CGFloat(n % 2) * 0.5)
+        }, page: { _ in page })
         XCTAssertGreaterThan(motion.waitedMS, 1_400)
         XCTAssertLessThan(motion.waitedMS, 2_200, "video or a spinner never stalls the step for long")
     }

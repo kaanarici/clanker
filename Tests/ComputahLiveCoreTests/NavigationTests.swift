@@ -156,7 +156,7 @@ final class NavigationTests: XCTestCase {
             }
         }
         adapter.playReply("resp_\(callID)", [(callID, "open", ["app": app])])
-        await fulfillment(of: [done], timeout: 5.0)
+        await fulfillment(of: [done], timeout: 15.0) // a hang guard, not a speed check
         _ = await waitUntil(3) { answered(ws, callID) }
         return try XCTUnwrap(box.get())
     }
