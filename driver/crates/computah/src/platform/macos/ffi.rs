@@ -133,6 +133,8 @@ pub const K_CG_EVENT_FLAG_MASK_SHIFT: u64 = 0x0002_0000;
 pub const K_CG_EVENT_FLAG_MASK_CONTROL: u64 = 0x0004_0000;
 pub const K_CG_EVENT_FLAG_MASK_ALTERNATE: u64 = 0x0008_0000;
 pub const K_CG_EVENT_FLAG_MASK_COMMAND: u64 = 0x0010_0000;
+pub const K_CG_EVENT_FLAG_MASK_NUMERIC_PAD: u64 = 0x0020_0000;
+pub const K_CG_EVENT_FLAG_MASK_SECONDARY_FN: u64 = 0x0080_0000;
 
 pub const K_CG_IMAGE_ALPHA_PREMULTIPLIED_LAST: u32 = 1;
 pub const K_CG_INTERPOLATION_HIGH: i32 = 3;
@@ -315,6 +317,11 @@ unsafe extern "C" {
     pub fn AXUIElementGetPid(element: AXUIElementRef, pid: *mut i32) -> i32;
     pub fn AXUIElementCopyAttributeValue(element: AXUIElementRef, attribute: CFStringRef, value: *mut CFTypeRef)
     -> i32;
+    pub fn AXUIElementGetAttributeValueCount(
+        element: AXUIElementRef,
+        attribute: CFStringRef,
+        count: *mut isize,
+    ) -> i32;
     pub fn AXUIElementCopyAttributeValues(
         element: AXUIElementRef,
         attribute: CFStringRef,

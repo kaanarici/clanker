@@ -229,6 +229,24 @@ fn query_nsscreen_visible_map(main_height: f64) -> HashMap<u32, (Rect, f64)> {
     out
 }
 
+/// Return the Quartz global bounds of the active display containing `pt`, if any.
+#[must_use]
+pub(super) fn display_bounds_for_point(pt: (f64, f64)) -> Option<Rect> {
+    if !pt.0.is_finite() || !pt.1.is_finite() {
+        return None;
+    }
+    let mut display: u32 = 0;
+    let mut count: u32 = 0;
+    // SAFETY: `CGGetDisplaysWithPoint` writes at most one display ID and `CGDisplayBounds` is pure.
+    let rc = unsafe { CGGetDisplaysWithPoint(CGPoint { x: pt.0, y: pt.1 }, 1, &mut display, &mut count) };
+    if rc != 0 || count != 1 {
+        return None;
+    }
+    // SAFETY: `display` is a live active display ID returned above.
+    let cg = unsafe { CGDisplayBounds(display) };
+    Some(Rect { x: cg.origin.x, y: cg.origin.y, width: cg.size.width, height: cg.size.height })
+}
+
 /// List all active macOS displays with full and menu-bar/Dock-adjusted visible bounds in Quartz
 /// global top-left coordinates (main display sorted first).
 pub(super) fn list_displays() -> Result<Vec<DisplayInfo>, DriverError> {

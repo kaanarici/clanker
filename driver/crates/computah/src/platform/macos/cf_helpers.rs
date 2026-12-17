@@ -759,6 +759,17 @@ fn cf_data_hex(cf: CFTypeRef) -> Option<String> {
     }
 }
 
+/// Fast direct query for macOS Secure Event Input (`IsSecureEventInputEnabled()`), falling back
+/// to `query_session_security().1` only if the Carbon symbol is unavailable.
+#[must_use]
+pub(super) fn is_secure_event_input_enabled() -> bool {
+    if let Some(func) = optional_spis().is_secure_event_input_enabled {
+        // SAFETY: `IsSecureEventInputEnabled` takes no parameters and returns a Boolean (u8).
+        return unsafe { func() != 0 };
+    }
+    query_session_security().1
+}
+
 #[must_use]
 pub(super) fn query_session_security() -> (bool, bool) {
     let mut locked = false;

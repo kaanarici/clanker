@@ -13,7 +13,7 @@ use crate::receipt::{ActionEffect, ReadbackEvidence, RefusalCode, TextWant, text
 use super::ax::{copy_ax_bool_or_int, copy_ax_string, is_attr_settable, set_ax_timeout_secs};
 use super::ax_actions::{action_definitely_unrun, web_area};
 use super::ax_security::{MenuShortcutLookup, check_live_element, find_background_menu_shortcut_item};
-use super::cf_helpers::{cf_string, frontmost_application_pid, optional_spis};
+use super::cf_helpers::{cf_string, frontmost_application_pid, is_secure_event_input_enabled, optional_spis};
 use super::fence::check_fence;
 use super::ffi::{
     AXUIElementCreateApplication, AXUIElementPerformAction, AXUIElementSetAttributeValue, CGEventCreateKeyboardEvent,
@@ -21,7 +21,8 @@ use super::ffi::{
     CGEventSetIntegerValueField, CfRef, COMPUTAH_SYNTHETIC_EVENT_MAGIC,
     K_AX_ERROR_ACTION_UNSUPPORTED, K_AX_ERROR_ATTRIBUTE_UNSUPPORTED, K_AX_ERROR_CANNOT_COMPLETE,
     K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_SUCCESS, K_CG_EVENT_FLAG_MASK_ALTERNATE,
-    K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAG_MASK_CONTROL, K_CG_EVENT_FLAG_MASK_SHIFT,
+    K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAG_MASK_CONTROL, K_CG_EVENT_FLAG_MASK_NUMERIC_PAD,
+    K_CG_EVENT_FLAG_MASK_SECONDARY_FN, K_CG_EVENT_FLAG_MASK_SHIFT,
     K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_WINDOW_ID, K_CG_HID_EVENT_TAP,
 };
 use super::focus::{BackgroundFocusScope, MakeKeyState};
@@ -39,8 +40,51 @@ const FG_CHUNK_DELAY: Duration = Duration::from_millis(2);
 const FALLBACK_CHAR_DELAY: Duration = Duration::from_millis(2);
 const NAV_SETTLE_DELAY: Duration = Duration::from_millis(30);
 const AX_INSERT_MAX_BEFORE_BYTES: usize = 4_096;
-const AX_INSERT_READBACK_TIMEOUT: Duration = Duration::from_millis(60);
+const AX_INSERT_READBACK_TIMEOUT: Duration = Duration::from_millis(120);
+const AX_INSERT_READBACK_POLL: Duration = Duration::from_millis(10);
 const AX_INSERT_WEB_REVERT_SETTLE: Duration = Duration::from_millis(20);
+const TRANSIENT_PASTE_MIN_CHARS: usize = 12;
+
+#[cfg(test)]
+thread_local! {
+    static SECURE_INPUT_TEST_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) struct SecureInputTestOverride(Option<bool>);
+
+#[cfg(test)]
+impl SecureInputTestOverride {
+    pub(super) fn set(active: bool) -> Self {
+        let prev = SECURE_INPUT_TEST_OVERRIDE.with(|c| c.replace(Some(active)));
+        Self(prev)
+    }
+}
+
+#[cfg(test)]
+impl Drop for SecureInputTestOverride {
+    fn drop(&mut self) {
+        SECURE_INPUT_TEST_OVERRIDE.with(|c| c.set(self.0));
+    }
+}
+
+/// Refuse keyboard injection immediately while macOS Secure Event Input (`IsSecureEventInputEnabled`)
+/// is active so we never post keystrokes while a password prompt holds the keyboard.
+pub(super) fn check_secure_event_input() -> Result<(), ActionEffect> {
+    #[cfg(test)]
+    let active = SECURE_INPUT_TEST_OVERRIDE
+        .with(std::cell::Cell::get)
+        .unwrap_or_else(is_secure_event_input_enabled);
+    #[cfg(not(test))]
+    let active = is_secure_event_input_enabled();
+    if active {
+        return Err(ActionEffect::refused(
+            RefusalCode::SecureInput,
+            "OS Secure Event Input is active; finish the password prompt before keyboard input",
+        ));
+    }
+    Ok(())
+}
 
 #[must_use]
 pub(super) fn background_key_focus_available() -> bool {
@@ -65,6 +109,7 @@ pub(super) fn acquire_keyboard_target(
     what: &str,
 ) -> Result<Option<BackgroundFocusScope>, ActionEffect> {
     check_fence()?;
+    check_secure_event_input()?;
     if mode == DeliveryMode::Foreground {
         ensure_foreground_keyboard_target(pid, window_id, target_el, Some((win_bounds, last_self_input)))?;
         return Ok(None);
@@ -91,19 +136,37 @@ pub(super) fn reverify_keyboard_target(
     target_el: Option<&CfRef>,
 ) -> Result<(), ActionEffect> {
     check_fence()?;
+    check_secure_event_input()?;
     match mode {
         DeliveryMode::Foreground => ensure_foreground_keyboard_target(pid, window_id, target_el, None),
         DeliveryMode::Background => ensure_background_keyboard_target(pid, window_id, target_el, None),
     }
 }
 
+/// Hardware modifier bits that macOS keyboards always stamp on arrow, function, and navigation
+/// keys (`kCGEventFlagMaskSecondaryFn` + `kCGEventFlagMaskNumericPad` on arrows; `SecondaryFn` on
+/// F1–F12/Home/End/PageUp/PageDown/ForwardDelete). WindowServer ignores `Ctrl+Left/Right` Space
+/// switches and several app navigation handlers when these bits are omitted.
+#[must_use]
+pub(super) const fn hardware_flags_for_keycode(keycode: u16) -> u64 {
+    match keycode {
+        123..=126 => K_CG_EVENT_FLAG_MASK_SECONDARY_FN | K_CG_EVENT_FLAG_MASK_NUMERIC_PAD,
+        96 | 97 | 98 | 99 | 100 | 101 | 103 | 109 | 111 | 115 | 116 | 117 | 118 | 119 | 120 | 121 | 122 => {
+            K_CG_EVENT_FLAG_MASK_SECONDARY_FN
+        }
+        _ => 0,
+    }
+}
+
 /// Build a synthetic keyboard down/up pair isolated from physical HID modifier state, always
-/// stamping `flags` unconditionally (including `0`) and field 41 = self PID.
+/// stamping `flags | hardware_flags_for_keycode(keycode)` unconditionally (including `0`) and
+/// field 41 = self PID.
 fn build_keyboard_event_pair(
     keycode: u16,
     flags: u64,
     unicode: Option<&[u16]>,
 ) -> Result<(CfRef, CfRef), ActionEffect> {
+    let stamped_flags = flags | hardware_flags_for_keycode(keycode);
     // SAFETY: Creates keyboard CGEvents from an isolated synthetic source; all handles are `CfRef`-owned.
     unsafe {
         let src = create_synthetic_event_source()
@@ -120,7 +183,7 @@ fn build_keyboard_event_pair(
             }
             // Always stamp flags unconditionally (including `0`) so physically held modifiers in
             // another app can never leak onto zero-modifier synthetic keystrokes.
-            CGEventSetFlags(ev.as_mut_ptr(), flags);
+            CGEventSetFlags(ev.as_mut_ptr(), stamped_flags);
             CGEventSetIntegerValueField(
                 ev.as_mut_ptr(),
                 K_CG_EVENT_SOURCE_UNIX_PROCESS_ID,
@@ -152,6 +215,7 @@ pub(super) fn post_key_pair(
     };
     let (down, up) = build_keyboard_event_pair(keycode, flags, unicode)?;
     check_fence()?;
+    check_secure_event_input()?;
     super::foreground::record_self_input();
     let wid_i64 = i64::try_from(window_id).unwrap_or(0);
     // SAFETY: `down`/`up` are owned live CGEventRefs.
@@ -307,6 +371,7 @@ pub fn deliver_text_events_for_test(
     let chunk_delay = if mode == DeliveryMode::Foreground { FG_CHUNK_DELAY } else { BG_CHUNK_DELAY };
     let mut pairs = 0usize;
     for (seg_idx, seg) in segments.iter().enumerate() {
+        check_secure_event_input()?;
         if pairs > 0 {
             thread::sleep(chunk_delay);
         }
@@ -432,36 +497,65 @@ fn read_ax_value_without_autocomplete(el: &CfRef) -> Option<String> {
     })
 }
 
-/// Fast atomic insertion via `AXSelectedText` on verified non-secure text inputs when `text` has no
-/// navigation control keys (`\r`/`\n`/`\t`), `AXSelectedText` is settable, and `AXValue` is readable
-/// so we can prove either exact landing or a definite no-op (zero risk of double-insertion).
-fn try_ax_selected_text_insert(
-    el: &CfRef,
-    text: &str,
+/// Pre-write user-edit guard: verify `AXValue` still equals `expected_before` right before an AX
+/// text write so we never overwrite text the user typed after focus/planning.
+fn check_field_unchanged(expected_before: &str, live_now: Option<&str>) -> Result<(), ActionEffect> {
+    match live_now {
+        Some(now) if now == expected_before => Ok(()),
+        Some(_) => Err(ActionEffect::refused(
+            RefusalCode::UserActive,
+            "field text changed before typing; refusing to overwrite user edit",
+        )),
+        None => Err(ActionEffect::refused(
+            RefusalCode::StaleElement,
+            "field value became unreadable before typing; inspect before retrying",
+        )),
+    }
+}
+
+/// Tier 2 (`AXValue`) eligibility: allowed ONLY when zero existing characters are preserved
+/// (`kept == 0`: empty field or entire value selected) so we never perform a read-modify-write.
+#[must_use]
+fn can_use_ax_value_tier(text: &str, kept: usize, ax_value_settable: bool) -> bool {
+    kept == 0 && ax_value_settable && !text.contains(['\r', '\n', '\t'])
+}
+
+/// Tier 3B transient-paste fallback eligibility: Foreground-only, ONLY when prior delivery proved
+/// 0 characters landed (`after == before`), and only for long/Unicode/non-submit-multiline strings.
+#[must_use]
+fn should_fallback_to_transient_paste(
     mode: DeliveryMode,
+    text: &str,
+    newline_mode: NewlineMode,
+    after_matches_before: bool,
+) -> bool {
+    mode == DeliveryMode::Foreground
+        && after_matches_before
+        && !text.is_empty()
+        && !text.contains('\t')
+        && !(text.contains(['\r', '\n']) && newline_mode == NewlineMode::Enter)
+        && (text.chars().count() > TRANSIENT_PASTE_MIN_CHARS || !text.is_ascii() || text.contains(['\r', '\n']))
+}
+
+/// Attempt one verified AX text attribute write (`AXSelectedText` or `AXValue`), checking the
+/// revocation fence, Secure Input, and `_unchanged` user-edit guard before writing, then polling
+/// read-back every 10 ms up to 120 ms (with a 20 ms web-area revert settle on an immediate hit).
+#[allow(clippy::too_many_arguments)]
+fn attempt_ax_attr_insert(
+    el: &CfRef,
+    attr_name: &str,
+    text: &str,
+    before: &str,
+    kept: usize,
     element_id: Option<u32>,
     last_self_input: &Mutex<Option<Instant>>,
 ) -> Result<Option<ActionEffect>, ActionEffect> {
-    if text.contains(['\r', '\n', '\t']) || super::verify::element_inside_virtual_table(el) {
-        return Ok(None);
-    }
-    let role = check_live_element(el.as_ptr(), mode)?;
-    if !crate::policy::is_text_input_role(&role) || !is_attr_settable(el.as_ptr(), "AXSelectedText") {
-        return Ok(None);
-    }
-    let Some(before) = copy_ax_string(el.as_ptr(), "AXValue") else {
-        return Ok(None);
-    };
-    if before.len() > AX_INSERT_MAX_BEFORE_BYTES {
-        return Ok(None);
-    }
-    let Some(kept) = kept_chars(el, Some(&before)) else {
-        return Ok(None);
-    };
-    let (Some(attr), Some(cf_text)) = (cf_string("AXSelectedText"), cf_string(text)) else {
+    let (Some(attr), Some(cf_text)) = (cf_string(attr_name), cf_string(text)) else {
         return Ok(None);
     };
     check_fence()?;
+    check_secure_event_input()?;
+    check_field_unchanged(before, copy_ax_string(el.as_ptr(), "AXValue").as_deref())?;
     set_ax_timeout_secs(el.as_ptr(), 0.5);
     // SAFETY: `el`, `attr`, and `cf_text` are live verified CF objects belonging to the leased target.
     let rc = unsafe { AXUIElementSetAttributeValue(el.as_ptr(), attr.as_ptr(), cf_text.as_ptr()) };
@@ -469,19 +563,19 @@ fn try_ax_selected_text_insert(
     if rc == K_AX_ERROR_INVALID_UI_ELEMENT {
         return Err(ActionEffect::refused(
             RefusalCode::StaleElement,
-            "target element became invalid during AXSelectedText insertion (kAXErrorInvalidUIElement / AXError -25202)",
+            format!("target element became invalid during {attr_name} insertion (kAXErrorInvalidUIElement / AXError -25202)"),
         ));
     }
     if action_definitely_unrun(rc) {
         return Ok(None);
     }
     if rc != K_AX_ERROR_SUCCESS && rc != K_AX_ERROR_CANNOT_COMPLETE {
-        // Non-success error: fall back to keys ONLY if AXValue is provably unchanged.
-        return if copy_ax_string(el.as_ptr(), "AXValue").as_deref() == Some(before.as_str()) {
+        // Non-success error: fall back ONLY if AXValue is provably unchanged.
+        return if copy_ax_string(el.as_ptr(), "AXValue").as_deref() == Some(before) {
             Ok(None)
         } else {
             Ok(Some(ActionEffect::unverifiable(format!(
-                "AXSelectedText returned AXError {rc}; skipping keyboard fallback to avoid double-insertion"
+                "{attr_name} returned AXError {rc}; skipping fallback to avoid double-insertion"
             ))))
         };
     }
@@ -490,7 +584,7 @@ fn try_ax_selected_text_insert(
     let mut attempt = 0u32;
     let mut observed = loop {
         let sample = read_ax_value_without_autocomplete(el);
-        let outcome = classify_ax_selected_text_readback(text, kept, &before, sample.as_deref(), element_id);
+        let outcome = classify_ax_selected_text_readback(text, kept, before, sample.as_deref(), element_id);
         if matches!(outcome, AxInsertOutcome::Confirmed(_))
             || Instant::now() >= deadline
             || check_fence().is_err()
@@ -498,14 +592,14 @@ fn try_ax_selected_text_insert(
             break sample;
         }
         attempt += 1;
-        thread::sleep(Duration::from_millis(8));
+        thread::sleep(AX_INSERT_READBACK_POLL);
     };
 
     // On web areas (Safari/WebKit/Chromium), wait briefly once on an immediate hit to catch
-    // React/SPA controlled inputs that revert synthetic AXSelectedText on their next render frame.
+    // React/SPA controlled inputs that revert synthetic AX writes on their next render frame.
     if attempt == 0
         && matches!(
-            classify_ax_selected_text_readback(text, kept, &before, observed.as_deref(), element_id),
+            classify_ax_selected_text_readback(text, kept, before, observed.as_deref(), element_id),
             AxInsertOutcome::Confirmed(_)
         )
         && matches!(web_area(el.as_ptr()), Ok(Some(_)))
@@ -515,7 +609,7 @@ fn try_ax_selected_text_insert(
         observed = read_ax_value_without_autocomplete(el);
     }
 
-    match classify_ax_selected_text_readback(text, kept, &before, observed.as_deref(), element_id) {
+    match classify_ax_selected_text_readback(text, kept, before, observed.as_deref(), element_id) {
         AxInsertOutcome::Confirmed(value) => {
             if let Ok(mut guard) = last_self_input.lock() {
                 *guard = Some(Instant::now());
@@ -526,7 +620,7 @@ fn try_ax_selected_text_insert(
                     observed_value: value,
                     expected_value: Some(text.to_string()),
                 }),
-                None => ActionEffect::unverifiable("text inserted via AXSelectedText and verified in focused field"),
+                None => ActionEffect::unverifiable(format!("text inserted via {attr_name} and verified in focused field")),
             };
             Ok(Some(eff))
         }
@@ -538,6 +632,57 @@ fn try_ax_selected_text_insert(
             Ok(Some(eff))
         }
     }
+}
+
+/// Fast atomic insertion via Tier 1 (`AXSelectedText`) then Tier 2 (`AXValue` only when `kept == 0`,
+/// i.e. empty or all-selected) on verified non-secure text inputs when `text` has no navigation
+/// control keys (`\r`/`\n`/`\t`) and `AXValue` is readable so we prove either exact landing or a
+/// definite no-op (zero risk of double-insertion).
+fn try_ax_selected_text_insert(
+    el: &CfRef,
+    text: &str,
+    mode: DeliveryMode,
+    element_id: Option<u32>,
+    last_self_input: &Mutex<Option<Instant>>,
+) -> Result<Option<ActionEffect>, ActionEffect> {
+    if text.contains(['\r', '\n', '\t']) || super::verify::element_inside_virtual_table(el) {
+        return Ok(None);
+    }
+    check_secure_event_input()?;
+    let role = check_live_element(el.as_ptr(), mode)?;
+    if !crate::policy::is_text_input_role(&role) {
+        return Ok(None);
+    }
+    let selected_settable = is_attr_settable(el.as_ptr(), "AXSelectedText");
+    let value_settable = is_attr_settable(el.as_ptr(), "AXValue");
+    if !selected_settable && !value_settable {
+        return Ok(None);
+    }
+    let Some(before) = copy_ax_string(el.as_ptr(), "AXValue") else {
+        return Ok(None);
+    };
+    if before.len() > AX_INSERT_MAX_BEFORE_BYTES {
+        return Ok(None);
+    }
+    let Some(kept) = kept_chars(el, Some(&before)) else {
+        return Ok(None);
+    };
+
+    if selected_settable
+        && let Some(effect) =
+            attempt_ax_attr_insert(el, "AXSelectedText", text, &before, kept, element_id, last_self_input)?
+    {
+        return Ok(Some(effect));
+    }
+
+    if can_use_ax_value_tier(text, kept, value_settable)
+        && let Some(effect) =
+            attempt_ax_attr_insert(el, "AXValue", text, &before, kept, element_id, last_self_input)?
+    {
+        return Ok(Some(effect));
+    }
+
+    Ok(None)
 }
 
 fn post_ascii_chars_fallback(
@@ -627,6 +772,7 @@ pub(super) fn post_unicode_text_acquired(
     let mut navigated = false;
     let mut used_batched_unicode = false;
     let check_mid_stream = |force: bool, count: &mut usize| -> Result<(), ActionEffect> {
+        check_secure_event_input()?;
         let interval = if background { BG_LIVE_CHECK_CHUNKS } else { FG_RECHECK_CHUNKS };
         if !force && *count < interval {
             return Ok(());
@@ -751,6 +897,25 @@ pub(super) fn post_unicode_text_acquired(
                 observed_value: observed.clone(),
                 expected_value: Some(text.to_string()),
             });
+        }
+        // Tier 3B: Foreground-only transient-paste fallback when readback proves literally 0
+        // characters landed (`after == before_val`) and the payload benefits from clipboard paste
+        // (long, Unicode, or non-submit multiline). Never runs if `after != before_val` or in Background.
+        if before_val.is_some()
+            && should_fallback_to_transient_paste(mode, text, newline_mode, after == before_val)
+            && check_fence().is_ok()
+        {
+            let pasted = super::paste::perform_lazy_paste_acquired(
+                pid,
+                window_id,
+                text,
+                mode,
+                last_self_input,
+                readback_target,
+            );
+            if pasted.refusal_code() != Some(RefusalCode::BackgroundUnavailable) {
+                return pasted;
+            }
         }
         return text_readback(summary.element_id, &want, before_val.as_deref(), after);
     }
@@ -1181,6 +1346,62 @@ mod tests {
     }
 
     #[test]
+    fn arrow_and_function_keys_stamp_secondary_fn_and_numeric_pad_flags() -> Result<(), String> {
+        const NUMERIC_PAD: u64 = 0x0020_0000;
+        const SECONDARY_FN: u64 = 0x0080_0000;
+
+        // Arrow keys (Left=123, Right=124, Down=125, Up=126) require SecondaryFn | NumericPad.
+        for code in [123u16, 124, 125, 126] {
+            let (down, up) = build_keyboard_event_pair(code, 0, None).map_err(|e| format!("{e:?}"))?;
+            for ev in [&down, &up] {
+                // SAFETY: `ev` is a live owned CGEventRef.
+                let got = unsafe { CGEventGetFlags(ev.as_mut_ptr()) };
+                assert_eq!(
+                    got,
+                    SECONDARY_FN | NUMERIC_PAD,
+                    "arrow keycode {code} must stamp SecondaryFn | NumericPad (got 0x{got:x})"
+                );
+            }
+            // Ctrl+Arrow (macOS Space switching / Mission Control) must combine Control + hardware flags.
+            let (ctrl_down, ctrl_up) =
+                build_keyboard_event_pair(code, K_CG_EVENT_FLAG_MASK_CONTROL, None).map_err(|e| format!("{e:?}"))?;
+            for ev in [&ctrl_down, &ctrl_up] {
+                // SAFETY: `ev` is a live owned CGEventRef.
+                let got = unsafe { CGEventGetFlags(ev.as_mut_ptr()) };
+                assert_eq!(
+                    got,
+                    K_CG_EVENT_FLAG_MASK_CONTROL | SECONDARY_FN | NUMERIC_PAD,
+                    "ctrl+arrow keycode {code} must stamp Control | SecondaryFn | NumericPad (got 0x{got:x})"
+                );
+            }
+        }
+
+        // F1-F12 and Home/End/PageUp/PageDown/ForwardDelete require SecondaryFn (without NumericPad).
+        for code in [96u16, 97, 98, 99, 100, 101, 103, 109, 111, 115, 116, 117, 118, 119, 120, 121, 122] {
+            let (down, up) = build_keyboard_event_pair(code, 0, None).map_err(|e| format!("{e:?}"))?;
+            for ev in [&down, &up] {
+                // SAFETY: `ev` is a live owned CGEventRef.
+                let got = unsafe { CGEventGetFlags(ev.as_mut_ptr()) };
+                assert_eq!(
+                    got, SECONDARY_FN,
+                    "function/nav keycode {code} must stamp SecondaryFn only (got 0x{got:x})"
+                );
+            }
+        }
+
+        // Regular keys (Return=36, Tab=48, Space=49, Backspace=51, Escape=53, 'a'=0) must stay 0.
+        for code in [0u16, 36, 48, 49, 51, 53] {
+            let (down, up) = build_keyboard_event_pair(code, 0, None).map_err(|e| format!("{e:?}"))?;
+            for ev in [&down, &up] {
+                // SAFETY: `ev` is a live owned CGEventRef.
+                let got = unsafe { CGEventGetFlags(ev.as_mut_ptr()) };
+                assert_eq!(got, 0, "regular keycode {code} must not get hardware fn/numpad flags");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn text_segments_split_ascii_unicode_and_control_keys() {
         let prefix = "東".repeat(super::UNICODE_CHUNK_UNITS - 1);
         assert_eq!(
@@ -1328,5 +1549,101 @@ mod tests {
             elapsed.as_millis()
         );
         Ok(())
+    }
+
+    #[test]
+    fn secure_input_guard_refuses_typing_and_key_pairs_when_active() {
+        let _guard = super::SecureInputTestOverride::set(true);
+        let err = super::deliver_text_events_for_test(
+            "hello world",
+            crate::protocol::NewlineMode::Auto,
+            crate::protocol::DeliveryMode::Foreground,
+            |_down, _up| panic!("no key event may be emitted while Secure Input is active"),
+        );
+        assert_eq!(err.err().and_then(|e| e.refusal_code()), Some(crate::receipt::RefusalCode::SecureInput));
+
+        let key_err = super::post_key_pair(
+            std::process::id(),
+            0,
+            crate::protocol::DeliveryMode::Foreground,
+            123,
+            0,
+            None,
+        );
+        assert_eq!(key_err.err().and_then(|e| e.refusal_code()), Some(crate::receipt::RefusalCode::SecureInput));
+    }
+
+    #[test]
+    fn typing_tiers_enforce_unchanged_guard_ax_value_empty_only_and_fg_paste_fallback() {
+        use crate::protocol::{DeliveryMode, NewlineMode};
+        use crate::receipt::RefusalCode;
+
+        // Pre-write user-edit guard: unchanged passes, mutated refuses UserActive, unreadable refuses StaleElement.
+        assert!(super::check_field_unchanged("hello", Some("hello")).is_ok());
+        assert_eq!(
+            super::check_field_unchanged("hello", Some("hello user")).err().and_then(|e| e.refusal_code()),
+            Some(RefusalCode::UserActive)
+        );
+        assert_eq!(
+            super::check_field_unchanged("hello", None).err().and_then(|e| e.refusal_code()),
+            Some(RefusalCode::StaleElement)
+        );
+
+        // Tier 2 (AXValue) only allowed when kept == 0 (empty or all-selected), settable, and no control keys.
+        assert!(super::can_use_ax_value_tier("https://example.com", 0, true));
+        assert!(!super::can_use_ax_value_tier("more", 5, true), "never read-modify-write AXValue when kept > 0");
+        assert!(!super::can_use_ax_value_tier("hello", 0, false));
+        assert!(!super::can_use_ax_value_tier("line1\nline2", 0, true));
+        assert!(!super::can_use_ax_value_tier("a\tb", 0, true));
+
+        // Tier 3 transient paste fallback: Foreground-only, ONLY when after == before, long/Unicode/multiline, never background or Enter-submit or Tab.
+        assert!(super::should_fallback_to_transient_paste(
+            DeliveryMode::Foreground,
+            "https://example.com/long-path",
+            NewlineMode::Auto,
+            true
+        ));
+        assert!(super::should_fallback_to_transient_paste(
+            DeliveryMode::Foreground,
+            "café 🚀",
+            NewlineMode::Auto,
+            true
+        ));
+        assert!(super::should_fallback_to_transient_paste(
+            DeliveryMode::Foreground,
+            "line 1\nline 2",
+            NewlineMode::ShiftEnter,
+            true
+        ));
+        assert!(!super::should_fallback_to_transient_paste(
+            DeliveryMode::Background,
+            "https://example.com/long-path",
+            NewlineMode::Auto,
+            true
+        ), "background mode must never touch the user clipboard");
+        assert!(!super::should_fallback_to_transient_paste(
+            DeliveryMode::Foreground,
+            "https://example.com/long-path",
+            NewlineMode::Auto,
+            false
+        ), "never fall back to paste when after != before");
+        assert!(!super::should_fallback_to_transient_paste(
+            DeliveryMode::Foreground,
+            "short",
+            NewlineMode::Auto,
+            true
+        ));
+        assert!(!super::should_fallback_to_transient_paste(
+            DeliveryMode::Foreground,
+            "cell\n",
+            NewlineMode::Enter,
+            true
+        ));
+        assert!(!super::should_fallback_to_transient_paste(
+            DeliveryMode::Foreground,
+            "col1\tcol2\tcol3\tcol4",
+            NewlineMode::Auto,
+            true
+        ));
     }
 }

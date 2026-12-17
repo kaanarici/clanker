@@ -24,7 +24,9 @@ use super::ffi::{
     CFDataGetBytePtr, CFDataGetLength, CFRunLoopRunInMode, CfRef, K_CG_EVENT_FLAG_MASK_COMMAND, kCFRunLoopDefaultMode,
 };
 use super::focus::MakeKeyState;
-use super::keyboard::{acquire_keyboard_target, kept_chars, post_key_pair, reverify_keyboard_target};
+use super::keyboard::{
+    acquire_keyboard_target, check_secure_event_input, kept_chars, post_key_pair, reverify_keyboard_target,
+};
 use super::objc_rt::{
     AutoreleasePool, add_protocol, class_addMethod, ensure_appkit_loaded, objc_allocateClassPair, objc_class,
     objc_msgSend, objc_registerClassPair, objc_sel,
@@ -570,9 +572,6 @@ pub(super) fn perform_lazy_paste(
         return ActionEffect::suspected_noop("paste received empty text payload");
     }
     let target_el = readback_target.map(|(el, _)| el);
-    let Ok(_pb_lock) = pasteboard_mutex().lock() else {
-        return ActionEffect::refused(RefusalCode::InvalidAction, "pasteboard mutex poisoned");
-    };
     let _target = match acquire_keyboard_target(
         pid,
         window_id,
@@ -587,6 +586,35 @@ pub(super) fn perform_lazy_paste(
         Err(eff) => return eff,
     };
 
+    perform_lazy_paste_acquired(pid, window_id, text, mode, last_self_input, readback_target)
+}
+
+/// Dispatch lazy clipboard paste onto an already-acquired and verified Foreground keyboard target.
+/// Refuses Background mode so the user's clipboard is never touched in background automation.
+pub(super) fn perform_lazy_paste_acquired(
+    pid: u32,
+    window_id: u64,
+    text: &str,
+    mode: DeliveryMode,
+    last_self_input: &Mutex<Option<Instant>>,
+    readback_target: Option<(&CfRef, &ElementSummary)>,
+) -> ActionEffect {
+    if mode == DeliveryMode::Background {
+        return ActionEffect::refused(
+            RefusalCode::BackgroundUnavailable,
+            "background paste is refused so the user's clipboard is never touched; use type_text or call foreground() first",
+        );
+    }
+    if text.is_empty() {
+        return ActionEffect::suspected_noop("paste received empty text payload");
+    }
+    if let Err(eff) = check_secure_event_input() {
+        return eff;
+    }
+    let Ok(_pb_lock) = pasteboard_mutex().lock() else {
+        return ActionEffect::refused(RefusalCode::InvalidAction, "pasteboard mutex poisoned");
+    };
+    let target_el = readback_target.map(|(el, _)| el);
     let before_val = target_el.and_then(|el| copy_ax_string(el.as_ptr(), "AXValue"));
     let kept = target_el.and_then(|el| kept_chars(el, before_val.as_deref()));
     let Some(initial_count) = pasteboard_change_count() else {

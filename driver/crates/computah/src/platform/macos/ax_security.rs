@@ -166,16 +166,17 @@ fn copy_ax_parent_strict(el: AXUIElementRef, deadline: Instant) -> Result<Option
     }
 }
 
-fn timed_point_hit(scope: &CfRef, pt: (f64, f64), deadline: Instant) -> Result<Option<CfRef>, i32> {
-    let timeout = call_timeout(deadline).ok_or(K_AX_ERROR_CANNOT_COMPLETE)?;
+fn timed_point_hit(scope: &CfRef, pt: (f64, f64), deadline: Instant) -> Result<Option<CfRef>, (i32, bool)> {
+    let timeout = call_timeout(deadline).ok_or((K_AX_ERROR_CANNOT_COMPLETE, false))?;
     let mut raw = ptr::null();
+    let started = Instant::now();
     // SAFETY: scope is a live AX object; on success raw receives one owned reference.
     unsafe {
         let _ = AXUIElementSetMessagingTimeout(scope.as_ptr(), timeout);
         match AXUIElementCopyElementAtPosition(scope.as_ptr(), pt.0 as f32, pt.1 as f32, &mut raw) {
-            K_AX_ERROR_SUCCESS => CfRef::from_owned(raw).map(Some).ok_or(K_AX_ERROR_CANNOT_COMPLETE),
+            K_AX_ERROR_SUCCESS => CfRef::from_owned(raw).map(Some).ok_or((K_AX_ERROR_CANNOT_COMPLETE, false)),
             K_AX_ERROR_NO_VALUE => Ok(None),
-            err => Err(err),
+            err => Err((err, super::ax::waited_out_timeout_for(err, started.elapsed(), timeout))),
         }
     }
 }
@@ -549,7 +550,16 @@ fn check_live_point_target_once(
     let hit = match timed_point_hit(&app_el, pt, deadline) {
         Ok(Some(hit)) => hit,
         Ok(None) => return Ok(PointProbe::NoHit),
-        Err(rc) => return Err(PointProbeError::Ax("hit-test", rc)),
+        Err((rc, true)) => {
+            return Err(ActionEffect::refused(
+                RefusalCode::StaleElement,
+                format!(
+                    "app_unresponsive: live accessibility hit-test on pid {pid} timed out (AXError {rc}); refusing fail-closed"
+                ),
+            )
+            .into());
+        }
+        Err((rc, false)) => return Err(PointProbeError::Ax("hit-test", rc)),
     };
     let timeout = call_timeout(deadline).ok_or(PointProbeError::Ax("hit-test", K_AX_ERROR_CANNOT_COMPLETE))?;
     match ax_element_pid_checked(hit.as_ptr()) {
@@ -641,6 +651,7 @@ fn check_live_point_target_once(
                     let above = u32::try_from(expected_window_id).ok().map(query_above_window_records).unwrap_or_default();
                     let sheets = attached_sheet_window_ids(pid, expected_window_id);
                     is_same_pid_foreground_target(pid, expected_window_id, Some((pid, wid)), &above, &sheets)
+                        || super::popup_host::popup_host_window(pid, wid, deadline) == Some(expected_window_id)
                 }
                 // Some non-Cocoa toolkits (e.g. LibreOffice VCL formula bars, GTK3/Qt subwidgets)
                 // return a live same-PID AX child whose `_AXUIElementGetWindow` is unavailable and
@@ -1047,7 +1058,8 @@ pub(super) fn rebind_stale_ax_element(
         if let Some(app_el) = app_el_opt {
         let hit = match timed_point_hit(&app_el, hit_pt, deadline) {
             Ok(found) => found,
-            Err(K_AX_ERROR_CANNOT_COMPLETE) if Instant::now() < deadline => {
+            Err((_, true)) => return Ok(None),
+            Err((K_AX_ERROR_CANNOT_COMPLETE, false)) if Instant::now() < deadline => {
                 thread::sleep(LIVE_ELEMENT_RETRY_SETTLE);
                 check_fence()?;
                 timed_point_hit(&app_el, hit_pt, deadline).ok().flatten()

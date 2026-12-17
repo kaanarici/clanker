@@ -26,6 +26,7 @@ mod off_space;
 pub mod ocr;
 pub mod paste;
 mod pointer;
+mod popup_host;
 mod sck;
 mod surface;
 pub mod tap_list;
@@ -406,6 +407,7 @@ pub struct MacOsDriver {
 impl MacOsDriver {
     #[must_use]
     pub fn new(env: &StartupEnv) -> Self {
+        let _ = ax::install_system_wide_ax_timeout();
         let (os_major, os_version) = macos_product_version();
         Self {
             os_major,

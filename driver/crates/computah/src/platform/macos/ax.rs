@@ -46,14 +46,133 @@ use super::cf_helpers::{
 };
 use super::ffi::{
     AXUIElementCopyAttributeValue, AXUIElementCopyMultipleAttributeValues, AXUIElementCopyParameterizedAttributeValue,
-    AXUIElementCreateApplication, AXUIElementRef, AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout,
-    CFDictionaryCreate, CFEqual, CFHash, CFRange, CFTypeRef, CfRef, K_AX_ERROR_SUCCESS, kCFBooleanFalse,
-    kCFBooleanTrue, kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks,
+    AXUIElementCreateApplication, AXUIElementCreateSystemWide, AXUIElementGetAttributeValueCount, AXUIElementRef,
+    AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, CFDictionaryCreate, CFEqual, CFHash, CFRange,
+    CFTypeRef, CfRef, K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_SUCCESS, kCFBooleanFalse, kCFBooleanTrue,
+    kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks,
 };
 
 pub const APP_MESSAGING_TIMEOUT_SECS: f32 = 0.25;
+pub const AX_HUNG_THRESHOLD: Duration = Duration::from_millis(200);
 pub const PER_CALL_MIN_TIMEOUT_SECS: f32 = 0.01;
 pub const PER_CALL_MAX_TIMEOUT_SECS: f32 = 0.25;
+
+/// Classification of a failed AX IPC call by error code and elapsed duration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AxFailureKind {
+    /// Target app's main thread stopped answering (`kAXErrorCannotComplete` after waiting out the timeout).
+    HungApp,
+    /// Launching app or process without an AX server (`kAXErrorCannotComplete` failing fast).
+    LaunchingOrNoAx,
+    /// Any other AX error code.
+    Other(i32),
+}
+
+/// Set `APP_MESSAGING_TIMEOUT_SECS` (0.25 s) as the process-wide default AX messaging timeout on
+/// the system-wide AX element so every element created by this process — including child elements
+/// without an explicit per-element timeout — bounds blocked IPC instead of waiting macOS's 6 s default.
+pub fn install_system_wide_ax_timeout() -> i32 {
+    static INSTALLED: OnceLock<i32> = OnceLock::new();
+    *INSTALLED.get_or_init(|| {
+        // SAFETY: Creates an owned system-wide AX handle and sets the process-wide default timeout.
+        let Some(sys) = CfRef::from_owned(unsafe { AXUIElementCreateSystemWide() }) else {
+            return K_AX_ERROR_CANNOT_COMPLETE;
+        };
+        // SAFETY: `sys` is a live `AXUIElementRef`.
+        unsafe { AXUIElementSetMessagingTimeout(sys.as_ptr(), APP_MESSAGING_TIMEOUT_SECS) }
+    })
+}
+
+/// True when `error` is `kAXErrorCannotComplete` and waited out at least `AX_HUNG_THRESHOLD`
+/// (200 ms for the 250 ms default timeout), distinguishing a hung main thread from a launching app
+/// or non-AX process that fails immediately.
+#[must_use]
+pub fn waited_out_timeout(error: i32, waited: Duration) -> bool {
+    error == K_AX_ERROR_CANNOT_COMPLETE && waited >= AX_HUNG_THRESHOLD
+}
+
+/// Timeout-parameterized variant of [`waited_out_timeout`] for calls using an adaptive per-call
+/// timeout (e.g. `apply_deadline_timeout`'s 0.15 s clamp -> 120 ms threshold, floor 50 ms).
+#[must_use]
+pub fn waited_out_timeout_for(error: i32, waited: Duration, timeout_secs: f32) -> bool {
+    if error != K_AX_ERROR_CANNOT_COMPLETE || !timeout_secs.is_finite() || timeout_secs <= 0.0 {
+        return false;
+    }
+    let threshold = Duration::from_secs_f32((timeout_secs * 0.8).max(0.05));
+    waited >= threshold
+}
+
+/// Classify an AX failure using the process-wide default timeout threshold.
+#[must_use]
+pub fn classify_ax_failure(error: i32, waited: Duration) -> AxFailureKind {
+    if waited_out_timeout(error, waited) {
+        AxFailureKind::HungApp
+    } else if error == K_AX_ERROR_CANNOT_COMPLETE {
+        AxFailureKind::LaunchingOrNoAx
+    } else {
+        AxFailureKind::Other(error)
+    }
+}
+
+/// Cheap single-IPC responsiveness probe (`AXUIElementGetAttributeValueCount("AXWindows")`) under
+/// the process-wide 0.25 s timeout. Returns `Err(AxFailureKind::HungApp)` when the app's main
+/// thread stops answering accessibility IPC.
+pub fn probe_app_responsiveness(pid: u32) -> Result<(), AxFailureKind> {
+    let _ = install_system_wide_ax_timeout();
+    let Ok(pid_i32) = i32::try_from(pid) else {
+        return Err(AxFailureKind::Other(K_AX_ERROR_CANNOT_COMPLETE));
+    };
+    // SAFETY: Creates an owned AX application handle for `pid`.
+    let Some(app_el) = CfRef::from_owned(unsafe { AXUIElementCreateApplication(pid_i32) }) else {
+        return Err(AxFailureKind::Other(K_AX_ERROR_CANNOT_COMPLETE));
+    };
+    let Some(attr) = cf_string("AXWindows") else {
+        return Err(AxFailureKind::Other(K_AX_ERROR_CANNOT_COMPLETE));
+    };
+    set_ax_timeout_secs(app_el.as_ptr(), APP_MESSAGING_TIMEOUT_SECS);
+    let mut count: isize = 0;
+    let started = Instant::now();
+    // SAFETY: `app_el` and `attr` are live CF objects and `count` is a writable stack `isize`.
+    let rc = unsafe { AXUIElementGetAttributeValueCount(app_el.as_ptr(), attr.as_ptr(), &mut count) };
+    if rc == K_AX_ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(classify_ax_failure(rc, started.elapsed()))
+    }
+}
+
+/// Timed `AXUIElementRef` read on `app_el` that distinguishes a hung application (which waited out
+/// the messaging timeout) from a normal missing attribute so callers fail fast instead of retrying.
+fn copy_app_ax_window_checked(
+    pid: u32,
+    app_el: AXUIElementRef,
+    attr: &str,
+    deadline: Instant,
+) -> Result<Option<CfRef>, DriverError> {
+    let remaining = deadline.saturating_duration_since(Instant::now()).as_secs_f32();
+    if remaining <= 0.001 {
+        return Err(DriverError::new("observe deadline exceeded before inspecting windows"));
+    }
+    let timeout = (remaining * 0.25).clamp(0.001, 0.15).min(remaining);
+    set_ax_timeout_secs(app_el, timeout);
+    let started = Instant::now();
+    match super::ax_filters::copy_ax_raw(app_el, attr) {
+        Ok(Some(val)) => {
+            // SAFETY: `val` is a live CF object; verify it is an AXUIElementRef.
+            if unsafe { super::ffi::CFGetTypeID(val.as_ptr()) == super::ffi::AXUIElementGetTypeID() } {
+                Ok(Some(val))
+            } else {
+                Ok(None)
+            }
+        }
+        Ok(None) => Ok(None),
+        Err(rc) if waited_out_timeout_for(rc, started.elapsed(), timeout) => Err(DriverError::new(format!(
+            "app_unresponsive: pid {pid} stopped answering accessibility requests (timed out after {}ms)",
+            started.elapsed().as_millis()
+        ))),
+        Err(_) => Ok(None),
+    }
+}
 pub const DEFAULT_WALK_DEADLINE_SECS: f64 = 1.5;
 pub const WHOLE_WALK_DEADLINE_SECS: f64 = 3.0;
 pub const MAX_WALK_NODES: usize = 1_500;
@@ -380,6 +499,7 @@ pub(super) fn walk_surface(
     mut put_id_table: impl FnMut((u32, u64), WindowElementIdTable) -> Result<(), DriverError>,
     mut on_chromium_ax: impl FnMut(&'static str),
 ) -> Result<WalkOutcome, DriverError> {
+    let _ = install_system_wide_ax_timeout();
     if !is_live() {
         return Err(DriverError::refused(RefusalCode::LeaseRevoked, "lease revoked before AX walk started"));
     }
@@ -610,6 +730,7 @@ fn same_pid_overlays(pid: u32, app_el: AXUIElementRef, window_id: u64, bounds: R
 
 /// Locate the exact `AXWindow` handle for `(pid, window_id)` via `_AXUIElementGetWindow`.
 pub(super) fn find_ax_window(pid: u32, window_id: u64) -> Option<CfRef> {
+    let _ = install_system_wide_ax_timeout();
     let pid_i32 = i32::try_from(pid).ok()?;
     // SAFETY: Creates owned AX application handle.
     let app_el = CfRef::from_owned(unsafe { AXUIElementCreateApplication(pid_i32) })?;
@@ -661,10 +782,11 @@ fn prefer_stacked_window(
 
 /// The app's `AXFocusedWindow` id, bounded by a short AX timeout.
 pub(super) fn ax_focused_window_id(pid: u32) -> Option<u64> {
+    let _ = install_system_wide_ax_timeout();
     let pid_i32 = i32::try_from(pid).ok()?;
     // SAFETY: Creates an owned AX application handle for a read-only attribute query.
     let app_el = CfRef::from_owned(unsafe { AXUIElementCreateApplication(pid_i32) })?;
-    set_ax_timeout_secs(app_el.as_ptr(), 0.5);
+    set_ax_timeout_secs(app_el.as_ptr(), APP_MESSAGING_TIMEOUT_SECS);
     copy_ax_ui_element(app_el.as_ptr(), "AXFocusedWindow").and_then(|win| ax_window_id(win.as_ptr()))
 }
 
@@ -720,7 +842,7 @@ fn select_target_window_on_space(
         // GTK3/AppKit dialogs that do not set AXModal or layer > 0) instead of staying stuck on an
         // obscured earlier window. Explicit `{ windowId }` remains strictly pinned.
         if !explicit_window
-            && let Some(focused) = copy_ax_ui_element(app_el, "AXFocusedWindow")
+            && let Some(focused) = copy_app_ax_window_checked(pid, app_el, "AXFocusedWindow", deadline)?
             && apply_deadline_timeout(focused.as_ptr(), deadline)
             && !is_sharing_indicator(focused.as_ptr(), Some(deadline))
             && let Some(fwid) = ax_window_id(focused.as_ptr())
@@ -743,14 +865,13 @@ fn select_target_window_on_space(
                     break;
                 }
             }
-            if let Some(focused) = copy_ax_ui_element(app_el, "AXFocusedWindow")
+            if let Some(focused) = copy_app_ax_window_checked(pid, app_el, "AXFocusedWindow", deadline)?
                 && apply_deadline_timeout(focused.as_ptr(), deadline)
                 && ax_window_id(focused.as_ptr()) == Some(target_wid)
             {
                 return Ok((focused, target_wid, None));
             }
-            if apply_deadline_timeout(app_el, deadline)
-                && let Some(main_win) = copy_ax_ui_element(app_el, "AXMainWindow")
+            if let Some(main_win) = copy_app_ax_window_checked(pid, app_el, "AXMainWindow", deadline)?
                 && apply_deadline_timeout(main_win.as_ptr(), deadline)
                 && ax_window_id(main_win.as_ptr()) == Some(target_wid)
             {
@@ -774,6 +895,36 @@ fn select_target_window_on_space(
             }
             if !explicit_window || Instant::now() + Duration::from_millis(80) >= deadline {
                 break;
+            }
+        }
+        // Borderless popups (e.g. Chromium/Electron context menus and popovers) carry their own
+        // CGWindowID with no matching AXWindow while parenting their AXMenu/AXPopover under the
+        // host AXWindow. Map a proven popup CGWindowID back to its host AXWindow.
+        if let Some(host_wid) = super::popup_host::popup_host_window(pid, target_wid, deadline) {
+            for attr in ["AXFocusedWindow", "AXMainWindow"] {
+                if let Some(candidate) = copy_app_ax_window_checked(pid, app_el, attr, deadline)?
+                    && apply_deadline_timeout(candidate.as_ptr(), deadline)
+                    && ax_window_id(candidate.as_ptr()) == Some(host_wid)
+                {
+                    let host_info = find_nonnegative_layer_window_by_id(pid, host_wid).ok().flatten();
+                    return Ok((candidate, host_wid, host_info));
+                }
+            }
+            if apply_deadline_timeout(app_el, deadline) {
+                for attr in ["AXWindows", "AXChildren"] {
+                    if !apply_deadline_timeout(app_el, deadline) {
+                        break;
+                    }
+                    for win in copy_ax_element_array_paged(app_el, attr, MAX_DISCOVERY_WINDOWS) {
+                        if !apply_deadline_timeout(win.as_ptr(), deadline) {
+                            break;
+                        }
+                        if ax_window_id(win.as_ptr()) == Some(host_wid) {
+                            let host_info = find_nonnegative_layer_window_by_id(pid, host_wid).ok().flatten();
+                            return Ok((win, host_wid, host_info));
+                        }
+                    }
+                }
             }
         }
         if explicit_window {
@@ -802,7 +953,7 @@ fn select_target_window_on_space(
 
     type WindowRank = (bool, bool, bool, bool, bool, bool, bool, u64);
     type BestWindow = (WindowRank, CfRef, u64, WindowInfo, bool);
-    let discover_default_window = || -> Option<(CfRef, u64, Option<WindowInfo>)> {
+    let discover_default_window = || -> Result<Option<(CfRef, u64, Option<WindowInfo>)>, DriverError> {
         let mut best: Option<BestWindow> = None;
         let mut seen = HashSet::new();
         let mut focused_wid = None;
@@ -818,10 +969,7 @@ fn select_target_window_on_space(
         };
 
         for (attr, is_focused, is_main) in [("AXFocusedWindow", true, false), ("AXMainWindow", false, true)] {
-            if !apply_deadline_timeout(app_el, deadline) {
-                break;
-            }
-            if let Some(candidate) = copy_ax_ui_element(app_el, attr)
+            if let Some(candidate) = copy_app_ax_window_checked(pid, app_el, attr, deadline)?
                 && apply_deadline_timeout(candidate.as_ptr(), deadline)
                 && !is_sharing_indicator(candidate.as_ptr(), Some(deadline))
                 && let Some(wid) = ax_window_id(candidate.as_ptr())
@@ -831,8 +979,8 @@ fn select_target_window_on_space(
                     focused_wid = Some(wid);
                     // Fast path: normal on-screen titled focused document window needs no AXWindows scan.
                     if is_fast_path_focused_window(&info) {
-                        return prefer_stacked_window(pid, app_el, wid, deadline)
-                            .or_else(|| Some((candidate, wid, Some(info))));
+                        return Ok(prefer_stacked_window(pid, app_el, wid, deadline)
+                            .or_else(|| Some((candidate, wid, Some(info)))));
                     }
                 } else {
                     main_wid = Some(wid);
@@ -862,15 +1010,17 @@ fn select_target_window_on_space(
                 }
             }
         }
-        let (_, candidate, wid, info, is_focused) = best?;
+        let Some((_, candidate, wid, info, is_focused)) = best else {
+            return Ok(None);
+        };
         if is_focused
             && let Some(stacked) = prefer_stacked_window(pid, app_el, wid, deadline)
         {
-            return Some(stacked);
+            return Ok(Some(stacked));
         }
-        Some((candidate, wid, Some(info)))
+        Ok(Some((candidate, wid, Some(info))))
     };
-    if let Some(found) = discover_default_window() {
+    if let Some(found) = discover_default_window()? {
         return Ok(found);
     }
     for wait_ms in [80_u64, 120, 150] {
@@ -880,7 +1030,7 @@ fn select_target_window_on_space(
         // Retry across brief settles so transient LibreOffice/GTK3/AppKit modal-dialog closes or
         // swaps do not misreport the app as off-space while the replacement window is mapping.
         std::thread::sleep(Duration::from_millis(wait_ms));
-        if let Some(found) = discover_default_window() {
+        if let Some(found) = discover_default_window()? {
             return Ok(found);
         }
     }
@@ -2168,5 +2318,42 @@ mod tests {
         let untitled_helper = win(5, "   ", 400.0, 220.0, true, 0);
         assert!(!is_fast_path_focused_window(&untitled_helper));
         assert!(is_fast_path_focused_window(&workbook));
+    }
+
+    #[test]
+    fn system_wide_ax_timeout_and_hung_app_classification() {
+        use super::super::ffi::{
+            K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_FAILURE, K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_SUCCESS,
+        };
+        use super::{
+            AxFailureKind, classify_ax_failure, install_system_wide_ax_timeout, waited_out_timeout,
+            waited_out_timeout_for,
+        };
+
+        assert_eq!(install_system_wide_ax_timeout(), K_AX_ERROR_SUCCESS);
+        // Hung app waits out the 250ms system-wide timeout (>= 200ms).
+        assert!(waited_out_timeout(K_AX_ERROR_CANNOT_COMPLETE, Duration::from_millis(240)));
+        assert!(waited_out_timeout(K_AX_ERROR_CANNOT_COMPLETE, Duration::from_millis(200)));
+        assert_eq!(
+            classify_ax_failure(K_AX_ERROR_CANNOT_COMPLETE, Duration::from_millis(250)),
+            AxFailureKind::HungApp
+        );
+        // Launching app or process without an AX server returns CannotComplete immediately (< 20ms).
+        assert!(!waited_out_timeout(K_AX_ERROR_CANNOT_COMPLETE, Duration::from_millis(3)));
+        assert!(!waited_out_timeout(K_AX_ERROR_CANNOT_COMPLETE, Duration::from_millis(19)));
+        assert_eq!(
+            classify_ax_failure(K_AX_ERROR_CANNOT_COMPLETE, Duration::from_millis(5)),
+            AxFailureKind::LaunchingOrNoAx
+        );
+        // Other AX errors are never misclassified as hung even if slow.
+        assert!(!waited_out_timeout(K_AX_ERROR_FAILURE, Duration::from_millis(500)));
+        assert!(!waited_out_timeout(K_AX_ERROR_INVALID_UI_ELEMENT, Duration::from_millis(500)));
+        assert_eq!(
+            classify_ax_failure(K_AX_ERROR_FAILURE, Duration::from_millis(500)),
+            AxFailureKind::Other(K_AX_ERROR_FAILURE)
+        );
+        // Adaptive per-call timeout (e.g. 0.15s -> 120ms threshold).
+        assert!(waited_out_timeout_for(K_AX_ERROR_CANNOT_COMPLETE, Duration::from_millis(130), 0.15));
+        assert!(!waited_out_timeout_for(K_AX_ERROR_CANNOT_COMPLETE, Duration::from_millis(10), 0.15));
     }
 }

@@ -91,6 +91,51 @@ pub struct MouseEventFieldSnapshot {
 }
 
 const FG_MOVE_SETTLE: Duration = Duration::from_millis(4);
+const HOT_CORNER_MARGIN_PT: f64 = 5.0;
+
+/// Pull a foreground pointer target 5 pt away from a display's exact corners so macOS Hot Corners
+/// (Quick Note, Mission Control, Lock Screen, Display Sleep) are never triggered accidentally.
+/// Points along non-corner edges and explicit menu targets stay untouched, and the adjusted point
+/// is only used when it remains inside `win_bounds`.
+#[must_use]
+fn inset_from_display_hot_corner(
+    pt: (f64, f64),
+    display: Rect,
+    win_bounds: Rect,
+    is_menu_target: bool,
+) -> (f64, f64) {
+    if is_menu_target || display.width <= HOT_CORNER_MARGIN_PT * 2.0 || display.height <= HOT_CORNER_MARGIN_PT * 2.0 {
+        return pt;
+    }
+    let min_x = display.x + HOT_CORNER_MARGIN_PT;
+    let max_x = display.x + display.width - HOT_CORNER_MARGIN_PT;
+    let min_y = display.y + HOT_CORNER_MARGIN_PT;
+    let max_y = display.y + display.height - HOT_CORNER_MARGIN_PT;
+    let cx = pt.0.clamp(min_x, max_x);
+    let cy = pt.1.clamp(min_y, max_y);
+    if (cx - pt.0).abs() > 0.0 && (cy - pt.1).abs() > 0.0 && win_bounds.contains(cx, cy) {
+        (cx, cy)
+    } else {
+        pt
+    }
+}
+
+fn avoid_display_hot_corner(pt: (f64, f64), win_bounds: Rect, mode: DeliveryMode, is_menu_target: bool) -> (f64, f64) {
+    if mode != DeliveryMode::Foreground || is_menu_target {
+        return pt;
+    }
+    match super::capture::display_bounds_for_point(pt) {
+        Some(display) => inset_from_display_hot_corner(pt, display, win_bounds, is_menu_target),
+        None => pt,
+    }
+}
+
+fn is_corner_menu_target(ctx: &ActionContext<'_>) -> bool {
+    ctx.snapshot.root_kind == crate::protocol::RootKind::Menu
+        || ctx.resolved_element.is_some_and(|s| {
+            crate::policy::is_menu_role(&s.role) || matches!(s.role.as_str(), "AXMenu" | "AXMenuBar")
+        })
+}
 
 /// Hidden-window test & timing hook: builds the real foreground click `CGEvent` sequence
 /// (`mouseMoved` -> settle -> `leftMouseDown` -> `leftMouseUp`) and measures `ensure_foreground_mouse_target`
@@ -672,6 +717,7 @@ pub(super) fn dispatch_action(
                     "target element has no in-window screen bounds for pointer click",
                 );
             };
+            let pt = avoid_display_hot_corner(pt, win_bounds, mode, is_corner_menu_target(ctx));
             let target = MouseTarget { pid, window_id, win_bounds, mode };
             let flags = modifiers_to_cg_flags(modifiers);
             perform_pointer_click(
@@ -692,6 +738,8 @@ pub(super) fn dispatch_action(
                     "hover target has no resolvable in-window coordinates",
                 );
             };
+            let is_menu = is_corner_menu_target(ctx);
+            let pt = avoid_display_hot_corner(pt, win_bounds, mode, is_menu);
             let _scope = match background_scope(mode, pid, window_id, false) {
                 Ok(scope) => scope,
                 Err(eff) => return eff,
@@ -699,7 +747,8 @@ pub(super) fn dispatch_action(
             let target = MouseTarget { pid, window_id, win_bounds, mode };
             if mode == DeliveryMode::Foreground {
                 // Short in-window approach triggers NSTrackingArea.mouseEntered and NSToolTipManager dwell.
-                let approach = foreground_hover_approach(win_bounds, pt);
+                let approach = foreground_hover_approach(win_bounds, pt)
+                    .map(|p| avoid_display_hot_corner(p, win_bounds, mode, is_menu));
                 let mut prev = approach[0];
                 for (idx, step_pt) in approach.into_iter().enumerate() {
                     let delta = if idx == 0 {
@@ -784,6 +833,7 @@ pub(super) fn dispatch_action(
                 };
                 center
             };
+            let pt = avoid_display_hot_corner(pt, win_bounds, mode, false);
             let target = MouseTarget { pid, window_id, win_bounds, mode };
             post_scroll_event(&target, pt, *direction, *amount, last_self_input, ax_element.zip(ctx.resolved_element))
         }
@@ -904,6 +954,8 @@ pub(super) fn dispatch_action(
             } else {
                 None
             };
+            let from = avoid_display_hot_corner(from, win_bounds, mode, false);
+            let to = avoid_display_hot_corner(to, win_bounds, mode, false);
             let _z_guard = _scope.as_ref().and_then(BackgroundFocusScope::start_popup_z_order_guard);
             perform_drag(&MouseTarget { pid, window_id, win_bounds, mode }, from, to, last_self_input)
         }
@@ -2061,5 +2113,36 @@ mod tests {
             assert!((loc.x - pt.0).abs() < 0.01 && (loc.y - pt.1).abs() < 0.01);
         }
         Ok(())
+    }
+
+    #[test]
+    fn display_hot_corner_margin_insets_all_four_corners_and_preserves_edges_and_menus() {
+        use super::inset_from_display_hot_corner;
+
+        let display = Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 };
+        let full_win = display;
+
+        // All 4 display corners pull 5 pt inward.
+        assert_eq!(inset_from_display_hot_corner((1.0, 2.0), display, full_win, false), (5.0, 5.0));
+        assert_eq!(inset_from_display_hot_corner((1439.0, 1.0), display, full_win, false), (1435.0, 5.0));
+        assert_eq!(inset_from_display_hot_corner((0.0, 899.0), display, full_win, false), (5.0, 895.0));
+        assert_eq!(inset_from_display_hot_corner((1438.0, 898.0), display, full_win, false), (1435.0, 895.0));
+
+        // Points along display edges (not in a corner) stay exact.
+        assert_eq!(inset_from_display_hot_corner((720.0, 1.0), display, full_win, false), (720.0, 1.0));
+        assert_eq!(inset_from_display_hot_corner((1.0, 450.0), display, full_win, false), (1.0, 450.0));
+        assert_eq!(inset_from_display_hot_corner((1439.0, 450.0), display, full_win, false), (1439.0, 450.0));
+        assert_eq!(inset_from_display_hot_corner((720.0, 899.0), display, full_win, false), (720.0, 899.0));
+
+        // Explicit menu targets in a corner stay untouched.
+        assert_eq!(inset_from_display_hot_corner((1439.0, 2.0), display, full_win, true), (1439.0, 2.0));
+
+        // Negative-origin secondary display insets cleanly.
+        let left_display = Rect { x: -1920.0, y: 0.0, width: 1920.0, height: 1080.0 };
+        assert_eq!(inset_from_display_hot_corner((-1918.0, 2.0), left_display, left_display, false), (-1915.0, 5.0));
+
+        // Never push a point outside win_bounds.
+        let tiny_corner_win = Rect { x: 0.0, y: 0.0, width: 4.0, height: 4.0 };
+        assert_eq!(inset_from_display_hot_corner((2.0, 2.0), display, tiny_corner_win, false), (2.0, 2.0));
     }
 }

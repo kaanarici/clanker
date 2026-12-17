@@ -242,6 +242,8 @@ pub(super) fn ensure_foreground_mouse_target(pid: u32, window_id: u64, pt: (f64,
         let above = u32::try_from(window_id).ok().map(query_above_window_records).unwrap_or_default();
         let sheets = attached_sheet_window_ids(pid, window_id);
         is_same_pid_foreground_target(pid, window_id, top, &above, &sheets)
+            || super::popup_host::popup_host_window(pid, top_wid, Instant::now() + super::popup_host::PROBE_BUDGET)
+                == Some(window_id)
     };
     let current_hit = || {
         let (top, below_backdrop, backdrop_kind) = foreground_window_hits(pt.0, pt.1);
@@ -657,6 +659,12 @@ fn verify_focused_element(
     target_el: Option<&CfRef>,
     mode: DeliveryMode,
 ) -> Result<(), ActionEffect> {
+    if super::cf_helpers::is_secure_event_input_enabled() {
+        return Err(ActionEffect::refused(
+            RefusalCode::SecureInput,
+            "OS Secure Event Input is active; finish the password prompt before keyboard input",
+        ));
+    }
     let mut focused_pid_raw: i32 = 0;
     // SAFETY: `focused` is a live AXUIElementRef.
     let rc = unsafe { AXUIElementGetPid(focused.as_ptr(), &mut focused_pid_raw) };
