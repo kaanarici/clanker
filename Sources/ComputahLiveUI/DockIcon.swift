@@ -22,8 +22,8 @@ struct AppIconTile: View {
 }
 
 /// The icon while the orb is out (fallback when the rendered images aren't bundled): the same tile
-/// and the same well the orb sits in, a little larger than the orb, now empty, holding a pressed-in
-/// chevron (the orb is out) or stop square (a task is running; clicking the tile stops it).
+/// and well, now holding only the orb's clear glass shell, with a pearl-blue chevron (the orb is
+/// out) or stop square (a task is running; clicking the tile stops it).
 struct EmptyDockIconArt: View {
     /// The sphere's width as a fraction of the icon (561 of 1024 px on the rendered AppIcon.icon).
     /// The flying orb leaves the tile at exactly this size.
@@ -35,31 +35,32 @@ struct EmptyDockIconArt: View {
     var glyph = true
 
     var body: some View {
-        let well = LinearGradient(colors: [Color(red: 0.09, green: 0.15, blue: 0.30), Color(red: 0.20, green: 0.30, blue: 0.52)],
-                                  startPoint: .top, endPoint: .bottom)
+        let pearl = Color(red: 0.16, green: 0.36, blue: 0.86)
         ZStack {
             AppIconTile()
             Circle()
-                .fill(Color(red: 0.70, green: 0.77, blue: 0.91))
+                .fill(Color(red: 0.72, green: 0.79, blue: 0.94))
                 .overlay {
-                    // Pressed in: shadow under the top rim, light along the lower lip.
-                    Circle().strokeBorder(LinearGradient(colors: [.black.opacity(0.35), .clear, .white.opacity(0.7)],
+                    // A soft recess: a faint shadow under the top rim, light along the lower lip.
+                    Circle().strokeBorder(LinearGradient(colors: [.black.opacity(0.16), .clear, .white.opacity(0.6)],
                                                          startPoint: .top, endPoint: .bottom), lineWidth: 4)
                         .blur(radius: 1.5)
                 }
                 .clipShape(Circle())
                 .frame(width: Self.wellDiameter, height: Self.wellDiameter)
+            // The orb's clear glass shell, left behind when the pearl flies out.
+            Circle()
+                .strokeBorder(LinearGradient(colors: [.white, .white.opacity(0.35), .white.opacity(0.75)],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 5)
+                .frame(width: Self.orbDiameter, height: Self.orbDiameter)
+                .shadow(color: pearl.opacity(0.25), radius: 4)
             if glyph {
                 if running {
-                    let side = Self.wellDiameter * 0.31
-                    RoundedRectangle(cornerRadius: side * 0.22, style: .continuous).fill(well).frame(width: side, height: side)
+                    let side = Self.wellDiameter * 0.24
+                    RoundedRectangle(cornerRadius: side * 0.25, style: .continuous).fill(pearl).frame(width: side, height: side)
                 } else {
-                    let d = Self.wellDiameter * 0.37
-                    Circle().fill(well).frame(width: d, height: d)
-                        .overlay {
-                            Image(systemName: "chevron.down").font(.system(size: d * 0.42, weight: .bold))
-                                .foregroundStyle(Color(red: 0.69, green: 0.76, blue: 0.90))
-                        }
+                    Image(systemName: "chevron.down").font(.system(size: Self.wellDiameter * 0.34, weight: .bold))
+                        .foregroundStyle(pearl)
                 }
             }
         }

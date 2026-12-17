@@ -19,7 +19,7 @@
     {
       "layers": [
         {
-          "image-name": "g_chev.png",
+          "image-name": "glyph.png",
           "name": "Chevron",
           "glass": false,
           "position": {
@@ -31,9 +31,14 @@
           },
           "fill-specializations": [
             {
+              "value": {
+                "solid": "srgb:0.16000,0.36000,0.86000,1.00000"
+              }
+            },
+            {
               "appearance": "dark",
               "value": {
-                "solid": "srgb:0.05000,0.08000,0.16000,1.00000"
+                "solid": "srgb:0.62000,0.76000,1.00000,1.00000"
               }
             },
             {
@@ -47,7 +52,7 @@
       ],
       "shadow": {
         "kind": "neutral",
-        "opacity": 0.2
+        "opacity": 0.45
       },
       "translucency": {
         "enabled": false,
@@ -58,11 +63,36 @@
     {
       "layers": [
         {
-          "image-name": "g_disc.png",
-          "name": "Button",
+          "image-name": "shell.png",
+          "name": "Shell",
           "glass": false,
           "position": {
-            "scale": 1.0,
+            "scale": 0.74,
+            "translation-in-points": [
+              0,
+              -8
+            ]
+          }
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      },
+      "specular": false
+    },
+    {
+      "layers": [
+        {
+          "image-name": "lens.png",
+          "name": "Empty glass",
+          "glass": true,
+          "position": {
+            "scale": 0.74,
             "translation-in-points": [
               0,
               -8
@@ -70,29 +100,28 @@
           },
           "fill-specializations": [
             {
-              "appearance": "dark",
               "value": {
-                "solid": "srgb:0.45000,0.58000,0.76000,1.00000"
+                "solid": "srgb:0.95000,0.97000,1.00000,0.12000"
               }
             },
             {
-              "appearance": "tinted",
+              "appearance": "dark",
               "value": {
-                "solid": "srgb:0.00000,0.00000,0.00000,0.62000"
+                "solid": "srgb:0.60000,0.70000,1.00000,0.10000"
               }
             }
           ]
         }
       ],
       "shadow": {
-        "kind": "neutral",
-        "opacity": 0.2
+        "kind": "layer-color",
+        "opacity": 0.35
       },
       "translucency": {
-        "enabled": false,
-        "value": 0
+        "enabled": true,
+        "value": 0.5
       },
-      "specular": false
+      "specular": true
     },
     {
       "layers": [
@@ -100,6 +129,7 @@
           "image-name": "well_shade.png",
           "name": "Well shading",
           "glass": false,
+          "opacity": 0.45,
           "position": {
             "scale": 0.765,
             "translation-in-points": [
@@ -111,7 +141,7 @@
       ],
       "shadow": {
         "kind": "neutral",
-        "opacity": 0
+        "opacity": 0.0
       },
       "translucency": {
         "enabled": false,
@@ -135,13 +165,13 @@
           "fill-specializations": [
             {
               "value": {
-                "solid": "srgb:0.70000,0.77000,0.91000,1.00000"
+                "solid": "srgb:0.72000,0.79000,0.94000,1.00000"
               }
             },
             {
               "appearance": "dark",
               "value": {
-                "solid": "srgb:0.06000,0.09000,0.17000,1.00000"
+                "solid": "srgb:0.07000,0.10000,0.20000,1.00000"
               }
             }
           ]
@@ -149,7 +179,7 @@
       ],
       "shadow": {
         "kind": "neutral",
-        "opacity": 0
+        "opacity": 0.0
       },
       "translucency": {
         "enabled": false,
