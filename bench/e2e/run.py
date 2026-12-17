@@ -161,7 +161,9 @@ def run_probe(probe, instruction, spoken, cap, log_path):
            "--probe-window", "frontmost", instruction]
     if spoken:
         cmd.append("--speak")
-    env = dict(os.environ, COMPUTAH_BINARY=os.environ.get("COMPUTAH_BINARY", "/tmp/cl-e2e-target/release-quick/computah"))
+    # Keep suite runs out of the user's own live.log.
+    env = dict(os.environ, COMPUTAH_BINARY=os.environ.get("COMPUTAH_BINARY", "/tmp/cl-e2e-target/release-quick/computah"),
+               COMPUTAH_LIVE_LOG=str(SCRATCH / "live.log"))
     out = subprocess.run(cmd, capture_output=True, text=True, timeout=240, env=env).stdout
     def grab(pattern, default=None, cast=float):
         m = re.search(pattern, out)
