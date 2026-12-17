@@ -39,7 +39,6 @@ extension LiveCompanionController {
                     guard let self, !Task.isCancelled, !self.isUserSpeaking, !self.audioPipeline.meter.isSpeaking,
                           let pending = self.pendingVoiceContinuation else { return }
                     self.pendingVoiceContinuation = nil
-                    self.lastDeicticCrop = pending.crop
                     self.lastVoiceSubmit = (text: pending.text, submittedAtNS: LiveClock.monotonicNanoseconds(), crop: pending.crop, hasVisibleAction: false)
                     self.submitOrSteerPrompt(pending.text, deicticCrop: pending.crop, preserveVoiceContinuationState: true)
                 }

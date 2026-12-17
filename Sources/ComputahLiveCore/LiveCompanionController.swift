@@ -90,15 +90,10 @@ public final class LiveCompanionController: ObservableObject {
 
     @Published public var liveTranscript: String = ""
 
-    /// Visual-only cleaned speech text for the top pill (never mutates the real transcript sent to Terra).
-    @Published public var liveSpeechDisplay: String = ""
-
     public let pillSummarizer = PillSummarizer()
-    /// Replacing or clearing either task cancels the old one.
+    /// Replacing or clearing the task cancels the old one.
     var pillSummaryTask: Task<Void, Never>? { didSet { oldValue?.cancel() } }
-    var speechCleanTask: Task<Void, Never>? { didSet { oldValue?.cancel() } }
     internal var pendingHelperReports: [String] = []
-    @Published public var lastDeicticCrop: DeicticCropAttachment?
     @Published public var isCompactVoiceMode: Bool = false
     @Published public var isSessionRunning: Bool = false { didSet { updatePhase() } }
 
@@ -203,7 +198,6 @@ public final class LiveCompanionController: ObservableObject {
     @Published public var voiceLevel: Float = 0
     @Published public var voiceBands: [Float] = Array(repeating: 0, count: 8)
     @Published public var isUserSpeaking: Bool = false
-    @Published public var captureState: CapturePipelineState = .idle
     @Published public var pendingReview: ActionReviewRequest?
     @Published public var lastReceipt: ComputahActionReceipt?
     @Published public var telemetry: LiveTelemetrySnapshot = LiveTelemetrySnapshot()

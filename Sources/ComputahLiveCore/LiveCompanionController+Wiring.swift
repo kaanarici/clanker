@@ -263,7 +263,6 @@ extension LiveCompanionController {
             onStateChange: { [weak self] newState in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    self.captureState = newState
                     // Locking halts everything; unlocking lets the next commands through again.
                     let locked = newState == .pausedScreenLocked || newState == .pausedSecureInput
                     self.coordinator.setScreenLockOrSecureInput(locked, reason: .screenLocked)
@@ -398,7 +397,7 @@ extension LiveCompanionController {
                 Task { @MainActor [weak self, weak source] in
                     guard let self, let source, self.transcriber === source else { return }
                     self.audioPipeline.meter.transcriptLooksUnfinished = SpeechEndpointer.looksUnfinished(partial.text)
-                    self.updateLiveSpeechVisual(partial.text)
+                    self.liveTranscript = partial.text
                 }
             },
             onFinal: { [weak self, weak source = transcriber] utterance in

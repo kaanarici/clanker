@@ -61,33 +61,7 @@ public struct PeriodSubstitutionGuard: Sendable {
     }
 }
 
-// MARK: - Reply Progress & In-Flight Command State
-
-public struct ReplyProgress: Equatable, Sendable {
-    public var steeringRevision: UInt64
-    public var displayGeneration: UInt64
-    public var isCurrentSubmission: Bool
-    public var previewedInkPoints: Int
-    public var typingStarted: Bool
-    public var typingInWord: Bool
-    public var locatedPointer: Bool
-    public var dismissedAnnotation: Bool
-    public var refused: Bool
-    public var inputGuardEngaged: Bool
-
-    public init(steeringRevision: UInt64, displayGeneration: UInt64) {
-        self.steeringRevision = steeringRevision
-        self.displayGeneration = displayGeneration
-        self.isCurrentSubmission = true
-        self.previewedInkPoints = 0
-        self.typingStarted = false
-        self.typingInWord = false
-        self.locatedPointer = false
-        self.dismissedAnnotation = false
-        self.refused = false
-        self.inputGuardEngaged = false
-    }
-}
+// MARK: - In-Flight Command State
 
 public struct ActivePreviewCommand: Equatable, Sendable {
     public let commandID: String

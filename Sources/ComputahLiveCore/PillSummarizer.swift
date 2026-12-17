@@ -44,20 +44,6 @@ public final class PillSummarizer: @unchecked Sendable {
         return Self.sanitize(raw, maxWords: 3, maxChars: 26)
     }
 
-    /// Polishes a raw live speech transcription for visual display in the pill only.
-    public func cleanSpeech(_ transcript: String, apiKey: String?) async -> String? {
-        let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.split(whereSeparator: \.isWhitespace).count >= 3,
-              let apiKey, !apiKey.isEmpty else { return nil }
-        let system = "Clean up this live voice transcription for a tiny status bar: remove filler words (um, uh, like), "
-            + "fix casing, and shorten to at most 7 words while preserving intent. "
-            + "Return only the cleaned phrase with no quotes or trailing period."
-        guard let raw = await query(system: system, user: String(trimmed.prefix(240)), apiKey: apiKey, maxTokens: 20) else {
-            return nil
-        }
-        return Self.sanitize(raw, maxWords: 7, maxChars: 44)
-    }
-
     // MARK: - Local Labels
 
     /// Produces an immediate 1–3 word fallback label from a raw prompt while Luna runs asynchronously.

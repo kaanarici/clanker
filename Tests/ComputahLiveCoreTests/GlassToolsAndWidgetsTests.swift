@@ -289,11 +289,9 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
     func testSubmittingPromptClearsStaleLiveTranscriptImmediately() {
         let ctrl = LiveCompanionController(deltaIntervalMS: 0)
         ctrl.liveTranscript = "previous spoken turn"
-        ctrl.liveSpeechDisplay = "Previous spoken turn"
         ctrl.isUserSpeaking = false
         ctrl.submitOrSteerPrompt("Open Safari")
         XCTAssertEqual(ctrl.liveTranscript, "")
-        XCTAssertEqual(ctrl.liveSpeechDisplay, "")
         XCTAssertEqual(ctrl.taskLabel, "Open Safari")
     }
 

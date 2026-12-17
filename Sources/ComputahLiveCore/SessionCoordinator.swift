@@ -9,14 +9,12 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     // Independent monotonic generations & revisions
     public private(set) var stateEpoch: UInt64 = 0
     public private(set) var steeringRevision: UInt64 = 0
-    public private(set) var taskRevision: UInt64 = 0
     public private(set) var displayGeneration: UInt64 = 0
     public private(set) var connectionNamespace: UInt64 = 1
 
     public private(set) var preferences: CompanionPreferences
     public private(set) var activeTaskLabel: String = "Ready"
     public private(set) var isPausedForLockOrSecureInput: Bool = false
-    public private(set) var lastInterruption: InterruptionReason?
 
     // Frame submission fence & bounded observation ledger
     private var observationsByFrameID: [UInt64: Observation] = [:]
@@ -40,7 +38,6 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
         withLock { pendingReviewPayload?.targetPointCG }
     }
     public private(set) var activeTyping: LiveTypingTracker?
-    public private(set) var replyProgress: ReplyProgress
     private var periodGuard = PeriodSubstitutionGuard()
 
     // Physical input quiet-period timestamps (monotonic ns)
@@ -68,7 +65,6 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     init(preferences: CompanionPreferences, inputClock: @escaping @Sendable () -> UInt64) {
         self.inputClock = inputClock
         self.preferences = preferences
-        self.replyProgress = ReplyProgress(steeringRevision: 0, displayGeneration: 0)
     }
 
     private func withLock<T>(_ body: () -> T) -> T {
@@ -154,7 +150,6 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
         let startNS = LiveClock.monotonicNanoseconds()
         return withLock {
             steeringRevision += 1
-            taskRevision += 1
             let cancelled = Array(activePreviews.keys)
             invalidateLocked(reason: .userSteering, bumpEpoch: false, bumpSteering: false)
             activeTaskLabel = instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -210,7 +205,6 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
         if bumpSteering {
             steeringRevision += 1
         }
-        lastInterruption = reason
         activePreviews.removeAll()
         if let review = pendingReview {
             recordEventLocked("review", "Dismissed pending review \(review.commandID) due to \(reason.rawValue)")
@@ -222,9 +216,6 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
             activeTyping = typing
         }
         periodGuard.reset()
-        replyProgress = ReplyProgress(steeringRevision: steeringRevision, displayGeneration: displayGeneration)
-        replyProgress.dismissedAnnotation = true
-        replyProgress.inputGuardEngaged = true
     }
 
     // MARK: - Streamed Command Ingestion
@@ -362,10 +353,6 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                                                                   speedMultiplier: preferences.rasterSpeedMultiplier),
                     labelText: update.payload.labelText)
                 activePreviews[update.commandID] = active
-                replyProgress.previewedInkPoints += update.payload.points.count
-                if update.payload.beginsTyping {
-                    replyProgress.typingStarted = true
-                }
                 telemetry.lastFirstVisibleMarkMS = LiveClock.elapsedMilliseconds(since: update.arrivedMonotonicNS, now: nowNS)
                 return .previewUpdated(active)
 
@@ -384,7 +371,6 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                 } else if !update.payload.points.isEmpty {
                     existing.points.append(contentsOf: update.payload.points)
                     existing.payload.points = existing.points
-                    replyProgress.previewedInkPoints += update.payload.points.count
                 }
                 if let inkKind = update.payload.inkKind {
                     existing.inkKind = inkKind

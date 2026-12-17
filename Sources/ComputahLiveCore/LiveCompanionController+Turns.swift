@@ -21,31 +21,9 @@ extension LiveCompanionController {
         taskLabel = "Done"
         if !isUserSpeaking {
             liveTranscript = ""
-            liveSpeechDisplay = ""
         }
         refreshUIState()
         flushHelperReportsIfIdle()
-    }
-
-    /// Updates live speech shown in the pill immediately and schedules a non-blocking Luna visual polish
-    /// (without ever modifying the real transcript sent to Terra).
-    func updateLiveSpeechVisual(_ text: String) {
-        liveTranscript = text
-        liveSpeechDisplay = text
-        speechCleanTask = nil
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard preferences.model.provider == .openAIResponses, preferences.model.allowNetworkTransmission,
-              let key = effectiveOpenAIAPIKey, !key.isEmpty,
-              trimmed.split(whereSeparator: \.isWhitespace).count >= 3 else { return }
-        let summarizer = pillSummarizer
-        speechCleanTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 320_000_000)
-            guard let self, !Task.isCancelled, self.liveTranscript == text else { return }
-            if let polished = await summarizer.cleanSpeech(trimmed, apiKey: key),
-               !Task.isCancelled, self.liveTranscript == text {
-                self.liveSpeechDisplay = polished
-            }
-        }
     }
 
     /// Sets an immediate crisp 1–3 word pill label and refines it asynchronously via `gpt-6-luna` in live mode.
@@ -97,8 +75,6 @@ extension LiveCompanionController {
         // A spoken yes or no answers a waiting confirmation without steering the task.
         if pendingVoiceContinuation == nil, handleConfirmVoiceTranscript(trimmed) {
             liveTranscript = ""
-            liveSpeechDisplay = ""
-            speechCleanTask = nil
             return
         }
         let obs = coordinator.latestObservation ?? publishFreshFixtureObservation(signature: "voice-turn")
@@ -119,7 +95,6 @@ extension LiveCompanionController {
             return
         }
         pendingVoiceContinuation = nil
-        lastDeicticCrop = effectiveCrop
         lastVoiceSubmit = (text: combined, submittedAtNS: LiveClock.monotonicNanoseconds(), crop: effectiveCrop, hasVisibleAction: false)
         submitOrSteerPrompt(combined, deicticCrop: effectiveCrop, preserveVoiceContinuationState: true)
     }
@@ -148,7 +123,6 @@ extension LiveCompanionController {
         pendingVoiceContinuation = nil
         promptText = ""
         liveTranscript = ""
-        liveSpeechDisplay = ""
         taskLabel = voiceState == .listening ? "Listening" : "Ready"
         refreshUIState()
         return true
@@ -178,11 +152,9 @@ extension LiveCompanionController {
             return refreshUIState()
         }
         promptText = ""
-        speechCleanTask = nil
         // Clear committed speech right away so the pill never reverts to a previous turn's transcription.
         if !isUserSpeaking {
             liveTranscript = ""
-            liveSpeechDisplay = ""
         }
         let busy = (modelAdapter as? LiveModelLifecycle)?.isBusy == true
         let canNavigate = isLive && !busy && !isSessionRunning && pendingReview == nil && deicticCrop == nil
@@ -281,8 +253,6 @@ extension LiveCompanionController {
         voiceBands = Array(repeating: 0, count: 8)
         isUserSpeaking = false
         liveTranscript = ""
-        liveSpeechDisplay = ""
-        speechCleanTask = nil
         pillSummaryTask = nil
         pendingHelperReports.removeAll()
         lastVoiceSubmit = nil

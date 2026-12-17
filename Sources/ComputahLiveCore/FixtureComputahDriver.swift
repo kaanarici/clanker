@@ -8,7 +8,6 @@ public final class FixtureComputahDriver: ComputahDriverBridge, @unchecked Senda
     public private(set) var clickedButtons: [String] = []
     public private(set) var executedToolCallIDs: Set<String> = []
     public private(set) var totalActionsDispatched: Int = 0
-    public private(set) var lastStopReason: String?
 
     public var perCharDelayMS: UInt64 = 12
     public var simulateDisconnectAfterNextDispatch: Bool = false
@@ -140,7 +139,5 @@ public final class FixtureComputahDriver: ComputahDriverBridge, @unchecked Senda
         }
     }
 
-    public func emergencyStop(leaseID: String?, reason: String) async {
-        lock.withLock { lastStopReason = reason }
-    }
+    public func emergencyStop(leaseID: String?, reason: String) async {}
 }
