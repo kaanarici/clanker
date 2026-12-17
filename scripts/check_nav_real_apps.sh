@@ -8,16 +8,16 @@ TRIALS_PER_APP="${TRIALS_PER_APP:-20}"
 COMPUTAH_BINARY="${COMPUTAH_BINARY:-$HOME/computah-live-public/driver/target/release/computah}"
 LOCK_FILE="${SCREEN_LOCK_FILE:-$HOME/computah-live-program/screen.lock}"
 
-swift build -j 3 --product computah-live-probe
+swift build -j 3 --product clanker-probe
 bin=$(swift build --show-bin-path)
 out=$(mktemp -d)
 tmphome=$(mktemp -d)
 trap 'rm -rf "$out" "$tmphome"' EXIT
 
-if [ -f "$bin/ComputahLiveCore.o" ]; then
-    set -- -I "$bin" "$bin/ComputahLiveCore.o"
+if [ -f "$bin/ClankerCore.o" ]; then
+    set -- -I "$bin" "$bin/ClankerCore.o"
 else
-    set -- -I "$bin/Modules" "$bin"/ComputahLiveCore.build/*.swift.o
+    set -- -I "$bin/Modules" "$bin"/ClankerCore.build/*.swift.o
 fi
 
 swiftc -parse-as-library -target "$(uname -m)-apple-macosx26.0" \

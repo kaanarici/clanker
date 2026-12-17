@@ -1,5 +1,5 @@
 import AppKit
-import ComputahLiveCore
+import ClankerCore
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -214,7 +214,7 @@ struct CaptureBench {
 
             case "own_window_churn":
                 // Create a tiny offscreen/transparent window so WindowServer lists our process in
-                // SCShareableContent.applications, matching ComputahLive.app's real overlay process.
+                // SCShareableContent.applications, matching Clanker.app's real overlay process.
                 let anchorWindow: NSWindow = await MainActor.run {
                     let w = NSWindow(
                         contentRect: NSRect(x: 0, y: 0, width: 4, height: 4),

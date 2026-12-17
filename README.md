@@ -1,18 +1,18 @@
 <div align="center">
 
-<img src="docs/images/icon.png" width="112" alt="Computah Live icon">
+<img src="docs/images/icon.png" width="112" alt="Clanker icon">
 
-# Computah Live
+# Clanker
 
 A native macOS screen companion you can talk to. Ask a question and it points things out right on your screen, or ask it to do something and it clicks and types in the background without taking over your mouse.
 
-[![CI](https://github.com/kaanarici/computah-live/actions/workflows/ci.yml/badge.svg)](https://github.com/kaanarici/computah-live/actions/workflows/ci.yml)
+[![CI](https://github.com/kaanarici/clanker/actions/workflows/ci.yml/badge.svg)](https://github.com/kaanarici/clanker/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![macOS 26+](https://img.shields.io/badge/macOS-26%2B-black.svg)
 
 <br>
 
-<img src="docs/images/hero.png" width="800" alt="Computah Live circling the Export button in Keynote, labeling it, and floating above the Dock">
+<img src="docs/images/hero.png" width="800" alt="Clanker circling the Export button in Keynote, labeling it, and floating above the Dock">
 
 </div>
 
@@ -20,7 +20,7 @@ A native macOS screen companion you can talk to. Ask a question and it points th
 
 **Using the [0.1.0 download](#getting-started)?** It supports OpenAI and offline practice. This page describes the development build. [Build from source](#build-from-source) for additional providers, app-only guidance and Keychain storage.
 
-Computah Live is an open-source macOS screen companion built on standard public model APIs and a native background input driver:
+Clanker is an open-source macOS screen companion built on standard public model APIs and a native background input driver:
 
 - **Voice:** `gpt-live-transcribe` streams speech to text over WebSockets (with an optional `gpt-realtime-2.1` native audio mode), or **Apple On-Device** transcription runs locally on your Mac with any model provider and no OpenAI key.
 - **Vision and planning:** defaults to OpenAI `gpt-6.1-terra` with a single OpenAI API key, and also supports **Anthropic Claude**, **Google Gemini**, **OpenRouter**, and **local OpenAI-compatible servers** (Ollama, LM Studio, vLLM) in onboarding and Settings.
@@ -28,7 +28,7 @@ Computah Live is an open-source macOS screen companion built on standard public 
 
 ## Models and providers
 
-Computah Live works out of the box with a single OpenAI API key, and lets you switch providers anytime in **Settings → Change…** or **Model & API Key…**:
+Clanker works out of the box with a single OpenAI API key, and lets you switch providers anytime in **Settings → Change…** or **Model & API Key…**:
 
 | Provider | Transport & streaming | Mid-turn follow-ups | Voice default | Key required |
 |---|---|---|---|---|
@@ -44,7 +44,7 @@ All providers share the same visual overlay (live-streamed ink, frost spotlights
 
 ## Controls and guardrails
 
-Computah Live uses the bundled [`computah`](https://github.com/kaanarici/computah) driver to interact with apps through macOS Accessibility. Ordinary actions use background control. By default, **Take focus for actions** allows the main task to bring a window forward for a focus click or system shortcut. A desktop switch can move the pointer to the selected display. With that switch off, clicks and keystrokes stay in the background and system shortcuts are blocked. Launching apps and running helpers can still change focus.
+Clanker uses the bundled [`computah`](https://github.com/kaanarici/computah) driver to interact with apps through macOS Accessibility. Ordinary actions use background control. By default, **Take focus for actions** allows the main task to bring a window forward for a focus click or system shortcut. A desktop switch can move the pointer to the selected display. With that switch off, clicks and keystrokes stay in the background and system shortcuts are blocked. Launching apps and running helpers can still change focus.
 
 Built-in controls and guardrails:
 
@@ -58,9 +58,9 @@ Built-in controls and guardrails:
 
 ## Getting started
 
-**[Download Computah Live for Apple silicon](https://github.com/kaanarici/computah-live/releases/download/v0.1.0/ComputahLive-0.1.0-macOS-arm64.zip)** · macOS 26 or later
+**[Download Clanker for Apple silicon](https://github.com/kaanarici/clanker/releases/download/v0.1.0/ComputahLive-0.1.0-macOS-arm64.zip)** · macOS 26 or later
 
-Unzip the download and move ComputahLive.app to Applications. The driver is included. This first release is ad-hoc signed and hasn’t been notarized by Apple, so macOS may block it on first launch. Read the [installation notes and checksum instructions](https://github.com/kaanarici/computah-live/releases/tag/v0.1.0) before opening it.
+Unzip the download and move the app to Applications. The driver is included. This first release is ad-hoc signed and hasn’t been notarized by Apple, so macOS may block it on first launch. Read the [installation notes and checksum instructions](https://github.com/kaanarici/clanker/releases/tag/v0.1.0) before opening it.
 
 In 0.1.0, enter an OpenAI API key for live mode or skip the key step for offline practice.
 
@@ -69,10 +69,10 @@ In 0.1.0, enter an OpenAI API key for live mode or skip the key step for offline
 You need **macOS 26+** on **Apple silicon**, **Xcode 26** or newer, **Rust 1.89+**, **Python 3** (included with Xcode Command Line Tools), and **zsh** (the default macOS shell). The first build downloads Rust crates from crates.io and takes around a minute. Building, testing and offline practice need no API key.
 
 ```bash
-git clone https://github.com/kaanarici/computah-live.git
-cd computah-live
+git clone https://github.com/kaanarici/clanker.git
+cd clanker
 scripts/bundle.sh
-open build/ComputahLive.app
+open build/Clanker.app
 ```
 
 `scripts/bundle.sh` signs the app with your first local **Apple Development** certificate if one is installed, or falls back to ad-hoc signing (`-`). Set `CODESIGN_IDENTITY="Apple Development: …"` to choose a specific certificate so macOS permissions and Keychain items survive rebuilds; with ad-hoc signing, macOS may require toggling Accessibility off and back on after rebuilding.
@@ -85,17 +85,17 @@ No API key handy? Skip the key step to run in **practice mode**, which plays a s
 
 ## Privacy and cost
 
-While a session is active, Computah Live sends your chosen model provider a screenshot of the target display, a list of open windows and displays, any matching per-app notes you configured, and your spoken or typed request (plus microphone audio when OpenAI voice transcription is selected; Apple On-Device voice stays on your Mac). For loopback endpoints, the app uses on-device voice and sends frames to your local server. Check whether that server forwards requests to a cloud provider. The app has no analytics or telemetry.
+While a session is active, Clanker sends your chosen model provider a screenshot of the target display, a list of open windows and displays, any matching per-app notes you configured, and your spoken or typed request (plus microphone audio when OpenAI voice transcription is selected; Apple On-Device voice stays on your Mac). For loopback endpoints, the app uses on-device voice and sends frames to your local server. Check whether that server forwards requests to a cloud provider. The app has no analytics or telemetry.
 
 In **Settings → Share**, choose one app or exclude apps from a display. **Now** shows what this session captures. Quit and reopen to apply a new selection. Either restriction locks Guide only on and omits the desktop map and app notes. The app needs a matching window on the chosen display. If none is available, capture stops. Exclusions cover the selected bundle ID and IDs beginning with that ID plus a dot, including helpers. An exclusion wins over a conflicting selection.
 
 **Covered content can appear.** A shared app can expose windows behind other windows. Removing an excluded app from the image can reveal what was behind it. Typed requests and voice settings still apply.
 
-For a single launch, quit the app and run `open -a ComputahLive --args --share-app com.apple.Safari` (or `open build/ComputahLive.app --args …` if you built from source and also have a copy in Applications). Add `--exclude-app com.apple.Notes` to exclude an app. You can repeat that flag. Normal launches use your saved selection again.
+For a single launch, quit the app and run `open -a Clanker --args --share-app com.apple.Safari` (or `open build/Clanker.app --args …` if you built from source and also have a copy in Applications). Add `--exclude-app com.apple.Notes` to exclude an app. You can repeat that flag. Normal launches use your saved selection again.
 
 With **On this Mac** voice, choose a recognition language in Settings. Some languages need a Dictation download. **Speak replies** is optional and uses macOS speech. While it speaks, microphone input is silenced to prevent echo. Type a new request or press Stop to interrupt.
 
-The app saves provider keys in your macOS login Keychain. When you use a provider from an older installation, the app moves its key to Keychain and verifies it before removing the old file. If the move fails, unlock your login Keychain and try again. Environment variables apply to the current process. Local logs at `~/Library/Logs/ComputahLive/live.log` record timings and status codes only, never prompts, screenshots, or keys.
+The app saves provider keys in private files only your user can read, in `~/Library/Application Support/ComputahLive`, so rebuilding the app never triggers Keychain prompts. Environment variables apply to the current process. Local logs at `~/Library/Logs/ComputahLive/live.log` record timings and status codes only, never prompts, screenshots, or keys.
 
 You pay your model provider directly through your own API key (or `$0` with a local model). Short 1 to 2 step tasks typically cost $0.01 to $0.03 on OpenAI's default model, and the app stops new requests when its usage estimate reaches your limit ($30 by default). In-flight requests, missing usage data and custom pricing can put the final bill above that estimate.
 

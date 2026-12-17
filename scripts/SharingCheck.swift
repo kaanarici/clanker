@@ -1,5 +1,5 @@
 import AppKit
-import ComputahLiveCore
+import ClankerCore
 
 /// Checks the actual compositor with non-activating, mouse-transparent windows.
 /// No model, driver, permissions prompt, image files or fallback to a different display.

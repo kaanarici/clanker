@@ -1,6 +1,6 @@
 # Security
 
-Computah Live can see your screen and act on your Mac, so security reports matter to us.
+Clanker can see your screen and act on your Mac, so security reports matter to us.
 
 ## Reporting a problem
 

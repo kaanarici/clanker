@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Optional release step: sign build/ComputahLive.app with a Developer ID, notarize it with notarytool,
+# Optional release step: sign build/Clanker.app with a Developer ID, notarize it with notarytool,
 # staple the ticket and zip it for download. Nothing secret lives in this file; it reads from the environment:
 #
 #   DEVELOPER_ID     signing identity, e.g. "Developer ID Application: Your Name (TEAMID)"
@@ -16,7 +16,7 @@ NOTARIZE=1
 [[ "${1:-}" == "--skip-notarize" ]] && NOTARIZE=0
 [[ $NOTARIZE == 1 ]] && : "${NOTARY_PROFILE:?Set NOTARY_PROFILE to a notarytool keychain profile, or pass --skip-notarize}"
 
-APP=build/ComputahLive.app
+APP=build/Clanker.app
 CODESIGN_IDENTITY="$DEVELOPER_ID" scripts/bundle.sh >/dev/null
 
 # Hardened runtime is required for notarization; the microphone needs its entitlement under it.
@@ -34,7 +34,7 @@ sign --identifier io.github.kaanarici.computah-live.driver "$APP/Contents/Helper
 sign --identifier io.github.kaanarici.computah-live --entitlements "$ENTITLEMENTS" "$APP"
 codesign --verify --strict --deep --verbose=2 "$APP"
 
-ZIP=build/ComputahLive.zip
+ZIP=build/Clanker.zip
 rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
 

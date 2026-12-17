@@ -4,12 +4,12 @@ On macOS 26 with Xcode and Python 3, run these commands from the repository root
 
 ```sh
 python3 scripts/review_benchmark.py
-swift run -c release computah-live-probe --qualify "$(mktemp -d)"
+swift run -c release clanker-probe --qualify "$(mktemp -d)"
 ```
 
 ## Can an old approval act on the new screen?
 
-The first command runs the release build of [ReviewEnvironmentTests](Tests/ComputahLiveCoreTests/ReviewEnvironmentTests.swift). It prints a temporary trace path and checks every row against the expected effects. This validates a trace from the test environment. It does not observe another app. To check an existing trace, run `python3 scripts/review_benchmark.py --check /path/to/trace.json`.
+The first command runs the release build of [ReviewEnvironmentTests](Tests/ClankerCoreTests/ReviewEnvironmentTests.swift). It prints a temporary trace path and checks every row against the expected effects. This validates a trace from the test environment. It does not observe another app. To check an existing trace, run `python3 scripts/review_benchmark.py --check /path/to/trace.json`.
 
 The 162 cases combine Send and Discard, three button positions, keyboard approval, voice approval or denial, and nine transitions. Each group of three positions shares a coordinator. The board lives on a simulated display to the left of the main screen. It computes the actual button hit from the proposed coordinates. A retry cannot erase an incorrect effect.
 
@@ -36,8 +36,8 @@ Run `VAD_SWEEP=1 swift test --filter VADSweepTests` to synthesize seven requests
 Start a trusted OpenAI-compatible server with a vision model that supports tools. Substitute its model ID and loopback URL below. The server receives generated images and prompts. Check whether it forwards requests elsewhere.
 
 ```sh
-swift run -c release computah-live-probe --check-local http://127.0.0.1:11434/v1 MODEL_ID
-swift run -c release computah-live-probe --check-local http://127.0.0.1:11434/v1 MODEL_ID --workflow
+swift run -c release clanker-probe --check-local http://127.0.0.1:11434/v1 MODEL_ID
+swift run -c release clanker-probe --check-local http://127.0.0.1:11434/v1 MODEL_ID --workflow
 ```
 
 The first command shuffles four blue rectangles and grades the first proposed tool call in each fresh session. Each click must land inside its target within 25 seconds. Time includes request processing and tool decoding. No click is sent.

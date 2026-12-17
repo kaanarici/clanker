@@ -7,9 +7,9 @@ Thanks for helping. Small, focused changes with tests are easiest to review.
 Requires macOS 26+ (Apple silicon), Xcode 26+, Rust 1.89+, Python 3, and zsh. The Swift package is at the top of the repository; the driver it uses is the Rust `computah` crate in `driver/`. The app bundle version (`0.1.0`) is set in `scripts/bundle.sh`, while the vendored `computah` driver crate keeps its own version (`0.1.4`).
 
 ```bash
-swift build                      # the app (computah-live) and the developer probes (computah-live-probe)
+swift build                      # the app (clanker) and the developer probes (clanker-probe)
 swift test                       # unit and behavior tests; no network, no real input, no screen capture
-scripts/bundle.sh                # the signed app bundle in build/ComputahLive.app (override signing with CODESIGN_IDENTITY)
+scripts/bundle.sh                # the signed app bundle in build/Clanker.app (override signing with CODESIGN_IDENTITY)
 
 cargo test --manifest-path driver/Cargo.toml   # the driver
 ```
@@ -21,7 +21,7 @@ Tests must not use the network, move the real pointer, type, or capture the scre
 * **Provider setup** lives in `APIKeyStep`, `APIKeyValidator` and `ProviderSetup`. Discovery lists models. Only a successful check of the current selection should change the active model.
 * **Model requests** go through `LiveModelAdapter`. The default OpenAI adapter uses a persistent socket. For HTTP providers, `HTTPConversation` owns screenshot retention, `HTTPRequestBody` encodes each provider’s messages, and `HTTPStreamTransport` handles delivery.
 * **Actions** pass through `LiveSessionCoordinator`. Previews can change an overlay. Only a validated proposal can go to a driver. When adding an action, test Guide only, interrupted approvals, a changed target and a follow-up on a fresh observation.
-* **Presentation** lives in `ComputahLiveUI`. Keep network state and action decisions out of SwiftUI views.
+* **Presentation** lives in `ClankerUI`. Keep network state and action decisions out of SwiftUI views.
 
 ## Reproduce a failure offline
 
@@ -37,13 +37,13 @@ For a new regression, reproduce the event order, record the expected effects aft
 
 ## Developer probes
 
-`computah-live-probe` holds checks that are not part of the app:
+`clanker-probe` holds checks that are not part of the app:
 
 ```bash
-swift run computah-live-probe --qualify /tmp/qualify            # offline latency and safety checks
-swift run computah-live-probe --step-probe --task "Open the settings page"   # live, mock screen, needs a key
-swift run computah-live-probe --voice-probe                     # live voice latency on synthetic speech
-swift run computah-live-probe                                   # lists every probe and flag
+swift run clanker-probe --qualify /tmp/qualify            # offline latency and safety checks
+swift run clanker-probe --step-probe --task "Open the settings page"   # live, mock screen, needs a key
+swift run clanker-probe --voice-probe                     # live voice latency on synthetic speech
+swift run clanker-probe                                   # lists every probe and flag
 ```
 
 The offline qualification command writes `qualification_report.json` and four synthetic images. It returns a nonzero exit code if a scenario fails. Steering timings cover coordinator cancellation. Overlay timings cover state updates. Neither clock includes provider inference, real desktop actions or display presentation.

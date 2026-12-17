@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds and signs build/ComputahLive.app (with the bundled computah driver).
+# Builds and signs build/Clanker.app (with the bundled computah driver).
 # Set CODESIGN_IDENTITY to an Apple Development certificate to keep macOS TCC
 # permissions and Keychain items across rebuilds; without one, falls back to ad-hoc signing (-).
 set -euo pipefail
@@ -38,11 +38,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "[1/4] Building Computah Live app (Swift) and driver (Rust) in parallel…"
+echo "[1/4] Building Clanker app (Swift) and driver (Rust) in parallel…"
 START_SEC=$SECONDS
 LAST_TICK=$SECONDS
 
-swift build -c release --product computah-live >"$TMP_LOGS/swift.log" 2>&1 &
+swift build -c release --product clanker >"$TMP_LOGS/swift.log" 2>&1 &
 SWIFT_PID=$!
 
 cargo build --release --bin computah --manifest-path driver/Cargo.toml --message-format=json-render-diagnostics \
@@ -94,10 +94,10 @@ while [ "$SWIFT_DONE" -eq 0 ] || [ "$CARGO_DONE" -eq 0 ]; do
   fi
 done
 
-echo "[2/4] Assembling build/ComputahLive.app (v${APP_VERSION})…"
-APP=build/ComputahLive.app
+echo "[2/4] Assembling build/Clanker.app (v${APP_VERSION})…"
+APP=build/Clanker.app
 rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS"
-cp .build/release/computah-live "$APP/Contents/MacOS/ComputahLive"
+cp .build/release/clanker "$APP/Contents/MacOS/Clanker"
 # Take the exact binary cargo produced (the target dir may be shared).
 DRIVER="$(python3 -c 'import json,sys
 for l in sys.stdin:
@@ -123,20 +123,20 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>io.github.kaanarici.computah-live</string>
-  <key>CFBundleName</key><string>Computah Live</string>
+  <key>CFBundleName</key><string>Clanker</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleIconName</key><string>AppIcon</string>
-  <key>CFBundleExecutable</key><string>ComputahLive</string>
+  <key>CFBundleExecutable</key><string>Clanker</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${APP_VERSION}</string>
   <key>CFBundleVersion</key><string>${APP_VERSION}</string>
   <key>LSMinimumSystemVersion</key><string>26.0</string>
-  <key>NSMicrophoneUsageDescription</key><string>Computah Live listens when you talk to it.</string>
-  <key>NSSpeechRecognitionUsageDescription</key><string>Computah Live turns your voice into text on this Mac.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Clanker listens when you talk to it.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Clanker turns your voice into text on this Mac.</string>
 </dict></plist>
 PLIST
 
-echo "[3/4] Signing build/ComputahLive.app…"
+echo "[3/4] Signing build/Clanker.app…"
 IDENTITY="${CODESIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development/{print $2; exit}' || true)}"
 if [ -n "$IDENTITY" ]; then
   echo "  signing with: $IDENTITY"
@@ -146,7 +146,7 @@ fi
 codesign --force --sign "${IDENTITY:--}" --identifier io.github.kaanarici.computah-live.driver "$APP/Contents/Helpers/computah"
 codesign --force --sign "${IDENTITY:--}" --identifier io.github.kaanarici.computah-live "$APP"
 
-echo "[4/4] Registering build/ComputahLive.app…"
+echo "[4/4] Registering build/Clanker.app…"
 # Refresh the cached icon and registration so Finder and the Dock show this build.
 touch "$APP"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" >/dev/null 2>&1 || true

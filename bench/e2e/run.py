@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end task suite: real app controller, GPT-6.1 Terra, the computah driver, real TextEdit/Safari/Finder.
 
-Each task sets up scratch state, runs `computah-live-probe --live --probe-window` (typed, or spoken through the
+Each task sets up scratch state, runs `clanker-probe --live --probe-window` (typed, or spoken through the
 real VAD and transcriber with --speak), then checks the outcome from outside the agent: file contents, Safari's
 page title (the practice page writes its state there) or the file system. Run under the screen lock:
 
@@ -191,7 +191,7 @@ def main():
     ap.add_argument("--only", default="")
     ap.add_argument("--out", required=True)
     ap.add_argument("--cap", type=float, default=8.0, help="hard USD cap on the shared budget file")
-    ap.add_argument("--probe", default=str(ROOT / ".build/debug/computah-live-probe"))
+    ap.add_argument("--probe", default=str(ROOT / ".build/debug/clanker-probe"))
     a = ap.parse_args()
     SCRATCH.mkdir(exist_ok=True)
     shutil.copy(HERE / "page.html", PAGE)

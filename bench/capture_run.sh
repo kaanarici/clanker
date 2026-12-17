@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Reproduces bench/results/capture-trials.csv on the real ScreenCapturePipeline path.
-# Builds ComputahLiveCore at BEFORE_COMMIT (parent of perf(capture) 20d3330) and HEAD,
+# Builds ClankerCore at BEFORE_COMMIT (parent of perf(capture) 20d3330) and HEAD,
 # compiles bench/capture_bench.swift against each, and alternates rounds under screen.lock.
 set -euo pipefail
 cd "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
@@ -37,13 +37,13 @@ build_variant() {
   local name="$1"
   local src_dir="$2"
   local build_dir="$3"
-  echo "Building ComputahLiveCore ($name)…" >&2
-  swift build --package-path "$src_dir" --scratch-path "$build_dir" -c release --target ComputahLiveCore >&2
+  echo "Building ClankerCore ($name)…" >&2
+  swift build --package-path "$src_dir" --scratch-path "$build_dir" -c release --target ClankerCore >&2
   local rel="$build_dir/release"
   swiftc -O -parse-as-library \
     -I "$rel" \
     capture_bench.swift \
-    "$rel/ComputahLiveCore.o" \
+    "$rel/ClankerCore.o" \
     -framework AppKit \
     -framework ScreenCaptureKit \
     -framework CoreGraphics \

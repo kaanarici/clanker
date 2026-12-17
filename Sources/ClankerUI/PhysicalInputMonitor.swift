@@ -1,0 +1,147 @@
+import AppKit
+import ApplicationServices
+import ClankerCore
+import Combine
+import Foundation
+
+/// Monitors physical user input (Escape, stop shortcut, physical mouse movement/click)
+/// to immediately preempt active companion work and hand control back to the user.
+/// Never prompts or modifies macOS permissions; global monitoring activates only when already trusted.
+@MainActor
+public final class PhysicalInputMonitor {
+    private let controller: LiveCompanionController
+    private var localKeyMonitor: Any?
+    private var globalMonitor: Any?
+    private var lastPointerLocation: CGPoint?
+    private let moveThresholdPoints: CGFloat = 12.0
+    private var confirmKey: ConfirmTabKey?
+    private var confirmWatch: AnyCancellable?
+
+    public init(controller: LiveCompanionController) {
+        self.controller = controller
+    }
+
+    public func start() {
+        stop()
+
+        // Tab approves a waiting confirmation; the key is only held while one waits.
+        let key = ConfirmTabKey { [weak self] in
+            self?.controller.overlayEngine.resolveConfirm(approved: true)
+        }
+        confirmKey = key
+        confirmWatch = controller.frame.$snapshot
+            .map { $0.confirms.contains { $0.outcome == .waiting } }
+            .removeDuplicates()
+            .sink { [weak key] waiting in MainActor.assumeIsolated { key?.setActive(waiting) } }
+
+        // Always monitor Escape & ⌘. locally inside our companion windows
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            guard let self else { return event }
+            if event.keyCode == 53 { // Escape
+                // Esc declines a waiting confirmation before anything else.
+                self.controller.overlayEngine.resolveConfirm(approved: false)
+                if self.controller.isSessionRunning || self.controller.pendingReview != nil {
+                    self.controller.triggerPhysicalTakeover(reason: .escapeKey)
+                    return nil
+                }
+            } else if Self.isStopShortcut(keyCode: event.keyCode, flags: event.modifierFlags, global: false) {
+                self.controller.triggerPhysicalTakeover(reason: .stopShortcut)
+                return nil
+            }
+            return event
+        }
+
+        // Passive global monitor ONLY when Accessibility is already trusted (never mutates permissions)
+        if AXIsProcessTrusted() {
+            globalMonitor = NSEvent.addGlobalMonitorForEvents(
+                matching: [.mouseMoved, .leftMouseDown, .rightMouseDown, .keyDown]
+            ) { [weak self] event in
+                Task { @MainActor [weak self] in
+                    self?.handleGlobalEvent(event)
+                }
+            }
+        }
+    }
+
+    /// The driver stamps every event it posts with this marker (and posts from its own process);
+    /// those are the agent's own clicks and keystrokes, never the user taking over.
+    nonisolated private static let driverEventMarker: Int64 = 0x434D_5054_4148_5359
+
+    nonisolated static func isDriverEvent(_ event: NSEvent) -> Bool {
+        guard let cg = event.cgEvent else { return false }
+        if cg.getIntegerValueField(.eventSourceUserData) == driverEventMarker { return true }
+        let pid = pid_t(cg.getIntegerValueField(.eventSourceUnixProcessID))
+        guard pid > 0, pid != ProcessInfo.processInfo.processIdentifier else { return false }
+        var name = [CChar](repeating: 0, count: 64)
+        return proc_name(pid, &name, UInt32(name.count)) > 0 && String(cString: name) == "computah"
+    }
+
+    /// Stop from anywhere: ⌘⇧. (the period key, by key code so any keyboard layout works); inside our
+    /// own windows ⌘. is enough.
+    nonisolated static func isStopShortcut(keyCode: UInt16, flags: NSEvent.ModifierFlags, global: Bool) -> Bool {
+        guard keyCode == 47, flags.contains(.command) else { return false }
+        return !global || flags.contains(.shift)
+    }
+
+    private func handleGlobalEvent(_ event: NSEvent) {
+        if Self.isDriverEvent(event) {
+            lastPointerLocation = NSEvent.mouseLocation
+            return
+        }
+        if event.type == .keyDown, Self.isStopShortcut(keyCode: event.keyCode, flags: event.modifierFlags, global: true) {
+            controller.triggerPhysicalTakeover(reason: .stopShortcut)
+            return
+        }
+        guard controller.isSessionRunning else {
+            if event.type == .mouseMoved {
+                lastPointerLocation = NSEvent.mouseLocation
+            }
+            return
+        }
+
+        let collides = { (input: LiveCompanionController.PhysicalInput, pid: UInt32?) in
+            LiveCompanionController.inputCollides(input, agentHoldsControl: self.controller.agentHoldsControl,
+                                                  workPID: self.controller.agentWorkPID, inputPID: pid)
+        }
+        switch event.type {
+        case .mouseMoved:
+            let loc = NSEvent.mouseLocation
+            if let prev = lastPointerLocation {
+                if hypot(loc.x - prev.x, loc.y - prev.y) >= moveThresholdPoints {
+                    lastPointerLocation = loc
+                    if collides(.pointerMove, nil) { controller.triggerPhysicalTakeover(reason: .physicalPointerMoved) }
+                }
+            } else {
+                lastPointerLocation = loc
+            }
+        case .leftMouseDown, .rightMouseDown:
+            let cgPoint = event.cgEvent?.location ?? .zero
+            if collides(.click, controller.systemWindowAt?(cgPoint)?.pid) {
+                controller.triggerPhysicalTakeover(reason: .physicalClick)
+            }
+        case .keyDown:
+            if event.keyCode == 53 {
+                controller.overlayEngine.resolveConfirm(approved: false)
+                controller.triggerPhysicalTakeover(reason: .escapeKey)
+            } else if collides(.keystroke, controller.systemFocusedPID?()) {
+                controller.triggerPhysicalTakeover(reason: .physicalKeystroke)
+            }
+        default:
+            break
+        }
+    }
+
+    public func stop() {
+        confirmWatch = nil
+        confirmKey?.setActive(false)
+        confirmKey = nil
+        if let local = localKeyMonitor {
+            NSEvent.removeMonitor(local)
+            localKeyMonitor = nil
+        }
+        if let global = globalMonitor {
+            NSEvent.removeMonitor(global)
+            globalMonitor = nil
+        }
+    }
+}

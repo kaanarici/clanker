@@ -1,0 +1,2135 @@
+import AppKit
+import Combine
+import CoreGraphics
+import Foundation
+import XCTest
+@testable import ClankerCore
+@testable import ClankerUI
+
+/// End-to-end live behaviors on a scripted driver and a mock Terra socket. Nothing touches the real
+/// screen, pointer, keyboard or network: displays, windows, focus and pointer moves are all injected.
+final class LiveBehaviorTests: XCTestCase {
+    private struct Win {
+        let id: Int, pid: Int, title: String, rect: CGRect
+        var info: ComputahWindowInfo {
+            ComputahWindowInfo(windowID: UInt64(id), pid: UInt32(pid), title: title, bounds: ComputahRect(cgRect: rect))
+        }
+    }
+
+    private struct Act {
+        let lease: String, action: String, mode: String, snapshot: String, chord: String?
+        let target: [String: Any]?
+    }
+
+    private var labels: [String] = []
+    /// The Terra socket of the controller under test.
+    private var socket: MockLiveWebSocketTransport?
+    private var labelWatch: AnyCancellable?
+
+    // MARK: - Harness
+
+    private static func rect(_ r: CGRect) -> [String: Any] {
+        ["x": r.minX, "y": r.minY, "width": r.width, "height": r.height]
+    }
+
+    private func display(_ id: Int, _ r: CGRect, main: Bool = false) -> [String: Any] {
+        ["display_id": id, "bounds": Self.rect(r), "visible_bounds": Self.rect(r), "scale": 2.0, "is_main": main]
+    }
+
+    /// A scripted driver: one lease per window, observe reports the window's bounds at 1 pixel per point,
+    /// and every act is confirmed unless `effect` overrides it (given the lease and the 1-based act number).
+    /// Windows whose ids are in `offSpace` are listed on another Space; observe returns `elements` per
+    /// window id, and a window screenshot when asked for one.
+    private func driver(displays: [[String: Any]], windows: [Win],
+                        offSpace: TestBox<Set<Int>> = TestBox([]), elements: [Int: [[String: Any]]] = [:],
+                        displaysBox: TestBox<[[String: Any]]>? = nil,
+                        effect: (@Sendable (String, Int) -> [String: Any]?)? = nil) -> MockComputahNDJSONTransport {
+        let actCount = TestBox(0), observeCount = TestBox(0)
+        let shot = FrameChangeDetector.makeSyntheticCGImage(width: 64, height: 40).flatMap { FrameChangeDetector.encodeJPEG(cgImage: $0) }
+        let windowList = { () -> [[String: Any]] in
+            let away = offSpace.get()
+            return windows.map {
+                ["window_id": $0.id, "pid": $0.pid, "title": $0.title, "bounds": Self.rect($0.rect),
+                 "focused": false, "selectable": true, "minimized": false, "on_screen": !away.contains($0.id),
+                 "off_space": away.contains($0.id), "layer": 0]
+            }
+        }
+        let wins = windowList()
+        return MockComputahNDJSONTransport { req in
+            let reqID = (req["request_id"] as? String) ?? "req"
+            let params = (req["params"] as? [String: Any]) ?? [:]
+            func ok(_ result: Any) -> [[String: Any]] { [["type": "result", "request_id": reqID, "ok": true, "result": result]] }
+            let wid = (params["window_id"] as? NSNumber)?.uint64Value ?? 0
+            let window = wins.first { ($0["window_id"] as? NSNumber)?.uint64Value == wid }
+            let leaseID = (params["lease_id"] as? String) ?? "lease-\(wid)"
+            switch (req["method"] as? String) ?? "" {
+            case "health":
+                return ok(["ok": true, "protocol_version": 1, "pid": 1, "uptime_ms": 1, "active_leases": 0, "idle": true,
+                           "permissions": ["accessibility_trusted": true, "screen_recording_trusted": true, "input_monitoring_trusted": true,
+                                           "screen_locked": false, "secure_input_active": false, "responsible_self": false]])
+            case "displays":
+                return ok(displaysBox?.get() ?? displays)
+            case "apps":
+                let pids = Set(wins.compactMap { ($0["pid"] as? NSNumber)?.uint32Value })
+                return ok(pids.map { ["app_id": "app.\($0)", "name": "App\($0)", "pid": $0, "active": true, "hidden": false] })
+            case "windows":
+                return ok(windowList())
+            case "start":
+                let pid = (params["pid"] as? NSNumber)?.uint32Value ?? 0
+                return ok(["lease_id": "lease-\(wid)", "generation": 1, "window_id": wid, "delivery_mode": "background",
+                           "app": ["app_id": "app.\(pid)", "name": "App\(pid)", "pid": pid, "active": true, "hidden": false]])
+            case "observe":
+                let n = observeCount.mutate { n -> Int in n += 1; return n }
+                let bounds = window?["bounds"] ?? Self.rect(CGRect(x: 0, y: 0, width: 10, height: 10))
+                var result: [String: Any] = [
+                    "snapshot_id": "snap-\(wid)-\(n)", "lease_id": leaseID, "generation": 1, "window_id": wid,
+                    "title": window?["title"] ?? "", "bounds": bounds,
+                    "scale_x": 1.0, "scale_y": 1.0, "root_kind": "window", "output_mode": "full", "tree_markdown": "",
+                    "traversal_complete": true, "truncated": false, "total_nodes": 0, "shown_nodes": 0,
+                    "elements": elements[Int(wid)] ?? [], "elapsed_ms": 1]
+                if (params["include_screenshot"] as? Bool) == true, let shot {
+                    result["screenshot"] = ["data_url": "data:image/jpeg;base64,\(shot.base64EncodedString())", "width": 600, "height": 500,
+                                            "scale_x": 1.0, "scale_y": 1.0, "window_id": wid, "captured_bounds": bounds]
+                }
+                return ok(result)
+            case "act":
+                let n = actCount.mutate { n -> Int in n += 1; return n }
+                var result: [String: Any] = ["snapshot_id": params["snapshot_id"] ?? "", "lease_id": leaseID, "generation": 1,
+                                             "delivery_mode": params["delivery_mode"] ?? "background", "effect": "confirmed",
+                                             "evidence": [], "elapsed_ms": 1]
+                if let override = effect?(leaseID, n) { result.merge(override) { $1 } }
+                return ok(result)
+            case "foreground":
+                return ok(["foreground_id": "fg-\(leaseID)", "lease_id": leaseID, "active": true])
+            case "end_foreground":
+                return ok(["ended": true, "lease_id": leaseID])
+            case "stop":
+                return ok(["stopped": true, "lease_id": leaseID, "stop_generation": 2])
+            default:
+                return ok(["ok": true, "shutdown": true])
+            }
+        }
+    }
+
+    @MainActor
+    private func live(_ d: MockComputahNDJSONTransport, composer: UInt32 = 1, config: ModelConfiguration = .preferredTerraFast,
+                      shots: TestBox<Data?> = TestBox(nil)) async throws
+        -> (LiveCompanionController, OpenAIResponsesWebSocketAdapter, MockLiveWebSocketTransport) {
+        let jpeg = try XCTUnwrap(FrameChangeDetector.encodeJPEG(cgImage: try XCTUnwrap(FrameChangeDetector.makeSyntheticCGImage(width: 64, height: 40))))
+        let ws = MockLiveWebSocketTransport()
+        socket = ws
+        let adapter = OpenAIResponsesWebSocketAdapter(configuration: config, transport: ws)
+        let ctrl = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: adapter, transcriber: OfflineStubTranscriber())
+        ctrl.displayForNewTask = { composer }
+        ctrl.displayScreenshotProvider = { _ in (shots.get() ?? jpeg, 1440, 900, .zero) }
+        labels = []
+        labelWatch = ctrl.$taskLabel.sink { [weak self] in self?.labels.append($0) }
+        await ctrl.startLiveSession(driver: ComputahProcessClient(transport: d))
+        XCTAssertTrue(ctrl.isLiveCapture)
+        try await adapter.ensureConnected()
+        return (ctrl, adapter, ws)
+    }
+
+    /// Plays one Terra tool call and waits for its action receipt.
+    @MainActor
+    @discardableResult
+    private func call(_ ctrl: LiveCompanionController, _ adapter: OpenAIResponsesWebSocketAdapter,
+                      _ id: String, _ name: String, _ args: [String: Any]) async -> ComputahActionReceipt? {
+        let box = TestBox<ComputahActionReceipt?>(nil)
+        let done = expectation(description: id)
+        ctrl.onActionReceipt = { r in if r.toolCallID == id { box.set(r); done.fulfill() } }
+        adapter.playReply("resp_\(id)", [(id, name, args)])
+        await fulfillment(of: [done], timeout: 3.0)
+        // The next call is grounded on the screenshot this one sends back, so wait until it went out.
+        _ = await waitUntil(3) { self.socket.map { answered($0, id) } ?? true }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        return box.get()
+    }
+
+
+    private struct NoReceipt: Error {}
+
+    @MainActor
+    @discardableResult
+    private func receipt(_ ctrl: LiveCompanionController, _ adapter: OpenAIResponsesWebSocketAdapter,
+                         _ id: String, _ name: String, _ args: [String: Any]) async throws -> ComputahActionReceipt {
+        guard let r = await call(ctrl, adapter, id, name, args) else { throw NoReceipt() }
+        return r
+    }
+
+    /// Plays one drawing call (answered at once, no receipt) and lets the pen finish.
+    @MainActor
+    private func draw(_ ctrl: LiveCompanionController, _ adapter: OpenAIResponsesWebSocketAdapter,
+                      _ id: String, _ name: String, _ args: [String: Any]) async {
+        adapter.playReply("resp_\(id)", [(id, name, args)])
+        _ = await waitUntil(3) { self.socket.map { answered($0, id) } ?? true }
+        playPen(ctrl)
+    }
+
+    @MainActor
+    private func playPen(_ ctrl: LiveCompanionController) {
+        var now = LiveClock.monotonicSeconds()
+        for _ in 0..<400 { now += 1.0 / 60; ctrl.stepRenderClock(nowSec: now) }
+    }
+
+    private func methods(_ d: MockComputahNDJSONTransport) -> [String] {
+        d.sentRequests.compactMap { $0["method"] as? String }
+    }
+
+    private func acts(_ d: MockComputahNDJSONTransport) -> [Act] {
+        d.sentRequests.filter { ($0["method"] as? String) == "act" }.compactMap { $0["params"] as? [String: Any] }.map { p in
+            let kind = p["kind"] as? [String: Any]
+            return Act(lease: p["lease_id"] as? String ?? "", action: kind?["action"] as? String ?? "",
+                       mode: p["delivery_mode"] as? String ?? "", snapshot: p["snapshot_id"] as? String ?? "",
+                       chord: kind?["chord"] as? String, target: kind?["target"] as? [String: Any])
+        }
+    }
+
+    private func output(_ ws: MockLiveWebSocketTransport, _ callID: String) -> String? {
+        for msg in ws.sentJSONObjects().reversed() {
+            for item in (msg["input"] as? [[String: Any]]) ?? [] where (item["call_id"] as? String) == callID {
+                if let s = item["output"] as? String { return s }
+                return (item["output"] as? [[String: Any]])?.first?["text"] as? String
+            }
+        }
+        return nil
+    }
+
+    private static func norm(_ x: Double, _ y: Double, in r: CGRect) -> [String: Any] {
+        ["x": (x - r.minX) / r.width, "y": (y - r.minY) / r.height]
+    }
+
+    private static let refusalCodes = ["no_focused_window", "no_window_at_point", "covered_target", "user_active", "focus_unchanged",
+                                       "stale_snapshot", "suspected_noop", "stale_input_context", "driver_error", "refused"]
+
+    /// The status pill shows the task in plain language, never an internal code.
+    private func assertCleanLabels(file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertFalse(labels.isEmpty, file: file, line: line)
+        for label in labels {
+            XCTAssertFalse(label.contains("_"), "taskLabel \"\(label)\"", file: file, line: line)
+            XCTAssertFalse(Self.refusalCodes.contains { label.lowercased().contains($0) }, "taskLabel \"\(label)\"", file: file, line: line)
+        }
+    }
+
+    private static let main = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+    private static let notes = Win(id: 10, pid: 101, title: "Notes", rect: CGRect(x: 100, y: 100, width: 600, height: 500))
+    private static let mail = Win(id: 20, pid: 102, title: "Mail", rect: CGRect(x: 800, y: 100, width: 600, height: 500))
+    private static let search = Win(id: 30, pid: 103, title: "Search", rect: CGRect(x: 500, y: 700, width: 600, height: 300))
+
+    // MARK: - 1, 2: Where keys go, and who takes the foreground
+
+    @MainActor
+    func testTypingGoesToTheLastClickedWindowAndOnlySystemChordsTakeTheForeground() async throws {
+        let wins = [Self.notes, Self.mail, Self.search]
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins)
+        let (ctrl, adapter, _) = try await live(d)
+        let focus = TestBox<UInt32?>(102) // the user is working in Mail
+        ctrl.systemFocusedPID = { focus.get() }
+        ctrl.systemWindowAt = { p in wins.first { $0.rect.contains(p) }?.info }
+
+        await startTask(ctrl, "Write a note", on: self.socket!)
+
+        // No click yet: typing is refused rather than landing in the user's app.
+        let refused = try await receipt(ctrl, adapter, "t_first", "type", ["text": "hello"])
+        XCTAssertFalse(refused.ok)
+        XCTAssertEqual(refused.refusalCode, "no_focused_window")
+        XCTAssertTrue(acts(d).isEmpty)
+
+        await call(ctrl, adapter, "c_notes", "click", Self.norm(400, 350, in: Self.main))
+        await call(ctrl, adapter, "t_notes", "type", ["text": "hello"])
+        await call(ctrl, adapter, "k_save", "key", ["keys": "cmd+s"])
+        var a = acts(d)
+        XCTAssertEqual(a.map(\.lease), ["lease-10", "lease-10", "lease-10"], "keys follow the click, not the user's focus")
+        XCTAssertEqual(a.map(\.action), ["click", "type_text", "press_key"])
+
+        // A system chord goes to the real focus under the foreground lock; keys then follow focus.
+        await call(ctrl, adapter, "k_search", "key", ["keys": "cmd+space"])
+        XCTAssertEqual(acts(d).last?.lease, "lease-20")
+        focus.set(103) // the search panel now has focus
+        await call(ctrl, adapter, "t_search", "type", ["text": "Calendar"])
+        await call(ctrl, adapter, "k_return", "key", ["keys": "return"])
+        XCTAssertEqual(acts(d).suffix(2).map(\.lease), ["lease-30", "lease-30"])
+
+        // The next click makes that window the work window again, whatever has focus.
+        await call(ctrl, adapter, "c_mail", "click", Self.norm(1100, 350, in: Self.main))
+        await call(ctrl, adapter, "t_mail", "type", ["text": "Hi"])
+        XCTAssertEqual(acts(d).suffix(2).map(\.lease), ["lease-20", "lease-20"])
+        try? await Task.sleep(nanoseconds: 60_000_000)
+
+        // Only the one system chord ran in the foreground, wrapped in foreground / end_foreground.
+        a = acts(d)
+        XCTAssertEqual(a.filter { $0.mode == "foreground" }.map(\.chord), ["cmd+space"])
+        XCTAssertEqual(a.filter { $0.mode == "background" }.map(\.action), ["click", "type_text", "press_key", "type_text", "press_key", "click", "type_text"])
+        let m = methods(d)
+        XCTAssertEqual(m.filter { $0 == "foreground" }.count, 1)
+        XCTAssertEqual(m.filter { $0 == "end_foreground" }.count, 1)
+        let fgIndex = try XCTUnwrap(m.firstIndex(of: "foreground"))
+        XCTAssertEqual(m[fgIndex + 1], "act", "the lock is taken right before the chord")
+        let fg = try XCTUnwrap(d.sentRequests[fgIndex]["params"] as? [String: Any])
+        XCTAssertNil(fg["window_id"], "keys never demand a window take focus")
+        assertCleanLabels()
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testSpotlightSystemOverlayReceivesTypingWithZeroLeakToUnderlyingWindow() async throws {
+        let wins = [Self.notes, Self.mail]
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins)
+        let (ctrl, adapter, _) = try await live(d)
+        let focus = TestBox<UInt32?>(102)
+        ctrl.frontAppPID = { 102 }
+        ctrl.systemFocusedPID = { focus.get() }
+
+        var overlayCalls: [(pid: UInt32, kind: CommandKind, text: String?, chord: String?)] = []
+        SystemOverlayKeyboard.testOverride = { proposal, pid in
+            overlayCalls.append((pid, proposal.kind, proposal.payload.text, proposal.payload.hotkeyChord))
+            return ComputahActionReceipt(ok: true, commandID: proposal.commandID, toolCallID: proposal.toolCallID,
+                                         method: proposal.kind.rawValue, elapsedMS: 1,
+                                         typedTextCommitted: proposal.payload.text)
+        }
+        defer { SystemOverlayKeyboard.testOverride = nil }
+
+        await startTask(ctrl, "Open Spotlight and search Safari", on: self.socket!)
+        await call(ctrl, adapter, "k_spot", "key", ["keys": "cmd+space"])
+        let driverActsAfterCmdSpace = acts(d).count
+        XCTAssertEqual(driverActsAfterCmdSpace, 1)
+
+        // Spotlight/Siri takes keyboard focus at layer > 0 (absent from layer-0 driver windows).
+        focus.set(769)
+        let rType = try await receipt(ctrl, adapter, "t_spot", "type", ["text": "Safari"])
+        XCTAssertTrue(rType.ok)
+        let rReturn = try await receipt(ctrl, adapter, "k_ret", "key", ["keys": "return"])
+        XCTAssertTrue(rReturn.ok)
+
+        XCTAssertEqual(acts(d).count, driverActsAfterCmdSpace, "zero characters or keys may leak to underlying layer-0 windows")
+        XCTAssertEqual(overlayCalls.count, 2)
+        XCTAssertEqual(overlayCalls[0].pid, 769)
+        XCTAssertEqual(overlayCalls[0].text, "Safari")
+        XCTAssertEqual(overlayCalls[1].pid, 769)
+        XCTAssertEqual(overlayCalls[1].chord, "return")
+        assertCleanLabels()
+        await ctrl.stopLiveSession()
+    }
+    /// lock, and keys keep going to the work window afterwards.
+    @MainActor
+    func testCmdTabIsAnOrdinaryAppShortcut() async throws {
+        XCTAssertFalse(LiveCompanionController.isSystemChord("cmd+tab"))
+        XCTAssertFalse(LiveCompanionController.isSystemChord("cmd+shift+tab"))
+        XCTAssertTrue(LiveCompanionController.isSystemChord("command + space"))
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes, Self.mail])
+        let (ctrl, adapter, _) = try await live(d)
+        let focus = TestBox<UInt32?>(102)
+        ctrl.systemFocusedPID = { focus.get() }
+        await startTask(ctrl, "Switch apps", on: self.socket!)
+
+        // With no work window yet, it is refused like any other key.
+        let early = try await receipt(ctrl, adapter, "k_tab_early", "key", ["keys": "cmd+tab"])
+        XCTAssertEqual(early.refusalCode, "no_focused_window")
+        XCTAssertTrue(acts(d).isEmpty)
+
+        await call(ctrl, adapter, "c_notes", "click", Self.norm(400, 350, in: Self.main))
+        await call(ctrl, adapter, "k_tab", "key", ["keys": "cmd+tab"])
+        focus.set(101)
+        await call(ctrl, adapter, "t_after", "type", ["text": "x"])
+        XCTAssertEqual(acts(d).map(\.lease), ["lease-10", "lease-10", "lease-10"])
+        XCTAssertEqual(acts(d)[1].chord, "cmd+tab")
+        XCTAssertTrue(acts(d).allSatisfy { $0.mode == "background" })
+        XCTAssertFalse(methods(d).contains("foreground"))
+        assertCleanLabels()
+        await ctrl.stopLiveSession()
+    }
+
+    /// After cmd+space, typing waits until focus actually moved; otherwise it would land in the user's app.
+    @MainActor
+    func testTypingAfterAShortcutThatDidNotMoveFocusIsRefused() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes, Self.mail, Self.search])
+        let (ctrl, adapter, ws) = try await live(d)
+        let focus = TestBox<UInt32?>(102)
+        ctrl.systemFocusedPID = { focus.get() }
+        await startTask(ctrl, "Open Calendar", on: self.socket!)
+
+        await call(ctrl, adapter, "c_notes", "click", Self.norm(400, 350, in: Self.main))
+        await call(ctrl, adapter, "k_search", "key", ["keys": "cmd+space"])
+        let n = acts(d).count
+        for (id, name, args) in [("t_stuck", "type", ["text": "Calendar"]), ("k_stuck", "key", ["keys": "return"])] {
+            let r = try await receipt(ctrl, adapter, id, name, args)
+            XCTAssertFalse(r.ok, id)
+            XCTAssertEqual(r.refusalCode, "focus_unchanged", id)
+            XCTAssertTrue(output(ws, id)?.contains("focus_unchanged") ?? false, "Terra is told why")
+        }
+        XCTAssertEqual(acts(d).count, n, "nothing is typed into the user's app")
+
+        focus.set(103) // the search panel opened
+        let moved = try await receipt(ctrl, adapter, "t_moved", "type", ["text": "Calendar"])
+        XCTAssertTrue(moved.ok)
+        XCTAssertEqual(acts(d).last?.lease, "lease-30")
+        assertCleanLabels()
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testOpenBringsTheAppForwardAndTypingFollowsIt() async throws {
+        let left = CGRect(x: -1440, y: 0, width: 1440, height: 900)
+        let leftMail = Win(id: 20, pid: 102, title: "Mail", rect: CGRect(x: -1200, y: 100, width: 800, height: 600))
+        let d = driver(displays: [display(1, Self.main, main: true), display(2, left)], windows: [Self.notes, leftMail])
+        let (ctrl, adapter, _) = try await live(d)
+        ctrl.launchApp = { $0.lowercased() == "mail" ? 102 : nil }
+        ctrl.systemFocusedPID = { 101 }
+        await startTask(ctrl, "Open Mail and write hello", on: self.socket!)
+
+        let opened = try await receipt(ctrl, adapter, "o_mail", "open", ["app": "Mail"])
+        XCTAssertTrue(opened.ok)
+        let m = methods(d)
+        let fgIndex = try XCTUnwrap(m.firstIndex(of: "foreground"))
+        XCTAssertEqual(Array(m[fgIndex...].prefix(2)), ["foreground", "end_foreground"])
+        XCTAssertEqual(((d.sentRequests[fgIndex]["params"] as? [String: Any])?["window_id"] as? NSNumber)?.uint64Value, 20)
+
+        // Typing goes to the opened app's window, in the background, even though focus reads elsewhere.
+        try await receipt(ctrl, adapter, "t_mail", "type", ["text": "hello"])
+        XCTAssertEqual(acts(d).last?.lease, "lease-20")
+        XCTAssertEqual(acts(d).last?.mode, "background")
+
+        let missing = try await receipt(ctrl, adapter, "o_none", "open", ["app": "Nope"])
+        XCTAssertFalse(missing.ok)
+        assertCleanLabels()
+        await ctrl.stopLiveSession()
+    }
+
+    /// The app's only window is on another desktop (the user swiped away from it): open still finds it and raises it.
+    @MainActor
+    func testOpenFindsAWindowOnAnotherDesktop() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes, Self.mail], offSpace: TestBox([20]))
+        let (ctrl, adapter, _) = try await live(d)
+        ctrl.launchApp = { $0.lowercased() == "mail" ? 102 : nil }
+        await startTask(ctrl, "Go to Mail", on: self.socket!)
+
+        let opened = try await receipt(ctrl, adapter, "o_mail", "open", ["app": "Mail"])
+        XCTAssertTrue(opened.ok)
+        let fg = try XCTUnwrap(d.sentRequests.first { ($0["method"] as? String) == "foreground" }?["params"] as? [String: Any])
+        XCTAssertEqual((fg["window_id"] as? NSNumber)?.uint64Value, 20)
+        await ctrl.stopLiveSession()
+    }
+
+    /// cmd+s opens a Save dialog in front of the work window: the next typing goes into the dialog.
+    @MainActor
+    func testKeysGoToTheDialogTheWorkAppOpened() async throws {
+        let save = Win(id: 11, pid: 101, title: "Save", rect: CGRect(x: 200, y: 150, width: 400, height: 250))
+        let hidden = TestBox<Set<Int>>([11])
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [save, Self.notes], offSpace: hidden)
+        let (ctrl, adapter, _) = try await live(d)
+        ctrl.systemWindowAt = { p in Self.notes.rect.contains(p) ? Self.notes.info : nil }
+        await startTask(ctrl, "Save the note as Plan", on: self.socket!)
+
+        await call(ctrl, adapter, "c_notes", "click", Self.norm(650, 550, in: Self.main))
+        await call(ctrl, adapter, "k_save", "key", ["keys": "cmd+s"])
+        XCTAssertEqual(acts(d).last?.lease, "lease-10")
+        hidden.set([]) // the dialog appears
+        await call(ctrl, adapter, "t_name", "type", ["text": "Plan"])
+        XCTAssertEqual(acts(d).last?.lease, "lease-11")
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testFocusClickTakesTheForegroundLockWithTheWindowIDAndTheViewFollows() async throws {
+        let left = CGRect(x: -1440, y: 0, width: 1440, height: 900)
+        let leftMail = Win(id: 20, pid: 102, title: "Mail", rect: CGRect(x: -1200, y: 100, width: 800, height: 600))
+        let d = driver(displays: [display(1, Self.main, main: true), display(2, left)], windows: [Self.notes, leftMail])
+        let (ctrl, adapter, _) = try await live(d)
+        let focus = TestBox<UInt32?>(101)
+        ctrl.systemFocusedPID = { focus.get() }
+        ctrl.systemFrontWindow = { pid in [Self.notes, leftMail].first { UInt32($0.pid) == pid }?.info }
+        await startTask(ctrl, "Switch to Mail", on: self.socket!)
+        await call(ctrl, adapter, "look_left", "look", ["display": 2])
+
+        var args = Self.norm(-800, 400, in: left)
+        args["focus"] = true
+        let done = expectation(description: "focus click")
+        ctrl.onActionReceipt = { if $0.toolCallID == "c_focus" { focus.set(102); done.fulfill() } }
+        adapter.playReply("resp_c_focus", [("c_focus", "click", args)])
+        await fulfillment(of: [done], timeout: 3.0)
+        _ = await waitUntil(3) { answered(self.socket!, "c_focus") }
+
+        let m = methods(d)
+        let fgIndex = try XCTUnwrap(m.firstIndex(of: "foreground"))
+        XCTAssertEqual(Array(m[fgIndex...].prefix(3)), ["foreground", "act", "end_foreground"])
+        let fg = try XCTUnwrap(d.sentRequests[fgIndex]["params"] as? [String: Any])
+        XCTAssertEqual((fg["window_id"] as? NSNumber)?.uint64Value, 20)
+        XCTAssertEqual(fg["lease_id"] as? String, "lease-20")
+        XCTAssertEqual(acts(d).last?.mode, "foreground")
+        XCTAssertEqual(ctrl.shownDisplayID, 2, "focus moved to Mail on the left display, and the view is there")
+
+        // Without focus, a click stays in the background, takes no lock, and the view stays put.
+        await call(ctrl, adapter, "look_main", "look", ["display": 1])
+        await call(ctrl, adapter, "c_plain", "click", Self.norm(400, 350, in: Self.main))
+        XCTAssertEqual(acts(d).last?.mode, "background")
+        XCTAssertEqual(acts(d).last?.lease, "lease-10")
+        XCTAssertEqual(methods(d).filter { $0 == "foreground" }.count, 1)
+        XCTAssertEqual(ctrl.shownDisplayID, 1)
+        assertCleanLabels()
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testBackgroundControlDoesNotMovePointerOrRetryInForeground() async throws {
+        let left = CGRect(x: -1440, y: -300, width: 1440, height: 900)
+        let d = driver(displays: [display(1, Self.main, main: true), display(2, left)], windows: [Self.notes]) { _, _ in
+            ["effect": "refused", "code": "background_unavailable", "reason": "requires focus"]
+        }
+        let (ctrl, adapter, _) = try await live(d)
+        ctrl.preferences.preferForegroundControl = false
+        ctrl.currentPointer = { CGPoint(x: 500, y: 500) }
+        ctrl.movePointer = { _ in XCTFail("Background control moved the pointer") }
+        await startTask(ctrl, "Check the other desktop", on: self.socket!)
+        let click = try await receipt(ctrl, adapter, "bg_click", "click", Self.norm(350, 350, in: Self.main))
+        XCTAssertFalse(click.ok)
+        XCTAssertEqual(acts(d).map(\.mode), ["background"])
+        await call(ctrl, adapter, "look_left", "look", ["display": 2])
+        let space = try await receipt(ctrl, adapter, "bg_space", "key", ["keys": "ctrl+right"])
+        XCTAssertEqual(space.refusalCode, "foreground_disabled")
+        XCTAssertEqual(acts(d).count, 1)
+        XCTAssertFalse(d.sentRequests.contains { $0["method"] as? String == "foreground" })
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testSpacesSwitchMovesThePointerToTheShownDisplayBeforePosting() async throws {
+        let left = CGRect(x: -1440, y: -300, width: 1440, height: 900)
+        let d = driver(displays: [display(1, Self.main, main: true), display(2, left)], windows: [Self.notes])
+        let (ctrl, adapter, _) = try await live(d)
+        let pointer = TestBox(CGPoint(x: 500, y: 500))
+        let warps = TestBox<[(point: CGPoint, actsBefore: Int)]>([])
+        ctrl.currentPointer = { pointer.get() }
+        ctrl.movePointer = { [unowned self] p in
+            warps.mutate { $0.append((p, self.acts(d).count)) }
+            pointer.set(p)
+        }
+        await startTask(ctrl, "Go to the next Space on the left screen", on: self.socket!)
+
+        await call(ctrl, adapter, "look_left", "look", ["display": 2])
+        let before = acts(d).count
+        await call(ctrl, adapter, "k_space", "key", ["keys": "ctrl+right"])
+        XCTAssertEqual(warps.get().count, 1)
+        XCTAssertEqual(warps.get().first?.point, CGPoint(x: left.midX, y: left.midY))
+        XCTAssertEqual(warps.get().first?.actsBefore, before, "the pointer moves before the chord is posted")
+        XCTAssertEqual(acts(d).count, before + 1)
+        XCTAssertEqual(acts(d).last?.mode, "foreground")
+
+        // Already on the shown display: no move. Other chords never move it.
+        await call(ctrl, adapter, "k_space_back", "key", ["keys": "control+left"])
+        await call(ctrl, adapter, "k_search", "key", ["keys": "cmd+space"])
+        XCTAssertEqual(warps.get().count, 1)
+
+        await call(ctrl, adapter, "look_main", "look", ["display": 1])
+        await call(ctrl, adapter, "k_space_main", "key", ["keys": "ctrl+left"])
+        XCTAssertEqual(warps.get().count, 2)
+        XCTAssertEqual(warps.get().last?.point, CGPoint(x: Self.main.midX, y: Self.main.midY))
+        assertCleanLabels()
+        await ctrl.stopLiveSession()
+    }
+
+    // MARK: - 3: Refusals that retry
+
+    @MainActor
+    func testCoveredTargetRetriesOnceOnTheCoveringWindowAndTypingFollowsIt() async throws {
+        let back = Win(id: 10, pid: 101, title: "Back", rect: CGRect(x: 100, y: 100, width: 800, height: 600))
+        let front = Win(id: 20, pid: 102, title: "Front", rect: CGRect(x: 300, y: 200, width: 400, height: 300))
+        let bothCovered = TestBox(false)
+        let covered: @Sendable (Int) -> [String: Any] = { id in
+            ["effect": "refused", "code": "covered_target",
+             "reason": "point (500.0, 350.0) is covered by window Some((9, \(id))) instead of leased (9, 0)"]
+        }
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [back, front]) { lease, n in
+            // The back window is covered for clicks only: typing there would succeed, which is the bug to catch.
+            if lease == "lease-10", n == 1 || bothCovered.get() { return covered(20) }
+            return bothCovered.get() ? covered(10) : nil
+        }
+        let (ctrl, adapter, ws) = try await live(d)
+        await startTask(ctrl, "Click the dialog", on: self.socket!)
+
+        // Our window list says Back is on top; the driver names Front, so the click retries there.
+        let r = try await receipt(ctrl, adapter, "c_dialog", "click", Self.norm(500, 350, in: Self.main))
+        XCTAssertTrue(r.ok)
+        XCTAssertEqual(acts(d).map(\.lease), ["lease-10", "lease-20"])
+        XCTAssertTrue(output(ws, "c_dialog")?.contains("\"ok\":true") ?? false)
+
+        // The window that took the click is where typing goes.
+        await call(ctrl, adapter, "t_dialog", "type", ["text": "yes"])
+        XCTAssertEqual(acts(d).last?.lease, "lease-20")
+
+        // Still covered after that: one last try brings the target's app forward for the click, then it stops.
+        bothCovered.set(true)
+        let n = acts(d).count
+        let again = try await receipt(ctrl, adapter, "c_again", "click", Self.norm(500, 350, in: Self.main))
+        XCTAssertFalse(again.ok)
+        XCTAssertEqual(again.refusalCode, "covered_target")
+        XCTAssertEqual(acts(d).count, n + 3)
+        XCTAssertEqual(acts(d).last?.mode, "foreground")
+        assertCleanLabels()
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testUserActiveAndStaleSnapshotReobserveAndRetryOnce() async throws {
+        let other = Win(id: 20, pid: 102, title: "Other", rect: CGRect(x: 800, y: 100, width: 600, height: 500))
+        let queue = TestBox<[[String: Any]]>([])
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes, other]) { _, _ in
+            queue.mutate { q -> [String: Any]? in q.isEmpty ? nil : q.removeFirst() }
+        }
+        let (ctrl, adapter, _) = try await live(d)
+        await startTask(ctrl, "Click around", on: self.socket!)
+        let point = Self.norm(400, 350, in: Self.main)
+        let observes = { self.methods(d).filter { $0 == "observe" }.count }
+        func refusal(_ code: String) -> [String: Any] { ["effect": "refused", "code": code, "reason": "\(code) test"] }
+
+        // The first action in a window: observe, refused, observe fresh once, retry once.
+        queue.set([refusal("user_active")])
+        var r = try await receipt(ctrl, adapter, "c_first", "click", point)
+        XCTAssertTrue(r.ok)
+        XCTAssertEqual(observes(), 2)
+        XCTAssertEqual(acts(d).count, 2)
+        XCTAssertNotEqual(acts(d).first?.snapshot, acts(d).last?.snapshot)
+
+        // Later actions reuse the snapshot; a refusal re-observes once and retries once.
+        for code in ["user_active", "stale_snapshot"] {
+            queue.set([refusal(code)])
+            let (o, n) = (observes(), acts(d).count)
+            r = try await receipt(ctrl, adapter, "c_\(code)", "click", point)
+            XCTAssertTrue(r.ok, code)
+            XCTAssertEqual(observes(), o + 1, "\(code) re-observes once")
+            let tail = acts(d).suffix(2)
+            XCTAssertEqual(acts(d).count, n + 2, code)
+            XCTAssertNotEqual(tail.first?.snapshot, tail.last?.snapshot, "\(code) retries on the fresh snapshot")
+        }
+
+        // A first action in another window that is refused twice: reported after one retry.
+        queue.set([refusal("stale_snapshot"), refusal("stale_snapshot")])
+        let (o, n) = (observes(), acts(d).count)
+        r = try await receipt(ctrl, adapter, "c_twice", "click", Self.norm(1100, 350, in: Self.main))
+        XCTAssertFalse(r.ok)
+        XCTAssertEqual(r.refusalCode, "stale_snapshot")
+        XCTAssertEqual(observes(), o + 2)
+        XCTAssertEqual(acts(d).count, n + 2)
+        XCTAssertEqual(Set(acts(d).suffix(2).map(\.lease)), ["lease-20"])
+        assertCleanLabels()
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testUserActiveRefusalWaitsForQuietWindowBeforeRetrying() async throws {
+        let idle = TestBox<Double>(0.05)
+        let queue = TestBox<[[String: Any]]>([
+            ["effect": "refused", "code": "user_active", "reason": "human interacted with target"]
+        ])
+        let actTimes = TestBox<[UInt64]>([])
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes]) { _, _ in
+            actTimes.mutate { $0.append(LiveClock.monotonicNanoseconds()) }
+            return queue.mutate { q -> [String: Any]? in q.isEmpty ? nil : q.removeFirst() }
+        }
+        let (ctrl, adapter, _) = try await live(d)
+        ctrl.userIdleSeconds = { idle.get() }
+        await startTask(ctrl, "Click Notes", on: self.socket!)
+
+        // Simulate user touching the mouse for 200ms then stopping (idle rises past quiet window).
+        Task {
+            try? await Task.sleep(for: .milliseconds(220))
+            idle.set(0.8)
+        }
+
+        let r = try await receipt(ctrl, adapter, "c_quiet", "click", Self.norm(400, 350, in: Self.main))
+        XCTAssertTrue(r.ok)
+        let times = actTimes.get()
+        XCTAssertEqual(times.count, 2, "must retry once after quiet window")
+        let gapMS = Double(times[1] - times[0]) / 1_000_000.0
+        XCTAssertGreaterThanOrEqual(gapMS, 180.0, "must wait for user quiet instead of retrying immediately; got \(gapMS)ms")
+
+        // If the user keeps moving the mouse past the max backoff wait, back off without slamming a retry.
+        let prevMax = LiveCompanionController.userActiveMaxWaitSeconds
+        LiveCompanionController.userActiveMaxWaitSeconds = 0.2
+        defer { LiveCompanionController.userActiveMaxWaitSeconds = prevMax }
+        idle.set(0.05)
+        queue.set([["effect": "refused", "code": "user_active", "reason": "human still moving mouse"]])
+        let beforeCount = actTimes.get().count
+        let rBusy = try await receipt(ctrl, adapter, "c_busy", "click", Self.norm(400, 350, in: Self.main))
+        XCTAssertFalse(rBusy.ok)
+        XCTAssertEqual(rBusy.refusalCode, "user_active")
+        XCTAssertEqual(actTimes.get().count, beforeCount + 1, "must not retry while the user is still actively moving the mouse")
+        assertCleanLabels()
+        await ctrl.stopLiveSession()
+    }
+
+    // MARK: - 4: Clicks map through the display Terra looked at last
+
+    @MainActor
+    func testClicksMapThroughTheLastLookedDisplayIncludingRotatedAndNegativeOrigins() async throws {
+        let portrait = CGRect(x: -1080, y: -600, width: 1080, height: 1920) // rotated, left of and above main
+        let above = CGRect(x: 0, y: -1440, width: 2560, height: 1440)
+        let w1 = Win(id: 10, pid: 101, title: "Main doc", rect: CGRect(x: 100, y: 100, width: 800, height: 600))
+        let w2 = Win(id: 20, pid: 102, title: "Portrait doc", rect: CGRect(x: -1000, y: -400, width: 900, height: 1500))
+        let w3 = Win(id: 30, pid: 103, title: "Top doc", rect: CGRect(x: 200, y: -1300, width: 1200, height: 800))
+        let d = driver(displays: [display(1, Self.main, main: true), display(2, portrait), display(3, above)], windows: [w1, w2, w3])
+        let (ctrl, adapter, _) = try await live(d)
+        ctrl.displayDescriptorsOverride = [
+            ComputahDisplayDescriptor(info: ComputahDisplayInfo(displayID: 1, bounds: ComputahRect(cgRect: Self.main), scale: 2, isMain: true), name: "Laptop"),
+            ComputahDisplayDescriptor(info: ComputahDisplayInfo(displayID: 2, bounds: ComputahRect(cgRect: portrait), scale: 2, isMain: false), name: "Portrait", rotationDegrees: 90),
+            ComputahDisplayDescriptor(info: ComputahDisplayInfo(displayID: 3, bounds: ComputahRect(cgRect: above), scale: 2, isMain: false), name: "Top")
+        ]
+        // The user keeps working in the main display's app until a shortcut moves focus.
+        let focus = TestBox<UInt32?>(101)
+        ctrl.systemFocusedPID = { focus.get() }
+        ctrl.systemFrontWindow = { pid in [w1, w2, w3].first { UInt32($0.pid) == pid }?.info }
+        func target() -> (Double, Double) {
+            let t = acts(d).last?.target
+            return (t?["x"] as? Double ?? .nan, t?["y"] as? Double ?? .nan)
+        }
+
+        await startTask(ctrl, "Fill in the portrait doc", on: self.socket!)
+        XCTAssertEqual(ctrl.shownDisplayID, 1)
+
+        await call(ctrl, adapter, "look_portrait", "look", ["display": 2])
+        await call(ctrl, adapter, "c_mid", "click", ["x": 0.5, "y": 0.5]) // (-540, 360)
+        XCTAssertEqual(acts(d).last?.lease, "lease-20")
+        XCTAssertEqual(target().0, 460, accuracy: 0.5)
+        XCTAssertEqual(target().1, 760, accuracy: 0.5)
+        // A background click doesn't move the user's focus, so Terra keeps seeing its work.
+        XCTAssertEqual(ctrl.shownDisplayID, 2)
+
+        await call(ctrl, adapter, "c_upper", "click", ["x": 0.2, "y": 0.2]) // (-864, -216)
+        XCTAssertEqual(acts(d).last?.lease, "lease-20")
+        XCTAssertEqual(target().0, 136, accuracy: 0.5)
+        XCTAssertEqual(target().1, 184, accuracy: 0.5)
+
+        await call(ctrl, adapter, "look_top", "look", ["display": 3])
+        await call(ctrl, adapter, "c_top", "click", ["x": 0.25, "y": 0.5]) // (640, -720)
+        XCTAssertEqual(acts(d).last?.lease, "lease-30")
+        XCTAssertEqual(target().0, 440, accuracy: 0.5)
+        XCTAssertEqual(target().1, 580, accuracy: 0.5)
+        await call(ctrl, adapter, "t_top", "type", ["text": "Q4"])
+        XCTAssertEqual(acts(d).last?.lease, "lease-30")
+        XCTAssertEqual(ctrl.shownDisplayID, 3)
+        XCTAssertFalse(acts(d).contains { $0.lease == "lease-10" }, "nothing lands in the user's app")
+
+        // A system chord moves focus (here to the portrait doc), and the view follows it.
+        let done = expectation(description: "chord")
+        ctrl.onActionReceipt = { if $0.toolCallID == "k_search" { focus.set(102); done.fulfill() } }
+        adapter.playReply("resp_k_search", [("k_search", "key", ["keys": "cmd+space"])])
+        await fulfillment(of: [done], timeout: 3.0)
+        _ = await waitUntil(3) { ctrl.shownDisplayID == 2 }
+        XCTAssertEqual(ctrl.shownDisplayID, 2)
+        assertCleanLabels()
+        await ctrl.stopLiveSession()
+    }
+
+    // MARK: - 5: Drawing during steering, and precise clears
+
+    @MainActor
+    func testDrawingSurvivesSteeringAndClearRemovesOnlyWhatIsNamed() async throws {
+        let left = CGRect(x: -1440, y: 0, width: 1440, height: 900)
+        let d = driver(displays: [display(1, Self.main, main: true), display(2, left)], windows: [])
+        let (ctrl, adapter, ws) = try await live(d)
+        await startTask(ctrl, "Draw flowers", on: self.socket!)
+
+        let flower: [String: Any] = ["shape": "circle", "points": [[0.2, 0.2], [0.3, 0.3]]]
+        let stem: [String: Any] = ["shape": "line", "points": [[0.25, 0.3], [0.25, 0.6]]]
+        let leaf: [String: Any] = ["shape": "arrow", "points": [[0.25, 0.45], [0.35, 0.4]]]
+        adapter.playReply("resp_draw", [("ink_a", "ink", ["strokes": [flower, stem, leaf]])], complete: false)
+        _ = await waitUntil(3) { !ctrl.renderSnapshot.strokes.isEmpty }
+        ctrl.submitOrSteerPrompt("also draw a sun")
+        _ = await waitUntil(3) { ws.sentJSONObjects().contains { ($0["type"] as? String) == "response.steer" } }
+        XCTAssertEqual(ws.sentJSONObjects().filter { ($0["type"] as? String) == "response.steer" }.count, 1)
+        playPen(ctrl)
+        let ids = { ctrl.renderSnapshot.strokes.map(\.id) }
+        XCTAssertEqual(ids(), ["ink_a/0", "ink_a/1", "ink_a/2"])
+        XCTAssertTrue(ctrl.renderSnapshot.strokes.allSatisfy { !$0.isCancelled && $0.revealedCount == $0.samples.count })
+        adapter.handleServerEventJSON("{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_draw\"}}")
+        _ = await waitUntil(3) { answered(ws, "ink_a") }
+
+        await call(ctrl, adapter, "look_left", "look", ["display": 2])
+        await draw(ctrl, adapter, "ink_b", "ink", ["strokes": [["shape": "circle", "points": [[0.4, 0.4], [0.6, 0.6]]]]])
+        XCTAssertEqual(ids(), ["ink_a/0", "ink_a/1", "ink_a/2", "ink_b/0"]) // d1, d2, d3 on main; d4 on the left display
+
+        await draw(ctrl, adapter, "clear_id", "clear", ["ids": ["d2"]])
+        XCTAssertEqual(ids(), ["ink_a/0", "ink_a/2", "ink_b/0"])
+
+        await draw(ctrl, adapter, "clear_bare", "clear", [:])
+        XCTAssertEqual(ids(), ["ink_a/0", "ink_a/2", "ink_b/0"], "a bare clear removes nothing")
+        XCTAssertTrue(output(ws, "clear_bare")?.contains("\"ok\":false") ?? false)
+
+        await draw(ctrl, adapter, "clear_left", "clear", ["display": 2])
+        XCTAssertEqual(ids(), ["ink_a/0", "ink_a/2"])
+
+        ctrl.triggerPhysicalTakeover(reason: .stopButton)
+        playPen(ctrl)
+        XCTAssertEqual(ids(), ["ink_a/0", "ink_a/2"], "Stop keeps finished drawings")
+        XCTAssertTrue(ctrl.renderSnapshot.strokes.allSatisfy { !$0.isCancelled })
+
+        await startTask(ctrl, "Clear everything", on: self.socket!)
+        await draw(ctrl, adapter, "clear_all", "clear", ["all": true])
+        XCTAssertTrue(ctrl.renderSnapshot.strokes.isEmpty && ctrl.renderSnapshot.labels.isEmpty)
+        assertCleanLabels()
+        await ctrl.stopLiveSession()
+    }
+
+    // MARK: - 6: Stop and takeover
+
+    @MainActor
+    func testStopAndTakeoverHaltEverythingWithNoSends() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await live(d)
+        let point = Self.norm(400, 350, in: Self.main)
+        // Each round starts right after the last halt; the quiet period after the person's input is
+        // its own behaviour (and its own test), not this one's.
+        ctrl.preferences.pointerQuietPeriodMS = 0
+        ctrl.preferences.clickQuietPeriodMS = 0
+        ctrl.preferences.keyboardQuietPeriodMS = 0
+
+        for (i, reason) in [InterruptionReason.stopButton, .physicalClick, .physicalPointerMoved, .escapeKey].enumerated() {
+            await startTask(ctrl, "Click Notes", on: self.socket!)
+            let first = try await receipt(ctrl, adapter, "c_ok_\(i)", "click", point)
+            XCTAssertTrue(first.ok, "\(reason): \(first.refusalCode ?? "") \(first.message ?? "")")
+
+            // A click is already streaming when the user stops or takes over; its arguments land after.
+            adapter.handleServerEventJSON("{\"type\":\"response.created\",\"response\":{\"id\":\"resp_late_\(i)\"}}")
+            adapter.handleServerEventJSON("{\"type\":\"response.output_item.added\",\"item\":{\"id\":\"it_\(i)\",\"type\":\"function_call\",\"call_id\":\"c_late_\(i)\",\"name\":\"click\"}}")
+            ctrl.triggerPhysicalTakeover(reason: reason)
+            let (sent, acted) = (ws.sentJSONObjects().count, acts(d).count)
+            adapter.handleServerEventJSON("{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"it_\(i)\",\"arguments\":\"{\\\"x\\\":0.2,\\\"y\\\":0.3}\"}")
+            adapter.handleServerEventJSON("{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_late_\(i)\"}}")
+            // A complete click issued in the same instant as the halt never runs either.
+            adapter.playReply("resp_same_\(i)", [("c_same_\(i)", "click", point)])
+            ctrl.triggerPhysicalTakeover(reason: reason)
+            try? await Task.sleep(nanoseconds: 200_000_000)
+
+            XCTAssertEqual(acts(d).count, acted, "\(reason): no driver act after the halt")
+            XCTAssertEqual(ws.sentJSONObjects().count, sent, "\(reason): nothing goes to Terra after the halt")
+            XCTAssertEqual(ctrl.haltState, reason == .stopButton ? .stopped : .pausedByTakeover)
+            XCTAssertFalse(ctrl.isSessionRunning)
+            XCTAssertTrue(d.sentRequests.contains { ($0["method"] as? String) == "stop" }, "the lease is released")
+        }
+        XCTAssertEqual(labels.last, "Paused · You have control")
+        assertCleanLabels()
+        await ctrl.stopLiveSession()
+    }
+
+    /// Events the driver posts carry its marker; the input monitor never treats them as the user.
+    func testDriverStampedClicksAndKeysAreNotTakeovers() throws {
+        let marker: Int64 = 0x434D_5054_4148_5359
+        let click = try XCTUnwrap(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: CGPoint(x: 10, y: 10), mouseButton: .left))
+        let key = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: true))
+        for event in [click, key] {
+            XCTAssertFalse(PhysicalInputMonitor.isDriverEvent(try XCTUnwrap(NSEvent(cgEvent: event))))
+            event.setIntegerValueField(.eventSourceUserData, value: marker)
+            XCTAssertTrue(PhysicalInputMonitor.isDriverEvent(try XCTUnwrap(NSEvent(cgEvent: event))))
+        }
+    }
+
+    // MARK: - 8: Unverified input
+
+    @MainActor
+    func testUnverifiedInputCountsAsDoneAndIsNotRetried() async throws {
+        let noop: [String: Any] = ["effect": "suspected_noop", "reason": "no visible change"]
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes]) { _, _ in noop }
+        let (ctrl, adapter, ws) = try await live(d)
+        await startTask(ctrl, "Type in Notes", on: self.socket!)
+        let observes = { self.methods(d).filter { $0 == "observe" }.count }
+
+        for (id, name, args) in [("c_noop", "click", Self.norm(400, 350, in: Self.main)), ("t_noop", "type", ["text": "hello"] as [String: Any]),
+                                 ("c_noop2", "click", Self.norm(400, 350, in: Self.main))] {
+            let (o, n) = (observes(), acts(d).count)
+            let r = try await receipt(ctrl, adapter, id, name, args)
+            XCTAssertTrue(r.ok, id)
+            XCTAssertEqual(r.effectKind, "suspected_noop")
+            XCTAssertEqual(acts(d).count, n + 1, "\(id) is not retried")
+            XCTAssertLessThanOrEqual(observes() - o, 1, "\(id) is not re-observed for a retry")
+            XCTAssertTrue(output(ws, id)?.contains("\"ok\":true") ?? false, id)
+        }
+        XCTAssertEqual(acts(d).map(\.lease), ["lease-10", "lease-10", "lease-10"])
+        assertCleanLabels()
+        await ctrl.stopLiveSession()
+    }
+
+    /// Typing at a point clicks it first; an unverified focus click still counts, so the text is typed.
+    func testUnverifiedFocusClickStillTypes() async throws {
+        let transport = MockComputahNDJSONTransport { req in
+            let reqID = (req["request_id"] as? String) ?? "req"
+            let action = (((req["params"] as? [String: Any])?["kind"] as? [String: Any])?["action"] as? String) ?? ""
+            var result: [String: Any] = ["snapshot_id": "snap-1", "lease_id": "lease-1", "generation": 1,
+                                         "delivery_mode": "background", "effect": "confirmed", "evidence": [], "elapsed_ms": 1]
+            if action == "click" { result["effect"] = "suspected_noop"; result["reason"] = "no focus change seen" }
+            return [["type": "result", "request_id": reqID, "ok": true, "result": result]]
+        }
+        let client = ComputahProcessClient(transport: transport)
+        let coord = LiveSessionCoordinator()
+        let bounds = CGRect(x: 100, y: 100, width: 800, height: 600)
+        let obs = Observation(
+            frameID: 1, epoch: 0, displayGeneration: 0, windowID: 77, windowTitle: "Web form", windowBoundsCG: bounds,
+            transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 1080, targetBoundsCG: bounds, imagePixelSize: bounds.size),
+            leaseID: "lease-1", leaseGeneration: 1, snapshotID: "snap-1", regionRevision: 1, targetRegionHash: 1, computahElements: []
+        )
+        coord.registerObservation(obs)
+        let prop = ValidatedActionProposal(
+            commandID: "c-type", toolCallID: "t-type", kind: .text, sourceObservation: obs,
+            validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
+            payload: CommandPayload(points: [CGPoint(x: 0.5, y: 0.5)], text: "hi"),
+            targetPointCG: CGPoint(x: 500, y: 400), approvedByReview: nil
+        )
+        let receipt = await client.execute(proposal: prop, liveObservation: obs, coordinator: coord)
+        XCTAssertTrue(receipt.ok)
+        let actions = transport.sentRequests.compactMap { (($0["params"] as? [String: Any])?["kind"] as? [String: Any])?["action"] as? String }
+        XCTAssertEqual(actions, ["click", "type_text"], "the text really is typed, so typedTextCommitted is honest")
+        XCTAssertEqual(receipt.typedTextCommitted, "hi")
+        client.terminate()
+    }
+
+    // MARK: - Off-Space work window
+
+    private static func element(_ id: Int, _ role: String, _ label: String, _ r: CGRect, verbs: [String] = ["click"],
+                                flags: [String] = []) -> [String: Any] {
+        ["element_id": id, "element_token": "el-\(id)-t", "role": role, "label": label, "bounds": rect(r), "verbs": verbs, "flags": flags]
+    }
+
+    /// The user swipes to another desktop while the agent works in Notes. Terra then sees Notes' own
+    /// screenshot, the desk map says where it is, clicks become element actions on Notes (never the app
+    /// now at those coordinates), everything stays in the background, and pointer-only actions are refused.
+    @MainActor
+    func testWorkWindowOnAnotherSpaceIsShownAndDrivenThroughItsElements() async throws {
+        let notes = Self.notes
+        let cover = Win(id: 20, pid: 102, title: "Mail", rect: notes.rect) // what the user sees there after the swipe
+        let away = TestBox<Set<Int>>([])
+        let elements = [10: [
+            Self.element(1, "AXGroup", "Body", notes.rect),
+            Self.element(2, "AXButton", "Send", CGRect(x: 150, y: 150, width: 80, height: 30)),
+            Self.element(3, "AXTextArea", "Note", CGRect(x: 150, y: 250, width: 400, height: 200), verbs: ["click", "type"]),
+            Self.element(4, "AXScrollArea", "Scroller", CGRect(x: 120, y: 200, width: 560, height: 380), flags: ["scrollable"]),
+        ]]
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [notes, cover], offSpace: away, elements: elements,
+                       effect: { _, n in n == 3 ? ["effect": "refused", "code": "background_unavailable", "reason": "needs focus"] : nil })
+        let (ctrl, adapter, ws) = try await live(d)
+        let displayShots = TestBox(0)
+        let jpeg = try XCTUnwrap(FrameChangeDetector.encodeJPEG(cgImage: try XCTUnwrap(FrameChangeDetector.makeSyntheticCGImage(width: 64, height: 40))))
+        ctrl.displayScreenshotProvider = { _ in displayShots.mutate { $0 += 1 }; return (jpeg, 1440, 900, .zero) }
+        ctrl.systemWindowAt = { p in (away.get().isEmpty ? notes : cover).rect.contains(p) ? (away.get().isEmpty ? notes : cover).info : nil }
+        ctrl.systemFocusedPID = { 102 }
+        await startTask(ctrl, "Reply in Notes", on: self.socket!)
+
+        // On screen: an ordinary point click makes Notes the work window.
+        await call(ctrl, adapter, "c_notes", "click", Self.norm(400, 350, in: Self.main))
+        XCTAssertEqual(acts(d).last?.target?["kind"] as? String, "point")
+        XCTAssertNil(ctrl.offSpaceWorkWindow)
+
+        // The user swipes away. The next reply shows Notes itself, not the display.
+        away.set([10])
+        let shotsBefore = displayShots.get()
+        await call(ctrl, adapter, "k_save", "key", ["keys": "cmd+s"])
+        XCTAssertEqual(acts(d).last?.lease, "lease-10", "keys keep going to the work window")
+        let shown = try XCTUnwrap(ctrl.coordinator.latestObservation)
+        XCTAssertTrue(shown.snapshotID.hasPrefix(LiveCompanionController.offSpacePrefix))
+        XCTAssertEqual(shown.windowID, 10)
+        XCTAssertEqual(shown.transform.targetBoundsCG, notes.rect)
+        XCTAssertEqual(displayShots.get(), shotsBefore, "the display isn't captured while working off-Space")
+        XCTAssertEqual(ctrl.offSpaceWorkWindow?.windowID, 10)
+        XCTAssertTrue(shown.desktopContext?.contains("on another desktop") ?? false, shown.desktopContext ?? "")
+        let shotObserve = d.sentRequests.last { ($0["method"] as? String) == "observe" }?["params"] as? [String: Any]
+        XCTAssertEqual(shotObserve?["include_screenshot"] as? Bool, true)
+
+        // A click on Send presses that element in Notes, though Mail is at those coordinates now. The
+        // driver asks for focus; off-Space the app never takes the foreground (that would switch desktops).
+        let send = try await receipt(ctrl, adapter, "c_send", "click", Self.norm(190, 165, in: notes.rect))
+        XCTAssertFalse(send.ok)
+        XCTAssertEqual(send.refusalCode, "background_unavailable")
+        let a = try XCTUnwrap(acts(d).last)
+        XCTAssertEqual(a.lease, "lease-10")
+        XCTAssertEqual(a.target?["kind"] as? String, "element")
+        XCTAssertEqual((a.target?["element_id"] as? NSNumber)?.intValue, 2)
+        XCTAssertFalse(methods(d).contains("foreground"))
+
+        // A click on the text area picks the field, not the group around it; scrolling picks the scroller.
+        try await receipt(ctrl, adapter, "c_field", "click", Self.norm(300, 300, in: notes.rect))
+        XCTAssertEqual((acts(d).last?.target?["element_id"] as? NSNumber)?.intValue, 3)
+        try await receipt(ctrl, adapter, "s_down", "scroll", Self.norm(300, 300, in: notes.rect).merging(["direction": "down"]) { $1 })
+        XCTAssertEqual(acts(d).last?.action, "scroll")
+        XCTAssertEqual((acts(d).last?.target?["element_id"] as? NSNumber)?.intValue, 4)
+        try await receipt(ctrl, adapter, "t_reply", "type", ["text": "Thanks"])
+        XCTAssertEqual(acts(d).last?.lease, "lease-10")
+        XCTAssertTrue(acts(d).allSatisfy { $0.mode == "background" })
+        XCTAssertFalse(acts(d).contains { $0.lease == "lease-20" }, "nothing lands in the app on the user's desktop")
+
+        // Pointer-only actions and empty spots are refused with a clear reason and send nothing.
+        let n = acts(d).count
+        let drag = try await receipt(ctrl, adapter, "d_x", "drag", Self.norm(200, 200, in: notes.rect).merging(["to_x": 0.9, "to_y": 0.9]) { $1 })
+        XCTAssertEqual(drag.refusalCode, "off_space")
+        XCTAssertTrue(output(ws, "d_x")?.contains("another desktop") ?? false)
+        XCTAssertEqual(acts(d).count, n)
+
+        // look(display) shows the display again until the next click.
+        await call(ctrl, adapter, "look_main", "look", ["display": 1])
+        XCTAssertFalse(ctrl.coordinator.latestObservation?.snapshotID.hasPrefix(LiveCompanionController.offSpacePrefix) ?? true)
+        XCTAssertNil(ctrl.offSpaceWorkWindow)
+
+        // Back on screen: clicks map through the display again.
+        away.set([])
+        try await receipt(ctrl, adapter, "c_back", "click", Self.norm(400, 350, in: Self.main))
+        XCTAssertEqual(acts(d).last?.target?["kind"] as? String, "point")
+        assertCleanLabels()
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testOffSpaceClickOnNoControlIsRefused() async throws {
+        let away = TestBox<Set<Int>>([])
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes], offSpace: away,
+                       elements: [10: [Self.element(2, "AXButton", "Send", CGRect(x: 150, y: 150, width: 80, height: 30))]])
+        let (ctrl, adapter, _) = try await live(d)
+        ctrl.systemWindowAt = { p in away.get().isEmpty && Self.notes.rect.contains(p) ? Self.notes.info : nil }
+        await startTask(ctrl, "Work in Notes", on: self.socket!)
+        await call(ctrl, adapter, "c_notes", "click", Self.norm(400, 350, in: Self.main))
+        away.set([10])
+        await call(ctrl, adapter, "k_esc", "key", ["keys": "escape"])
+        let n = acts(d).count
+        let miss = try await receipt(ctrl, adapter, "c_miss", "click", Self.norm(600, 500, in: Self.notes.rect))
+        XCTAssertEqual(miss.refusalCode, "off_space")
+        XCTAssertEqual(acts(d).count, n)
+        await ctrl.stopLiveSession()
+    }
+
+    func testOffSpaceElementPrefersControlsThenTheSmallest() {
+        func el(_ id: UInt32, _ role: String, _ r: CGRect, verbs: [String] = ["click"], flags: [String] = []) -> ComputahElementSummary {
+            ComputahElementSummary(elementID: id, elementToken: "el-\(id)-t", role: role, label: "", bounds: ComputahRect(cgRect: r), flags: flags, verbs: verbs)
+        }
+        let all = [
+            el(1, "AXGroup", CGRect(x: 0, y: 0, width: 100, height: 100)),
+            el(2, "AXStaticText", CGRect(x: 10, y: 10, width: 20, height: 10)),
+            el(3, "AXLink", CGRect(x: 5, y: 5, width: 60, height: 30)),
+            el(4, "AXButton", CGRect(x: 0, y: 0, width: 90, height: 90), verbs: []),
+            el(5, "AXScrollArea", CGRect(x: 0, y: 0, width: 100, height: 100), verbs: [], flags: ["scrollable"]),
+        ]
+        let at = CGPoint(x: 15, y: 15)
+        XCTAssertEqual(LiveCompanionController.offSpaceElement(at: at, kind: .click, in: all)?.elementID, 3)
+        XCTAssertEqual(LiveCompanionController.offSpaceElement(at: CGPoint(x: 95, y: 95), kind: .click, in: all)?.elementID, 1)
+        XCTAssertEqual(LiveCompanionController.offSpaceElement(at: at, kind: .scroll, in: all)?.elementID, 5)
+        XCTAssertNil(LiveCompanionController.offSpaceElement(at: CGPoint(x: 500, y: 500), kind: .click, in: all))
+        XCTAssertNil(LiveCompanionController.offSpaceElement(at: at, kind: .drag, in: all))
+        XCTAssertEqual(LiveCompanionController.imageData(fromDataURL: "data:image/jpeg;base64,AAEC"), Data([0, 1, 2]))
+        XCTAssertTrue(LiveCompanionController.offSpaceLine(app: "Notes", title: "Draft").contains("Notes — \"Draft\" on another desktop"))
+    }
+
+    // MARK: - Voice latency: preload, end of speech, native audio
+
+    private func generateFalse(_ ws: MockLiveWebSocketTransport) -> [[String: Any]] {
+        ws.sentJSONObjects().filter { ($0["generate"] as? Bool) == false && !(($0["input"] as? [[String: Any]]) ?? []).isEmpty }
+    }
+
+    private func turns(_ ws: MockLiveWebSocketTransport) -> [[String: Any]] {
+        ws.sentJSONObjects().filter { ($0["type"] as? String) == "response.create" && $0["generate"] == nil }
+    }
+
+    private static func contentTypes(_ payload: [String: Any]) -> [String] {
+        (((payload["input"] as? [[String: Any]])?.last?["content"] as? [[String: Any]]) ?? []).compactMap { $0["type"] as? String }
+    }
+
+    /// Feeds `ms` of a voiced tone or of silence through the mic pipeline in 20 ms chunks.
+    @MainActor
+    private func speak(_ ctrl: LiveCompanionController, ms: Int, voiced: Bool) async {
+        for k in 0..<(ms / 20) {
+            let samples = (0..<480).map { i in voiced ? Float(0.3 * sin(2 * Double.pi * 220 * Double(k * 480 + i) / 24_000)) : 0 }
+            ctrl.audioPipeline.ingestFloatSamples(samples)
+            await Task.yield()
+        }
+    }
+
+    @MainActor
+    func testTypingPreloadsTheScreenAndTheTurnSendsOnlyTheWords() async throws {
+        let wins = [Self.notes]
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins)
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.systemWindowAt = { p in wins.first { $0.rect.contains(p) }?.info }
+
+        ctrl.promptText = "C"
+        let preloaded = await waitUntil { self.generateFalse(ws).count == 1 }
+        XCTAssertTrue(preloaded, "the first character sends the screen ahead")
+        XCTAssertEqual(Self.contentTypes(generateFalse(ws)[0]), ["input_text", "input_image"])
+        ctrl.promptText = "Click Notes"
+        XCTAssertEqual(generateFalse(ws).count, 1, "only the first character preloads")
+        ws.pushIncomingJSON(["type": "response.created", "response": ["id": "resp_pre"]])
+        ws.pushIncomingJSON(["type": "response.completed", "response": ["id": "resp_pre", "output": []]])
+
+        ctrl.submitOrSteerPrompt()
+        let sent = await waitUntil { !self.turns(ws).isEmpty }
+        XCTAssertTrue(sent)
+        let turn = try XCTUnwrap(turns(ws).first)
+        XCTAssertEqual(turn["previous_response_id"] as? String, "resp_pre")
+        XCTAssertEqual(Self.contentTypes(turn), ["input_text"], "the screen went ahead; the turn is just the words")
+        XCTAssertEqual(ctrl.timeline.preload, "hit")
+
+        let r = try await receipt(ctrl, adapter, "c_notes", "click", Self.norm(400, 350, in: Self.main))
+        XCTAssertTrue(r.ok, "actions are grounded on the preloaded screenshot")
+        XCTAssertEqual(acts(d).map(\.action), ["click"])
+        XCTAssertNotNil(ctrl.timeline.firstToolCallNS)
+        XCTAssertNotNil(ctrl.timeline.firstActionDoneNS)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testTypingOnAChangedScreenSendsTheNewScreenshotWithTheWords() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let shots = TestBox<Data?>(nil)
+        let (ctrl, _, ws) = try await live(d, shots: shots)
+        ctrl.promptText = "C"
+        _ = await waitUntil { self.generateFalse(ws).count == 1 }
+        ws.pushIncomingJSON(["type": "response.created", "response": ["id": "resp_pre"]])
+        ws.pushIncomingJSON(["type": "response.completed", "response": ["id": "resp_pre", "output": []]])
+        shots.set(FrameChangeDetector.makeSyntheticCGImage(width: 64, height: 40, seed: 200).flatMap { FrameChangeDetector.encodeJPEG(cgImage: $0) })
+
+        ctrl.submitOrSteerPrompt("Click Notes")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        let turn = try XCTUnwrap(turns(ws).first)
+        XCTAssertEqual(turn["previous_response_id"] as? String, "resp_pre")
+        XCTAssertEqual(Self.contentTypes(turn), ["input_text", "input_image"])
+        XCTAssertEqual(ctrl.timeline.preload, "miss")
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testSpeechOnsetPreloadsAndTheFinalTranscriptGoesAloneWithTimings() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, _, ws) = try await live(d)
+        await speak(ctrl, ms: 400, voiced: true)
+        let preloaded = await waitUntil { self.generateFalse(ws).count == 1 }
+        XCTAssertTrue(preloaded, "speech onset sends the screen ahead")
+        ws.pushIncomingJSON(["type": "response.created", "response": ["id": "resp_pre"]])
+        ws.pushIncomingJSON(["type": "response.completed", "response": ["id": "resp_pre", "output": []]])
+        await speak(ctrl, ms: VoiceActivityMeter.defaultEndSilenceMS + 120, voiced: false)
+        let ended = await waitUntil { ctrl.timeline.speechEndNS != nil }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(ctrl.timeline.endpointMS, VoiceActivityMeter.defaultEndSilenceMS)
+        _ = await waitUntil { ctrl.timeline.preload == "hit" }
+        XCTAssertEqual(generateFalse(ws).count, 1, "an unchanged screen is not sent again")
+
+        ctrl.handleFinalTranscript(TranscriptUtterance(itemID: "u1", text: "click notes", words: [], isFinal: true,
+                                                       speechOnsetNS: 0, completedNS: LiveClock.monotonicNanoseconds()))
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        let turn = try XCTUnwrap(turns(ws).first)
+        XCTAssertEqual(turn["previous_response_id"] as? String, "resp_pre")
+        XCTAssertEqual(Self.contentTypes(turn), ["input_text"])
+        XCTAssertNotNil(ctrl.timeline.finalTranscriptNS)
+        XCTAssertEqual(ctrl.timeline.mode, "transcribe")
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testNativeVoiceTurnRunsThroughTheSameExecutor() async throws {
+        let wins = [Self.notes]
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins)
+        let (ctrl, adapter, ws) = try await live(d, config: .realtimeNative)
+        ctrl.systemWindowAt = { p in wins.first { $0.rect.contains(p) }?.info }
+        XCTAssertNotNil(ctrl.nativeAdapter)
+
+        await speak(ctrl, ms: 400, voiced: true)
+        await speak(ctrl, ms: VoiceActivityMeter.defaultEndSilenceMS + 120, voiced: false)
+        let committed = await waitUntil { ws.sentJSONObjects().contains { ($0["type"] as? String) == "response.create" } }
+        XCTAssertTrue(committed)
+        let types = ws.sentJSONObjects().compactMap { $0["type"] as? String }
+        XCTAssertEqual(types.first, "session.update")
+        let screenAt = try XCTUnwrap(types.firstIndex(of: "conversation.item.create"))
+        let firstAudio = try XCTUnwrap(types.firstIndex(of: "input_audio_buffer.append"))
+        let commit = try XCTUnwrap(types.firstIndex(of: "input_audio_buffer.commit"))
+        XCTAssertLessThan(firstAudio, commit)
+        XCTAssertLessThan(screenAt, commit, "the screenshot is in the conversation before the audio is committed")
+        XCTAssertEqual(types.last, "response.create")
+        XCTAssertTrue(ctrl.isSessionRunning)
+
+        let receiptBox = TestBox<ComputahActionReceipt?>(nil)
+        ctrl.onActionReceipt = { receiptBox.set($0) }
+        let p = Self.norm(400, 350, in: Self.main)
+        ws.pushIncomingJSON(["type": "response.created", "response": ["id": "resp_rt"]])
+        ws.pushIncomingJSON(["type": "response.output_item.added", "item": ["id": "it1", "type": "function_call", "call_id": "call_rt", "name": "click"]])
+        ws.pushIncomingJSON(["type": "response.function_call_arguments.done", "item_id": "it1", "call_id": "call_rt",
+                             "arguments": String(data: try JSONSerialization.data(withJSONObject: p), encoding: .utf8)!])
+        ws.pushIncomingJSON(["type": "response.done", "response": ["id": "resp_rt", "status": "completed", "output": [["type": "function_call"]]]])
+        let acted = await waitUntil(3) { receiptBox.get() != nil }
+        XCTAssertTrue(acted)
+        XCTAssertEqual(receiptBox.get()?.ok, true)
+        XCTAssertEqual(acts(d).map(\.action), ["click"])
+        XCTAssertEqual(acts(d).first?.lease, "lease-10")
+        let answered = await waitUntil {
+            ws.sentJSONObjects().contains { (($0["item"] as? [String: Any])?["call_id"] as? String) == "call_rt" }
+        }
+        XCTAssertTrue(answered, "the receipt goes back as a function_call_output item")
+        XCTAssertNotNil(ctrl.timeline.firstActionDoneNS)
+        XCTAssertEqual(ctrl.timeline.mode, "native")
+        _ = adapter
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testEachStepIsTimedFromActionToTheModelsNextCall() async throws {
+        let wins = [Self.notes]
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins)
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.systemWindowAt = { p in wins.first { $0.rect.contains(p) }?.info }
+        ctrl.submitOrSteerPrompt("Click Notes")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+
+        let r = try await receipt(ctrl, adapter, "c1", "click", Self.norm(400, 350, in: Self.main))
+        XCTAssertTrue(r.ok)
+        let sent = await waitUntil { ctrl.pendingStep?.sentNS != nil }
+        XCTAssertTrue(sent, "the step is stamped when its output goes out")
+        let step = try XCTUnwrap(ctrl.pendingStep)
+        XCTAssertEqual(step.kind, "click")
+        XCTAssertNotNil(step.capturedNS)
+        XCTAssertGreaterThan(step.jpegBytes ?? 0, 0)
+        XCTAssertGreaterThanOrEqual(step.capturedNS ?? 0, step.doneNS + 25_000_000, "capture follows the post-action settle")
+
+        adapter.playReply("resp_next", [("c2", "move", ["x": 0.5, "y": 0.5])])
+        let logged = await waitUntil { ctrl.pendingStep == nil }
+        XCTAssertTrue(logged, "the model's next call closes the step")
+        await ctrl.stopLiveSession()
+    }
+
+    /// Output items for `callID` across everything sent: (text, has a screenshot).
+    private func outputItem(_ ws: MockLiveWebSocketTransport, _ callID: String) -> (text: String, image: Bool)? {
+        for msg in ws.sentJSONObjects() {
+            for item in (msg["input"] as? [[String: Any]]) ?? [] where (item["call_id"] as? String) == callID {
+                if let s = item["output"] as? String { return (s, false) }
+                let parts = (item["output"] as? [[String: Any]]) ?? []
+                return (parts.first?["text"] as? String ?? "", parts.contains { ($0["type"] as? String) == "input_image" })
+            }
+        }
+        return nil
+    }
+
+    @MainActor
+    func testAReplyWithSeveralActionsRunsThemInOrderWithOneScreenshotAtTheEnd() async throws {
+        let wins = [Self.notes]
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins)
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.systemWindowAt = { p in wins.first { $0.rect.contains(p) }?.info }
+        let shots = TestBox(0)
+        let provider = ctrl.displayScreenshotProvider
+        ctrl.displayScreenshotProvider = { id in shots.mutate { $0 += 1 }; return try await provider!(id) }
+        ctrl.submitOrSteerPrompt("Search notes for milk")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        let before = shots.get()
+
+        adapter.playReply("resp_batch", [("c1", "click", Self.norm(400, 350, in: Self.main)),
+                                         ("t1", "type", ["text": "milk"]),
+                                         ("k1", "key", ["keys": "return"]),
+                                         ("m1", "move", ["x": 0.5, "y": 0.5])])
+        let answered = await waitUntil(3) { self.outputItem(ws, "k1") != nil }
+        XCTAssertTrue(answered, "all outputs go back together")
+        XCTAssertEqual(acts(d).map(\.action), ["click", "type_text", "press_key"], "in the order issued")
+        XCTAssertEqual(shots.get() - before, 1, "one capture for the whole reply")
+        XCTAssertEqual(outputItem(ws, "c1")?.image, false)
+        XCTAssertEqual(outputItem(ws, "t1")?.image, false)
+        XCTAssertEqual(outputItem(ws, "k1")?.image, true, "the last action carries the screenshot")
+        XCTAssertEqual(ctrl.pendingStep?.actions, 3)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testAFailedActionSkipsTheRestOfItsReply() async throws {
+        let wins = [Self.notes]
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins,
+                       effect: { _, _ in ["effect": "refused", "code": "no_such_element", "reason": "nothing there"] })
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.systemWindowAt = { p in wins.first { $0.rect.contains(p) }?.info }
+        ctrl.submitOrSteerPrompt("Search notes for milk")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+
+        adapter.playReply("resp_batch", [("c1", "click", Self.norm(400, 350, in: Self.main)),
+                                         ("t1", "type", ["text": "milk"]),
+                                         ("k1", "key", ["keys": "return"])])
+        let answered = await waitUntil(3) { self.outputItem(ws, "k1") != nil }
+        XCTAssertTrue(answered)
+        XCTAssertEqual(Set(acts(d).map(\.action)), ["click"], "nothing is typed after the click failed")
+        XCTAssertEqual(outputItem(ws, "c1")?.image, true, "the failure carries the screenshot")
+        XCTAssertTrue(outputItem(ws, "t1")?.text.contains("skipped") == true)
+        XCTAssertTrue(outputItem(ws, "k1")?.text.contains("skipped") == true)
+        await ctrl.stopLiveSession()
+    }
+
+    // MARK: - Change facts and the loop breaker
+
+    private static func frame(_ seed: UInt8) -> Data {
+        FrameChangeDetector.makeSyntheticCGImage(width: 160, height: 100, seed: seed).flatMap { FrameChangeDetector.encodeJPEG(cgImage: $0) }!
+    }
+
+    @MainActor
+    func testAClickThatChangedNothingSaysSoAndOneThatDidSaysThat() async throws {
+        let wins = [Self.notes]
+        let screen = TestBox(Self.frame(1))
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins,
+                       effect: { _, n in if n == 2 { screen.set(Self.frame(120)) }; return nil })
+        let (ctrl, adapter, ws) = try await live(d, shots: TestBox(nil))
+        ctrl.displayScreenshotProvider = { _ in (screen.get(), 1440, 900, .zero) }
+        ctrl.systemWindowAt = { p in wins.first { $0.rect.contains(p) }?.info }
+        await startTask(ctrl, "Press the button", on: ws)
+
+        try await receipt(ctrl, adapter, "c1", "click", Self.norm(400, 350, in: Self.main))
+        let dead = try XCTUnwrap(output(ws, "c1"))
+        XCTAssertTrue(dead.contains("\"screen_changed\":false"), dead)
+        XCTAssertTrue(dead.lowercased().contains("nothing on screen changed"), dead)
+        XCTAssertTrue(dead.contains("\"ok\":true"), "the driver delivered it; the fact says what the screen shows")
+
+        try await receipt(ctrl, adapter, "c2", "click", Self.norm(420, 360, in: Self.main))
+        let live = try XCTUnwrap(output(ws, "c2"))
+        XCTAssertTrue(live.contains("\"screen_changed\":true"), live)
+        XCTAssertFalse(live.lowercased().contains("nothing on screen changed"), live)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testTheSameDeadStepThreeTimesStopsTheLoopInsteadOfRetrying() async throws {
+        let wins = [Self.notes]
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins)
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.systemWindowAt = { p in wins.first { $0.rect.contains(p) }?.info }
+        await startTask(ctrl, "Press the button", on: ws)
+        let spot = Self.norm(400, 350, in: Self.main)
+
+        try await receipt(ctrl, adapter, "c1", "click", spot)
+        try await receipt(ctrl, adapter, "c2", "click", spot)
+        XCTAssertTrue(output(ws, "c2")?.contains("\"repeat\":2") == true, output(ws, "c2") ?? "")
+        try await receipt(ctrl, adapter, "c3", "click", spot)
+        let third = try XCTUnwrap(output(ws, "c3"))
+        XCTAssertTrue(third.contains("\"repeat\":3"), third)
+        XCTAssertTrue(third.lowercased().contains("stop repeating"), third)
+        XCTAssertEqual(acts(d).count, 3)
+
+        let fourth = try await receipt(ctrl, adapter, "c4", "click", spot)
+        XCTAssertFalse(fourth.ok)
+        XCTAssertEqual(fourth.refusalCode, "repeat_loop")
+        XCTAssertEqual(acts(d).count, 3, "the fourth identical step is not sent to the app")
+        XCTAssertNotEqual(ctrl.lastProblem, nil)
+
+        let other = try await receipt(ctrl, adapter, "c5", "click", Self.norm(500, 400, in: Self.main))
+        XCTAssertTrue(other.ok, "a different step still runs")
+        XCTAssertEqual(acts(d).count, 4)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testSpokenStopDrawingDropsQueueAndRejectsLateInk() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await live(d)
+        await startTask(ctrl, "Draw some rings", on: ws)
+        let ring: [String: Any] = ["shape": "circle", "points": [[0.1, 0.1], [0.8, 0.8]]]
+        adapter.playReply("resp_art", [("art", "ink", ["strokes": [ring, ring, ring]])], complete: false)
+        let started = await waitUntil(1) { ctrl.cursorActionRevision > 0 }
+        XCTAssertTrue(started)
+        let before = ctrl.cursorActionRevision
+        let voice = ctrl.voiceState
+        ctrl.handleFinalTranscript(TranscriptUtterance(itemID: "stop", text: "Stop drawing!", words: [],
+            isFinal: true, speechOnsetNS: 0, completedNS: LiveClock.monotonicNanoseconds()))
+        XCTAssertFalse(ctrl.isSessionRunning)
+        XCTAssertEqual(ctrl.voiceState, voice)
+        adapter.playReply("resp_late", [("late", "ink", ["strokes": [ring]])])
+        try await Task.sleep(for: .milliseconds(120))
+        playPen(ctrl)
+        XCTAssertEqual(ctrl.cursorActionRevision, before)
+        XCTAssertTrue(ctrl.renderSnapshot.strokes.allSatisfy { $0.isCancelled })
+        XCTAssertTrue(acts(d).isEmpty)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testTalkAndLabelDoNotLaunchCursorButMoveAndInkDo() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await live(d)
+        let initial = ctrl.cursorActionRevision
+        await startTask(ctrl, "Just say hello", on: ws)
+        XCTAssertEqual(ctrl.cursorActionRevision, initial)
+        let label: [String: Any] = ["shape": "label", "text": "Hello", "points": [[0.3, 0.2]]]
+        await draw(ctrl, adapter, "greeting", "ink", ["strokes": [label]])
+        XCTAssertEqual(ctrl.cursorActionRevision, initial)
+        await draw(ctrl, adapter, "point", "move", ["x": 0.5, "y": 0.4])
+        let pointed = ctrl.cursorActionRevision
+        XCTAssertGreaterThan(pointed, initial)
+        let circle: [String: Any] = ["shape": "circle", "points": [[0.3, 0.2], [0.4, 0.3]]]
+        await draw(ctrl, adapter, "ring", "ink", ["strokes": [circle]])
+        XCTAssertGreaterThan(ctrl.cursorActionRevision, pointed)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testNamedStrokeEditsMoveRecolorAndKeepIdentity() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await live(d)
+        await startTask(ctrl, "Edit a mark", on: ws)
+        let initial: [String: Any] = ["shape": "circle", "id": "price", "color": "#FF0000",
+                                      "points": [[0.1, 0.1], [0.2, 0.2]]]
+        await draw(ctrl, adapter, "initial", "ink", ["strokes": [initial]])
+        let edit: [String: Any] = ["shape": "circle", "id": "price", "color": "#0000FF",
+                                   "points": [[0.6, 0.1], [0.7, 0.2]]]
+        await draw(ctrl, adapter, "edit", "ink", ["strokes": [edit]])
+        let moved = try XCTUnwrap(ctrl.renderSnapshot.strokes.first)
+        XCTAssertEqual(moved.style.colorHex, "#0000FF")
+        let recolor = ["shape": "circle", "id": "price", "color": "#00FF00"]
+        await draw(ctrl, adapter, "recolor", "ink", ["strokes": [recolor]])
+        XCTAssertEqual(ctrl.renderSnapshot.strokes.map(\.id), ["named-price"])
+        XCTAssertEqual(ctrl.renderSnapshot.strokes.first?.rawControlPoints, moved.rawControlPoints)
+        XCTAssertEqual(ctrl.renderSnapshot.strokes.first?.style.colorHex, "#00FF00")
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testInkAcknowledgedBeforePlaybackAndClearDropsQueuedIDs() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await live(d)
+        await startTask(ctrl, "Mark three things", on: ws)
+        let shapes: [[String: Any]] = ["a", "b", "c"].map { id in
+            ["shape": "circle", "id": id, "points": [[0.2, 0.2], [0.8, 0.8]]]
+        }
+        adapter.playReply("resp_rings", [("rings", "ink", ["strokes": shapes])])
+        let ack = await waitUntil(1) { answered(ws, "rings") }
+        XCTAssertTrue(ack)
+        XCTAssertTrue(ctrl.renderSnapshot.strokes.contains { $0.revealedCount < $0.samples.count })
+        await draw(ctrl, adapter, "drop", "clear", ["ids": ["b"]])
+        XCTAssertEqual(ctrl.renderSnapshot.strokes.filter { !$0.isCancelled }.map(\.id), ["named-a", "named-c"])
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testCorrectionInterruptsWaitAndSkipsBatchedClick() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await live(d)
+        await startTask(ctrl, "Wait and then click", on: ws)
+        adapter.playReply("resp_delay", [("delay", "wait", ["seconds": 3]),
+                                         ("obsolete", "click", Self.norm(400, 350, in: Self.main))])
+        try await Task.sleep(for: .milliseconds(150))
+        ctrl.submitOrSteerPrompt("Correction. Do not click.")
+        let replied = await waitUntil(1) { self.outputItem(ws, "obsolete") != nil }
+        XCTAssertTrue(replied)
+        XCTAssertTrue(outputItem(ws, "delay")?.text.contains("interrupted") == true)
+        XCTAssertTrue(outputItem(ws, "obsolete")?.text.contains("skipped") == true)
+        XCTAssertTrue(acts(d).isEmpty)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testAdditionPreservesRequestedWait() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await live(d)
+        await startTask(ctrl, "Wait a second", on: ws)
+        adapter.playReply("resp_delay", [("delay", "wait", ["seconds": 1])])
+        try await Task.sleep(for: .milliseconds(150))
+        ctrl.submitOrSteerPrompt("Also add a note afterwards.")
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertNil(outputItem(ws, "delay"))
+        let replied = await waitUntil(2) { self.outputItem(ws, "delay") != nil }
+        XCTAssertTrue(replied)
+        XCTAssertFalse(outputItem(ws, "delay")?.text.contains("interrupted") == true)
+        await ctrl.stopLiveSession()
+    }
+
+    func testInstructionsAskForChainedPredictableSteps() {
+        let text = OpenAIResponsesWebSocketAdapter.instructions
+        XCTAssertTrue(text.contains("submit=true"))
+        XCTAssertTrue(text.contains("several tools in one reply"))
+        XCTAssertFalse(text.contains("Do one app action"))
+    }
+
+    @MainActor
+    func testTypeAtAPointWithSubmitClicksTypesAndPressesReturnInOneCall() async throws {
+        let wins = [Self.notes, Self.mail]
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins)
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.systemWindowAt = { p in wins.first { $0.rect.contains(p) }?.info }
+        ctrl.submitOrSteerPrompt("Search mail for invoices")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+
+        var args = Self.norm(1100, 350, in: Self.main)
+        args["text"] = "invoices"
+        args["submit"] = true
+        let r = try await receipt(ctrl, adapter, "t1", "type", args)
+        XCTAssertTrue(r.ok)
+        let a = acts(d)
+        XCTAssertEqual(a.map(\.action), ["click", "type_text", "press_key"])
+        XCTAssertEqual(Set(a.map(\.lease)), ["lease-20"], "all on the window under the point, not the last clicked one")
+        XCTAssertEqual(a.last?.chord, "return")
+        XCTAssertEqual(outputItem(ws, "t1")?.image, true, "one result with one screenshot")
+
+        // Without submit, nothing is pressed after typing; typing then follows that window.
+        await call(ctrl, adapter, "t2", "type", ["text": " 2024"])
+        XCTAssertEqual(acts(d).suffix(1).map(\.action), ["type_text"])
+        XCTAssertEqual(acts(d).last?.lease, "lease-20")
+        await ctrl.stopLiveSession()
+    }
+
+    // MARK: - Connector line and drawing properties
+
+    /// A label sits on its own point with no line. The line appears only when a second point names
+    /// a target away from the label.
+    @MainActor
+    func testALabelDrawsItsConnectorOnlyToASeparateTarget() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.submitOrSteerPrompt("Label it")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        let label = { (id: String) in ctrl.renderSnapshot.labels.first { $0.id == id && !$0.isCancelled } }
+
+        await draw(ctrl, adapter, "l1", "ink", ["strokes": [["shape": "label", "id": "here", "text": "Save", "points": [[0.3, 0.3]]]]])
+        XCTAssertNil(try XCTUnwrap(label("named-here")).tetherAnchorCG, "one point: no line")
+
+        await draw(ctrl, adapter, "l2", "ink", ["strokes": [["shape": "label", "id": "there", "text": "Export from here",
+                                                           "points": [[0.6, 0.2], [0.8, 0.7]]]]])
+        let pointed = try XCTUnwrap(label("named-there"))
+        let target = try XCTUnwrap(pointed.tetherAnchorCG, "a second point is the target")
+        XCTAssertGreaterThan(target.y - pointed.anchorCG.y, 100, "the label sits on the first point, the line runs to the second")
+
+        // Moving it with one point drops the line.
+        await draw(ctrl, adapter, "l3", "ink", ["strokes": [["shape": "label", "id": "there", "points": [[0.5, 0.5]]]]])
+        XCTAssertNil(try XCTUnwrap(label("named-there")).tetherAnchorCG)
+        await ctrl.stopLiveSession()
+    }
+
+    /// The highlighter takes the colour and opacity it is given, in any common spelling, and is a
+    /// marker yellow when none is given.
+    @MainActor
+    func testAHighlightTakesItsColourAndOpacity() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.submitOrSteerPrompt("Highlight it")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        let stroke = { (id: String) in ctrl.renderSnapshot.strokes.first { $0.id == id } }
+
+        await draw(ctrl, adapter, "h1", "ink", ["strokes": [
+            ["shape": "highlight", "id": "a", "points": [[0.1, 0.3], [0.5, 0.3]], "color": "#34C759", "opacity": 0.3],
+            ["shape": "highlight", "id": "b", "points": [[0.1, 0.4], [0.5, 0.4]], "color": "pink"],
+            ["shape": "highlight", "id": "c", "points": [[0.1, 0.5], [0.5, 0.5]], "color": "#f0a"],
+            ["shape": "highlight", "id": "d", "points": [[0.1, 0.6], [0.5, 0.6]]]
+        ]])
+        let a = try XCTUnwrap(stroke("named-a"))
+        XCTAssertTrue(a.highlighter)
+        XCTAssertEqual(a.style.colorHex, "#34C759")
+        XCTAssertEqual(a.style.opacity, 0.3, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(stroke("named-b")).style.colorHex, "#FF2D55")
+        XCTAssertEqual(try XCTUnwrap(stroke("named-c")).style.colorHex, "#FF00AA")
+        XCTAssertEqual(try XCTUnwrap(stroke("named-d")).style.colorHex, "#FFD60A", "a highlighter is yellow by default")
+        await ctrl.stopLiveSession()
+    }
+
+    /// Every visual property in the ink schema reaches what is drawn.
+    @MainActor
+    func testEveryInkPropertyReachesTheDrawing() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.submitOrSteerPrompt("Draw")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        await draw(ctrl, adapter, "p1", "ink", ["strokes": [
+            ["shape": "line", "id": "l", "points": [[0.1, 0.1], [0.4, 0.1]], "color": "red", "width": 90, "opacity": 0.5, "style": "dashed"],
+            ["shape": "label", "id": "t", "points": [[0.5, 0.5]], "text": "Hi", "color": "#111111", "fill": "#FFD60ACC",
+             "size": 200, "opacity": 0.8, "font": "Georgia", "weight": "bold", "radius": 6],
+            ["shape": "panel", "id": "p", "points": [[0.6, 0.6], [0.9, 0.8]], "text": "Panel", "color": "#000000", "fill": "#FFFFFF"],
+            ["shape": "frost", "id": "f", "points": [[0.1, 0.7], [0.3, 0.8]], "color": "green", "radius": 4],
+            ["shape": "eraser", "points": [[0.1, 0.1]], "width": 200]
+        ]])
+        let snap = ctrl.renderSnapshot
+        let line = try XCTUnwrap(snap.strokes.first { $0.id == "named-l" })
+        XCTAssertEqual(line.style.colorHex, InkColor.named["red"])
+        XCTAssertEqual(line.style.strokeWidth, 90, "no hidden width cap")
+        XCTAssertEqual(line.style.opacity, 0.5, accuracy: 0.001)
+        XCTAssertEqual(line.style.dash, .dashed)
+        let t = try XCTUnwrap(snap.labels.first { $0.id == "named-t" })
+        XCTAssertEqual(t.colorHex, "#111111")
+        XCTAssertEqual(t.fillHex, "#FFD60ACC")
+        XCTAssertEqual(t.fontSize, 200, "no hidden size cap")
+        XCTAssertEqual(t.baseOpacity, 0.8, accuracy: 0.001)
+        XCTAssertEqual(t.fontName, "Georgia")
+        XCTAssertEqual(t.weight, .bold)
+        XCTAssertEqual(t.cornerRadius, 6)
+        let p = try XCTUnwrap(snap.labels.first { $0.id == "named-p" })
+        XCTAssertNotNil(p.platterRect)
+        XCTAssertEqual(p.colorHex, "#000000")
+        XCTAssertEqual(p.fillHex, "#FFFFFF")
+        let f = try XCTUnwrap(snap.frosts.first { $0.id == "named-f" })
+        XCTAssertEqual(f.colorHex, InkColor.named["green"])
+        XCTAssertEqual(f.cornerRadius, 4)
+        XCTAssertFalse(line.erasedSamples.isEmpty, "a 200 pt eraser reaches the line's start")
+        await ctrl.stopLiveSession()
+    }
+
+    // MARK: - Labels edited in place, fills, key runs, status title
+
+    @MainActor
+    func testALabelWithAnIdIsEditedInPlaceAndListedInTheDeskMap() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.submitOrSteerPrompt("Write hello")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        let labels = { ctrl.renderSnapshot.labels.filter { !$0.isCancelled } }
+
+        await draw(ctrl, adapter, "w1", "ink", ["strokes": [["shape": "label", "id": "greeting", "text": "Hello", "points": [[0.3, 0.3]]]]])
+        XCTAssertEqual(labels().map(\.fullText), ["Hello"])
+        let first = try XCTUnwrap(labels().first)
+
+        // "write that in red": only the color changes, in place.
+        await draw(ctrl, adapter, "w2", "ink", ["strokes": [["shape": "label", "id": "greeting", "color": "#FF3B30"]]])
+        var l = try XCTUnwrap(labels().first)
+        XCTAssertEqual(labels().count, 1)
+        XCTAssertEqual(l.id, first.id)
+        XCTAssertEqual(l.colorHex, "#FF3B30")
+        XCTAssertEqual(l.fullText, "Hello")
+        XCTAssertEqual(l.anchorCG, first.anchorCG, "no points keeps it where it is")
+        XCTAssertEqual(l.fontSize, first.fontSize)
+
+        // "make it way bigger", dark text, live text update.
+        await draw(ctrl, adapter, "w3", "ink", ["strokes": [["shape": "label", "id": "greeting", "size": 64, "style": "dark", "text": "Hello 1"]]])
+        l = try XCTUnwrap(labels().first)
+        XCTAssertEqual(labels().count, 1)
+        XCTAssertEqual(l.fontSize, 64)
+        XCTAssertEqual(l.style, .dark)
+        XCTAssertEqual(l.fullText, "Hello 1")
+        XCTAssertEqual(l.colorHex, "#FF3B30", "color kept")
+        XCTAssertEqual(l.previousLook?.fontSize, first.fontSize)
+        XCTAssertNotNil(l.restyledAtSec)
+
+        // Moving it needs points.
+        await draw(ctrl, adapter, "w4", "ink", ["strokes": [["shape": "label", "id": "greeting", "points": [[0.6, 0.6]]]]])
+        l = try XCTUnwrap(labels().first)
+        XCTAssertNotEqual(l.anchorCG, first.anchorCG)
+        XCTAssertEqual(l.previousLook?.anchorCG, first.anchorCG)
+
+        // The desk map names it, with its text and look.
+        let screen = try await ctrl.observeScreen()
+        let map = try XCTUnwrap(screen.observation.desktopContext)
+        XCTAssertTrue(map.contains("greeting label \"Hello 1\" 64pt #FF3B30 dark"), map)
+
+        // "get rid of that"
+        await draw(ctrl, adapter, "w5", "clear", ["ids": ["greeting"]])
+        XCTAssertTrue(labels().isEmpty)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testFilledShapesAndThickStrokes() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [])
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.submitOrSteerPrompt("Draw a panel and a dot")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        await draw(ctrl, adapter, "f1", "ink", ["strokes": [
+            ["shape": "rect", "points": [[0.1, 0.1], [0.4, 0.3]], "fill": "#8E8E93", "color": "#8E8E93"],
+            ["shape": "circle", "points": [[0.5, 0.5], [0.52, 0.52]], "fill": "#FF3B30", "color": "#FF3B30"],
+            ["shape": "line", "points": [[0.1, 0.8], [0.9, 0.8]], "width": 14],
+        ]])
+        let strokes = ctrl.renderSnapshot.strokes
+        XCTAssertEqual(strokes.count, 3)
+        XCTAssertEqual(strokes[0].fillHex, "#8E8E93")
+        XCTAssertEqual(strokes[1].fillHex, "#FF3B30")
+        XCTAssertNil(strokes[2].fillHex)
+        XCTAssertEqual(strokes[2].style.strokeWidth, 14)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testAKeyRunPlaysBackToBackWithOneScreenshot() async throws {
+        let wins = [Self.notes]
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins)
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.systemWindowAt = { p in wins.first { $0.rect.contains(p) }?.info }
+        ctrl.submitOrSteerPrompt("Play")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        await call(ctrl, adapter, "c1", "click", Self.norm(400, 350, in: Self.main))
+        let shots = TestBox(0)
+        let provider = ctrl.displayScreenshotProvider
+        ctrl.displayScreenshotProvider = { id in shots.mutate { $0 += 1 }; return try await provider!(id) }
+
+        let r = try await receipt(ctrl, adapter, "k1", "key", ["keys": "left, down,left,up"])
+        XCTAssertTrue(r.ok, "\(r.refusalCode ?? "") \(r.message ?? "")")
+        XCTAssertEqual(acts(d).suffix(4).map(\.chord), ["left", "down", "left", "up"])
+        XCTAssertEqual(Set(acts(d).suffix(4).map(\.lease)), ["lease-10"])
+        XCTAssertEqual(shots.get(), 1)
+        XCTAssertEqual(outputItem(ws, "k1")?.image, true)
+
+        let long = Array(repeating: "up", count: 40).joined(separator: ",")
+        let before = acts(d).count
+        _ = try await receipt(ctrl, adapter, "k2", "key", ["keys": long])
+        XCTAssertEqual(acts(d).count - before, 30, "runs are capped")
+        XCTAssertEqual(ComputahProcessClient.keyRun("cmd+,"), ["cmd+,"], "a chord with the comma key stays whole")
+        XCTAssertEqual(ComputahProcessClient.keyRun("return"), ["return"])
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testTheModelSetsAPlainTaskTitle() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [])
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.submitOrSteerPrompt("let's play 2048")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        adapter.playReply("resp_t", [("s1", "status", ["title": "Play_2048"])], complete: false)
+        adapter.handleServerEventJSON(#"{"type":"response.completed","response":{"id":"resp_t","output":[{"type":"function_call"}]}}"#)
+        _ = await waitUntil { ctrl.taskLabel == "Play 2048" }
+        XCTAssertEqual(ctrl.taskLabel, "Play 2048")
+        let answered = await waitUntil { self.outputItem(ws, "s1") != nil }
+        XCTAssertTrue(answered, "the title call is answered so the task goes on")
+        XCTAssertEqual(LiveCompanionController.pillTitle(String(repeating: "word ", count: 20)).count, 40)
+        assertCleanLabels()
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testDrawingsStayAfterStopTakeoverAndHangUp() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [])
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.submitOrSteerPrompt("Label it")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        await draw(ctrl, adapter, "i1", "ink", ["strokes": [["shape": "label", "id": "note", "text": "Here", "points": [[0.3, 0.3]]],
+                                                           ["shape": "circle", "points": [[0.4, 0.4], [0.5, 0.5]]]]])
+        let visible = { (ctrl.renderSnapshot.labels.filter { !$0.isCancelled }.count, ctrl.renderSnapshot.strokes.filter { !$0.isCancelled }.count) }
+        XCTAssertTrue(visible() == (1, 1))
+        ctrl.pauseForPhysicalTakeover(reason: .escapeKey)
+        playPen(ctrl)
+        XCTAssertTrue(visible() == (1, 1), "takeover keeps finished drawings")
+        ctrl.stopSession()
+        playPen(ctrl)
+        XCTAssertTrue(visible() == (1, 1), "Stop and hang-up keep them")
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testPhaseAndLastProblemFollowTheTask() async throws {
+        let wins = [Self.notes]
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins,
+                       effect: { _, _ in ["effect": "refused", "code": "blocked_app", "reason": "blocked"] })
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.systemWindowAt = { p in wins.first { $0.rect.contains(p) }?.info }
+        var phases: [AgentPhase] = []
+        let watch = ctrl.$phase.sink { phases.append($0) }
+        defer { watch.cancel() }
+        XCTAssertEqual(ctrl.phase, .idle)
+        ctrl.submitOrSteerPrompt("Click Notes")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        XCTAssertEqual(ctrl.phase, .thinking)
+
+        let done = expectation(description: "receipt")
+        ctrl.onActionReceipt = { _ in done.fulfill() }
+        adapter.playReply("resp_c1", [("c1", "click", Self.norm(400, 350, in: Self.main))], complete: false)
+        adapter.handleServerEventJSON(#"{"type":"response.completed","response":{"id":"resp_c1","output":[{"type":"function_call"}]}}"#)
+        await fulfillment(of: [done], timeout: 3)
+        _ = await waitUntil { self.outputItem(ws, "c1") != nil }
+        XCTAssertTrue(phases.contains(.acting))
+        XCTAssertEqual(ctrl.phase, .thinking, "back to waiting on the model")
+        XCTAssertEqual(ctrl.lastProblem, "That app is off limits.")
+
+        adapter.playReply("resp_end", [])
+        _ = await waitUntil { ctrl.phase == .idle }
+        XCTAssertEqual(ctrl.phase, .idle, "the model finished the task")
+        ctrl.submitOrSteerPrompt("Try again")
+        XCTAssertNil(ctrl.lastProblem, "a new task clears it")
+        ctrl.stopSession()
+        XCTAssertEqual(ctrl.phase, .idle)
+        await ctrl.stopLiveSession()
+    }
+
+    // MARK: - Recovery
+
+    /// A live controller that recovers on its own, with fast countdowns.
+    @MainActor
+    private func recovering(_ d: MockComputahNDJSONTransport) async throws
+        -> (LiveCompanionController, OpenAIResponsesWebSocketAdapter, MockLiveWebSocketTransport) {
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.autoRecover = true
+        ctrl.countdownTickNS = 5_000_000
+        ctrl.reconnectCountdownSeconds = 2
+        ctrl.reconnectTimeoutMS = 300
+        return (ctrl, adapter, ws)
+    }
+
+    private func sentTexts(_ ws: MockLiveWebSocketTransport) -> [String] {
+        ws.sentJSONObjects().flatMap { (($0["input"] as? [[String: Any]]) ?? []) }
+            .flatMap { (($0["content"] as? [[String: Any]]) ?? []).compactMap { $0["text"] as? String } }
+    }
+
+    @MainActor
+    func testRetryAfterCaptureFailureUsesTheEditedDraftOnce() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, _, ws) = try await live(d)
+        ctrl.unsentText = "First draft"
+        ctrl.issue = LiveIssue(.captureFailed)
+        ctrl.promptText = "Corrected draft"
+        let preloaded = await waitUntil { self.generateFalse(ws).count == 1 }
+        XCTAssertTrue(preloaded)
+        ws.pushIncomingJSON(["type": "response.created", "response": ["id": "resp_pre"]])
+        ws.pushIncomingJSON(["type": "response.completed", "response": ["id": "resp_pre", "output": []]])
+        ctrl.perform(.retry)
+        let sent = await waitUntil(1) { !self.turns(ws).isEmpty }
+        XCTAssertTrue(sent)
+        XCTAssertNil(ctrl.issue)
+        XCTAssertTrue(sentTexts(ws).contains { $0.contains("Corrected draft") })
+        XCTAssertFalse(sentTexts(ws).contains { $0.contains("First draft") })
+        XCTAssertEqual(turns(ws).count, 1)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testOfflineDuringCountdownDoesNotReconnectOrOverrideOfflineState() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, _, ws) = try await recovering(d)
+        ctrl.handleSocketDropped()
+        ctrl.networkPathChanged(online: false)
+        let attempted = await waitUntil(0.2) { ws.connectCount > 1 || ctrl.issue?.kind != .offline }
+        XCTAssertFalse(attempted)
+        XCTAssertEqual(ctrl.issue?.kind, .offline)
+        ctrl.stopSession()
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testOfflineMidTaskPausesThenReconnectsAndResumesWithAFreshScreenshot() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await recovering(d)
+        ctrl.systemWindowAt = { p in [Self.notes].first { $0.rect.contains(p) }?.info }
+        ctrl.submitOrSteerPrompt("Write a note")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        // A click is in progress when the network goes.
+        adapter.playReply("resp_c1", [("c1", "click", Self.norm(400, 350, in: Self.main))], complete: false)
+        _ = await waitUntil(5) { self.acts(d).count == 1 }
+
+        ctrl.networkPathChanged(online: false)
+        XCTAssertEqual(ctrl.issue?.kind, .offline)
+        XCTAssertEqual(ctrl.issue?.title, "You're offline")
+        XCTAssertFalse(ctrl.isSessionRunning)
+        let released = await waitUntil(5) { self.methods(d).contains("stop") }
+        XCTAssertTrue(released, "held keys and buttons are released")
+
+        let before = turns(ws).count
+        ctrl.networkPathChanged(online: true)
+        var sawCountdown = false
+        let reconnected = await waitUntil(3) {
+            if case .reconnecting? = ctrl.issue?.kind { sawCountdown = true }
+            if ws.connectCount >= 2 && self.turns(ws).count == before {
+                ws.pushIncomingJSON(["type": "response.created", "response": ["id": "resp_warm"]])
+            }
+            return ctrl.issue == nil && self.turns(ws).count > before
+        }
+        XCTAssertTrue(sawCountdown)
+        XCTAssertTrue(reconnected, "\(String(describing: ctrl.issue))")
+        let resumed = try XCTUnwrap(turns(ws).last)
+        XCTAssertNil(resumed["previous_response_id"], "a new conversation on the new socket")
+        let text = sentTexts(ws).last ?? ""
+        XCTAssertTrue(text.contains("may already have taken effect") && text.contains("Write a note"), text)
+        XCTAssertEqual(Self.contentTypes(resumed).last, "input_image")
+        XCTAssertTrue(ctrl.isSessionRunning)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testReconnectCanBeCancelledAndGivesUpAfterRepeatedFailures() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [])
+        let (ctrl, _, ws) = try await recovering(d)
+        ctrl.submitOrSteerPrompt("Do it")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        ctrl.networkPathChanged(online: false)
+        ctrl.networkPathChanged(online: true)
+        _ = await waitUntil { if case .reconnecting? = ctrl.issue?.kind { return true }; return false }
+        ctrl.perform(.cancelReconnect)
+        XCTAssertNil(ctrl.issue)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(ws.connectCount, 1, "nothing reconnects after Cancel")
+
+        // The server never answers: back off, then stop with Retry.
+        ctrl.maxReconnectAttempts = 2
+        ctrl.networkPathChanged(online: false)
+        ctrl.networkPathChanged(online: true)
+        let failed = await waitUntil(5) { ctrl.issue?.kind == .connectionFailed }
+        XCTAssertTrue(failed)
+        XCTAssertEqual(ctrl.issue?.actions, [.retry])
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testADroppedSocketReconnectsOnItsOwn() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [])
+        let (ctrl, _, ws) = try await recovering(d)
+        ctrl.submitOrSteerPrompt("Keep going")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        ws.close()
+        let countdown = await waitUntil { if case .reconnecting? = ctrl.issue?.kind { return true }; return false }
+        XCTAssertTrue(countdown)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testSlowRepliesTwiceInARowShowASlowConnection() {
+        let ctrl = LiveCompanionController(deltaIntervalMS: 0, transcriber: OfflineStubTranscriber())
+        ctrl.noteReplyLatency(5_000)
+        XCTAssertNil(ctrl.issue)
+        ctrl.noteReplyLatency(6_000)
+        XCTAssertEqual(ctrl.issue?.kind, .slowConnection)
+        XCTAssertEqual(ctrl.issue?.dismissible, true)
+        ctrl.noteReplyLatency(900)
+        XCTAssertNil(ctrl.issue, "cleared when replies are fast again")
+    }
+
+    @MainActor
+    func testATakeoverPausesThenResumesAfterTheUserGoesQuiet() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, _, ws) = try await recovering(d)
+        let idle = TestBox(0.0)
+        ctrl.userIdleSeconds = { idle.get() }
+        ctrl.submitOrSteerPrompt("Write a note")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        let before = turns(ws).count
+
+        ctrl.pauseForPhysicalTakeover(reason: .physicalClick)
+        XCTAssertEqual(ctrl.haltState, .pausedByTakeover)
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        XCTAssertEqual(turns(ws).count, before, "waits while the person is still using the Mac")
+        idle.set(1.5)
+        let resumed = await waitUntil(2) { self.turns(ws).count > before }
+        XCTAssertTrue(resumed)
+        XCTAssertTrue((sentTexts(ws).last ?? "").contains("paused because the person used the mouse or keyboard"))
+        XCTAssertEqual(ctrl.haltState, .active)
+
+        // Esc stops outright.
+        let count = turns(ws).count
+        ctrl.pauseForPhysicalTakeover(reason: .escapeKey)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(turns(ws).count, count)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testARevokedPermissionPausesWithItsSettingsButton() async throws {
+        let wins = [Self.notes]
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins,
+                       effect: { _, _ in ["effect": "refused", "code": "permission_denied", "reason": "accessibility"] })
+        let (ctrl, adapter, ws) = try await recovering(d)
+        ctrl.systemWindowAt = { p in wins.first { $0.rect.contains(p) }?.info }
+        ctrl.submitOrSteerPrompt("Click Notes")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        adapter.playReply("resp_p", [("c1", "click", Self.norm(400, 350, in: Self.main))], complete: false)
+        let paused = await waitUntil(3) { ctrl.issue?.kind == .accessibilityOff }
+        XCTAssertTrue(paused)
+        XCTAssertEqual(ctrl.issue?.actions, [.openAccessibilitySettings])
+        XCTAssertEqual(ctrl.haltState, .pausedByTakeover)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testTheSpendLimitPausesAndRaisingItContinues() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("limit-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let wins = [Self.notes]
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins)
+        let ws = MockLiveWebSocketTransport()
+        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: ws)
+        let budget = LiveBudget(capUSD: 1, fileURL: url)
+        adapter.budget = budget
+        var prefs = CompanionPreferences()
+        prefs.spendCapUSD = 1
+        let ctrl = LiveCompanionController(preferences: prefs, deltaIntervalMS: 0, modelAdapter: adapter, transcriber: OfflineStubTranscriber(), budget: budget)
+        ctrl.autoRecover = true
+        ctrl.displayForNewTask = { 1 }
+        let jpeg = try XCTUnwrap(FrameChangeDetector.makeSyntheticCGImage(width: 64, height: 40).flatMap { FrameChangeDetector.encodeJPEG(cgImage: $0) })
+        ctrl.displayScreenshotProvider = { _ in (jpeg, 1440, 900, .zero) }
+        ctrl.systemWindowAt = { p in wins.first { $0.rect.contains(p) }?.info }
+        await ctrl.startLiveSession(driver: ComputahProcessClient(transport: d))
+        try await adapter.ensureConnected()
+        socket = ws
+        ctrl.submitOrSteerPrompt("Click Notes")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+
+        // The reply that used up the budget asks for a click; its result can't be sent.
+        budget.record(usage: ["input_tokens": 1_000_000, "output_tokens": 0], model: "gpt-6.1-terra", tier: .default)
+        let limited = await waitUntil { ctrl.issue?.kind == .limitReached }
+        XCTAssertTrue(limited)
+        XCTAssertEqual(ctrl.issue?.actions, [.openSpendLimit])
+        let sentBefore = ws.sentJSONObjects().count
+        adapter.playReply("resp_c", [("c1", "click", Self.norm(400, 350, in: Self.main))], complete: false)
+        adapter.handleServerEventJSON(#"{"type":"response.completed","response":{"id":"resp_c","output":[{"type":"function_call"}]}}"#)
+        _ = await waitUntil { adapter.unsentPayload != nil }
+        XCTAssertNotNil(adapter.unsentPayload)
+        XCTAssertEqual(ws.sentJSONObjects().count, sentBefore, "nothing goes out over the limit")
+
+        ctrl.preferences.spendCapUSD = 5
+        let continued = await waitUntil { answered(ws, "c1") }
+        XCTAssertTrue(continued, "raising the limit sends what was waiting")
+        XCTAssertNil(ctrl.issue)
+
+        // A new task over the limit keeps its text.
+        ctrl.preferences.spendCapUSD = 0.5
+        ctrl.submitOrSteerPrompt("Another one")
+        XCTAssertEqual(ctrl.unsentText, "Another one")
+        XCTAssertEqual(ctrl.issue?.kind, .limitReached)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testLosingTheShownDisplayShowsABriefNotice() async throws {
+        let left = CGRect(x: -1440, y: 0, width: 1440, height: 900)
+        let box = TestBox([display(1, Self.main, main: true), display(2, left)])
+        let d = driver(displays: [], windows: [], displaysBox: box)
+        let (ctrl, adapter, ws) = try await recovering(d)
+        ctrl.submitOrSteerPrompt("Look left")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        await call(ctrl, adapter, "l1", "look", ["display": 2])
+        XCTAssertEqual(ctrl.shownDisplayID, 2)
+        box.set([display(1, Self.main, main: true)])
+        ctrl.handleDisplayReconfiguration()
+        let shown = await waitUntil { ctrl.issue?.kind == .displayChanged }
+        XCTAssertTrue(shown)
+        XCTAssertEqual(ctrl.issue?.dismissible, true)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testATooLongRequestKeepsTheTextToEdit() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [])
+        let (ctrl, _, ws) = try await recovering(d)
+        ctrl.submitOrSteerPrompt("A very long request")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        ws.pushIncomingJSON(["type": "error", "error": ["code": "context_length_exceeded", "message": "Your input exceeds the context window"]])
+        let raised = await waitUntil { ctrl.issue?.kind == .requestTooLong }
+        XCTAssertTrue(raised)
+        XCTAssertEqual(ctrl.unsentText, "A very long request")
+        XCTAssertFalse(ctrl.issue?.title.contains("_") ?? true)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testADriverCrashRestartsItAndResumes() async throws {
+        let wins = [Self.notes]
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins)
+        let (ctrl, _, ws) = try await recovering(d)
+        let fresh = driver(displays: [display(1, Self.main, main: true)], windows: wins)
+        ctrl.makeDriver = { ComputahProcessClient(transport: fresh) }
+        ctrl.submitOrSteerPrompt("Write a note")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        let before = turns(ws).count
+
+        d.terminate()
+        let restarting = await waitUntil { ctrl.issue?.kind == .driverRestarting }
+        XCTAssertTrue(restarting)
+        XCTAssertEqual(ctrl.issue?.title, "Restarting the controls")
+        let resumed = await waitUntil(3) { ctrl.issue == nil && self.turns(ws).count > before }
+        XCTAssertTrue(resumed, "\(String(describing: ctrl.issue))")
+        XCTAssertTrue(ctrl.isLiveCapture)
+        XCTAssertTrue((sentTexts(ws).last ?? "").contains("The controls restarted"))
+        await ctrl.stopLiveSession()
+    }
+
+    /// Right after the person moves the pointer, the agent waits a moment before acting again.
+    @MainActor
+    func testActionsWaitOutTheQuietPeriodAfterThePersonsInput() async throws {
+        let wins = [Self.notes]
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins)
+        let (ctrl, adapter, _) = try await live(d)
+        ctrl.systemWindowAt = { p in wins.first { $0.rect.contains(p) }?.info }
+        ctrl.preferences.pointerQuietPeriodMS = 1_500
+        await startTask(ctrl, "Click Notes", on: socket!)
+        ctrl.triggerPhysicalTakeover(reason: .physicalPointerMoved)
+
+        await startTask(ctrl, "Click Notes", on: socket!)
+        let early = try await receipt(ctrl, adapter, "c_early", "click", Self.norm(400, 350, in: Self.main))
+        XCTAssertEqual(early.refusalCode, "quiet_period_active")
+        XCTAssertTrue(acts(d).isEmpty)
+
+        try? await Task.sleep(nanoseconds: 1_600_000_000)  // the quiet period itself is the thing under test
+        let later = try await receipt(ctrl, adapter, "c_later", "click", Self.norm(400, 350, in: Self.main))
+        XCTAssertTrue(later.ok, later.refusalCode ?? "")
+        XCTAssertEqual(acts(d).count, 1)
+        await ctrl.stopLiveSession()
+    }
+
+    // MARK: - Waiting for what an action set off
+
+    /// A flat gray screenshot.
+    private static func gray(_ level: CGFloat) -> Data {
+        let ctx = CGContext(data: nil, width: 160, height: 100, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(gray: level, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 160, height: 100))
+        return FrameChangeDetector.encodeJPEG(cgImage: ctx.makeImage()!)!
+    }
+
+    /// The screenshot that went back with `callID`.
+    private func sentImage(_ ws: MockLiveWebSocketTransport, _ callID: String) -> Data? {
+        for msg in ws.sentJSONObjects() {
+            for item in (msg["input"] as? [[String: Any]]) ?? [] where (item["call_id"] as? String) == callID {
+                let url = ((item["output"] as? [[String: Any]]) ?? []).first { ($0["type"] as? String) == "input_image" }?["image_url"] as? String
+                return url.flatMap(LiveCompanionController.imageData(fromDataURL:))
+            }
+        }
+        return nil
+    }
+
+    /// Clicks once on a screen played by `screen(ms since the click landed)` and a page reported by
+    /// `page(ms)`. Returns the screenshot sent back, the screen it should be, and how long the capture waited.
+    @MainActor
+    private func clickAndWatch(screen: @escaping @Sendable (Double?) -> Data,
+                               page: (@Sendable (Double) -> PageState?)?) async throws -> (sent: Data?, waitedMS: Double) {
+        let wins = [Self.notes]
+        let clickedAt = TestBox<UInt64?>(nil)
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins,
+                       effect: { _, _ in clickedAt.set(LiveClock.monotonicNanoseconds()); return nil })
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.systemWindowAt = { p in wins.first { $0.rect.contains(p) }?.info }
+        let since = { @Sendable in clickedAt.get().map { Double(LiveClock.monotonicNanoseconds() - $0) / 1e6 } }
+        ctrl.displayScreenshotProvider = { _ in (screen(since()), 1440, 900, .zero) }
+        ctrl.regionLuma = { _, _ in
+            let jpeg = screen(since())
+            return CGImageSourceCreateWithData(jpeg as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+                .flatMap { FrameChangeDetector.lumaGrid(from: $0, columns: 64, rows: 48) }
+        }
+        if let page {
+            ctrl.pageState = { pid in
+                XCTAssertEqual(pid, 101, "reads the page of the app the agent acts in")
+                return page(since() ?? 0)
+            }
+        }
+        await startTask(ctrl, "Open the link", on: ws)
+        let r = try await receipt(ctrl, adapter, "c1", "click", Self.norm(400, 350, in: Self.main))
+        XCTAssertTrue(r.ok)
+        let step = try XCTUnwrap(ctrl.pendingStep)
+        await ctrl.stopLiveSession()
+        return (sentImage(ws, "c1"), Double((step.capturedNS ?? 0) - step.doneNS) / 1e6)
+    }
+
+    /// The defect: a link's page starts loading a moment after the click, so the screen is still at first, then
+    /// it paints, then sits on a blank image slot until the image arrives. The model must get the finished page.
+    @MainActor
+    func testALinkThatLoadsLateIsShownOnceThePageHasFinished() async throws {
+        let before = Self.gray(0.2), text = Self.gray(0.6), done = Self.gray(0.9)
+        let (sent, waited) = try await clickAndWatch(
+            screen: { ms in guard let ms else { return before }; return ms < 150 ? before : ms < 900 ? text : done },
+            page: { ms in PageState(busy: ms >= 145 && ms < 900, title: ms < 150 ? "A" : "B", url: ms < 150 ? "a" : "b") })
+        XCTAssertEqual(sent, done, "the model sees the finished page, not the one before the click or mid-load")
+        XCTAssertLessThan(waited, 1_500, "sent soon after the page finished")
+    }
+
+    @MainActor
+    func testAnEditThatShowsAtOnceIsSentAtOnce() async throws {
+        let before = Self.gray(0.2), typed = Self.gray(0.5)
+        let (sent, waited) = try await clickAndWatch(screen: { $0 == nil ? before : typed }, page: nil)
+        XCTAssertEqual(sent, typed)
+        XCTAssertLessThan(waited, 250, "a change already on screen only needs a short still check")
+    }
+
+    @MainActor
+    func testAClickThatChangesNothingWaitsOnlyTheShortStartWindow() async throws {
+        let still = Self.gray(0.2)
+        let (sent, waited) = try await clickAndWatch(screen: { _ in still }, page: nil)
+        XCTAssertEqual(sent, still)
+        XCTAssertGreaterThan(waited, 100, "gives the change time to begin")
+        XCTAssertLessThan(waited, 300, "then sends the unchanged screen instead of waiting on")
+        let page = PageState(busy: false, title: "A", url: "a")
+        let (_, webWaited) = try await clickAndWatch(screen: { _ in still }, page: { _ in page })
+        XCTAssertGreaterThan(webWaited, 380, "a page gets longer to start loading")
+        XCTAssertLessThan(webWaited, 700)
+    }
+
+    @MainActor
+    func testEndlessMotionIsCapped() async throws {
+        let page = PageState(busy: false, title: "Video", url: "v")
+        // Every sample differs from the last, so the motion never looks still whatever the sampling rate.
+        let samples = TestBox(0)
+        let motion = try await clickAndWatch(screen: { ms in
+            guard ms != nil else { return Self.gray(0.3) }
+            let n = samples.mutate { n -> Int in n += 1; return n }
+            return Self.gray(0.1 + CGFloat(n % 2) * 0.5)
+        }, page: { _ in page })
+        XCTAssertGreaterThan(motion.waitedMS, 1_400)
+        XCTAssertLessThan(motion.waitedMS, 2_200, "video or a spinner never stalls the step for long")
+    }
+}
+

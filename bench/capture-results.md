@@ -1,6 +1,6 @@
 # ScreenCapturePipeline real-display benchmark: before vs after `20d3330`
 
-Before = `5a280d0` (parent of `20d3330`), after = `386ac95` (includes `20d3330` `perf(capture): warm SCStream app-level exclusion, idle PTS wake, and live-verified listWindows cache`). Both build `ComputahLiveCore` with `swift build -c release` and compile the same `bench/capture_bench.swift` harness against each build. MacBook Pro built-in display (`CGMainDisplayID()`, `maxSide=1280`, `quality=0.72`), macOS 27.0 (`26A428`, `arm64`), 2026-12-17.
+Before = `5a280d0` (parent of `20d3330`), after = `386ac95` (includes `20d3330` `perf(capture): warm SCStream app-level exclusion, idle PTS wake, and live-verified listWindows cache`). Both build `ClankerCore` with `swift build -c release` and compile the same `bench/capture_bench.swift` harness against each build. MacBook Pro built-in display (`CGMainDisplayID()`, `maxSide=1280`, `quality=0.72`), macOS 27.0 (`26A428`, `arm64`), 2026-12-17.
 
 Reproduce: `bench/capture_run.sh` (holds `lockf ~/computah-live-program/screen.lock`).
 Raw trials: `results/capture-trials.csv` (every trial, no retries, nothing dropped).
@@ -13,7 +13,7 @@ Raw trials: `results/capture-trials.csv` (every trial, no retries, nothing dropp
   - `cold_first`: first capture on a fresh `ScreenCapturePipeline` (`minFrameNS = 0`).
   - `warm_steady`: 10 consecutive captures (25 ms apart, `minFrameNS = 0`) after 1 warmup capture, no exclusion churn.
   - `post_action_static`: 10 consecutive captures (30 ms apart) passing `minFrameNS = LiveClock.monotonicNanoseconds()` right before each call (models post-action freshness wait).
-  - `own_window_churn`: same as `warm_steady`, with a 4×4 clear (`alphaValue = 0.01`) accessory `NSWindow` so WindowServer registers the process in `SCShareableContent.applications` (matching `ComputahLive.app`), calling `setExcludedWindowNumbers` with a changing synthetic own-process window ID before each capture.
+  - `own_window_churn`: same as `warm_steady`, with a 4×4 clear (`alphaValue = 0.01`) accessory `NSWindow` so WindowServer registers the process in `SCShareableContent.applications` (matching `Clanker.app`), calling `setExcludedWindowNumbers` with a changing synthetic own-process window ID before each capture.
 
 ## Results (`results/capture-trials.csv`), ms
 

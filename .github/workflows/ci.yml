@@ -1,6 +1,6 @@
 name: macOS Live
 
-# Builds and tests the Computah Live app and the driver it ships with.
+# Builds and tests the Clanker app and the driver it ships with.
 on:
   push:
     branches: [main]
@@ -32,7 +32,7 @@ jobs:
           python3 scripts/review_benchmark.py --check "$COMPUTAH_REVIEW_TRACE"
           python3 -m doctest scripts/replay_timings.py
       - name: Offline qualification
-        run: swift run --skip-build computah-live-probe --qualify "$RUNNER_TEMP/qualification"
+        run: swift run --skip-build clanker-probe --qualify "$RUNNER_TEMP/qualification"
       - name: Release build
         run: swift build -c release -Xswiftc -warnings-as-errors
 

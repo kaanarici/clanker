@@ -1,0 +1,438 @@
+import Foundation
+import XCTest
+@testable import ClankerCore
+
+/// Verifies one-time OpenAI voice backend migration, noise/empty VAD rejection,
+/// idle buffer hygiene in `GPTLiveTranscribeClient`, and offline clip-replay
+/// end-of-speech latency (median & p95) without splits on pauses or corrections.
+final class VoiceEndpointAndMigrationTests: XCTestCase {
+
+    // MARK: - 1. Preferences Migration (ISS-08)
+
+    func testLegacyOpenAIAppleOnDevicePreferencesMigrateOnceToGPTLiveTranscribe() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("voice-migration-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        // Legacy saved preferences written before voice migration: OpenAI provider + default appleOnDevice,
+        // with no migration marker key.
+        let legacyJSON: [String: Any] = [
+            "model": [
+                "provider": ModelProviderKind.openAIResponses.rawValue,
+                "modelID": "gpt-6.1-terra",
+                "reasoningEffort": ReasoningEffort.none.rawValue,
+                "speedTier": ModelSpeedTier.fast.rawValue,
+                "endpointURL": "wss://api.openai.com/v1/responses",
+                "streamID": "main",
+                "promptCacheKey": "computah-live-terra-v1",
+                "imageMaxSide": 1024,
+                "allowNetworkTransmission": true
+            ],
+            "transcriptionBackend": TranscriptionBackendKind.appleOnDevice.rawValue,
+            "spendCapUSD": 25.0
+        ]
+        try JSONSerialization.data(withJSONObject: legacyJSON).write(to: url)
+
+        // First launch with an OpenAI key migrates saved appleOnDevice -> gptLiveTranscribe.
+        let loaded = try XCTUnwrap(PreferencesStore.load(from: url))
+        let launched = AppLaunch.parsePreferences(["app"], hasKey: true, saved: loaded, hasOpenAIKey: true)
+        XCTAssertEqual(launched.model.provider, .openAIResponses)
+        XCTAssertEqual(launched.transcriptionBackend, .gptLiveTranscribe)
+        XCTAssertEqual(launched.spendCapUSD, 25.0)
+
+        // Once the user explicitly chooses Apple On-Device and saves, future launches honor their choice.
+        var explicit = launched
+        explicit.transcriptionBackend = .appleOnDevice
+        PreferencesStore.save(explicit, to: url)
+
+        let reloaded = try XCTUnwrap(PreferencesStore.load(from: url))
+        let relaunched = AppLaunch.parsePreferences(["app"], hasKey: true, saved: reloaded, hasOpenAIKey: true)
+        XCTAssertEqual(relaunched.transcriptionBackend, .appleOnDevice)
+    }
+
+    func testLegacyNonOpenAIAndOfflinePracticePreferencesStayOnAppleOnDevice() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("voice-migration-non-openai-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let anthropicLegacy: [String: Any] = [
+            "model": [
+                "provider": ModelProviderKind.anthropic.rawValue,
+                "modelID": ModelProviderKind.anthropic.defaultModelID,
+                "reasoningEffort": ReasoningEffort.none.rawValue,
+                "speedTier": ModelSpeedTier.default.rawValue,
+                "endpointURL": ModelProviderKind.anthropic.defaultEndpointURL,
+                "streamID": "main",
+                "promptCacheKey": "computah-live-anthropic-v1",
+                "imageMaxSide": 1024,
+                "allowNetworkTransmission": true
+            ],
+            "transcriptionBackend": TranscriptionBackendKind.appleOnDevice.rawValue
+        ]
+        try JSONSerialization.data(withJSONObject: anthropicLegacy).write(to: url)
+        let loadedAnt = try XCTUnwrap(PreferencesStore.load(from: url))
+        let launchedAnt = AppLaunch.parsePreferences(["app"], hasKey: true, saved: loadedAnt, hasOpenAIKey: true)
+        XCTAssertEqual(launchedAnt.transcriptionBackend, .appleOnDevice)
+
+        let practiceLegacy: [String: Any] = [
+            "model": [
+                "provider": ModelProviderKind.openAIResponses.rawValue,
+                "modelID": "gpt-6.1-terra",
+                "reasoningEffort": ReasoningEffort.none.rawValue,
+                "speedTier": ModelSpeedTier.fast.rawValue,
+                "endpointURL": "wss://api.openai.com/v1/responses",
+                "streamID": "main",
+                "promptCacheKey": "computah-live-terra-v1",
+                "imageMaxSide": 1024,
+                "allowNetworkTransmission": false
+            ],
+            "useOfflinePractice": true,
+            "transcriptionBackend": TranscriptionBackendKind.appleOnDevice.rawValue
+        ]
+        try JSONSerialization.data(withJSONObject: practiceLegacy).write(to: url)
+        let loadedPractice = try XCTUnwrap(PreferencesStore.load(from: url))
+        let launchedPractice = AppLaunch.parsePreferences(["app"], hasKey: true, saved: loadedPractice, hasOpenAIKey: true)
+        XCTAssertEqual(launchedPractice.transcriptionBackend, .appleOnDevice)
+    }
+
+    // MARK: - 2. Empty & Noise VAD Rejection
+
+    /// Deterministic xorshift64 PRNG so noise tests never depend on system randomness.
+    private struct SeededRNG {
+        var state: UInt64
+        mutating func nextFloat() -> Float {
+            state ^= state << 13
+            state ^= state >> 7
+            state ^= state << 17
+            return Float(Double(state & 0xFFFF_FFFF) / Double(UInt32.max)) * 2.0 - 1.0
+        }
+    }
+
+    private func runVADCount(_ samples: [Float], sampleRate: Double = 24_000) -> (onsets: Int, ends: Int) {
+        let meter = VoiceActivityMeter()
+        let lead = [Float](repeating: 0, count: Int(sampleRate * 0.4))
+        let tail = [Float](repeating: 0, count: Int(sampleRate * 1.6))
+        let all = lead + samples + tail
+        let step = Int(sampleRate * 0.02)
+        var onsets = 0
+        var ends = 0
+        for start in stride(from: 0, to: all.count, by: step) {
+            let chunk = Array(all[start..<min(all.count, start + step)])
+            let res = meter.analyze(samples: chunk, sampleRate: sampleRate)
+            if res.speechOnset { onsets += 1 }
+            if res.speechEnd { ends += 1 }
+        }
+        return (onsets, ends)
+    }
+
+    func testNonSpeechNoiseProfilesNeverTriggerEmptyVADCommits() {
+        let sr = 24_000.0
+        let count = Int(sr * 1.2) // 1.2 s of noise
+        var rng = SeededRNG(state: 0xC0FFEE_1234_5678)
+
+        let hum60Hz = (0..<count).map { i in
+            Float(0.15 * sin(2.0 * Double.pi * 60.0 * Double(i) / sr))
+        }
+        let hvacRumble = (0..<count).map { i in
+            Float(0.20 * sin(2.0 * Double.pi * 50.0 * Double(i) / sr)
+                  + 0.08 * sin(2.0 * Double.pi * 35.0 * Double(i) / sr))
+        }
+        let dcOffset = [Float](repeating: 0.20, count: count)
+        let whiteNoise = (0..<count).map { _ in rng.nextFloat() * 0.14 }
+
+        var pinkAcc: Float = 0
+        let pinkFanNoise: [Float] = (0..<count).map { _ in
+            pinkAcc = 0.92 * pinkAcc + 0.14 * rng.nextFloat()
+            return pinkAcc
+        }
+
+        // Rapid mechanical keyboard typing (10 clicks/sec, 12 ms damped broadband bursts)
+        var keyboardClicks = [Float](repeating: 0, count: count)
+        for k in 0..<12 {
+            let start = Int((Double(k) * 0.095 + 0.02) * sr)
+            for j in 0..<min(300, count - start) {
+                let env = Float(exp(-Double(j) / 55.0))
+                keyboardClicks[start + j] = 0.55 * env * rng.nextFloat()
+            }
+        }
+
+        // Low-frequency desk thumps (45 Hz damped bumps every 220 ms)
+        var deskThumps = [Float](repeating: 0, count: count)
+        for k in 0..<5 {
+            let start = Int((Double(k) * 0.22 + 0.05) * sr)
+            for j in 0..<min(2400, count - start) {
+                let env = Float(exp(-Double(j) / 600.0))
+                deskThumps[start + j] = 0.35 * env * Float(sin(2.0 * Double.pi * 45.0 * Double(j) / sr))
+            }
+        }
+
+        let cases: [(String, [Float])] = [
+            ("silence", [Float](repeating: 0, count: count)),
+            ("60Hz hum", hum60Hz),
+            ("50Hz HVAC rumble", hvacRumble),
+            ("DC offset", dcOffset),
+            ("broadband white noise", whiteNoise),
+            ("pink fan noise", pinkFanNoise),
+            ("keyboard typing clicks", keyboardClicks),
+            ("desk thumps", deskThumps)
+        ]
+
+        var falseTriggers = 0
+        for (label, samples) in cases {
+            let res = runVADCount(samples, sampleRate: sr)
+            if res.onsets > 0 || res.ends > 0 { falseTriggers += 1 }
+            XCTAssertEqual(res.onsets, 0, "\(label) should not raise speechOnset")
+            XCTAssertEqual(res.ends, 0, "\(label) should not commit an empty turn")
+        }
+        XCTAssertEqual(falseTriggers, 0)
+    }
+
+    // MARK: - 3. GPTLiveTranscribeClient Buffer Hygiene
+
+    func testGPTLiveTranscribeSkipsEmptyCommitAndClearsLongIdleSilence() async throws {
+        let ws = MockLiveWebSocketTransport()
+        let client = GPTLiveTranscribeClient(allowNetworkTransmission: true, runtimeAPIKey: "sk-test", transport: ws)
+        try await client.start()
+
+        // Committing with zero appended audio must not emit an empty commit frame.
+        await client.commitTurn(endedAtMonotonicNS: 1_000_000_000)
+        let afterEmpty = ws.sentJSONObjects().compactMap { $0["type"] as? String }
+        XCTAssertEqual(afterEmpty, ["session.update"])
+
+        // Stream 2.4 seconds of idle silence (120 x 20ms chunks) before speech onset.
+        let silentPCM = Data(repeating: 0, count: 960)
+        for seq: UInt64 in 1...120 {
+            let chunk = AudioChunk(
+                sequence: seq,
+                captureMonotonicNS: seq * 20_000_000,
+                sampleRate: 24_000,
+                pcm16Data: silentPCM,
+                rmsLevel: 0,
+                spectrum8Bands: Array(repeating: 0, count: 8),
+                isSpeech: false
+            )
+            await client.appendAudioChunk(chunk, speechOnset: false)
+        }
+        let speechChunk = AudioChunk(
+            sequence: 121,
+            captureMonotonicNS: 121 * 20_000_000,
+            sampleRate: 24_000,
+            pcm16Data: Data(repeating: 7, count: 960),
+            rmsLevel: 0.2,
+            spectrum8Bands: Array(repeating: 0.2, count: 8),
+            isSpeech: true
+        )
+        await client.appendAudioChunk(speechChunk, speechOnset: true)
+        await client.commitTurn(endedAtMonotonicNS: 122 * 20_000_000)
+
+        let types = ws.sentJSONObjects().compactMap { $0["type"] as? String }
+        XCTAssertTrue(types.contains("input_audio_buffer.clear"), "stale idle silence should clear before speech commits")
+        XCTAssertEqual(types.last, "input_audio_buffer.commit")
+        await client.stop()
+    }
+
+    // MARK: - 4. Offline Clip-Replay End-of-Speech Harness (Recorded + Synthetic + Corrections)
+
+    private struct ClipResult {
+        let label: String
+        let category: String
+        let turns: Int
+        let endpointMS: Int?
+        let turnEndProb: Float
+    }
+
+    private static func loadWAV(_ url: URL) throws -> (sampleRate: Double, samples: [Float]) {
+        let data = try Data(contentsOf: url)
+        guard data.count >= 44,
+              let fmtRange = data.range(of: Data("fmt ".utf8)),
+              let dataRange = data.range(of: Data("data".utf8))
+        else { return (24_000, []) }
+        let srOffset = fmtRange.upperBound + 8
+        let sr = UInt32(data[srOffset])
+            | (UInt32(data[srOffset + 1]) << 8)
+            | (UInt32(data[srOffset + 2]) << 16)
+            | (UInt32(data[srOffset + 3]) << 24)
+        let pcm = data[(dataRange.upperBound + 4)...]
+        let samples = stride(from: pcm.startIndex, to: pcm.endIndex - 1, by: 2).map { i in
+            Float(Int16(littleEndian: Int16(bitPattern: UInt16(pcm[i]) | (UInt16(pcm[i + 1]) << 8)))) / 32_768.0
+        }
+        return (Double(sr), samples)
+    }
+
+    private static func synthesizeSay(_ text: String, voice: String = "Samantha", rate: Int = 175) throws -> [Float] {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("clip-\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+        p.arguments = ["-v", voice, "-r", String(rate), "-o", url.path, "--file-format=WAVE", "--data-format=LEI16@24000", text]
+        try p.run()
+        p.waitUntilExit()
+        XCTAssertEqual(p.terminationStatus, 0)
+        return try loadWAV(url).samples
+    }
+
+    private static func replayClip(
+        label: String,
+        category: String,
+        samples: [Float],
+        sampleRate: Double,
+        partialAtPause: (pauseSampleIndex: Int, text: String)? = nil
+    ) -> ClipResult {
+        let meter = VoiceActivityMeter()
+        let lead = [Float](repeating: 0, count: Int(sampleRate * 0.4))
+        let tail = [Float](repeating: 0, count: Int(sampleRate * 2.0))
+        let all = lead + samples + tail
+        let step = Int(sampleRate * 0.02)
+        let pauseIndex = partialAtPause.map { lead.count + $0.pauseSampleIndex }
+
+        var turns = 0
+        var lastEndMS: Int?
+        var lastProb: Float = 0
+        var appliedPartial = false
+
+        for start in stride(from: 0, to: all.count, by: step) {
+            if let pauseIndex, !appliedPartial, start >= pauseIndex, let text = partialAtPause?.text {
+                meter.transcriptLooksUnfinished = SpeechEndpointer.looksUnfinished(text)
+                appliedPartial = true
+            }
+            let chunk = Array(all[start..<min(all.count, start + step)])
+            let res = meter.analyze(samples: chunk, sampleRate: sampleRate)
+            if res.speechEnd {
+                turns += 1
+                lastEndMS = meter.lastEndSilenceMS
+                lastProb = meter.lastTurnEndProbability
+            }
+        }
+        return ClipResult(label: label, category: category, turns: turns, endpointMS: lastEndMS, turnEndProb: lastProb)
+    }
+
+    private static func synthesizeBatch(_ specs: [(voice: String, rate: Int, text: String)]) throws -> [[Float]] {
+        let lock = NSLock()
+        var out = Array(repeating: [Float](), count: specs.count)
+        var firstError: Error?
+        let group = DispatchGroup()
+        let sem = DispatchSemaphore(value: 8)
+        let queue = DispatchQueue(label: "voice.clip.synth", attributes: .concurrent)
+        for (idx, spec) in specs.enumerated() {
+            sem.wait()
+            group.enter()
+            queue.async {
+                defer { sem.signal(); group.leave() }
+                do {
+                    let s = try synthesizeSay(spec.text, voice: spec.voice, rate: spec.rate)
+                    lock.lock(); out[idx] = s; lock.unlock()
+                } catch {
+                    lock.lock(); if firstError == nil { firstError = error }; lock.unlock()
+                }
+            }
+        }
+        group.wait()
+        if let firstError { throw firstError }
+        return out
+    }
+
+    private static func percentile(_ values: [Int], p: Double) -> Int {
+        guard !values.isEmpty else { return 0 }
+        let sorted = values.sorted()
+        let idx = min(sorted.count - 1, max(0, Int(ceil(p * Double(sorted.count))) - 1))
+        return sorted[idx]
+    }
+
+    func testClipReplayEndOfSpeechLatencyAndZeroSplits() throws {
+        var results: [ClipResult] = []
+
+        // 1. Recorded assets (read-only fixture directory when provided or present)
+        let assetsPath = ProcessInfo.processInfo.environment["CLIP_REPLAY_ASSETS_DIR"]
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("computah-omni/assets").path
+        let assetsDir = URL(fileURLWithPath: assetsPath)
+        if let files = try? FileManager.default.contentsOfDirectory(at: assetsDir, includingPropertiesForKeys: nil) {
+            for url in files.filter({ $0.pathExtension == "wav" }).sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                let (sr, samples) = try Self.loadWAV(url)
+                results.append(Self.replayClip(label: url.lastPathComponent, category: "recorded", samples: samples, sampleRate: sr))
+            }
+        }
+
+        // 2. Regular & multi-clause synthetic clips
+        let regularPhrases = [
+            "scroll down",
+            "open Safari",
+            "show me the ticket prices",
+            "Click the blue button in the top right corner of the window.",
+            "Open Safari, go to the weather page, and tell me if it will rain tomorrow.",
+            "Find the email from Sarah about the budget, then reply that I agree.",
+            "Draw a circle around the export button, and label it with the word export.",
+            "Hmm, okay, so, close this window, and then open the calendar."
+        ]
+        var regularSpecs: [(voice: String, rate: Int, text: String)] = []
+        for (rate, voice) in [(150, "Samantha"), (175, "Samantha"), (190, "Daniel")] {
+            for phrase in regularPhrases { regularSpecs.append((voice, rate, phrase)) }
+        }
+        let regularAudio = try Self.synthesizeBatch(regularSpecs)
+        for (spec, samples) in zip(regularSpecs, regularAudio) {
+            results.append(Self.replayClip(label: "\(spec.voice)@\(spec.rate): \(spec.text.prefix(36))", category: "regular", samples: samples, sampleRate: 24_000))
+        }
+
+        // 3. Correction clips (must never split into two turns)
+        let correctionPhrases = [
+            "actually, Saturday",
+            "find two seats for Friday, actually Saturday",
+            "scroll down, wait, actually scroll up",
+            "open my browser and find train tickets for tomorrow, no, I meant next Tuesday",
+            "find a flight to Boston, actually I meant Austin, and keep it below three hundred dollars",
+            "next tab, no, go back to the previous one",
+            "scroll up a bit, actually don't move anything",
+            "I said fifteen dollars, not fifty, keep the first option"
+        ]
+        var corrSpecs: [(voice: String, rate: Int, text: String)] = []
+        for rate in [145, 175] {
+            for phrase in correctionPhrases { corrSpecs.append(("Samantha", rate, phrase)) }
+        }
+        let corrAudio = try Self.synthesizeBatch(corrSpecs)
+        for (spec, samples) in zip(corrSpecs, corrAudio) {
+            results.append(Self.replayClip(label: "corr@\(spec.rate): \(spec.text.prefix(36))", category: "correction", samples: samples, sampleRate: 24_000))
+        }
+
+        // 4. Deliberately paused mid-sentence / paused correction clips (700–850 ms pause)
+        let pausedClauses: [(String, String, Int, String)] = [
+            ("actually,", "Saturday", 700, "actually,"),
+            ("open the", "settings window", 850, "open the"),
+            ("click on", "the export button", 850, "click on"),
+            ("scroll down and", "click the blue button", 850, "scroll down and")
+        ]
+        let pausedSpecs = pausedClauses.flatMap { [("Samantha", 165, $0.0), ("Samantha", 165, $0.1)] }
+        let pausedAudio = try Self.synthesizeBatch(pausedSpecs)
+        for (i, clause) in pausedClauses.enumerated() {
+            let a = pausedAudio[i * 2]
+            let b = pausedAudio[i * 2 + 1]
+            let gap = [Float](repeating: 0, count: 24 * clause.2)
+            results.append(Self.replayClip(
+                label: "paused(\(clause.2)ms): \(clause.0) ... \(clause.1)",
+                category: "paused_clause",
+                samples: a + gap + b,
+                sampleRate: 24_000,
+                partialAtPause: (a.count, clause.3)
+            ))
+        }
+
+        let splits = results.filter { $0.turns != 1 }
+        let correctionSplits = results.filter { $0.category == "correction" && $0.turns != 1 }
+        let pausedSplits = results.filter { $0.category == "paused_clause" && $0.turns != 1 }
+        let latencies = results.filter { $0.category != "paused_clause" }.compactMap(\.endpointMS)
+        let p50 = Self.percentile(latencies, p: 0.50)
+        let p95 = Self.percentile(latencies, p: 0.95)
+        let minMS = latencies.min() ?? 0
+        let maxMS = latencies.max() ?? 0
+
+        print("CLIP_REPLAY n=\(results.count) splits=\(splits.count) correction_splits=\(correctionSplits.count) paused_splits=\(pausedSplits.count) endpoint_p50=\(p50)ms endpoint_p95=\(p95)ms min=\(minMS)ms max=\(maxMS)ms")
+        for s in splits {
+            print("  SPLIT: [\(s.category)] \(s.label) -> turns=\(s.turns)")
+        }
+
+        XCTAssertEqual(splits.count, 0, "Zero clips should split into multiple turns or drop")
+        XCTAssertEqual(correctionSplits.count, 0, "Corrections must stay in one turn")
+        XCTAssertEqual(pausedSplits.count, 0, "Unfinished paused clauses must stay in one turn")
+        XCTAssertLessThanOrEqual(p50, 560, "Median end-of-speech wait should drop substantially below 960 ms")
+        XCTAssertLessThanOrEqual(p95, 700, "p95 end-of-speech wait should drop substantially below 960 ms")
+    }
+}
