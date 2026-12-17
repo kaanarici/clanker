@@ -1,0 +1,201 @@
+driver: backend=computah-process ok=true detail=PID 6234 · AX=ok · Screen=ok · Leases=0
+model=gpt-6.1-terra effort=none tier=fast fg_per_action=true spent_before=$0.6877
+--- warm-up done at 284.2 ms; task: In Safari, go to example.com.
+   284.8 ms  task_start (typed)
+  1100.3 ms  tool: click
+  1272.5 ms  args: {"button":"left","count":1,"focus":true,"x":0.404,"y":0.073}
+  1288.9 ms  reply 1 (tools=1) usage=["input_tokens": 3785, "total_tokens": 3822, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "output_tokens": 37, "input_tokens_details": {
+    "cache_write_tokens" = 1489;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1489;
+    };
+    "cached_tokens" = 2293;
+}]
+  2441.6 ms  receipt: act ok=true refusal=none msg=pointer click sent; observe again to verify the result
+  3204.7 ms  tool: key
+  3238.6 ms  args: {"keys":"cmd+l"}
+  3285.6 ms  receipt: hotkey ok=false refusal=no_focused_window msg=Click the field or window you want to type into first.
+  3359.3 ms  reply 2 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 1514;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1514;
+    };
+    "cached_tokens" = 3782;
+}, "output_tokens": 18, "total_tokens": 5317, "input_tokens": 5299, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}]
+  3971.4 ms  tool: click
+  4118.7 ms  args: {"button":"left","count":1,"focus":true,"x":0.393,"y":0.073}
+  4129.8 ms  reply 3 (tools=1) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "output_tokens": 37, "input_tokens_details": {
+    "cache_write_tokens" = 1165;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1165;
+    };
+    "cached_tokens" = 5296;
+}, "input_tokens": 6464, "total_tokens": 6501]
+  4222.3 ms  receipt: act ok=true refusal=none msg=pointer click sent; observe again to verify the result
+  4932.0 ms  tool: type
+  5022.3 ms  args: {"submit":true,"text":"example.com","x":0.393,"y":0.073}
+  5034.9 ms  reply 4 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 546;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 546;
+    };
+    "cached_tokens" = 6461;
+}, "input_tokens": 7010, "output_tokens": 34, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "total_tokens": 7044]
+  5103.3 ms  receipt: act ok=true refusal=none msg=text inserted via AXSelectedText and verified in focused field
+  5709.1 ms  tool: key
+  5783.1 ms  args: {"keys":"cmd+a"}
+  5783.5 ms  reply 5 (tools=1) usage=["input_tokens": 8540, "total_tokens": 8558, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "output_tokens": 18, "input_tokens_details": {
+    "cache_write_tokens" = 1530;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1530;
+    };
+    "cached_tokens" = 7007;
+}]
+  5854.2 ms  receipt: act ok=true refusal=none msg=key chord "cmd+a" delivered
+  6529.8 ms  tool: key
+  6569.9 ms  args: {"keys":"cmd+l"}
+  6588.2 ms  reply 6 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 1145;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1145;
+    };
+    "cached_tokens" = 8537;
+}, "total_tokens": 9703, "output_tokens": 18, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens": 9685]
+  6626.1 ms  receipt: act ok=true refusal=none msg=key chord "cmd+l" delivered
+  7418.9 ms  tool: type
+  7552.5 ms  args: {"submit":true,"text":"https://example.com","x":0,"y":0}
+  7553.0 ms  reply 7 (tools=1) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "total_tokens": 10218, "output_tokens": 32, "input_tokens_details": {
+    "cache_write_tokens" = 501;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 501;
+    };
+    "cached_tokens" = 9682;
+}, "input_tokens": 10186]
+  7598.5 ms  receipt: text ok=false refusal=no_window_at_point msg=No app window is under that point (menu bar, Dock and desktop are not clickable here). Use key instead.
+  8259.6 ms  tool: type
+  8409.5 ms  args: {"submit":true,"text":"https://example.com","x":0.393,"y":0.073}
+  8414.0 ms  reply 8 (tools=1) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "output_tokens": 36, "input_tokens_details": {
+    "cache_write_tokens" = 1538;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1538;
+    };
+    "cached_tokens" = 10183;
+}, "input_tokens": 11724, "total_tokens": 11760]
+  8488.1 ms  receipt: act ok=true refusal=none msg=text inserted via AXSelectedText and verified in focused field
+  9280.8 ms  tool: wait
+  9316.7 ms  args: {"seconds":2}
+  9347.1 ms  reply 9 (tools=1) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "total_tokens": 12541, "output_tokens": 17, "input_tokens_details": {
+    "cache_write_tokens" = 800;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 800;
+    };
+    "cached_tokens" = 11721;
+}, "input_tokens": 12524]
+ 11323.9 ms  receipt: wait ok=true refusal=none msg=
+ 11915.3 ms  tool: key
+ 11941.3 ms  args: {"keys":"cmd+l"}
+ 11952.0 ms  reply 10 (tools=1) usage=["input_tokens": 13011, "total_tokens": 13029, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "output_tokens": 18, "input_tokens_details": {
+    "cache_write_tokens" = 487;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 487;
+    };
+    "cached_tokens" = 12521;
+}]
+ 12001.5 ms  receipt: act ok=true refusal=none msg=key chord "cmd+l" delivered
+ 12812.2 ms  tool: click
+ 12930.3 ms  args: {"button":"left","count":1,"focus":true,"x":0.393,"y":0.073}
+ 12936.6 ms  reply 11 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 1518;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1518;
+    };
+    "cached_tokens" = 13008;
+}, "input_tokens": 14529, "output_tokens": 37, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "total_tokens": 14566]
+ 12999.3 ms  receipt: act ok=true refusal=none msg=pointer click sent; observe again to verify the result
+ 13751.3 ms  tool: key
+ 13773.2 ms  args: {"keys":"cmd+a"}
+ 13829.4 ms  receipt: act ok=false refusal=covered_target msg=AXFocusedUIElement belongs to window 58946, not leased window 58945
+ 13844.2 ms  reply 12 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 789;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 789;
+    };
+    "cached_tokens" = 14526;
+}, "total_tokens": 15336, "output_tokens": 18, "input_tokens": 15318, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}]
+ 14538.1 ms  tool: type
+ 14698.6 ms  args: {"submit":true,"text":"https://example.com","x":0.48,"y":0.074}
+ 14699.0 ms  reply 13 (tools=1) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "total_tokens": 15923, "output_tokens": 36, "input_tokens_details": {
+    "cache_write_tokens" = 569;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 569;
+    };
+    "cached_tokens" = 15315;
+}, "input_tokens": 15887]
+ 14961.4 ms  receipt: act ok=false refusal=user_active msg=human interacted with Safari after last observe; input aborted
+ 15744.5 ms  tool: wait
+ 15761.2 ms  args: {"seconds":1}
+ 15769.4 ms  reply 14 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 1528;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1528;
+    };
+    "cached_tokens" = 15884;
+}, "output_tokens": 17, "total_tokens": 17432, "input_tokens": 17415, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}]
+ 16770.9 ms  receipt: wait ok=true refusal=none msg=
+ 17557.0 ms  tool: click
+ 17669.2 ms  args: {"button":"left","count":1,"focus":true,"x":0.5,"y":0.061}
+ 17681.9 ms  reply 15 (tools=1) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "output_tokens": 37, "input_tokens_details": {
+    "cache_write_tokens" = 480;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 480;
+    };
+    "cached_tokens" = 17412;
+}, "input_tokens": 17895, "total_tokens": 17932]
+ 17690.2 ms  task_end finished=true
+ 17764.8 ms  receipt: act ok=true refusal=none msg=pointer click sent; observe again to verify the result
+summary: replies=15 receipts=15 ok=11 spent_run=$0.0631 spent_total=$0.7509

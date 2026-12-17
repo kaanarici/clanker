@@ -1,0 +1,106 @@
+driver: backend=computah-process ok=true detail=PID 47573 · AX=ok · Screen=ok · Leases=0
+model=gpt-6.1-terra effort=none tier=fast fg_per_action=true spent_before=$1.4038
+--- warm-up done at 290.4 ms; task: In the Finder window, rename file01.txt to alpha.txt.
+   290.7 ms  task_start (typed)
+  1042.7 ms  tool: click
+  1275.2 ms  args: {"button":"left","count":1,"focus":false,"x":0.232,"y":0.2}
+  1275.8 ms  reply 1 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 1483;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1483;
+    };
+    "cached_tokens" = 2293;
+}, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "total_tokens": 3816, "output_tokens": 37, "input_tokens": 3779]
+  1406.7 ms  receipt: act ok=true refusal=none msg=pointer click sent; observe again to verify the result
+  2031.9 ms  tool: key
+  2057.6 ms  args: {"keys":"return"}
+  2076.0 ms  reply 2 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 1523;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1523;
+    };
+    "cached_tokens" = 3776;
+}, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "output_tokens": 17, "input_tokens": 5302, "total_tokens": 5319]
+  2149.9 ms  receipt: act ok=true refusal=none msg=key chord "return" delivered
+  2894.7 ms  tool: type
+  3030.9 ms  args: {"submit":true,"text":"alpha","x":0,"y":0}
+  3045.3 ms  reply 3 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 573;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 573;
+    };
+    "cached_tokens" = 5299;
+}, "total_tokens": 5904, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "output_tokens": 29, "input_tokens": 5875]
+  3078.2 ms  receipt: text ok=false refusal=no_window_at_point msg=No app window is under that point (menu bar, Dock and desktop are not clickable here). Use key instead.
+  3757.4 ms  tool: type
+  3896.8 ms  args: {"submit":true,"text":"alpha","x":0.225,"y":0.2}
+  3897.2 ms  reply 4 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 596;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 596;
+    };
+    "cached_tokens" = 5872;
+}, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "total_tokens": 6504, "output_tokens": 33, "input_tokens": 6471]
+  4335.0 ms  receipt: act ok=false refusal=user_active msg=human interacted with Finder after last observe; input aborted
+  5002.6 ms  tool: key
+  5050.8 ms  args: {"keys":"cmd+a"}
+  5059.3 ms  reply 5 (tools=1) usage=["input_tokens": 8001, "output_tokens": 18, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens_details": {
+    "cache_write_tokens" = 1530;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1530;
+    };
+    "cached_tokens" = 6468;
+}, "total_tokens": 8019]
+  5142.7 ms  receipt: act ok=true refusal=none msg=key chord "cmd+a" delivered
+  5851.7 ms  tool: type
+  5995.7 ms  args: {"submit":true,"text":"alpha.txt","x":0.228,"y":0.201}
+  5996.2 ms  reply 6 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 570;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 570;
+    };
+    "cached_tokens" = 7998;
+}, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "total_tokens": 8605, "output_tokens": 34, "input_tokens": 8571]
+  6575.9 ms  receipt: act ok=false refusal=user_active msg=human interacted with Finder after last observe; input aborted
+  7568.2 ms  tool: ink
+  8091.3 ms  args: {"strokes":[{"color":"red","fill":"#FFFFFF","font":"Helvetica","id":"unable","opacity":1,"points":[[0.47,0.23]],"radius":8,"shape":"label","size":16,"style":"light","text":"Couldn’t rename: Finder input was interrupted.","weight":"medium","width":2}]}
+  8096.0 ms  reply 7 (tools=1) usage=["input_tokens": 9168, "output_tokens": 88, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens_details": {
+    "cache_write_tokens" = 597;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 597;
+    };
+    "cached_tokens" = 8568;
+}, "total_tokens": 9256]
+  8670.7 ms  reply 8 (tools=0) usage=["input_tokens_details": {
+    "cache_write_tokens" = 104;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 104;
+    };
+    "cached_tokens" = 9165;
+}, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "total_tokens": 9276, "output_tokens": 4, "input_tokens": 9272]
+  8671.4 ms  task_end finished=true
+summary: replies=8 receipts=6 ok=3 spent_run=$0.0296 spent_total=$1.4334

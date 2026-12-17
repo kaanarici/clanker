@@ -1,0 +1,93 @@
+driver: backend=computah-process ok=true detail=PID 40947 · AX=ok · Screen=ok · Leases=0
+model=gpt-6.1-terra effort=none tier=fast fg_per_action=true spent_before=$0.9959
+--- warm-up done at 257.3 ms; task: In the Finder window, move file02.txt into the Inbox folder.
+   257.8 ms  task_start (typed)
+  1093.3 ms  tool: open
+  1197.3 ms  args: {"app":"Finder"}
+  1197.8 ms  reply 1 (tools=1) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "output_tokens": 17, "input_tokens_details": {
+    "cache_write_tokens" = 1484;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1484;
+    };
+    "cached_tokens" = 2293;
+}, "total_tokens": 3797, "input_tokens": 3780]
+  3236.6 ms  receipt: open ok=false refusal=off_space msg=Finder has a window on another Space, and macOS did not switch to it.
+  3894.5 ms  tool: key
+  3949.5 ms  args: {"keys":"ctrl+left"}
+  3958.7 ms  reply 2 (tools=1) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens_details": {
+    "cache_write_tokens" = 1520;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1520;
+    };
+    "cached_tokens" = 3777;
+}, "output_tokens": 19, "input_tokens": 5300, "total_tokens": 5319]
+  4171.4 ms  receipt: hotkey ok=false refusal=window_moved msg=requested window 40306 is not present in accessible windows
+  5039.5 ms  tool: click
+  5199.0 ms  args: {"button":"left","count":1,"focus":true,"x":0.4,"y":0.08}
+  5199.4 ms  reply 3 (tools=1) usage=["total_tokens": 6192, "output_tokens": 37, "input_tokens": 6155, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens_details": {
+    "cache_write_tokens" = 855;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 855;
+    };
+    "cached_tokens" = 5297;
+}]
+  5422.8 ms  receipt: click ok=false refusal=window_moved msg=requested window 40306 is not present in accessible windows
+  6134.4 ms  tool: open
+  6246.1 ms  args: {"app":"Aside"}
+  6246.5 ms  reply 4 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 873;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 873;
+    };
+    "cached_tokens" = 6152;
+}, "input_tokens": 7028, "total_tokens": 7045, "output_tokens": 17, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}]
+  6272.6 ms  receipt: open ok=true refusal=none msg=
+  6995.8 ms  tool: key
+  7021.3 ms  args: {"keys":"ctrl+left"}
+  7033.7 ms  reply 5 (tools=1) usage=["output_tokens": 19, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "total_tokens": 8547, "input_tokens_details": {
+    "cache_write_tokens" = 1500;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1500;
+    };
+    "cached_tokens" = 7025;
+}, "input_tokens": 8528]
+  7230.4 ms  receipt: hotkey ok=false refusal=window_moved msg=requested window 40306 is not present in accessible windows
+  8187.0 ms  tool: ink
+  9305.9 ms  args: {"strokes":[{"color":"red","fill":"#FFFFFF","font":"Helvetica","id":"unable","opacity":1,"points":[[0.5,0.12]],"radius":10,"shape":"label","size":18,"style":"light","text":"I couldn’t access the Finder window, so the file wasn’t moved.","weight":"medium","width":2}]}
+  9392.9 ms  reply 6 (tools=1) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "output_tokens": 93, "input_tokens_details": {
+    "cache_write_tokens" = 965;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 965;
+    };
+    "cached_tokens" = 8525;
+}, "total_tokens": 9586, "input_tokens": 9493]
+ 10293.0 ms  reply 7 (tools=0) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens_details": {
+    "cache_write_tokens" = 109;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 109;
+    };
+    "cached_tokens" = 9490;
+}, "output_tokens": 4, "input_tokens": 9602, "total_tokens": 9606]
+ 10297.5 ms  task_end finished=true
+summary: replies=7 receipts=5 ok=1 spent_run=$0.0292 spent_total=$1.0251

@@ -1,0 +1,66 @@
+driver: backend=computah-process ok=true detail=PID 31706 · AX=ok · Screen=ok · Leases=0
+model=gpt-6.1-terra effort=none tier=fast fg_per_action=true spent_before=$0.8360
+--- warm-up done at 392.5 ms; task: On the practice page in Safari, fill in the sign-up form with name Ada Lovelace and city London, then submit it.
+   392.8 ms  task_start (typed)
+  1410.4 ms  tool: status
+  1442.7 ms  args: {"title":"Complete sign-up form"}
+  1456.8 ms  reply 1 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 1534;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1534;
+    };
+    "cached_tokens" = 2293;
+}, "output_tokens": 20, "total_tokens": 3850, "input_tokens": 3830, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}]
+  2049.1 ms  tool: type
+  2305.5 ms  args: {"submit":false,"text":"Ada Lovelace","x":0.218,"y":0.359}
+  2313.9 ms  reply 2 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 35;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 35;
+    };
+    "cached_tokens" = 3827;
+}, "output_tokens": 36, "total_tokens": 3901, "input_tokens": 3865, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}]
+  2695.7 ms  receipt: act ok=true refusal=none msg=text inserted via AXValue and verified in focused field
+  3500.5 ms  tool: type
+  3572.5 ms  args: {"submit":false,"text":"London","x":0.412,"y":0.359}
+  3591.0 ms  reply 3 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 1559;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1559;
+    };
+    "cached_tokens" = 3862;
+}, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens": 5424, "output_tokens": 33, "total_tokens": 5457]
+  3886.9 ms  receipt: act ok=true refusal=none msg=text inserted via AXValue and verified in focused field
+  5351.6 ms  tool: confirm
+  5624.7 ms  args: {"height":0.05,"label":"Submit sign-up form?","width":0.075,"x":0.548,"y":0.359}
+  5643.2 ms  reply 4 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 576;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 576;
+    };
+    "cached_tokens" = 5421;
+}, "output_tokens": 45, "total_tokens": 6045, "input_tokens": 6000, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}]
+ 11303.7 ms  reply 5 (tools=0) usage=["input_tokens_details": {
+    "cache_write_tokens" = 65;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 65;
+    };
+    "cached_tokens" = 5997;
+}, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens": 6065, "output_tokens": 4, "total_tokens": 6069]
+ 11304.6 ms  task_end finished=true
+summary: replies=5 receipts=2 ok=2 spent_run=$0.0176 spent_total=$0.8536

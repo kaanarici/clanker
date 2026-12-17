@@ -1,0 +1,80 @@
+driver: backend=computah-process ok=true detail=PID 42690 · AX=ok · Screen=ok · Leases=0
+model=gpt-6.1-terra effort=none tier=fast fg_per_action=true spent_before=$1.0251
+--- warm-up done at 357.8 ms; task: In TextEdit, type: The quick brown fox jumps over the lazy dog.
+   358.2 ms  task_start (typed)
+  1114.7 ms  tool: type
+  1340.1 ms  args: {"submit":false,"text":"The quick brown fox jumps over the lazy dog.","x":0.163,"y":0.135}
+  1355.1 ms  reply 1 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 1509;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1509;
+    };
+    "cached_tokens" = 2293;
+}, "total_tokens": 3846, "input_tokens": 3805, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "output_tokens": 41]
+  1706.4 ms  receipt: act ok=false refusal=user_active msg=human interacted with TextEdit after last observe; input aborted
+  2480.4 ms  tool: type
+  2614.4 ms  args: {"submit":false,"text":"The quick brown fox jumps over the lazy dog.","x":0.163,"y":0.135}
+  2646.7 ms  reply 2 (tools=1) usage=["output_tokens": 41, "input_tokens_details": {
+    "cache_write_tokens" = 1567;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1567;
+    };
+    "cached_tokens" = 3802;
+}, "total_tokens": 5413, "input_tokens": 5372, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}]
+  2893.7 ms  receipt: act ok=false refusal=user_active msg=human interacted with TextEdit after last observe; input aborted
+  3630.3 ms  tool: wait
+  3631.3 ms  args: {"seconds":2}
+  3632.5 ms  reply 3 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 589;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 589;
+    };
+    "cached_tokens" = 5369;
+}, "output_tokens": 17, "total_tokens": 5978, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens": 5961]
+  5640.2 ms  receipt: wait ok=true refusal=none msg=
+  6285.8 ms  tool: type
+  6417.9 ms  args: {"submit":false,"text":"The quick brown fox jumps over the lazy dog.","x":0.16,"y":0.135}
+  6432.2 ms  reply 4 (tools=1) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens_details": {
+    "cache_write_tokens" = 507;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 507;
+    };
+    "cached_tokens" = 5958;
+}, "total_tokens": 6509, "output_tokens": 41, "input_tokens": 6468]
+  6666.4 ms  receipt: act ok=false refusal=user_active msg=human interacted with TextEdit after last observe; input aborted
+  7351.1 ms  tool: ink
+  7931.8 ms  args: {"strokes":[{"color":"red","fill":"#FFFFFF","font":"Helvetica","id":"unable","opacity":1,"points":[[0.38,0.19]],"radius":8,"shape":"label","size":16,"style":"light","text":"Couldn’t type while TextEdit is being actively used.","weight":"medium","width":2}]}
+  7938.0 ms  reply 5 (tools=1) usage=["output_tokens": 90, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "total_tokens": 8125, "input_tokens": 8035, "input_tokens_details": {
+    "cache_write_tokens" = 1567;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1567;
+    };
+    "cached_tokens" = 6465;
+}]
+  8440.6 ms  reply 6 (tools=0) usage=["output_tokens": 4, "input_tokens_details": {
+    "cache_write_tokens" = 106;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 106;
+    };
+    "cached_tokens" = 8032;
+}, "total_tokens": 8145, "input_tokens": 8141, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}]
+  8452.1 ms  task_end finished=true
+summary: replies=6 receipts=4 ok=1 spent_run=$0.0248 spent_total=$1.0499

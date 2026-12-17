@@ -1,0 +1,80 @@
+driver: backend=computah-process ok=true detail=PID 26494 · AX=ok · Screen=ok · Leases=0
+model=gpt-6.1-terra effort=none tier=fast fg_per_action=true spent_before=$0.8124
+--- warm-up done at 253.7 ms; task: On the practice page in Safari, tick all four checkboxes.
+   254.2 ms  task_start (typed)
+  1234.7 ms  tool: status
+  1237.2 ms  args: {"title":"Tick all four checkboxes"}
+  1237.6 ms  reply 1 (tools=1) usage=["total_tokens": 3837, "input_tokens_details": {
+    "cache_write_tokens" = 1520;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1520;
+    };
+    "cached_tokens" = 2293;
+}, "input_tokens": 3816, "output_tokens": 21, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}]
+  1759.0 ms  tool: click
+  1862.4 ms  args: {"button":"left","count":1,"focus":false,"x":0.157,"y":0.284}
+  1870.8 ms  reply 2 (tools=1) usage=["total_tokens": 3889, "input_tokens_details": {
+    "cache_write_tokens" = 36;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 36;
+    };
+    "cached_tokens" = 3813;
+}, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens": 3852, "output_tokens": 37]
+  1989.4 ms  receipt: act ok=true refusal=none msg=pointer click sent; observe again to verify the result
+  2682.1 ms  tool: click
+  2808.3 ms  args: {"button":"left","count":1,"focus":false,"x":0.21,"y":0.284}
+  2811.1 ms  reply 3 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 1560;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1560;
+    };
+    "cached_tokens" = 3849;
+}, "output_tokens": 37, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens": 5412, "total_tokens": 5449]
+  2953.4 ms  receipt: act ok=true refusal=none msg=pointer click sent; observe again to verify the result
+  3762.4 ms  tool: click
+  3906.4 ms  args: {"button":"left","count":1,"focus":false,"x":0.258,"y":0.284}
+  3939.0 ms  reply 4 (tools=1) usage=["total_tokens": 6013, "input_tokens_details": {
+    "cache_write_tokens" = 564;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 564;
+    };
+    "cached_tokens" = 5409;
+}, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens": 5976, "output_tokens": 37]
+  3984.3 ms  receipt: act ok=true refusal=none msg=pointer click sent; observe again to verify the result
+  4833.4 ms  tool: click
+  4951.4 ms  args: {"button":"left","count":1,"focus":false,"x":0.307,"y":0.284}
+  4959.9 ms  reply 5 (tools=1) usage=["total_tokens": 6574, "input_tokens": 6537, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens_details": {
+    "cache_write_tokens" = 561;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 561;
+    };
+    "cached_tokens" = 5973;
+}, "output_tokens": 37]
+  5024.7 ms  receipt: act ok=true refusal=none msg=pointer click sent; observe again to verify the result
+  5776.5 ms  reply 6 (tools=0) usage=["total_tokens": 8101, "input_tokens_details": {
+    "cache_write_tokens" = 1560;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1560;
+    };
+    "cached_tokens" = 6534;
+}, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens": 8097, "output_tokens": 4]
+  5794.4 ms  task_end finished=true
+summary: replies=6 receipts=4 ok=4 spent_run=$0.0236 spent_total=$0.8360

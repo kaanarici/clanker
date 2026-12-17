@@ -1,0 +1,55 @@
+driver: backend=computah-process ok=true detail=PID 44558 · AX=ok · Screen=ok · Leases=0
+model=gpt-6.1-terra effort=none tier=fast fg_per_action=true spent_before=$1.1667
+--- warm-up done at 265.0 ms; task: In Safari, go to example.com.
+   266.0 ms  task_start (typed)
+  1132.3 ms  tool: key
+  1153.7 ms  args: {"keys":"cmd+l"}
+  1163.9 ms  reply 1 (tools=1) usage=["total_tokens": 3829, "output_tokens": 18, "input_tokens_details": {
+    "cache_write_tokens" = 1515;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1515;
+    };
+    "cached_tokens" = 2293;
+}, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens": 3811]
+  1219.3 ms  receipt: hotkey ok=false refusal=no_focused_window msg=Click the field or window you want to type into first.
+  1954.8 ms  tool: type
+  2166.0 ms  args: {"submit":true,"text":"https://example.com","x":0.388,"y":0.073}
+  2179.4 ms  reply 2 (tools=1) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "total_tokens": 5402, "output_tokens": 36, "input_tokens": 5366, "input_tokens_details": {
+    "cache_write_tokens" = 1555;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1555;
+    };
+    "cached_tokens" = 3808;
+}]
+  2340.6 ms  receipt: act ok=true refusal=none msg=keys sent; verify the text in a screenshot
+  3112.0 ms  tool: wait
+  3138.0 ms  args: {"seconds":3}
+  3152.0 ms  reply 3 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 1218;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1218;
+    };
+    "cached_tokens" = 5363;
+}, "output_tokens": 17, "total_tokens": 6601, "input_tokens": 6584, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}]
+  6151.7 ms  receipt: wait ok=true refusal=none msg=
+  6971.1 ms  reply 4 (tools=0) usage=["input_tokens_details": {
+    "cache_write_tokens" = 1234;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1234;
+    };
+    "cached_tokens" = 6581;
+}, "input_tokens": 7818, "output_tokens": 4, "total_tokens": 7822, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}]
+  6985.3 ms  task_end finished=true
+summary: replies=4 receipts=3 ok=2 spent_run=$0.0210 spent_total=$1.1876

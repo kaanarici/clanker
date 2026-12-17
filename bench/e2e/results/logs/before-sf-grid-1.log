@@ -1,0 +1,42 @@
+driver: backend=computah-process ok=true detail=PID 56333 · AX=ok · Screen=ok · Leases=0
+model=gpt-6.1-terra effort=none tier=fast fg_per_action=true spent_before=$0.3923
+--- warm-up done at 263.3 ms; task: On the practice page in Safari, move the green square to the bottom-right corner of the grid.
+   263.6 ms  task_start (typed)
+  1234.4 ms  tool: click
+  1306.4 ms  args: {"button":"left","count":1,"focus":true,"x":0.119,"y":0.45}
+  1332.9 ms  reply 1 (tools=1) usage=["total_tokens": 3829, "output_tokens": 37, "input_tokens": 3792, "input_tokens_details": {
+    "cache_write_tokens" = 1496;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1496;
+    };
+    "cached_tokens" = 2293;
+}, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}]
+  1477.8 ms  receipt: act ok=true refusal=none msg=pointer click sent; observe again to verify the result
+  2282.9 ms  tool: key
+  2331.3 ms  args: {"keys":"right,right,right,right,down,down,down,down"}
+  2478.0 ms  reply 2 (tools=1) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens_details": {
+    "cache_write_tokens" = 1552;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1552;
+    };
+    "cached_tokens" = 3789;
+}, "total_tokens": 5372, "input_tokens": 5344, "output_tokens": 28]
+  2759.7 ms  receipt: act ok=true refusal=none msg=key chord "down" delivered
+  3758.2 ms  reply 3 (tools=0) usage=["total_tokens": 5924, "output_tokens": 4, "input_tokens": 5920, "input_tokens_details": {
+    "cache_write_tokens" = 576;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 576;
+    };
+    "cached_tokens" = 5341;
+}, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}]
+  3778.5 ms  task_end finished=true
+summary: replies=3 receipts=2 ok=2 spent_run=$0.0155 spent_total=$0.4078

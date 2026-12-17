@@ -1,0 +1,29 @@
+driver: backend=computah-process ok=true detail=PID 99835 · AX=ok · Screen=ok · Leases=0
+model=gpt-6.1-terra effort=none tier=fast fg_per_action=true spent_before=$0.6245
+--- warm-up done at 341.2 ms; task: In TextEdit, write three fruits, one per line.
+   341.6 ms  task_start (typed)
+  1218.3 ms  tool: type
+  1420.4 ms  args: {"submit":false,"text":"Apple\nBanana\nOrange","x":0.126,"y":0.136}
+  1420.9 ms  reply 1 (tools=1) usage=["input_tokens_details": {
+    "cache_write_tokens" = 1496;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1496;
+    };
+    "cached_tokens" = 2293;
+}, "output_tokens": 38, "output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens": 3792, "total_tokens": 3830]
+  1686.6 ms  receipt: act ok=true refusal=none msg=keys sent; verify the text in a screenshot
+  2435.6 ms  reply 2 (tools=0) usage=["output_tokens_details": {
+    "reasoning_tokens" = 0;
+}, "input_tokens_details": {
+    "cache_write_tokens" = 1543;
+    "cache_write_tokens_details" =     {
+        "ttl_12h_tokens" = 0;
+        "ttl_30m_tokens" = 1543;
+    };
+    "cached_tokens" = 3789;
+}, "input_tokens": 5335, "output_tokens": 4, "total_tokens": 5339]
+  2440.4 ms  task_end finished=true
+summary: replies=2 receipts=1 ok=1 spent_run=$0.0132 spent_total=$0.6377
