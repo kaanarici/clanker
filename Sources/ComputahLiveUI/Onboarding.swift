@@ -501,7 +501,7 @@ struct OnboardingView: View {
 
     private func plain(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).font(.system(size: 13.5, weight: .medium)).padding(.horizontal, 16).frame(height: 34)
+            Text(title).font(.system(size: 14, weight: .medium)).padding(.horizontal, 20).frame(height: 38)
         }
         .buttonStyle(OnboardingSecondaryStyle())
     }

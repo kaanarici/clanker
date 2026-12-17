@@ -71,9 +71,9 @@ struct APIKeyPanel: View {
                 }
             }
             .pickerStyle(.segmented)
-            .fixedSize(horizontal: false, vertical: true)
-            .controlSize(.small)
-            .frame(width: 416)
+            .labelsHidden()
+            .controlSize(.large)
+            .frame(width: 440)
             .onChange(of: provider) { _, next in
                 let defaults = ModelConfiguration.defaultConfiguration(for: next)
                 modelID = defaults.modelID
@@ -101,24 +101,27 @@ struct APIKeyPanel: View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "key.fill").foregroundStyle(.secondary)
-                Text("Saved key").font(.system(size: 13.5, weight: .semibold))
-                Text(maskedKey).font(.system(size: 13.5).monospaced()).foregroundStyle(.secondary)
+                Text("Saved key").font(.system(size: 14, weight: .semibold))
+                Text(maskedKey).font(.system(size: 14).monospaced()).foregroundStyle(.secondary)
             }
             if provider != .openAIResponses {
                 modelPickerRow
             }
             HStack(spacing: 14) {
-                Button(checking ? "Checking…" : "Use \(provider.shortName)") { check() }
+                Button(action: check) {
+                    Text(checking ? "Checking…" : "Use \(provider.shortName)")
+                        .font(.system(size: 14, weight: .semibold))
+                        .padding(.horizontal, 20)
+                        .frame(height: 36)
+                }
                 .disabled(checking)
                 .buttonStyle(OnboardingPrimaryStyle())
-                .font(.system(size: 12.5, weight: .semibold))
-                .controlSize(.small)
                 Button("Replace key") {
                     replacing = true
                     edit()
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.system(size: 13.5, weight: .medium))
                 .foregroundStyle(.secondary)
             }
             if result != nil { statusLine }
@@ -131,12 +134,18 @@ struct APIKeyPanel: View {
                 modelPickerRow
             }
             HStack(spacing: 8) {
+                // The same height as the Connect button beside it, so the row reads as one control.
                 SecureField("Paste your \(provider.shortName) API key", text: draft($entry, clearModels: true))
-                    .textFieldStyle(.roundedBorder)
-                    .controlSize(.large)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 14))
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.06)))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(fieldFocused ? Color.accentColor.opacity(0.7) : Color.primary.opacity(0.12), lineWidth: 1))
                     .focused($fieldFocused)
                     .onAppear { fieldFocused = true }
-                    .frame(width: 330)
+                    .frame(width: 354)
                     .onSubmit(check)
                     .disabled(checking)
                 Button(action: check) {
@@ -180,22 +189,24 @@ struct APIKeyPanel: View {
                 .help("Fill in a local server address")
                 TextField("Server URL", text: draft($endpointURL, clearModels: true))
                     .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12.5).monospaced())
+                    .controlSize(.large)
+                    .font(.system(size: 13).monospaced())
                 Button(action: check) {
                     Group {
                         if checking { ProgressView().controlSize(.small) } else { Text(modelID.isEmpty ? "Find" : "Use") }
                     }
                     .font(.system(size: 13.5, weight: .semibold))
-                    .frame(width: 78, height: 32)
+                    .frame(width: 78, height: 36)
                 }
                 .buttonStyle(OnboardingPrimaryStyle())
                 .disabled(endpointURL.trimmingCharacters(in: .whitespaces).isEmpty || checking)
             }
-            .frame(width: 416)
+            .frame(width: 440)
             HStack(spacing: 8) {
                 TextField("Model ID", text: draft($modelID))
                     .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12.5).monospaced())
+                    .controlSize(.large)
+                    .font(.system(size: 13).monospaced())
                     .frame(maxWidth: .infinity)
                 if !discoveredModels.isEmpty {
                     Menu("Pick") {
@@ -203,14 +214,15 @@ struct APIKeyPanel: View {
                             Button(id) { edit(); modelID = id }
                         }
                     }
-                    .controlSize(.small)
+                    .controlSize(.large)
                 }
                 SecureField("Optional key", text: draft($entry, clearModels: true))
                     .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12).monospaced())
-                    .frame(width: 112)
+                    .controlSize(.large)
+                    .font(.system(size: 13).monospaced())
+                    .frame(width: 130)
             }
-            .frame(width: 416)
+            .frame(width: 440)
             statusLine
         }
     }
@@ -224,11 +236,12 @@ struct APIKeyPanel: View {
 
     private var modelPickerRow: some View {
         HStack(spacing: 8) {
-            Text("Model").font(.system(size: 12.5, weight: .medium)).foregroundStyle(.secondary)
+            Text("Model").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
             TextField("Model ID", text: draft($modelID))
                 .textFieldStyle(.roundedBorder)
-                .font(.system(size: 12.5).monospaced())
-                .frame(width: 270)
+                .controlSize(.large)
+                .font(.system(size: 13).monospaced())
+                .frame(maxWidth: .infinity)
             let choices = discoveredModels.isEmpty || provider == .openRouter ? provider.suggestedModelIDs : discoveredModels
             if !choices.isEmpty {
                 Menu("Presets") {
@@ -236,10 +249,11 @@ struct APIKeyPanel: View {
                         Button(id) { edit(); modelID = id }
                     }
                 }
-                .controlSize(.small)
+                .controlSize(.large)
+                .fixedSize()
             }
         }
-        .frame(width: 416)
+        .frame(width: 440)
     }
 
     @ViewBuilder

@@ -89,24 +89,3 @@ private struct OrbMaterial: ViewModifier {
         }
     }
 }
-
-/// A shape filled with the cursor's marble: the same sweep and pools, scaled to the shape.
-public struct MarbleFill<S: Shape>: View {
-    let shape: S
-    public init(_ shape: S) { self.shape = shape }
-
-    public var body: some View {
-        Canvas { ctx, size in
-            let box = CGRect(origin: .zero, size: size)
-            let m = LiveVisualTokens.Marble.self
-            ctx.clip(to: shape.path(in: box))
-            ctx.fill(Path(box), with: .linearGradient(Gradient(colors: [m.mid, m.deep]), startPoint: .zero,
-                                                      endPoint: CGPoint(x: size.width * m.sweepEnd.x, y: size.height * m.sweepEnd.y)))
-            ctx.drawLayer { pools in
-                pools.addFilter(.blur(radius: min(size.width, size.height) * 0.12))
-                pools.fill(Path(ellipseIn: m.pool(m.lightPool, in: box)), with: .color(m.light.opacity(0.8)))
-                pools.fill(Path(ellipseIn: m.pool(m.deepPool, in: box)), with: .color(m.deep.opacity(0.9)))
-            }
-        }
-    }
-}

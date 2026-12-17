@@ -14,7 +14,7 @@ public enum LiveVisualTokens {
     public static let stopFace = Color(red: 0.09, green: 0.10, blue: 0.16)
 
     /// The cursor's marble blue: mid sweeping to deep, a soft light pool high up and a deep pool low down.
-    /// The agent's pointer is drawn with it; `MarbleFill` lays it into any shape.
+    /// The agent's pointer is drawn with it.
     public enum Marble {
         public static let deep = Color(red: 0.05, green: 0.27, blue: 0.84)
         public static let mid = Color(red: 0.22, green: 0.53, blue: 1.0)

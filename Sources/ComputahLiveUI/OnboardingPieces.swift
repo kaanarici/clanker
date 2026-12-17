@@ -40,13 +40,13 @@ struct PermissionRow: View {
                     .accessibilityLabel("Allowed")
             } else if asked != nil && !looksStuck {
                 Text("Waiting…").font(.system(size: 12.5)).foregroundStyle(.secondary)
-                Button("Open", action: allow).controlSize(.small)
+                Button("Open", action: allow).controlSize(.large)
             } else {
-                Button(kind.actionTitle, action: allow).controlSize(.regular)
+                Button(kind.actionTitle, action: allow).controlSize(.large)
             }
         }
         .padding(.horizontal, 14)
-        .frame(height: 50)
+        .frame(height: 56)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(kind.title). \(kind.why). \(granted ? "Allowed" : "Not allowed yet")")

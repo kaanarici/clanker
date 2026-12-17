@@ -593,19 +593,9 @@ public struct ExpandedComposerView: View {
             Image(systemName: "arrow.up")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(isEmpty ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Color.white))
-                .shadow(color: isEmpty ? .clear : LiveVisualTokens.Marble.deep.opacity(0.5), radius: 1, y: 0.5)
                 .frame(width: Self.control, height: Self.control)
-                .background {
-                    // Ready to send, it takes the cursor's marble; empty, it stays a quiet disc in the glass.
-                    if isEmpty {
-                        Circle().fill(Color.primary.opacity(0.08))
-                    } else {
-                        MarbleFill(Circle())
-                            .overlay(Circle().strokeBorder(LinearGradient(colors: [.white.opacity(0.45), .white.opacity(0)],
-                                                                          startPoint: .top, endPoint: .center), lineWidth: 0.75))
-                            .shadow(color: LiveVisualTokens.Marble.deep.opacity(0.35), radius: 3, y: 1.5)
-                    }
-                }
+                // Ready to send, a flat fill of the accent like a native default button; empty, a quiet disc.
+                .background(Circle().fill(isEmpty ? Color.primary.opacity(0.08) : LiveVisualTokens.Marble.deep))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)

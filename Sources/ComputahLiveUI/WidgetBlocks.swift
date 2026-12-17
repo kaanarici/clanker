@@ -155,7 +155,7 @@ struct NativeWidgetBlocksView: View {
                     ForEach(computed.main) { pt in
                         if style == "bar" {
                             BarMark(x: .value("X", pt.label), y: .value("Value", pt.y))
-                                .foregroundStyle(accent.gradient)
+                                .foregroundStyle(accent)
                                 .cornerRadius(4)
                         } else {
                             if style == "area" {
@@ -182,7 +182,15 @@ struct NativeWidgetBlocksView: View {
                             .lineStyle(StrokeStyle(lineWidth: 1.4, dash: [4, 4]))
                     }
                 }
-                .chartXAxis(.automatic)
+                // A label for every point collides on long series; show about six, like Charts' own numeric axes.
+                .chartXAxis {
+                    let labels = computed.main.map(\.label)
+                    let step = max(1, Int((Double(labels.count) / 6).rounded(.up)))
+                    AxisMarks(values: labels.enumerated().filter { $0.offset % step == 0 }.map(\.element)) {
+                        AxisValueLabel().font(.system(size: 10).monospacedDigit()).foregroundStyle(labelMuted)
+                    }
+                }
+                .chartXScale(range: .plotDimension(padding: 8))
                 .chartYAxis {
                     AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) {
                         AxisGridLine().foregroundStyle(.primary.opacity(0.08))
@@ -402,7 +410,7 @@ private struct LiveSwitchStyle: ToggleStyle {
             configuration.label
             Spacer(minLength: 12)
             Capsule()
-                .fill(configuration.isOn ? AnyShapeStyle(accent.gradient) : AnyShapeStyle(Color.primary.opacity(0.14)))
+                .fill(configuration.isOn ? AnyShapeStyle(accent) : AnyShapeStyle(Color.primary.opacity(0.14)))
                 .overlay(Capsule().strokeBorder(.black.opacity(configuration.isOn ? 0.06 : 0.08), lineWidth: 0.5))
                 .frame(width: 38, height: 22)
                 .overlay(alignment: configuration.isOn ? .trailing : .leading) {
@@ -418,29 +426,31 @@ private struct LiveSwitchStyle: ToggleStyle {
     }
 }
 
-/// Segmented choice with a glass track and a selection that slides between segments.
+/// Segmented choice drawn like the native macOS control: a quiet track and a raised neutral thumb
+/// that slides between segments. The accent stays out of it, as it does in AppKit.
 private struct GlassSegmentedPicker: View {
     let options: [String]
     @Binding var selection: String
     let accent: Color
     let reduceMotion: Bool
     @Namespace private var thumb
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: 0) {
             ForEach(options, id: \.self) { opt in
                 let selected = opt == selection
                 Text(opt)
-                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary.opacity(0.75)))
+                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 26)
+                    .frame(height: 28)
                     .background {
                         if selected {
                             Capsule()
-                                .fill(accent.gradient)
-                                .shadow(color: accent.opacity(0.35), radius: 4, y: 1)
+                                .fill(colorScheme == .dark ? Color(white: 0.42) : .white)
+                                .shadow(color: .black.opacity(colorScheme == .dark ? 0.3 : 0.14), radius: 1.5, y: 0.5)
                                 .matchedGeometryEffect(id: "thumb", in: thumb)
                         }
                     }
@@ -467,13 +477,9 @@ private struct WidgetGlassButtonStyle: ButtonStyle {
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(accent == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(.white))
             .padding(.horizontal, 16)
-            .frame(height: 30)
-            .background {
-                if let accent {
-                    Capsule().fill(accent.gradient)
-                        .shadow(color: accent.opacity(0.35), radius: 6, y: 2)
-                }
-            }
+            .frame(height: 32)
+            // The prominent action is a flat fill of the accent, as on a native default button: no gradient, no glow.
+            .background { if let accent { Capsule().fill(accent) } }
             .glassEffect(accent == nil ? .regular.interactive() : .clear.interactive(), in: Capsule())
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
             .animation(reduceMotion ? nil : LiveVisualTokens.press, value: configuration.isPressed)
