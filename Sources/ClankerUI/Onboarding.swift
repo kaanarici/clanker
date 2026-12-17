@@ -169,7 +169,8 @@ struct OnboardingView: View {
     var body: some View {
         VStack(spacing: 0) {
             hero
-                .frame(height: step == .practice ? 300 : step == .permissions ? 180 : step == .apiKey ? 150 : 280)
+                // One height for every step, so the heading never jumps; the practice app needs more room.
+                .frame(height: step == .practice ? 300 : 232)
                 .clipped()
                 .overlay(alignment: .topLeading) { closeButton }
             card
@@ -216,7 +217,7 @@ struct OnboardingView: View {
             case .apiKey:
                 VStack(spacing: 12) {
                     Image(systemName: isProviderReady ? "checkmark.circle" : selectedProvider == .customCompatible ? "desktopcomputer" : "key.horizontal")
-                        .font(.system(size: 32, weight: .medium))
+                        .font(.system(size: 40, weight: .regular))
                         .contentTransition(.symbolEffect(.replace))
                         .accessibilityHidden(true)
                     Text(APIKeyPanel.name(selectedProvider))
@@ -244,7 +245,7 @@ struct OnboardingView: View {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 34, weight: .light))
                         .foregroundStyle(.white.opacity(0.85))
-                        .offset(y: -36)
+                        .offset(y: -16)
                     LuminousVoiceOrbView(voiceLevel: max(controller.voiceLevel, 0.15),
                                          isListening: controller.voiceState == .listening, size: 96, animated: true)
                 }
@@ -348,7 +349,6 @@ struct OnboardingView: View {
             .id("\(step)-\(taskIndex)")
             .transition(.opacity.combined(with: .offset(y: 6)))
 
-            Spacer(minLength: 12)
             VStack(spacing: 12) {
                 primary
                 // Every step's quiet way out sits in the same place, in the same style.
@@ -363,6 +363,8 @@ struct OnboardingView: View {
                     }
                 }
             }
+            // The same gap under every heading; what's left goes below.
+            .padding(.top, 24)
             Spacer(minLength: 12)
 
             if !singleStep { progressDots.padding(.bottom, 18) } else { Color.clear.frame(height: 24) }
