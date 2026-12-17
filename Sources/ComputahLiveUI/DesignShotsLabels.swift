@@ -25,7 +25,7 @@ extension LiveDesignShots {
             engine.upsertLabel(id: "hint", anchorCG: CGPoint(x: 210, y: 252), text: "Save it here",
                                colorHex: "#FFD60A", fontSize: 17, reduceMotion: true)
             engine.upsertLabel(id: "note", anchorCG: CGPoint(x: 560, y: 160), text: "Then export as PDF",
-                               fontSize: 15, emphasized: true,
+                               fontSize: 15, weight: .semibold,
                                platterRect: CGRect(x: 450, y: 136, width: 220, height: 48), reduceMotion: true)
             _ = engine.cursorEngine.moveTo(CGPoint(x: 290, y: 190), preset: .fast, reduceMotion: true)
             engine.cursorEngine.emitClickRipple(at: CGPoint(x: 290, y: 190), nowSec: LiveClock.monotonicSeconds())
@@ -43,9 +43,9 @@ extension LiveDesignShots {
                               size: CGSize(width: 760, height: 330), to: hovered)
             urls.append(hovered)
         }
-        // Label writing: the pen lands, writes the step into a growing pill, then lifts off.
+        // Label writing: the pill settles in, then the text appears in one soft sweep.
         do {
-            let times: [Double] = [0.04, 0.12, 0.2, 0.34, 0.5, 0.75, 1.05, 1.12, 1.2, 1.45]
+            let times: [Double] = [0.02, 0.06, 0.1, 0.16, 0.24, 0.32, 0.42, 0.52, 0.62, 0.8]
             var frames: [OverlayRenderSnapshot] = []
             for t in times {
                 let ctrl = LiveCompanionController(deltaIntervalMS: 0)
@@ -78,14 +78,14 @@ extension LiveDesignShots {
                 Case(title: "clamped at right edge", build: { e, t in e.upsertLabel(id: "a", anchorCG: CGPoint(x: 590, y: 30), text: "Export as PDF from here", nowSec: t) }, at: 2),
                 Case(title: "overlong word", build: { e, t in e.upsertLabel(id: "a", anchorCG: CGPoint(x: 300, y: 30), text: "Rename ComputahLiveOverlayStageRenderingPipelineConfigurationFile.swift", nowSec: t) }, at: 3),
                 Case(title: "explicit newline", build: { e, t in e.upsertLabel(id: "a", anchorCG: CGPoint(x: 300, y: 30), text: "Step 1\nClick Share, then Export", nowSec: t) }, at: 2),
-                Case(title: "pen flying to next label", build: { e, t in
+                Case(title: "second label right after the first", build: { e, t in
                     let first = "1. Select the branch"
                     e.upsertLabel(id: "a", anchorCG: CGPoint(x: 200, y: 24), text: first, nowSec: t)
-                    let finish = t + OverlayStageEngine.labelPenLandingSec + Double(first.count) / OverlayStageEngine.labelCharactersPerSec
+                    let finish = t + OverlayStageEngine.labelLeadSec + OverlayStageEngine.labelRevealSec(characters: first.count)
                     e.upsertLabel(id: "b", anchorCG: CGPoint(x: 200, y: 76), text: "2. Add a layer mask", nowSec: finish + 0.02)
-                }, at: 0.25 + 20.0 / 60 + 0.07),
+                }, at: 0.08 + OverlayStageEngine.labelRevealSec(characters: 20) + 0.16),
                 Case(title: "reduce motion", build: { e, t in e.upsertLabel(id: "a", anchorCG: CGPoint(x: 300, y: 30), text: "Shown at once, no pen", reduceMotion: true, nowSec: t) }, at: 0.05),
-                Case(title: "custom ink colour", build: { e, t in e.upsertLabel(id: "a", anchorCG: CGPoint(x: 300, y: 30), text: "Blue text label", colorHex: "#0A64D8", emphasized: true, nowSec: t) }, at: 2)
+                Case(title: "custom ink colour", build: { e, t in e.upsertLabel(id: "a", anchorCG: CGPoint(x: 300, y: 30), text: "Blue text label", colorHex: "#0A64D8", weight: .semibold, nowSec: t) }, at: 2)
             ]
             var frames: [(String, OverlayRenderSnapshot)] = []
             for c in cases {
@@ -157,10 +157,11 @@ extension LiveDesignShots {
             try LiveSnapshotRenderer.renderPNG(board, size: CGSize(width: 1320, height: 210), to: url)
             urls.append(url)
         }
-        // Restyling a label in place: "write that in red" (it folds into the pen and is rewritten) and
-        // "make it way bigger" (it grows inside a dotted selection box that then fades).
+        // Editing a label in place eases from the old look to the new: "write that in red", "make it
+        // bigger" (and move it), a new value, then dismissing it. Each row is one change, frame by frame.
         do {
-            func frames(_ change: (OverlayStageEngine, Double) -> Void, at offsets: [Double]) -> [OverlayRenderSnapshot] {
+            let offsets: [Double] = [0, 0.05, 0.1, 0.15, 0.21, 0.3]
+            func frames(_ change: (OverlayStageEngine, Double) -> Void) -> [OverlayRenderSnapshot] {
                 offsets.map { off in
                     let ctrl = LiveCompanionController(deltaIntervalMS: 0)
                     let t0 = LiveClock.monotonicSeconds()
@@ -170,15 +171,19 @@ extension LiveDesignShots {
                     change(ctrl.overlayEngine, t)
                     let end = t + off
                     while t < end { t += 1.0 / 60; ctrl.stepRenderClock(nowSec: t) }
+                    ctrl.stepRenderClock(nowSec: end)
                     return ctrl.renderSnapshot
                 }
             }
-            let recolour = frames({ e, t in e.upsertLabel(id: "a", anchorCG: CGPoint(x: 170, y: 60), text: "Yes, I can hear you", colorHex: "#E5173F", nowSec: t) },
-                                  at: [0.04, 0.1, 0.2, 0.32, 0.5, 0.9])
-            let resize = frames({ e, t in e.upsertLabel(id: "a", anchorCG: CGPoint(x: 170, y: 60), text: "Yes, I can hear you", colorHex: "#E5173F", fontSize: 28, moveTo: CGPoint(x: 170, y: 70), nowSec: t) },
-                                at: [0.04, 0.12, 0.24, 0.4, 0.62, 0.85])
+            let text = "Yes, I can hear you"
+            let rows = [
+                frames { e, t in e.upsertLabel(id: "a", anchorCG: .zero, text: text, colorHex: "#E5173F", nowSec: t) },
+                frames { e, t in e.upsertLabel(id: "a", anchorCG: .zero, text: text, colorHex: "#E5173F", fontSize: 26, moveTo: CGPoint(x: 170, y: 72), nowSec: t) },
+                frames { e, t in e.upsertLabel(id: "a", anchorCG: .zero, text: "Score: 2048", fillHex: "#FFD60A", nowSec: t) },
+                frames { e, _ in e.dismissLabel(id: "a") }
+            ]
             let board = VStack(spacing: 0) {
-                ForEach(Array([recolour, resize].enumerated()), id: \.offset) { _, row in
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     HStack(spacing: 0) {
                         ForEach(Array(row.enumerated()), id: \.offset) { _, snap in
                             ZStack { lightWallpaper; OverlayCanvasView(snapshot: snap) }.frame(width: 340, height: 130).clipped()
@@ -187,7 +192,77 @@ extension LiveDesignShots {
                 }
             }
             let url = dir.appendingPathComponent("label_restyle.png")
-            try LiveSnapshotRenderer.renderPNG(board, size: CGSize(width: 2040, height: 260), to: url)
+            try LiveSnapshotRenderer.renderPNG(board, size: CGSize(width: 2040, height: 520), to: url)
+            urls.append(url)
+        }
+        // The connector line: none for a label on its own point, none when the target is right
+        // beside it, and a line only to a target away from the label. The last row is it drawing in.
+        do {
+            func snap(_ build: (OverlayStageEngine, Double) -> Void, at: Double) -> OverlayRenderSnapshot {
+                let ctrl = LiveCompanionController(deltaIntervalMS: 0)
+                let t0 = LiveClock.monotonicSeconds()
+                build(ctrl.overlayEngine, t0)
+                ctrl.stepRenderClock(nowSec: t0 + at)
+                return ctrl.renderSnapshot
+            }
+            let target = CGPoint(x: 420, y: 120)
+            func scene(_ s: OverlayRenderSnapshot) -> some View {
+                ZStack(alignment: .topLeading) {
+                    lightWallpaper
+                    RoundedRectangle(cornerRadius: 7).fill(.white).frame(width: 96, height: 30)
+                        .overlay(Text("Export").font(.system(size: 13, weight: .medium)).foregroundStyle(.black.opacity(0.8)))
+                        .position(target)
+                    OverlayCanvasView(snapshot: s)
+                }
+                .frame(width: 560, height: 180).clipped()
+            }
+            let still = [
+                snap({ e, t in e.upsertLabel(id: "a", anchorCG: CGPoint(x: 420, y: 80), text: "Export here", nowSec: t) }, at: 2),
+                snap({ e, t in e.upsertLabel(id: "a", anchorCG: CGPoint(x: 420, y: 92), text: "Export here", tetherAnchorCG: CGPoint(x: 420, y: 108), nowSec: t) }, at: 2),
+                snap({ e, t in e.upsertLabel(id: "a", anchorCG: CGPoint(x: 150, y: 40), text: "Export here", tetherAnchorCG: target, nowSec: t) }, at: 2),
+                snap({ e, t in e.upsertLabel(id: "a", anchorCG: CGPoint(x: 150, y: 40), text: "Export here", style: .dark, tetherAnchorCG: target, nowSec: t) }, at: 2)
+            ]
+            let drawing = [0.06, 0.14, 0.2, 0.26, 0.32, 0.45].map { at in
+                snap({ e, t in e.upsertLabel(id: "a", anchorCG: CGPoint(x: 150, y: 40), text: "Export here", tetherAnchorCG: target, nowSec: t) }, at: at)
+            }
+            let board = VStack(spacing: 0) {
+                HStack(spacing: 0) { ForEach(Array(still.enumerated()), id: \.offset) { _, s in scene(s) } }
+                HStack(spacing: 0) { ForEach(Array(drawing.prefix(4).enumerated()), id: \.offset) { _, s in scene(s) } }
+            }
+            let url = dir.appendingPathComponent("label_connector.png")
+            try LiveSnapshotRenderer.renderPNG(board, size: CGSize(width: 2240, height: 360), to: url)
+            urls.append(url)
+        }
+        // Everything the agent can set, side by side: label fill, text colour, font, weight, size,
+        // opacity, corner radius; line colour, width, opacity, dash; highlight colour and opacity.
+        do {
+            let ctrl = LiveCompanionController(deltaIntervalMS: 0)
+            let e = ctrl.overlayEngine
+            let t0 = LiveClock.monotonicSeconds()
+            func line(_ y: CGFloat, _ x0: CGFloat, _ x1: CGFloat) -> [CGPoint] { [CGPoint(x: x0, y: y), CGPoint(x: x1, y: y)] }
+            e.upsertLabel(id: "f1", anchorCG: CGPoint(x: 110, y: 40), text: "Yellow pill", colorHex: "#1C1C1E", fillHex: "#FFD60A", nowSec: t0)
+            e.upsertLabel(id: "f2", anchorCG: CGPoint(x: 290, y: 40), text: "Blue glass", fillHex: "#0A84FFB0", weight: .semibold, nowSec: t0)
+            e.upsertLabel(id: "f3", anchorCG: CGPoint(x: 470, y: 40), text: "Square corners", fillHex: "#FFFFFF", cornerRadius: 4, nowSec: t0)
+            e.upsertLabel(id: "f4", anchorCG: CGPoint(x: 660, y: 40), text: "Half opacity", baseOpacity: 0.5, style: .dark, nowSec: t0)
+            e.upsertLabel(id: "g1", anchorCG: CGPoint(x: 140, y: 110), text: "Georgia, 24", fontSize: 24, fontName: "Georgia", nowSec: t0)
+            e.upsertLabel(id: "g2", anchorCG: CGPoint(x: 400, y: 110), text: "Heavy 34", fontSize: 34, weight: .heavy, style: .plain, nowSec: t0)
+            e.upsertLabel(id: "g3", anchorCG: CGPoint(x: 640, y: 110), text: "Menlo", colorHex: "#34C759", fontSize: 16, fontName: "Menlo", style: .dark, nowSec: t0)
+            e.upsertStroke(id: "s1", kind: .polyline, pointsCG: line(180, 40, 240), style: InkStyle(colorHex: "#FF3B30", strokeWidth: 2), isFinalized: true, reduceMotion: true)
+            e.upsertStroke(id: "s2", kind: .polyline, pointsCG: line(180, 280, 480), style: InkStyle(colorHex: "#AF52DE", strokeWidth: 4, dash: .dashed), isFinalized: true, reduceMotion: true)
+            e.upsertStroke(id: "s3", kind: .polyline, pointsCG: line(180, 520, 740), style: InkStyle(colorHex: "#FFFFFF", strokeWidth: 5, dash: .dotted), isFinalized: true, reduceMotion: true)
+            e.upsertStroke(id: "s4", kind: .polyline, pointsCG: line(232, 40, 360), style: InkStyle(colorHex: "#0A84FF", strokeWidth: 36, opacity: 0.35), isFinalized: true, reduceMotion: true)
+            e.upsertStroke(id: "h1", kind: .polyline, pointsCG: line(232, 400, 560), style: InkStyle(colorHex: "#34C759", strokeWidth: 22, opacity: 0.45), isFinalized: true, highlighter: true, reduceMotion: true)
+            e.upsertStroke(id: "h2", kind: .polyline, pointsCG: line(232, 590, 740), style: InkStyle(colorHex: "#FF2D55", strokeWidth: 30, opacity: 0.3), isFinalized: true, highlighter: true, reduceMotion: true)
+            ctrl.stepRenderClock(nowSec: t0 + 2)
+            let snap = ctrl.renderSnapshot
+            let board = HStack(spacing: 0) {
+                ForEach([true, false], id: \.self) { light in
+                    ZStack { if light { lightWallpaper } else { wallpaper }; OverlayCanvasView(snapshot: snap) }
+                        .frame(width: 780, height: 270).clipped()
+                }
+            }
+            let url = dir.appendingPathComponent("label_properties.png")
+            try LiveSnapshotRenderer.renderPNG(board, size: CGSize(width: 1560, height: 270), to: url)
             urls.append(url)
         }
         // Transition: composer folds into the orb and the pill emerges.

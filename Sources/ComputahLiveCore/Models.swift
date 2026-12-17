@@ -316,20 +316,27 @@ public struct InkStyle: Equatable, Codable, Sendable {
     public var opacity: CGFloat
     public var smoothing: CGFloat
     public var speedMultiplier: CGFloat
+    public var dash: InkDash = .solid
 
     public init(
         colorHex: String = "#3B82F6",
         strokeWidth: CGFloat = 4.0,
         opacity: CGFloat = 0.94,
         smoothing: CGFloat = 0.42,
-        speedMultiplier: CGFloat = 1.0
+        speedMultiplier: CGFloat = 1.0,
+        dash: InkDash = .solid
     ) {
+        self.dash = dash
         self.colorHex = colorHex
         self.strokeWidth = strokeWidth
         self.opacity = opacity
         self.smoothing = smoothing
         self.speedMultiplier = speedMultiplier
     }
+}
+
+public enum InkDash: String, Codable, Sendable {
+    case solid, dashed, dotted
 }
 
 public struct CommandPayload: Equatable, Codable, Sendable {
@@ -340,12 +347,11 @@ public struct CommandPayload: Equatable, Codable, Sendable {
     public var fillHex: String?
     public var highlighter: Bool
     public var eraserRadius: CGFloat?
-    public var labelTextStyle: String?
     public var labelFontSize: CGFloat?
     public var labelFontName: String?
-    public var platterRect: CGRect?
-    public var platterTintHex: String?
-    public var platterCornerRadius: CGFloat?
+    public var labelWeight: LabelWeight? = nil
+    /// Corner radius of a label pill, panel or frost cut-out.
+    public var cornerRadius: CGFloat?
     public var text: String?
     public var hotkeyChord: String?
     public var labelText: String?
@@ -368,6 +374,8 @@ public struct CommandPayload: Equatable, Codable, Sendable {
     public var drawingID: String? = nil
     /// Drawing: the color the model asked for (nil keeps an edited label's color).
     public var requestedColorHex: String? = nil
+    /// Drawing: the opacity the model asked for (nil keeps an edited drawing's).
+    public var requestedOpacity: CGFloat? = nil
     public var labelStyle: LabelStyle? = nil
     public var requiresReview: Bool
     public var reviewSummary: String?
@@ -394,12 +402,9 @@ public struct CommandPayload: Equatable, Codable, Sendable {
         fillHex: String? = nil,
         highlighter: Bool = false,
         eraserRadius: CGFloat? = nil,
-        labelTextStyle: String? = nil,
         labelFontSize: CGFloat? = nil,
         labelFontName: String? = nil,
-        platterRect: CGRect? = nil,
-        platterTintHex: String? = nil,
-        platterCornerRadius: CGFloat? = nil,
+        cornerRadius: CGFloat? = nil,
         text: String? = nil,
         hotkeyChord: String? = nil,
         labelText: String? = nil,
@@ -424,12 +429,9 @@ public struct CommandPayload: Equatable, Codable, Sendable {
         self.fillHex = fillHex
         self.highlighter = highlighter
         self.eraserRadius = eraserRadius
-        self.labelTextStyle = labelTextStyle
         self.labelFontSize = labelFontSize
         self.labelFontName = labelFontName
-        self.platterRect = platterRect
-        self.platterTintHex = platterTintHex
-        self.platterCornerRadius = platterCornerRadius
+        self.cornerRadius = cornerRadius
         self.text = text
         self.hotkeyChord = hotkeyChord
         self.labelText = labelText

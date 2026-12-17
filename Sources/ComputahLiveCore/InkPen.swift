@@ -51,26 +51,28 @@ public enum PracticeSurfaces {
     public static func remove(_ windowNumber: Int) { lock.withLock { _ = numbers.remove(UInt32(windowNumber)) } }
 }
 
-/// Named text sizes for labels (font size; headline is emphasized).
-public enum LabelTextStyle: String, CaseIterable, Sendable {
-    case caption, body, headline, title, largeTitle
-
-    public var fontSize: CGFloat {
-        switch self {
-        case .caption: return 13
-        case .body: return 17
-        case .headline: return 17
-        case .title: return 22
-        case .largeTitle: return 30
-        }
-    }
-
-    public var emphasized: Bool { self == .headline || self == .title || self == .largeTitle }
-}
-
 /// How a label is drawn: light text with a dark halo, dark text with a light halo, or plain text.
 public enum LabelStyle: String, Codable, Sendable, CaseIterable {
     case light, dark, plain
+}
+
+public enum LabelWeight: String, Codable, Sendable {
+    case regular, medium, semibold, bold, heavy
+}
+
+/// What a label looks like, so an edit can animate from the old look to the new one.
+public struct LabelLook: Equatable, Sendable {
+    public var anchorCG: CGPoint
+    public var text: String
+    public var colorHex: String?
+    public var fillHex: String?
+    public var fontSize: CGFloat
+    public var weight: LabelWeight
+    public var fontName: String?
+    public var style: LabelStyle
+    public var baseOpacity: CGFloat
+    public var cornerRadius: CGFloat?
+    public var tetherAnchorCG: CGPoint?
 }
 
 public struct CalloutLabelState: Equatable, Identifiable, Sendable {
@@ -79,28 +81,30 @@ public struct CalloutLabelState: Equatable, Identifiable, Sendable {
     public var fullText: String
     public var revealedCharacters: Int
     public var createdAtSec: Double
+    /// 1 while shown; falls to 0 as the label is dismissed.
     public var opacity: CGFloat
     public var isCancelled: Bool
-    public var colorHex: String = "#FFFFFF"
+    /// Text colour; nil picks whichever reads best on the pill.
+    public var colorHex: String? = nil
+    /// Pill (or panel) colour; nil uses the style's own.
+    public var fillHex: String? = nil
     public var fontSize: CGFloat = 15
-    public var emphasized: Bool = false
-    /// Set for platter annotations: a glass panel behind the text, in desktop CG points.
+    public var weight: LabelWeight = .regular
+    /// The opacity the agent asked for, apart from the dismiss fade.
+    public var baseOpacity: CGFloat = 1
+    /// Set for panels: a glass panel behind the text, in desktop CG points.
     public var platterRect: CGRect? = nil
-    public var platterTintHex: String? = nil
-    /// Shown whole without the pen (Reduce Motion).
+    /// Shown whole at once (Reduce Motion).
     public var writtenInstantly: Bool = false
     /// Font family or PostScript name; nil uses the system font.
     public var fontName: String? = nil
-    /// Corner radius for platters; nil means fully rounded up to 22 pt.
-    public var platterCornerRadius: CGFloat? = nil
+    /// Corner radius of the pill or panel; nil means fully rounded (panels up to 22 pt).
+    public var cornerRadius: CGFloat? = nil
     public var style: LabelStyle = .light
-    /// Set when an edit changes the label's size, color, style or position, with the values before it,
-    /// so the change can animate from them.
+    /// Set when an edit changes how the label looks or where it sits, with the look before it.
     public var restyledAtSec: Double? = nil
-    public var previousFontSize: CGFloat? = nil
-    public var previousColorHex: String? = nil
-    public var previousAnchorCG: CGPoint? = nil
-    /// Exact target point the glass label tethers back to (nil when the label sits directly on its anchor).
+    public var previousLook: LabelLook? = nil
+    /// The point the label's connector line runs to; nil draws no line.
     public var tetherAnchorCG: CGPoint? = nil
     /// Owner helper id (nil = main agent) and identity accent color.
     public var ownerID: String? = nil
@@ -110,6 +114,51 @@ public struct CalloutLabelState: Equatable, Identifiable, Sendable {
         guard revealedCharacters > 0 else { return "" }
         if revealedCharacters >= fullText.count { return fullText }
         return String(fullText.prefix(revealedCharacters))
+    }
+
+    public var look: LabelLook {
+        get {
+            LabelLook(anchorCG: anchorCG, text: fullText, colorHex: colorHex, fillHex: fillHex, fontSize: fontSize,
+                      weight: weight, fontName: fontName, style: style, baseOpacity: baseOpacity,
+                      cornerRadius: cornerRadius, tetherAnchorCG: tetherAnchorCG)
+        }
+        set {
+            anchorCG = newValue.anchorCG; fullText = newValue.text; colorHex = newValue.colorHex; fillHex = newValue.fillHex
+            fontSize = newValue.fontSize; weight = newValue.weight; fontName = newValue.fontName; style = newValue.style
+            baseOpacity = newValue.baseOpacity; cornerRadius = newValue.cornerRadius; tetherAnchorCG = newValue.tetherAnchorCG
+        }
+    }
+}
+
+/// Colours as the agent writes them: #RGB, #RGBA, #RRGGBB, #RRGGBBAA (with or without #) or a
+/// common name, normalised to upper-case "#RRGGBB" or "#RRGGBBAA".
+public enum InkColor {
+    /// The system palette, so "red" looks like the red used everywhere else on the Mac.
+    public static let named: [String: String] = [
+        "red": "#FF3B30", "orange": "#FF9500", "yellow": "#FFD60A", "green": "#34C759", "mint": "#00C7BE",
+        "teal": "#30B0C7", "cyan": "#32ADE6", "blue": "#007AFF", "indigo": "#5856D6", "purple": "#AF52DE",
+        "pink": "#FF2D55", "magenta": "#FF00FF", "brown": "#A2845E", "white": "#FFFFFF", "black": "#000000",
+        "gray": "#8E8E93", "grey": "#8E8E93", "clear": "#00000000", "transparent": "#00000000"
+    ]
+
+    public static func normalize(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let hex = named[s] { return hex }
+        var digits = s.hasPrefix("#") ? String(s.dropFirst()) : s
+        guard !digits.isEmpty, digits.allSatisfy(\.isHexDigit) else { return nil }
+        if digits.count == 3 || digits.count == 4 { digits = digits.map { "\($0)\($0)" }.joined() }
+        guard digits.count == 6 || digits.count == 8 else { return nil }
+        return "#" + digits.uppercased()
+    }
+
+    /// Red, green, blue and alpha, each 0...1.
+    public static func rgba(_ hex: String) -> (r: Double, g: Double, b: Double, a: Double)? {
+        guard let n = normalize(hex), let v = UInt64(n.dropFirst(), radix: 16) else { return nil }
+        let hasAlpha = n.count == 9
+        let rgb = hasAlpha ? v >> 8 : v
+        return (Double((rgb >> 16) & 0xFF) / 255, Double((rgb >> 8) & 0xFF) / 255, Double(rgb & 0xFF) / 255,
+                hasAlpha ? Double(v & 0xFF) / 255 : 1)
     }
 }
 

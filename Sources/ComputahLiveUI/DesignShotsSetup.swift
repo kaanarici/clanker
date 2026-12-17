@@ -86,7 +86,7 @@ extension LiveDesignShots {
             let e = ctrl.overlayEngine
             e.upsertStroke(id: "panel", kind: .rect, pointsCG: [CGPoint(x: 30, y: 30), CGPoint(x: 250, y: 170)],
                            style: InkStyle(colorHex: "#3A3A3C", strokeWidth: 2), isFinalized: true, fillHex: "#3A3A3CE6", reduceMotion: true)
-            e.upsertLabel(id: "pl", anchorCG: CGPoint(x: 140, y: 100), text: "Score 2048", colorHex: "#FFFFFF", fontSize: 22, emphasized: true, style: .plain, reduceMotion: true)
+            e.upsertLabel(id: "pl", anchorCG: CGPoint(x: 140, y: 100), text: "Score 2048", colorHex: "#FFFFFF", fontSize: 22, weight: .semibold, style: .plain, reduceMotion: true)
             e.upsertStroke(id: "dot", kind: .circle, pointsCG: [CGPoint(x: 290, y: 70), CGPoint(x: 350, y: 130)],
                            style: InkStyle(colorHex: "#FF3B30", strokeWidth: 3), isFinalized: true, fillHex: "#FF3B30", reduceMotion: true)
             for (i, h) in [CGFloat(60), 110, 85, 140].enumerated() {
@@ -117,19 +117,17 @@ extension LiveDesignShots {
             let wobble = line(CGPoint(x: 68, y: 52), CGPoint(x: 270, y: 47)).enumerated().map { i, p in
                 CGPoint(x: p.x, y: p.y + CGFloat(sin(Double(i) * 1.7)) * 4) }
             e.upsertStroke(id: "hl", kind: .polyline, pointsCG: wobble,
-                           style: InkStyle(colorHex: "#FFD60A", strokeWidth: 5), isFinalized: true, highlighter: true, reduceMotion: true)
+                           style: InkStyle(colorHex: "#FFD60A", strokeWidth: 18, opacity: 0.45), isFinalized: true, highlighter: true, reduceMotion: true)
             e.upsertStroke(id: "box", kind: .rect, pointsCG: [CGPoint(x: 330, y: 24), CGPoint(x: 470, y: 84)],
                            style: InkStyle(colorHex: "#0A84FF", strokeWidth: 3), isFinalized: true, fillHex: "#0A84FF33", reduceMotion: true)
             e.upsertStroke(id: "dot", kind: .circle, pointsCG: [CGPoint(x: 510, y: 24), CGPoint(x: 570, y: 84)],
                            style: InkStyle(colorHex: "#FF453A", strokeWidth: 3), isFinalized: true, fillHex: "#FF453A55", reduceMotion: true)
-            e.upsertLabel(id: "cap", anchorCG: CGPoint(x: 90, y: 140), text: "Caption", fontSize: LabelTextStyle.caption.fontSize, reduceMotion: true)
-            e.upsertLabel(id: "title", anchorCG: CGPoint(x: 240, y: 140), text: "Title", fontSize: LabelTextStyle.title.fontSize,
-                          emphasized: LabelTextStyle.title.emphasized, reduceMotion: true)
-            e.upsertLabel(id: "big", anchorCG: CGPoint(x: 420, y: 140), text: "Big", fontSize: LabelTextStyle.largeTitle.fontSize,
-                          emphasized: true, reduceMotion: true)
+            e.upsertLabel(id: "cap", anchorCG: CGPoint(x: 90, y: 140), text: "Caption", fontSize: 13, reduceMotion: true)
+            e.upsertLabel(id: "title", anchorCG: CGPoint(x: 240, y: 140), text: "Title", fontSize: 22, weight: .semibold, reduceMotion: true)
+            e.upsertLabel(id: "big", anchorCG: CGPoint(x: 420, y: 140), text: "Big", fontSize: 30, weight: .bold, reduceMotion: true)
             e.upsertLabel(id: "serif", anchorCG: CGPoint(x: 150, y: 220), text: "Set in Georgia", fontSize: 18, fontName: "Georgia", reduceMotion: true)
-            e.upsertLabel(id: "plat", anchorCG: CGPoint(x: 420, y: 220), text: "Open the Layers panel and drag the sky layer below the branch", fontSize: 15, emphasized: true,
-                          platterRect: CGRect(x: 330, y: 196, width: 180, height: 48), platterCornerRadius: 8, reduceMotion: true)
+            e.upsertLabel(id: "plat", anchorCG: CGPoint(x: 420, y: 220), text: "Open the Layers panel and drag the sky layer below the branch", fontSize: 15, weight: .semibold,
+                          platterRect: CGRect(x: 330, y: 196, width: 180, height: 48), cornerRadius: 8, reduceMotion: true)
             e.upsertStroke(id: "erased", kind: .polyline, pointsCG: line(CGPoint(x: 40, y: 290), CGPoint(x: 560, y: 290)),
                            style: InkStyle(colorHex: "#FFFFFF", strokeWidth: 4), isFinalized: true, reduceMotion: true)
             e.erase(alongCG: [CGPoint(x: 300, y: 290)], radius: 40)

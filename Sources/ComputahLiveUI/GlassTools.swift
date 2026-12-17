@@ -36,7 +36,7 @@ struct FrostSpotlightLayer: View {
             let displayRect = CGRect(origin: stageOriginCG, size: size)
             let visible = frosts.filter { displayRect.intersects($0.targetRectCG) }
             if !visible.isEmpty {
-                let holes = visible.map { f -> (rect: CGRect, radius: CGFloat, progress: Double, color: AgentColor, fogs: Bool) in
+                let holes = visible.map { f -> (rect: CGRect, radius: CGFloat, progress: Double, color: Color, fogs: Bool) in
                     let e = f.irisProgress(at: timestampSec, reduceMotion: reduceMotion)
                     let local = CGRect(
                         x: f.targetRectCG.minX - stageOriginCG.x,
@@ -55,8 +55,8 @@ struct FrostSpotlightLayer: View {
                         height: max(8, full.height + (target.height - full.height) * e)
                     )
                     // Concentric with the target: a pill stays a pill, a panel gets a soft corner.
-                    let radius = min(hole.height / 2, hole.width / 2, 24) * CGFloat(0.4 + 0.6 * e)
-                    return (hole, radius, e, f.accentColor, fogs)
+                    let radius = min(hole.height / 2, hole.width / 2, f.cornerRadius ?? 24) * CGFloat(0.4 + 0.6 * e)
+                    return (hole, radius, e, f.colorHex.map { LiveVisualTokens.color(fromHex: $0) } ?? f.accentColor.swiftUIColor, fogs)
                 }
                 let fogHoles = holes.filter(\.fogs)
                 let maxE = fogHoles.map(\.progress).max() ?? 0
@@ -92,7 +92,7 @@ struct FrostSpotlightLayer: View {
                     // Glass rim around each clear aperture: one even accent line with a specular top
                     // hairline, a soft accent bloom, and a faint dark hairline so it reads on white apps.
                     ForEach(Array(holes.enumerated()), id: \.offset) { _, h in
-                        let accent = h.color.swiftUIColor
+                        let accent = h.color
                         let shape = RoundedRectangle(cornerRadius: h.radius, style: .continuous)
                         ZStack {
                             shape.stroke(.black.opacity(dark ? 0.35 : 0.08), lineWidth: 2.5)

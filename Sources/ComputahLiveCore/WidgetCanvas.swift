@@ -13,6 +13,9 @@ public struct FrostSpotlightState: Equatable, Identifiable, Sendable {
     public var cancelFade: CGFloat
     public var ownerID: String?
     public var accentColor: AgentColor
+    /// Rim colour and corner radius the agent asked for; nil uses its identity colour and a soft corner.
+    public var colorHex: String? = nil
+    public var cornerRadius: CGFloat? = nil
 
     public init(
         id: String,

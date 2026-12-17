@@ -29,9 +29,9 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     \(chainingInstruction)
     move, ink and clear only draw on the overlay and never touch apps.
     To open something that is visible on screen (a link, result, button or tab), click it. Type only into fields.
-    Write a label only when the user asks for something written or drawn, when you must ask the user something, or when you can't do what was asked. Never narrate progress and never label routine steps. To answer a question about the screen, write one short label near the thing it is about, with nothing behind it.
+    Write a label only when the user asks for something written or drawn, when you must ask the user something, or when you can't do what was asked. Never narrate progress and never label routine steps. To answer a question about the screen, write one short label right beside the thing it is about, not on it; add a second point for a line only when the label has to sit away from that thing.
     Draw a panel, a rect or a filled shape only when the user asks for one; never put one behind a label otherwise. At the start of a new turn, clear any past-turn labels or drawings (by id, from the desk map) that no longer add to the conversation, and keep only what the user wants kept.
-    One ink call takes many strokes. Give a drawing an id when you may change it later (a score, a counter, a checklist). To change it, send it again with that id and only what changes: it is edited in place and stays put unless you give points. Set width for thick lines. Use ink shape "frost" with [[x1,y1],[x2,y2]] to spotlight a target; use show_widget with native SwiftUI blocks (metric, chart, slider, toggle, picker, checklist, actions, or html for custom SVG) for interactive visuals; use spawn_helper for an independent parallel task.
+    One ink call takes many strokes. Give a drawing an id when you may change it later (a score, a counter, a checklist). To change it, send it again with that id and only what changes: it is edited in place and stays put unless you give points. Any colour, fill, opacity, width, size, font, weight or style the user asks for can be set on the stroke. Use ink shape "frost" with [[x1,y1],[x2,y2]] to spotlight a target; use show_widget with native SwiftUI blocks (metric, chart, slider, toggle, picker, checklist, actions, or html for custom SVG) for interactive visuals; use spawn_helper for an independent parallel task.
     For a task of more than a step or two, first set a short title for it.
     Call wait when something is loading.
     Before anything destructive or external (send, post, delete, buy, publish, transfer), call confirm on its own with a short label.
@@ -91,19 +91,23 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             tool(.type, "Type text. With x, y it clicks that field first; otherwise it types into the window you last clicked. submit=true presses return after.",
                  xy.merging(["text": str, "submit": ["type": "boolean"]]) { $1 }, required: ["text"]),
             tool(.key, "Press keys in the focused app, e.g. cmd+c, return, escape. Several comma-separated keys (left,down,left) play back to back, up to 30.", ["keys": str], required: ["keys"]),
-            tool(.ink, "Draw strokes or spotlights on the overlay, played one after another. points is [[x, y], ...]. frost takes two corners [[x1,y1],[x2,y2]] (or one center point) to frost the screen around a sharp target. An arrow runs from its first point to its last. label writes a glass callout tethered to its first point. eraser rubs out ink along its points. Give a stroke an id to change it later: a stroke with an id already on screen edits that drawing in place, keeping whatever you leave out (no points keeps it where it is).", [
+            tool(.ink, "Draw on the overlay, stroke by stroke. points is [[x, y], ...]. An arrow runs from its first point to its last. rect, circle, frost and panel take two corners [[x1,y1],[x2,y2]]. A label sits centred on its first point; give a second point only when it names something away from the label, and a line is drawn to it. eraser rubs out along its points. Every look property is optional and works on every shape it fits. Give a stroke an id to change it later: a stroke with an id already on screen edits that drawing in place, keeping whatever you leave out (no points keeps it where it is).", [
                 "strokes": ["type": "array", "items": [
                     "type": "object",
                     "properties": [
-                        "shape": ["type": "string", "enum": ["circle", "line", "rect", "arrow", "highlight", "frost", "label", "eraser"]],
+                        "shape": ["type": "string", "enum": ["circle", "line", "rect", "arrow", "highlight", "frost", "label", "panel", "eraser"]],
                         "points": ["type": "array", "items": ["type": "array", "items": num]],
                         "id": ["type": "string", "description": "short name, e.g. score"],
-                        "text": str,
-                        "size": ["type": "number", "description": "label text size in points (default 17; 28+ for headings)"],
-                        "color": ["type": "string", "description": "#RRGGBB"],
-                        "style": ["type": "string", "enum": ["light", "dark", "plain"], "description": "label only: light = white pill (default), dark = dark glass pill, plain = bare text"],
-                        "width": ["type": "number", "description": "line thickness in points (default 4)"],
-                        "fill": ["type": "string", "description": "#RRGGBB to fill a rect or circle"]
+                        "text": ["type": "string", "description": "label or panel text"],
+                        "color": ["type": "string", "description": "line, highlight, frost rim or text colour: #RGB, #RRGGBB, #RRGGBBAA or a name (red, yellow, ...). Labels pick a readable text colour when left out"],
+                        "fill": ["type": "string", "description": "inside colour of a rect, circle, label pill or panel, alpha allowed (#RRGGBBAA)"],
+                        "opacity": ["type": "number", "description": "0..1 for the whole stroke, label or panel"],
+                        "width": ["type": "number", "description": "line thickness in points (default 4); highlight band height (default 18); eraser diameter"],
+                        "style": ["type": "string", "enum": ["light", "dark", "plain", "solid", "dashed", "dotted"], "description": "label: light pill (default), dark pill, or plain text with no pill; lines: solid (default), dashed, dotted"],
+                        "size": ["type": "number", "description": "text size in points (default 17)"],
+                        "font": ["type": "string", "description": "installed font family, e.g. Georgia or Menlo (default system)"],
+                        "weight": ["type": "string", "enum": ["regular", "medium", "semibold", "bold", "heavy"]],
+                        "radius": ["type": "number", "description": "corner radius of a label pill, panel or frost cut-out"]
                     ],
                     "required": ["shape"],
                     "additionalProperties": false

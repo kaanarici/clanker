@@ -49,18 +49,8 @@ public enum LiveVisualTokens {
     }
 
     public static func color(fromHex hex: String, opacity: Double = 1.0) -> Color {
-        let cleaned = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-        var value: UInt64 = 0
-        guard Scanner(string: cleaned).scanHexInt64(&value), cleaned.count == 6 || cleaned.count == 8 else {
-            return accent.opacity(opacity)
-        }
-        // "#RRGGBBAA" carries its own alpha.
-        let alpha = cleaned.count == 8 ? Double(value & 0xFF) / 255.0 : 1.0
-        let rgb = cleaned.count == 8 ? value >> 8 : value
-        let r = Double((rgb >> 16) & 0xFF) / 255.0
-        let g = Double((rgb >> 8) & 0xFF) / 255.0
-        let b = Double(rgb & 0xFF) / 255.0
-        return Color(red: r, green: g, blue: b).opacity(opacity * alpha)
+        guard let c = InkColor.rgba(hex) else { return accent.opacity(opacity) }
+        return Color(red: c.r, green: c.g, blue: c.b).opacity(opacity * c.a)
     }
 }
 

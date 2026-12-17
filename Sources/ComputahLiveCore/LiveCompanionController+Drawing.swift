@@ -57,7 +57,9 @@ extension LiveCompanionController {
             let display = cachedDisplays.first { $0.bounds.cgRect.contains(item.centerCG) }
             let place = display.map { names[$0.displayID] ?? "Display \($0.displayID)" } ?? "off screen"
             let text = item.text.map { " \"\($0.prefix(40))\"" } ?? ""
-            let look = overlayEngine.label(id: item.id).map { " \(Int($0.fontSize))pt \($0.colorHex) \($0.style.rawValue)" } ?? ""
+            let look = overlayEngine.label(id: item.id).map { l in
+                " \(Int(l.fontSize))pt \(l.colorHex ?? "auto")\(l.fillHex.map { " on \($0)" } ?? "") \(l.style.rawValue)\(l.tetherAnchorCG == nil ? "" : " pointing")"
+            } ?? ""
             return "  \(alias(for: item.id)) \(item.kind)\(text)\(look) on \(place)"
         }
         return (["Drawings:"] + lines + widgetLines).joined(separator: "\n")
@@ -174,7 +176,7 @@ extension LiveCompanionController {
                 return nil
             }()
             if let rect {
-                overlayEngine.upsertFrost(id: id, targetRectCG: rect)
+                overlayEngine.upsertFrost(id: id, targetRectCG: rect, colorHex: cmd.payload.requestedColorHex, cornerRadius: cmd.payload.cornerRadius)
             }
         case .eraseInk:
             if !mappedCG.isEmpty {
@@ -185,8 +187,10 @@ extension LiveCompanionController {
             let points = mappedCG.isEmpty ? existing?.rawControlPoints ?? [] : mappedCG
             if !points.isEmpty {
                 var style = cmd.inkStyle
-                if let existing, cmd.payload.requestedColorHex?.isEmpty != false {
-                    style.colorHex = existing.style.colorHex
+                // An edit by id keeps the look it doesn't mention.
+                if let existing {
+                    if cmd.payload.requestedColorHex == nil { style.colorHex = existing.style.colorHex }
+                    if cmd.payload.requestedOpacity == nil { style.opacity = existing.style.opacity }
                 }
                 cursorActionRevision &+= 1
                 overlayEngine.upsertStroke(
@@ -201,43 +205,30 @@ extension LiveCompanionController {
                 )
             }
         case .label, .platter:
-            // A platter is a glass panel spanning an explicit rect or two corner points.
-            let platter: CGRect? = {
-                if let r = cmd.payload.platterRect {
-                    return cmd.payload.normalizedCoordinates ? transform.normalizedRectToCGDesktop(r).standardized : r
-                }
-                guard cmd.kind == .platter, mappedCG.count >= 2 else { return nil }
-                return CGRect(spanning: mappedCG[0], mappedCG[1])
-            }()
-            // Editing a label by id keeps what the edit leaves out, and moves it only when points are given.
-            let existing = cmd.kind == .label && cmd.payload.drawingID != nil ? overlayEngine.label(id: id) : nil
+            // A panel is a glass rect spanning two corner points; a label sits on its first point
+            // and, given a second, draws a line to it.
+            let panel = cmd.kind == .platter && mappedCG.count >= 2 ? CGRect(spanning: mappedCG[0], mappedCG[1]) : nil
+            // Editing by id keeps what the edit leaves out, and moves it only when points are given.
+            let existing = cmd.payload.drawingID != nil ? overlayEngine.label(id: id) : nil
             let text = cmd.labelText ?? existing?.fullText ?? ""
-            guard let anchor = platter.map({ CGPoint(x: $0.midX, y: $0.midY) }) ?? existing?.anchorCG ?? mappedCG.first,
-                  !text.isEmpty || platter != nil else { break }
-            let textStyle = cmd.payload.labelTextStyle.flatMap { raw -> LabelTextStyle? in
-                let norm = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                if ["large_title", "largetitle"].contains(norm.lowercased()) { return .largeTitle }
-                return LabelTextStyle(rawValue: norm) ?? LabelTextStyle(rawValue: norm.lowercased())
-            }
-            let isPlatterKind = cmd.kind == .platter
-            let color = existing.map { cmd.payload.requestedColorHex ?? $0.colorHex }
-                ?? (platter != nil && cmd.payload.platterTintHex == nil && isPlatterKind ? "#FFFFFF" : (cmd.payload.inkStyle?.colorHex ?? "#FFFFFF"))
+            guard let anchor = panel.map({ CGPoint(x: $0.midX, y: $0.midY) }) ?? existing?.anchorCG ?? mappedCG.first,
+                  !text.isEmpty || panel != nil else { break }
+            let p = cmd.payload
             overlayEngine.upsertLabel(
                 id: id,
                 anchorCG: anchor,
                 text: text,
-                colorHex: color,
-                fontSize: cmd.payload.labelFontSize ?? textStyle?.fontSize ?? existing?.fontSize ?? (platter != nil ? 15 : 17),
-                emphasized: textStyle?.emphasized ?? (platter != nil),
-                platterRect: platter,
-                platterTintHex: cmd.payload.platterTintHex ?? (isPlatterKind ? cmd.payload.inkStyle?.colorHex : nil),
-                fontName: cmd.payload.labelFontName,
-                platterCornerRadius: cmd.payload.platterCornerRadius,
-                style: cmd.payload.labelStyle,
-                moveTo: existing != nil ? mappedCG.first : nil,
-                // Only attach a curved pointer tether for short element callouts; longer conversational
-                // answers float cleanly as a glass pill without a line pointing at empty space.
-                tetherAnchorCG: (platter == nil && cmd.payload.labelStyle != .plain && text.count <= 36) ? mappedCG.first : nil,
+                colorHex: p.requestedColorHex ?? existing?.colorHex,
+                fillHex: p.fillHex ?? existing?.fillHex,
+                fontSize: p.labelFontSize ?? existing?.fontSize ?? (panel != nil ? 15 : 17),
+                weight: p.labelWeight ?? existing?.weight ?? (panel != nil ? .semibold : .regular),
+                baseOpacity: p.requestedOpacity ?? existing?.baseOpacity ?? 1,
+                platterRect: panel ?? existing?.platterRect,
+                fontName: p.labelFontName ?? existing?.fontName,
+                cornerRadius: p.cornerRadius ?? existing?.cornerRadius,
+                style: p.labelStyle,
+                moveTo: existing != nil && panel == nil ? mappedCG.first : nil,
+                tetherAnchorCG: panel == nil && mappedCG.count >= 2 ? mappedCG[1] : nil,
                 reduceMotion: reduceMotion
             )
         case .move, .click, .doubleClick, .rightClick, .text:

@@ -1314,6 +1314,99 @@ final class LiveBehaviorTests: XCTestCase {
         await ctrl.stopLiveSession()
     }
 
+    // MARK: - Connector line and drawing properties
+
+    /// A label sits on its own point with no line. The line appears only when a second point names
+    /// a target away from the label.
+    @MainActor
+    func testALabelDrawsItsConnectorOnlyToASeparateTarget() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.submitOrSteerPrompt("Label it")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        let label = { (id: String) in ctrl.renderSnapshot.labels.first { $0.id == id && !$0.isCancelled } }
+
+        await draw(ctrl, adapter, "l1", "ink", ["strokes": [["shape": "label", "id": "here", "text": "Save", "points": [[0.3, 0.3]]]]])
+        XCTAssertNil(try XCTUnwrap(label("named-here")).tetherAnchorCG, "one point: no line")
+
+        await draw(ctrl, adapter, "l2", "ink", ["strokes": [["shape": "label", "id": "there", "text": "Export from here",
+                                                           "points": [[0.6, 0.2], [0.8, 0.7]]]]])
+        let pointed = try XCTUnwrap(label("named-there"))
+        let target = try XCTUnwrap(pointed.tetherAnchorCG, "a second point is the target")
+        XCTAssertGreaterThan(target.y - pointed.anchorCG.y, 100, "the label sits on the first point, the line runs to the second")
+
+        // Moving it with one point drops the line.
+        await draw(ctrl, adapter, "l3", "ink", ["strokes": [["shape": "label", "id": "there", "points": [[0.5, 0.5]]]]])
+        XCTAssertNil(try XCTUnwrap(label("named-there")).tetherAnchorCG)
+        await ctrl.stopLiveSession()
+    }
+
+    /// The highlighter takes the colour and opacity it is given, in any common spelling, and is a
+    /// marker yellow when none is given.
+    @MainActor
+    func testAHighlightTakesItsColourAndOpacity() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.submitOrSteerPrompt("Highlight it")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        let stroke = { (id: String) in ctrl.renderSnapshot.strokes.first { $0.id == id } }
+
+        await draw(ctrl, adapter, "h1", "ink", ["strokes": [
+            ["shape": "highlight", "id": "a", "points": [[0.1, 0.3], [0.5, 0.3]], "color": "#34C759", "opacity": 0.3],
+            ["shape": "highlight", "id": "b", "points": [[0.1, 0.4], [0.5, 0.4]], "color": "pink"],
+            ["shape": "highlight", "id": "c", "points": [[0.1, 0.5], [0.5, 0.5]], "color": "#f0a"],
+            ["shape": "highlight", "id": "d", "points": [[0.1, 0.6], [0.5, 0.6]]]
+        ]])
+        let a = try XCTUnwrap(stroke("named-a"))
+        XCTAssertTrue(a.highlighter)
+        XCTAssertEqual(a.style.colorHex, "#34C759")
+        XCTAssertEqual(a.style.opacity, 0.3, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(stroke("named-b")).style.colorHex, "#FF2D55")
+        XCTAssertEqual(try XCTUnwrap(stroke("named-c")).style.colorHex, "#FF00AA")
+        XCTAssertEqual(try XCTUnwrap(stroke("named-d")).style.colorHex, "#FFD60A", "a highlighter is yellow by default")
+        await ctrl.stopLiveSession()
+    }
+
+    /// Every visual property in the ink schema reaches what is drawn.
+    @MainActor
+    func testEveryInkPropertyReachesTheDrawing() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.submitOrSteerPrompt("Draw")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        await draw(ctrl, adapter, "p1", "ink", ["strokes": [
+            ["shape": "line", "id": "l", "points": [[0.1, 0.1], [0.4, 0.1]], "color": "red", "width": 90, "opacity": 0.5, "style": "dashed"],
+            ["shape": "label", "id": "t", "points": [[0.5, 0.5]], "text": "Hi", "color": "#111111", "fill": "#FFD60ACC",
+             "size": 200, "opacity": 0.8, "font": "Georgia", "weight": "bold", "radius": 6],
+            ["shape": "panel", "id": "p", "points": [[0.6, 0.6], [0.9, 0.8]], "text": "Panel", "color": "#000000", "fill": "#FFFFFF"],
+            ["shape": "frost", "id": "f", "points": [[0.1, 0.7], [0.3, 0.8]], "color": "green", "radius": 4],
+            ["shape": "eraser", "points": [[0.1, 0.1]], "width": 200]
+        ]])
+        let snap = ctrl.renderSnapshot
+        let line = try XCTUnwrap(snap.strokes.first { $0.id == "named-l" })
+        XCTAssertEqual(line.style.colorHex, InkColor.named["red"])
+        XCTAssertEqual(line.style.strokeWidth, 90, "no hidden width cap")
+        XCTAssertEqual(line.style.opacity, 0.5, accuracy: 0.001)
+        XCTAssertEqual(line.style.dash, .dashed)
+        let t = try XCTUnwrap(snap.labels.first { $0.id == "named-t" })
+        XCTAssertEqual(t.colorHex, "#111111")
+        XCTAssertEqual(t.fillHex, "#FFD60ACC")
+        XCTAssertEqual(t.fontSize, 200, "no hidden size cap")
+        XCTAssertEqual(t.baseOpacity, 0.8, accuracy: 0.001)
+        XCTAssertEqual(t.fontName, "Georgia")
+        XCTAssertEqual(t.weight, .bold)
+        XCTAssertEqual(t.cornerRadius, 6)
+        let p = try XCTUnwrap(snap.labels.first { $0.id == "named-p" })
+        XCTAssertNotNil(p.platterRect)
+        XCTAssertEqual(p.colorHex, "#000000")
+        XCTAssertEqual(p.fillHex, "#FFFFFF")
+        let f = try XCTUnwrap(snap.frosts.first { $0.id == "named-f" })
+        XCTAssertEqual(f.colorHex, InkColor.named["green"])
+        XCTAssertEqual(f.cornerRadius, 4)
+        XCTAssertFalse(line.erasedSamples.isEmpty, "a 200 pt eraser reaches the line's start")
+        await ctrl.stopLiveSession()
+    }
+
     // MARK: - Labels edited in place, fills, key runs, status title
 
     @MainActor
@@ -1346,14 +1439,14 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertEqual(l.style, .dark)
         XCTAssertEqual(l.fullText, "Hello 1")
         XCTAssertEqual(l.colorHex, "#FF3B30", "color kept")
-        XCTAssertEqual(l.previousFontSize, first.fontSize)
+        XCTAssertEqual(l.previousLook?.fontSize, first.fontSize)
         XCTAssertNotNil(l.restyledAtSec)
 
         // Moving it needs points.
         await draw(ctrl, adapter, "w4", "ink", ["strokes": [["shape": "label", "id": "greeting", "points": [[0.6, 0.6]]]]])
         l = try XCTUnwrap(labels().first)
         XCTAssertNotEqual(l.anchorCG, first.anchorCG)
-        XCTAssertEqual(l.previousAnchorCG, first.anchorCG)
+        XCTAssertEqual(l.previousLook?.anchorCG, first.anchorCG)
 
         // The desk map names it, with its text and look.
         let screen = try await ctrl.observeScreen()

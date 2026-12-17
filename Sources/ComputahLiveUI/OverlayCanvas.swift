@@ -67,14 +67,12 @@ public struct OverlayCanvasView: View {
             ZStack(alignment: .topLeading) {
                 ForEach(snapshot.labels.filter { $0.platterRect != nil }) { label in
                     let r = label.platterRect!
-                    RoundedRectangle(cornerRadius: label.platterCornerRadius ?? min(22, r.height / 2), style: .continuous)
+                    let shape = RoundedRectangle(cornerRadius: label.cornerRadius ?? min(22, r.height / 2), style: .continuous)
+                    shape
                         .fill(.clear)
                         .frame(width: r.width, height: r.height)
-                        .liveGlass(
-                            RoundedRectangle(cornerRadius: label.platterCornerRadius ?? min(22, r.height / 2), style: .continuous),
-                            tint: label.platterTintHex.map { LiveVisualTokens.color(fromHex: $0, opacity: 0.35) }
-                        )
-                        .opacity(Double(label.opacity))
+                        .liveGlass(shape, tint: label.fillHex.map { LiveVisualTokens.color(fromHex: $0) })
+                        .opacity(Double(label.opacity * label.baseOpacity))
                         .position(x: r.midX - stageOriginCG.x, y: r.midY - stageOriginCG.y)
                 }
             }
@@ -150,7 +148,7 @@ public struct OverlayCanvasView: View {
     private func drawHighlighter(_ stroke: RenderedInkStroke, in context: inout GraphicsContext) {
         let pieces = runs(stroke)
         guard !pieces.isEmpty else { return }
-        let height = max(18, stroke.style.strokeWidth * 3.5)
+        let height = stroke.style.strokeWidth
         var bands = Path()
         for pts in pieces {
             guard let band = Self.highlightBand(pts, height: height) else { continue }
@@ -158,7 +156,7 @@ public struct OverlayCanvasView: View {
         }
         context.drawLayer { marker in
             marker.blendMode = .multiply
-            marker.opacity = 0.55 * Double(stroke.cancelFade)
+            marker.opacity = Double(min(1, max(0, stroke.style.opacity)) * stroke.cancelFade)
             marker.fill(bands, with: .color(LiveVisualTokens.color(fromHex: stroke.style.colorHex)))
         }
     }
@@ -249,7 +247,12 @@ public struct OverlayCanvasView: View {
         guard !runs.isEmpty else { return }
         let color = LiveVisualTokens.color(fromHex: stroke.style.colorHex)
         let width = stroke.style.strokeWidth
-        let style = StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)
+        let dash: [CGFloat] = switch stroke.style.dash {
+        case .solid: []
+        case .dashed: [width * 3, width * 2.2]
+        case .dotted: [0.001, width * 2]
+        }
+        let style = StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: dash)
         var path = Path()
         // A finished closed shape joins back to its start, so its outline has no open corner.
         let closed: Set<InkPrimitiveKind> = [.circle, .rect, .box, .fill]
@@ -263,7 +266,7 @@ public struct OverlayCanvasView: View {
         }
         let light = LabelInk.isLight(stroke.style.colorHex)
         context.drawLayer { ink in
-            ink.opacity = Double(stroke.style.opacity > 0 ? min(1, stroke.style.opacity) : 1) * Double(stroke.cancelFade)
+            ink.opacity = Double(min(1, max(0, stroke.style.opacity)) * stroke.cancelFade)
             if light { ink.addFilter(.shadow(color: .black.opacity(0.2), radius: 1.5, x: 0, y: 0.5)) }
             ink.stroke(path, with: .color(color), style: style)
         }
@@ -300,32 +303,33 @@ public struct OverlayCanvasView: View {
         for label in snapshot.labels where label.platterRect != nil { drawPlatterText(label, in: &context) }
     }
 
-    /// Text on a glass platter stays inside it: wrapped to the platter's width with padding, and
+    /// Text on a glass panel stays inside it: wrapped to the panel's width with padding, and
     /// shrunk (down to 11 pt) until it fits the height.
     private func drawPlatterText(_ label: CalloutLabelState, in context: inout GraphicsContext) {
         guard !label.visibleText.isEmpty, let rectCG = label.platterRect else { return }
         let origin = localPoint(fromCG: rectCG.origin)
         let box = CGRect(origin: origin, size: rectCG.size).insetBy(dx: 14, dy: 8)
         guard box.width > 10, box.height > 6 else { return }
-        var size = label.fontSize
-        var resolved = context.resolve(Text(label.visibleText)
-            .font(.system(size: size, weight: label.emphasized ? .semibold : .medium)).foregroundColor(.white))
+        var sized = label
+        let ink = label.colorHex.map { LiveVisualTokens.color(fromHex: $0) } ?? .white
+        func resolve() -> GraphicsContext.ResolvedText {
+            context.resolve(Text(label.visibleText).font(LabelPen.font(sized)).foregroundColor(ink))
+        }
+        var resolved = resolve()
         var measured = resolved.measure(in: CGSize(width: box.width, height: .greatestFiniteMagnitude))
-        while measured.height > box.height, size > 11 {
-            size -= 1
-            resolved = context.resolve(Text(label.visibleText)
-                .font(.system(size: size, weight: label.emphasized ? .semibold : .medium)).foregroundColor(.white))
+        while measured.height > box.height, sized.fontSize > 11 {
+            sized.fontSize -= 1
+            resolved = resolve()
             measured = resolved.measure(in: CGSize(width: box.width, height: .greatestFiniteMagnitude))
         }
         let textRect = CGRect(x: box.midX - measured.width / 2, y: box.midY - min(measured.height, box.height) / 2,
                               width: measured.width, height: min(measured.height, box.height))
         context.drawLayer { layer in
-            layer.opacity = Double(label.opacity)
+            layer.opacity = Double(label.opacity * label.baseOpacity)
             layer.clip(to: Path(box.insetBy(dx: -4, dy: -2)))
             layer.draw(resolved, in: textRect)
         }
     }
-
 
     private func drawCursor(in context: inout GraphicsContext) {
         guard cursorOpacity > 0.001 else { return }

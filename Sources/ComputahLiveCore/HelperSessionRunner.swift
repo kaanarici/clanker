@@ -181,21 +181,28 @@ internal final class HelperSessionRunner {
                 return nil
             }()
             if let rect {
-                controller.overlayEngine.upsertFrost(id: itemID, targetRectCG: rect, ownerID: id, accentColor: color)
+                controller.overlayEngine.upsertFrost(id: itemID, targetRectCG: rect, colorHex: update.payload.requestedColorHex,
+                                                     cornerRadius: update.payload.cornerRadius, ownerID: id, accentColor: color)
             }
             await acknowledge(adapter, callID: callID, json: "{\"ok\":true}")
 
         case .label, .platter:
             if let anchor = mappedCG.first, let text = update.payload.labelText, !text.isEmpty {
                 lastSummaryNote = text
+                let p = update.payload
                 controller.overlayEngine.upsertLabel(
                     id: itemID,
                     anchorCG: anchor,
                     text: text,
-                    colorHex: update.payload.requestedColorHex ?? color.hex,
-                    fontSize: update.payload.labelFontSize ?? 15,
-                    style: update.payload.labelStyle ?? .light,
-                    tetherAnchorCG: anchor,
+                    colorHex: p.requestedColorHex ?? color.hex,
+                    fillHex: p.fillHex,
+                    fontSize: p.labelFontSize ?? 15,
+                    weight: p.labelWeight ?? .regular,
+                    baseOpacity: p.requestedOpacity ?? 1,
+                    fontName: p.labelFontName,
+                    cornerRadius: p.cornerRadius,
+                    style: p.labelStyle ?? .light,
+                    tetherAnchorCG: mappedCG.count >= 2 ? mappedCG[1] : nil,
                     ownerID: id,
                     accentColor: color,
                     reduceMotion: reduceMotion

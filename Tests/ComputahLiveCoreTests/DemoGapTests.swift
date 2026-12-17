@@ -21,15 +21,16 @@ final class DemoGapTests: XCTestCase {
         XCTAssertEqual(label?.style, .dark)
         XCTAssertEqual(label?.anchorCG, CGPoint(x: 300, y: 200))
         XCTAssertEqual(label?.restyledAtSec, 2)
-        XCTAssertEqual(label?.previousFontSize, 15)
-        XCTAssertEqual(label?.previousColorHex, "#FFFFFF")
-        XCTAssertEqual(label?.previousAnchorCG, CGPoint(x: 100, y: 100))
+        XCTAssertEqual(label?.previousLook?.fontSize, 15)
+        XCTAssertNil(label?.previousLook?.colorHex, "the old text colour was automatic")
+        XCTAssertEqual(label?.previousLook?.anchorCG, CGPoint(x: 100, y: 100))
 
-        // A text-only update is not a restyle.
+        // New text eases in too, from the look before it; style stays when not given.
         engine.upsertLabel(id: "l1", anchorCG: CGPoint(x: 100, y: 100), text: "Hello 1", colorHex: "#FF3B30", fontSize: 40, nowSec: 3)
         label = engine.tick(nowSec: 3).labels.first { $0.id == "l1" }
         XCTAssertEqual(label?.fullText, "Hello 1")
-        XCTAssertEqual(label?.restyledAtSec, 2)
+        XCTAssertEqual(label?.restyledAtSec, 3)
+        XCTAssertEqual(label?.previousLook?.text, "Hello")
         XCTAssertEqual(label?.style, .dark, "style stays when not given")
     }
 

@@ -145,17 +145,31 @@ struct ToolCallStream {
             let points = ((stroke["points"] as? [[NSNumber]]) ?? []).compactMap {
                 $0.count >= 2 ? CGPoint(x: $0[0].doubleValue, y: $0[1].doubleValue) : nil
             }
-            var style = Self.inkStyle(color: stroke["color"] as? String)
-            if let w = (stroke["width"] as? NSNumber)?.doubleValue, w > 0 { style.strokeWidth = CGFloat(min(40, max(1, w))) }
+            func num(_ key: String) -> CGFloat? { (stroke[key] as? NSNumber).map { CGFloat($0.doubleValue) } }
+            let color = InkColor.normalize(stroke["color"] as? String)
+            let highlight = shape == "highlight"
+            // A highlighter is a broad translucent yellow marker unless told otherwise.
+            var style = InkStyle(colorHex: color ?? (highlight ? InkColor.named["yellow"]! : InkStyle().colorHex))
+            if highlight { style.strokeWidth = 18; style.opacity = 0.45 }
+            if let w = num("width"), w > 0 { style.strokeWidth = w }
+            let opacity = num("opacity").map { min(1, max(0, $0)) }
+            if let opacity { style.opacity = opacity }
+            let styleName = stroke["style"] as? String
+            if let dash = styleName.flatMap(InkDash.init(rawValue:)) { style.dash = dash }
             var p = CommandPayload(points: points, inkKind: Self.inkPrimitive(shape), inkStyle: style)
-            p.highlighter = shape == "highlight"
+            p.highlighter = highlight
             p.drawingID = (stroke["id"] as? String)?.trimmingCharacters(in: .whitespaces).nilIfEmpty
-            p.requestedColorHex = stroke["color"] as? String
-            // Style is for labels and fill for rects and circles; anything else ignores them.
-            p.labelStyle = shape == "label" ? (stroke["style"] as? String).flatMap(LabelStyle.init(rawValue:)) : nil
-            p.fillHex = shape == "rect" || shape == "circle" ? (stroke["fill"] as? String).flatMap { $0.hasPrefix("#") ? $0 : nil } : nil
+            p.requestedColorHex = color
+            p.requestedOpacity = opacity
+            p.labelStyle = styleName.flatMap(LabelStyle.init(rawValue:))
+            p.fillHex = InkColor.normalize(stroke["fill"] as? String)
             p.labelText = stroke["text"] as? String
-            p.labelFontSize = (stroke["size"] as? NSNumber).map { CGFloat(min(160, max(9, $0.doubleValue))) }
+            // Below 6 pt no display renders text that can be read.
+            p.labelFontSize = num("size").map { max(6, $0) }
+            p.labelFontName = (stroke["font"] as? String)?.trimmingCharacters(in: .whitespaces).nilIfEmpty
+            p.labelWeight = (stroke["weight"] as? String).flatMap(LabelWeight.init(rawValue:))
+            p.cornerRadius = num("radius").map { max(0, $0) }
+            if shape == "eraser", let w = num("width"), w > 0 { p.eraserRadius = w / 2 }
             return update(call, .ready, id: "\(call.callID)/\(call.emittedStrokes + offset)", kind: Self.inkCommandKind(shape),
                           payload: p, acknowledges: false)
         }
@@ -251,6 +265,7 @@ struct ToolCallStream {
         case "label": return .label
         case "circle": return .circle
         case "frost": return .frost
+        case "panel": return .platter
         case "highlight": return .polyline
         default: return .ink
         }
@@ -259,10 +274,6 @@ struct ToolCallStream {
     private static func inkPrimitive(_ shape: String?) -> InkPrimitiveKind {
         if shape == "highlight" { return .polyline }
         return shape.flatMap(InkPrimitiveKind.init(rawValue:)) ?? .polyline
-    }
-
-    private static func inkStyle(color: String?) -> InkStyle {
-        color.map { InkStyle(colorHex: $0) } ?? InkStyle()
     }
 
     mutating func cancel(responseID: String?) -> [CommandUpdate] {

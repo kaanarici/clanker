@@ -44,8 +44,20 @@ public struct OverlayRenderSnapshot: Equatable, Sendable {
 
 /// Manages local ink playback, label reveal clocks, frost spotlights, helper shards, and pointer motion.
 public final class OverlayStageEngine: @unchecked Sendable {
-    public static let labelPenLandingSec: Double = 0.25
-    public static let labelCharactersPerSec: Double = 60
+    /// A new label's pill settles for this long before its text starts to appear.
+    public static let labelLeadSec: Double = 0.08
+    /// How long the text takes to appear: quick for a word, never more than 0.6 s for a paragraph.
+    public static func labelRevealSec(characters: Int) -> Double { min(0.6, 0.12 + Double(characters) / 120) }
+    /// 0...1 of a new label's text shown `age` seconds after it was created.
+    public static func labelRevealProgress(age: Double, characters: Int) -> Double {
+        min(1, max(0, (age - labelLeadSec) / labelRevealSec(characters: characters)))
+    }
+    /// A label edit (size, colour, place, text) eases from the old look to the new over this long.
+    public static let labelRestyleSec: Double = 0.28
+    /// A dismissed label fades over this long.
+    public static let labelDismissSec: Double = 0.2
+    /// Text wraps at this width; bigger type gets a proportionally wider line.
+    public static func labelWrapWidth(fontSize: CGFloat) -> CGFloat { max(420, fontSize * 14) }
 
     private struct HelperRecord {
         let id: String
@@ -83,8 +95,9 @@ public final class OverlayStageEngine: @unchecked Sendable {
 
     /// Approximate on-screen size of a label pill (matches the renderer's padding and wrap width).
     public static func estimatedLabelSize(_ text: String, fontSize: CGFloat) -> CGSize {
-        let lineWidth = min(420, CGFloat(text.count) * fontSize * 0.56)
-        let lines = max(1, ceil(CGFloat(text.count) * fontSize * 0.56 / 420))
+        let wrap = labelWrapWidth(fontSize: fontSize)
+        let lineWidth = min(wrap, CGFloat(text.count) * fontSize * 0.56)
+        let lines = max(1, ceil(CGFloat(text.count) * fontSize * 0.56 / wrap))
         return CGSize(width: lineWidth + fontSize * 1.9, height: lines * (fontSize * 1.32).rounded() + fontSize * 0.6)
     }
 
@@ -258,6 +271,8 @@ public final class OverlayStageEngine: @unchecked Sendable {
     public func upsertFrost(
         id: String,
         targetRectCG: CGRect,
+        colorHex: String? = nil,
+        cornerRadius: CGFloat? = nil,
         ownerID: String? = nil,
         accentColor: AgentColor = .cobalt,
         nowSec: Double = LiveClock.monotonicSeconds()
@@ -270,8 +285,10 @@ public final class OverlayStageEngine: @unchecked Sendable {
             frosts[idx].isCancelled = false
             frosts[idx].cancelFade = 1.0
             frosts[idx].accentColor = accentColor
+            frosts[idx].colorHex = colorHex ?? frosts[idx].colorHex
+            frosts[idx].cornerRadius = cornerRadius ?? frosts[idx].cornerRadius
         } else {
-            frosts.append(FrostSpotlightState(
+            var frost = FrostSpotlightState(
                 id: id,
                 targetRectCG: normalized,
                 createdAtSec: nowSec,
@@ -279,7 +296,10 @@ public final class OverlayStageEngine: @unchecked Sendable {
                 cancelFade: 1.0,
                 ownerID: ownerID,
                 accentColor: accentColor
-            ))
+            )
+            frost.colorHex = colorHex
+            frost.cornerRadius = cornerRadius
+            frosts.append(frost)
         }
     }
 
@@ -406,13 +426,14 @@ public final class OverlayStageEngine: @unchecked Sendable {
         id: String,
         anchorCG: CGPoint,
         text: String,
-        colorHex: String = "#FFFFFF",
+        colorHex: String? = nil,
+        fillHex: String? = nil,
         fontSize: CGFloat = 15,
-        emphasized: Bool = false,
+        weight: LabelWeight = .regular,
+        baseOpacity: CGFloat = 1,
         platterRect: CGRect? = nil,
-        platterTintHex: String? = nil,
         fontName: String? = nil,
-        platterCornerRadius: CGFloat? = nil,
+        cornerRadius: CGFloat? = nil,
         style: LabelStyle? = nil,
         moveTo: CGPoint? = nil,
         tetherAnchorCG: CGPoint? = nil,
@@ -424,35 +445,36 @@ public final class OverlayStageEngine: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         if let idx = labels.firstIndex(where: { $0.id == id }) {
-            let old = labels[idx]
-            let newStyle = style ?? old.style
-            let newAnchor = moveTo ?? old.anchorCG
-            if old.fontSize != fontSize || old.colorHex != colorHex || old.style != newStyle || old.anchorCG != newAnchor {
-                labels[idx].restyledAtSec = nowSec
-                labels[idx].previousFontSize = old.fontSize
-                labels[idx].previousColorHex = old.colorHex
-                labels[idx].previousAnchorCG = old.anchorCG
-            }
-            labels[idx].style = newStyle
-            labels[idx].anchorCG = newAnchor
-            if moveTo != nil || tetherAnchorCG != nil || newStyle == .plain || platterRect != nil {
-                labels[idx].tetherAnchorCG = tetherAnchorCG
-            }
-            labels[idx].fullText = text
-            labels[idx].colorHex = colorHex
-            labels[idx].fontSize = fontSize
-            labels[idx].emphasized = emphasized
+            let old = labels[idx].look
+            var look = old
+            look.anchorCG = moveTo ?? old.anchorCG
+            // Points move the label and say again whether it points at something.
+            if moveTo != nil { look.tetherAnchorCG = tetherAnchorCG }
+            look.text = text
+            look.colorHex = colorHex
+            look.fillHex = fillHex
+            look.fontSize = fontSize
+            look.weight = weight
+            look.fontName = fontName
+            look.style = style ?? old.style
+            look.baseOpacity = baseOpacity
+            look.cornerRadius = cornerRadius
+            labels[idx].look = look
             labels[idx].platterRect = platterRect
-            labels[idx].platterTintHex = platterTintHex
-            labels[idx].fontName = fontName
-            labels[idx].platterCornerRadius = platterCornerRadius
-            if reduceMotion {
+            // A label still appearing just takes the new look; a finished one eases into it.
+            let shownWhole = labels[idx].writtenInstantly || labels[idx].revealedCharacters >= old.text.count
+                || Self.labelRevealProgress(age: nowSec - labels[idx].createdAtSec, characters: old.text.count) >= 1
+            if look != old, !reduceMotion, shownWhole {
+                labels[idx].restyledAtSec = nowSec
+                labels[idx].previousLook = old
+            }
+            if reduceMotion || shownWhole {
                 labels[idx].revealedCharacters = text.count
-                labels[idx].writtenInstantly = true
+                labels[idx].writtenInstantly = reduceMotion || labels[idx].writtenInstantly
             }
         } else {
             // Unasked overlap: a new label moves to the nearest free spot. Labels placed inside a
-            // panel (deliberate stacking) and platters keep the position they were given.
+            // panel (deliberate stacking) and panels keep the position they were given.
             let placedAnchor = platterRect != nil || insidePlatter(anchorCG)
                 ? anchorCG
                 : Self.freeAnchor(for: anchorCG, size: Self.estimatedLabelSize(text, fontSize: fontSize),
@@ -467,13 +489,14 @@ public final class OverlayStageEngine: @unchecked Sendable {
                     opacity: 1.0,
                     isCancelled: false,
                     colorHex: colorHex,
+                    fillHex: fillHex,
                     fontSize: fontSize,
-                    emphasized: emphasized,
+                    weight: weight,
+                    baseOpacity: baseOpacity,
                     platterRect: platterRect,
-                    platterTintHex: platterTintHex,
                     writtenInstantly: reduceMotion,
                     fontName: fontName,
-                    platterCornerRadius: platterCornerRadius,
+                    cornerRadius: cornerRadius,
                     style: style ?? .light,
                     tetherAnchorCG: tetherAnchorCG,
                     ownerID: ownerID,
@@ -495,7 +518,7 @@ public final class OverlayStageEngine: @unchecked Sendable {
         defer { lock.unlock() }
         guard let idx = labels.firstIndex(where: { $0.id == id && !$0.isCancelled }) else { return }
         labels[idx].anchorCG = anchorCG
-        labels[idx].previousAnchorCG = nil
+        labels[idx].previousLook = nil
     }
 
     /// The person closed a label with its ×: it fades out like any cancelled label.
@@ -665,20 +688,20 @@ public final class OverlayStageEngine: @unchecked Sendable {
 
         for i in labels.indices {
             if labels[i].isCancelled {
-                labels[i].opacity = max(0, labels[i].opacity - CGFloat(dt * 9.0))
+                labels[i].opacity = max(0, labels[i].opacity - CGFloat(dt / Self.labelDismissSec))
             } else if labels[i].revealedCharacters < labels[i].fullText.count {
                 if reduceMotion {
                     labels[i].revealedCharacters = labels[i].fullText.count
                     labels[i].writtenInstantly = true
                 } else {
-                    // The pen lands for a beat, then writes ~60 characters per second, independent of frame rate.
-                    let writing = nowSec - labels[i].createdAtSec - Self.labelPenLandingSec
-                    let written = Int(max(0, writing) * Self.labelCharactersPerSec)
-                    labels[i].revealedCharacters = min(labels[i].fullText.count, max(labels[i].revealedCharacters, written))
+                    // Driven by the clock, not the frame count, so the reveal is the same at any refresh rate.
+                    let count = labels[i].fullText.count
+                    let shown = Self.labelRevealProgress(age: nowSec - labels[i].createdAtSec, characters: count)
+                    labels[i].revealedCharacters = min(count, max(labels[i].revealedCharacters, Int((Double(count) * shown).rounded(.down))))
                 }
             }
         }
-        labels.removeAll { $0.isCancelled && $0.opacity <= 0.02 }
+        labels.removeAll { $0.isCancelled && $0.opacity <= 0 }
 
         for i in confirms.indices where confirms[i].outcome == .waiting
             && nowSec >= confirms[i].createdAtSec + confirms[i].durationSec {

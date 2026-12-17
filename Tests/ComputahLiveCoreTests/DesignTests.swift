@@ -24,12 +24,16 @@ final class DesignTests: XCTestCase {
         XCTAssertLessThanOrEqual(abs(at60 - at120), 1)
     }
 
-    /// The pen lands before any text is written.
-    func testLabelStartsEmptyWhilePenLands() {
+    /// The pill settles before any text shows, and even a paragraph is fully shown within 0.7 s.
+    func testLabelTextFollowsThePillAndNeverDrags() {
         let engine = OverlayStageEngine()
+        let long = String(repeating: "word ", count: 60)
         engine.upsertLabel(id: "l", anchorCG: .zero, text: "Save Draft", nowSec: 10)
-        let early = engine.tick(nowSec: 10 + OverlayStageEngine.labelPenLandingSec * 0.5)
-        XCTAssertEqual(early.labels.first?.revealedCharacters, 0)
+        engine.upsertLabel(id: "p", anchorCG: CGPoint(x: 0, y: 400), text: long, nowSec: 10)
+        let early = engine.tick(nowSec: 10 + OverlayStageEngine.labelLeadSec * 0.5)
+        XCTAssertEqual(early.labels.first { $0.id == "l" }?.revealedCharacters, 0)
+        let late = engine.tick(nowSec: 10.7)
+        XCTAssertEqual(late.labels.first { $0.id == "p" }?.revealedCharacters, long.count)
     }
 
     /// Laptop at the origin plus a rotated (portrait) monitor up and to the right, as on Kaan's desk.
@@ -295,18 +299,15 @@ final class DesignTests: XCTestCase {
                        CGPoint(x: 612, y: 422))
     }
 
-    /// A tethered callout sits beside the control it names, never on top of it, and flips at the edges.
-    func testTetheredCalloutClearsItsTarget() {
-        let canvas = CGSize(width: 1440, height: 900)
-        let size = CGSize(width: 220, height: 32)
-        let target = CGPoint(x: 600, y: 400)
-        let p = LabelPen.calloutPlacement(target: target, size: size, canvas: canvas)!
-        let control = CGRect(x: target.x - 40, y: target.y - 22, width: 80, height: 44)
-        XCTAssertFalse(CGRect(origin: p, size: size).intersects(control))
-        let corner = LabelPen.calloutPlacement(target: CGPoint(x: 1430, y: 10), size: size, canvas: canvas)!
-        XCTAssertLessThan(corner.x + size.width, 1430)
-        XCTAssertGreaterThan(corner.y, 10)
-        XCTAssertNil(LabelPen.calloutPlacement(target: CGPoint(x: -5, y: 10), size: size, canvas: canvas))
+    /// The connector is drawn only to a target clear of the pill; one on or beside it needs no line.
+    func testTheConnectorOnlyReachesTargetsAwayFromThePill() {
+        let pill = CGRect(x: 100, y: 100, width: 160, height: 32)
+        XCTAssertNil(LabelPen.connector(from: pill, radius: 16, to: nil))
+        XCTAssertNil(LabelPen.connector(from: pill, radius: 16, to: CGPoint(x: 180, y: 116)), "on the label")
+        XCTAssertNil(LabelPen.connector(from: pill, radius: 16, to: CGPoint(x: 180, y: 140)), "right below it")
+        let line = LabelPen.connector(from: pill, radius: 16, to: CGPoint(x: 420, y: 300))
+        XCTAssertNotNil(line)
+        XCTAssertEqual(line?.currentPoint, CGPoint(x: 420, y: 300), "it ends on the target")
     }
 
     /// The composer panel never takes focus first, so Stop has to act on the very first click.
@@ -458,11 +459,11 @@ final class DesignTests: XCTestCase {
         let e = OverlayStageEngine()
         let first = CGPoint(x: 300, y: 200)
         let next = CGPoint(x: 800, y: 200)
-        e.upsertLabel(id: "price", anchorCG: first, text: "low", tetherAnchorCG: first)
-        e.upsertLabel(id: "price", anchorCG: next, text: "high", moveTo: next, tetherAnchorCG: next)
+        e.upsertLabel(id: "price", anchorCG: first, text: "low", tetherAnchorCG: CGPoint(x: 300, y: 400))
+        e.upsertLabel(id: "price", anchorCG: next, text: "high", moveTo: next, tetherAnchorCG: CGPoint(x: 800, y: 400))
         let label = e.tick().labels.first
         XCTAssertEqual(label?.anchorCG, next)
-        XCTAssertEqual(label?.tetherAnchorCG, next)
+        XCTAssertEqual(label?.tetherAnchorCG, CGPoint(x: 800, y: 400))
     }
 
     func testEraserRemovesOnlyTheInkUnderIt() {
@@ -502,17 +503,23 @@ final class DesignTests: XCTestCase {
         XCTAssertEqual(strokes.first { $0.id == "m" }?.highlighter, true)
     }
 
-    func testLabelStylePresetsAndFont() {
-        XCTAssertEqual(LabelTextStyle.caption.fontSize, 13)
-        XCTAssertEqual(LabelTextStyle.largeTitle.fontSize, 30)
-        XCTAssertTrue(LabelTextStyle.title.emphasized)
-        XCTAssertFalse(LabelTextStyle.body.emphasized)
+    func testLabelFontWeightAndRadiusAreKept() {
         let e = OverlayStageEngine()
-        e.upsertLabel(id: "l", anchorCG: .zero, text: "Hi", fontSize: LabelTextStyle.title.fontSize, fontName: "Georgia",
-                      platterCornerRadius: 6, reduceMotion: true)
+        e.upsertLabel(id: "l", anchorCG: .zero, text: "Hi", fontSize: 22, weight: .bold, fontName: "Georgia",
+                      cornerRadius: 6, reduceMotion: true)
         let label = e.tick().labels.first!
         XCTAssertEqual(label.fontName, "Georgia")
-        XCTAssertEqual(label.platterCornerRadius, 6)
+        XCTAssertEqual(label.weight, .bold)
+        XCTAssertEqual(label.cornerRadius, 6)
+    }
+
+    func testColoursAreReadInEveryCommonSpelling() {
+        XCTAssertEqual(InkColor.normalize("#abc"), "#AABBCC")
+        XCTAssertEqual(InkColor.normalize("abcd"), "#AABBCCDD")
+        XCTAssertEqual(InkColor.normalize(" Red "), "#FF3B30")
+        XCTAssertEqual(InkColor.normalize("#0a84ff80"), "#0A84FF80")
+        XCTAssertNil(InkColor.normalize("not a colour"))
+        XCTAssertNil(InkColor.normalize("#12345"))
     }
 
     func testHexColoursAcceptAlpha() {
@@ -827,40 +834,39 @@ final class DesignTests: XCTestCase {
         XCTAssertGreaterThan(speech, 0.9)
     }
 
-    func testRecolouringFoldsTheLabelThenRewritesIt() {
-        var l = CalloutLabelState(id: "a", anchorCG: .zero, fullText: "Yes, I can hear you", revealedCharacters: 19,
-                                  createdAtSec: 0, opacity: 1, isCancelled: false)
-        l.colorHex = "#E5173F"; l.style = .dark
-        l.restyledAtSec = 10; l.previousColorHex = "#FFFFFF"; l.previousFontSize = 15; l.previousAnchorCG = .zero
-        let folding = LabelPen.restyleFrame(l, now: 10.08)
-        XCTAssertGreaterThan(folding.collapse, 0)
-        XCTAssertEqual(folding.shown.colorHex, "#FFFFFF", "the old label folds up")
-        XCTAssertEqual(folding.penHex, "#E5173F", "while the pen already holds the new colour")
-        let writing = LabelPen.restyleFrame(l, now: 10.6)
-        XCTAssertEqual(writing.shown.colorHex, "#E5173F")
-        XCTAssertLessThan(writing.shown.revealedCharacters, 19, "rewritten by the pen")
-        XCTAssertEqual(LabelPen.restyleFrame(l, now: 12).shown.revealedCharacters, 19)
-    }
-
-    func testResizingGrowsInsideASelectionBoxThatFades() {
+    /// An edit eases from the old look: place and size move together, then it rests on the new look.
+    /// Reduce Motion shows the new look at once.
+    func testAnEditEasesFromTheOldLook() {
         var l = CalloutLabelState(id: "a", anchorCG: CGPoint(x: 200, y: 80), fullText: "Yes", revealedCharacters: 3,
                                   createdAtSec: 0, opacity: 1, isCancelled: false)
-        l.fontSize = 30; l.restyledAtSec = 5; l.previousFontSize = 15; l.previousColorHex = l.colorHex; l.previousAnchorCG = CGPoint(x: 100, y: 60)
-        let mid = LabelPen.restyleFrame(l, now: 5.1)
-        XCTAssertGreaterThan(mid.shown.fontSize, 15); XCTAssertLessThan(mid.shown.fontSize, 30)
-        XCTAssertGreaterThan(mid.shown.anchorCG.x, 100); XCTAssertLessThan(mid.shown.anchorCG.x, 200)
-        XCTAssertEqual(mid.box, 1, accuracy: 0.01)
-        let end = LabelPen.restyleFrame(l, now: 6)
-        XCTAssertEqual(end.box, 0); XCTAssertEqual(end.shown.fontSize, 30)
-        l.writtenInstantly = true   // Reduce Motion: the new look just appears
-        XCTAssertEqual(LabelPen.restyleFrame(l, now: 5.1).shown.fontSize, 30)
+        var old = l.look
+        old.anchorCG = CGPoint(x: 100, y: 60); old.fontSize = 15
+        l.fontSize = 30; l.colorHex = "#E5173F"; l.restyledAtSec = 5; l.previousLook = old
+        let t = try! XCTUnwrap(LabelPen.restyleProgress(l, now: 5.1))
+        let mid = LabelPen.blend(l, t: t)
+        XCTAssertGreaterThan(mid.fontSize, 15); XCTAssertLessThan(mid.fontSize, 30)
+        XCTAssertGreaterThan(mid.anchorCG.x, 100); XCTAssertLessThan(mid.anchorCG.x, 200)
+        XCTAssertNil(LabelPen.restyleProgress(l, now: 5 + OverlayStageEngine.labelRestyleSec))
+        l.writtenInstantly = true
+        XCTAssertNil(LabelPen.restyleProgress(l, now: 5.1))
     }
 
-    func testDarkPillsKeepDarkInkReadable() {
+    /// The agent's own colours win: text it coloured stays that colour on any pill, its fill
+    /// replaces the pill, and a label left uncoloured picks readable text.
+    func testTheAgentsColoursWinOverStylePresets() {
         var l = CalloutLabelState(id: "a", anchorCG: .zero, fullText: "x", revealedCharacters: 1, createdAtSec: 0, opacity: 1, isCancelled: false)
-        l.style = .dark; l.colorHex = "#000000"
-        XCTAssertTrue(LabelInk.isDark(l.colorHex))
-        XCTAssertNotNil(LabelPen.palette(l).pill)
+        l.style = .light; l.colorHex = "#FFD60A"
+        XCTAssertEqual(NSColor(LabelPen.palette(l).ink).usingColorSpace(.sRGB)!.blueComponent, 10.0 / 255, accuracy: 0.02,
+                       "yellow on the white pill stays yellow")
+        l.colorHex = nil
+        XCTAssertLessThan(NSColor(LabelPen.palette(l).ink).usingColorSpace(.sRGB)!.redComponent, 0.2, "dark text on the white pill")
+        l.style = .plain; l.fillHex = "#0A84FF"
+        XCTAssertNotNil(LabelPen.palette(l).pill, "a fill gives even plain text a pill")
+        XCTAssertNil(LabelPen.palette(l).halo)
+    }
+
+    func testPlainTextHasAHaloInsteadOfAPill() {
+        var l = CalloutLabelState(id: "a", anchorCG: .zero, fullText: "x", revealedCharacters: 1, createdAtSec: 0, opacity: 1, isCancelled: false)
         l.style = .plain
         XCTAssertNil(LabelPen.palette(l).pill, "bare text has no pill")
         XCTAssertNotNil(LabelPen.palette(l).halo, "but a halo to read on any background")
