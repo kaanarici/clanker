@@ -998,6 +998,52 @@ final class DesignTests: XCTestCase {
                        "and once landed the flying pointer is gone")
     }
 
+    @MainActor
+    func testScrollAndSpeechKeepCursorFromRetiringBetweenSteps() {
+        let home = CursorHome.shared
+        defer { home.isHome = true; home.fadeStart = -.infinity; home.homing = nil }
+        home.isHome = false
+        home.fadeStart = nil
+        home.homing = nil
+        // While user is speaking or session is running, cursor does not retire.
+        XCTAssertFalse(CursorRetirement.shouldRetire(sessionRunning: true, strokes: []))
+        XCTAssertGreaterThanOrEqual(CursorRetirement.restBeforeHome(stoppedByUser: false), 6.0)
+        // A scroll/key/text gesture bumps revision and keeps the cursor out by cancelling any pending return.
+        let ended = CursorActivity(revision: 3, retiring: true)
+        XCTAssertTrue(ended.update(home, from: CursorActivity(revision: 3, retiring: false), now: 10))
+        let pendingGen = home.homeGeneration
+        let nextAction = CursorActivity(revision: 4, retiring: false)
+        XCTAssertFalse(nextAction.update(home, from: ended, now: 12))
+        XCTAssertNotEqual(home.homeGeneration, pendingGen, "next action must cancel pending return timer")
+    }
+
+    func testOverlayStageReportsIdleWhenNothingAnimates() {
+        let engine = OverlayStageEngine()
+        let t0 = 500.0
+        _ = engine.tick(nowSec: t0)
+        XCTAssertFalse(engine.hasActiveAnimation(at: t0), "empty idle overlay should let the display link pause")
+
+        _ = engine.cursorEngine.moveTo(CGPoint(x: 620, y: 420), preset: .balanced, nowSec: t0)
+        XCTAssertTrue(engine.hasActiveAnimation(at: t0))
+
+        // Advance past flight + trail drain; animation settles back to idle.
+        _ = engine.tick(nowSec: t0 + 1.0)
+        _ = engine.tick(nowSec: t0 + 1.2)
+        XCTAssertFalse(engine.hasActiveAnimation(at: t0 + 1.2))
+    }
+
+    func testDockOrbCenterUsesUpperIconSquareForNonSquareBottomTile() {
+        // Real macOS bottom Dock AX tile: 92x108 (extra 16 pt below icon for shelf/running dot).
+        let tile = CGRect(x: 1109, y: 0, width: 92, height: 108)
+        let c = DockGeometry.orbCenter(inTile: tile, edge: .bottom)
+        XCTAssertEqual(c.x, tile.midX, accuracy: 0.1)
+        // Upper 92x92 square sits at y=16..108 (midY=62), plus 0.8% orb offset (~62.7), well above tile.midY (54).
+        XCTAssertGreaterThan(c.y, tile.midY + 8)
+        let scale = DockGeometry.orbStartScale(forTile: tile, orbSize: 46)
+        // Accounts for 92pt icon square and 1.06 Metal orb shader margin.
+        XCTAssertEqual(scale, 92 * EmptyDockIconArt.orbFraction * 1.06 / 46, accuracy: 0.001)
+    }
+
     func testClosingALabelFadesOnlyThatOne() {
         let e = OverlayStageEngine()
         e.upsertLabel(id: "a", anchorCG: CGPoint(x: 300, y: 300), text: "Keep me", reduceMotion: true)

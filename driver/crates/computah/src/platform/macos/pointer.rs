@@ -175,15 +175,15 @@ fn covers_point_from_other_app(above: &[WindowOverlayRecord], target_pid: u32, p
 
 const SCROLL_MAX_PX_PER_TICK: i32 = 240;
 const SCROLL_MAX_TICKS: usize = 16;
-const SCROLL_TICK_SETTLE: Duration = Duration::from_millis(8);
+const SCROLL_TICK_SETTLE: Duration = Duration::from_millis(2);
 
-/// Pixel delta for one scroll request: `amount` steps of a tenth of the window extent along the
-/// scroll axis (clamped to `16..=120 px` per step), so the distance tracks the visible viewport.
+/// Pixel delta for one scroll request: `amount` steps of a sixth of the window extent along the
+/// scroll axis (clamped to `24..=180 px` per step), so scrolls cover meaningful page distance quickly.
 #[must_use]
 pub(super) fn scroll_pixel_delta(direction: ScrollDirection, amount: f64, window_w: f64, window_h: f64) -> (i32, i32) {
     let vertical = matches!(direction, ScrollDirection::Up | ScrollDirection::Down);
     let extent = if vertical { window_h } else { window_w };
-    let step = (extent / 10.0).clamp(16.0, 120.0);
+    let step = (extent / 6.0).clamp(24.0, 180.0);
     let px = (amount.clamp(0.1, 50.0) * step).round() as i32;
     match direction {
         ScrollDirection::Up => (px, 0),
@@ -261,11 +261,11 @@ pub(super) fn post_scroll_event(
     }
     let before_scroll = readback_target.and_then(|(el, _)| read_scroll_metric(el.as_ptr(), direction));
 
-    // Prime pointer to scroll point + 12 ms settle so background scroll views target the point accurately.
+    // Prime pointer to scroll point + 4 ms settle so background scroll views target the point accurately.
     if let Err(eff) = target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, 0, None, last_self_input) {
         return eff;
     }
-    thread::sleep(Duration::from_millis(12));
+    thread::sleep(Duration::from_millis(4));
 
     let (w1, w2) = scroll_pixel_delta(direction, amount, target.win_bounds.width, target.win_bounds.height);
     let chunks = scroll_pixel_chunks(w1, w2);
@@ -276,8 +276,11 @@ pub(super) fn post_scroll_event(
         };
         if target.mode == DeliveryMode::Background {
             stamp_background_routing(&ev, target.window_id, target.win_bounds, pt);
-        } else if let Err(eff) = ensure_foreground_mouse_target(target.pid, target.window_id, pt) {
-            return eff;
+        } else if idx > 0 && super::cf_helpers::frontmost_application_pid() != Some(target.pid) {
+            return ActionEffect::refused(
+                RefusalCode::CoveredTarget,
+                format!("leased app pid {} lost frontmost mid-scroll; stopping scroll", target.pid),
+            );
         }
         if let Err(eff) = check_fence() {
             return eff;
@@ -293,7 +296,7 @@ pub(super) fn post_scroll_event(
         *guard = Some(Instant::now());
     }
     if let Some((el, summary)) = readback_target {
-        thread::sleep(Duration::from_millis(20));
+        thread::sleep(Duration::from_millis(10));
         let after_scroll = read_scroll_metric(el.as_ptr(), direction);
         return classify_scroll_readback(summary.element_id, before_scroll, after_scroll);
     }
@@ -770,5 +773,15 @@ mod tests {
         let huge = scroll_pixel_chunks(0, -5000);
         assert_eq!(huge.len(), 16);
         assert_eq!(huge.iter().map(|&(_, x)| x).sum::<i32>(), -5000);
+    }
+
+    #[test]
+    fn scroll_pixel_delta_covers_meaningful_viewport_distance() {
+        use super::scroll_pixel_delta;
+        use crate::protocol::ScrollDirection;
+
+        // 900 px tall window -> 150 px/step -> amount 4.5 scrolls ~675 px (~3/4 page) in one call.
+        assert_eq!(scroll_pixel_delta(ScrollDirection::Down, 4.5, 1440.0, 900.0), (-675, 0));
+        assert_eq!(scroll_pixel_delta(ScrollDirection::Up, 2.0, 1440.0, 900.0), (300, 0));
     }
 }

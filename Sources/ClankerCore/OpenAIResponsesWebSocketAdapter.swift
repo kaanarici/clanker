@@ -86,7 +86,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             tool(.drag, "Drag from x, y to to_x, to_y.", xy.merging(["to_x": num, "to_y": num]) { $1 }, required: ["x", "y", "to_x", "to_y"]),
             tool(.scroll, "Scroll at a point.", xy.merging([
                 "direction": ["type": "string", "enum": ["up", "down", "left", "right"]],
-                "amount": ["type": "number", "description": "Lines, default 3"]
+                "amount": ["type": "number", "description": "Steps (~1/6 viewport each), default 4.5 (~3/4 page); use 6-10 for fast long scrolls"]
             ]) { $1 }, required: ["x", "y", "direction"]),
             tool(.type, "Type text. With x, y it clicks that field first; otherwise it types into the window you last clicked. submit=true presses return after.",
                  xy.merging(["text": str, "submit": ["type": "boolean"]]) { $1 }, required: ["text"]),

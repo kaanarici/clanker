@@ -22,14 +22,20 @@ final class CursorHome: ObservableObject {
     var leftAt = -Double.infinity
     var homing: ClosedRange<Double>?
     var landedAt = -Double.infinity
+    /// True for ~0.7 s right after landing so the orb-cursor bounce animates, then pauses to save CPU.
+    @Published var settling = false
+    /// Wakes the overlay stage's display link whenever cursor visibility/homing/fade changes.
+    var onActivity: (() -> Void)?
 
     /// Out of the orb to act: it lifts off the glass and the trip home, if any, is called off.
     func leave(now: Double) {
         homeGeneration &+= 1
         if isHome { leftAt = now }
         isHome = false
+        settling = false
         homing = nil
         fadeStart = nil
+        onActivity?()
     }
 
     /// Flying home, visible all the way in. On arrival the resting mark appears first and the flying
@@ -39,14 +45,23 @@ final class CursorHome: ObservableObject {
         let generation = homeGeneration
         homing = now...(now + flight)
         fadeStart = nil
+        onActivity?()
         DispatchQueue.main.asyncAfter(deadline: .now() + flight) { [self] in
             guard homeGeneration == generation else { return }
             landedAt = LiveClock.monotonicSeconds()
             isHome = true
+            settling = true
+            onActivity?()
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { [self] in
                 guard homeGeneration == generation else { return }
+                homing = nil
                 fadeDuration = 0.0001
                 fadeStart = -.infinity
+                onActivity?()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [self] in
+                guard homeGeneration == generation else { return }
+                settling = false
             }
         }
     }
@@ -85,20 +100,20 @@ struct ResidentCursorMark: View {
     @ObservedObject var home = CursorHome.shared
     let orbSize: CGFloat
     var animated = true
-    @State private var idle = CursorIdle()
 
     var body: some View {
         // Always mounted, so the mark is drawn in the very frame it comes home.
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: !animated || !home.isHome)) { tl in
+        // Only ticks during the ~0.7 s landing bounce; at rest it stays static so the 720x600 composer
+        // never re-renders SwiftUI/RenderBox at 20-30 Hz while idle.
+        TimelineView(.animation(minimumInterval: 1 / 60, paused: !animated || !home.isHome || !home.orbVisible || !home.settling)) { _ in
             Canvas { ctx, size in
                 guard home.isHome else { return }
-                let k = orbSize / 58 * (animated ? CursorLift.landed(age: LiveClock.monotonicSeconds() - home.landedAt) : 1)
+                let k = orbSize / 58 * (animated && home.settling ? CursorLift.landed(age: LiveClock.monotonicSeconds() - home.landedAt) : 1)
                 let off = AgentCursorRenderer.bodyCentreOffset
                 ctx.translateBy(x: size.width / 2 - off.width * k, y: size.height / 2 - off.height * k)
                 ctx.scaleBy(x: k, y: k)
-                let now = tl.date.timeIntervalSinceReferenceDate, rest = CursorState(positionCG: .zero, visible: true)
-                AgentCursorRenderer.draw(in: &ctx, at: .zero, state: rest, time: now,
-                                         wave: idle.wave(rest, now: now, reduceMotion: !animated))
+                let rest = CursorState(positionCG: .zero, visible: true)
+                AgentCursorRenderer.draw(in: &ctx, at: .zero, state: rest, time: 0, wave: 0)
             }
         }
         .frame(width: orbSize, height: orbSize)

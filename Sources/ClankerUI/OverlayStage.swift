@@ -13,6 +13,7 @@ public final class OverlayStageManager {
     private var ticker: FrameTicker?
     private var screenObserver: NSObjectProtocol?
     private var recordingObserver: NSObjectProtocol?
+    private var hoverMonitors: [Any] = []
 
     public init(controller: LiveCompanionController) {
         self.controller = controller
@@ -20,8 +21,11 @@ public final class OverlayStageManager {
 
     public func start() {
         controller.orbHomeCG = { CursorHome.shared.orbCenterCG }
+        controller.onOverlayActivity = { [weak self] in self?.wakeFrameTicker() }
+        CursorHome.shared.onActivity = { [weak self] in self?.wakeFrameTicker() }
         rebuildDisplayPanels()
         observeRecordingVisibility()
+        installHoverMonitors()
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
@@ -36,15 +40,63 @@ public final class OverlayStageManager {
         startFrameTicker()
     }
 
-    /// The render loop runs on the display's own refresh (120 Hz on ProMotion), stepping each frame at
-    /// the time it will be shown; everything that moves is computed from time, so it stays smooth.
+    /// The render loop runs on the display's own refresh (120 Hz on ProMotion) only while something on
+    /// the overlay is actively moving, fading, or visible; when completely idle it pauses so Clanker and
+    /// WindowServer burn ~0% CPU.
     private func startFrameTicker() {
         ticker?.stop()
         guard let view = panelsByDisplayID.values.first?.contentView else { return }
         ticker = FrameTicker(view: view) { [weak self] presentAt in
             guard let self else { return }
-            self.controller.stepRenderClock(nowSec: LiveClock.monotonicSeconds() + presentAt)
+            let now = LiveClock.monotonicSeconds() + presentAt
+            self.controller.stepRenderClock(nowSec: now)
             self.updateLabelHover()
+            if !self.shouldKeepTicking(nowSec: now) {
+                self.ticker?.isPaused = true
+            }
+        }
+        if !shouldKeepTicking(nowSec: LiveClock.monotonicSeconds()) {
+            ticker?.isPaused = true
+        }
+    }
+
+    private func wakeFrameTicker() {
+        ticker?.isPaused = false
+    }
+
+    private func shouldKeepTicking(nowSec: Double) -> Bool {
+        if controller.needsOverlayAnimation(at: nowSec) { return true }
+        if LabelHover.shared.isDragging { return true }
+        let home = CursorHome.shared
+        // Keep ticking while the agent cursor is out on screen, flying home, or mid-fade.
+        if !home.isHome || home.homing != nil { return true }
+        if let fade = home.fadeStart, fade.isFinite, nowSec - fade <= home.fadeDuration + 0.05 { return true }
+        return false
+    }
+
+    /// Mouse movement wakes hover-× hit testing only when finished marks exist on screen, so an empty
+    /// idle overlay never polls mouse coordinates at 120 Hz.
+    private func installHoverMonitors() {
+        guard hoverMonitors.isEmpty else { return }
+        let handler: (NSEvent) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.controller.overlayEngine.hasInteractiveMarks() || LabelHover.shared.hit != nil else { return }
+                let before = LabelHover.shared.hit
+                self.updateLabelHover()
+                if LabelHover.shared.hit != before {
+                    self.controller.stepRenderClock()
+                    self.wakeFrameTicker()
+                }
+            }
+        }
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: handler) {
+            hoverMonitors.append(global)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: { event in
+            handler(event)
+            return event
+        }) {
+            hoverMonitors.append(local)
         }
     }
 
@@ -86,6 +138,10 @@ public final class OverlayStageManager {
     }
 
     public func stop() {
+        controller.onOverlayActivity = nil
+        CursorHome.shared.onActivity = nil
+        for monitor in hoverMonitors { NSEvent.removeMonitor(monitor) }
+        hoverMonitors.removeAll()
         if let recordingObserver { NotificationCenter.default.removeObserver(recordingObserver) }
         recordingObserver = nil
         ticker?.stop()
@@ -201,9 +257,9 @@ enum CursorRetirement {
         !sessionRunning && !strokes.contains { !$0.isCancelled && $0.revealedCount < $0.samples.count }
     }
 
-    /// How long the cursor rests where it last acted before going home: long enough that the next
-    /// turn picks up right there, short after Stop.
-    static func restBeforeHome(stoppedByUser: Bool) -> Double { stoppedByUser ? 0.6 : 4.0 }
+    /// How long the cursor rests where it last acted before going home: long enough that back-to-back
+    /// steps and spoken follow-ups pick up right there without returning to the orb; short after Stop.
+    static func restBeforeHome(stoppedByUser: Bool) -> Double { stoppedByUser ? 0.5 : 6.5 }
 
     static func opacity(fadeStart: Double?, now: Double, duration: Double = fadeSec) -> Double {
         guard let fadeStart else { return 1 }
@@ -382,7 +438,10 @@ private struct LiveDisplayOverlayHost: View {
     @ObservedObject private var hover = LabelHover.shared
 
     private var retire: Bool {
-        CursorRetirement.shouldRetire(sessionRunning: controller.isSessionRunning, strokes: controller.renderSnapshot.strokes)
+        CursorRetirement.shouldRetire(
+            sessionRunning: controller.isSessionRunning || controller.isUserSpeaking,
+            strokes: controller.renderSnapshot.strokes
+        )
     }
 
     var body: some View {
@@ -411,7 +470,7 @@ private struct LiveDisplayOverlayHost: View {
             let generation = home.homeGeneration
             let beat = CursorRetirement.restBeforeHome(stoppedByUser: controller.wasStoppedByUser)
             DispatchQueue.main.asyncAfter(deadline: .now() + beat) {
-                guard home.homeGeneration == generation else { return }
+                guard home.homeGeneration == generation, retire else { return }
                 goHome()
             }
         }
@@ -450,6 +509,11 @@ private struct LiveDisplayOverlayHost: View {
 final class FrameTicker: NSObject {
     private var link: CADisplayLink?
     private let step: (Double) -> Void
+
+    var isPaused: Bool {
+        get { link?.isPaused ?? true }
+        set { link?.isPaused = newValue }
+    }
 
     init(view: NSView, step: @escaping (Double) -> Void) {
         self.step = step

@@ -440,7 +440,9 @@ struct ActionBaseline {
 extension LiveCompanionController {
     /// Records the target window's pixels and page before an action, so the wait after it can tell when the
     /// change it set off begins. The frame rate goes up so a change shows within a frame.
-    func actionBaseline(for window: ComputahWindowInfo) async -> ActionBaseline? {
+    /// `checkWebPage` is true only for actions that can trigger navigation/page loads (clicks, keys, submit);
+    /// scrolling, dragging, and plain typing skip the expensive AX web-area walk completely.
+    func actionBaseline(for window: ComputahWindowInfo, checkWebPage: Bool = true) async -> ActionBaseline? {
         guard isLive, let displayID = shownDisplayID,
               let display = cachedDisplays.first(where: { $0.displayID == displayID })?.bounds.cgRect, !display.isEmpty else { return nil }
         let pipeline = capturePipeline
@@ -450,15 +452,23 @@ extension LiveCompanionController {
             : CGRect(x: (w.minX - display.minX) / display.width, y: (w.minY - display.minY) / display.height,
                      width: w.width / display.width, height: w.height / display.height)
         let pid = window.pid
-        let override = pageState, watcher = PageWatcher(pid: pid)
-        let read: @Sendable () -> PageState? = { if let override { return override(pid) }; return watcher.read() }
-        let page = await Task.detached { read() }.value
+        let read: (@Sendable () -> PageState?)?
+        let page: PageState?
+        if checkWebPage {
+            let override = pageState, watcher = PageWatcher(pid: pid)
+            let reader: @Sendable () -> PageState? = { if let override { return override(pid) }; return watcher.read() }
+            page = await Task.detached { reader() }.value
+            read = page == nil ? nil : reader
+        } else {
+            page = nil
+            read = nil
+        }
         var grid = await regionGrid(displayID, region)
         if grid == nil, regionLuma == nil, displayScreenshotProvider == nil, (try? await captureScreen(displayID)) != nil {
             grid = await regionGrid(displayID, region)
         }
         guard let grid else { return nil }
-        return ActionBaseline(displayID: displayID, region: region, grid: grid, readPage: page == nil ? nil : read, page: page)
+        return ActionBaseline(displayID: displayID, region: region, grid: grid, readPage: read, page: page)
     }
 
     /// Mean luma of a 64×48 grid over `region` of the display, from the warm stream's latest frame.
@@ -480,15 +490,22 @@ extension LiveCompanionController {
     /// or `loadCapMS` in all.
     func awaitActionOutcome(_ baseline: ActionBaseline, doneNS: UInt64, epoch: UInt64) async {
         let web = baseline.page != nil
-        let startMS = web ? 400.0 : 120.0, quietMS = web ? 24.0 : 0, loadedQuietMS = 100.0, motionCapMS = 1_500.0, loadCapMS = 6_000.0
+        let startMS = web ? 400.0 : 110.0, quietMS = web ? 24.0 : 0, loadedQuietMS = 100.0, motionCapMS = 1_500.0, loadCapMS = 6_000.0
         var began = false, loading = false, busy = false, last: [UInt8]? = baseline.grid, lastChangeNS = doneNS
+        var lastPagePollNS: UInt64 = 0
+        var cachedPage: PageState? = baseline.page
         var trace: [String] = []
         let ms = { (ns: UInt64) in Double(ns &- doneNS) / 1e6 }
         while isCurrent(epoch), !Task.isCancelled {
             let grid = await regionGrid(baseline.displayID, baseline.region)
-            let read = baseline.readPage
-            let page = read == nil ? nil : await Task.detached { read?() }.value
-            let now = LiveClock.monotonicNanoseconds(), t = ms(now)
+            let now = LiveClock.monotonicNanoseconds()
+            // Poll AX web state at most every 24 ms instead of every 4 ms to avoid choking browser IPC.
+            if let read = baseline.readPage, (lastPagePollNS == 0 || now &- lastPagePollNS >= 24_000_000) {
+                cachedPage = await Task.detached { read() }.value
+                lastPagePollNS = LiveClock.monotonicNanoseconds()
+            }
+            let page = cachedPage
+            let t = ms(now)
             if Self.differs(grid, last) { lastChangeNS = now; last = grid; trace.append(String(format: "frame@%.0f", t)) }
             let wasBusy = busy
             busy = page?.busy == true
@@ -504,7 +521,7 @@ extension LiveCompanionController {
             if began, !busy, still, !mayStillStart { break }
             if !began, t >= startMS { break }
             if t >= (loading ? loadCapMS : motionCapMS) { trace.append("cap"); break }
-            try? await Task.sleep(nanoseconds: 4_000_000)
+            try? await Task.sleep(nanoseconds: 8_000_000)
         }
         Self.log(String(format: "outcome changed=%@ waited=%.0fms %@", began ? "true" : "false",
                         ms(LiveClock.monotonicNanoseconds()), trace.joined(separator: " ")))

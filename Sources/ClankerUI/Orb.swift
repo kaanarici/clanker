@@ -14,15 +14,18 @@ public struct LuminousVoiceOrbView: View {
     public var animated: Bool
     /// Inside the composer shell, which already supplies glass and shadow.
     public var bare: Bool
+    /// False while hidden in the Dock so the Metal renderer pauses completely.
+    public var isVisible: Bool
 
     public init(voiceLevel: Float = 0.25, isListening: Bool = true, phase: Double = 0.0, size: CGFloat = 56,
-                animated: Bool = false, bare: Bool = false) {
+                animated: Bool = false, bare: Bool = false, isVisible: Bool = true) {
         self.voiceLevel = voiceLevel
         self.isListening = isListening
         self.phase = phase
         self.size = size
         self.animated = animated
         self.bare = bare
+        self.isVisible = isVisible
     }
 
     @Environment(\.liveStaticRender) private var isStatic
@@ -30,8 +33,8 @@ public struct LuminousVoiceOrbView: View {
     public var body: some View {
         Group {
             if !isStatic && MetalOrbView.isAvailable {
-                MetalOrbView(voiceLevel: voiceLevel, isListening: isListening, reduceMotion: !animated)
-            } else if animated {
+                MetalOrbView(voiceLevel: voiceLevel, isListening: isListening, reduceMotion: !animated, isVisible: isVisible)
+            } else if animated && isVisible {
                 TimelineView(.animation) { tl in core(phase: tl.date.timeIntervalSinceReferenceDate) }
             } else {
                 core(phase: phase)

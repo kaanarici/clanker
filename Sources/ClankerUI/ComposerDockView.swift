@@ -134,9 +134,9 @@ public struct ComposerDockView: View {
                     }
                 }
             }
-            // A whisper of motion blur at top speed; the orb stays crisp enough to read as the orb.
+            // A whisper of motion blur at top speed; the orb stays solid (no fade) all the way into the Dock.
             .blur(radius: min(1.5, abs(flight.velocity) * 0.25))
-            .opacity(flight.inPlace ? Double(min(1, max(0, flight.progress))) : Double(min(1, max(0, flight.progress) / 0.03)))
+            .opacity(flight.inPlace ? Double(min(1, max(0, flight.progress))) : 1)
             // The AppKit menu anchor has no pixels and cannot be rendered by ImageRenderer.
             .background { if !renderingSnapshotPNG { menuAnchor } }
 
@@ -384,7 +384,8 @@ public struct ComposerDockView: View {
             phase: 0.8,
             size: ComposerPanelController.orbSize,
             animated: !isStaticSnapshot && !controller.effectiveReduceMotion,
-            bare: true
+            bare: true,
+            isVisible: isStaticSnapshot || cursorHome.orbVisible
         )
         // The agent cursor rests inside the orb; the orb swells a little as it leaves or lands.
         // The cursor rests on the orb like a sheet on glass, its shadow falling on the surface.

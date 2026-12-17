@@ -319,7 +319,9 @@ extension LiveCompanionController {
                     await client.execute(proposal: proposal.regrounded(on: obs, payload: payload, targetPointCG: point, stayInBackground: background),
                                          liveObservation: obs, coordinator: coordinator)
                 }
-                baseline = offSpace ? nil : await actionBaseline(for: target)
+                let checksWebPage = [.click, .doubleClick, .hotkey].contains(proposal.kind)
+                    || (proposal.kind == .text && proposal.payload.submitAfterTyping)
+                baseline = offSpace ? nil : await actionBaseline(for: target, checkWebPage: checksWebPage)
                 receipt = await run(on: windowObs, try offSpacePayload(payload, offSpace: offSpace, proposal: proposal, obs: windowObs), background: background)
                 var acted = target
                 if !receipt.ok, Self.reobserveRefusals.contains(receipt.refusalCode ?? ""), isCurrent(epoch) {

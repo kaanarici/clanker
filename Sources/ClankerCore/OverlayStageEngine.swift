@@ -653,6 +653,35 @@ public final class OverlayStageEngine: @unchecked Sendable {
         cursorEngine.haltImmediately()
     }
 
+    /// True while any stroke, label, confirm, frost, helper, or cursor transition still needs frame ticks.
+    /// Letting the display link pause when false drops idle CPU/WindowServer load to ~0%.
+    public func hasActiveAnimation(at nowSec: Double = LiveClock.monotonicSeconds()) -> Bool {
+        let busy: Bool = lock.withLock {
+            if !confirms.isEmpty || !helperRecords.isEmpty { return true }
+            for s in strokes {
+                if s.isCancelled || s.revealedCount < s.samples.count { return true }
+                if let done = s.completedAtSec, nowSec - done < 0.25 { return true }
+            }
+            for l in labels {
+                if l.isCancelled || l.revealedCharacters < l.fullText.count { return true }
+                if nowSec - l.createdAtSec < 0.35 { return true }
+                if let restyle = l.restyledAtSec, nowSec - restyle < Self.labelRestyleSec + 0.05 { return true }
+            }
+            for f in frosts {
+                if f.isCancelled || (nowSec - f.createdAtSec < 0.35) { return true }
+            }
+            return false
+        }
+        return busy || cursorEngine.hasActiveAnimation(at: nowSec)
+    }
+
+    /// True when finished labels or drawings are on screen that need hover-× hit testing.
+    public func hasInteractiveMarks() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !labels.isEmpty || !strokes.isEmpty
+    }
+
     /// Advances ink playback, label reveal clocks, cancel dissolves, and cursor interpolation.
     public func tick(
         nowSec: Double = LiveClock.monotonicSeconds(),

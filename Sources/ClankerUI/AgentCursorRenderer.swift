@@ -190,40 +190,46 @@ public enum AgentCursorRenderer {
         let anchor = CGPoint(x: hotspot.x + 24, y: hotspot.y + 26)
         for g in state.gestures {
             let t = g.progress(at: time)
-            let fade = min(1, t / 0.18) * (1 - max(0, (t - 0.6) / 0.4))
+            let enter = min(1, t / 0.08)
+            let exit = 1 - max(0, (t - 0.65) / 0.35)
+            let fade = enter * exit
+            let pop = 0.82 + 0.18 * (1 - pow(1 - enter, 3))
             switch g.kind {
             case .scroll(let dx, let dy):
-                // Two soft chevrons drifting the way the page moves.
+                // Two crisp chevrons gliding smoothly in the scroll direction.
                 for i in 0..<2 {
-                    let lag = Double(i) * 0.14
-                    let d = CGFloat(min(1, max(0, (t - lag) / 0.8))) * 12
-                    let c = CGPoint(x: anchor.x + dx * (d + CGFloat(i) * 7), y: anchor.y + dy * (d + CGFloat(i) * 7))
+                    let lag = Double(i) * 0.10
+                    let u = min(1, max(0, (t - lag) / 0.78))
+                    let eased = 1 - pow(1 - u, 2.2)
+                    let d = CGFloat(eased) * 14
+                    let c = CGPoint(x: anchor.x + dx * (d + CGFloat(i) * 6.5), y: anchor.y + dy * (d + CGFloat(i) * 6.5))
                     var v = Path()
-                    let w: CGFloat = 5, h: CGFloat = 3.5
+                    let w: CGFloat = 5 * pop, h: CGFloat = 3.5 * pop
                     // A chevron pointing along (dx, dy).
                     let px = -dy, py = dx
                     v.move(to: CGPoint(x: c.x - dx * h + px * w, y: c.y - dy * h + py * w))
                     v.addLine(to: c)
                     v.addLine(to: CGPoint(x: c.x - dx * h - px * w, y: c.y - dy * h - py * w))
                     context.drawLayer { l in
-                        l.opacity = fade * (i == 0 ? 1 : 0.6)
+                        l.opacity = fade * (i == 0 ? 1 : 0.65)
                         l.addFilter(.shadow(color: .black.opacity(0.35), radius: 1.5, y: 0.5))
                         l.stroke(v, with: .color(.white), style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
                     }
                 }
             case .typing:
                 // A caret that breathes while text goes in.
-                let pulse = 0.55 + 0.45 * (0.5 + 0.5 * cos(time * 2 * .pi / 0.9))
-                let caret = Path(roundedRect: CGRect(x: anchor.x - 1, y: anchor.y - 8, width: 2.2, height: 16), cornerRadius: 1.1)
+                let pulse = 0.60 + 0.40 * (0.5 + 0.5 * cos(time * 2 * .pi / 0.75))
+                let caret = Path(roundedRect: CGRect(x: anchor.x - 1.1, y: anchor.y - 8 * pop, width: 2.2, height: 16 * pop), cornerRadius: 1.1)
                 context.drawLayer { l in
                     l.opacity = fade * pulse
                     l.addFilter(.shadow(color: .black.opacity(0.35), radius: 1.5, y: 0.5))
                     l.fill(caret, with: .color(Color(red: 0.33, green: 0.58, blue: 1.0)))
                 }
             case .key:
-                // A small keycap that presses once.
-                let press = CGFloat(sin(min(1, t / 0.5) * .pi)) * 1.5
-                let cap = Path(roundedRect: CGRect(x: anchor.x - 8, y: anchor.y - 6 + press, width: 16, height: 13), cornerRadius: 3.5)
+                // A small keycap that presses briskly once.
+                let press = CGFloat(sin(min(1, t / 0.42) * .pi)) * 1.8
+                let w = 16 * pop, h = 13 * pop
+                let cap = Path(roundedRect: CGRect(x: anchor.x - w / 2, y: anchor.y - h / 2 + press, width: w, height: h), cornerRadius: 3.5)
                 context.drawLayer { l in
                     l.opacity = fade
                     l.addFilter(.shadow(color: .black.opacity(0.3), radius: 2, y: 1))

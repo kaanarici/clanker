@@ -231,8 +231,9 @@ extension LiveCompanionController {
                 tetherAnchorCG: panel == nil && mappedCG.count >= 2 ? mappedCG[1] : nil,
                 reduceMotion: reduceMotion
             )
-        case .move, .click, .doubleClick, .rightClick, .text:
-            if let pt = mappedCG.last {
+        case .move, .click, .doubleClick, .rightClick, .text, .scroll, .drag:
+            let pt = cmd.kind == .drag ? mappedCG.first : mappedCG.last
+            if let pt {
                 cursorActionRevision &+= 1
                 _ = overlayEngine.cursorEngine.moveTo(pt, preset: preferences.cursorSpeed,
                                                       explicitSpeedPtsPerSec: cmd.payload.explicitSpeedPtsPerSec, reduceMotion: reduceMotion)
@@ -249,14 +250,18 @@ extension LiveCompanionController {
         let cursor = overlayEngine.cursorEngine
         switch proposal.kind {
         case .scroll:
+            cursorActionRevision &+= 1
             let v = Self.scrollVector(proposal.payload.scrollDirection)
-            cursor.emitGesture(.scroll(dx: v.dx, dy: v.dy), durationSec: 0.7)
+            cursor.emitGesture(.scroll(dx: v.dx, dy: v.dy), durationSec: 0.48)
         case .text:
+            cursorActionRevision &+= 1
             let n = Double(proposal.payload.text?.count ?? 10)
-            cursor.emitGesture(.typing, durationSec: min(3, max(0.6, n / 35)))
+            cursor.emitGesture(.typing, durationSec: min(2.4, max(0.45, n / 40)))
         case .hotkey:
-            cursor.emitGesture(.key, durationSec: 0.45)
+            cursorActionRevision &+= 1
+            cursor.emitGesture(.key, durationSec: 0.35)
         case .drag:
+            cursorActionRevision &+= 1
             let pts = proposal.payload.points
             if let last = pts.last, pts.count > 1 {
                 let end = proposal.payload.normalizedCoordinates ? proposal.sourceObservation.transform.normalizedToCGDesktop(last) : last
@@ -265,6 +270,7 @@ extension LiveCompanionController {
         default:
             break
         }
+        onOverlayActivity?()
     }
 
     /// "up", "down", "left", "right" as a unit vector on screen (y down).

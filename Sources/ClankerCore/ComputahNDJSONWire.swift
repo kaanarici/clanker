@@ -135,7 +135,7 @@ public enum ComputahNDJSONWire {
         case .scroll:
             let rawDir = proposal.payload.scrollDirection?.lowercased() ?? "down"
             let dir = ["up", "down", "left", "right"].contains(rawDir) ? rawDir : "down"
-            kindDict = ["action": "scroll", "target": targetDict, "direction": dir, "amount": max(1.0, proposal.payload.scrollAmount ?? 3.0)]
+            kindDict = ["action": "scroll", "target": targetDict, "direction": dir, "amount": max(1.0, proposal.payload.scrollAmount ?? 4.5)]
         case .drag:
             let pts = proposal.payload.points
             let mapPt: (CGPoint?) -> CGPoint = { pt in

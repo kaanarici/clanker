@@ -647,6 +647,29 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         return (snap.jpegData, snap.width, snap.height, snap.boundsCG)
     }
 
+    /// Runs an async ScreenCaptureKit call with a hard deadline so a stalled WindowServer never
+    /// hangs a step for minutes.
+    private static func withCaptureTimeout<T: Sendable>(
+        seconds: Double = 4.0,
+        label: String,
+        _ work: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await work() }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(max(0.25, seconds) * 1_000_000_000))
+                throw NSError(domain: "ScreenCapturePipeline", code: 5,
+                              userInfo: [NSLocalizedDescriptionKey: "\(label) timed out after \(seconds)s"])
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next() else {
+                throw NSError(domain: "ScreenCapturePipeline", code: 5,
+                              userInfo: [NSLocalizedDescriptionKey: "\(label) cancelled"])
+            }
+            return first
+        }
+    }
+
     /// Captures a full `DisplaySnapshot` (JPEG, `CGImage`, 32×18 and 16×16 luma grids, host timestamp)
     /// directly from the warm `SCStream`'s `CVPixelBuffer` off the main actor.
     public func captureDisplayFrame(
@@ -679,7 +702,10 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         }
 
         // Start (or switch) a warm SCStream for this display using application-level exclusion whenever possible.
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: restricted)
+        let isRestricted = restricted
+        let content = try await Self.withCaptureTimeout(seconds: 4.0, label: "SCShareableContent") {
+            try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: isRestricted)
+        }
         guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
             throw NSError(domain: "ScreenCapturePipeline", code: 2, userInfo: [NSLocalizedDescriptionKey: "Display \(displayID) not found"])
         }
@@ -767,7 +793,9 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         cfg.height = restricted ? max(1, Int(group.height.rounded(.up))) : outH
         cfg.showsCursor = false
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
-        var cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+        var cgImage = try await Self.withCaptureTimeout(seconds: 4.0, label: "SCScreenshotManager") {
+            try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+        }
         let capturedNS = LiveClock.monotonicNanoseconds()
         if restricted {
             guard sharedWindowIDs.isSubset(of: Self.visibleWindows()),

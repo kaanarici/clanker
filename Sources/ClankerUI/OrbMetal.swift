@@ -9,6 +9,7 @@ struct MetalOrbView: NSViewRepresentable {
     var voiceLevel: Float
     var isListening: Bool
     var reduceMotion: Bool
+    var isVisible: Bool = true
 
     func makeCoordinator() -> OrbRenderer? { OrbRenderer.make() }
 
@@ -17,7 +18,9 @@ struct MetalOrbView: NSViewRepresentable {
         view.colorPixelFormat = .bgra8Unorm
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         view.layer?.isOpaque = false
-        view.preferredFramesPerSecond = 120
+        view.preferredFramesPerSecond = isListening ? 60 : 15
+        view.isPaused = !isVisible || reduceMotion
+        view.enableSetNeedsDisplay = false
         view.delegate = context.coordinator
         return view
     }
@@ -26,6 +29,18 @@ struct MetalOrbView: NSViewRepresentable {
         context.coordinator?.voiceTarget = voiceLevel
         context.coordinator?.listenTarget = isListening ? 1 : 0
         context.coordinator?.reduceMotion = reduceMotion
+        let targetFPS = (isListening || voiceLevel > 0.12) ? 60 : 15
+        if view.preferredFramesPerSecond != targetFPS {
+            view.preferredFramesPerSecond = targetFPS
+        }
+        let shouldPause = !isVisible || reduceMotion
+        if view.isPaused != shouldPause {
+            view.isPaused = shouldPause
+            if !shouldPause { context.coordinator?.resetClock() }
+        }
+        if reduceMotion && isVisible {
+            view.draw()
+        }
     }
 
     static var isAvailable: Bool { OrbRenderer.shared != nil }
@@ -80,9 +95,12 @@ final class OrbRenderer: NSObject, MTKViewDelegate {
         super.init()
     }
 
+    func resetClock() { lastTime = CACurrentMediaTime() }
+
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
+        if let window = view.window, !window.isVisible { return }
         let now = CACurrentMediaTime()
         let dt = Float(min(1.0 / 20.0, now - lastTime))
         lastTime = now

@@ -107,7 +107,7 @@ public final class CursorMotionEngine: @unchecked Sendable {
     /// cursor still busy with the last one.
     static let moveShare = 0.6, cueShare = 0.8
     /// The shortest paced flight: still a visible flight, never a hop or a pop.
-    static let minPacedMoveSec = 0.06
+    static let minPacedMoveSec = 0.045
 
     /// Notes an action at `now` (a click's move and ripple count once) and returns the gap the
     /// cursor has before the next one, judged by the last gap; nil when actions are calm.
@@ -168,7 +168,7 @@ public final class CursorMotionEngine: @unchecked Sendable {
             // Logarithmic calibration: equals `baseDurationAt600` when distance == 600pt
             let scale = log2(1.0 + distancePoints / 120.0) / log2(1.0 + 600.0 / 120.0)
             // Long hops (often across displays) are capped so they never feel slow.
-            return min(preset == .deliberate ? 0.95 : 0.7, max(0.06, baseDurationAt600 * scale))
+            return min(preset == .deliberate ? 0.95 : 0.48, max(0.045, baseDurationAt600 * scale))
         }
     }
 
@@ -264,7 +264,15 @@ public final class CursorMotionEngine: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         state.visible = true
-        let d = Self.paced(durationSec, share: Self.cueShare, gap: notePace(nowSec), floor: 0)
+        // Quickly fade out older cues from earlier steps so rapid state changes stay crisp,
+        // while allowing cues emitted together at the same instant to coexist.
+        state.gestures = state.gestures.map { g in
+            let elapsed = nowSec - g.createdAtSec
+            guard elapsed >= 0.05 else { return g }
+            return CursorGesture(id: g.id, kind: g.kind, createdAtSec: g.createdAtSec,
+                                 durationSec: min(g.durationSec, elapsed + 0.08))
+        }
+        let d = Self.paced(durationSec, share: Self.cueShare, gap: notePace(nowSec), floor: 0.12)
         state.gestures.append(CursorGesture(id: UUID(), kind: kind, createdAtSec: nowSec, durationSec: d))
     }
 
@@ -312,6 +320,19 @@ public final class CursorMotionEngine: @unchecked Sendable {
         state.motionState = .stationary
     }
 
+    /// True while pointer motion, ripples, gestures, hops, trails or press squish still need frame ticks.
+    public func hasActiveAnimation(at nowSec: Double = LiveClock.monotonicSeconds()) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if activeAnimation || !legs.isEmpty || state.hop != nil || !ripples.isEmpty
+            || !state.gestures.isEmpty || !trailSamples.isEmpty || state.isPressed || state.isDrawing {
+            return true
+        }
+        if abs(state.leanRadians) >= 0.002 { return true }
+        if let pressed = state.pressedAtSec, nowSec >= pressed, nowSec - pressed < 0.65 { return true }
+        return false
+    }
+
     public func hide() {
         lock.lock()
         defer { lock.unlock() }
@@ -319,6 +340,11 @@ public final class CursorMotionEngine: @unchecked Sendable {
         state.visible = false
         state.isDrawing = false
         state.isPressed = false
+        state.holding = false
+        state.hop = nil
+        state.gestures.removeAll()
+        trailSamples.removeAll()
+        state.trail.removeAll()
         ripples.removeAll()
     }
 
@@ -353,8 +379,8 @@ public final class CursorMotionEngine: @unchecked Sendable {
                 state.motionState = .approach
             }
         } else {
-            // Smoothly decay lean and press feedback
-            state.leanRadians *= 0.80
+            // Smoothly decay lean (frame-rate independent across 60/120 Hz) and press feedback.
+            state.leanRadians *= CGFloat(pow(0.80, dt * 60.0))
             if abs(state.leanRadians) < 0.002 { state.leanRadians = 0 }
             if state.isPressed {
                 state.isPressed = false
@@ -377,8 +403,10 @@ public final class CursorMotionEngine: @unchecked Sendable {
         if let hop = state.hop, hop.isDone(at: nowSec) { state.hop = nil }
         state.gestures.removeAll { nowSec - $0.createdAtSec > $0.durationSec }
         ripples.removeAll { $0.isExpired(at: nowSec) }
-        // Trail: where the pointer was over the last moment; it drains away once it stops.
-        if state.visible { trailSamples.append((state.positionCG, nowSec)) }
+        // Trail: only sample while the pointer is actually moving so the trail drains to empty at rest.
+        if state.visible && (activeAnimation || state.isDrawing || hypot(state.velocityCG.x, state.velocityCG.y) > 1) {
+            trailSamples.append((state.positionCG, nowSec))
+        }
         trailSamples.removeAll { nowSec - $0.at > Self.trailSec }
         state.trail = trailSamples.map(\.point)
         return (state, ripples)

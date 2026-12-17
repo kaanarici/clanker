@@ -230,7 +230,17 @@ public final class LiveCompanionController: ObservableObject {
     public let arbitrator = ForegroundArbitrator()
 
     /// Only a real pointing target or pen path should lift the cursor from the orb.
-    @Published public internal(set) var cursorActionRevision: UInt64 = 0
+    @Published public internal(set) var cursorActionRevision: UInt64 = 0 {
+        didSet { onOverlayActivity?() }
+    }
+
+    /// Wakes the overlay's display link whenever new ink, labels, cursor moves, or fades start.
+    public var onOverlayActivity: (() -> Void)?
+
+    /// True when the overlay stage has active motion/fades/queued strokes that need per-frame ticks.
+    public func needsOverlayAnimation(at nowSec: Double = LiveClock.monotonicSeconds()) -> Bool {
+        !drawQueue.isEmpty || overlayEngine.hasActiveAnimation(at: nowSec)
+    }
 
     /// Returns the orb's current desktop CG center so helper shards flick off the orb.
     public var orbHomeCG: (() -> CGPoint?)?
@@ -613,6 +623,7 @@ public final class LiveCompanionController: ObservableObject {
     /// Draws the overlay's next frame now, between render-clock ticks.
     func redrawOverlay() {
         renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
+        onOverlayActivity?()
     }
 
     public var effectiveReduceMotion: Bool {

@@ -46,6 +46,30 @@ enum DockGeometry {
         }
     }
 
+    /// The exact centre of the icon's orb inside a macOS Dock tile (AppKit global y-up coordinates).
+    /// A bottom-Dock AX tile is taller than wide (extra bottom shelf + running dot), so the square icon
+    /// sits in the upper `min(w, h)` slice; inside the 512 px artwork the orb sits ~0.8% above centre.
+    static func orbCenter(inTile tile: CGRect, edge: Edge) -> CGPoint {
+        let side = min(tile.width, tile.height)
+        let iconSquare: CGRect
+        switch edge {
+        case .bottom:
+            iconSquare = CGRect(x: tile.midX - side / 2, y: tile.maxY - side, width: side, height: side)
+        case .left:
+            iconSquare = CGRect(x: tile.maxX - side, y: tile.midY - side / 2, width: side, height: side)
+        case .right:
+            iconSquare = CGRect(x: tile.minX, y: tile.midY - side / 2, width: side, height: side)
+        }
+        return CGPoint(x: iconSquare.midX, y: iconSquare.midY + side * 0.008)
+    }
+
+    /// Scale factor that makes the Metal orb's visible glass sphere match the Dock icon's orb diameter 1:1.
+    /// Accounts for the non-square AX tile and the 1.06 shader margin inside `OrbMetal.swift`.
+    static func orbStartScale(forTile tile: CGRect, orbSize: CGFloat) -> CGFloat {
+        let side = min(tile.width, tile.height)
+        return (side * EmptyDockIconArt.orbFraction * 1.06) / max(1, orbSize)
+    }
+
     /// The bend of the flight: out of the Dock's edge first, then across.
     static func control(from start: CGPoint, to end: CGPoint, edge: Edge) -> CGPoint {
         switch edge {
@@ -65,9 +89,9 @@ enum DockGeometry {
 enum DockTileLocator {
     private static var cached: (frame: CGRect, at: Date)?
 
-    static func tileFrame() -> CGRect? {
-        // Short cache: the Dock can move to another display or side at any time.
-        if let cached, Date().timeIntervalSince(cached.at) < 0.5 { return cached.frame }
+    static func tileFrame(fresh: Bool = false) -> CGRect? {
+        // Short cache: the Dock can move, magnify, or auto-hide at any time.
+        if !fresh, let cached, Date().timeIntervalSince(cached.at) < 0.5 { return cached.frame }
         // A lookup can fail while the Dock is busy (for instance redrawing our icon); then the last
         // place the tile was found still holds, as long as it is on a display.
         let fallback = lastGood.flatMap { f in NSScreen.screens.contains { $0.frame.intersects(f) } ? f : nil }
