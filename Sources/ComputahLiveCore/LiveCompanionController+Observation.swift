@@ -377,6 +377,8 @@ public struct PageState: Equatable, Sendable {
 /// busy while it reports `AXElementBusy` or not `AXLoaded`. Nil for windows without web content.
 final class PageWatcher: @unchecked Sendable {
     private let app: AXUIElement
+    /// The web area found last time; reads run one at a time.
+    private let lock = NSLock()
     private var web: AXUIElement?
 
     init(pid: UInt32) {
@@ -385,6 +387,10 @@ final class PageWatcher: @unchecked Sendable {
     }
 
     func read() -> PageState? {
+        lock.withLock { readLocked() }
+    }
+
+    private func readLocked() -> PageState? {
         guard let window = Self.element(app, kAXFocusedWindowAttribute) ?? Self.element(app, kAXMainWindowAttribute) else { return nil }
         if web.map({ Self.value($0, "AXURL") == nil && Self.value($0, kAXRoleAttribute) == nil }) ?? true { web = Self.webArea(in: window) }
         guard let web else { return nil }
@@ -444,7 +450,8 @@ extension LiveCompanionController {
             : CGRect(x: (w.minX - display.minX) / display.width, y: (w.minY - display.minY) / display.height,
                      width: w.width / display.width, height: w.height / display.height)
         let pid = window.pid
-        let read: @Sendable () -> PageState? = pageState.map { f in { f(pid) } } ?? PageWatcher(pid: pid).read
+        let override = pageState, watcher = PageWatcher(pid: pid)
+        let read: @Sendable () -> PageState? = { if let override { return override(pid) }; return watcher.read() }
         let page = await Task.detached { read() }.value
         var grid = await regionGrid(displayID, region)
         if grid == nil, regionLuma == nil, displayScreenshotProvider == nil, (try? await captureScreen(displayID)) != nil {
