@@ -1,0 +1,185 @@
+click/safari-point     before #  1 ok=1 act=96 eff=118 
+click/safari-point     before #  2 ok=1 act=23 eff=35 
+click/safari-point     before #  3 ok=1 act=28 eff=36 
+click/safari-point     before #  4 ok=1 act=26 eff=33 
+click/safari-point     before #  5 ok=1 act=27 eff=40 
+click/safari-point     after  #  6 ok=1 act=101 eff=112 
+click/safari-point     after  #  7 ok=1 act=25 eff=33 
+click/safari-point     after  #  8 ok=1 act=23 eff=31 
+click/safari-point     after  #  9 ok=1 act=26 eff=32 
+click/safari-point     after  # 10 ok=1 act=26 eff=34 
+click/safari-point     after  # 11 ok=1 act=102 eff=110 
+click/safari-point     after  # 12 ok=1 act=25 eff=32 
+click/safari-point     after  # 13 ok=1 act=27 eff=33 
+click/safari-point     after  # 14 ok=1 act=26 eff=33 
+click/safari-point     after  # 15 ok=1 act=27 eff=33 
+click/safari-point     before # 16 ok=1 act=100 eff=110 
+click/safari-point     before # 17 ok=1 act=26 eff=35 
+click/safari-point     before # 18 ok=1 act=26 eff=31 
+click/safari-point     before # 19 ok=1 act=26 eff=37 
+click/safari-point     before # 20 ok=1 act=25 eff=41 
+click/safari-point     before # 21 ok=1 act=99 eff=109 
+click/safari-point     before # 22 ok=1 act=24 eff=29 
+click/safari-point     before # 23 ok=1 act=25 eff=34 
+click/safari-point     before # 24 ok=1 act=27 eff=42 
+click/safari-point     before # 25 ok=1 act=75 eff=78 
+click/safari-point     after  # 26 ok=1 act=106 eff=116 
+click/safari-point     after  # 27 ok=1 act=29 eff=38 
+click/safari-point     after  # 28 ok=1 act=30 eff=38 
+click/safari-point     after  # 29 ok=1 act=26 eff=35 
+click/safari-point     after  # 30 ok=1 act=26 eff=35 
+click/safari-point     after  # 31 ok=1 act=102 eff=113 
+click/safari-point     after  # 32 ok=1 act=28 eff=35 
+click/safari-point     after  # 33 ok=1 act=29 eff=41 
+click/safari-point     after  # 34 ok=1 act=29 eff=38 
+click/safari-point     after  # 35 ok=1 act=30 eff=41 
+click/safari-point     before # 36 ok=1 act=99 eff=111 
+click/safari-point     before # 37 ok=1 act=27 eff=37 
+click/safari-point     before # 38 ok=1 act=26 eff=36 
+click/safari-point     before # 39 ok=1 act=25 eff=31 
+click/safari-point     before # 40 ok=1 act=29 eff=41 
+click/finder-element   before #  1 ok=1 act=41 eff=68 
+click/finder-element   before #  2 ok=1 act=26 eff=56 
+click/finder-element   before #  3 ok=1 act=30 eff=70 
+click/finder-element   before #  4 ok=1 act=27 eff=69 
+click/finder-element   before #  5 ok=1 act=28 eff=62 
+click/finder-element   after  #  6 ok=1 act=35 eff=62 
+click/finder-element   after  #  7 ok=1 act=28 eff=65 
+click/finder-element   after  #  8 ok=1 act=28 eff=66 
+click/finder-element   after  #  9 ok=1 act=27 eff=57 
+click/finder-element   after  # 10 ok=0 act=None eff=None harness/driver error: observe: {'code': 'permission_denied', 'message': 'window capture fa
+click/finder-element   after  # 11 ok=1 act=48 eff=78 
+click/finder-element   after  # 12 ok=1 act=36 eff=64 
+click/finder-element   after  # 13 ok=1 act=25 eff=53 
+click/finder-element   after  # 14 ok=1 act=25 eff=52 
+click/finder-element   after  # 15 ok=1 act=28 eff=56 
+click/finder-element   before # 16 ok=1 act=52 eff=90 
+click/finder-element   before # 17 ok=1 act=27 eff=56 
+click/finder-element   before # 18 ok=1 act=26 eff=54 
+click/finder-element   before # 19 ok=1 act=29 eff=56 
+click/finder-element   before # 20 ok=1 act=30 eff=59 
+click/finder-element   before # 21 ok=1 act=41 eff=72 
+click/finder-element   before # 22 ok=1 act=26 eff=50 
+click/finder-element   before # 23 ok=1 act=30 eff=57 
+click/finder-element   before # 24 ok=1 act=30 eff=62 
+click/finder-element   before # 25 ok=1 act=28 eff=55 
+click/finder-element   after  # 26 ok=1 act=39 eff=75 
+click/finder-element   after  # 27 ok=1 act=31 eff=57 
+click/finder-element   after  # 28 ok=1 act=31 eff=59 
+click/finder-element   after  # 29 ok=1 act=31 eff=64 
+click/finder-element   after  # 30 ok=1 act=27 eff=57 
+click/finder-element   after  # 31 ok=1 act=50 eff=76 
+click/finder-element   after  # 32 ok=1 act=31 eff=58 
+click/finder-element   after  # 33 ok=0 act=None eff=None harness/driver error: observe: {'code': 'permission_denied', 'message': 'window capture fa
+click/finder-element   after  # 34 ok=0 act=None eff=None harness/driver error: observe: {'code': 'permission_denied', 'message': 'window capture fa
+click/finder-element   after  # 35 ok=0 act=None eff=None harness/driver error: observe: {'code': 'permission_denied', 'message': 'window capture fa
+click/finder-element   before # 36 ok=1 act=52 eff=90 
+click/finder-element   before # 37 ok=1 act=29 eff=57 
+click/finder-element   before # 38 ok=1 act=33 eff=63 
+click/finder-element   before # 39 ok=1 act=27 eff=58 
+click/finder-element   before # 40 ok=1 act=25 eff=59 
+type200/textedit       before #  1 ok=1 act=465 eff=585 
+type200/textedit       before #  2 ok=1 act=370 eff=493 
+type200/textedit       before #  3 ok=1 act=373 eff=501 
+type200/textedit       before #  4 ok=1 act=372 eff=469 
+type200/textedit       before #  5 ok=1 act=358 eff=466 
+type200/textedit       after  #  6 ok=1 act=80 eff=202 
+type200/textedit       after  #  7 ok=0 act=None eff=None harness/driver error: observe: {'code': 'permission_denied', 'message': 'window capture fa
+type200/textedit       after  #  8 ok=1 act=65 eff=183 
+type200/textedit       after  #  9 ok=1 act=70 eff=179 
+type200/textedit       after  # 10 ok=1 act=70 eff=202 
+type200/textedit       after  # 11 ok=1 act=73 eff=195 
+type200/textedit       after  # 12 ok=1 act=119 eff=316 
+type200/textedit       after  # 13 ok=1 act=66 eff=198 
+type200/textedit       after  # 14 ok=1 act=60 eff=215 
+type200/textedit       after  # 15 ok=1 act=70 eff=184 
+type200/textedit       before # 16 ok=1 act=384 eff=479 
+type200/textedit       before # 17 ok=1 act=358 eff=487 
+type200/textedit       before # 18 ok=1 act=357 eff=460 
+type200/textedit       before # 19 ok=1 act=345 eff=493 
+type200/textedit       before # 20 ok=1 act=340 eff=438 
+type200/textedit       before # 21 ok=1 act=420 eff=525 
+type200/textedit       before # 22 ok=1 act=326 eff=426 
+type200/textedit       before # 23 ok=1 act=331 eff=449 
+type200/textedit       before # 24 ok=1 act=347 eff=450 
+type200/textedit       before # 25 ok=1 act=429 eff=547 
+type200/textedit       after  # 26 ok=1 act=80 eff=186 
+type200/textedit       after  # 27 ok=1 act=19 eff=133 
+type200/textedit       after  # 28 ok=1 act=18 eff=135 
+type200/textedit       after  # 29 ok=1 act=18 eff=126 
+type200/textedit       after  # 30 ok=1 act=16 eff=115 
+type200/textedit       after  # 31 ok=1 act=86 eff=207 
+type200/textedit       after  # 32 ok=1 act=127 eff=246 
+type200/textedit       after  # 33 ok=1 act=16 eff=124 
+type200/textedit       after  # 34 ok=1 act=66 eff=180 
+type200/textedit       after  # 35 ok=1 act=17 eff=131 
+type200/textedit       before # 36 ok=1 act=404 eff=511 
+type200/textedit       before # 37 ok=1 act=395 eff=505 
+type200/textedit       before # 38 ok=1 act=299 eff=422 
+type200/textedit       before # 39 ok=1 act=312 eff=436 
+type200/textedit       before # 40 ok=1 act=335 eff=444 
+type200/safari         before #  1 ok=1 act=430 eff=1005 
+type200/safari         before #  2 ok=1 act=350 eff=919 
+type200/safari         before #  3 ok=1 act=424 eff=962 
+type200/safari         before #  4 ok=1 act=479 eff=1006 
+type200/safari         before #  5 ok=1 act=462 eff=953 
+type200/safari         after  #  6 ok=1 act=168 eff=212 
+type200/safari         after  #  7 ok=1 act=102 eff=130 
+type200/safari         after  #  8 ok=1 act=110 eff=135 
+type200/safari         after  #  9 ok=1 act=108 eff=147 
+type200/safari         after  # 10 ok=1 act=106 eff=151 
+type200/safari         after  # 11 ok=1 act=160 eff=203 
+type200/safari         after  # 12 ok=1 act=141 eff=178 
+type200/safari         after  # 13 ok=1 act=101 eff=145 
+type200/safari         after  # 14 ok=1 act=99 eff=142 
+type200/safari         after  # 15 ok=1 act=111 eff=158 
+type200/safari         before # 16 ok=1 act=390 eff=928 
+type200/safari         before # 17 ok=1 act=377 eff=958 
+type200/safari         before # 18 ok=1 act=357 eff=897 
+type200/safari         before # 19 ok=1 act=317 eff=889 
+type200/safari         before # 20 ok=1 act=363 eff=1061 
+type200/safari         before # 21 ok=1 act=451 eff=1030 
+type200/safari         before # 22 ok=1 act=388 eff=1008 
+type200/safari         before # 23 ok=1 act=477 eff=1049 
+type200/safari         before # 24 ok=1 act=384 eff=1005 
+type200/safari         before # 25 ok=1 act=359 eff=924 
+type200/safari         after  # 26 ok=1 act=164 eff=207 
+type200/safari         after  # 27 ok=1 act=103 eff=149 
+type200/safari         after  # 28 ok=1 act=98 eff=145 
+type200/safari         after  # 29 ok=1 act=98 eff=144 
+type200/safari         after  # 30 ok=1 act=98 eff=145 
+type200/safari         after  # 31 ok=1 act=152 eff=189 
+type200/safari         after  # 32 ok=1 act=143 eff=185 
+type200/safari         after  # 33 ok=1 act=99 eff=127 
+type200/safari         after  # 34 ok=1 act=99 eff=132 
+type200/safari         after  # 35 ok=1 act=105 eff=142 
+type200/safari         before # 36 ok=1 act=357 eff=940 
+type200/safari         before # 37 ok=1 act=360 eff=928 
+type200/safari         before # 38 ok=1 act=359 eff=943 
+type200/safari         before # 39 ok=1 act=358 eff=908 
+type200/safari         before # 40 ok=1 act=348 eff=887 
+key/safari             before #  1 ok=1 act=66 eff=72 
+key/safari             before #  2 ok=1 act=4 eff=19 
+key/safari             before #  3 ok=1 act=4 eff=13 
+key/safari             before #  4 ok=0 act=2 eff=None page keydowns [] want ('ArrowLeft', ())
+key/safari             before #  5 ok=0 act=54 eff=None page keydowns [] want ('ArrowDown', ())
+key/safari             after  #  6 ok=0 act=91 eff=None page keydowns [] want ('KeyK', ('ctrl',))
+key/safari             after  #  7 ok=0 act=64 eff=None page keydowns [] want ('KeyC', ('alt',))
+key/safari             after  #  8 ok=0 act=47 eff=None page keydowns [] want ('Space', ())
+key/safari             after  #  9 ok=0 act=45 eff=None page keydowns [] want ('Backspace', ())
+key/safari             after  # 10 ok=0 act=49 eff=None page keydowns [] want ('KeyA', ())
+key/safari             after  # 11 ok=0 act=75 eff=None page keydowns [] want ('KeyX', ('shift',))
+key/safari             after  # 12 ok=0 act=50 eff=None page keydowns [] want ('Enter', ())
+key/safari             after  # 13 ok=0 act=None eff=None harness/driver error: page did not answer reset
+key/safari             after  # 14 ok=0 act=None eff=None harness/driver error: page did not answer reset
+key/safari             after  # 15 ok=0 act=None eff=None harness/driver error: page did not answer reset
+Traceback (most recent call last):
+  File "/Users/kaanaricioglu/computah-live-wt/bench/bench/bench.py", line 456, in <module>
+    main()
+    ~~~~^^
+  File "/Users/kaanaricioglu/computah-live-wt/bench/bench/bench.py", line 425, in main
+    S = Sess(b, app)
+  File "/Users/kaanaricioglu/computah-live-wt/bench/bench/bench.py", line 77, in __init__
+    self.wid = next(w["window_id"] for w in self.d.call("windows", {"lease_id": self.L}) if w["title"] == WIN[app])
+               ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+StopIteration

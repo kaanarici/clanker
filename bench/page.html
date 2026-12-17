@@ -1,0 +1,55 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>bench</title>
+<style>
+  html,body{margin:0;font:14px -apple-system;background:#fff;overflow:hidden}
+  #grid{position:absolute;left:20px;top:20px;display:grid;grid-template-columns:repeat(4,90px);gap:10px}
+  #grid button{height:44px;font-size:13px}
+  #ta{position:absolute;left:20px;top:140px;width:400px;height:90px;font-size:13px}
+  #sc{position:absolute;left:440px;top:20px;width:220px;height:210px;overflow:auto;border:1px solid #888}
+  #sc div{height:30px;border-bottom:1px solid #ddd}
+  #lane{position:absolute;left:20px;top:250px;width:640px;height:80px;background:#eef}
+  #box{position:absolute;left:0;top:15px;width:50px;height:50px;background:#36c;touch-action:none}
+</style></head>
+<body>
+<div id="grid"></div>
+<textarea id="ta" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+<div id="sc"></div>
+<div id="lane"><div id="box"></div></div>
+<script>
+const SRV = 'http://127.0.0.1:__PORT__';
+const post = (o) => fetch(SRV + '/ev', {method:'POST', body: JSON.stringify(o)}).catch(()=>{});
+const grid = document.getElementById('grid');
+for (let i = 0; i < 8; i++) {
+  const b = document.createElement('button'); b.id = 'b' + i; b.textContent = 'B' + i;
+  b.addEventListener('click', e => post({type:'click', id:b.id, trusted:e.isTrusted, detail:e.detail}));
+  grid.appendChild(b);
+}
+const sc = document.getElementById('sc');
+for (let i = 0; i < 300; i++) { const d = document.createElement('div'); d.textContent = 'row ' + i; sc.appendChild(d); }
+sc.addEventListener('scroll', () => post({type:'scroll', top:sc.scrollTop}));
+const ta = document.getElementById('ta');
+ta.addEventListener('input', () => post({type:'input', len:ta.value.length}));
+document.addEventListener('keydown', e => post({type:'key', key:e.key, code:e.code, shift:e.shiftKey, ctrl:e.ctrlKey, alt:e.altKey, meta:e.metaKey, trusted:e.isTrusted}), true);
+const box = document.getElementById('box'); let bx = 0, start = null;
+box.addEventListener('pointerdown', e => { start = {x:e.clientX, bx}; box.setPointerCapture(e.pointerId); });
+box.addEventListener('pointermove', e => { if (start) { bx = Math.max(0, Math.min(590, start.bx + e.clientX - start.x)); box.style.left = bx + 'px'; } });
+box.addEventListener('pointerup', e => { if (start) { start = null; post({type:'drag', bx}); } });
+function rect(el){ const r = el.getBoundingClientRect(); return {x:r.left, y:r.top, w:r.width, h:r.height}; }
+function state(){
+  const els = {}; for (const id of ['ta','sc','lane','box']) els[id] = rect(document.getElementById(id));
+  for (let i = 0; i < 8; i++) els['b'+i] = rect(document.getElementById('b'+i));
+  return {ta: ta.value, focused: document.activeElement && document.activeElement.id, scroll: sc.scrollTop, bx,
+          screenX: window.screenX, screenY: window.screenY, outerW: outerWidth, outerH: outerHeight,
+          innerW: innerWidth, innerH: innerHeight, els};
+}
+async function loop(){
+  for (;;) {
+    let cmd;
+    try { cmd = await (await fetch(SRV + '/cmd')).json(); } catch (e) { await new Promise(r => setTimeout(r, 200)); continue; }
+    if (cmd.op === 'reset') { ta.value = ''; sc.scrollTop = cmd.scroll || 0; bx = 0; box.style.left = '0px'; ta.blur(); if (cmd.focus) ta.focus(); }
+    await fetch(SRV + '/state', {method:'POST', body: JSON.stringify({seq: cmd.seq, ...state()})}).catch(()=>{});
+  }
+}
+loop();
+</script>
+</body></html>

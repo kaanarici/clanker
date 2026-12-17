@@ -1,0 +1,4 @@
+switch/space           after  #  1 ok=0 act=89 eff=None front pid 11228 / window 44148 not on screen in 3 s (want safari)
+switch/space           after  #  2 ok=0 act=37 eff=None front pid 86272 / window 42317 not on screen in 3 s (want textedit)
+switch/space           after  #  3 ok=0 act=45 eff=None front pid 11228 / window 44148 not on screen in 3 s (want safari)
+switch/space           after  #  4 ok=0 act=34 eff=None front pid 86272 / window 42317 not on screen in 3 s (want textedit)

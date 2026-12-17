@@ -1,0 +1,24 @@
+click/safari-point     after  #  1 ok=0 act=2 eff=None page saw clicks [] want b6
+click/safari-point     after  #  2 ok=0 act=3 eff=None page saw clicks [] want b4
+click/safari-point     after  #  3 ok=0 act=2 eff=None page saw clicks [] want b5
+click/finder-element   after  #  1 ok=0 act=106 eff=None AX selection ['file06.txt'] want [file05.txt]
+click/finder-element   after  #  2 ok=0 act=74 eff=None AX selection ['file04.txt'] want [file03.txt]
+click/finder-element   after  #  3 ok=0 act=65 eff=None AX selection ['file11.txt'] want [file10.txt]
+type200/textedit       after  #  1 ok=0 act=19 eff=None text mismatch at char 8: got 'e naïve faça' want 'é naïve faça' (len 200 vs 200)
+type200/textedit       after  #  2 ok=0 act=5 eff=None text mismatch at char 8: got 'e naïve faça' want 'é naïve faça' (len 200 vs 200)
+type200/textedit       after  #  3 ok=0 act=5 eff=None text mismatch at char 8: got 'e naïve faça' want 'é naïve faça' (len 200 vs 200)
+type200/safari         after  #  1 ok=0 act=174 eff=None text mismatch at char 8: got 'e naïve faça' want 'é naïve faça' (len 200 vs 200)
+type200/safari         after  #  2 ok=0 act=97 eff=None text mismatch at char 8: got 'e naïve faça' want 'é naïve faça' (len 200 vs 200)
+type200/safari         after  #  3 ok=0 act=102 eff=None text mismatch at char 8: got 'e naïve faça' want 'é naïve faça' (len 200 vs 200)
+key/safari             after  #  1 ok=0 act=61 eff=None page keydowns [('Enter', ())] want ('KeyX', ('shift',))
+key/safari             after  #  2 ok=0 act=3 eff=None page keydowns [('ArrowUp', ())] want ('Enter', ())
+key/safari             after  #  3 ok=0 act=4 eff=None page keydowns [('ArrowLeft', ())] want ('ArrowUp', ())
+scroll/safari          after  #  1 ok=0 act=36 eff=None scrollTop 3000->3000 for up (grid)
+scroll/safari          after  #  2 ok=0 act=21 eff=None scrollTop 3000->3000 for down (grid)
+scroll/safari          after  #  3 ok=0 act=22 eff=None scrollTop 3000->3000 for up (grid)
+drag/safari            after  #  1 ok=0 act=30 eff=None page drags [] want bx 413+-3
+drag/safari            after  #  2 ok=0 act=6 eff=None page drags [] want bx 217+-3
+drag/safari            after  #  3 ok=0 act=3 eff=None page drags [] want bx 131+-3
+switch/space           after  #  1 ok=0 act=69 eff=None front pid 11228 / window 44148 not on screen in 3 s (want safari)
+switch/space           after  #  2 ok=1 act=1157 eff=47 
+switch/space           after  #  3 ok=1 act=1115 eff=62 
