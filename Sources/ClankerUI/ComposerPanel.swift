@@ -180,9 +180,7 @@ public final class ComposerPanelController: NSObject {
         onboarding?.show()
     }
 
-    /// The Dock tile: open it, or put it back. A running task keeps going, as with the shortcut.
     public func toggle(from point: CGPoint?) {
-        if panel == nil { makePanel() }
         isOpen ? fold(to: point, stopSession: false) : open(from: point)
     }
 
@@ -585,9 +583,14 @@ public final class ComposerPanelController: NSObject {
             controller.triggerPhysicalTakeover(reason: .stopButton)
             return
         }
-        // The pointer is on our Dock tile when it is clicked; the composer flies from there.
+        // The pointer is on our Dock tile when it is clicked; the composer flies from there, and back
+        // into it on the next click. A running task keeps going, as with the shortcut.
         if NSApp.isHidden { NSApp.unhide(nil) }
-        open(from: NSEvent.mouseLocation)
+        if isOpen, let panel, panel.isVisible {
+            fold(to: NSEvent.mouseLocation, stopSession: false)
+        } else {
+            open(from: NSEvent.mouseLocation)
+        }
     }
 
     // MARK: Two-finger throw

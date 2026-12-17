@@ -16,6 +16,7 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
     private var confirmLocalMonitor: Any?
     private var cursorLogTimer: Timer?
     private let permissions = PermissionsWindowController()
+    private let updates = UpdateFlow()
 
     init(preferences: CompanionPreferences) {
         self.controller = AppLaunch.makeController(preferences, key: resolvedAPIKey, openAIKey: resolvedOpenAIKey)
@@ -57,6 +58,10 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
         overlays.syncExcludedWindows()
 
         NSApp.mainMenu = buildMainMenu()
+        NotificationCenter.default.addObserver(forName: Updater.checkRequest, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updates.check(userAsked: true) }
+        }
+        updates.checkQuietly()
         NotificationCenter.default.addObserver(forName: APIKeyStore.didChange, object: nil, queue: .main) { [weak self] note in
             let key = note.object as? String ?? ""
             let info = note.userInfo
@@ -164,7 +169,7 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        composerController?.toggle(from: nil)
+        composerController?.show()
         return true
     }
 
@@ -174,6 +179,7 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
         main.addItem(appItem)
         let menu = NSMenu()
         menu.addItem(withTitle: "About Clanker", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        menu.addItem(item("Check for Updates…", #selector(checkForUpdates), ""))
         menu.addItem(.separator())
         menu.addItem(item("Show Composer", #selector(showComposer), "k"))
         menu.addItem(item("Permissions…", #selector(showPermissions), ","))
@@ -209,6 +215,7 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
     @objc private func showComposer() { composerController?.show() }
     @objc private func showPermissions() { permissions.show() }
     @objc private func showPractice() { studioController?.show() }
+    @objc private func checkForUpdates() { updates.check(userAsked: true) }
 
     func applicationWillTerminate(_ notification: Notification) {
         cursorLogTimer?.invalidate()

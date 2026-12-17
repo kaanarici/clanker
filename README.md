@@ -18,7 +18,7 @@ A native macOS screen companion you can talk to. Ask a question and it points th
 
 ## About
 
-**Using the [0.1.0 download](#getting-started)?** It supports OpenAI and offline practice. This page describes the development build. [Build from source](#build-from-source) for additional providers, app-only guidance and Keychain storage.
+**Have an older copy?** Choose **Clanker → Check for Updates…** (also in the composer's menu). The 0.1.0 download predates updates: [download the latest release](https://github.com/kaanarici/clanker/releases/latest) once, and later versions install from the app.
 
 Clanker is an open-source macOS screen companion built on standard public model APIs and a native background input driver:
 
@@ -58,11 +58,15 @@ Built-in controls and guardrails:
 
 ## Getting started
 
-**[Download Clanker for Apple silicon](https://github.com/kaanarici/clanker/releases/download/v0.1.0/ComputahLive-0.1.0-macOS-arm64.zip)** · macOS 26 or later
+**[Download the latest Clanker for Apple silicon](https://github.com/kaanarici/clanker/releases/latest)** · macOS 26 or later
 
-Unzip the download and move the app to Applications. The driver is included. This first release is ad-hoc signed and hasn’t been notarized by Apple, so macOS may block it on first launch. Read the [installation notes and checksum instructions](https://github.com/kaanarici/clanker/releases/tag/v0.1.0) before opening it.
+Unzip the download and move the app to Applications. The driver is included. Releases are not notarized by Apple, so macOS may block the first launch: open **System Settings → Privacy & Security** and choose **Open Anyway**. Each release lists the SHA-256 of its zip.
 
-In 0.1.0, enter an OpenAI API key for live mode or skip the key step for offline practice.
+### Updating
+
+Clanker checks for a new release once a day and asks before installing. Choose **Check for Updates…** to check now. It downloads the new version, checks it against the release's SHA-256, moves the old copy to the Trash and relaunches. Your key and settings stay.
+
+Built from source? Run `scripts/update.sh`. It pulls the latest code, rebuilds and relaunches.
 
 ### Build from source
 

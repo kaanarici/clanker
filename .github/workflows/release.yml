@@ -1,0 +1,49 @@
+name: Release
+
+# Pushing a tag like v0.2.0 builds Clanker.app, zips it with its SHA-256, and publishes a GitHub release.
+# The app's "Check for Updates…" installs from the latest release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      # Optional: a signing certificate keeps macOS permissions across updates. Without these secrets the
+      # app is ad-hoc signed, and people may need to turn Accessibility and Screen Recording on again.
+      - name: Signing certificate
+        env:
+          CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        if: env.CERT_P12 != ''
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          security create-keychain -p "" "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p "" "$keychain"
+          echo "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "" "$keychain"
+          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk -F'"' 'NF>1{print $2; exit}')
+          echo "CODESIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+      - name: Build
+        run: APP_VERSION="${GITHUB_REF_NAME#v}" scripts/bundle.sh
+      - name: Zip and checksum
+        run: |
+          name="Clanker-${GITHUB_REF_NAME#v}-macOS-arm64.zip"
+          ditto -c -k --keepParent build/Clanker.app "$name"
+          shasum -a 256 "$name" > "$name.sha256"
+          cat "$name.sha256"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="Clanker-${GITHUB_REF_NAME#v}-macOS-arm64.zip"
+          gh release create "$GITHUB_REF_NAME" "$name" "$name.sha256" --title "Clanker ${GITHUB_REF_NAME#v}" --generate-notes

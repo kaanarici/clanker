@@ -262,6 +262,7 @@ public struct ComposerDockView: View {
             ShowInRecordingsToggle()
             Button("Model & API Key…") { NotificationCenter.default.post(name: OnboardingWindowController.apiKeyRequest, object: nil) }
             Button("Set Up Again…") { NotificationCenter.default.post(name: OnboardingWindowController.openRequest, object: nil) }
+            Button("Check for Updates…") { NotificationCenter.default.post(name: Updater.checkRequest, object: nil) }
             if let onHide { Button("Hide Composer", action: onHide) }
             Button(controller.isCompactVoiceMode ? "Show Composer" : "Fold to Orb") {
                 controller.isCompactVoiceMode.toggle()
@@ -582,18 +583,7 @@ public struct ComposerDockView: View {
     }
 
     private var dockedPill: some View {
-        HStack(spacing: 9) {
-            // Nothing on the left in voice mode: the slashed mic only while muted, or the mic to mute with
-            // while the pointer is over the pill (like the hover ×).
-            if let mic = StatusLine.mic(controller.voiceState, speaking: controller.isUserSpeaking || speakingHeld),
-               mic == .muted || flight.hovering {
-                PillMicButton(mic: mic, fontSize: 12) {
-                    controller.toggleMicMute()
-                }
-                // Centred on the pill's round end, mirroring Stop on the other side.
-                .padding(.leading, 12 - 11 - 12 * 0.8)
-                .transition(.blurReplace)
-            }
+        HStack(spacing: 7) {
             // Only the text expands the composer; Stop and the mic must always win their own taps.
             pillLabel(fontSize: 12)
                 .accessibilityElement(children: .ignore)
@@ -602,6 +592,10 @@ public struct ComposerDockView: View {
                 .accessibilityAddTraits([.updatesFrequently, .isButton])
                 .contentShape(Rectangle())
                 .onTapGesture(perform: expand)
+            // The mic sits on the right with Stop, always there in voice mode, clear of the hover × on the left.
+            if let mic = StatusLine.mic(controller.voiceState, speaking: controller.isUserSpeaking || speakingHeld) {
+                PillMicButton(mic: mic, fontSize: 12) { controller.toggleMicMute() }
+            }
             LiveStopButton(diameter: 16) { controller.triggerPhysicalTakeover(reason: .stopButton) }
         }
         .padding(.leading, 11)
