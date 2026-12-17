@@ -660,12 +660,12 @@ public enum AppLaunch {
         return false
     }
 
-    @MainActor public static func makeController(_ prefs: CompanionPreferences, key: String?, openAIKey: String? = nil) -> LiveCompanionController {
+    @MainActor public static func makeController(_ prefs: CompanionPreferences, key: String?, openAIKey: String? = nil, budget: LiveBudget? = nil) -> LiveCompanionController {
         let ctrl = LiveCompanionController(
             preferences: prefs,
             runtimeAPIKey: key,
             openAIAPIKey: openAIKey,
-            budget: LiveBudget(capUSD: prefs.spendCapUSD)
+            budget: budget ?? LiveBudget(capUSD: prefs.spendCapUSD)
         )
         // Always wire live macOS hooks (launchApp, focus/window queries, pointer, recovery) even when
         // launching before an API key is entered, so adding a key in onboarding produces a full live session.
