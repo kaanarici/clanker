@@ -354,32 +354,43 @@ enum LabelPen {
         var halo: Color?
     }
 
+    /// The preset pills as solid colours, for contrast checks.
+    static let lightPillHex = "#FFFFFF", darkPillHex = "#141414"
+
+    /// WCAG large text: 24 pt, or 18.66 pt semibold and heavier.
+    static func isLargeText(_ label: CalloutLabelState) -> Bool {
+        label.fontSize >= 24 || (label.fontSize >= 18.66 && [.semibold, .bold, .heavy].contains(label.weight))
+    }
+
     static func palette(_ label: CalloutLabelState) -> Palette {
-        // A fill the agent chose replaces the style's own pill, even on bare text.
-        let fill: (color: Color, light: Bool)? = label.fillHex.map { (LiveVisualTokens.color(fromHex: $0), LabelInk.isLight($0)) }
-            ?? (label.style == .light ? (Color.white.opacity(0.9), true)
-                : label.style == .dark ? (Color(white: 0.08).opacity(0.86), false) : nil)
-        // Text the agent coloured keeps that colour; otherwise it is whichever reads on the pill.
+        // The pill: a fill the agent chose (even on bare text), else the style's own. Text the agent
+        // coloured keeps its colour; if it would not read on the style's pill (WCAG 4.5:1, 3:1 for
+        // large text), the pill flips to the other preset when that reads better.
+        var pill: (color: Color, light: Bool)?
+        if let fill = label.fillHex {
+            pill = (LiveVisualTokens.color(fromHex: fill), LabelInk.isLight(fill))
+        } else if label.style != .plain {
+            var light = label.style == .light
+            if let ink = label.colorHex {
+                let here = InkColor.contrast(ink, light ? lightPillHex : darkPillHex)
+                let there = InkColor.contrast(ink, light ? darkPillHex : lightPillHex)
+                if here < (isLargeText(label) ? 3 : 4.5), there > here { light.toggle() }
+            }
+            pill = light ? (Color.white.opacity(0.9), true) : (Color(white: 0.08).opacity(0.86), false)
+        }
         let ink = label.colorHex.map { LiveVisualTokens.color(fromHex: $0) }
-            ?? (fill.map { $0.light ? Color(white: 0.1) : .white } ?? .white)
-        let halo: Color? = fill == nil ? (LabelInk.isDark(label.colorHex ?? "#FFFFFF") ? .white.opacity(0.85) : .black.opacity(0.7)) : nil
-        let line = fill.flatMap { $0.light ? nil : $0.color.opacity(1) } ?? ink
-        return Palette(pill: fill?.color, pillIsLight: fill?.light ?? false, ink: ink, line: line, halo: halo)
+            ?? (pill.map { $0.light ? Color(white: 0.1) : .white } ?? .white)
+        let halo: Color? = pill == nil ? (LabelInk.isLight(label.colorHex ?? "#FFFFFF") ? .black.opacity(0.7) : .white.opacity(0.85)) : nil
+        let line = pill.flatMap { $0.light ? nil : $0.color.opacity(1) } ?? ink
+        return Palette(pill: pill?.color, pillIsLight: pill?.light ?? false, ink: ink, line: line, halo: halo)
     }
 
     private static func ease(_ t: Double) -> Double { let c = min(1, max(0, t)); return 1 - pow(1 - c, 3) }
 }
 
 enum LabelInk {
-    private static func luminance(_ hex: String) -> Double? {
-        guard let c = InkColor.rgba(hex) else { return nil }
-        return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
-    }
-
-    static func isLight(_ hex: String) -> Bool { (luminance(hex) ?? 1) > 0.55 }
-
-    /// Too dark to read without a light halo.
-    static func isDark(_ hex: String) -> Bool { (luminance(hex) ?? 1) < 0.22 }
+    /// Reads better against black than against white (WCAG contrast).
+    static func isLight(_ hex: String) -> Bool { InkColor.contrast(hex, "#000000") >= InkColor.contrast(hex, "#FFFFFF") }
 }
 
 /// Text measurement is the hot path of wrapping; widths are cached per string and font.

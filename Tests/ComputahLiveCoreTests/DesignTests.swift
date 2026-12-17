@@ -851,18 +851,41 @@ final class DesignTests: XCTestCase {
         XCTAssertNil(LabelPen.restyleProgress(l, now: 5.1))
     }
 
-    /// The agent's own colours win: text it coloured stays that colour on any pill, its fill
-    /// replaces the pill, and a label left uncoloured picks readable text.
-    func testTheAgentsColoursWinOverStylePresets() {
-        var l = CalloutLabelState(id: "a", anchorCG: .zero, fullText: "x", revealedCharacters: 1, createdAtSec: 0, opacity: 1, isCancelled: false)
-        l.style = .light; l.colorHex = "#FFD60A"
-        XCTAssertEqual(NSColor(LabelPen.palette(l).ink).usingColorSpace(.sRGB)!.blueComponent, 10.0 / 255, accuracy: 0.02,
-                       "yellow on the white pill stays yellow")
-        l.colorHex = nil
-        XCTAssertLessThan(NSColor(LabelPen.palette(l).ink).usingColorSpace(.sRGB)!.redComponent, 0.2, "dark text on the white pill")
-        l.style = .plain; l.fillHex = "#0A84FF"
-        XCTAssertNotNil(LabelPen.palette(l).pill, "a fill gives even plain text a pill")
-        XCTAssertNil(LabelPen.palette(l).halo)
+    /// The agent's text colour is kept; when it would not read on the style's pill (WCAG 4.5:1,
+    /// 3:1 for large text) the pill flips instead. A pill colour the agent chose is respected.
+    func testTheAgentsTextColourStaysReadable() {
+        func label(_ hex: String?, style: ComputahLiveCore.LabelStyle = .light, size: CGFloat = 17, weight: LabelWeight = .regular) -> CalloutLabelState {
+            var l = CalloutLabelState(id: "a", anchorCG: .zero, fullText: "Save it here", revealedCharacters: 12,
+                                      createdAtSec: 0, opacity: 1, isCancelled: false)
+            l.colorHex = hex; l.style = style; l.fontSize = size; l.weight = weight
+            return l
+        }
+        func srgb(_ c: Color) -> NSColor { NSColor(c).usingColorSpace(.sRGB)! }
+
+        let yellow = LabelPen.palette(label("#FFD60A"))
+        XCTAssertEqual(srgb(yellow.ink).blueComponent, 10.0 / 255, accuracy: 0.02, "yellow stays yellow")
+        XCTAssertNotNil(yellow.pill)
+        XCTAssertFalse(yellow.pillIsLight, "yellow on the white pill moves to the dark pill")
+        XCTAssertGreaterThanOrEqual(InkColor.contrast("#FFD60A", yellow.pillIsLight ? LabelPen.lightPillHex : LabelPen.darkPillHex), 4.5)
+
+        XCTAssertTrue(LabelPen.palette(label("#1C1C1E", style: .dark)).pillIsLight, "dark text on the dark pill moves to the light pill")
+        XCTAssertTrue(LabelPen.palette(label("#0A64D8")).pillIsLight, "readable text keeps its pill")
+
+        // Mid grey reads as large text (3:1) but not as body text (4.5:1) on white.
+        XCTAssertTrue(LabelPen.palette(label("#8E8E93", size: 24)).pillIsLight)
+        XCTAssertFalse(LabelPen.palette(label("#8E8E93", size: 17)).pillIsLight)
+
+        var chosen = label("#FFD60A")
+        chosen.fillHex = "#FFFFFF"
+        XCTAssertTrue(LabelPen.palette(chosen).pillIsLight, "a text and pill colour the agent both chose are kept")
+        chosen.colorHex = nil
+        XCTAssertLessThan(srgb(LabelPen.palette(chosen).ink).redComponent, 0.2, "uncoloured text picks dark ink on a light fill")
+
+        var plain = label("#FFD60A", style: .plain)
+        XCTAssertNil(LabelPen.palette(plain).pill, "bare text keeps no pill")
+        XCTAssertNotNil(LabelPen.palette(plain).halo, "and reads through its halo")
+        plain.fillHex = "#0A84FF"
+        XCTAssertNotNil(LabelPen.palette(plain).pill, "a fill gives even plain text a pill")
     }
 
     func testPlainTextHasAHaloInsteadOfAPill() {

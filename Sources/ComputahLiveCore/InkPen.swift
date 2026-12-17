@@ -152,6 +152,19 @@ public enum InkColor {
         return "#" + digits.uppercased()
     }
 
+    /// WCAG relative luminance (alpha ignored); nil for an unreadable colour.
+    public static func relativeLuminance(_ hex: String) -> Double? {
+        guard let c = rgba(hex) else { return nil }
+        func linear(_ v: Double) -> Double { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        return 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+    }
+
+    /// WCAG contrast ratio between two colours, 1...21.
+    public static func contrast(_ a: String, _ b: String) -> Double {
+        let la = relativeLuminance(a) ?? 1, lb = relativeLuminance(b) ?? 1
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+    }
+
     /// Red, green, blue and alpha, each 0...1.
     public static func rgba(_ hex: String) -> (r: Double, g: Double, b: Double, a: Double)? {
         guard let n = normalize(hex), let v = UInt64(n.dropFirst(), radix: 16) else { return nil }
