@@ -98,19 +98,20 @@ def fd_setup():
     (FINDER / "Inbox").mkdir(parents=True)
     for i in range(1, 7):
         (FINDER / f"file{i:02d}.txt").write_text(f"file {i}\n")
-    wid = osa(f'''tell application "Finder"
-        set w to make new Finder window to (POSIX file "{FINDER}" as alias)
-        set current view of w to list view
-        set bounds of w to {{200, 120, 1100, 760}}
-        activate
-        return id of w
+    # Through LaunchServices and Accessibility: Finder's AppleScript can hang for minutes.
+    subprocess.run(["open", str(FINDER)], check=True)
+    time.sleep(1.0)
+    osa('''tell application "System Events" to tell process "Finder"
+        set frontmost to true
+        set position of window "finder" to {200, 120}
+        set size of window "finder" to {900, 640}
     end tell''')
-    time.sleep(0.8)
-    return {"app": "Finder", "wid": wid}
+    time.sleep(0.4)
+    return {"app": "Finder"}
 
 
 def fd_cleanup(ctx):
-    osa(f'tell application "Finder" to close (every window whose id is {ctx["wid"]})')
+    osa('tell application "System Events" to tell process "Finder" to click (first button of (every window whose name is "finder") whose subrole is "AXCloseButton")')
 
 
 # ---- Tasks: (id, spoken?, instruction, setup, check) -------------------------------------------------------
