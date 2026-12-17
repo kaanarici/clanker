@@ -166,6 +166,7 @@ extension LiveCompanionController {
             return await replyWithScreen(receipt, callID: proposal.toolCallID, epoch: epoch, before: before, step: step)
         }
         var receipt: ComputahActionReceipt
+        var baseline: ActionBaseline?
         do {
             // An earlier action may have changed the screen since this one was issued.
             guard let latest = coordinator.latestObservation, source.matchesLiveTarget(latest) else {
@@ -230,6 +231,7 @@ extension LiveCompanionController {
                     await client.execute(proposal: proposal.regrounded(on: obs, payload: payload, targetPointCG: point, stayInBackground: background),
                                          liveObservation: obs, coordinator: coordinator)
                 }
+                baseline = offSpace ? nil : await actionBaseline(for: target)
                 receipt = await run(on: windowObs, try offSpacePayload(payload, offSpace: offSpace, proposal: proposal, obs: windowObs), background: background)
                 var acted = target
                 if !receipt.ok, Self.reobserveRefusals.contains(receipt.refusalCode ?? ""), isCurrent(epoch) {
@@ -281,12 +283,19 @@ extension LiveCompanionController {
         }
         guard isCurrent(epoch) else { return }
         let doneNS = LiveClock.monotonicNanoseconds()
-        let settleNS: UInt64 = [.click, .doubleClick, .rightClick, .drag].contains(proposal.kind) ? 30_000_000 : 18_000_000
-        try? await Task.sleep(nanoseconds: settleNS)
+        // Wait for what the action set off to show; without a live baseline (off-Space window) a short pause.
+        var settleNS: UInt64 = 0
+        if let baseline, receipt.ok {
+            await awaitActionOutcome(baseline, doneNS: doneNS, epoch: epoch)
+            guard isCurrent(epoch) else { return }
+        } else {
+            settleNS = [.click, .doubleClick, .rightClick, .drag].contains(proposal.kind) ? 30_000_000 : 18_000_000
+            try? await Task.sleep(nanoseconds: settleNS)
+        }
         // Background input leaves focus where it was; only a system shortcut or a focus click moves it.
         let movesFocus = proposal.kind == .hotkey && Self.isSystemChord(proposal.payload.hotkeyChord) || proposal.payload.activateTarget
         await replyWithScreen(receipt, callID: proposal.toolCallID, epoch: epoch, followFocus: receipt.ok && movesFocus, doneNS: doneNS,
-                              minFrameNS: doneNS + settleNS, before: before, step: step, kind: proposal.kind.rawValue)
+                              minFrameNS: settleNS == 0 ? 0 : doneNS + settleNS, before: before, step: step, kind: proposal.kind.rawValue)
     }
 
     /// What an action does, coarse enough that the same click a few points off counts as the same step.

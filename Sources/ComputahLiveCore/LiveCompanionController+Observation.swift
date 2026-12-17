@@ -362,3 +362,156 @@ extension LiveCompanionController {
         return cachedDisplays.first { $0.bounds.cgRect.contains(center) }?.displayID
     }
 }
+
+// MARK: - Waiting for what an action set off
+
+/// Whether a window's web content is still arriving, and which page it shows.
+public struct PageState: Equatable, Sendable {
+    public var busy: Bool
+    public var title: String
+    public var url: String
+    public init(busy: Bool, title: String = "", url: String = "") { (self.busy, self.title, self.url) = (busy, title, url) }
+}
+
+/// Reads `PageState` for one app's focused window through accessibility: the first web area under the window,
+/// busy while it reports `AXElementBusy` or not `AXLoaded`. Nil for windows without web content.
+final class PageWatcher: @unchecked Sendable {
+    private let app: AXUIElement
+    private var web: AXUIElement?
+
+    init(pid: UInt32) {
+        app = AXUIElementCreateApplication(pid_t(pid))
+        AXUIElementSetMessagingTimeout(app, 0.05)
+    }
+
+    func read() -> PageState? {
+        guard let window = Self.element(app, kAXFocusedWindowAttribute) ?? Self.element(app, kAXMainWindowAttribute) else { return nil }
+        if web.map({ Self.value($0, "AXURL") == nil && Self.value($0, kAXRoleAttribute) == nil }) ?? true { web = Self.webArea(in: window) }
+        guard let web else { return nil }
+        let busy = Self.value(web, "AXElementBusy") as? Bool == true || Self.value(web, "AXLoaded") as? Bool == false
+        let url = (Self.value(web, "AXURL") as? URL)?.absoluteString ?? ""
+        return PageState(busy: busy, title: Self.value(window, kAXTitleAttribute) as? String ?? "", url: url)
+    }
+
+    private static func value(_ e: AXUIElement, _ attribute: String) -> AnyObject? {
+        var v: CFTypeRef?
+        return AXUIElementCopyAttributeValue(e, attribute as CFString, &v) == .success ? v : nil
+    }
+
+    private static func element(_ e: AXUIElement, _ attribute: String) -> AXUIElement? {
+        guard let v = value(e, attribute), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+        return (v as! AXUIElement)
+    }
+
+    /// Breadth-first, a few levels and a few hundred nodes deep: web content sits under the window's groups.
+    private static func webArea(in window: AXUIElement) -> AXUIElement? {
+        var level = [window], seen = 0
+        for _ in 0..<8 {
+            var next: [AXUIElement] = []
+            for e in level {
+                if value(e, kAXRoleAttribute) as? String == "AXWebArea" { return e }
+                seen += 1
+                if seen > 400 { return nil }
+                next += (value(e, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+            }
+            level = next
+        }
+        return nil
+    }
+}
+
+/// The target window's pixels and page just before an action.
+struct ActionBaseline {
+    let displayID: UInt32
+    /// The target window in the display's normalized space, or the whole display.
+    let region: CGRect
+    let grid: [UInt8]?
+    /// Reads the target's page; nil when it shows no web content.
+    let readPage: (@Sendable () -> PageState?)?
+    let page: PageState?
+}
+
+extension LiveCompanionController {
+    /// Records the target window's pixels and page before an action, so the wait after it can tell when the
+    /// change it set off begins. The frame rate goes up so a change shows within a frame.
+    func actionBaseline(for window: ComputahWindowInfo) async -> ActionBaseline? {
+        guard isLive, let displayID = shownDisplayID,
+              let display = cachedDisplays.first(where: { $0.displayID == displayID })?.bounds.cgRect, !display.isEmpty else { return nil }
+        let pipeline = capturePipeline
+        Task { await pipeline.setActiveFrameRateBoost(true) }
+        let w = window.bounds.cgRect.intersection(display)
+        let region = w.isEmpty ? CGRect(x: 0, y: 0, width: 1, height: 1)
+            : CGRect(x: (w.minX - display.minX) / display.width, y: (w.minY - display.minY) / display.height,
+                     width: w.width / display.width, height: w.height / display.height)
+        let pid = window.pid
+        let read: @Sendable () -> PageState? = pageState.map { f in { f(pid) } } ?? PageWatcher(pid: pid).read
+        let page = await Task.detached { read() }.value
+        var grid = await regionGrid(displayID, region)
+        if grid == nil, (try? await captureScreen(displayID)) != nil { grid = await regionGrid(displayID, region) }
+        return ActionBaseline(displayID: displayID, region: region, grid: grid, readPage: page == nil ? nil : read, page: page)
+    }
+
+    /// Mean luma of a 64×48 grid over `region` of the display, from the warm stream's latest frame.
+    private func regionGrid(_ displayID: UInt32, _ region: CGRect) async -> [UInt8]? {
+        guard let provider = displayScreenshotProvider else {
+            return capturePipeline.latestWarmROILumaGrid(displayID: displayID, normalizedRect: region, columns: 64, rows: 48)?.grid
+        }
+        guard let shot = try? await provider(displayID), let src = CGImageSourceCreateWithData(shot.jpegData as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        let crop = CGRect(x: region.minX * w, y: region.minY * h, width: region.width * w, height: region.height * h).integral
+        return image.cropping(to: crop).flatMap { FrameChangeDetector.lumaGrid(from: $0, columns: 64, rows: 48) }
+    }
+
+    nonisolated static func differs(_ a: [UInt8]?, _ b: [UInt8]?) -> Bool {
+        guard let a, let b, a.count == b.count else { return a != nil && b != nil }
+        return zip(a, b).contains { abs(Int($0) - Int($1)) > 16 }
+    }
+
+    /// After an action, waits until what it set off has shown. The change has
+    /// `startMS` to begin: the target window's pixels move, its page goes busy, or its title or address changes.
+    /// It has finished once the pixels hold still for `quietMS`, or `loadedQuietMS` after a page stops being busy
+    /// (its last image paints a moment after). Web content keeps watching through `startMS`, since a link's page
+    /// starts loading a moment after the click lands. Never longer than `motionCapMS` of motion without a page
+    /// load (video, spinners) or `loadCapMS` in all. The screenshot is encoded while the still check runs.
+    func awaitActionOutcome(_ baseline: ActionBaseline, doneNS: UInt64, epoch: UInt64) async {
+        let startMS = 400.0, quietMS = 24.0, loadedQuietMS = 100.0, motionCapMS = 1_500.0, loadCapMS = 6_000.0
+        var began = false, loading = false, busy = false, last = baseline.grid, lastChangeNS = doneNS
+        var trace: [String] = []
+        let ms = { (ns: UInt64) in Double(ns &- doneNS) / 1e6 }
+        while isCurrent(epoch), !Task.isCancelled {
+            let grid = await regionGrid(baseline.displayID, baseline.region)
+            let read = baseline.readPage
+            let page = read == nil ? nil : await Task.detached { read?() }.value
+            let now = LiveClock.monotonicNanoseconds(), t = ms(now)
+            var prefetch = false
+            if Self.differs(grid, last) { lastChangeNS = now; last = grid; trace.append(String(format: "frame@%.0f", t)) }
+            let wasBusy = busy
+            busy = page?.busy == true
+            if busy, !loading { loading = true; trace.append(String(format: "busy@%.0f", t)) }
+            if wasBusy, !busy { lastChangeNS = now; prefetch = true; trace.append(String(format: "loaded@%.0f", t)) }
+            let navigated = page.map { $0.title != baseline.page?.title || $0.url != baseline.page?.url } ?? false
+            if !began, Self.differs(grid, baseline.grid) || busy || navigated {
+                began = true
+                prefetch = true
+                trace.append(String(format: "began@%.0f", t))
+            }
+            if prefetch, !busy { prefetchScreenshot(baseline.displayID) }
+            let still = t - ms(lastChangeNS) >= (loading ? loadedQuietMS : quietMS)
+            let mayStillStart = baseline.page != nil && !loading && !navigated && t < startMS
+            if began, !busy, still, !mayStillStart { break }
+            if !began, t >= startMS { break }
+            if t >= (loading ? loadCapMS : motionCapMS) { trace.append("cap"); break }
+            try? await Task.sleep(nanoseconds: 4_000_000)
+        }
+        Self.log(String(format: "outcome changed=%@ waited=%.0fms %@", began ? "true" : "false",
+                        ms(LiveClock.monotonicNanoseconds()), trace.joined(separator: " ")))
+    }
+
+    /// Encodes the warm stream's latest frame ahead of the capture; the capture reuses it if no newer frame came.
+    private func prefetchScreenshot(_ displayID: UInt32) {
+        guard displayScreenshotProvider == nil else { return }
+        let pipeline = capturePipeline, own = agentVisibleOwnWindowNumbers?() ?? []
+        Task.detached { _ = try? await pipeline.captureDisplayFrame(displayID: displayID, maxSide: 1280, keepingOwnWindows: own) }
+    }
+}

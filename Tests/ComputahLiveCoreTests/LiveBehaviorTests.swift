@@ -1949,4 +1949,90 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertEqual(acts(d).count, 1)
         await ctrl.stopLiveSession()
     }
+
+    // MARK: - Waiting for what an action set off
+
+    /// A flat gray screenshot.
+    private static func gray(_ level: CGFloat) -> Data {
+        let ctx = CGContext(data: nil, width: 160, height: 100, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(gray: level, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 160, height: 100))
+        return FrameChangeDetector.encodeJPEG(cgImage: ctx.makeImage()!)!
+    }
+
+    /// The screenshot that went back with `callID`.
+    private func sentImage(_ ws: MockLiveWebSocketTransport, _ callID: String) -> Data? {
+        for msg in ws.sentJSONObjects() {
+            for item in (msg["input"] as? [[String: Any]]) ?? [] where (item["call_id"] as? String) == callID {
+                let url = ((item["output"] as? [[String: Any]]) ?? []).first { ($0["type"] as? String) == "input_image" }?["image_url"] as? String
+                return url.flatMap(LiveCompanionController.imageData(fromDataURL:))
+            }
+        }
+        return nil
+    }
+
+    /// Clicks once on a screen played by `screen(ms since the click landed)` and a page reported by
+    /// `page(ms)`. Returns the screenshot sent back, the screen it should be, and how long the capture waited.
+    @MainActor
+    private func clickAndWatch(screen: @escaping @Sendable (Double?) -> Data,
+                               page: (@Sendable (Double) -> PageState?)?) async throws -> (sent: Data?, waitedMS: Double) {
+        let wins = [Self.notes]
+        let clickedAt = TestBox<UInt64?>(nil)
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins,
+                       effect: { _, _ in clickedAt.set(LiveClock.monotonicNanoseconds()); return nil })
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.systemWindowAt = { p in wins.first { $0.rect.contains(p) }?.info }
+        let since = { @Sendable in clickedAt.get().map { Double(LiveClock.monotonicNanoseconds() - $0) / 1e6 } }
+        ctrl.displayScreenshotProvider = { _ in (screen(since()), 1440, 900, .zero) }
+        if let page {
+            ctrl.pageState = { pid in
+                XCTAssertEqual(pid, 101, "reads the page of the app the agent acts in")
+                return page(since() ?? 0)
+            }
+        }
+        await startTask(ctrl, "Open the link", on: ws)
+        let r = try await receipt(ctrl, adapter, "c1", "click", Self.norm(400, 350, in: Self.main))
+        XCTAssertTrue(r.ok)
+        let step = try XCTUnwrap(ctrl.pendingStep)
+        await ctrl.stopLiveSession()
+        return (sentImage(ws, "c1"), Double((step.capturedNS ?? 0) - step.doneNS) / 1e6)
+    }
+
+    /// The defect: a link's page starts loading a moment after the click, so the screen is still at first, then
+    /// it paints, then sits on a blank image slot until the image arrives. The model must get the finished page.
+    @MainActor
+    func testALinkThatLoadsLateIsShownOnceThePageHasFinished() async throws {
+        let before = Self.gray(0.2), text = Self.gray(0.6), done = Self.gray(0.9)
+        let (sent, waited) = try await clickAndWatch(
+            screen: { ms in guard let ms else { return before }; return ms < 150 ? before : ms < 900 ? text : done },
+            page: { ms in PageState(busy: ms >= 145 && ms < 900, title: ms < 150 ? "A" : "B", url: ms < 150 ? "a" : "b") })
+        XCTAssertEqual(sent, done, "the model sees the finished page, not the one before the click or mid-load")
+        XCTAssertLessThan(waited, 1_500, "sent soon after the page finished")
+    }
+
+    @MainActor
+    func testAnEditThatShowsAtOnceIsSentAtOnce() async throws {
+        let before = Self.gray(0.2), typed = Self.gray(0.5)
+        let (sent, waited) = try await clickAndWatch(screen: { $0 == nil ? before : typed }, page: nil)
+        XCTAssertEqual(sent, typed)
+        XCTAssertLessThan(waited, 250, "a change already on screen only needs a short still check")
+    }
+
+    @MainActor
+    func testAClickThatChangesNothingWaitsOnlyTheShortStartWindow() async throws {
+        let still = Self.gray(0.2)
+        let (sent, waited) = try await clickAndWatch(screen: { _ in still }, page: nil)
+        XCTAssertEqual(sent, still)
+        XCTAssertGreaterThan(waited, 300, "gives the change time to begin")
+        XCTAssertLessThan(waited, 700, "then sends the unchanged screen instead of waiting on")
+    }
+
+    @MainActor
+    func testEndlessMotionIsCapped() async throws {
+        let motion = try await clickAndWatch(screen: { ms in Self.gray(ms.map { 0.1 + CGFloat(Int($0 / 20) % 2) * 0.5 } ?? 0.3) }, page: nil)
+        XCTAssertGreaterThan(motion.waitedMS, 1_400)
+        XCTAssertLessThan(motion.waitedMS, 2_200, "video or a spinner never stalls the step for long")
+    }
 }
+

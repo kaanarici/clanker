@@ -284,6 +284,8 @@ public final class LiveCompanionController: ObservableObject {
     /// Fired whenever an action receipt is recorded (probes and tests).
     public var onActionReceipt: ((ComputahActionReceipt) -> Void)?
 
+    /// The page an app's focused window shows, for tests; nil reads it through accessibility.
+    public var pageState: (@Sendable (UInt32) -> PageState?)?
     /// Display screenshot override for offline tests.
     public var displayScreenshotProvider: ((CGDirectDisplayID) async throws -> (jpegData: Data, width: Int, height: Int, boundsCG: CGRect))?
 

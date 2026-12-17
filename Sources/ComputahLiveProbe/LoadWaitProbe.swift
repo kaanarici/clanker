@@ -12,11 +12,12 @@ import Foundation
 enum LoadWaitProbe {
     static func run(args: [String]) async -> Int32 {
         func arg(_ name: String) -> String? { args.firstIndex(of: name).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil } }
-        let which = arg("--case") ?? "safari", runs = Int(arg("--runs") ?? "") ?? 20
+        let runs = Int(arg("--runs") ?? "") ?? 20
         let base = arg("--url") ?? "http://127.0.0.1:8765", maxStale = Int(arg("--max-stale") ?? "") ?? 2
         let shots = URL(fileURLWithPath: arg("--shots") ?? NSTemporaryDirectory() + "loadwait-shots")
         try? FileManager.default.createDirectory(at: shots, withIntermediateDirectories: true)
-        let logURL = FileManager.default.temporaryDirectory.appendingPathComponent("computah-load-wait.log")
+        let which = arg("--case") ?? "safari"
+        let logURL = FileManager.default.temporaryDirectory.appendingPathComponent("computah-load-wait-\(which).log")
         try? FileManager.default.removeItem(at: logURL)
         setenv("COMPUTAH_LIVE_LOG", logURL.path, 1)
         guard let builtin = NSScreen.screens.compactMap({ $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 })
