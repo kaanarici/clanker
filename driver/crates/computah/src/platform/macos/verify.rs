@@ -563,6 +563,18 @@ fn app_focused_element(pid: u32) -> Option<CfRef> {
     copy_ax_element(app_el.as_ptr(), "AXFocusedUIElement")
 }
 
+/// A sheet can have a distinct CG window while AX focus stays on its document.
+/// Never infer that relationship from overlap or a shared PID alone.
+pub(super) fn focused_parent_owns_sheet(pid: u32, leased: u64) -> bool {
+    let Some(focused) = app_focused_element(pid) else { return false };
+    let Some(parent) = element_window_id(focused.as_ptr()) else { return false };
+    owns_sheet(parent, leased, || attached_sheet_window_ids(pid, parent))
+}
+
+fn owns_sheet(parent: u64, leased: u64, sheets: impl FnOnce() -> Vec<u64>) -> bool {
+    parent != 0 && leased != 0 && parent != leased && sheets().contains(&leased)
+}
+
 fn window_matches_or_overlays(pid: u32, leased_window_id: u64, candidate_wid: u64) -> bool {
     if candidate_wid == leased_window_id {
         return true;
@@ -1155,6 +1167,15 @@ fn parse_time_seconds(raw: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sheet_requires_a_distinct_child_of_the_focused_parent() {
+        assert!(super::owns_sheet(10, 20, || vec![20]));
+        assert!(!super::owns_sheet(10, 20, || vec![21]));
+        assert!(!super::owns_sheet(10, 20, Vec::new));
+        assert!(!super::owns_sheet(10, 10, || panic!("ordinary focus needs no sheet lookup")));
+        assert!(!super::owns_sheet(0, 20, || vec![20]));
+    }
+
     use std::cell::Cell;
 
     use crate::receipt::{ActionEffect, RefusalCode};

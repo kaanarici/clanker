@@ -470,6 +470,24 @@ final class LiveBehaviorTests: XCTestCase {
     }
 
     @MainActor
+    func testModalFallbackKeepsItsWindowAndReleasesFocusForEachInput() async throws {
+        let sheet = Win(id: 31, pid: Self.notes.pid, title: "Print", rect: CGRect(x: 300, y: 220, width: 420, height: 280))
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [sheet, Self.notes]) { _, n in
+            n.isMultiple(of: 2) ? nil : ["effect": "refused", "code": "background_unavailable", "reason": "modal"]
+        }
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.systemWindowAt = { _ in sheet.info }
+        await startTask(ctrl, "Close the dialog", on: ws)
+        try await receipt(ctrl, adapter, "modal-click", "click", Self.norm(400, 350, in: Self.main))
+        try await receipt(ctrl, adapter, "modal-key", "key", ["keys": "escape"])
+        XCTAssertEqual(acts(d).map(\.mode), ["background", "foreground", "background", "foreground"])
+        XCTAssertEqual(Set(acts(d).map(\.lease)), ["lease-31"])
+        XCTAssertEqual(methods(d).filter { $0.contains("foreground") },
+                       ["foreground", "end_foreground", "foreground", "end_foreground"])
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
     func testBackgroundControlDoesNotMovePointerOrRetryInForeground() async throws {
         let left = CGRect(x: -1440, y: -300, width: 1440, height: 900)
         let d = driver(displays: [display(1, Self.main, main: true), display(2, left)], windows: [Self.notes]) { _, _ in
@@ -1254,6 +1272,24 @@ final class LiveBehaviorTests: XCTestCase {
     }
 
     @MainActor
+    func testUnchangedScrollDoesNotClaimTheListMoved() async throws {
+        let wins = [Self.notes]
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: wins)
+        let (ctrl, adapter, ws) = try await live(d, shots: TestBox(nil))
+        let screen = Self.frame(120)
+        ctrl.displayScreenshotProvider = { _ in (screen, 1440, 900, .zero) }
+        ctrl.systemWindowAt = { _ in wins[0].info }
+        await startTask(ctrl, "Scroll through the list", on: ws)
+        var args = Self.norm(400, 350, in: Self.main)
+        args["direction"] = "down"
+        try await receipt(ctrl, adapter, "scroll-end", "scroll", args)
+        let answer = try XCTUnwrap(output(ws, "scroll-end"))
+        XCTAssertTrue(answer.contains("scroll_boundary_possible"), answer)
+        XCTAssertTrue(answer.contains("unconfirmed"), answer)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
     func testAClickThatChangedNothingSaysSoAndOneThatDidSaysThat() async throws {
         let wins = [Self.notes]
         let screen = TestBox(Self.frame(1))
@@ -1267,6 +1303,7 @@ final class LiveBehaviorTests: XCTestCase {
         try await receipt(ctrl, adapter, "c1", "click", Self.norm(400, 350, in: Self.main))
         let dead = try XCTUnwrap(output(ws, "c1"))
         XCTAssertTrue(dead.contains("\"screen_changed\":false"), dead)
+        XCTAssertTrue(dead.contains("\"outcome\":\"unconfirmed\""), dead)
         XCTAssertTrue(dead.lowercased().contains("nothing on screen changed"), dead)
         XCTAssertTrue(dead.contains("\"ok\":true"), "the driver delivered it; the fact says what the screen shows")
 

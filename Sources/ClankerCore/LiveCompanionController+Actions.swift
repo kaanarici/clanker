@@ -367,7 +367,7 @@ extension LiveCompanionController {
                                 LiveClock.elapsedMilliseconds(since: startNS), receipt.ok ? "true" : "false",
                                 receipt.refusalCode ?? "", proposal.payload.text?.count ?? 0))
             } else if usesPointer {
-                receipt = refused("no_window_at_point", "No app window is under that point (menu bar, Dock and desktop are not clickable here). Use key instead.")
+                receipt = refused("no_window_at_point", "No app window owns this point. Use open for a Dock app, a verified keyboard shortcut for a menu command, or open Finder for desktop files. Moving the overlay cannot reveal the Dock.")
             } else {
                 receipt = refused("no_focused_window", "Click the field or window you want to type into first.")
             }
@@ -408,14 +408,23 @@ extension LiveCompanionController {
     }
 
     /// The tool output for a step: whether it worked, whether the screen changed, and whether it is looping.
-    nonisolated static func stepJSON(_ receipt: ComputahActionReceipt, changed: Bool?, repeats: Int) -> String {
+    nonisolated static func stepJSON(_ receipt: ComputahActionReceipt, changed: Bool?, repeats: Int, kind: String? = nil) -> String {
         var obj: [String: Any] = ["ok": receipt.ok]
         let error = receipt.ok ? nil : [receipt.refusalCode, receipt.message].compactMap { $0 }.joined(separator: ": ")
         if let error, !error.isEmpty { obj["error"] = error }
         var notes: [String] = []
         if let changed, receipt.ok {
             obj["screen_changed"] = changed
-            if !changed { notes.append("Nothing on screen changed after this step. Look at the screenshot before retrying; it may have missed.") }
+            if !changed {
+                // ok describes dispatch. A visually quiet click can still have side effects.
+                obj["outcome"] = "unconfirmed"
+                if kind == CommandKind.scroll.rawValue {
+                    obj["scroll_boundary_possible"] = true
+                    notes.append("No visible scrolling. The list may be at its limit or the pointer may be outside the scroll area. Check the viewport before changing direction or target.")
+                } else {
+                    notes.append("Nothing on screen changed after this step. Input was sent but the result is unconfirmed. Check the current state before any retry.")
+                }
+            }
         }
         if repeats >= 2 {
             obj["repeat"] = repeats
@@ -482,9 +491,9 @@ extension LiveCompanionController {
             step.jpegBytes = screen?.frame.jpegData?.count
             pendingStep = step
             // Whether the screenshot differs from the one the action was issued on, and how often this step looped.
-            let changed = stepKey == nil || !receipt.ok || screen == nil ? nil : before.map { lastScreenGrid?.differs(from: $0) ?? true }
+            let changed = stepKey == nil || !receipt.ok || screen == nil ? nil : before.flatMap { previous in lastScreenGrid.map { $0.differs(from: previous) } }
             let repeats = stepKey.map { loopGuard.record($0, screen: changed == nil ? nil : lastScreenGrid, revision: coordinator.steeringRevision) } ?? 0
-            let out = stepKey == nil ? json : Self.stepJSON(receipt, changed: changed, repeats: repeats)
+            let out = stepKey == nil ? json : Self.stepJSON(receipt, changed: changed, repeats: repeats, kind: kind)
             reply(callID, out, obs: screen?.observation, frame: screen?.frame)
         } else {
             reply(callID, json, frame: capturePipeline.mailbox.peekLatest())

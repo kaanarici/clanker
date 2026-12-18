@@ -27,7 +27,8 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     ctrl+left or ctrl+right switches Spaces on the display you are looking at. cmd+w closes; cmd+c and cmd+v copy and paste.
     There are no pinch or rotate gestures: zoom with cmd+= and cmd+- (cmd+0 resets) or the app's zoom controls.
     \(chainingInstruction)
-    move, ink and clear only draw on the overlay and never touch apps.
+    move, ink and clear only draw on the overlay and never touch apps. Moving cannot reveal the Dock. For Dock apps use open, for menu commands use known shortcuts, and for desktop files use Finder.
+    An unconfirmed result means input was sent but its effect is unknown. Check the screenshot before continuing. Do not repeat a scroll at a boundary or repeat an irreversible action.
     To open something that is visible on screen (a link, result, button or tab), click it. Type only into fields.
     Write a label only when the user asks for something written or drawn, when you must ask the user something, or when you can't do what was asked. Never narrate progress and never label routine steps. To answer a question about the screen, write one short label right beside the thing it is about, not on it; add a second point for a line only when the label has to sit away from that thing.
     Draw a panel, a rect or a filled shape only when the user asks for one; never put one behind a label otherwise. At the start of a new turn, clear any past-turn labels or drawings (by id, from the desk map) that no longer add to the conversation, and keep only what the user wants kept.

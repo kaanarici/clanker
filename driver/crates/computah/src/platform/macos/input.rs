@@ -1239,6 +1239,20 @@ fn perform_pointer_click(
         Ok(hit) => hit,
         Err(eff) => return eff,
     };
+    // AppKit may discard process-directed clicks during a modal event loop.
+    // Ask for a checked foreground dispatch before posting anything, never
+    // replay a click just because its screenshot looked unchanged.
+    if target.mode == DeliveryMode::Background
+        && readback_target.is_none()
+        && crate::policy::attended()
+        && frontmost_application_pid() == Some(target.pid)
+        && (verified_hit.as_ref().is_some_and(|(hit, role)| {
+            matches!(role.as_str(), "AXButton" | "AXPopUpButton" | "AXCheckBox" | "AXRadioButton" | "AXMenuButton")
+                && is_element_in_modal(hit.as_ptr())
+        }) || super::verify::focused_parent_owns_sheet(target.pid, target.window_id))
+    {
+        return ActionEffect::refused(RefusalCode::BackgroundUnavailable, "modal control needs a foreground click");
+    }
     let hit_text_before_focused = if readback_target.is_none()
         && target.mode == DeliveryMode::Background
         && button == MouseButton::Left

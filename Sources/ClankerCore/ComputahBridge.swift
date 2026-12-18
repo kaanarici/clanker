@@ -970,15 +970,18 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
             return initial
         }
 
-        let fgReceipt: ComputahDriverActionReceipt
+        lock.withLock { _holdingForeground = true }
+        defer { lock.withLock { _holdingForeground = false } }
         do {
-            fgReceipt = try await actRaw(proposal: proposal, deliveryMode: .foreground)
+            // Foreground acquisition can outlive Stop, a correction, or a display change.
+            guard !Task.isCancelled, coordinator.stateEpoch == startEpoch else { throw CancellationError() }
+            let result = try await actRaw(proposal: proposal, deliveryMode: .foreground)
+            _ = try? await endForeground(leaseID: leaseID, foregroundID: fg.foregroundID, reason: "action_complete")
+            return result
         } catch {
             _ = try? await endForeground(leaseID: leaseID, foregroundID: fg.foregroundID, reason: "action_error")
             throw error
         }
-        _ = try? await endForeground(leaseID: leaseID, foregroundID: fg.foregroundID, reason: "action_complete")
-        return fgReceipt
     }
 
     private func mapReceipt(
