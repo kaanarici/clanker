@@ -7,8 +7,10 @@ Builds alternate in rounds; every trial is written to the CSV, none are dropped 
 Usage (from bench/): lockf ~/computah-live-program/screen.lock python3 bench.py [--rounds 5 --per 5] [--fault]
 """
 import argparse, csv, json, os, random, shutil, subprocess, sys, time
+from functools import partial
 from lib import Driver, Page, cursor, warp, osa, on_builtin
 
+launch_driver = Driver
 HERE = os.path.dirname(os.path.abspath(__file__))
 TMP = "/tmp/clbench"
 FINDER_DIR = f"{TMP}/finder"
@@ -72,7 +74,7 @@ class Session:
     background_unavailable)."""
 
     def __init__(self, build, app):
-        self.d = Driver(BUILDS[build])
+        self.d = launch_driver(BUILDS[build])
         s = self.d.call("start", {"session_id": f"bench-{app}", "app_id": BUNDLE[app], "permission_fingerprint": "bench"})
         self.L = s["lease_id"]
         self.wid = next(w["window_id"] for w in self.d.call("windows", {"lease_id": self.L}) if w["title"] == WIN[app])
@@ -379,7 +381,7 @@ SWITCH_TARGETS = ["safari", "textedit"]  # TextEdit is fullscreen on its own Spa
 
 class SwitchSession:
     def __init__(self, build, app):
-        self.d = Driver(BUILDS[build])
+        self.d = launch_driver(BUILDS[build])
         self.leases = {}
         for a in SWITCH_TARGETS:
             s = self.d.call("start", {"session_id": f"bench-switch-{a}", "app_id": BUNDLE[a], "permission_fingerprint": "bench"})
@@ -458,7 +460,7 @@ def setup(apps):
 
 def set_fullscreen(on):
     if not on:  # AX only lists windows on the current Space; a CLI activate does not switch Spaces, the driver does
-        d = Driver(BUILDS["after"])
+        d = launch_driver(BUILDS["after"])
         try:
             L = d.call("start", {"session_id": "bench-cleanup", "app_id": BUNDLE["textedit"], "permission_fingerprint": "bench"})["lease_id"]
             wid = next(w["window_id"] for w in d.call("windows", {"lease_id": L}) if w["title"] == WIN["textedit"])
@@ -483,7 +485,13 @@ def main():
     ap.add_argument("--builds", default="before,after")
     ap.add_argument("--out", default=f"{HERE}/results/trials.csv")
     ap.add_argument("--seed", type=int, default=17)
+    ap.add_argument("--targets", action="store_true", help="test attended drivers and check candidate budgets")
     a = ap.parse_args()
+    global launch_driver
+    launch_driver = partial(Driver, attended=a.targets)
+    if a.targets and (a.fault or a.builds != "before,after" or a.rows != ",".join(ROWS)
+                      or a.rounds < 6 or a.per < 5 or os.path.exists(a.out)):
+        ap.error("--targets requires both builds, all rows, at least 6 rounds of 5, and a new --out file")
     rng = random.Random(a.seed)
     rows = a.rows.split(",")
     apps = list(dict.fromkeys([ROWS[r][0] for r in rows] + (["textedit"] if "switch/space" in rows else [])))
@@ -492,13 +500,14 @@ def main():
     pg = Page() if "safari" in apps else None
     if pg is not None:
         pg.command("state")
-    os.makedirs(os.path.dirname(a.out), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     new = not os.path.exists(a.out)
-    f = open(a.out, "a", newline="")
+    f = open(a.out, "x" if a.targets else "a", newline="")
     w = csv.writer(f)
     if new:
         w.writerow(["run", "row", "build", "round", "trial", "fault", "ok", "act_ms", "effect_ms", "observe_ms",
-                    "mode", "receipt_effect", "receipt_code", "reason", "detail", "foreign_windows", "invalid"])
+                    "mode", "receipt_effect", "receipt_code", "reason", "detail", "foreign_windows", "invalid"]
+                   + (["delivery_uncertain"] if a.targets else []))
         # ok is decided only by the independent oracle; receipt_* are what the driver claimed
     run = time.strftime("%Y%m%dT%H%M%S")
     builds = a.builds.split(",")
@@ -521,24 +530,29 @@ def main():
                     if row.startswith("drag/finder"):
                         reset_finder_grid()
                         time.sleep(0.2)
+                    # Pair the same target, text, direction and key sequence across binaries.
+                    if a.targets:
+                        rng = random.Random(f"{a.seed}/{row}/{rd}")
                     S = Sess(b, app)
                     try:
                         for k in range(a.per):
                             n += 1
+                            trial = rd * a.per + k + 1 if a.targets else n
                             foreign = ";".join(ax("foreign", "x", *WIN.values()))
                             try:
-                                res = fn(S, pg, n, rng, a.fault)
+                                res = fn(S, pg, trial, rng, a.fault)
                             except Exception as e:  # a crash is a failed trial, never a skipped one
                                 res = dict(ok=False, reason=f"harness/driver error: {str(e)[:200]}", act_ms=None,
                                            effect_ms=None, obs_ms=None, mode="", receipt={})
                             rc = res.get("receipt") or {}
-                            w.writerow([run, row, b, rd, n, int(a.fault), int(res["ok"]),
+                            w.writerow([run, row, b, rd, trial, int(a.fault), int(res["ok"]),
                                         f"{res['act_ms']:.1f}" if res["act_ms"] is not None else "",
                                         f"{res['effect_ms']:.1f}" if res["effect_ms"] is not None else "",
                                         f"{res['obs_ms']:.1f}" if res["obs_ms"] is not None else "",
-                                        res["mode"], rc.get("effect", ""), rc.get("code", ""), res["reason"], res.get("detail", ""), foreign, int(res.get("invalid", False))])
+                                        res["mode"], rc.get("effect", ""), rc.get("code", ""), res["reason"], res.get("detail", ""), foreign, int(res.get("invalid", False))]
+                                       + ([int(rc.get("delivery_uncertain", False))] if a.targets else []))
                             f.flush()
-                            print(f"{row:22s} {b:6s} #{n:3d} ok={int(res['ok'])} act={res['act_ms'] and round(res['act_ms'])} "
+                            print(f"{row:22s} {b:6s} #{trial:3d} ok={int(res['ok'])} act={res['act_ms'] and round(res['act_ms'])} "
                                   f"eff={res['effect_ms'] and round(res['effect_ms'])} {res['reason'][:90]}", flush=True)
                     finally:
                         S.close()
@@ -549,6 +563,10 @@ def main():
         if "textedit" in apps and not [x for x in ax("wins", PIDS["textedit"]) if x["title"] == WIN["textedit"] and not x["fullscreen"]]:
             set_fullscreen(False)
         ax("activate", front0["pid"])
+    if a.targets:
+        from targets import check
+        with open(a.out, newline="") as source:
+            sys.exit(0 if check(csv.DictReader(source)) else 1)
 
 
 if __name__ == "__main__":

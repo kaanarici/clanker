@@ -59,3 +59,49 @@ Run `python3 scripts/replay_timings.py ~/Library/Logs/ComputahLive/live.log` to 
 * **Finish** measures the gap from an action finishing until the model ends the turn.
 
 For the last two groups, action time is listed separately and falls outside the gap total. For a batch, the action column measures only the last action. The model column includes transport, queueing and decoding. The app cannot time those components individually.
+
+## macOS driver targets for the next 0.1 update
+
+These are proposed acceptance thresholds. They exclude model generation and speech.
+Measure the 95th percentile from dispatch until the receiving app shows the intended
+effect. Safari reports page events, TextEdit reports document text, Finder reports
+selection or file location, and a separate process checks the active app and window.
+Finder and TextEdit polling begins after dispatch returns. Switching includes observation.
+Scroll measures the first event and checks the final direction, so it cannot prove smoothness.
+
+| Operation | Target |
+| --- | ---: |
+| Scroll in Safari | 50 ms |
+| Key in Safari | 80 ms |
+| Click in Safari | 100 ms |
+| Select in Finder | 150 ms |
+| Type 200 characters in Safari or TextEdit | 150 ms each |
+| Drag in Safari | 250 ms |
+| Move a file in Finder, background or foreground | 750 ms each |
+| Switch desktops | 1,000 ms |
+
+These limits prioritize direct input, give larger transfers and window transitions
+more time, and keep slow Finder drops visible. A single missed effect, invalid setup,
+missing timing, uncertain or rejected delivery, or switch with a driver error fails
+the candidate even if the time passes. Treat a landed action with an error as a
+reporting discrepancy. Recheck the state before retrying.
+
+### Run on a dedicated Mac desktop
+
+This moves the pointer, changes focus and Spaces, edits a scratch document and moves
+fixture files. Use the Safari, TextEdit and Finder fixtures described at the top of
+`bench/run.sh`. Stage release binaries as `bench/bin/computah-before` and
+`bench/bin/computah-after` and compile `bench/axprobe.swift` to `bench/bin/axprobe`.
+Use a fresh output path. The historical runner builds older revisions.
+
+```sh
+python3 bench/bench.py --targets --rounds 6 --per 5 --out /tmp/clanker-paired.csv
+python3 bench/targets.py /tmp/clanker-paired.csv
+```
+
+The target run uses Clanker's attended launch flags, alternating build order with
+matching trial numbers and random seeds. It tests the driver protocol directly.
+The CSV may include window titles. Keep it local. Run the separate wrong-target
+checks before accepting a change. These thresholds alone cannot qualify an upgrade.
+Also verify off-desktop discovery, popup ownership, foreground shortcuts, cancellation,
+secure input, capture fallback and that unrelated windows receive no input.

@@ -1,13 +1,19 @@
 """Driver NDJSON client, independent page oracle, and macOS read-back helpers for the real-app bench."""
-import ctypes, ctypes.util, json, queue, subprocess, threading, time
+import ctypes, ctypes.util, json, os, queue, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BUILTIN = (0.0, 0.0, 1800.0, 1169.0)  # display 1, the laptop panel (CGDisplayIsBuiltin), global points
 
 
 class Driver:
-    def __init__(self, binary):
-        self.p = subprocess.Popen([binary, "--no-shared-daemon"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    def __init__(self, binary, *, attended=False):
+        env = dict(os.environ, COMPUTAH_SHARED_DAEMON="0")
+        env.pop("COMPUTAH_DISCLAIM", None)
+        args = [binary, "--no-shared-daemon"]
+        if attended:
+            args.append("--attended")
+        self.p = subprocess.Popen(args, env=env,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL, text=True, bufsize=1)
         self.n = 0
 
