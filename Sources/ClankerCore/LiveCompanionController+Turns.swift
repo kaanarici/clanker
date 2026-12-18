@@ -17,6 +17,7 @@ extension LiveCompanionController {
             flushHelperReportsIfIdle()
             return
         }
+        if waitForDialogIfBlocked() { return }
         isSessionRunning = false
         taskLabel = "Done"
         if !isUserSpeaking {
@@ -166,7 +167,10 @@ extension LiveCompanionController {
         if instant == nil { summarizeTaskForPill(raw) }
         else { taskLabel = PillSummarizer.localTaskLabel(for: raw) }
 
+        clearDialogWait()
         if busy, let obs = coordinator.latestObservation {
+            // A later takeover must respect corrections made while the provider was streaming.
+            taskText = taskText.map { "\($0)\nUser follow-up: \(raw)" } ?? raw
             let adapter = modelAdapter
             let rev = coordinator.steeringRevision, dispGen = coordinator.displayGeneration, ns = coordinator.connectionNamespace
             // Register the correction before releasing the wait's output. Never wake a later delay.

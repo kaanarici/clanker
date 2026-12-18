@@ -44,7 +44,7 @@ extension LiveCompanionController {
     /// Pauses the task for a lost connection: actions stop, held keys and buttons are released, voice stops.
     func pauseForConnection() {
         stopReply()
-        if isSessionRunning, let text = taskText { resumeTaskText = text }
+        if isSessionRunning, !waitingForDialog, let text = taskText { resumeTaskText = text }
         releaseAndQuiet()
         if micIsOn {
             Task { await self.capturePipeline.stopWarmStream() }
@@ -112,6 +112,7 @@ extension LiveCompanionController {
     }
 
     func resetRecovery() {
+        clearDialogWait()
         reconnectTask?.cancel()
         reconnectTask = nil
         reconnectFailures = 0
@@ -141,8 +142,9 @@ extension LiveCompanionController {
         stoppedByUser = false
         haltState = .active
         isSessionRunning = true
-        taskLabel = text
+        taskLabel = PillSummarizer.localTaskLabel(for: text)
         let rev = coordinator.steer(instruction: text).steeringRevision
+        let epoch = coordinator.stateEpoch
         let live = isLive
         trackTask { [weak self] in
             guard let self else { return }
@@ -153,6 +155,8 @@ extension LiveCompanionController {
             } else {
                 screen = (self.publishFreshFixtureObservation(), self.capturePipeline.mailbox.peekLatest())
             }
+            guard self.isCurrent(epoch), self.coordinator.steeringRevision == rev,
+                  self.isSessionRunning, self.budget?.allowsMore != false else { return }
             await self.modelAdapter.submitInstruction(
                 "\(note)\nThe task: \(text)", observation: screen.observation, frame: screen.frame, deicticCrop: nil,
                 steeringRevision: rev, displayGeneration: self.coordinator.displayGeneration,
@@ -236,7 +240,7 @@ extension LiveCompanionController {
     }
 
     func pauseForPermission(_ kind: LiveIssue.Kind) {
-        if isSessionRunning, let text = taskText { resumeTaskText = text }
+        if isSessionRunning, !waitingForDialog, let text = taskText { resumeTaskText = text }
         halt(.pausedByTakeover, reason: .permissionRevoked)
         issue = LiveIssue(kind)
         taskLabel = "Paused · Needs a permission"
@@ -262,7 +266,7 @@ extension LiveCompanionController {
     /// The driver process exited: say so, start a new one, and continue the task.
     func handleDriverExit() {
         guard autoRecover else { return }
-        if isSessionRunning, let text = taskText { resumeTaskText = text }
+        if isSessionRunning, !waitingForDialog, let text = taskText { resumeTaskText = text }
         releaseAndQuiet()
         computahClient = nil
         isLiveCapture = false
@@ -326,5 +330,78 @@ extension LiveCompanionController {
         isSessionRunning = false
         taskLabel = "Your \(provider == .offlineRehearsal ? "OpenAI" : provider.shortName) key was rejected. Check Settings."
         refreshUIState()
+    }
+}
+
+/// A failed action in a smaller window over a document. Geometry alone never
+/// authorizes an action. It only identifies which dismissal to check.
+struct DialogBlock {
+    let window: ComputahWindowInfo
+    let parent: ComputahWindowInfo
+    let epoch: UInt64
+    let call: String
+    var blocked = false
+}
+
+extension LiveCompanionController {
+    public var waitingForDialog: Bool { dialogTimeout != nil }
+
+    func clearDialogWait() {
+        dialogTimeout?.cancel()
+        dialogTimeout = nil
+        dialogCheck?.cancel()
+        dialogCheck = nil
+        dialogBlock = nil
+    }
+
+    func waitForDialogIfBlocked() -> Bool {
+        guard let block = dialogBlock, block.blocked, isCurrent(block.epoch),
+              autoRecover, isLive, activeConfirm == nil, pendingReview == nil,
+              issue == nil, taskText != nil, budget?.allowsMore != false else { return false }
+        if waitingForDialog { return true }
+        taskLabel = "Waiting for dialog"
+        dialogTimeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(60))
+            guard let self, !Task.isCancelled else { return }
+            self.clearDialogWait()
+            self.isSessionRunning = false
+            self.taskLabel = "Paused"
+            self.refreshUIState()
+        }
+        refreshUIState()
+        return true
+    }
+
+    /// Check only after a real click in the blocked window. No screen polling while idle.
+    public func dialogClick(at point: CGPoint) {
+        guard waitingForDialog, let block = dialogBlock, block.window.bounds.cgRect.contains(point),
+              let hit = systemWindowAt?(point), hit.pid == block.window.pid,
+              hit.windowID == block.window.windowID || hit.windowID == block.parent.windowID else { return }
+        dialogCheck?.cancel()
+        dialogCheck = Task { @MainActor [weak self] in
+            // Mouse-down precedes the actual dismissal and AppKit's close animation.
+            try? await Task.sleep(for: .milliseconds(150))
+            while let self, !Task.isCancelled, self.userIdleSeconds() < self.takeoverQuietSeconds {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard let self, self.isCurrent(block.epoch), self.waitingForDialog,
+                  let windows = try? await self.computahClient?.listWindows(bypassCache: true),
+                  self.isCurrent(block.epoch), self.waitingForDialog, self.isSessionRunning, !self.isUserSpeaking,
+                  !windows.contains(where: { $0.windowID == block.window.windowID }),
+                  let parent = windows.first(where: { $0.pid == block.parent.pid && self.actionable($0) }),
+                  parent.windowID == block.parent.windowID, self.systemFocusedPID?() == parent.pid,
+                  self.userIdleSeconds() >= self.takeoverQuietSeconds, self.pendingReview == nil,
+                  self.activeConfirm == nil, self.issue == nil, self.budget?.allowsMore != false,
+                  let text = self.taskText else { return }
+            self.dialogCheck = nil
+            self.clearDialogWait()
+            self.computahClient?.invalidateWindowListCache()
+            self.windowSnapshots.removeAll()
+            self.keyboardTarget = parent
+            self.keysFollowFocus = false
+            self.followWorkWindow = true
+            self.lastProblem = nil
+            self.resumeTask(text, note: "The person dismissed the blocking window. Check the fresh screenshot and continue only the remaining steps. Do not replay the blocked action or infer approval from the dismissal.")
+        }
     }
 }

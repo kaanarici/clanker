@@ -33,7 +33,7 @@ extension LiveCompanionController {
     }
 
     public var agentHoldsControl: Bool { computahClient?.holdingForeground ?? false }
-    public var agentWorkPID: UInt32? { keyboardTarget?.pid }
+    public var agentWorkPID: UInt32? { dialogBlock?.window.pid ?? keyboardTarget?.pid }
 
     /// Shortcuts that act on the system rather than an app: open search, switch apps or Spaces.
     nonisolated static func isSystemChord(_ chord: String?) -> Bool {
@@ -205,12 +205,15 @@ extension LiveCompanionController {
         func refused(_ code: String, _ message: String) -> ComputahActionReceipt {
             .refused(proposal, since: startNS, code: code, message: message)
         }
+        let priorBlock = dialogBlock
+        clearDialogWait()
         let source = proposal.sourceObservation
         let pointsCG = proposal.payload.points.map { source.transform.normalizedToCGDesktop($0) }
         let usesPointer = proposal.usesPointer
         let step = Self.stepSignature(proposal, pointsCG: pointsCG)
         let before = lastScreenGrid
         if loopGuard.isLoop(step, on: before, revision: coordinator.steeringRevision) {
+            if priorBlock?.blocked == true { dialogBlock = priorBlock }
             let receipt = refused("repeat_loop", "This exact step already left the screen unchanged \(ActionLoopGuard.limit) times, so it was not sent again. "
                 + "Use a different control, key or approach, or tell the user what is blocking.")
             return await replyWithScreen(receipt, callID: proposal.toolCallID, epoch: epoch, before: before, step: step)
@@ -361,6 +364,17 @@ extension LiveCompanionController {
                     if systemChord { keyboardTarget = nil; keysFollowFocus = true }
                     else if usesPointer { keyboardTarget = acted; keysFollowFocus = false; followWorkWindow = true }
                 }
+                let rect = acted.bounds.cgRect
+                if autoRecover, !offSpace, !systemChord, isCurrent(epoch),
+                   proposal.kind == .click || proposal.kind == .hotkey,
+                   let index = windows.firstIndex(where: { $0.windowID == acted.windowID }),
+                   let parent = windows.dropFirst(index + 1).first(where: {
+                       $0.pid == acted.pid && $0.layer == 0 && actionable($0)
+                           && $0.bounds.cgRect.contains(CGPoint(x: rect.midX, y: rect.midY))
+                           && $0.bounds.cgRect.width * $0.bounds.cgRect.height > rect.width * rect.height
+                   }) {
+                    dialogBlock = DialogBlock(window: acted, parent: parent, epoch: epoch, call: proposal.toolCallID)
+                }
                 Self.log(String(format: "%@%@ pid=%u wid=%llu list=%.0fms observe=%.0fms%@ total=%.0fms ok=%@ %@ chars=%d",
                                 proposal.kind.rawValue, proposal.payload.hotkeyChord.map { " " + $0 } ?? "",
                                 target.pid, target.windowID, tList, tObserve - tList, cached ? "(cached)" : "",
@@ -493,6 +507,12 @@ extension LiveCompanionController {
             // Whether the screenshot differs from the one the action was issued on, and how often this step looped.
             let changed = stepKey == nil || !receipt.ok || screen == nil ? nil : before.flatMap { previous in lastScreenGrid.map { $0.differs(from: previous) } }
             let repeats = stepKey.map { loopGuard.record($0, screen: changed == nil ? nil : lastScreenGrid, revision: coordinator.steeringRevision) } ?? 0
+            if dialogBlock?.call == callID {
+                let blocked = ["covered_target", "background_unavailable"].contains(receipt.refusalCode ?? "")
+                if blocked || (kind == "click" && changed == false && repeats >= 2) {
+                    dialogBlock?.blocked = true
+                } else { dialogBlock = nil }
+            }
             let out = stepKey == nil ? json : Self.stepJSON(receipt, changed: changed, repeats: repeats, kind: kind)
             reply(callID, out, obs: screen?.observation, frame: screen?.frame)
         } else {

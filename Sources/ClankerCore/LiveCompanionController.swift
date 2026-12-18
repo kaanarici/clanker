@@ -160,6 +160,9 @@ public final class LiveCompanionController: ObservableObject {
     var reconnectTask: Task<Void, Never>?
     var reconnectFailures = 0
     var slowStreak = 0
+    var dialogBlock: DialogBlock?
+    var dialogTimeout: Task<Void, Never>?
+    var dialogCheck: Task<Void, Never>?
     var takeoverResumeTask: Task<Void, Never>?
     var driverRestarts = 0
     var pathMonitor: NWPathMonitor?
@@ -476,6 +479,7 @@ public final class LiveCompanionController: ObservableObject {
     var instantCallID: String?
 
     func cancelAllInFlightTasks() {
+        clearDialogWait()
         instantCallID = nil
         inFlightTasks.values.forEach { $0.cancel() }
         inFlightTasks.removeAll()

@@ -42,13 +42,13 @@ final class LiveBehaviorTests: XCTestCase {
     /// window id, and a window screenshot when asked for one.
     private func driver(displays: [[String: Any]], windows: [Win],
                         offSpace: TestBox<Set<Int>> = TestBox([]), elements: [Int: [[String: Any]]] = [:],
-                        displaysBox: TestBox<[[String: Any]]>? = nil,
+                        displaysBox: TestBox<[[String: Any]]>? = nil, closed: TestBox<Set<Int>> = TestBox([]),
                         effect: (@Sendable (String, Int) -> [String: Any]?)? = nil) -> MockComputahNDJSONTransport {
         let actCount = TestBox(0), observeCount = TestBox(0)
         let shot = FrameChangeDetector.makeSyntheticCGImage(width: 64, height: 40).flatMap { FrameChangeDetector.encodeJPEG(cgImage: $0) }
         let windowList = { () -> [[String: Any]] in
             let away = offSpace.get()
-            return windows.map {
+            return windows.filter { !closed.get().contains($0.id) }.map {
                 ["window_id": $0.id, "pid": $0.pid, "title": $0.title, "bounds": Self.rect($0.rect),
                  "focused": false, "selectable": true, "minimized": false, "on_screen": !away.contains($0.id),
                  "off_space": away.contains($0.id), "layer": 0]
@@ -1895,6 +1895,97 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertEqual(ctrl.issue?.dismissible, true)
         ctrl.noteReplyLatency(900)
         XCTAssertNil(ctrl.issue, "cleared when replies are fast again")
+    }
+
+    @MainActor
+    func testDialogDismissalResumesOnlyAfterTheOriginalWindowReturns() async throws {
+        let sheet = Win(id: 31, pid: Self.notes.pid, title: "Print", rect: CGRect(x: 300, y: 220, width: 320, height: 260))
+        let hidden = TestBox(Set<Int>())
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [sheet, Self.notes],
+                       closed: hidden) { _, _ in
+            ["effect": "refused", "code": "covered_target", "reason": "different focused window"]
+        }
+        let (ctrl, adapter, ws) = try await recovering(d)
+        ctrl.userIdleSeconds = { 3 }
+        ctrl.systemWindowAt = { _ in sheet.info }
+        ctrl.systemFocusedPID = { UInt32(sheet.pid) }
+        ctrl.takeoverQuietSeconds = 0.01
+        await startTask(ctrl, "Organize the pictures", on: ws)
+        try await receipt(ctrl, adapter, "blocked", "click", Self.norm(400, 350, in: Self.main))
+        adapter.playReply("no_more_calls", [])
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertTrue(ctrl.isSessionRunning)
+        let before = modelTurnCount(ws)
+        let deliveries = acts(d).count
+        ctrl.dialogClick(at: CGPoint(x: 110, y: 110))
+        ctrl.dialogClick(at: CGPoint(x: 405, y: 355))
+        try await Task.sleep(nanoseconds: 250_000_000)
+        XCTAssertEqual(modelTurnCount(ws), before, "A click with the sheet still present is not clearance")
+        ctrl.dialogClick(at: CGPoint(x: 405, y: 355))
+        hidden.set([sheet.id])
+        ctrl.systemWindowAt = { _ in Self.notes.info }
+        let resumed = await waitUntil(2) { modelTurnCount(ws) > before }
+        XCTAssertTrue(resumed)
+        XCTAssertEqual(modelTurnCount(ws), before + 1)
+        XCTAssertEqual(ctrl.keyboardTarget?.windowID, Self.notes.info.windowID)
+        XCTAssertTrue(sentTexts(ws).last?.contains("Organize the pictures") == true)
+        XCTAssertTrue(Self.contentTypes(try XCTUnwrap(turns(ws).last)).contains("input_image"))
+        XCTAssertEqual(acts(d).count, deliveries, "Never replay a click after the person dismissed the dialog")
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testDialogRecoveryCannotReviveStoppedWorkOrFollowADifferentWindow() async throws {
+        let sheet = Win(id: 31, pid: Self.notes.pid, title: "Dialog", rect: CGRect(x: 300, y: 220, width: 320, height: 260))
+        let closed = TestBox(Set<Int>())
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [sheet, Self.notes], closed: closed) { _, _ in
+            ["effect": "refused", "code": "covered_target", "reason": "other window"]
+        }
+        let (ctrl, adapter, ws) = try await recovering(d)
+        ctrl.userIdleSeconds = { 3 }
+        ctrl.systemFocusedPID = { UInt32(sheet.pid) }
+        ctrl.systemWindowAt = { _ in sheet.info }
+        await startTask(ctrl, "Read the list", on: ws)
+        try await receipt(ctrl, adapter, "denied", "click", Self.norm(400, 350, in: Self.main))
+        adapter.playReply("blocked_done", [])
+        let waiting = await waitUntil { ctrl.waitingForDialog }
+        XCTAssertTrue(waiting)
+        let count = modelTurnCount(ws)
+        let point = CGPoint(x: 405, y: 355)
+        ctrl.systemWindowAt = { _ in Self.mail.info }
+        ctrl.dialogClick(at: point)
+        closed.set([31])
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(modelTurnCount(ws), count)
+        ctrl.systemWindowAt = { _ in Self.notes.info }
+        ctrl.dialogClick(at: point)
+        ctrl.triggerPhysicalTakeover(reason: .escapeKey)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertFalse(ctrl.waitingForDialog)
+        XCTAssertEqual(modelTurnCount(ws), count)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testTakeoverKeepsTheLatestMidTurnCorrection() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await recovering(d)
+        let idle = TestBox(0.0)
+        ctrl.userIdleSeconds = { idle.get() }
+        await startTask(ctrl, "Find three pictures", on: ws)
+        adapter.playReply("in_progress", [], complete: false)
+        ctrl.submitOrSteerPrompt("Actually only use the favorites")
+        try await Task.sleep(for: .milliseconds(80))
+        let before = modelTurnCount(ws)
+        ctrl.pauseForPhysicalTakeover(reason: .physicalClick)
+        try await Task.sleep(for: .milliseconds(100))
+        idle.set(3)
+        let resumed = await waitUntil(2) { modelTurnCount(ws) > before }
+        XCTAssertTrue(resumed)
+        let text = try XCTUnwrap(sentTexts(ws).last)
+        XCTAssertTrue(text.contains("Find three pictures"))
+        XCTAssertTrue(text.contains("Actually only use the favorites"))
+        await ctrl.stopLiveSession()
     }
 
     @MainActor

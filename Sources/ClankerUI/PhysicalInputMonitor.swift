@@ -99,6 +99,15 @@ public final class PhysicalInputMonitor {
             return
         }
 
+        if controller.waitingForDialog {
+            if event.type == .leftMouseDown, let point = event.cgEvent?.location {
+                controller.dialogClick(at: point)
+            } else if event.type == .keyDown, event.keyCode == 53 {
+                controller.triggerPhysicalTakeover(reason: .escapeKey)
+            }
+            return
+        }
+
         let collides = { (input: LiveCompanionController.PhysicalInput, pid: UInt32?) in
             LiveCompanionController.inputCollides(input, agentHoldsControl: self.controller.agentHoldsControl,
                                                   workPID: self.controller.agentWorkPID, inputPID: pid)

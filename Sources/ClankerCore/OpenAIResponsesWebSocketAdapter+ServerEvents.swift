@@ -21,7 +21,9 @@ extension OpenAIResponsesWebSocketAdapter {
         case "response.completed":
             let output = (obj["response"] as? [String: Any])?["output"] as? [[String: Any]] ?? []
             let isPreload = respID.map { id in lock.withLock { openPreloads[id] != nil } } ?? false
-            if !isPreload, !output.contains(where: { ($0["type"] as? String) == "function_call" }) {
+            // A streamed call may already be pending even if completion omits the output array.
+            let pendingTools = respID.map { id in lock.withLock { batches.contains { $0.responseID == id } } } ?? false
+            if !isPreload, !pendingTools, !output.contains(where: { ($0["type"] as? String) == "function_call" }) {
                 LiveCompanionController.log("turn ended: no more actions")
                 onTaskFinished?()
             }
