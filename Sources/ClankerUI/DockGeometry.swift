@@ -46,21 +46,10 @@ enum DockGeometry {
         }
     }
 
-    /// The exact centre of the icon's orb inside a macOS Dock tile (AppKit global y-up coordinates).
-    /// A bottom-Dock AX tile is taller than wide (extra bottom shelf + running dot), so the square icon
-    /// sits in the upper `min(w, h)` slice; inside the 512 px artwork the orb sits ~0.8% above centre.
-    static func orbCenter(inTile tile: CGRect, edge: Edge) -> CGPoint {
-        let side = min(tile.width, tile.height)
-        let iconSquare: CGRect
-        switch edge {
-        case .bottom:
-            iconSquare = CGRect(x: tile.midX - side / 2, y: tile.maxY - side, width: side, height: side)
-        case .left:
-            iconSquare = CGRect(x: tile.maxX - side, y: tile.midY - side / 2, width: side, height: side)
-        case .right:
-            iconSquare = CGRect(x: tile.minX, y: tile.midY - side / 2, width: side, height: side)
-        }
-        return CGPoint(x: iconSquare.midX, y: iconSquare.midY + side * 0.008)
+    /// AX reports a padded tile. The shelf inset is symmetric around the icon,
+    /// including when magnified. The artwork centre is 2 px high in a 512 px asset.
+    static func orbCenter(inTile tile: CGRect) -> CGPoint {
+        CGPoint(x: tile.midX, y: tile.midY + min(tile.width, tile.height) * 2 / 512)
     }
 
     /// Scale factor that makes the Metal orb's visible glass sphere match the Dock icon's orb diameter 1:1.
@@ -87,6 +76,7 @@ enum DockGeometry {
 /// Finds this app's Dock tile through the Dock's accessibility tree (needs Accessibility).
 @MainActor
 enum DockTileLocator {
+    private static var tileItem: AXUIElement?
     private static var cached: (frame: CGRect, at: Date)?
 
     static func tileFrame(fresh: Bool = false) -> CGRect? {
@@ -99,16 +89,25 @@ enum DockTileLocator {
               let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first,
               let name = NSRunningApplication.current.localizedName
         else { return fallback }
+        // Reuse the element, never its stale coordinates on a new flight. Reacquire
+        // if the Dock restarted or this item was removed since the last click.
+        func readFrame(_ item: AXUIElement) -> CGRect? {
+            guard let position = point(item, kAXPositionAttribute), let size = sizeValue(item),
+                  size.width > 0, size.height > 0, let primary = NSScreen.screens.first else { return nil }
+            let frame = CGRect(x: position.x, y: primary.frame.maxY - position.y - size.height,
+                               width: size.width, height: size.height)
+            cached = (frame, Date())
+            lastGood = frame
+            tileItem = item
+            return frame
+        }
+        if let item = tileItem, string(item, kAXTitleAttribute) == name, let frame = readFrame(item) { return frame }
+        tileItem = nil
         let app = AXUIElementCreateApplication(dock.processIdentifier)
         for list in children(of: app) {
             for item in children(of: list) where string(item, kAXTitleAttribute) == name {
-                guard let position = point(item, kAXPositionAttribute), let size = sizeValue(item) else { continue }
-                // AX uses top-left global coordinates; convert to AppKit's bottom-left space.
-                let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
-                let frame = CGRect(x: position.x, y: primaryHeight - position.y - size.height, width: size.width, height: size.height)
-                cached = (frame, Date())
-                lastGood = frame
-                return frame
+                AXUIElementSetMessagingTimeout(item, 0.05)
+                if let frame = readFrame(item) { return frame }
             }
         }
         return fallback
@@ -141,5 +140,30 @@ enum DockTileLocator {
               let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
         var s = CGSize.zero
         return AXValueGetValue(value as! AXValue, .cgSize, &s) ? s : nil
+    }
+}
+
+/// A single, time-based curve for both directions. Its derivative is
+/// (1-t)^2 * (slope + (12 - 4*slope)*t), nonnegative for slopes in 0...4.
+/// Carry a throw in the direction of travel and always arrive at rest.
+struct DockFlight {
+    let from, to, slope: CGFloat
+    let duration: TimeInterval
+
+    init(from: CGFloat, to: CGFloat, velocity: CGFloat) {
+        self.from = from
+        self.to = to
+        let distance = abs(to - from)
+        duration = (to == 1 ? 0.35 : 0.28) * min(1, sqrt(distance))
+        slope = distance > 0 ? min(4, max(0, velocity * duration / (to - from))) : 0
+    }
+
+    func sample(at elapsed: TimeInterval) -> (progress: CGFloat, velocity: CGFloat) {
+        guard duration > 0, elapsed < duration else { return (to, 0) }
+        let t = max(0, elapsed / duration)
+        let u = 1 - t
+        let residual = u * u * u * (1 + (3 - slope) * t)
+        let rate = u * u * (slope + (12 - 4 * slope) * t)
+        return (to - (to - from) * residual, (to - from) * rate / duration)
     }
 }

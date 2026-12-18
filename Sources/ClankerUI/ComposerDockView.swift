@@ -103,8 +103,6 @@ public struct ComposerDockView: View {
                                 controller.stopHelper(id: id)
                             }
                         }
-                        // Out of the Dock the orb leaves at the icon's size and swells to full size at once,
-                        // then flies at full size, overshooting a touch as the flight spring settles.
                         .scaleEffect(orbFlightScale, anchor: .center)
                         .zIndex(1)
                     if mode == .expanded {
@@ -134,8 +132,7 @@ public struct ComposerDockView: View {
                     }
                 }
             }
-            // A whisper of motion blur at top speed; the orb stays solid (no fade) all the way into the Dock.
-            .blur(radius: min(1.5, abs(flight.velocity) * 0.25))
+            // Only fade when no Dock position is available.
             .opacity(flight.inPlace ? Double(min(1, max(0, flight.progress))) : 1)
             // The AppKit menu anchor has no pixels and cannot be rendered by ImageRenderer.
             .background { if !renderingSnapshotPNG { menuAnchor } }
@@ -165,7 +162,8 @@ public struct ComposerDockView: View {
             Spacer(minLength: 0)
         }
         .padding(.top, 18)
-        .frame(width: ComposerPanelController.panelSize.width - 28)
+        .padding(.horizontal, 14)
+        .frame(width: ComposerPanelController.panelSize.width)
         // Settings hangs from a fixed spot under the composer that never morphs, blurs or moves.
         .overlay(alignment: .top) {
             Color.clear
@@ -228,18 +226,18 @@ public struct ComposerDockView: View {
     /// also resizes from a small blob.
     private var isOpen: Bool { mode == .expanded }
 
-    /// Orb size along the Dock flight: the icon's orb at the tile, swelling to full size in the first
-    /// stretch out of the Dock so it travels at full size, a few percent over on the spring's overshoot.
-    /// Flying home it keeps full size until the last stretch, then shrinks into the icon's well.
+    /// Share one interpolation for the sphere and its cursor, even on reversal.
+    private static func tileWeight(_ progress: CGFloat) -> CGFloat {
+        pow(1 - min(1, max(0, progress / 0.22)), 3)
+    }
+
     private var orbFlightScale: CGFloat {
         if flight.inPlace { return 0.9 + 0.1 * min(1, max(0, flight.progress)) }
         return Self.orbScale(progress: flight.progress, startScale: flight.startScale)
     }
 
     static func orbScale(progress p: CGFloat, startScale s0: CGFloat) -> CGFloat {
-        let g = min(1, max(0, p / 0.22))
-        let swell = 1 - pow(1 - g, 3)
-        return (s0 + (1 - s0) * swell) * (1 + min(0.06, max(0, p - 1)))
+        return (1 + (s0 - 1) * tileWeight(p)) * (1 + min(0.06, max(0, p - 1)))
     }
 
     /// 0 for most of the flight, then eases to 1 while the orb is still slowing into its spot, so the
@@ -389,7 +387,11 @@ public struct ComposerDockView: View {
         )
         // The agent cursor rests inside the orb; the orb swells a little as it leaves or lands.
         // The cursor rests on the orb like a sheet on glass, its shadow falling on the surface.
-        .overlay { ResidentCursorMark(orbSize: ComposerPanelController.orbSize, animated: !isStaticSnapshot && !controller.effectiveReduceMotion) }
+        .overlay {
+            // The Dock artwork uses a larger mark (54 px vs 42 px on a 120 px sphere).
+            ResidentCursorMark(orbSize: ComposerPanelController.orbSize, animated: !isStaticSnapshot && !controller.effectiveReduceMotion)
+                .scaleEffect(flight.inPlace ? 1 : 1 + (54.0 / 42 - 1) * Self.tileWeight(flight.progress))
+        }
         .keyframeAnimator(initialValue: 1.0, trigger: cursorHome.isHome) { [still = controller.effectiveReduceMotion] orb, scale in
             orb.scaleEffect(still ? 1 : scale)
         } keyframes: { _ in

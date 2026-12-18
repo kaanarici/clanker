@@ -1032,13 +1032,16 @@ final class DesignTests: XCTestCase {
         XCTAssertFalse(engine.hasActiveAnimation(at: t0 + 1.2))
     }
 
-    func testDockOrbCenterUsesUpperIconSquareForNonSquareBottomTile() {
-        // Real macOS bottom Dock AX tile: 92x108 (extra 16 pt below icon for shelf/running dot).
+    func testDockOrbCenterMatchesVisibleArtworkInPaddedTile() {
+        // Retina capture: 104 x 120 pt AX tile, orb centred 59.5 pt from the top.
+        let magnified = CGRect(x: 1377.5, y: 5, width: 104, height: 120)
+        let center = DockGeometry.orbCenter(inTile: magnified)
+        XCTAssertEqual(center.x, 1429.5, accuracy: 0.1)
+        XCTAssertEqual(center.y, 65.5, accuracy: 0.1)
         let tile = CGRect(x: 1109, y: 0, width: 92, height: 108)
-        let c = DockGeometry.orbCenter(inTile: tile, edge: .bottom)
+        let c = DockGeometry.orbCenter(inTile: tile)
         XCTAssertEqual(c.x, tile.midX, accuracy: 0.1)
-        // Upper 92x92 square sits at y=16..108 (midY=62), plus 0.8% orb offset (~62.7), well above tile.midY (54).
-        XCTAssertGreaterThan(c.y, tile.midY + 8)
+        XCTAssertEqual(c.y, 54.36, accuracy: 0.1)
         let scale = DockGeometry.orbStartScale(forTile: tile, orbSize: 46)
         // Accounts for 92pt icon square and 1.06 Metal orb shader margin.
         XCTAssertEqual(scale, 92 * EmptyDockIconArt.orbFraction * 1.06 / 46, accuracy: 0.001)
