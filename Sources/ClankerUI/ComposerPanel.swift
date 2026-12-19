@@ -131,7 +131,6 @@ public final class ComposerPanelController: NSObject {
     private var apiKeyWindow: OnboardingWindowController?
     private var recordingObserver: NSObjectProtocol?
     private var hoverTimer: Timer?
-    private var parkedCursor = false
     private var closeOrderOutToken = 0
     private var dragging = false
     private var dragStartProgress: CGFloat = 0
@@ -361,18 +360,16 @@ public final class ComposerPanelController: NSObject {
         animate(to: 1)
     }
 
-    /// Keeps the cursor's home (the orb's centre, in global CG points) current. Before the first task
-    /// the cursor is parked there, invisible, so its first flight starts from the orb.
+    /// Keeps the cursor's home (the orb's centre, in global CG points) current. While it rests in the
+    /// orb the hidden cursor follows it, so the next flight starts from the orb wherever it now is.
     private func updateOrbHome(_ panel: NSPanel) {
         guard isOpen, panel.isVisible, flight.progress > 0.98 else { CursorHome.shared.orbCenterCG = nil; return }
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
         let center = CGPoint(x: panel.frame.midX, y: primaryHeight - (panel.frame.maxY - Self.orbCenterFromTop))
-        let first = CursorHome.shared.orbCenterCG == nil && !parkedCursor
+        let moved = CursorHome.shared.orbCenterCG != center
         CursorHome.shared.orbCenterCG = center
-        if first, !controller.isSessionRunning {
-            parkedCursor = true
-            let off = AgentCursorRenderer.bodyCentreOffset
-            _ = controller.overlayEngine.cursorEngine.moveTo(CGPoint(x: center.x - off.width, y: center.y - off.height), preset: .fast)
+        if moved, !controller.isSessionRunning {
+            CursorHome.shared.follow(orb: center, engine: controller.overlayEngine.cursorEngine)
         }
     }
 
@@ -461,7 +458,6 @@ public final class ComposerPanelController: NSObject {
         isOpen = false
         ConfirmPill.composerShowsCard = false
         dragging = false
-        parkedCursor = false
         if stopSession || !controller.isSessionRunning {
             Self.retireComposer(controller)
         } else {

@@ -24,12 +24,23 @@ final class CursorHome: ObservableObject {
     var landedAt = -Double.infinity
     /// True for ~0.7 s right after landing so the orb-cursor bounce animates, then pauses to save CPU.
     @Published var settling = false
+    /// It came home unseen (after the grace, or on Stop): the mark fades in rather than popping, no bounce.
+    var landedQuietly = false
     /// Wakes the overlay stage's display link whenever cursor visibility/homing/fade changes.
     var onActivity: (() -> Void)?
     /// A pointer that was faded (parked where it last acted, or home with no orb on screen) comes back
     /// by fading in from `revealFrom` at `revealAt` rather than popping.
     var revealFrom = 1.0
     var revealAt = -Double.infinity
+
+    /// Keeps the hidden, resting pointer under the orb's mark wherever the orb now is, so the next task
+    /// lifts off from the mark instead of from wherever the orb used to be. A working pointer is left alone.
+    func follow(orb center: CGPoint, engine: CursorMotionEngine) {
+        guard isHome else { return }
+        let off = AgentCursorRenderer.bodyCentreOffset
+        _ = engine.moveTo(CGPoint(x: center.x - off.width, y: center.y - off.height), preset: .fast, reduceMotion: true)
+        engine.hide()
+    }
 
     /// Out of the orb to act: it lifts off the glass and the trip home, if any, is called off.
     func leave(now: Double) {
@@ -61,7 +72,8 @@ final class CursorHome: ObservableObject {
 
     /// Work has ended. The pointer holds still where it acted for a beat once it has settled, fades out
     /// there, and stays parked (unseen) through the grace period, so a follow-up picks up at the same
-    /// spot. Still idle after that, it goes back into the orb with no flight. Stop skips the beat and
+    /// spot. Still idle after that, it goes back into the orb unseen, with no flight, and the orb's mark
+    /// fades in. Stop skips the beat and
     /// shortens the grace. Every step re-checks `idle`, and any newer plan (an action, a re-arm, a
     /// landing) bumps `homeGeneration`, which calls off whatever is still pending from this one.
     func retire(stopped: Bool, timing: CursorRetirement.Timing = .live,
@@ -80,8 +92,15 @@ final class CursorHome: ObservableObject {
                 park()
                 homing = nil
                 fadeStart = -.infinity
+                landedAt = LiveClock.monotonicSeconds()
+                landedQuietly = true
+                settling = true
                 isHome = true
                 onActivity?()
+                DispatchQueue.main.asyncAfter(deadline: .now() + CursorRetirement.fadeSec + 0.05) { [self] in
+                    guard homeGeneration == generation else { return }
+                    settling = false
+                }
             }
         }
     }
@@ -120,6 +139,7 @@ final class CursorHome: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + flight) { [self] in
             guard homeGeneration == generation else { return }
             landedAt = LiveClock.monotonicSeconds()
+            landedQuietly = false
             isHome = true
             settling = true
             onActivity?()
@@ -135,6 +155,17 @@ final class CursorHome: ObservableObject {
                 settling = false
             }
         }
+    }
+
+    /// The orb's resting mark: fades in after a quiet return, otherwise fully drawn.
+    func markOpacity(age: Double) -> Double {
+        landedQuietly ? min(1, max(0, age / CursorRetirement.fadeSec)) : 1
+    }
+
+    /// The mark needs frames while it settles: the bounce only when animated, but a quiet fade-in also
+    /// under Reduce Motion (an opacity change, no movement), so it never sticks unseen or half drawn.
+    func markTicks(animated: Bool) -> Bool {
+        isHome && orbVisible && settling && (animated || landedQuietly)
     }
 
     /// Size of the on-screen pointer, about its body's centre, as it leaves or comes home.
@@ -176,10 +207,12 @@ struct ResidentCursorMark: View {
         // Always mounted, so the mark is drawn in the very frame it comes home.
         // Only ticks during the ~0.7 s landing bounce; at rest it stays static so the 720x600 composer
         // never re-renders SwiftUI/RenderBox at 20-30 Hz while idle.
-        TimelineView(.animation(minimumInterval: 1 / 60, paused: !animated || !home.isHome || !home.orbVisible || !home.settling)) { _ in
+        TimelineView(.animation(minimumInterval: 1 / 60, paused: !home.markTicks(animated: animated))) { _ in
             Canvas { ctx, size in
                 guard home.isHome else { return }
-                let k = orbSize / 58 * (animated && home.settling ? CursorLift.landed(age: LiveClock.monotonicSeconds() - home.landedAt) : 1)
+                let age = LiveClock.monotonicSeconds() - home.landedAt
+                ctx.opacity = home.markOpacity(age: age)
+                let k = orbSize / 58 * (animated && home.settling && !home.landedQuietly ? CursorLift.landed(age: age) : 1)
                 let off = AgentCursorRenderer.bodyCentreOffset
                 ctx.translateBy(x: size.width / 2 - off.width * k, y: size.height / 2 - off.height * k)
                 ctx.scaleBy(x: k, y: k)
