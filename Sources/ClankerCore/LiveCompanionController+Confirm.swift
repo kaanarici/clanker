@@ -177,8 +177,20 @@ extension LiveCompanionController {
         _ = coordinator.resolvePendingReview(decision: .denied)
         pendingReview = nil
         taskLabel = outcome == .timeout ? "Timed out" : "Review cancelled"
-        reply(callID, "{\"approved\":false,\"ok\":false,\"outcome\":\"\(outcome.rawValue)\"}")
+        replyToDecision(callID, outcome, "{\"approved\":false,\"ok\":false,\"outcome\":\"\(outcome.rawValue)\"}")
         refreshUIState()
+    }
+
+    // A decision without input still goes back to the model. Time that round trip
+    // separately from the countdown, without displacing an action in the same batch.
+    private func replyToDecision(_ callID: String?, _ outcome: ConfirmToolOutcome, _ json: String) {
+        guard let callID else { return }
+        if isLive, !stoppedByUser, coordinator.latestObservation != nil, pendingStep == nil {
+            var step = StepTiming(kind: "review_\(outcome.rawValue)", actionMS: 0, doneNS: LiveClock.monotonicNanoseconds())
+            step.actions = 0
+            pendingStep = step
+        }
+        reply(callID, json)
     }
 
     func executeConfirmTool(_ proposal: ValidatedActionProposal) {
@@ -200,7 +212,7 @@ extension LiveCompanionController {
                 self.lastProblem = outcome == .timeout ? "The confirmation timed out, so that step didn't run." : "You declined that step."
             }
             guard self.isCurrent(epoch) else { return }
-            self.reply(proposal.toolCallID, "{\"approved\":\(outcome == .approved),\"outcome\":\"\(outcome.rawValue)\"}")
+            self.replyToDecision(proposal.toolCallID, outcome, "{\"approved\":\(outcome == .approved),\"outcome\":\"\(outcome.rawValue)\"}")
         }
     }
 }
