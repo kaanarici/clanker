@@ -967,6 +967,7 @@ private final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegat
     private let queue = DispatchQueue(label: "clanker.sck.warm", qos: .userInteractive)
     private var latestBuffer: CVPixelBuffer?
     private var freshness = WarmFrameFreshnessState()
+    private var cachedROI: (rect: CGRect, columns: Int, rows: Int, grid: [UInt8])?
     private var cachedEncoded: CachedEncodedSnapshot?
     private var highFrameRate: Bool = true
     private var nextWaiterID: UInt64 = 1
@@ -1126,6 +1127,7 @@ private final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegat
             let toWake: [CheckedContinuation<Void, Never>] = lock.withLock {
                 guard !stopped else { return [] }
                 latestBuffer = pb
+                cachedROI = nil
                 cachedEncoded = nil
                 freshness.recordComplete(ptsNS: ptsNS)
                 return popSatisfiedWaitersLocked()
@@ -1209,12 +1211,24 @@ private final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegat
     }
 
     func latestROILumaGrid(normalizedRect: CGRect, columns: Int, rows: Int) -> (grid: [UInt8], monotonicNS: UInt64)? {
-        let state = lock.withLock { (latestBuffer, freshness.latestConfirmedNS) }
-        guard let pb = state.0,
-              let grid = FrameChangeDetector.lumaGrid(from: pb, columns: columns, rows: rows, normalizedRect: normalizedRect) else {
+        // Idle confirmations advance the timestamp without replacing the pixels.
+        let (buffer, sequence, confirmedNS, cached) = lock.withLock {
+            (latestBuffer, freshness.frameSequence, freshness.latestConfirmedNS, cachedROI)
+        }
+        guard let buffer else { return nil }
+        if let cached, cached.columns == columns, cached.rows == rows,
+           cached.rect.origin == normalizedRect.origin, cached.rect.size == normalizedRect.size {
+            return (cached.grid, confirmedNS)
+        }
+        guard let grid = FrameChangeDetector.lumaGrid(from: buffer, columns: columns, rows: rows, normalizedRect: normalizedRect) else {
             return nil
         }
-        return (grid, state.1)
+        lock.withLock {
+            if !stopped && freshness.frameSequence == sequence {
+                cachedROI = (normalizedRect, columns, rows, grid)
+            }
+        }
+        return (grid, confirmedNS)
     }
 
     func latestSnapshot(minFrameNS: UInt64, waitMS: Int, maxSide: Int, quality: Double) async -> DisplaySnapshot? {
@@ -1276,6 +1290,7 @@ private final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegat
             if stopped { return (nil, []) }
             stopped = true
             latestBuffer = nil
+            cachedROI = nil
             cachedEncoded = nil
             let s = stream
             stream = nil
