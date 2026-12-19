@@ -367,12 +367,11 @@ public final class ComposerPanelController: NSObject {
         guard isOpen, panel.isVisible, flight.progress > 0.98 else { CursorHome.shared.orbCenterCG = nil; return }
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
         let center = CGPoint(x: panel.frame.midX, y: primaryHeight - (panel.frame.maxY - Self.orbCenterFromTop))
-        let first = CursorHome.shared.orbCenterCG == nil && !parkedCursor
+        let moved = CursorHome.shared.orbCenterCG != center
         CursorHome.shared.orbCenterCG = center
-        if first, !controller.isSessionRunning {
+        if moved, !controller.isSessionRunning {
             parkedCursor = true
-            let off = AgentCursorRenderer.bodyCentreOffset
-            _ = controller.overlayEngine.cursorEngine.moveTo(CGPoint(x: center.x - off.width, y: center.y - off.height), preset: .fast)
+            CursorHome.shared.follow(orb: center, engine: controller.overlayEngine.cursorEngine)
         }
     }
 

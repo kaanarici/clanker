@@ -24,12 +24,23 @@ final class CursorHome: ObservableObject {
     var landedAt = -Double.infinity
     /// True for ~0.7 s right after landing so the orb-cursor bounce animates, then pauses to save CPU.
     @Published var settling = false
+    /// It came home unseen (typed, Stop, reduced motion, other display): the mark fades in, no bounce.
+    var landedQuietly = false
     /// Wakes the overlay stage's display link whenever cursor visibility/homing/fade changes.
     var onActivity: (() -> Void)?
     /// A pointer that was faded (parked where it last acted, or home with no orb on screen) comes back
     /// by fading in from `revealFrom` at `revealAt` rather than popping.
     var revealFrom = 1.0
     var revealAt = -Double.infinity
+
+    /// Keeps the hidden, resting pointer under the orb's mark wherever the orb now is, so the next task
+    /// lifts off from the mark instead of from wherever the orb used to be.
+    func follow(orb center: CGPoint, engine: CursorMotionEngine) {
+        guard isHome else { return }
+        let off = AgentCursorRenderer.bodyCentreOffset
+        _ = engine.moveTo(CGPoint(x: center.x - off.width, y: center.y - off.height), preset: .fast, reduceMotion: true)
+        engine.hide()
+    }
 
     /// Out of the orb to act: it lifts off the glass and the trip home, if any, is called off.
     func leave(now: Double) {
@@ -64,8 +75,12 @@ final class CursorHome: ObservableObject {
     /// spot. Still idle after that, it goes back into the orb with no flight. Stop skips the beat and
     /// shortens the grace. Every step re-checks `idle`, and any newer plan (an action, a re-arm, a
     /// landing) bumps `homeGeneration`, which calls off whatever is still pending from this one.
+    /// After the grace, `rejoin` may start a flight home and return its length: the parked pointer then
+    /// fades back in where it acted and flies into the orb visibly (voice, same display, motion allowed).
+    /// Returning nil keeps the quiet path: it is parked unseen and the orb's mark fades in.
     func retire(stopped: Bool, timing: CursorRetirement.Timing = .live,
-                idle: @escaping () -> Bool, moving: @escaping () -> Bool, park: @escaping () -> Void) {
+                idle: @escaping () -> Bool, moving: @escaping () -> Bool, park: @escaping () -> Void,
+                rejoin: @escaping (Double) -> Double? = { _ in nil }) {
         let generation = homeGeneration
         let giveUpAt = LiveClock.monotonicSeconds() + timing.hold + 3
         fadeOut(generation, after: 0, settling: !stopped, timing: timing, giveUpAt: giveUpAt,
@@ -73,6 +88,11 @@ final class CursorHome: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + (stopped ? timing.stopGrace : timing.grace)) { [self] in
             guard homeGeneration == generation, !isHome, idle() else { return }
             let now = LiveClock.monotonicSeconds()
+            if !stopped, let flight = rejoin(now) {
+                revealFrom = opacity(now: now)
+                revealAt = now
+                return flyHome(now: now, flight: flight)
+            }
             if fadeStart == nil { startFade(now: now, timing: timing) }
             let left = max(0, (fadeStart ?? now) + fadeDuration - now)
             DispatchQueue.main.asyncAfter(deadline: .now() + left) { [self] in
@@ -80,8 +100,15 @@ final class CursorHome: ObservableObject {
                 park()
                 homing = nil
                 fadeStart = -.infinity
+                landedAt = LiveClock.monotonicSeconds()
+                landedQuietly = true
+                settling = true
                 isHome = true
                 onActivity?()
+                DispatchQueue.main.asyncAfter(deadline: .now() + CursorRetirement.fadeSec + 0.05) { [self] in
+                    guard homeGeneration == generation else { return }
+                    settling = false
+                }
             }
         }
     }
@@ -120,6 +147,7 @@ final class CursorHome: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + flight) { [self] in
             guard homeGeneration == generation else { return }
             landedAt = LiveClock.monotonicSeconds()
+            landedQuietly = false
             isHome = true
             settling = true
             onActivity?()
@@ -135,6 +163,11 @@ final class CursorHome: ObservableObject {
                 settling = false
             }
         }
+    }
+
+    /// The orb's resting mark: fades in after a quiet return, otherwise fully drawn.
+    func markOpacity(age: Double) -> Double {
+        landedQuietly ? min(1, max(0, age / CursorRetirement.fadeSec)) : 1
     }
 
     /// Size of the on-screen pointer, about its body's centre, as it leaves or comes home.
@@ -179,7 +212,9 @@ struct ResidentCursorMark: View {
         TimelineView(.animation(minimumInterval: 1 / 60, paused: !animated || !home.isHome || !home.orbVisible || !home.settling)) { _ in
             Canvas { ctx, size in
                 guard home.isHome else { return }
-                let k = orbSize / 58 * (animated && home.settling ? CursorLift.landed(age: LiveClock.monotonicSeconds() - home.landedAt) : 1)
+                let age = LiveClock.monotonicSeconds() - home.landedAt
+                ctx.opacity = home.markOpacity(age: age)
+                let k = orbSize / 58 * (animated && home.settling && !home.landedQuietly ? CursorLift.landed(age: age) : 1)
                 let off = AgentCursorRenderer.bodyCentreOffset
                 ctx.translateBy(x: size.width / 2 - off.width * k, y: size.height / 2 - off.height * k)
                 ctx.scaleBy(x: k, y: k)

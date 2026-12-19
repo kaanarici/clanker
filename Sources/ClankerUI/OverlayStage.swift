@@ -445,6 +445,21 @@ enum CursorHomeRoute {
     }
 }
 
+/// After the between-turn grace, a voice pointer rejoins the orb visibly: it fades back in where it
+/// acted and flies into the mark. Reduced motion, no orb on screen (typed) or another display: nil,
+/// and it goes home quietly instead.
+@MainActor
+enum CursorRejoin {
+    static func start(_ engine: CursorMotionEngine, home: CursorHome, reduceMotion: Bool, displays: [CGRect], now: Double) -> Double? {
+        guard !reduceMotion, let orb = home.orbCenterCG,
+              CursorHomeRoute.goesHome(from: engine.state.positionCG, to: orb, orbShown: home.orbVisible, displays: displays)
+        else { return nil }
+        let off = AgentCursorRenderer.bodyCentreOffset
+        let flight = engine.moveTo(CGPoint(x: orb.x - off.width, y: orb.y - off.height), preset: .balanced, nowSec: now)
+        return engine.state.hop == nil ? flight : nil
+    }
+}
+
 private struct LiveDisplayOverlayHost: View {
     @ObservedObject var controller: LiveCompanionController
     /// The per-frame picture; only this makes the overlay redraw every frame.
@@ -486,7 +501,11 @@ private struct LiveDisplayOverlayHost: View {
             let now = max(controller.renderSnapshot.timestampSec, LiveClock.monotonicSeconds())
             guard isPrimaryDisplay, current.update(home, from: previous, now: now) else { return }
             let engine = controller.overlayEngine.cursorEngine
-            home.retire(stopped: current.stopped, idle: { retire }, moving: { engine.hasActiveAnimation() }, park: park)
+            home.retire(stopped: current.stopped, idle: { retire }, moving: { engine.hasActiveAnimation() }, park: park,
+                        rejoin: { [controller] now in
+                            CursorRejoin.start(engine, home: home, reduceMotion: controller.effectiveReduceMotion,
+                                               displays: controller.overlayEngine.displayBoundsCG, now: now)
+                        })
         }
     }
 
