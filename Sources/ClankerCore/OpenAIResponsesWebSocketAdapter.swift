@@ -190,6 +190,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
 
     public internal(set) var previousResponseID: String?
     public internal(set) var activeResponseID: String?
+    var supersededResponses: Set<String> = []
     public internal(set) var lastSteerFailure: SteerFailureInfo?
     public internal(set) var acceptedSteerIDs: [String] = []
 
@@ -496,14 +497,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             audioStreaming = false
             lastSent = ctx
             if !stoppedByUser && isBusyLocked { return ["type": "input_audio_buffer.commit"] }
-            let reason = stoppedByUser ? "{\"ok\":false,\"stopped_by_user\":true}" : "{\"ok\":false,\"interrupted\":true}"
-            let outputs = unansweredCallIDs.sorted().map { Self.output($0, reason) }
-            stoppedByUser = false
-            unansweredCallIDs.removeAll()
-            batches.removeAll()
-            queuedUserItems.removeAll()
-            active = ctx
-            awaitingResponse = true
+            let outputs = startTurnLocked(ctx)
             var p = buildTurnPayload(input: outputs, previousResponseID: previousResponseID)
             p["commit_audio"] = true
             return p
@@ -515,6 +509,22 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
 
     private static func output(_ callID: String, _ json: String) -> [String: Any] {
         ["type": "function_call_output", "call_id": callID, "output": json]
+    }
+
+    /// Start a typed or spoken request. While its creation is pending, corrections
+    /// must queue here, never steer a stopped response that is still draining.
+    private func startTurnLocked(_ ctx: TurnContext) -> [[String: Any]] {
+        let reason = stoppedByUser ? "{\"ok\":false,\"stopped_by_user\":true}" : "{\"ok\":false,\"interrupted\":true}"
+        let outputs = unansweredCallIDs.sorted().map { Self.output($0, reason) }
+        stoppedByUser = false
+        unansweredCallIDs.removeAll()
+        batches.removeAll()
+        queuedUserItems.removeAll()
+        active = ctx
+        if let activeResponseID { supersededResponses.insert(activeResponseID) }
+        activeResponseID = nil
+        awaitingResponse = true
+        return outputs
     }
 
     public func submitInstruction(
@@ -542,16 +552,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
                 queuedUserItems.append(message)
                 return .queued
             }
-            // Every call still open in the chain needs an output before the next turn.
-            let reason = stoppedByUser ? "{\"ok\":false,\"stopped_by_user\":true}" : "{\"ok\":false,\"interrupted\":true}"
-            let outputs = unansweredCallIDs.sorted().map { Self.output($0, reason) }
-            stoppedByUser = false
-            unansweredCallIDs.removeAll()
-            batches.removeAll()
-            queuedUserItems.removeAll()
-            active = ctx
-            awaitingResponse = true
-            return .create(outputs)
+            return .create(startTurnLocked(ctx))
         }
         switch route {
         case .steer(let responseID):
@@ -702,6 +703,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             isConnected = false
             isWarmedUp = false
             activeResponseID = nil
+            supersededResponses.removeAll()
             previousResponseID = nil
             stream.reset()
             batches.removeAll()
