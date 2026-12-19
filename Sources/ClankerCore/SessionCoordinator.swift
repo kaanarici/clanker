@@ -475,11 +475,17 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                     let hotkeySummary = update.kind == .hotkey
                         ? mergedPayload.hotkeyChord.flatMap(Self.guardedHotkeySummary(for:))
                         : nil
+                    // Keep the local warning first. The call may also name recipients or affected files.
+                    var summary = hotkeySummary ?? mergedPayload.reviewSummary
+                    if let warning = hotkeySummary, let detail = mergedPayload.reviewSummary,
+                       !detail.isEmpty, detail != warning {
+                        summary = "\(warning) \(detail)"
+                    }
                     let review = ActionReviewRequest(
                         commandID: update.commandID,
                         kind: update.kind,
                         title: mergedPayload.targetLabel ?? (hotkeySummary != nil ? "Keyboard shortcut" : update.kind.rawValue.capitalized),
-                        summary: hotkeySummary ?? mergedPayload.reviewSummary ?? "Review before executing \(update.kind.rawValue) on \(mergedPayload.targetLabel ?? sourceObs.windowTitle)",
+                        summary: summary ?? "Review before executing \(update.kind.rawValue) on \(mergedPayload.targetLabel ?? sourceObs.windowTitle)",
                         targetDescription: mergedPayload.targetLabel ?? mergedPayload.hotkeyChord ?? sourceObs.windowTitle,
                         sourceObservation: sourceObs
                     )
