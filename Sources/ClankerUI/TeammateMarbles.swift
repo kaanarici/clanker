@@ -66,12 +66,14 @@ struct TeammateMarbles: View {
         let hover = hoveredID == helper.id
         return HStack(spacing: 6) {
             if !right && hover { tag(helper).offset(y: -lift) }
+            // Each part hit-tests where it is drawn: a lifted tag's Stop works, and the glass it rose
+            // off stays reachable between them.
             sphere(helper)
                 .scaleEffect(hover ? 1.14 : 1)
+                .contentShape(Rectangle())
             if right && hover { tag(helper).offset(y: -lift) }
         }
         .fixedSize()
-        .contentShape(Rectangle())
         .onHover { inside in
             guard !useExternalHover else { return }
             let update = {
@@ -106,7 +108,7 @@ struct TeammateMarbles: View {
     func tag(_ helper: HelperSummary) -> some View {
         HStack(spacing: 6) {
             Text(helper.name)
-                .font(.system(size: 11.5, weight: .semibold))
+                .font(.system(size: VoiceOrb.tagFontSize, weight: .semibold))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 // Never wider than the poll's hit area and the panel's room for it; a very wide name truncates.

@@ -439,8 +439,12 @@ public final class ComposerPanelController: NSObject {
 
     /// Top-centre of a display, 12 pt below its menu bar / safe area (the panel adds 18 pt of padding).
     static func openOrigin(on visibleFrame: CGRect, size: CGSize) -> CGPoint {
-        CGPoint(x: visibleFrame.midX - size.width / 2, y: visibleFrame.maxY - size.height + 18 - 12)
+        CGPoint(x: visibleFrame.midX - size.width / 2, y: visibleFrame.maxY - size.height + topOverhang)
     }
+
+    /// How far the open panel reaches past the top of the usable area: its 18pt top padding, less the 12pt
+    /// the orb keeps below the menu bar.
+    nonisolated static let topOverhang: CGFloat = 18 - 12
 
     public func close(to point: CGPoint? = nil) {
         fold(to: point, stopSession: true)

@@ -1,6 +1,5 @@
+import AppKit
 import ClankerCore
-import CoreGraphics
-import Foundation
 
 /// The orb is the voice: it is on screen only while the mic is on. Typing, the bar and the work pill
 /// stand on their own, centred on the orb's spot, so the Dock flight, the cursor's home and the hover
@@ -60,10 +59,12 @@ enum VoiceOrb {
     /// opening back over the bar or editor it lifts into the clear strip above their glass (2pt off the rim),
     /// so it never covers their words or the editor's corner control.
     /// Beside the editor, whose glass sits `editorDrop` lower, the tag stays inside the panel's top edge.
+    /// It never rises past the top of the screen's usable area, which the panel reaches a little past.
     static func tagLift(dy: CGFloat, outward: Bool, editor: Bool = true) -> CGFloat {
         if outward { return 0 }
         let rim = contentTop(orb: false, expanded: true) + (editor ? editorDrop : 0) - ComposerPanelController.orbSize / 2
-        return dy - (rim - 2 - tagHeight / 2)
+        let screenTop = ComposerPanelController.orbCenterFromTop - ComposerPanelController.topOverhang
+        return dy + min(tagHeight / 2 + 2 - rim, screenTop - tagHeight / 2)
     }
 
     /// How far the open editor's glass sits below the bar's top, leaving room above it for a helper's tag
@@ -91,10 +92,14 @@ enum VoiceOrb {
         abs(dx) + TeammateSlots.marbleDiameter / 2 + 6 + tagSpan(name: name) <= ComposerPanelController.panelSize.width / 2 - 4
     }
 
-    /// The hovered tag's widest extent (its name is capped to fit), past the sphere and its 6pt gap.
+    /// The hovered tag's widest extent past the sphere and its 6pt gap: the name as set (plus the ×,
+    /// padding and a little slack), capped so a very wide name truncates.
     static func tagSpan(name: String) -> CGFloat {
-        CGFloat(max(4, min(20, name.count))) * 7.2 + 44
+        let set = (name as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: tagFontSize, weight: .semibold)]).width
+        return min(CGFloat(max(4, min(20, name.count))) * 7.2 + 44, ceil(set) + 37)
     }
+
+    static let tagFontSize: CGFloat = 11.5
 
     /// Helper marbles: on the orb's shoulders with voice; typed, beside the bar's or pill's ends on its
     /// first line (the third under the first), clear of the glass and its corner ×.
