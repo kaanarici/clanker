@@ -162,18 +162,39 @@ private struct WaitingRing: View {
 
 // MARK: - Inline Action Review Card
 
-/// A quiet row under the composer: what will happen, then [tab] Allow [esc] Cancel, the same words and order
-/// as the overlay's key bar. It never takes focus; Tab and Esc reach the controller whatever is focused.
+/// A quiet row under the composer: what will happen and where, then [tab] Allow [esc] Cancel, the same words and
+/// order as the overlay's key bar. It never takes focus; Tab and Esc reach the controller whatever is focused.
+/// Long text shortens from the middle so the action and its destination both stay visible, and a disclosure
+/// opens the whole decision in place (bounded, scrolling past ~10 lines) while the keys stay put.
 public struct ActionReviewCardView: View {
     public let review: ActionReviewRequest
     public var onApprove: () -> Void
     public var onCancel: () -> Void
+    @State private var expanded: Bool
 
-    public init(review: ActionReviewRequest, onApprove: @escaping () -> Void, onCancel: @escaping () -> Void) {
+    public init(review: ActionReviewRequest, expanded: Bool = false,
+                onApprove: @escaping () -> Void, onCancel: @escaping () -> Void) {
         self.review = review
+        self._expanded = State(initialValue: expanded)
         self.onApprove = onApprove
         self.onCancel = onCancel
     }
+
+    static let width: CGFloat = 380
+    static let primaryFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+    static let detailFont = NSFont.systemFont(ofSize: 11.5)
+    static let fullMaxHeight: CGFloat = 170
+    static let disclosureWidth: CGFloat = 22
+    /// [tab] Allow [esc] Cancel as KeyHintButton lays them out.
+    static let keysWidth: CGFloat = {
+        func button(_ key: String, _ label: String, _ weight: NSFont.Weight) -> CGFloat {
+            7 + ConfirmPill.measure(key, font: .systemFont(ofSize: 9.5, weight: .semibold)).width + 8 + 5
+                + ConfirmPill.measure(label, font: .systemFont(ofSize: 12, weight: weight)).width + 10
+        }
+        return button("tab", "Allow", .semibold) + 2 + button("esc", "Cancel", .medium)
+    }()
+    /// Room for the one-line text at rest: the row minus its padding, gaps, disclosure and keys.
+    static let textWidth: CGFloat = width - 14 - 6 - 8 * 2 - disclosureWidth - keysWidth
 
     /// The title names the action; the summary only adds a second line when it says something more.
     var headline: String {
@@ -194,37 +215,103 @@ public struct ActionReviewCardView: View {
         return generic.contains(headline.lowercased()) ? (detail, nil) : (headline, detail)
     }
 
+    /// Where it lands: the reviewed window, unless the text already names it. "Quit app (⌘Q)?" alone never says which.
+    /// A whole-screen snapshot ("screen-…") carries a display name, not a window, so it names no destination.
+    var destination: String? {
+        guard !review.sourceObservation.snapshotID.hasPrefix("screen-") else { return nil }
+        let window = review.sourceObservation.windowTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !window.isEmpty, ![lines.primary, lines.secondary].contains(where: { $0?.localizedCaseInsensitiveContains(window) == true })
+        else { return nil }
+        return "In \(window)"
+    }
+
+    /// The row at rest: the action, then a second line with more detail or, failing that, the destination.
+    var shown: (primary: String, secondary: String?) { (lines.primary, lines.secondary ?? destination) }
+
+    /// Everything the decision says; always reachable through the disclosure, the tooltip and VoiceOver.
+    var fullDecision: String { [lines.primary, lines.secondary, destination].compactMap { $0 }.joined(separator: "\n") }
+
+    /// The lines the row at rest cuts or leaves out; the disclosure shows exactly these, in full.
+    var hiddenLines: [String] {
+        let fits = { (text: String, font: NSFont) in ConfirmPill.measure(text, font: font).width <= Self.textWidth }
+        var hidden = fits(shown.primary, Self.primaryFont) ? [] : [shown.primary]
+        if let second = shown.secondary, !fits(second, Self.detailFont) { hidden.append(second) }
+        if lines.secondary != nil, let destination { hidden.append(destination) }
+        return hidden
+    }
+
+    /// True when the row at rest cannot show the whole decision, so it offers the disclosure.
+    var overflows: Bool { !hiddenLines.isEmpty }
+
     public var body: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(lines.primary)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                if let detail = lines.secondary {
-                    Text(detail)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    // The action reads from its verb; the second line keeps both ends of a long window name.
+                    Text(shown.primary)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .truncationMode(.tail)
+                    if let detail = shown.secondary {
+                        Text(detail)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .truncationMode(.middle)
+                    }
+                }
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(fullDecision)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Confirm: \(fullDecision.replacingOccurrences(of: "\n", with: ". "))")
+
+                if overflows || expanded {
+                    Button { expanded.toggle() } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .rotationEffect(.degrees(expanded ? 180 : 0))
+                            .foregroundStyle(.secondary)
+                            .frame(width: Self.disclosureWidth, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .focusable(false)
+                    .accessibilityLabel(expanded ? "Hide full action" : "Show full action")
+                }
+
+                HStack(spacing: 2) {
+                    KeyHintButton(key: "tab", label: "Allow", prominent: true, action: onApprove)
+                    KeyHintButton(key: "esc", label: "Cancel", prominent: false, action: onCancel)
                 }
             }
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .help([lines.primary, lines.secondary].compactMap { $0 }.joined(separator: "\n"))
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Confirm: \([lines.primary, lines.secondary].compactMap { $0 }.joined(separator: ". "))")
+            .frame(minHeight: 40)
 
-            HStack(spacing: 2) {
-                KeyHintButton(key: "tab", label: "Allow", prominent: true, action: onApprove)
-                KeyHintButton(key: "esc", label: "Cancel", prominent: false, action: onCancel)
+            if expanded {
+                ViewThatFits(in: .vertical) {
+                    fullText
+                    ScrollView { fullText }
+                }
+                .frame(maxHeight: Self.fullMaxHeight, alignment: .top)
+                .padding(.trailing, 8)
+                .padding(.bottom, 12)
             }
         }
         .padding(.leading, 14)
         .padding(.trailing, 6)
         .frame(minHeight: 40)
-        .frame(maxWidth: 380)
-        .liveGlass(Capsule())
+        .frame(maxWidth: Self.width)
+        .liveGlass(RoundedRectangle(cornerRadius: expanded ? 18 : 100, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Confirmation")
+    }
+
+    private var fullText: some View {
+        Text(hiddenLines.joined(separator: "\n"))
+            .font(.system(size: 11.5))
+            .foregroundStyle(.primary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
     }
 }
 

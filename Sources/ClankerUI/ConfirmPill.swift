@@ -110,23 +110,30 @@ enum ConfirmPill {
     /// The untargeted strip: the key bar centred low on the display.
     static func stripLayout(_ raw: String, canvas: CGSize) -> StripLayout {
         let bar = keyBar(stripTitle(raw), maxWidth: max(200, min(stripMaxWidth, canvas.width - stripSideMargin * 2)),
-                         minHeight: 40, padX: 16, padY: 24)
+                         minHeight: 40, padX: 16, padY: 24, maxLines: stripMaxLines)
         return bar.offsetBy(dx: ((canvas.width - bar.rect.width) / 2).rounded(),
                             dy: max(8, canvas.height - stripBottomClearance - bar.rect.height).rounded())
     }
 
-    /// [title …][tab] Allow [esc] Cancel at the origin; a long title wraps (up to three lines) before the keys.
-    static func keyBar(_ title: String, maxWidth maxW: CGFloat, minHeight: CGFloat, padX: CGFloat, padY: CGFloat) -> StripLayout {
+    /// The fallback strip may wrap further than the hint beside a target, which must stay small.
+    static let stripMaxLines = 5
+    static let hintMaxLines = 3
+
+    /// [title …][tab] Allow [esc] Cancel at the origin; a long title wraps (up to `maxLines`) before the keys.
+    /// Past that it shortens from the middle, so the action at the start and the destination at the end both read.
+    static func keyBar(_ fullTitle: String, maxWidth maxW: CGFloat, minHeight: CGFloat, padX: CGFloat, padY: CGFloat,
+                       maxLines: Int = hintMaxLines) -> StripLayout {
         let gap: CGFloat = 18, keyGap: CGFloat = 6, pairGap: CGFloat = 12
         let tab = keycapSize("tab"), esc = keycapSize("esc")
         let allowW = measure("Allow", font: stripKeyLabelFont).width
         let cancelW = measure("Cancel", font: stripKeyLabelFont).width
         let keysW = tab.width + keyGap + allowW + pairGap + esc.width + keyGap + cancelW
         let titleMaxW = maxW - padX * 2 - gap - keysW
+        let title = fitMiddle(fullTitle, font: stripFont, width: titleMaxW, maxLines: maxLines)
         let oneLine = measure(title, font: stripFont)
         let titleSize = oneLine.width <= titleMaxW
             ? oneLine
-            : CGSize(width: titleMaxW, height: min(wrapped(title, font: stripFont, width: titleMaxW).height, lineHeight(stripFont) * 3))
+            : CGSize(width: titleMaxW, height: wrapped(title, font: stripFont, width: titleMaxW).height)
         let height = max(minHeight, titleSize.height + padY)
         let rect = CGRect(x: 0, y: 0, width: padX * 2 + titleSize.width + gap + keysW, height: height)
         let titleRect = CGRect(x: rect.minX + padX, y: rect.midY - titleSize.height / 2,
@@ -139,6 +146,28 @@ enum ConfirmPill {
         let cancelLabel = CGRect(x: x, y: rect.midY - 8, width: cancelW, height: 16)
         return StripLayout(rect: rect, title: title, titleRect: titleRect, tabKey: tabKey, allowLabel: allowLabel,
                            escKey: escKey, cancelLabel: cancelLabel)
+    }
+
+    /// The text unchanged when it wraps into `maxLines`; otherwise the longest "start … end" that does,
+    /// keeping more of the end, where a path, file list or window name says where the action lands.
+    static func fitMiddle(_ text: String, font: NSFont, width: CGFloat, maxLines: Int) -> String {
+        let limit = lineHeight(font) * CGFloat(maxLines) + 0.5
+        let fits = { (s: String) in wrapped(s, font: font, width: width).height <= limit }
+        guard !fits(text) else { return text }
+        let chars = Array(text)
+        func cut(_ keep: Int) -> String {
+            // Cut at word breaks, so neither end shows half a word.
+            var head = String(chars.prefix(keep * 2 / 5)), tail = String(chars.suffix(keep - keep * 2 / 5))
+            if let space = head.lastIndex(of: " ") { head = String(head[..<space]) }
+            if let space = tail.firstIndex(of: " ") { tail = String(tail[tail.index(after: space)...]) }
+            return head.trimmingCharacters(in: .whitespaces) + " … " + tail.trimmingCharacters(in: .whitespaces)
+        }
+        var (lo, hi) = (0, chars.count - 1)
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if fits(cut(mid)) { lo = mid } else { hi = mid - 1 }
+        }
+        return cut(lo)
     }
 
     static func lineHeight(_ font: NSFont) -> CGFloat { ceil(font.ascender - font.descender + font.leading) + 1 }

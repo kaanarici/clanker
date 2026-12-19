@@ -206,6 +206,7 @@ public struct ComposerDockView: View {
                     onApprove: { controller.approvePendingReview(expected: review) },
                     onCancel: { controller.denyPendingReview(expected: review) }
                 )
+                .id(review.id)
                 .padding(.top, 8)
                 .transition(.opacity)
             }
