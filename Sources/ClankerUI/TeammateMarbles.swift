@@ -256,7 +256,8 @@ public struct ActionReviewCardView: View {
                         Text(detail)
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
-                            .truncationMode(.middle)
+                            // A window name keeps both ends; a sentence reads from its start.
+                            .truncationMode(lines.secondary == nil ? .middle : .tail)
                     }
                 }
                 .lineLimit(1)
