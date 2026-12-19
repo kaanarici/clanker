@@ -72,6 +72,8 @@ public final class ComposerFlight: ObservableObject {
     /// The Dock tile can't be found: open and close by fading where the composer is, never flying
     /// to a guessed spot.
     @Published public var inPlace = false
+    /// Width of the bar or pill under the orb's spot, so polled hover finds typed marbles beside it.
+    @Published public var contentWidth: CGFloat = 256
     public init() {}
 }
 
@@ -228,7 +230,9 @@ public final class ComposerPanelController: NSObject {
                         mouseLocation: mouse,
                         panelFrame: panel.frame,
                         helpers: self.controller.activeHelpers,
-                        currentHoveredID: self.flight.hoveredHelperID
+                        currentHoveredID: self.flight.hoveredHelperID,
+                        orb: VoiceOrb.shows(self.controller.voiceState),
+                        contentWidth: self.flight.contentWidth
                     )
                 }()
                 if self.flight.hoveredHelperID != helperHover {
@@ -368,7 +372,9 @@ public final class ComposerPanelController: NSObject {
         mouseLocation: CGPoint,
         panelFrame f: CGRect,
         helpers: [HelperSummary],
-        currentHoveredID: String?
+        currentHoveredID: String?,
+        orb: Bool = true,
+        contentWidth: CGFloat = 0
     ) -> String? {
         guard !helpers.isEmpty else { return nil }
         let orbCenter = CGPoint(x: f.midX, y: f.maxY - Self.orbCenterFromTop)
@@ -376,7 +382,7 @@ public final class ComposerPanelController: NSObject {
         let count = helpers.count
 
         func rect(forIndex i: Int, expanded: Bool) -> CGRect {
-            let o = TeammateSlots.offset(index: i, count: count)
+            let o = VoiceOrb.marbleOffset(index: i, count: count, orb: orb, contentWidth: contentWidth)
             // TeammateSlots uses y-down; AppKit screen coordinates are y-up.
             let center = CGPoint(x: orbCenter.x + o.dx, y: orbCenter.y - o.dy)
             let base = CGRect(

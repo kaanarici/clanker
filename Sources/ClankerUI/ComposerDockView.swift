@@ -82,29 +82,20 @@ public struct ComposerDockView: View {
 
     private var motion: Animation? { controller.effectiveReduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.72) }
 
+    private var still: Bool { controller.effectiveReduceMotion }
+    /// The orb is on screen only while the mic is on.
+    private var showsOrb: Bool { VoiceOrb.shows(controller.voiceState) }
+    private var orbWeight: CGFloat { VoiceOrb.weight(voice: showsOrb, progress: flight.progress, inPlace: flight.inPlace) }
+    /// The orb grows in with the mic and melts away after it; with Reduce Motion it only fades.
+    private var orbMotion: Animation { still ? .easeOut(duration: 0.18) : .spring(response: 0.42, dampingFraction: 0.82) }
+
     public var body: some View {
         VStack(spacing: 12) {
             // No glass container: the shell morphs on its own, and the orb must stay a separate
             // piece of glass in front of the pill rather than fusing with it.
-            Group {
-                VStack(spacing: mode == .expanded ? 6 : -4) {
-                    // The orb is always the orb: it flies out of the Dock, lands, and stays. The pill, or
-                    // the field while typing, slides out from under it.
-                    // Helpers rest beside it as marbles: an overlay, so the orb never moves off the pill's centre.
-                    morphingShell
-                        .overlay {
-                            TeammateMarbles(
-                                helpers: helpers,
-                                animated: !isStaticSnapshot && !controller.effectiveReduceMotion,
-                                externalHover: flight.hoveredHelperID,
-                                useExternalHover: flight.pollsMarbleHover && previewHover == nil,
-                                initialHover: previewHover
-                            ) { id in
-                                controller.stopHelper(id: id)
-                            }
-                        }
-                        .scaleEffect(orbFlightScale, anchor: .center)
-                        .zIndex(1)
+            ZStack(alignment: .top) {
+                // The bar, or the pill, sits under the orb with voice and in the orb's own spot without it.
+                VStack(spacing: 6) {
                     if mode == .expanded {
                         composerCapsule
                             .modifier(Emerge(scale: 0.7 + 0.3 * pillArrival, blur: 6 * (1 - pillArrival),
@@ -131,7 +122,39 @@ public struct ComposerDockView: View {
                             ))
                     }
                 }
+                .padding(.top, VoiceOrb.contentTop(orb: showsOrb, expanded: mode == .expanded))
+                // The orb is the voice. Typing, it only carries the composer out of the Dock and melts into
+                // the bar as it lands (its light goes first, so no blur lingers over the words); it stays
+                // mounted so it can grow back in when the mic comes on.
+                morphingShell
+                    .modifier(Emerge(scale: still ? 1 : 0.6 + 0.4 * orbWeight, blur: still ? 0 : 6 * (1 - orbWeight),
+                                     offsetY: 0, anchor: .center, opacity: Double(pow(orbWeight, 3))))
+                    // Leaving, it is gone before the bar's words slide under it, so no blur crosses them.
+                    .animation(showsOrb ? orbMotion : .easeOut(duration: still ? 0.18 : 0.1), value: showsOrb)
+                    .allowsHitTesting(orbWeight > 0.5)
+                    .accessibilityHidden(orbWeight < 0.5)
+                    .scaleEffect(orbFlightScale, anchor: .center)
+                // Helpers rest on the orb's shoulders, or beside the bar's ends when typing. An overlay on the
+                // orb's spot, so neither the orb nor the bar ever shifts for them.
+                Color.clear
+                    .frame(width: ComposerPanelController.orbSize, height: ComposerPanelController.orbSize)
+                    .overlay {
+                        TeammateMarbles(
+                            helpers: helpers,
+                            animated: !isStaticSnapshot && !still,
+                            externalHover: flight.hoveredHelperID,
+                            useExternalHover: flight.pollsMarbleHover && previewHover == nil,
+                            initialHover: previewHover,
+                            offset: { [orb = showsOrb, width = flight.contentWidth] i, n in
+                                VoiceOrb.marbleOffset(index: i, count: n, orb: orb, contentWidth: width)
+                            }
+                        ) { id in
+                            controller.stopHelper(id: id)
+                        }
+                    }
+                    .scaleEffect(showsOrb ? orbFlightScale : 1, anchor: .center)
             }
+            .animation(orbMotion, value: showsOrb)
             // Only fade when no Dock position is available.
             .opacity(flight.inPlace ? Double(min(1, max(0, flight.progress))) : 1)
             // The AppKit menu anchor has no pixels and cannot be rendered by ImageRenderer.
@@ -242,10 +265,7 @@ public struct ComposerDockView: View {
 
     /// 0 for most of the flight, then eases to 1 while the orb is still slowing into its spot, so the
     /// pill or field grows out from under it as it arrives rather than after.
-    private var pillArrival: CGFloat {
-        let t = min(1, max(0, (flight.progress - 0.68) / 0.32))
-        return t * t * (3 - 2 * t)
-    }
+    private var pillArrival: CGFloat { VoiceOrb.arrival(flight.progress) }
 
 
     /// The focus ring: shown only while the field really has the keyboard.
@@ -262,7 +282,7 @@ public struct ComposerDockView: View {
             Button("Set Up Again…") { NotificationCenter.default.post(name: OnboardingWindowController.openRequest, object: nil) }
             Button("Check for Updates…") { NotificationCenter.default.post(name: Updater.checkRequest, object: nil) }
             if let onHide { Button("Hide Composer", action: onHide) }
-            Button(controller.isCompactVoiceMode ? "Show Composer" : "Fold to Orb") {
+            Button(controller.isCompactVoiceMode ? "Show Composer" : showsOrb ? "Fold to Orb" : "Fold to Pill") {
                 controller.isCompactVoiceMode.toggle()
             }
         }
@@ -332,6 +352,7 @@ public struct ComposerDockView: View {
             .clipShape(composerShape)
             .liveGlass(composerShape, interactive: true, id: "composer", in: glassNS)
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { if !editing { barHeight = $0 } }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { flight.contentWidth = $0 }
             .background { shellHalo }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Composer")
@@ -383,7 +404,8 @@ public struct ComposerDockView: View {
             size: ComposerPanelController.orbSize,
             animated: !isStaticSnapshot && !controller.effectiveReduceMotion,
             bare: true,
-            isVisible: isStaticSnapshot || cursorHome.orbVisible
+            // Hidden, the orb's light stops drawing.
+            isVisible: (isStaticSnapshot || cursorHome.orbVisible) && orbWeight > 0
         )
         // The agent cursor rests inside the orb; the orb swells a little as it leaves or lands.
         // The cursor rests on the orb like a sheet on glass, its shadow falling on the surface.
@@ -586,9 +608,10 @@ public struct ComposerDockView: View {
     }
 
     private var dockedPill: some View {
-        HStack(spacing: 7) {
+        let m = VoiceOrb.pill(orb: showsOrb)
+        return HStack(spacing: 7) {
             // Only the text expands the composer; Stop and the mic must always win their own taps.
-            pillLabel(fontSize: 12)
+            pillLabel(fontSize: m.font)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Status: \(pillText)")
                 .accessibilityHint("Opens the composer")
@@ -597,13 +620,18 @@ public struct ComposerDockView: View {
                 .onTapGesture(perform: expand)
             // The mic sits on the right with Stop, always there in voice mode, clear of the hover × on the left.
             if let mic = StatusLine.mic(controller.voiceState, speaking: controller.isUserSpeaking || speakingHeld) {
-                PillMicButton(mic: mic, fontSize: 12) { controller.toggleMicMute() }
+                PillMicButton(mic: mic, fontSize: m.font) { controller.toggleMicMute() }
             }
-            LiveStopButton(diameter: 16) { controller.triggerPhysicalTakeover(reason: .stopButton) }
+            // Typed, Stop is there only while there is something to stop.
+            if showsOrb || controller.isSessionRunning {
+                LiveStopButton(diameter: m.stop) { controller.triggerPhysicalTakeover(reason: .stopButton) }
+                    .transition(.scale(scale: 0.5).combined(with: .opacity))
+            }
         }
-        .padding(.leading, 11)
-        .padding(.trailing, 4)
-        .frame(height: 24)
+        .padding(.leading, showsOrb ? 11 : 15)
+        .padding(.trailing, showsOrb || controller.isSessionRunning ? m.trailing : 15)
+        .frame(height: m.height)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { flight.contentWidth = $0 }
         .clipShape(Capsule())
         .liveGlass(Capsule(), interactive: true, id: "pill", in: glassNS)
         .hoverClose(enabled: onClose != nil, hovering: flight.hovering) { onClose?() }

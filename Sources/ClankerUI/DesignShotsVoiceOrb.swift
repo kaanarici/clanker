@@ -1,0 +1,100 @@
+import AppKit
+import ClankerCore
+import SwiftUI
+
+/// The orb only with voice: typed bar, typed work pill with Stop, helpers beside each, the Dock flight
+/// with and without voice, and the mic coming on and going off as frames.
+@MainActor
+extension LiveDesignShots {
+    public static func generateVoiceOrbShots(in dir: URL) async throws -> [URL] {
+        var urls: [URL] = []
+        let stage = CGSize(width: 520, height: 200)
+
+        func composer(_ ctrl: LiveCompanionController, editing: Bool = false, flight: ComposerFlight = ComposerFlight(),
+                      helpers: [HelperSummary]? = nil, hover: String? = nil, light: Bool = false) -> some View {
+            var view = ComposerDockView(controller: ctrl, initialEditing: editing, flight: flight, onHide: {})
+            view.previewHelpers = helpers
+            view.previewHover = hover
+            return ZStack(alignment: .top) {
+                if light { lightWallpaper } else { wallpaper }
+                view.padding(.top, 30)
+            }
+            .environment(\.colorScheme, light ? .light : .dark)
+        }
+        func still(_ name: String, editing: Bool = false, size: CGSize = stage, helpers: [HelperSummary]? = nil,
+                   hover: String? = nil, hovering: Bool = false, light: Bool = false,
+                   _ configure: (LiveCompanionController) -> Void) async throws {
+            let ctrl = LiveCompanionController(deltaIntervalMS: 0)
+            configure(ctrl)
+            let f = ComposerFlight()
+            f.hovering = hovering
+            let url = dir.appendingPathComponent("vo_\(name).png")
+            try await capture(composer(ctrl, editing: editing, flight: f, helpers: helpers, hover: hover, light: light), size: size, to: url)
+            urls.append(url)
+        }
+        let running: (LiveCompanionController) -> Void = { $0.isSessionRunning = true; $0.taskLabel = "Renaming the Q4 deck" }
+        let voice: (LiveCompanionController) -> Void = { $0.voiceState = .listening; $0.isCompactVoiceMode = true; $0.voiceLevel = 0.3 }
+        let team = [
+            HelperSummary(id: "h0", name: "Research", task: "", color: .teal, phase: .acting),
+            HelperSummary(id: "h1", name: "Inbox", task: "", color: .amber, phase: .waitingForConfirm),
+            HelperSummary(id: "h2", name: "Calendar", task: "", color: .violet, phase: .thinking),
+        ]
+
+        try await still("typed_idle") { _ in }
+        try await still("typed_typing", editing: true) { $0.promptText = "Rename the Q4 deck" }
+        try await still("typed_hover", hovering: true) { _ in }
+        try await still("typed_working_bar", editing: true, running)
+        try await still("typed_working_pill", running)
+        try await still("typed_working_pill_light", light: true, running)
+        try await still("typed_working_pill_hover", hovering: true, running)
+        try await still("typed_folded_ready") { $0.isCompactVoiceMode = true }
+        try await still("typed_helpers", helpers: team, running)
+        try await still("typed_helpers_hover", helpers: team, hover: "h0", running)
+        try await still("typed_helpers_bar", editing: true, helpers: Array(team.prefix(2))) { $0.promptText = "Rename the Q4 deck" }
+        try await still("voice_listening", voice)
+        try await still("voice_working", { voice($0); running($0) })
+        try await still("voice_helpers", helpers: team, { voice($0); running($0) })
+
+        // The Dock flight, typed and with voice: the orb leaves the tile either way; typed, the bar takes
+        // over from it as it lands.
+        for (name, configure) in [("typed", { (_: LiveCompanionController) in }), ("voice", voice)] {
+            let ctrl = LiveCompanionController(deltaIntervalMS: 0)
+            configure(ctrl)
+            let steps: [CGFloat] = [0.3, 0.6, 0.72, 0.8, 0.88, 0.94, 1.0]
+            let row = HStack(spacing: 0) {
+                ForEach(steps, id: \.self) { p in
+                    let f = ComposerFlight()
+                    let _ = { f.progress = p; f.velocity = 0 }()
+                    ZStack(alignment: .top) {
+                        wallpaper
+                        ComposerDockView(controller: ctrl, flight: f).padding(.top, 30).frame(width: 360)
+                    }
+                    .frame(width: 360, height: 130)
+                    .clipped()
+                }
+            }
+            let url = dir.appendingPathComponent("vo_flight_\(name).png")
+            try await capture(row, size: CGSize(width: 360 * CGFloat(steps.count), height: 130), to: url)
+            urls.append(url)
+        }
+
+        // The mic coming on from the typed bar, and going off again, in real time; then the same with Reduce Motion.
+        let delays = [0.0, 0.05, 0.1, 0.16, 0.24, 0.34, 0.5, 0.8]
+        for reduce in [false, true] {
+            let tag = reduce ? "_reduced" : ""
+            let on = LiveCompanionController(deltaIntervalMS: 0)
+            on.preferences.reduceMotionOverride = reduce
+            urls += try await captureTransition(composer(on), size: stage, delays: delays, to: dir, name: "vo_mic_on\(tag)") {
+                voice(on)
+            }
+            let off = LiveCompanionController(deltaIntervalMS: 0)
+            off.preferences.reduceMotionOverride = reduce
+            voice(off)
+            urls += try await captureTransition(composer(off), size: stage, delays: delays, to: dir, name: "vo_mic_off\(tag)") {
+                off.voiceState = .off
+                off.isCompactVoiceMode = false
+            }
+        }
+        return urls
+    }
+}

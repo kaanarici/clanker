@@ -11,6 +11,8 @@ struct TeammateMarbles: View {
     var animated = true
     var externalHover: String? = nil
     var useExternalHover = false
+    /// Where each marble rests from the orb's centre: its shoulders by default, beside the bar when typing.
+    var offset: (Int, Int) -> CGVector = TeammateSlots.offset(index:count:)
     let onStop: (String) -> Void
     @State private var localHoveredID: String?
 
@@ -20,8 +22,10 @@ struct TeammateMarbles: View {
         externalHover: String? = nil,
         useExternalHover: Bool = false,
         initialHover: String? = nil,
+        offset: @escaping (Int, Int) -> CGVector = TeammateSlots.offset(index:count:),
         onStop: @escaping (String) -> Void
     ) {
+        self.offset = offset
         self.helpers = helpers
         self.animated = animated
         self.externalHover = externalHover
@@ -37,7 +41,7 @@ struct TeammateMarbles: View {
     var body: some View {
         ZStack {
             ForEach(Array(helpers.enumerated()), id: \.element.id) { index, helper in
-                let o = TeammateSlots.offset(index: index, count: helpers.count)
+                let o = offset(index, helpers.count)
                 marble(helper, outward: o.dx >= 0)
                     .frame(width: 0, height: TeammateSlots.marbleDiameter, alignment: o.dx >= 0 ? .leading : .trailing)
                     .offset(x: o.dx >= 0 ? -TeammateSlots.marbleDiameter / 2 : TeammateSlots.marbleDiameter / 2)

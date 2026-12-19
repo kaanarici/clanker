@@ -421,6 +421,12 @@ private struct LabelCloseButton: View {
 enum CursorHomeRoute {
     static let maxFlight: CGFloat = 900
 
+    /// Home only into an orb that is on screen: typed tasks have none, so the cursor fades where it rests.
+    static func goesHome(from cursor: CGPoint, to orb: CGPoint?, orbShown: Bool, displays: [CGRect]) -> Bool {
+        guard orbShown, let orb else { return false }
+        return flies(from: cursor, to: orb, displays: displays)
+    }
+
     static func flies(from cursor: CGPoint, to orb: CGPoint, displays: [CGRect]) -> Bool {
         guard hypot(orb.x - cursor.x, orb.y - cursor.y) <= maxFlight else { return false }
         guard !displays.isEmpty else { return true }
@@ -480,9 +486,10 @@ private struct LiveDisplayOverlayHost: View {
     private func goHome() {
         let now = controller.renderSnapshot.timestampSec
         let off = AgentCursorRenderer.bodyCentreOffset
-            if home.orbVisible, let orb = home.orbCenterCG,
-               CursorHomeRoute.flies(from: controller.overlayEngine.cursorEngine.state.positionCG, to: orb,
-                                     displays: controller.overlayEngine.displayBoundsCG) {
+            if CursorHomeRoute.goesHome(from: controller.overlayEngine.cursorEngine.state.positionCG, to: home.orbCenterCG,
+                                        orbShown: home.orbVisible && VoiceOrb.shows(controller.voiceState),
+                                        displays: controller.overlayEngine.displayBoundsCG),
+               let orb = home.orbCenterCG {
                 // Fly home to exactly where the resting mark is drawn, then swap for the identical mark.
                 let landing = CGPoint(x: orb.x - off.width, y: orb.y - off.height)
                 let flight = controller.overlayEngine.cursorEngine.moveTo(landing, preset: .balanced)
