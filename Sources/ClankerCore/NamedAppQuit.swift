@@ -42,8 +42,9 @@ extension LiveCompanionController {
     func requestQuit(_ app: NamedAppQuit, epoch: UInt64, revision: UInt64) async {
         guard isCurrent(epoch), coordinator.steeringRevision == revision else { return }
         defer {
-            if isCurrent(epoch), coordinator.steeringRevision == revision {
-                localQuitPending = false
+            if !Task.isCancelled, !stoppedByUser, coordinator.steeringRevision == revision {
+                localQuitTask = nil
+                observingQuit = false
                 finishTask()
                 if lastProblem != nil { taskLabel = "Paused" }
             }
@@ -52,8 +53,13 @@ extension LiveCompanionController {
         timeline.firstToolCallNS = LiveClock.monotonicNanoseconds()
         let health = await computahClient?.health()
         guard isCurrent(epoch), coordinator.steeringRevision == revision else { return }
-        guard let health, isLive, !preferences.useOfflinePractice, !preferences.guideOnly, activeConfirm == nil,
-              coordinator.allowsNamedAppQuit, health.ok, let permissions = health.permissions,
+        guard let health, health.ok, let permissions = health.permissions else {
+            lastProblem = "Couldn’t check the desktop driver."
+            Self.log("quit result=driver_unavailable")
+            return
+        }
+        guard isLive, !preferences.useOfflinePractice, !preferences.guideOnly, activeConfirm == nil,
+              coordinator.allowsNamedAppQuit,
               !permissions.screenLocked, !permissions.secureInputActive else {
             lastProblem = preferences.guideOnly ? "Guide only is on." : "Input is paused."
             Self.log("quit result=blocked")
@@ -61,13 +67,14 @@ extension LiveCompanionController {
         }
         lastVoiceSubmit?.hasVisibleAction = true
         let sent = !app.exited() && app.request()
-        if sent { markFirstActionDone() }
         // Acceptance isn't proof of exit. Leave any save prompt and its decision with the person.
         if sent {
+            observingQuit = true
+            markFirstActionDone()
             for _ in 0..<30 {
                 if app.exited() { break }
                 try? await Task.sleep(for: .milliseconds(50))
-                guard isCurrent(epoch), coordinator.steeringRevision == revision else { return }
+                guard !Task.isCancelled, !stoppedByUser, coordinator.steeringRevision == revision else { return }
             }
         }
         if app.exited() {

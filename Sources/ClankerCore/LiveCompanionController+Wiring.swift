@@ -77,11 +77,11 @@ extension LiveCompanionController {
     public func handleDisplayReconfiguration() {
         coordinator.registerDisplayReconfiguration()
         // A local command has no pending model call to re-ground or resume.
-        if localQuitPending {
+        if localQuitTask != nil && !observingQuit {
             isSessionRunning = false
             taskLabel = "Paused"
         }
-        cancelAllInFlightTasks(preservingDialog: true)
+        cancelAllInFlightTasks(displayChanged: true)
         Task { await self.capturePipeline.stopWarmStream() }
         actionTail = nil
         overlayEngine.cancelActiveInProgress(immediateRemove: false)
@@ -102,7 +102,7 @@ extension LiveCompanionController {
                 self.shownDisplayID = nil
                 self.showBriefly(LiveIssue(.displayChanged))
             }
-            if self.isSessionRunning && !self.waitingForDialog && !self.stoppedByUser, let screen = try? await self.observeScreen() {
+            if self.isSessionRunning && !self.waitingForDialog && !self.stoppedByUser && self.localQuitTask == nil, let screen = try? await self.observeScreen() {
                 await (self.modelAdapter as? LiveModelLifecycle)?.answerPendingCalls(
                     Self.json(ok: false, error: "display_changed: the displays changed; check the desk map and screenshot again"),
                     observation: screen.observation, steeringRevision: self.coordinator.steeringRevision,

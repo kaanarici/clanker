@@ -491,16 +491,22 @@ public final class LiveCompanionController: ObservableObject {
     }
 
     var instantCallID: String?
-    var localQuitPending = false
+    var localQuitTask: Task<Void, Never>?
+    var observingQuit = false
 
-    func cancelAllInFlightTasks(preservingDialog: Bool = false) {
-        if preservingDialog && waitingForDialog {
+    func cancelAllInFlightTasks(displayChanged: Bool = false) {
+        if displayChanged && waitingForDialog {
             refreshDialogWaitAfterDisplayChange()
         } else {
             clearDialogWait()
         }
         instantCallID = nil
-        localQuitPending = false
+        // After dispatch the only remaining work is checking the bound process for exit.
+        if !displayChanged || !observingQuit {
+            localQuitTask?.cancel()
+            localQuitTask = nil
+            observingQuit = false
+        }
         pendingStep = nil
         inFlightTasks.values.forEach { $0.cancel() }
         inFlightTasks.removeAll()

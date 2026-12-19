@@ -223,14 +223,13 @@ extension LiveCompanionController {
             // The process is already bound. A reconnect must never replay this as a model request.
             taskText = nil
             resumeTaskText = nil
-            localQuitPending = true
             preloadTask?.cancel()
             preloadRefreshTask?.cancel()
             preloadTask = nil
             preloadRefreshTask = nil
             preloadedScreen = nil
             preloadChecked = false
-            trackTask { [weak self] in await self?.requestQuit(quit, epoch: epoch, revision: steerRev) }
+            localQuitTask = Task { [weak self] in await self?.requestQuit(quit, epoch: epoch, revision: steerRev) }
             return
         }
         trackTask { [weak self] in
