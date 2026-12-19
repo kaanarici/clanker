@@ -316,8 +316,7 @@ struct NativeWidgetBlocksView: View {
         case .html(let source, let height):
             SandboxedWidgetWebView(
                 html: WidgetHTMLShell.wrap(html: source, title: title, accentHex: accentHex),
-                onLoaded: {},
-                onMessage: onMessage
+                onLoaded: {}
             )
             .frame(height: CGFloat(min(360, max(100, height ?? 180))))
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -552,20 +551,20 @@ struct WidgetBuildingSkeleton: View {
 
 // MARK: - Sandboxed Transparent WKWebView (for Custom SVG/Canvas Escape Hatch)
 
+/// Display only. Web content is untrusted, so no script bridge is registered: only native
+/// widget actions may reach the controller's steering path.
 struct SandboxedWidgetWebView: NSViewRepresentable {
     let html: String
     let onLoaded: () -> Void
-    let onMessage: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onLoaded: onLoaded, onMessage: onMessage)
+        Coordinator(onLoaded: onLoaded)
     }
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.defaultWebpagePreferences.allowsContentJavaScript = true
-        config.userContentController.add(context.coordinator, name: "computah")
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
@@ -579,25 +578,18 @@ struct SandboxedWidgetWebView: NSViewRepresentable {
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         context.coordinator.onLoaded = onLoaded
-        context.coordinator.onMessage = onMessage
         if context.coordinator.lastHTML != html {
             context.coordinator.lastHTML = html
             webView.loadHTMLString(html, baseURL: nil)
         }
     }
 
-    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "computah")
-    }
-
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate {
         var lastHTML: String = ""
         var onLoaded: () -> Void
-        var onMessage: (String) -> Void
 
-        init(onLoaded: @escaping () -> Void, onMessage: @escaping (String) -> Void) {
+        init(onLoaded: @escaping () -> Void) {
             self.onLoaded = onLoaded
-            self.onMessage = onMessage
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -614,12 +606,6 @@ struct SandboxedWidgetWebView: NSViewRepresentable {
             } else {
                 decisionHandler(.cancel)
             }
-        }
-
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.name == "computah" else { return }
-            let text = (message.body as? String) ?? String(describing: message.body)
-            onMessage(text)
         }
     }
 }
