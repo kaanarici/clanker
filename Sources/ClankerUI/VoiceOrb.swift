@@ -93,11 +93,15 @@ enum VoiceOrb {
     }
 
     /// The hovered tag's widest extent past the sphere and its 6pt gap: the name as set (plus the ×,
-    /// padding and a little slack), capped so a very wide name truncates.
+    /// padding and a little slack), capped at the room outside the bar so any name opens outward there
+    /// and a wider one truncates.
     static func tagSpan(name: String) -> CGFloat {
         let set = (name as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: tagFontSize, weight: .semibold)]).width
-        return min(CGFloat(max(4, min(20, name.count))) * 7.2 + 44, ceil(set) + 37)
+        return min(tagMaxSpan, ceil(set) + 37)
     }
+
+    static let tagMaxSpan = ComposerPanelController.panelSize.width / 2 - 4
+        - marbleOffset(index: 0, count: 1, orb: false, contentWidth: barWidth).dx - TeammateSlots.marbleDiameter / 2 - 6
 
     static let tagFontSize: CGFloat = 11.5
 
