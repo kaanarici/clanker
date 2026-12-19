@@ -1239,13 +1239,12 @@ fn perform_pointer_click(
         Ok(hit) => hit,
         Err(eff) => return eff,
     };
-    // AppKit may discard process-directed clicks during a modal event loop.
+    // A modal loop can drop a process-directed click even when another app is frontmost.
     // Ask for a checked foreground dispatch before posting anything, never
     // replay a click just because its screenshot looked unchanged.
     if target.mode == DeliveryMode::Background
         && readback_target.is_none()
         && crate::policy::attended()
-        && frontmost_application_pid() == Some(target.pid)
         && (verified_hit.as_ref().is_some_and(|(hit, role)| {
             matches!(role.as_str(), "AXButton" | "AXPopUpButton" | "AXCheckBox" | "AXRadioButton" | "AXMenuButton")
                 && is_element_in_modal(hit.as_ptr())

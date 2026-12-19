@@ -1898,6 +1898,37 @@ final class LiveBehaviorTests: XCTestCase {
     }
 
     @MainActor
+    func testBackgroundSheetRefusalWaitsWithoutTakingFocusOrReplaying() async throws {
+        let sheet = Win(id: 31, pid: Self.notes.pid, title: "Print", rect: CGRect(x: 300, y: 220, width: 320, height: 260))
+        let hidden = TestBox(Set<Int>())
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [sheet, Self.notes], closed: hidden) { _, _ in
+            ["effect": "refused", "code": "background_unavailable", "reason": "modal control needs a foreground click"]
+        }
+        let (ctrl, adapter, ws) = try await recovering(d)
+        ctrl.preferences.preferForegroundControl = false
+        ctrl.systemFocusedPID = { UInt32(Self.mail.pid) }
+        ctrl.systemWindowAt = { _ in sheet.info }
+        ctrl.userIdleSeconds = { 3 }
+        ctrl.movePointer = { _ in XCTFail("Background delivery moved the pointer") }
+        await startTask(ctrl, "Review the pictures", on: ws)
+        let click = try await receipt(ctrl, adapter, "blocked", "click", Self.norm(400, 350, in: Self.main))
+        XCTAssertEqual(click.refusalCode, "background_unavailable")
+        adapter.playReply("finished", [])
+        let waiting = await waitUntil { ctrl.waitingForDialog }
+        XCTAssertTrue(waiting)
+        let before = modelTurnCount(ws)
+        ctrl.systemFocusedPID = { UInt32(sheet.pid) }
+        ctrl.dialogClick(at: CGPoint(x: 400, y: 350))
+        hidden.set([sheet.id])
+        let resumed = await waitUntil { modelTurnCount(ws) > before }
+        XCTAssertTrue(resumed)
+        XCTAssertEqual(modelTurnCount(ws), before + 1)
+        XCTAssertEqual(acts(d).map(\.mode), ["background"])
+        XCTAssertFalse(methods(d).contains("foreground"))
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
     func testDialogDismissalResumesOnlyAfterTheOriginalWindowReturns() async throws {
         let sheet = Win(id: 31, pid: Self.notes.pid, title: "Print", rect: CGRect(x: 300, y: 220, width: 320, height: 260))
         let hidden = TestBox(Set<Int>())
