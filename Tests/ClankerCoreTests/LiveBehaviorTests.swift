@@ -1912,6 +1912,9 @@ final class LiveBehaviorTests: XCTestCase {
         ctrl.takeoverQuietSeconds = 0.01
         await startTask(ctrl, "Organize the pictures", on: ws)
         try await receipt(ctrl, adapter, "blocked", "click", Self.norm(400, 350, in: Self.main))
+        ctrl.noteReplyLatency(5_000)
+        ctrl.noteReplyLatency(6_000)
+        XCTAssertEqual(ctrl.issue?.kind, .slowConnection)
         adapter.playReply("no_more_calls", [])
         let waiting = await waitUntil { ctrl.waitingForDialog }
         XCTAssertTrue(waiting)
@@ -1971,6 +1974,150 @@ final class LiveBehaviorTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(250))
         XCTAssertFalse(ctrl.waitingForDialog)
         XCTAssertEqual(modelTurnCount(ws), count)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    private func blockedDialog(tryParent: Bool = false) async throws
+        -> (LiveCompanionController, MockLiveWebSocketTransport, Win, TestBox<Set<Int>>) {
+        let sheet = Win(id: 31, pid: Self.notes.pid, title: "Print", rect: CGRect(x: 300, y: 220, width: 320, height: 260))
+        let closed = TestBox(Set<Int>())
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [sheet, Self.notes], closed: closed) { _, _ in
+            ["effect": "refused", "code": "covered_target", "reason": "blocked"]
+        }
+        let (ctrl, adapter, ws) = try await recovering(d)
+        ctrl.userIdleSeconds = { 3 }
+        ctrl.systemFocusedPID = { UInt32(sheet.pid) }
+        await startTask(ctrl, "Review the pictures", on: ws)
+        try await receipt(ctrl, adapter, "busy", "click", Self.norm(400, 350, in: Self.main))
+        if tryParent {
+            let result = try await receipt(ctrl, adapter, "parent", "click", Self.norm(140, 130, in: Self.main))
+            XCTAssertEqual(result.refusalCode, "covered_target")
+        }
+        adapter.playReply("finished", [])
+        let waiting = await waitUntil { ctrl.waitingForDialog }
+        XCTAssertTrue(waiting)
+        return (ctrl, ws, sheet, closed)
+    }
+
+    @MainActor
+    func testDialogStillBlocksARefusedClickOnItsParent() async throws {
+        let (ctrl, ws, sheet, closed) = try await blockedDialog(tryParent: true)
+        let count = modelTurnCount(ws)
+        ctrl.systemWindowAt = { _ in sheet.info }
+        ctrl.dialogClick(at: CGPoint(x: 405, y: 355))
+        closed.set([sheet.id])
+        let resumed = await waitUntil { modelTurnCount(ws) > count }
+        XCTAssertTrue(resumed)
+        XCTAssertEqual(modelTurnCount(ws), count + 1)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testDialogReturnRequiresFocusThenVerifiedDismissal() async throws {
+        XCTAssertTrue(PhysicalInputMonitor.isDialogReturn(keyCode: 36, flags: []))
+        XCTAssertTrue(PhysicalInputMonitor.isDialogReturn(keyCode: 76, flags: [.numericPad, .function]))
+        for flag in [NSEvent.ModifierFlags.command, .option, .shift, .control] {
+            XCTAssertFalse(PhysicalInputMonitor.isDialogReturn(keyCode: 36, flags: flag))
+        }
+        XCTAssertFalse(PhysicalInputMonitor.isDialogReturn(keyCode: 53, flags: []))
+        let (ctrl, ws, sheet, closed) = try await blockedDialog()
+        let count = modelTurnCount(ws)
+        ctrl.systemFocusedPID = { UInt32(Self.mail.pid) }
+        ctrl.systemFrontWindow = { _ in sheet.info }
+        ctrl.dialogReturn()
+        XCTAssertNil(ctrl.dialogCheck)
+        ctrl.systemFocusedPID = { UInt32(sheet.pid) }
+        ctrl.systemFrontWindow = { _ in Self.notes.info }
+        ctrl.dialogReturn()
+        XCTAssertNil(ctrl.dialogCheck)
+        ctrl.systemFrontWindow = { _ in sheet.info }
+        ctrl.dialogReturn()
+        await ctrl.dialogCheck?.value
+        XCTAssertEqual(modelTurnCount(ws), count, "Return can merely change a field")
+        ctrl.dialogReturn()
+        closed.set([sheet.id])
+        ctrl.systemFrontWindow = { _ in Self.notes.info }
+        let resumed = await waitUntil { modelTurnCount(ws) > count }
+        XCTAssertTrue(resumed)
+        XCTAssertEqual(modelTurnCount(ws), count + 1)
+        XCTAssertTrue(sentTexts(ws).last?.contains("Do not replay") == true)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testDialogWaitSurvivesDisplayChangesAndTracksTheActualSheet() async throws {
+        let (ctrl, ws, sheet, closed) = try await blockedDialog()
+        let count = modelTurnCount(ws)
+        ctrl.handleDisplayReconfiguration()
+        XCTAssertTrue(ctrl.waitingForDialog)
+        let expanded = Win(id: 31, pid: sheet.pid, title: "Print", rect: CGRect(x: 280, y: 200, width: 560, height: 420))
+        ctrl.systemWindowAt = { _ in expanded.info }
+        ctrl.dialogClick(at: CGPoint(x: 770, y: 570))
+        closed.set([sheet.id])
+        let resumed = await waitUntil { modelTurnCount(ws) > count }
+        XCTAssertTrue(resumed)
+        XCTAssertEqual(modelTurnCount(ws), count + 1)
+        XCTAssertFalse(ctrl.waitingForDialog)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testDialogMovingBeforeDismissalRefreshesTheParentHitArea() async throws {
+        let (ctrl, ws, sheet, closed) = try await blockedDialog()
+        let count = modelTurnCount(ws)
+        let moved = Win(id: sheet.id, pid: sheet.pid, title: "Print", rect: CGRect(x: 120, y: 160, width: 280, height: 200))
+        ctrl.systemFrontWindow = { _ in moved.info }
+        ctrl.handleDisplayReconfiguration()
+        let updated = await waitUntil { ctrl.dialogBlock?.window.bounds.cgRect == moved.rect }
+        XCTAssertTrue(updated)
+        ctrl.systemWindowAt = { _ in Self.notes.info }
+        ctrl.dialogClick(at: CGPoint(x: 560, y: 400))
+        XCTAssertNil(ctrl.dialogCheck, "The old sheet area is stale")
+        closed.set([sheet.id])
+        ctrl.dialogClick(at: CGPoint(x: 150, y: 200))
+        let resumed = await waitUntil { modelTurnCount(ws) > count }
+        XCTAssertTrue(resumed)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testNewRequestDuringDialogReplacesActiveGoal() async throws {
+        let (ctrl, ws, _, _) = try await blockedDialog()
+        let count = modelTurnCount(ws)
+        ctrl.submitOrSteerPrompt("Open Safari")
+        let sent = await waitUntil { modelTurnCount(ws) > count }
+        XCTAssertTrue(sent)
+        XCTAssertEqual(ctrl.taskText, "Open Safari")
+        ctrl.networkPathChanged(online: false)
+        XCTAssertEqual(ctrl.resumeTaskText, "Open Safari")
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testDialogFollowUpKeepsGoalForReconnect() async throws {
+        let (ctrl, ws, _, _) = try await blockedDialog()
+        let count = modelTurnCount(ws)
+        ctrl.submitOrSteerPrompt("Only the favorites")
+        let sent = await waitUntil { modelTurnCount(ws) > count }
+        XCTAssertTrue(sent)
+        XCTAssertFalse(ctrl.waitingForDialog)
+        ctrl.networkPathChanged(online: false)
+        XCTAssertEqual(ctrl.resumeTaskText, "Only the favorites")
+        let before = modelTurnCount(ws)
+        ctrl.networkPathChanged(online: true)
+        let resumed = await waitUntil(3) {
+            if ws.connectCount >= 2 && modelTurnCount(ws) == before {
+                ws.pushIncomingJSON(["type": "response.created", "response": ["id": "ctx_warm"]])
+            }
+            return ctrl.issue == nil && modelTurnCount(ws) > before
+        }
+        XCTAssertTrue(resumed)
+        let text = try XCTUnwrap(sentTexts(ws).last)
+        XCTAssertTrue(text.contains("Prior request for context only: Review the pictures"))
+        XCTAssertTrue(text.contains("Do not resume it"))
+        let taskLines = text.split(separator: "\n").filter { $0.hasPrefix("The task:") }
+        XCTAssertEqual(taskLines, ["The task: Only the favorites"])
         await ctrl.stopLiveSession()
     }
 

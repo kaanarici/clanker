@@ -76,7 +76,7 @@ extension LiveCompanionController {
     /// Bumps the display generation (rejecting in-flight actions), refreshes displays and re-observes.
     public func handleDisplayReconfiguration() {
         coordinator.registerDisplayReconfiguration()
-        cancelAllInFlightTasks()
+        cancelAllInFlightTasks(preservingDialog: true)
         Task { await self.capturePipeline.stopWarmStream() }
         actionTail = nil
         overlayEngine.cancelActiveInProgress(immediateRemove: false)
@@ -88,11 +88,16 @@ extension LiveCompanionController {
         trackTask { [weak self] in
             guard let self else { return }
             await self.refreshDisplays()
+            if !Task.isCancelled, self.waitingForDialog, let block = self.dialogBlock,
+               let current = self.systemFrontWindow?(block.window.pid),
+               current.pid == block.window.pid, current.windowID == block.window.windowID {
+                self.dialogBlock?.window = current
+            }
             if let shownBefore, !self.cachedDisplays.contains(where: { $0.displayID == shownBefore }) {
                 self.shownDisplayID = nil
                 self.showBriefly(LiveIssue(.displayChanged))
             }
-            if self.isSessionRunning && !self.stoppedByUser, let screen = try? await self.observeScreen() {
+            if self.isSessionRunning && !self.waitingForDialog && !self.stoppedByUser, let screen = try? await self.observeScreen() {
                 await (self.modelAdapter as? LiveModelLifecycle)?.answerPendingCalls(
                     Self.json(ok: false, error: "display_changed: the displays changed; check the desk map and screenshot again"),
                     observation: screen.observation, steeringRevision: self.coordinator.steeringRevision,
