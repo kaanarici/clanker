@@ -12,6 +12,12 @@ The demo captures twelve states in light and dark appearances. `legibility.txt` 
 
 The motion filenames give the requested sample times. The filmstrips and log report actual capture start times from a monotonic clock. The demo takes extra samples every 20 ms during the fade and encodes all images after the last sample. It checks for working text in the otherwise empty strip next to the app name. The samples cannot establish display-rate smoothness.
 
+## Keyboard focus
+
+The card leaves focus with its host. A passive panel should leave keystrokes with the other app’s dialog. When the card has keyboard focus, the ring marks the button Space will press. If macOS initially focuses Stop, the ring belongs on Stop. Return requests a check and Escape stops the task.
+
+The demo checks Return and Escape. To test focus separately, use a key window with keyboard navigation enabled. Tab to Check again, press Space and keep the verification pending. Press Space twice more before tabbing away. The disabled button should lose its ring, and the view should have sent exactly one request. Count calls to `onRecheck` because the model independently rejects duplicate requests. Tab should now focus only Stop. After a still-open result, Return should start one new check.
+
 ## Connecting a verifier
 
 - Start each task with an increasing epoch, the number that identifies that task.

@@ -111,6 +111,9 @@ enum Ink {
     static let action = adaptive(light: 0x00_62_CC, dark: 0x00_62_CC)
     static let quietFill = adaptive(light: 0xE6_E6_E9, dark: 0x3A_3A_3E)
     static let quietFillPressed = adaptive(light: 0xD4_D4_D8, dark: 0x4A_4A_4F)
+    /// Keyboard focus ring, at least 3:1 on the card. The system ring measured about 2.2:1 (light)
+    /// and 2.6:1 (dark) here, and in dark it ran into the blue fill of Check again.
+    static let focusRing = adaptive(light: 0x00_62_CC, dark: 0x4D_A3_FF)
 
     static func adaptive(light: UInt32, dark: UInt32) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
@@ -128,6 +131,9 @@ struct InterventionCard: View {
     let reduceMotion: Bool
     let onRecheck: () -> Void
     let onStop: () -> Void
+    /// The button holding keyboard focus. Read here, on the buttons themselves: inside a button style,
+    /// `isFocused` reports a focused ancestor instead and would ring both buttons.
+    @FocusState private var focus: CardAction?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -208,14 +214,21 @@ struct InterventionCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             if state != .resuming {
                 Button("Stop", role: .cancel, action: onStop)
-                    .buttonStyle(CardButtonStyle(prominent: false))
+                    .buttonStyle(CardButtonStyle(prominent: false, focused: focus == .stop))
+                    .focusEffectDisabled()
+                    .focused($focus, equals: .stop)
                     .keyboardShortcut(.cancelAction)
                     .help("Stop the task. Nothing in \(dialog.appName) is changed.")
-                Button(action: onRecheck) {
+                // `.disabled` alone still lets Space through when this button held focus as checking began.
+                Button {
+                    if state != .checking { onRecheck() }
+                } label: {
                     Text("Check again")
                         .frame(minWidth: 86)
                 }
-                .buttonStyle(CardButtonStyle(prominent: true))
+                .buttonStyle(CardButtonStyle(prominent: true, focused: focus == .recheck))
+                .focusEffectDisabled()
+                .focused($focus, equals: .recheck)
                 .keyboardShortcut(.defaultAction)
                 .disabled(state == .checking)
                 .help("Clanker continues only after it sees the dialog closed.")
@@ -253,16 +266,22 @@ struct InterventionCard: View {
 /// Draws the card's buttons with fixed, measured colours. The system's bordered styles go grey
 /// in a panel that is never key, and a disabled one drops its label to about 2:1.
 /// Prominent: white on blue. Quiet or unavailable: no accent fill, label still at least 4.5:1.
+/// `focused` draws a keyboard focus ring outside the button with a gap; pair it with
+/// `.focusEffectDisabled()` on the button so the fainter system ring doesn't draw as well.
 struct CardButtonStyle: ButtonStyle {
     let prominent: Bool
+    var focused = false
     func makeBody(configuration: Configuration) -> some View {
-        CardButton(configuration: configuration, prominent: prominent)
+        CardButton(configuration: configuration, prominent: prominent, focused: focused)
     }
 }
+
+enum CardAction: Hashable { case stop, recheck }
 
 private struct CardButton: View {
     let configuration: ButtonStyleConfiguration
     let prominent: Bool
+    let focused: Bool
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
@@ -279,6 +298,15 @@ private struct CardButton: View {
                     .brightness(accent && configuration.isPressed ? -0.08 : 0)
             )
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            // An overlay, so layout is unchanged; 1.5 pt of card shows between fill and ring.
+            .overlay {
+                if focused && isEnabled {
+                    RoundedRectangle(cornerRadius: 10.5, style: .continuous)
+                        .strokeBorder(Ink.focusRing, lineWidth: 2)
+                        .padding(-3.5)
+                        .allowsHitTesting(false)
+                }
+            }
     }
 }
 
