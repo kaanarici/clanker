@@ -1,0 +1,35 @@
+import XCTest
+@testable import ClankerCore
+
+final class OverlayKeyPolicyTests: XCTestCase {
+    @MainActor
+    func testTheWholeRunIsCheckedBeforeAnyOverlayDelivery() async {
+        let observation = LiveCompanionController().publishFreshFixtureObservation()
+        var delivered: [String] = []
+        SystemOverlayKeyboard.testOverride = { action, _ in
+            delivered.append(action.payload.hotkeyChord ?? "")
+            return ComputahActionReceipt(ok: true, commandID: action.commandID, toolCallID: action.toolCallID,
+                                         method: "hotkey", elapsedMS: 0)
+        }
+        defer { SystemOverlayKeyboard.testOverride = nil }
+        func deliver(_ run: String) async -> ComputahActionReceipt {
+            let action = ValidatedActionProposal(commandID: "overlay", toolCallID: "keys", kind: .hotkey,
+                sourceObservation: observation, validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
+                payload: CommandPayload(hotkeyChord: run), targetPointCG: nil, approvedByReview: nil)
+            return await SystemOverlayKeyboard.deliver(proposal: action, expectedPID: 41,
+                                                       startNS: LiveClock.monotonicNanoseconds(), focusedPIDProvider: { 41 })
+        }
+        for run in ["cmd+tab", "ctrl+cmd+Q", "shift+command+q", "alt+shift+cmd+q",
+                    "command+option+esc", "cmd+space", "control+opt+delete", "ctrl+alt+forwarddelete",
+                    "cmd+shift+backspace", "shift+cmd+forwarddelete", "meta+opt+delete",
+                    "down,option+shift+command+delete,return"] {
+            let result = await deliver(run)
+            XCTAssertEqual(result.refusalCode, "blocked_key_chord", run)
+        }
+        let invalid = await deliver("down,invalidkey")
+        XCTAssertEqual(invalid.refusalCode, "invalid_action")
+        let allowed = await deliver("cmd+a,backspace,down,return")
+        XCTAssertTrue(allowed.ok)
+        XCTAssertEqual(delivered, ["cmd+a,backspace,down,return"])
+    }
+}
