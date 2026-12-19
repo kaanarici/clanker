@@ -33,6 +33,8 @@ public struct PermissionSnapshot: Equatable, Codable, Sendable {
 
 public struct CapturedFrame: Sendable {
     public let frameID: UInt64
+    /// A previous upload with identical pixels. Retain this frame's own identity for grounding.
+    var identicalPreloadID: UInt64?
     public let captureMonotonicNS: UInt64
     public let captureNTPMS: Int64
     public let width: Int

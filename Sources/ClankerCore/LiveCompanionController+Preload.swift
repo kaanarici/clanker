@@ -61,6 +61,19 @@ extension LiveCompanionController {
         }
     }
 
+    /// A background app can start or quit without changing a pixel. Keep the current desk map
+    /// and target, sending only the map with the words if the earlier upload was acknowledged.
+    private func updatedMap(_ pre: (observation: Observation, frame: CapturedFrame),
+                            _ now: (observation: Observation, frame: CapturedFrame)) -> CapturedFrame? {
+        let a = pre.observation, b = now.observation
+        guard nativeAdapter == nil, a.desktopContext != b.desktopContext,
+              a.epoch == b.epoch, a.windowID == b.windowID, a.transform == b.transform,
+              let bytes = pre.frame.jpegData, !bytes.isEmpty, bytes == now.frame.jpegData else { return nil }
+        var frame = now.frame
+        frame.identicalPreloadID = pre.frame.frameID
+        return frame
+    }
+
     /// Speech end: if the screen changed since the preload, send only a fresh screenshot; otherwise keep the preload.
     func refreshPreload() {
         guard let first = preloadTask, preloadRefreshTask == nil else { return }
@@ -68,7 +81,10 @@ extension LiveCompanionController {
             await first.value
             guard let self, !Task.isCancelled, let pre = self.preloadedScreen, let adapter = self.modelAdapter as? OpenAIResponsesWebSocketAdapter,
                   let now = try? await self.observeScreen(), !Task.isCancelled else { return }
-            if !ScreenChange.differs(pre, now) {
+            if let frame = self.updatedMap(pre, now) {
+                self.preloadedScreen = (now.observation, frame)
+                self.timeline.preload = "hit"
+            } else if !ScreenChange.differs(pre, now) {
                 // Actions stay grounded on the screenshot the model already has.
                 self.coordinator.registerObservation(pre.observation)
                 self.timeline.preload = "hit"
@@ -102,6 +118,10 @@ extension LiveCompanionController {
         }
         if checked { return pre }
         guard let now = try? await observeScreen() else { return nil }
+        if let frame = updatedMap(pre, now) {
+            timeline.preload = "hit"
+            return (now.observation, frame)
+        }
         if ScreenChange.differs(pre, now) {
             timeline.preload = "miss"
             return now

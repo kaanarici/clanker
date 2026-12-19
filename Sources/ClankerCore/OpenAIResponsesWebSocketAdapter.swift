@@ -584,11 +584,12 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         guard (try? await ensureConnected()) != nil else { return }
         await awaitPreloads()
         let ctx = TurnContext(rev: steeringRevision, dispGen: displayGeneration, ns: connectionNamespace, obs: observation)
-        // The model already has this screenshot and desk map from a preload: send just the words.
-        let preloaded = lock.withLock { preloadedFrameID != nil && preloadedFrameID == observation.frameID }
-        let message = preloaded
-            ? Self.buildUserMessageItem(instruction: instruction, observation: nil, frame: nil, deicticCrop: deicticCrop)
-            : Self.buildUserMessageItem(instruction: instruction, observation: observation, frame: frame, deicticCrop: deicticCrop)
+        // Only a completed preload on the current connection can stand in for an upload.
+        let uploaded = lock.withLock { preloadedFrameID }
+        let sameFrame = uploaded == observation.frameID
+        let samePixels = uploaded != nil && frame?.identicalPreloadID == uploaded
+        let message = Self.buildUserMessageItem(instruction: instruction,
+            observation: sameFrame ? nil : observation, frame: sameFrame || samePixels ? nil : frame, deicticCrop: deicticCrop)
         enum Route { case steer(String), queued, create([[String: Any]]) }
         let route = lock.withLock { () -> Route in
             lastSent = ctx
