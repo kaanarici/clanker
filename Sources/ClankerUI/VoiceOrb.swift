@@ -9,6 +9,11 @@ import Foundation
 enum VoiceOrb {
     /// The bar's one-line height (its minimum).
     static let barHeight: CGFloat = 36
+    /// One width, empty or full: text wraps at a fixed measure, so the caret and the bar's edges never
+    /// jump as words arrive.
+    static let barWidth: CGFloat = 336
+    /// The gap kept between the orb's rim and the voice pill under it.
+    static let pillMoat: CGFloat = 4
 
     static func shows(_ voice: VoiceState) -> Bool {
         voice == .starting || voice == .listening || voice == .muted
@@ -31,7 +36,8 @@ enum VoiceOrb {
     /// Where the bar or pill starts below the orb's top edge.
     static func contentTop(orb: Bool, expanded: Bool) -> CGFloat {
         let size = ComposerPanelController.orbSize
-        if orb { return expanded ? size + 6 : size - 4 }
+        // Under the orb the pill's top edge meets the orb's lowest point; a notch keeps a moat around the rim.
+        if orb { return expanded ? size + 6 : size - 1 }
         return (size - (expanded ? barHeight : pill(orb: false).height)) / 2
     }
 
@@ -39,6 +45,24 @@ enum VoiceOrb {
     /// on the centre of the round end either way.
     static func pill(orb: Bool) -> (height: CGFloat, font: CGFloat, stop: CGFloat, trailing: CGFloat) {
         orb ? (24, 12, 16, 4) : (30, 13, 20, 5)
+    }
+
+    /// Typed, the orb only carries the composer out of the Dock. They hand over in turn, never on top of
+    /// each other: the orb is gone by half way and the bar arrives over the second half.
+    static func handover(_ weight: CGFloat, orb: Bool) -> CGFloat {
+        orb ? weight : min(1, max(0, (weight - 0.5) / 0.5))
+    }
+
+    /// A hovered helper's tag: as tall as its sphere.
+    static let tagHeight: CGFloat = 20
+
+    /// How far a hovered tag's centre sits above its sphere's. Opening outward it rides the sphere's row;
+    /// opening back over the bar or editor it lifts into the clear strip above their glass (2pt off the rim),
+    /// so it never covers their words or the editor's corner control.
+    static func tagLift(dy: CGFloat, outward: Bool) -> CGFloat {
+        if outward { return 0 }
+        let rim = contentTop(orb: false, expanded: true) - ComposerPanelController.orbSize / 2
+        return dy - (rim - 2 - tagHeight / 2)
     }
 
     /// The live marble layout: what the composer draws, the hover poll hit-tests and Core launches helper

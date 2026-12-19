@@ -73,7 +73,7 @@ public final class ComposerFlight: ObservableObject {
     /// to a guessed spot.
     @Published public var inPlace = false
     /// Width of the bar or pill under the orb's spot, so polled hover finds typed marbles beside it.
-    @Published public var contentWidth: CGFloat = 256
+    @Published public var contentWidth: CGFloat = VoiceOrb.barWidth
     public init() {}
 }
 
@@ -90,7 +90,7 @@ public final class ComposerPanelController: NSObject {
 
     /// Room for the orb, the composer opened up into the expanded editor, and a banner under it. Empty
     /// space is transparent and lets clicks through.
-    static let panelSize = CGSize(width: 720, height: 600)
+    nonisolated static let panelSize = CGSize(width: 720, height: 600)
     private let size = ComposerPanelController.panelSize
     /// Distance from the panel top to the orb's centre (dock view top padding + half the orb): the
     /// orb rides the flight path out of the Dock tile's centre.
@@ -395,9 +395,13 @@ public final class ComposerPanelController: NSObject {
             )
             guard expanded else { return base }
             let tagSpan = VoiceOrb.tagSpan(name: helpers[i].name)
-            let tagRect: CGRect = (o.dx >= 0) == VoiceOrb.tagOpensOutward(dx: o.dx, name: helpers[i].name)
-                ? CGRect(x: center.x - marbleR, y: center.y - 16, width: 2 * marbleR + tagSpan, height: 32)
-                : CGRect(x: center.x - marbleR - tagSpan, y: center.y - 16, width: 2 * marbleR + tagSpan, height: 32)
+            let outward = VoiceOrb.tagOpensOutward(dx: o.dx, name: helpers[i].name)
+            // Drawn lifted above the glass when it opens back over the bar or editor (AppKit is y-up).
+            let tagY = center.y + VoiceOrb.tagLift(dy: o.dy, outward: outward) - 16
+            let tagRect: CGRect = (o.dx >= 0) == outward
+                ? CGRect(x: center.x - marbleR, y: tagY, width: 2 * marbleR + tagSpan, height: 32)
+                : CGRect(x: center.x - marbleR - tagSpan, y: tagY, width: 2 * marbleR + tagSpan, height: 32)
+            // The span between sphere and tag stays live, so the pointer can travel to the tag's Stop.
             return base.union(tagRect)
         }
 

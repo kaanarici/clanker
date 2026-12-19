@@ -43,8 +43,9 @@ struct TeammateMarbles: View {
             ForEach(Array(helpers.enumerated()), id: \.element.id) { index, helper in
                 let o = offset(index, helpers.count)
                 // The sphere stays on its slot; the tag opens away from it on whichever side has room.
-                let right = (o.dx >= 0) == VoiceOrb.tagOpensOutward(dx: o.dx, name: helper.name)
-                marble(helper, tagOnRight: right)
+                let outward = VoiceOrb.tagOpensOutward(dx: o.dx, name: helper.name)
+                let right = (o.dx >= 0) == outward
+                marble(helper, tagOnRight: right, lift: VoiceOrb.tagLift(dy: o.dy, outward: outward))
                     .frame(width: 0, height: TeammateSlots.marbleDiameter, alignment: right ? .leading : .trailing)
                     .offset(x: right ? -TeammateSlots.marbleDiameter / 2 : TeammateSlots.marbleDiameter / 2)
                     .offset(x: o.dx, y: o.dy)
@@ -61,13 +62,13 @@ struct TeammateMarbles: View {
         .animation(animated ? .spring(response: 0.26, dampingFraction: 0.84) : nil, value: hoveredID)
     }
 
-    private func marble(_ helper: HelperSummary, tagOnRight right: Bool) -> some View {
+    private func marble(_ helper: HelperSummary, tagOnRight right: Bool, lift: CGFloat) -> some View {
         let hover = hoveredID == helper.id
         return HStack(spacing: 6) {
-            if !right && hover { tag(helper) }
+            if !right && hover { tag(helper).offset(y: -lift) }
             sphere(helper)
                 .scaleEffect(hover ? 1.14 : 1)
-            if right && hover { tag(helper) }
+            if right && hover { tag(helper).offset(y: -lift) }
         }
         .fixedSize()
         .contentShape(Rectangle())
@@ -123,7 +124,7 @@ struct TeammateMarbles: View {
         }
         .padding(.leading, 9)
         .padding(.trailing, 4)
-        .frame(height: 22)
+        .frame(height: VoiceOrb.tagHeight)
         .liveGlass(Capsule(), interactive: true)
         .transition(.scale(scale: 0.6, anchor: .center).combined(with: .opacity))
     }

@@ -326,6 +326,8 @@ struct MarkdownEditor: NSViewRepresentable {
 
 struct MentionPopover: View {
     @ObservedObject var model: ExpandedComposerModel
+    /// The room it has; the list gives way, the footer never does.
+    var maxHeight: CGFloat = .infinity
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let width: CGFloat = 280
@@ -363,7 +365,7 @@ struct MentionPopover: View {
             }
         }
         .padding(Self.padding)
-        .frame(width: Self.width, height: Self.height(results: results, grouped: grouped), alignment: .top)
+        .frame(width: Self.width, height: min(maxHeight, Self.height(results: results, grouped: grouped)), alignment: .top)
         .liveGlass(RoundedRectangle(cornerRadius: Self.rowRadius + Self.padding, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Apps")
@@ -387,7 +389,8 @@ struct MentionPopover: View {
                 }
             }
             .scrollIndicators(.never)
-            .frame(maxHeight: Self.maxListHeight)
+            .frame(maxHeight: max(Self.rowHeight, min(Self.maxListHeight, maxHeight - Self.footerHeight - 2 * Self.padding)))
+            .onAppear { if let id = results[safe: model.highlighted]?.id { proxy.scrollTo(id) } }
             .onChange(of: model.highlighted) { _, i in
                 guard let id = results[safe: i]?.id else { return }
                 if reduceMotion { proxy.scrollTo(id) } else { withAnimation(.snappy(duration: 0.18)) { proxy.scrollTo(id) } }
@@ -525,11 +528,19 @@ public struct ExpandedComposerView: View {
                 let grouped = mention.query.isEmpty
                 let h = MentionPopover.height(results: model.results, grouped: grouped)
                 let a = model.anchor
-                // The list may spill over the toolbar but stays inside the card's inset, like every other control.
-                let below = a.maxY + 6 + h <= geo.size.height + Self.control
-                let x = min(max(a.minX - 16, 0), geo.size.width - MentionPopover.width)
-                MentionPopover(model: model)
-                    .offset(x: x, y: below ? a.maxY + 6 : a.minY - 6 - h)
+                // Next to the caret, on whichever side has more room inside the card: from one inset under its
+                // top edge down to the toolbar, never over either. Short of room, the list scrolls while the
+                // highlighted app and the key hints stay in view.
+                let top = Self.inset - Self.textTop
+                let roomBelow = geo.size.height - (a.maxY + 6)
+                let roomAbove = a.minY - 6 - top
+                let below = roomBelow >= h || roomBelow >= roomAbove
+                let fit = max(0, min(h, below ? roomBelow : roomAbove))
+                let y = below ? a.maxY + 6 : a.minY - 6 - fit
+                // Clear of the collapse control in the top-right corner.
+                let right = geo.size.width - MentionPopover.width - (y < Self.control + top ? Self.control + 12 : 0)
+                MentionPopover(model: model, maxHeight: fit)
+                    .offset(x: min(max(a.minX - 16, 0), right), y: y)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: below ? .topLeading : .bottomLeading)))
             }
         }
