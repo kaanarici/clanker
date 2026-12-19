@@ -171,6 +171,7 @@ public struct ActionReviewCardView: View {
     public var onApprove: () -> Void
     public var onCancel: () -> Void
     @State private var expanded: Bool
+    @Environment(\.liveStaticRender) private var isStatic
 
     /// How the row first appears. A reusable row starts compact; the composer, where this is the decision being
     /// asked right now, opens in full whenever the compact row would cut the action or leave out its destination.
@@ -305,9 +306,21 @@ public struct ActionReviewCardView: View {
             .frame(minHeight: 40)
 
             if expanded {
-                ViewThatFits(in: .vertical) {
-                    fullText
-                    ScrollView { fullText }
+                Group {
+                    if Self.textHeight(expandedBody) <= Self.fullMaxHeight {
+                        fullText(expandedBody)
+                    } else {
+                        // Past the cap the list scrolls behind a scroller that stays drawn, so the overflow shows and a
+                        // click reaches all of it even without a wheel; where it lands stays in view underneath.
+                        let split = expandedSplit
+                        let cap = max(60, Self.fullMaxHeight - (split.pinned.map { Self.textHeight($0) + 4 } ?? 0))
+                        VStack(alignment: .leading, spacing: 4) {
+                            // Image renders can't draw AppKit views.
+                            if isStatic { ScrollView { fullText(split.text) }.frame(height: cap) }
+                            else { ScrollingText(text: split.text).frame(height: cap) }
+                            if let pinned = split.pinned { fullText(pinned) }
+                        }
+                    }
                 }
                 .frame(maxHeight: Self.fullMaxHeight, alignment: .top)
                 .padding(.trailing, 8)
@@ -323,13 +336,57 @@ public struct ActionReviewCardView: View {
         .accessibilityLabel("Confirmation")
     }
 
-    private var fullText: some View {
-        Text(expandedBody)
+    /// The opened body split into what may scroll and the destination line that never does.
+    var expandedSplit: (text: String, pinned: String?) {
+        guard let destination, expandedBody.hasSuffix("\n" + destination) else { return (expandedBody, nil) }
+        return (String(expandedBody.dropLast(destination.count + 1)), destination)
+    }
+
+    static func textHeight(_ text: String) -> CGFloat { ConfirmPill.wrapped(text, font: detailFont, width: width - 28).height }
+
+    private func fullText(_ text: String) -> some View {
+        Text(text)
             .font(.system(size: 11.5))
             .foregroundStyle(.primary)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .textSelection(.enabled)
+    }
+}
+
+/// Read-only text in a native scroll view whose scroller is always drawn: a knob that shows there is more and a
+/// track that pages on click, so the whole list is reachable by mouse with or without a wheel.
+struct ScrollingText: NSViewRepresentable {
+    let text: String
+
+    final class QuietScroller: NSScroller {
+        override class var isCompatibleWithOverlayScrollers: Bool { false }
+        override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {
+            NSColor.quaternaryLabelColor.setFill()
+            NSBezierPath(roundedRect: slotRect.insetBy(dx: 4, dy: 2), xRadius: 3.5, yRadius: 3.5).fill()
+        }
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        scroll.verticalScroller = QuietScroller()
+        scroll.scrollerStyle = .legacy
+        scroll.autohidesScrollers = false
+        scroll.drawsBackground = false
+        let view = scroll.documentView as! NSTextView
+        view.isEditable = false
+        view.drawsBackground = false
+        view.textContainerInset = .zero
+        view.textContainer?.lineFragmentPadding = 0
+        view.font = .systemFont(ofSize: 11.5)
+        view.textColor = .textColor
+        view.setAccessibilityLabel("Full action")
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        let view = scroll.documentView as! NSTextView
+        if view.string != text { view.string = text }
     }
 }
 
