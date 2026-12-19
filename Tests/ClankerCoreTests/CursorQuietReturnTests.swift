@@ -66,6 +66,7 @@ final class CursorQuietReturnTests: XCTestCase {
         })
         pump(seconds)
         if let draw, let dir = ProcessInfo.processInfo.environment["CURSOR_QUIET_OUT"] {
+            XCTAssertFalse(frames.isEmpty)
             CursorRejoinWriter.write(rows: rows.map { ($0.t, $0.x, $0.y, $0.alpha, $0.home, $0.mark) }, frames: frames,
                                      to: URL(fileURLWithPath: dir).appendingPathComponent(draw))
         }
@@ -130,10 +131,18 @@ final class CursorQuietReturnTests: XCTestCase {
 
     /// Offscreen key frames and a 120 Hz sequence for a quarter-speed video. Only writes when CURSOR_QUIET_OUT is set.
     func testRenderQuietEvidence() throws {
-        guard ProcessInfo.processInfo.environment["CURSOR_QUIET_OUT"] != nil else { throw XCTSkip("set CURSOR_QUIET_OUT") }
+        let record = ProcessInfo.processInfo.environment["CURSOR_QUIET_OUT"] != nil
         let short = CursorRetirement.Timing(grace: 1.2)
-        _ = scenario(timing: short, seconds: 2.2, draw: "grace")
-        _ = scenario(stopped: true, timing: short, seconds: 1.6, draw: "stop")
+        for stopped in [false, true] {
+            let name = stopped ? "stop" : "grace"
+            let run = scenario(stopped: stopped, timing: short, seconds: stopped ? 1.6 : 2.2, draw: record ? name : nil)
+            let left = try XCTUnwrap(run.rows.firstIndex { !$0.home })
+            let landed = try XCTUnwrap(run.rows[left...].firstIndex { $0.home })
+            XCTAssertEqual(run.parks, 1)
+            XCTAssertTrue(run.rows[landed...].allSatisfy { $0.alpha == 0 })
+            XCTAssertTrue(run.rows[landed...].contains { $0.mark > 0 && $0.mark < 1 })
+            XCTAssertEqual(run.rows.last?.mark, 1)
+        }
     }
 }
 
