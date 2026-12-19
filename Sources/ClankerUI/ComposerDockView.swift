@@ -200,13 +200,14 @@ public struct ComposerDockView: View {
                     .transition(.opacity)
             }
 
-            if let review = controller.pendingReview {
+            if let review = shownReview {
                 ActionReviewCardView(
                     review: review,
-                    onApprove: { controller.approvePendingReview() },
-                    onCancel: { controller.denyPendingReview() }
+                    onApprove: { controller.approvePendingReview(expected: review) },
+                    onCancel: { controller.denyPendingReview(expected: review) }
                 )
-                .transition(.move(edge: .top).combined(with: .opacity))
+                .padding(.top, 8)
+                .transition(.opacity)
             }
 
             Spacer(minLength: 0)
@@ -260,6 +261,17 @@ public struct ComposerDockView: View {
         .animation(pillMotion, value: flight.hovering)
         .animation(motion, value: controller.isSessionRunning)
         .animation(motion, value: controller.pendingReview?.id)
+        // The overlay leaves out its strip exactly while this card is drawn, so one surface always shows.
+        .onChange(of: shownReview?.id, initial: true) { _, id in if !isStaticSnapshot { ConfirmPill.composerShowsCard = id != nil } }
+        .onDisappear { if !isStaticSnapshot { ConfirmPill.composerShowsCard = false } }
+    }
+
+    /// The review shown as this composer's card: only once its confirmation is live, never over the editor,
+    /// and only while the composer is open and landed. Otherwise the overlay's strip asks instead.
+    var shownReview: ActionReviewRequest? {
+        guard flight.isOpen, flight.progress > 0.9, !editing, let review = controller.pendingReview,
+              controller.activeConfirm?.id == review.commandID else { return nil }
+        return review
     }
 
     private func expand() {

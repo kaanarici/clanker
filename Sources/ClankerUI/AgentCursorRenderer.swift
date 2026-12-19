@@ -39,12 +39,12 @@ public enum AgentCursorRenderer {
         return CGFloat(u * u * (3 - 2 * u) * deg * .pi / 180)
     }
 
-    /// How the pointer's body moves, about its tip (the hotspot never shifts at rest):
+    /// How the pointer's body moves, about its tip (the hotspot never shifts, moving or not):
     /// - a quick squish when it clicks, springing back;
     /// - a slow breath while it waits in place;
     /// - a small turn about the pinned tip while it idles (`wave`);
-    /// - a slight lean into sideways motion;
-    /// - at speed, it stretches back from its leading edge along the direction of travel.
+    /// - in motion, the body gives like a drop of liquid pinned at its tip: longer along the travel,
+    ///   thinner across, a beat behind the speed, with one soft squash as it stops (`CursorState.stretch`).
     static func pose(_ s: CursorState, time: Double, wave: CGFloat = 0) -> CGAffineTransform {
         var t = CGAffineTransform.identity
         if wave != 0 {
@@ -58,25 +58,23 @@ public enum AgentCursorRenderer {
         }
         if s.holding { t = t.scaledBy(x: 0.92, y: 0.92) }
         let v = s.velocityCG
-        let speed = hypot(v.x, v.y)
-        if speed < 1 {
+        if hypot(v.x, v.y) < 1, s.stretch == 0 {
             let b = 1 + 0.018 * sin(time * 2.3)
             t = t.scaledBy(x: b, y: b)
         }
-        t = t.rotated(by: s.leanRadians * 0.5)
-        let stretch = min(0.32, max(0, (speed - 900) / 6500))
-        guard stretch > 0.004 else { return t }
-        let u = CGPoint(x: v.x / speed, y: v.y / speed)
-        let box = cursorPaths(scale: 1).outer.boundingBox
-        let lead = [CGPoint.zero, CGPoint(x: box.maxX * 0.29, y: box.maxY), CGPoint(x: box.maxX, y: box.maxY * 0.29)]
-            .map { $0.applying(t) }.max { $0.x * u.x + $0.y * u.y < $1.x * u.x + $1.y * u.y }!
-        let angle = atan2(u.y, u.x)
-        let stretchAboutLead = CGAffineTransform(translationX: -lead.x, y: -lead.y)
-            .rotated(by: 0).concatenating(CGAffineTransform(rotationAngle: -angle))
-            .concatenating(CGAffineTransform(scaleX: 1 + stretch, y: 1 - 0.35 * stretch))
+        return t.concatenating(liquid(stretch: s.stretch, angle: s.stretchAngle))
+    }
+
+    /// The body's give about the pinned tip: longer along the travel and thinner across it (negative
+    /// squashes), keeping its area, so the tip never moves.
+    static func liquid(stretch: CGFloat, angle: CGFloat) -> CGAffineTransform {
+        guard abs(stretch) > 0.0005 else { return .identity }
+        let p = tipPivot, k = 1 + stretch
+        return CGAffineTransform(translationX: -p.x, y: -p.y)
+            .concatenating(CGAffineTransform(rotationAngle: -angle))
+            .concatenating(CGAffineTransform(scaleX: k, y: 1 / k))
             .concatenating(CGAffineTransform(rotationAngle: angle))
-            .concatenating(CGAffineTransform(translationX: lead.x, y: lead.y))
-        return t.concatenating(stretchAboutLead)
+            .concatenating(CGAffineTransform(translationX: p.x, y: p.y))
     }
 
     /// A short soft comet behind a fast pointer; nothing at ordinary speeds.

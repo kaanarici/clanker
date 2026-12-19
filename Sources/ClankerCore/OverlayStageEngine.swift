@@ -8,6 +8,9 @@ public struct ConfirmPromptState: Equatable, Identifiable, Sendable {
     public enum Outcome: Equatable, Sendable { case waiting, approved, elapsed, cancelled }
 
     public let id: String
+    /// Without a target, the anchor only chooses the display. It must never accept a click.
+    public var hasTarget: Bool = true
+    public var usesComposerCard: Bool = false
     public let anchorCG: CGPoint
     public let text: String
     public let createdAtSec: Double
@@ -144,12 +147,12 @@ public final class OverlayStageEngine: @unchecked Sendable {
 
     /// Present a confirmation on a target. Replaces any prompt with the same id.
     public func presentConfirm(id: String, anchorCG: CGPoint, text: String, durationMS: Int,
-                               targetRectCG: CGRect? = nil, ownerID: String? = nil,
+                               hasTarget: Bool = true, usesComposerCard: Bool = false, targetRectCG: CGRect? = nil, ownerID: String? = nil,
                                accentColor: AgentColor = .cobalt,
                                nowSec: Double = LiveClock.monotonicSeconds()) {
         lock.lock(); defer { lock.unlock() }
         confirms.removeAll { $0.id == id }
-        confirms.append(ConfirmPromptState(id: id, anchorCG: anchorCG, text: text, createdAtSec: nowSec,
+        confirms.append(ConfirmPromptState(id: id, hasTarget: hasTarget, usesComposerCard: usesComposerCard, anchorCG: anchorCG, text: text, createdAtSec: nowSec,
                                            durationSec: max(0.2, Double(durationMS) / 1000), outcome: .waiting,
                                            resolvedAtSec: nil, targetRectCG: targetRectCG,
                                            ownerID: ownerID, accentColor: accentColor))
@@ -160,6 +163,13 @@ public final class OverlayStageEngine: @unchecked Sendable {
     public func resolveConfirm(id: String? = nil, approved: Bool, nowSec: Double = LiveClock.monotonicSeconds()) -> ConfirmPromptState.Outcome? {
         lock.lock(); defer { lock.unlock() }
         guard let i = confirms.lastIndex(where: { $0.outcome == .waiting && (id == nil || $0.id == id) }) else { return nil }
+        // Inputs can arrive between frames, or while the render clock is asleep.
+        let deadline = confirms[i].createdAtSec + confirms[i].durationSec
+        if nowSec >= deadline {
+            confirms[i].outcome = .elapsed
+            confirms[i].resolvedAtSec = deadline
+            return .elapsed
+        }
         confirms[i].outcome = approved ? .approved : .cancelled
         confirms[i].resolvedAtSec = nowSec
         return confirms[i].outcome

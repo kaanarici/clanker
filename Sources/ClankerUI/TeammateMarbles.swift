@@ -162,41 +162,106 @@ private struct WaitingRing: View {
 
 // MARK: - Inline Action Review Card
 
+/// A quiet row under the composer: what will happen, then [tab] Allow [esc] Cancel, the same words and order
+/// as the overlay's key bar. It never takes focus; Tab and Esc reach the controller whatever is focused.
 public struct ActionReviewCardView: View {
     public let review: ActionReviewRequest
     public var onApprove: () -> Void
     public var onCancel: () -> Void
 
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Confirm before continuing")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
-            Text(review.summary)
-                .font(.system(size: 12.5))
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
-                Spacer()
-                Button("Cancel", action: onCancel)
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .padding(.horizontal, 14)
-                    .frame(height: 28)
-                    .liveGlass(Capsule(), interactive: true)
-                Button("Approve", action: onApprove)
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(LiveVisualTokens.stopFace)
-                    .padding(.horizontal, 16)
-                    .frame(height: 28)
-                    .background(Capsule().fill(.white))
-            }
-            .padding(.top, 4)
-        }
-        .padding(16)
-        .frame(width: 340)
-        .liveGlass(RoundedRectangle(cornerRadius: 22, style: .continuous))
+    public init(review: ActionReviewRequest, onApprove: @escaping () -> Void, onCancel: @escaping () -> Void) {
+        self.review = review
+        self.onApprove = onApprove
+        self.onCancel = onCancel
     }
+
+    /// The title names the action; the summary only adds a second line when it says something more.
+    var headline: String {
+        let title = review.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.isEmpty ? review.summary : title
+    }
+
+    var detail: String? {
+        let summary = review.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        return summary.isEmpty || summary == headline ? nil : summary
+    }
+
+    /// What the row shows: a generic kind heading ("Keyboard shortcut", "Hotkey") gives way to the summary
+    /// that names the action, so the row reads "Quit app (⌘Q)?" rather than a label above it.
+    var lines: (primary: String, secondary: String?) {
+        guard let detail else { return (headline, nil) }
+        let generic = ["keyboard shortcut", review.kind.rawValue.lowercased()]
+        return generic.contains(headline.lowercased()) ? (detail, nil) : (headline, detail)
+    }
+
+    public var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(lines.primary)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                if let detail = lines.secondary {
+                    Text(detail)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .help([lines.primary, lines.secondary].compactMap { $0 }.joined(separator: "\n"))
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Confirm: \([lines.primary, lines.secondary].compactMap { $0 }.joined(separator: ". "))")
+
+            HStack(spacing: 2) {
+                KeyHintButton(key: "tab", label: "Allow", prominent: true, action: onApprove)
+                KeyHintButton(key: "esc", label: "Cancel", prominent: false, action: onCancel)
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .frame(minHeight: 40)
+        .frame(maxWidth: 380)
+        .liveGlass(Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Confirmation")
+    }
+}
+
+/// A small capsule that shows its key, for a click that does what the key does.
+private struct KeyHintButton: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let key: String
+    let label: String
+    let prominent: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(key)
+                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                    .padding(.horizontal, 4)
+                    .frame(height: 15)
+                    .background(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(.tertiary, lineWidth: 0.8))
+                    .foregroundStyle(prominent ? AnyShapeStyle(face.opacity(0.6)) : AnyShapeStyle(.secondary))
+                Text(label).font(.system(size: 12, weight: prominent ? .semibold : .medium))
+            }
+            .foregroundStyle(prominent ? AnyShapeStyle(face) : AnyShapeStyle(.primary))
+            .padding(.leading, 7)
+            .padding(.trailing, 10)
+            .frame(height: 28)
+            .background { if prominent { Capsule().fill(fill) } }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .fixedSize()
+        .accessibilityLabel(label)
+        .accessibilityHint("Or press \(key == "tab" ? "Tab" : "Escape")")
+    }
+
+    /// Inverted per appearance like the Stop button, so the yes stays readable on any glass.
+    private var fill: Color { colorScheme == .dark ? .white : .black }
+    private var face: Color { colorScheme == .dark ? LiveVisualTokens.stopFace : .white }
 }

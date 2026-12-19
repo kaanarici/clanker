@@ -6,7 +6,7 @@ public struct LiveIssue: Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
         case offline, slowConnection, reconnecting(secondsLeft: Int), connectionFailed, serviceUnavailable,
              keyMissing, keyRejected, limitReached, microphoneOff, speechUnavailable, screenRecordingOff, accessibilityOff, captureFailed,
-             displayChanged, requestTooLong, driverRestarting, modelUnavailable
+             displayChanged, requestTooLong, driverRestarting, modelUnavailable, appStillOpen
     }
 
     public enum Action: Equatable, Sendable {
@@ -61,6 +61,8 @@ public struct LiveIssue: Equatable, Sendable {
             self.init(kind: kind, title: "Your displays changed", detail: "Continuing on the screens you have now.", dismissible: true)
         case .requestTooLong:
             self.init(kind: kind, title: "That request is too long", detail: "Shorten it and send it again.", dismissible: true)
+        case .appStillOpen:
+            self.init(kind: kind, title: "The app is still open", detail: "Check the app for a save prompt.", dismissible: true)
         case .modelUnavailable:
             self.init(kind: kind, title: "Check your model", detail: "Choose a model that accepts screenshots and tool calls.", actions: [.chooseModel], dismissible: true)
         case .driverRestarting:

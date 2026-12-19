@@ -240,10 +240,11 @@ internal final class HelperSessionRunner {
             await acknowledge(adapter, callID: callID, json: "{\"ok\":true}")
 
         case .confirm:
-            let anchor = mappedCG.first ?? CGPoint(x: obs.windowBoundsCG.midX, y: obs.windowBoundsCG.midY)
             let rect = update.payload.targetRect.map {
                 update.payload.normalizedCoordinates ? transform.normalizedRectToCGDesktop($0).standardized : $0.standardized
             }
+            let target = mappedCG.first ?? rect.map { CGPoint(x: $0.midX, y: $0.midY) }
+            let anchor = target ?? CGPoint(x: obs.windowBoundsCG.midX, y: obs.windowBoundsCG.midY)
             controller.updateHelperState(id: id, phase: .waitingForConfirm)
             let outcome = await controller.awaitOverlayConfirm(
                 id: itemID,
@@ -251,6 +252,7 @@ internal final class HelperSessionRunner {
                 label: update.payload.labelText ?? "Confirm \(name)",
                 durationMS: controller.defaultConfirmDurationMS,
                 startEpoch: controller.coordinator.stateEpoch,
+                hasTarget: target != nil,
                 targetRectCG: rect,
                 ownerID: id,
                 accentColor: color

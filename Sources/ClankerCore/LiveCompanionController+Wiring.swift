@@ -76,6 +76,11 @@ extension LiveCompanionController {
     /// Bumps the display generation (rejecting in-flight actions), refreshes displays and re-observes.
     public func handleDisplayReconfiguration() {
         coordinator.registerDisplayReconfiguration()
+        // A local command has no pending model call to re-ground or resume.
+        if localQuitPending {
+            isSessionRunning = false
+            taskLabel = "Paused"
+        }
         cancelAllInFlightTasks(preservingDialog: true)
         Task { await self.capturePipeline.stopWarmStream() }
         actionTail = nil

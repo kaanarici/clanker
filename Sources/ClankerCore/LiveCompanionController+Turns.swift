@@ -164,8 +164,11 @@ extension LiveCompanionController {
         let canNavigate = isLive && !busy && !isSessionRunning && pendingReview == nil && deicticCrop == nil
             && nativeAdapter == nil && modelAdapter.configuration.provider != .offlineRehearsal
         let instant = canNavigate ? InstantCommand(raw) : nil
+        let quit = canNavigate && activeConfirm == nil && !preferences.guideOnly && !preferences.useOfflinePractice
+            ? NamedAppQuit.match(raw, running: quitTargets) : nil
         isSessionRunning = true
-        if instant == nil { summarizeTaskForPill(raw) }
+        if let quit { taskLabel = "Closing \(quit.name)" }
+        else if instant == nil { summarizeTaskForPill(raw) }
         else { taskLabel = PillSummarizer.localTaskLabel(for: raw) }
 
         // A recovery on a fresh connection needs the goal as well as the latest correction.
@@ -215,6 +218,20 @@ extension LiveCompanionController {
 
         let live = isLive
         let epoch = coordinator.stateEpoch
+        if let quit {
+            // The process is already bound. A reconnect must never replay this as a model request.
+            taskText = nil
+            resumeTaskText = nil
+            localQuitPending = true
+            preloadTask?.cancel()
+            preloadRefreshTask?.cancel()
+            preloadTask = nil
+            preloadRefreshTask = nil
+            preloadedScreen = nil
+            preloadChecked = false
+            trackTask { [weak self] in await self?.requestQuit(quit, epoch: epoch, revision: steerRev) }
+            return
+        }
         trackTask { [weak self] in
             guard let self else { return }
             let obs: Observation
@@ -466,17 +483,23 @@ extension LiveCompanionController {
 
         case .reviewRequired(let review):
             pendingReview = review
-            taskLabel = "Confirm: \(review.summary)"
+            taskLabel = "Waiting for you"
             let epoch = coordinator.stateEpoch
             let bounds = review.sourceObservation.windowBoundsCG
-            let anchorCG = coordinator.pendingReviewTargetPointCG ?? CGPoint(x: bounds.midX, y: bounds.midY)
+            let target = review.kind == .hotkey ? nil : coordinator.pendingReviewTargetPointCG
+            let anchorCG = target ?? CGPoint(x: bounds.midX, y: bounds.midY)
             trackTask { [weak self] in
                 guard let self, self.isCurrent(epoch), self.coordinator.pendingReview == review else { return }
                 let outcome = await self.awaitOverlayConfirm(id: review.commandID, anchorCG: anchorCG, label: review.summary,
-                                                             durationMS: self.defaultConfirmDurationMS, startEpoch: epoch)
+                                                             durationMS: self.defaultConfirmDurationMS, startEpoch: epoch,
+                                                             hasTarget: target != nil, usesComposerCard: true)
                 // Skip if it was already resolved by hand.
                 guard self.coordinator.pendingReview == review else { return }
-                outcome == .approved ? self.approvePendingReview() : self.denyPendingReview(outcome: outcome)
+                if outcome == .approved {
+                    self.executeApprovedReview(review)
+                } else {
+                    self.denyPendingReview(outcome: outcome, expected: review)
+                }
             }
 
         case .reviewCancelled:

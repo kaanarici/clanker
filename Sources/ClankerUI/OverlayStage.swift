@@ -68,10 +68,9 @@ public final class OverlayStageManager {
         if controller.needsOverlayAnimation(at: nowSec) { return true }
         if LabelHover.shared.isDragging { return true }
         let home = CursorHome.shared
-        // Keep ticking while the agent cursor is out on screen, flying home, or mid-fade.
-        if !home.isHome || home.homing != nil { return true }
-        if let fade = home.fadeStart, fade.isFinite, nowSec - fade <= home.fadeDuration + 0.05 { return true }
-        return false
+        // Keep ticking while the agent cursor is visible on screen, flying home, fading or revealing;
+        // parked unseen between turns it needs no frames.
+        return home.needsFrames(now: nowSec)
     }
 
     /// Mouse movement wakes hover-× hit testing only when finished marks exist on screen, so an empty
@@ -234,17 +233,21 @@ public final class OverlayStageManager {
 }
 
 /// When the agent's cursor goes away: once the session has ended (done, Stop or takeover) and any
-/// queued pen strokes have finished drawing, it fades out over 0.3 s with no bounce. The next
-/// action brings it back. Drawings stay.
+/// queued pen strokes have finished drawing, it rests a beat, fades where it is and stays there unseen
+/// through the between-turn grace (see `CursorHome.retire`). The next action brings it back. Drawings stay.
 struct CursorActivity: Equatable {
     let revision: UInt64
     let retiring: Bool
+    var stopped = false
 
+    /// True when retirement should (re)start: work just ended, a new action ended it, or Stop came while
+    /// it was already idle (which changes nothing else the overlay watches).
     @MainActor
     func update(_ home: CursorHome, from previous: Self, now: Double) -> Bool {
         // Conversation alone must neither lift a parked cursor nor interrupt a landing.
         if revision != previous.revision { home.leave(now: now) }
-        guard retiring, !home.isHome, home.homing == nil, home.fadeStart == nil else { return false }
+        guard retiring, !home.isHome, home.homing == nil,
+              revision != previous.revision || !previous.retiring || (stopped && !previous.stopped) else { return false }
         home.homeGeneration &+= 1
         return true
     }
@@ -252,13 +255,21 @@ struct CursorActivity: Equatable {
 
 enum CursorRetirement {
     static let fadeSec = 0.3
+    /// Still-pointer beat before it fades after work, the fade itself, and the fade back in.
+    static let holdSec = 0.4, settleFadeSec = 0.2, revealSec = 0.16
+
+    struct Timing {
+        var hold = holdSec, fade = settleFadeSec
+        var grace = restBeforeHome(stoppedByUser: false), stopGrace = restBeforeHome(stoppedByUser: true)
+        static let live = Timing()
+    }
 
     static func shouldRetire(sessionRunning: Bool, strokes: [RenderedInkStroke]) -> Bool {
         !sessionRunning && !strokes.contains { !$0.isCancelled && $0.revealedCount < $0.samples.count }
     }
 
-    /// How long the cursor rests where it last acted before going home: long enough that back-to-back
-    /// steps and spoken follow-ups pick up right there without returning to the orb; short after Stop.
+    /// How long the cursor stays parked (faded) where it last acted before going home: long enough that
+    /// back-to-back steps and spoken follow-ups pick up right there without returning to the orb; short after Stop.
     static func restBeforeHome(stoppedByUser: Bool) -> Double { stoppedByUser ? 0.5 : 6.5 }
 
     static func opacity(fadeStart: Double?, now: Double, duration: Double = fadeSec) -> Double {
@@ -463,50 +474,31 @@ private struct LiveDisplayOverlayHost: View {
             epoch: controller.coordinator.stateEpoch,
             steeringRevision: controller.coordinator.steeringRevision,
             displayGeneration: controller.coordinator.displayGeneration,
-            cursorOpacity: CursorRetirement.opacity(fadeStart: home.fadeStart, now: controller.renderSnapshot.timestampSec,
-                                                    duration: home.fadeDuration),
+            cursorOpacity: home.opacity(now: controller.renderSnapshot.timestampSec),
             cursorScale: home.flightScale(now: controller.renderSnapshot.timestampSec),
             reduceMotion: controller.effectiveReduceMotion,
             closeMarkFor: hover.hit?.id
         )
-        .onChange(of: CursorActivity(revision: controller.cursorActionRevision, retiring: retire)) { previous, current in
-            // All displays read the same home state. Only one may schedule or cancel a landing.
-            guard isPrimaryDisplay,
-                  current.update(home, from: previous, now: controller.renderSnapshot.timestampSec) else { return }
-            let generation = home.homeGeneration
-            let beat = CursorRetirement.restBeforeHome(stoppedByUser: controller.wasStoppedByUser)
-            DispatchQueue.main.asyncAfter(deadline: .now() + beat) {
-                guard home.homeGeneration == generation, retire else { return }
-                goHome()
-            }
+        .onChange(of: CursorActivity(revision: controller.cursorActionRevision, retiring: retire,
+                                     stopped: controller.wasStoppedByUser)) { previous, current in
+            // All displays read the same home state. Only one may schedule or cancel retirement.
+            // The render clock is stale while the overlay is paused, so never date a change before now.
+            let now = max(controller.renderSnapshot.timestampSec, LiveClock.monotonicSeconds())
+            guard isPrimaryDisplay, current.update(home, from: previous, now: now) else { return }
+            let engine = controller.overlayEngine.cursorEngine
+            home.retire(stopped: current.stopped, idle: { retire }, moving: { engine.hasActiveAnimation() }, park: park)
         }
     }
 
-    /// Into the orb: a short flight on the same display, else a soft fade where it rests.
-    private func goHome() {
-        let now = controller.renderSnapshot.timestampSec
-        let off = AgentCursorRenderer.bodyCentreOffset
-            if CursorHomeRoute.goesHome(from: controller.overlayEngine.cursorEngine.state.positionCG, to: home.orbCenterCG,
-                                        orbShown: home.orbVisible && VoiceOrb.shows(controller.voiceState),
-                                        displays: controller.overlayEngine.displayBoundsCG),
-               let orb = home.orbCenterCG {
-                // Fly home to exactly where the resting mark is drawn, then swap for the identical mark.
-                let landing = CGPoint(x: orb.x - off.width, y: orb.y - off.height)
-                let flight = controller.overlayEngine.cursorEngine.moveTo(landing, preset: .balanced)
-                home.flyHome(now: now, flight: flight)
-            } else {
-                // Far away or on another display: fade out where it is; it reappears in the orb.
-                home.fadeDuration = CursorRetirement.fadeSec
-                home.fadeStart = now
-                let generation = home.homeGeneration
-                DispatchQueue.main.asyncAfter(deadline: .now() + CursorRetirement.fadeSec) {
-                    guard home.homeGeneration == generation else { return }
-                    if let orb = home.orbCenterCG {
-                        _ = controller.overlayEngine.cursorEngine.moveTo(CGPoint(x: orb.x - off.width, y: orb.y - off.height), preset: .fast)
-                    }
-                    home.isHome = true
-                }
-            }
+    /// Back into the orb unseen: the pointer jumps to where the orb's resting mark is drawn and is hidden,
+    /// so the next action lifts off from the orb without a frame of motion now.
+    private func park() {
+        let engine = controller.overlayEngine.cursorEngine
+        if let orb = home.orbCenterCG {
+            let off = AgentCursorRenderer.bodyCentreOffset
+            _ = engine.moveTo(CGPoint(x: orb.x - off.width, y: orb.y - off.height), preset: .fast, reduceMotion: true)
+        }
+        engine.hide()
     }
 }
 

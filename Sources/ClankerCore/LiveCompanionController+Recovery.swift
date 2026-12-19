@@ -297,21 +297,34 @@ extension LiveCompanionController {
         }
     }
 
-    /// Shows a dismissible issue for a few seconds.
+    /// A local action can finish during setup. Show its result briefly without losing the
+    /// setup reminder or displacing a connection, permission or spending warning.
     func showBriefly(_ brief: LiveIssue, seconds: Double = 4) {
-        guard issue == nil else { return }
+        guard issue == nil || (brief.kind == .appStillOpen && issue?.kind == .keyMissing) else { return }
+        let setup = issue
+        briefIssue?.timer.cancel()
         issue = brief
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
-            if self?.issue == brief { self?.issue = nil }
+        let timer = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            self?.clearBriefIssue()
         }
+        briefIssue = (brief, setup, timer)
+    }
+
+    func clearBriefIssue() {
+        guard let current = briefIssue else { return }
+        briefIssue = nil
+        current.timer.cancel()
+        guard issue == current.shown else { return }
+        let model = preferences.model
+        issue = model.requiresAPIKey && !model.allowNetworkTransmission ? current.setup : nil
     }
 
     /// Hides a dismissible issue; the same kind stays hidden until a different issue comes up.
     public func dismissIssue() {
         guard let current = issue, current.dismissible else { return }
         dismissedIssueKind = current.kind
-        issue = nil
+        if briefIssue?.shown == current { clearBriefIssue() } else { issue = nil }
     }
 
     /// Acts on an issue's button.

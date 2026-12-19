@@ -113,6 +113,7 @@ public final class LiveCompanionController: ObservableObject {
     }
 
     var dismissedIssueKind: LiveIssue.Kind?
+    var briefIssue: (shown: LiveIssue, setup: LiveIssue?, timer: Task<Void, Never>)?
 
     /// Live model spending so far, mirrored from the budget.
     @Published public private(set) var spentUSD: Double = 0
@@ -482,6 +483,7 @@ public final class LiveCompanionController: ObservableObject {
     }
 
     var instantCallID: String?
+    var localQuitPending = false
 
     func cancelAllInFlightTasks(preservingDialog: Bool = false) {
         if preservingDialog && waitingForDialog {
@@ -490,6 +492,8 @@ public final class LiveCompanionController: ObservableObject {
             clearDialogWait()
         }
         instantCallID = nil
+        localQuitPending = false
+        pendingStep = nil
         inFlightTasks.values.forEach { $0.cancel() }
         inFlightTasks.removeAll()
     }
@@ -536,6 +540,9 @@ public final class LiveCompanionController: ObservableObject {
 
     /// Launches an app by name if needed (set by the app; tests inject a fake). Returns its pid.
     public var launchApp: ((String) async -> UInt32?)?
+
+    /// Populated by the live Mac host only. Practice and tests cannot quit real apps.
+    var quitTargets: () -> [NamedAppQuit] = { [] }
 
     func isCurrent(_ epoch: UInt64) -> Bool {
         !stoppedByUser && !Task.isCancelled && coordinator.stateEpoch == epoch

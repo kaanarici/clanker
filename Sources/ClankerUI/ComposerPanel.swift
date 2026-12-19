@@ -85,6 +85,9 @@ public final class ComposerFlight: ObservableObject {
     @Published public var inPlace = false
     /// Width of the bar or pill under the orb's spot, so polled hover finds typed marbles beside it.
     @Published public var contentWidth: CGFloat = VoiceOrb.barWidth
+    /// The panel is open (not folding away). With `progress` it decides whether the composer may show a
+    /// review card; true for static captures, which have no panel.
+    @Published public var isOpen = true
     public init() {}
 }
 
@@ -96,7 +99,7 @@ public final class ComposerFlight: ObservableObject {
 public final class ComposerPanelController: NSObject {
     private let controller: LiveCompanionController
     private var panel: NonActivatingComposerPanel?
-    private let flight = ComposerFlight()
+    private let flight: ComposerFlight = { let f = ComposerFlight(); f.isOpen = false; return f }()
     public var onOpenPracticeStudio: (() -> Void)?
 
     /// Room for the orb, the composer opened up into the expanded editor, and a banner under it. Empty
@@ -112,7 +115,7 @@ public final class ComposerPanelController: NSObject {
     private var dockPoint: CGPoint?
     private var enterKeyObserver: NSObjectProtocol?
     private var dockPointAt = Date.distantPast
-    private var isOpen = false
+    private var isOpen = false { didSet { flight.isOpen = isOpen } }
 
     private var displayLink: CADisplayLink?
     private var target: CGFloat = 1
@@ -456,6 +459,7 @@ public final class ComposerPanelController: NSObject {
         if displayLink == nil, flight.progress == 1 { openOrigin = panel.frame.origin }
         prepareFlight()
         isOpen = false
+        ConfirmPill.composerShowsCard = false
         dragging = false
         parkedCursor = false
         if stopSession || !controller.isSessionRunning {

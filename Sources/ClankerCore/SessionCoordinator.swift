@@ -34,6 +34,9 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     public private(set) var activePreviews: [String: ActivePreviewCommand] = [:]
     public private(set) var pendingReview: ActionReviewRequest?
     private var pendingReviewPayload: (command: ActivePreviewCommand, targetPointCG: CGPoint?)?
+    var pendingReviewToolCallID: String? {
+        withLock { pendingReviewPayload?.command.payload.toolCallID ?? pendingReview?.commandID }
+    }
     public var pendingReviewTargetPointCG: CGPoint? {
         withLock { pendingReviewPayload?.targetPointCG }
     }
@@ -625,6 +628,15 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     }
 
     // MARK: - Helpers
+
+    /// A process-bound quit has no screenshot or focus target. Apply the same session
+    /// and physical-input gates as a shortcut without allowing a provider to claim user intent.
+    var allowsNamedAppQuit: Bool {
+        withLock {
+            !preferences.guideOnly && !isPausedForLockOrSecureInput && pendingReview == nil &&
+                !isInsideQuietPeriodLocked(for: .hotkey, nowNS: inputClock())
+        }
+    }
 
     private func isInsideQuietPeriodLocked(for kind: CommandKind, nowNS: UInt64) -> Bool {
         if lastPhysicalPointerNS > 0 {
