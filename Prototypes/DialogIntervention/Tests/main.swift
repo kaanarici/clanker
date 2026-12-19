@@ -99,6 +99,32 @@ do {
     check(m.send(.taskStarted(epoch: 2, appName: nil)) == [.cancelVerification(t)], "new task cancels check")
 }
 
+// A sheet can open another sheet while the first check is still completing.
+do {
+    var m = blockedModel()
+    guard case let .verifyDismissal(first)? = m.send(.recheckRequested).first else { fatalError() }
+    let next = BlockingDialog(appName: dialog.appName, dialogTitle: "Save As", instruction: "Choose where to save.")
+    check(m.send(.dialogBlocked(next, epoch: 1)) == [.cancelVerification(first)], "new dialog cancels the old check")
+    check(m.send(.verification(.dismissed, ticket: first)).isEmpty, "old dialog closing cannot clear a second dialog")
+    check(m.phase == .blocked(next, note: nil), "the replacement stays visible")
+    if case let .verifyDismissal(second)? = m.send(.recheckRequested).first {
+        check(m.send(.verification(.dismissed, ticket: first)).isEmpty, "first result cannot complete second check")
+        check(m.send(.verification(.dismissed, ticket: second)) == [.resumeTask(epoch: 1)], "replacement can resume after its own check")
+    } else {
+        check(false, "new dialog accepts its own check")
+    }
+}
+
+// Two distinct windows can have the same title, app and instructions.
+do {
+    var m = blockedModel()
+    guard case let .verifyDismissal(first)? = m.send(.recheckRequested).first else { fatalError() }
+    check(m.send(.dialogBlocked(dialog, epoch: 0)).isEmpty && m.phase == .checking(dialog), "old task cannot replace an active check")
+    check(m.send(.dialogBlocked(dialog, epoch: 1)) == [.cancelVerification(first)], "same-labelled replacement invalidates first check")
+    check(m.send(.verification(.dismissed, ticket: first)).isEmpty && m.phase == .blocked(dialog, note: nil),
+          "same-labelled replacement still requires verification")
+}
+
 // Every effect stream: resumeTask only ever follows a .dismissed verification for the current ticket.
 do {
     var m = blockedModel()

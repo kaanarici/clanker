@@ -45,6 +45,7 @@ public enum InterventionPhase: Equatable, Sendable {
 
 public enum InterventionEvent: Equatable, Sendable {
     case taskStarted(epoch: UInt64, appName: String?)
+    /// A newly blocking window, not a periodic observation of the same one.
     case dialogBlocked(BlockingDialog, epoch: UInt64)
     case recheckRequested
     case verification(VerificationResult, ticket: CheckTicket)
@@ -74,27 +75,27 @@ public struct DialogInterventionModel: Equatable, Sendable {
 
     public var isStopped: Bool { stoppedEpoch == epoch && phase == .stopped }
 
+    private mutating func cancelPendingCheck() -> [InterventionEffect] {
+        guard let ticket = pendingCheck else { return [] }
+        pendingCheck = nil
+        return [.cancelVerification(ticket)]
+    }
+
     @discardableResult
     public mutating func send(_ event: InterventionEvent) -> [InterventionEffect] {
         switch event {
         case let .taskStarted(newEpoch, app):
             guard newEpoch > epoch else { return [] }
-            let cancel = pendingCheck.map { [InterventionEffect.cancelVerification($0)] } ?? []
             epoch = newEpoch
             stoppedEpoch = nil
-            pendingCheck = nil
             phase = .working(appName: app)
-            return cancel
+            return cancelPendingCheck()
 
         case let .dialogBlocked(dialog, eventEpoch):
             guard eventEpoch == epoch, stoppedEpoch != epoch else { return [] }
-            switch phase {
-            case .working, .blocked, .resuming:
-                phase = .blocked(dialog, note: nil)
-            case .checking, .stopped:
-                break
-            }
-            return []
+            // A replacement sheet can have identical text. Its predecessor's result is stale.
+            phase = .blocked(dialog, note: nil)
+            return cancelPendingCheck()
 
         case .recheckRequested:
             guard stoppedEpoch != epoch, case let .blocked(dialog, _) = phase else { return [] }
@@ -121,12 +122,9 @@ public struct DialogInterventionModel: Equatable, Sendable {
 
         case .stopRequested:
             guard stoppedEpoch != epoch else { return [] }
-            var effects: [InterventionEffect] = pendingCheck.map { [.cancelVerification($0)] } ?? []
-            effects.append(.stopTask(epoch: epoch))
-            pendingCheck = nil
             stoppedEpoch = epoch
             phase = .stopped
-            return effects
+            return cancelPendingCheck() + [.stopTask(epoch: epoch)]
 
         case let .resumeSettled(eventEpoch):
             guard eventEpoch == epoch, stoppedEpoch != epoch, case let .resuming(dialog) = phase else { return [] }
