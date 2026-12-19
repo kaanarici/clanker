@@ -190,14 +190,60 @@ struct EdgeScene: View {
         ("stopped", .stopped, nil),
         ("long-names", .blocked(long, note: .stillOpen), nil),
         ("long-working", .working(appName: long.appName), nil),
+        ("long-checking", .checking(long), nil),
+        ("long-resuming", .resuming(long), nil),
+        ("no-title", .blocked(BlockingDialog(appName: "Keychain Access", instruction: "Type your password in the dialog yourself, then check again."), note: nil), nil),
     ]
+    // Legibility, read from the rendered pixels: every run of ink on the card or pill, its solid
+    // colour and the fill right behind it, against WCAG's 4.5:1 for text (3:1 for icon-sized marks).
+    var report: [String] = []
+    var worst = Double.infinity
     for dark in [false, true] {
-        let stage = Stage(size: CGSize(width: 400, height: 210), dark: dark)
+        let scheme = dark ? "dark" : "light"
+        let stage = Stage(size: CGSize(width: 400, height: 240), dark: dark)
+        var sheet: [(String, URL, URL, [InkRun])] = []
         for (name, phase, img) in states {
-            stage.show(VStack { DialogInterventionView(phase: phase, icon: img, onRecheck: {}, onStop: {}); Spacer(minLength: 0) }.padding(24))
-            stage.png(out.appendingPathComponent("state-\(name)-\(dark ? "dark" : "light").png"))
+            let view = DialogInterventionView(phase: phase, icon: img, onRecheck: {}, onStop: {})
+            stage.show(VStack { view; Spacer(minLength: 0) }.padding(24))
+            let url = out.appendingPathComponent("state-\(name)-\(scheme).png")
+            let rep = stage.bitmap()
+            try? rep.representation(using: .png, properties: [:])?.write(to: url)
+            let size = NSHostingView(rootView: view).fittingSize
+            let box = CGRect(x: (400 - size.width) / 2, y: 24, width: size.width, height: size.height)
+            // Skip the card's app tile and the working pill's icon or pulsing dot: decorative and hidden
+            // from VoiceOver (the dot's opacity also depends on when the frame is taken). Pills: inside the caps.
+            let isCard: Bool
+            switch phase {
+            case .working, .stopped: isCard = false
+            case .blocked, .resuming, .checking: isCard = true
+            }
+            let region = isCard ? box.insetBy(dx: 6, dy: 6) : box.insetBy(dx: 10, dy: 5)
+            var skip = CGRect.null
+            if isCard { skip = CGRect(x: box.minX + 12, y: box.minY + 12, width: 40, height: 40) }
+            if case .working = phase { skip = CGRect(x: box.minX + 10, y: box.minY, width: 22, height: box.height) }
+            let runs = inkRuns(rep, points: 400, region: region, ignoring: skip)
+            let marked = out.appendingPathComponent("measured-\(name)-\(scheme).png")
+            annotate(url, runs: runs, points: 400, to: marked)
+            sheet.append((name, url, marked, runs))
+            for (i, r) in runs.enumerated() {
+                let line = String(format: "%@ %@ #%d at (%.0f,%.0f) %.0fx%.0f: ink %@ on %@ = %.2f:1%@", scheme, name, i + 1,
+                                  r.rect.minX, r.rect.minY, r.rect.width, r.rect.height, r.ink.hex, r.fill.hex, r.ratio, r.isMark ? " (icon-sized mark, needs 3:1)" : "")
+                report.append(line)
+                worst = min(worst, r.ratio)
+                if r.ratio < (r.isMark ? 3 : 4.5) { problems.append("legibility: \(line)") }
+            }
+            if runs.isEmpty { problems.append("legibility: \(scheme) \(name): no text found on the card") }
         }
+        let rows = sheet.count
+        let film = Stage(size: CGSize(width: 1240, height: CGFloat(rows) * 250 + 20), dark: dark)
+        film.show(LegibilitySheet(rows: sheet, dark: dark))
+        film.png(out.appendingPathComponent("legibility-\(scheme).png"))
+        film.window.close()
+        stage.window.close()
     }
+    report.forEach { print("ink \($0)") }
+    try? report.joined(separator: "\n").write(to: out.appendingPathComponent("legibility.txt"), atomically: true, encoding: .utf8)
+    print(String(format: "legibility: %d runs measured, lowest %.2f:1", report.count, worst))
 
     // Screen edges: placement beside a sheet near each edge, on a small 900x560 mock screen,
     // sized by the card's measured layout and checked from the rendered pixels.
@@ -269,20 +315,25 @@ struct EdgeScene: View {
         // extra delay, while the strip still claimed the requested capture times.
         let start = ProcessInfo.processInfo.systemUptime
         driver.answer(.dismissed)
-        let deadlines = [0, 300, 600, 640, 680, 720, 780, 900, 1100]
+        let checkpoints = [0, 300, 600, 640, 680, 720, 780, 900, 1100]
+        // Sample the fade more often than the nine snapshots shown in the filmstrip.
+        let deadlines = Set(checkpoints + Array(stride(from: 600, through: 820, by: 20))).sorted()
         let samples = deadlines.map { target -> (Int, NSBitmapImageRep) in
             let delay = start + Double(target) / 1000 - ProcessInfo.processInfo.systemUptime
-            if delay > 0 { pump(delay) }
+            if target > 0 { pump(max(0.001, delay)) }
             let time = Int(((ProcessInfo.processInfo.systemUptime - start) * 1000).rounded())
             return (time, stage.bitmap())
         }
-        let times = samples.map(\.0)
-        print("\(tag) capture start times in ms: \(times)")
+        var times: [Int] = []
+        print("\(tag) capture start times in ms: \(samples.map(\.0))")
         var strip: [URL] = [], cardAlpha: [Int] = [], pillShown: [Bool] = []
-        for (target, (_, rep)) in zip(deadlines, samples) {
-            let url = out.appendingPathComponent("flow-\(tag)-2-resume-\(String(format: "%04d", target))ms.png")
-            try? rep.representation(using: .png, properties: [:])?.write(to: url)
-            strip.append(url)
+        for (target, (time, rep)) in zip(deadlines, samples) {
+            if checkpoints.contains(target) {
+                times.append(time)
+                let url = out.appendingPathComponent("flow-\(tag)-2-resume-\(String(format: "%04d", target))ms.png")
+                try? rep.representation(using: .png, properties: [:])?.write(to: url)
+                strip.append(url)
+            }
             // A point on the card that the pill never covers: opaque while the card shows, clear after.
             var p = [Int](repeating: 0, count: 4)
             rep.getPixel(&p, atX: Int(360 * CGFloat(rep.pixelsWide) / 400), y: Int(60 * CGFloat(rep.pixelsWide) / 400))

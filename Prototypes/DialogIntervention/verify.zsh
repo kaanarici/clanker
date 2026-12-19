@@ -33,10 +33,11 @@ mutate stale-ticket-accepted 's/guard ticket == pendingCheck, ticket.epoch == ep
 mutate stop-not-shown "s/            phase = .stopped/            phase = .working(appName: nil)/" 'stopped'
 mutate stop-keeps-check 's/guard ticket == pendingCheck, ticket.epoch == epoch, stoppedEpoch != epoch,/guard ticket.epoch == epoch,/; s/            phase = .stopped/            phase = .checking(BlockingDialog(appName: "", instruction: ""))/' 'late dismissal after stop ignored'
 
-xcrun swiftc -j1 -parse-as-library $here/Sources/*.swift $here/Demo/main.swift -o $work/demo
+xcrun swiftc -j1 -parse-as-library $here/Sources/*.swift $here/Demo/*.swift -o $work/demo
 $iso $work/demo $work/frames
 expected=(
-  state-{blocked,still-open,inconclusive,checking,resuming,working,stopped,long-names,long-working}-{light,dark}
+  {state,measured}-{blocked,still-open,inconclusive,checking,resuming,working,stopped,long-names,long-working,long-checking,long-resuming,no-title}-{light,dark}
+  legibility-{light,dark}
   edge-{centre,bottom,top-left,right,bottom-long,top-left-long,bottom-long-fixed-126}
   filmstrip-resume-{full,reduced}
   flow-{full,reduced}-{1-still-open,3-stopped-after-late-dismissal}
@@ -45,17 +46,19 @@ expected=(
 for frame in $expected; do
   [[ -s "$work/frames/$frame.png" ]] || { print -u2 "Missing frame $frame"; exit 1; }
 done
+[[ -s "$work/frames/legibility.txt" ]] || { print -u2 "Missing legibility report"; exit 1; }
 print "frames: $work/frames (${#expected} required PNGs)"
 
 mutate_ui() {  # $1 name, $2 file (View or Demo), $3 perl expression; the demonstrator must report the problem
   mkdir -p $work/ui-$1/Sources $work/ui-$1/Demo
-  cp $here/Sources/*.swift $work/ui-$1/Sources/; cp $here/Demo/main.swift $work/ui-$1/Demo/
+  cp $here/Sources/*.swift $work/ui-$1/Sources/; cp $here/Demo/*.swift $work/ui-$1/Demo/
   perl -0pi -e "$3" $work/ui-$1/$2
   cmp -s $work/ui-$1/$2 $here/$2 && { print "ui mutation $1 did not apply"; exit 1 }
-  xcrun swiftc -j1 -suppress-warnings -parse-as-library $work/ui-$1/Sources/*.swift $work/ui-$1/Demo/main.swift -o $work/ui-$1/demonstrator
+  xcrun swiftc -j1 -suppress-warnings -parse-as-library $work/ui-$1/Sources/*.swift $work/ui-$1/Demo/*.swift -o $work/ui-$1/demonstrator
   expect_failure "$1" "^PROBLEM: .*$4" $iso $work/ui-$1/demonstrator $work/ui-$1/frames
 }
 mutate_ui fixed-card-size Demo/main.swift 's/DialogInterventionView\.cardSize\(for: blocking\)/CGSize(width: 340, height: 126)/' 'card pixels drawn over the dialog'
 mutate_ui continuous-pill Sources/DialogInterventionView.swift 's/Capsule\(style: \.circular\)/Capsule(style: .continuous)/g' 'an end column stands taller'
 mutate_ui swap-snaps Sources/DialogInterventionView.swift 's/insertion: arrive\.animation\(.*?\.delay\(0\.11\)\)/insertion: arrive/s; s/removal: \.opacity\.animation\(\.easeIn\(duration: 0\.1\)\)/removal: .opacity/' 'no in-between frame'
 mutate_ui crossfade-overlaps Sources/DialogInterventionView.swift 's/\.delay\(0\.11\)//; s/removal: \.opacity\.animation\(\.easeIn\(duration: 0\.1\)\)/removal: arrive.animation(.spring(response: 0.38, dampingFraction: 0.86))/' 'card and pill visible together'
+mutate_ui faint-status Sources/DialogInterventionView.swift 's/foregroundStyle\(Ink\.success\)/foregroundStyle(Color.green)/' 'legibility: light resuming .* [0-9]+x[0-9]+: ink'

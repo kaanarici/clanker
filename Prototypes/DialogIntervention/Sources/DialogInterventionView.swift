@@ -100,6 +100,27 @@ enum CardState: Equatable {
     case resuming
 }
 
+/// Text and fill colours with a measured contrast of at least 4.5:1 on the card fill in both
+/// appearances. The system's secondary label, orange and green come out near 2–4:1 on a light card.
+/// Hues stay the system's meaning: blue acts, orange needs attention, green is done.
+enum Ink {
+    static let secondary = adaptive(light: 0x55_55_5A, dark: 0xB8_B8_BD)
+    static let attention = adaptive(light: 0xA3_4A_00, dark: 0xFF_AD_3D)
+    static let success = adaptive(light: 0x1A_76_33, dark: 0x5B_DB_7A)
+    /// Fill behind white button text.
+    static let action = adaptive(light: 0x00_62_CC, dark: 0x00_62_CC)
+    static let quietFill = adaptive(light: 0xE6_E6_E9, dark: 0x3A_3A_3E)
+    static let quietFillPressed = adaptive(light: 0xD4_D4_D8, dark: 0x4A_4A_4F)
+
+    static func adaptive(light: UInt32, dark: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let hex = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255,
+                           blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        })
+    }
+}
+
 struct InterventionCard: View {
     let dialog: BlockingDialog
     let state: CardState
@@ -115,17 +136,19 @@ struct InterventionCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(dialog.appName)
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Ink.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Text(headline)
                         .font(.headline)
+                        .foregroundStyle(.primary)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel(spokenHeadline)
                     Text(state == .resuming ? "Continuing with the remaining steps." : dialog.instruction)
                         .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(3)
+                        .foregroundStyle(Ink.secondary)
+                        .lineLimit(4)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 1)
                 }
@@ -156,28 +179,44 @@ struct InterventionCard: View {
         }
     }
 
+    /// "Answer", not "Close": the instruction usually asks for a choice (Save or Don't Save),
+    /// and closing the window would contradict it.
     private var headline: String {
         if state == .resuming { return "Back to work" }
-        if let title = dialog.dialogTitle, !title.isEmpty { return "Close “\(title)”" }
-        return "Close the open dialog"
+        guard let title = dialog.dialogTitle, !title.isEmpty else { return "Answer the open dialog" }
+        return "Answer “\(Self.shortened(title))”"
+    }
+
+    private var spokenHeadline: String {
+        if state == .resuming { return "Back to work" }
+        guard let title = dialog.dialogTitle, !title.isEmpty else { return "Answer the open dialog in \(dialog.appName)" }
+        return "Answer \(title)"
+    }
+
+    /// Cuts a long dialog title at a word so the closing quote stays visible within two lines.
+    static func shortened(_ title: String, limit: Int = 48) -> String {
+        guard title.count > limit else { return title }
+        let cut = title.prefix(limit)
+        let word = cut.lastIndex(of: " ").map { cut[..<$0] } ?? cut
+        return word.trimmingCharacters(in: .punctuationCharacters.union(.whitespaces)) + "…"
     }
 
     @ViewBuilder private var footer: some View {
         HStack(spacing: 8) {
             status
+                .font(.callout.weight(.medium))
                 .frame(maxWidth: .infinity, alignment: .leading)
             if state != .resuming {
                 Button("Stop", role: .cancel, action: onStop)
+                    .buttonStyle(CardButtonStyle(prominent: false))
                     .keyboardShortcut(.cancelAction)
-                    .controlSize(.regular)
                     .help("Stop the task. Nothing in \(dialog.appName) is changed.")
                 Button(action: onRecheck) {
                     Text("Check again")
                         .frame(minWidth: 86)
                 }
+                .buttonStyle(CardButtonStyle(prominent: true))
                 .keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
                 .disabled(state == .checking)
                 .help("Clanker continues only after it sees the dialog closed.")
             }
@@ -188,26 +227,58 @@ struct InterventionCard: View {
         switch state {
         case .waiting(nil):
             Label("Paused", systemImage: "pause.circle")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Ink.secondary)
         case .waiting(.stillOpen?):
-            Label("Still open", systemImage: "exclamationmark.circle")
-                .foregroundStyle(.orange)
+            Label("Still open", systemImage: "exclamationmark.circle.fill")
+                .foregroundStyle(Ink.attention)
                 .accessibilityLabel("The dialog is still open")
         case .waiting(.inconclusive?):
             Label("Couldn’t confirm", systemImage: "questionmark.circle")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Ink.secondary)
                 .accessibilityLabel("Couldn’t confirm the dialog closed")
         case .checking:
             HStack(spacing: 6) {
                 ProgressView().controlSize(.small)
                 Text("Checking…")
             }
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Ink.secondary)
             .accessibilityElement(children: .combine)
         case .resuming:
             Label("Dialog closed", systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green)
+                .foregroundStyle(Ink.success)
         }
+    }
+}
+
+/// Draws the card's buttons with fixed, measured colours. The system's bordered styles go grey
+/// in a panel that is never key, and a disabled one drops its label to about 2:1.
+/// Prominent: white on blue. Quiet or unavailable: no accent fill, label still at least 4.5:1.
+struct CardButtonStyle: ButtonStyle {
+    let prominent: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        CardButton(configuration: configuration, prominent: prominent)
+    }
+}
+
+private struct CardButton: View {
+    let configuration: ButtonStyleConfiguration
+    let prominent: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        let accent = prominent && isEnabled
+        configuration.label
+            .font(.body.weight(prominent ? .semibold : .regular))
+            .lineLimit(1)
+            .foregroundStyle(accent ? Color.white : isEnabled ? Color.primary : Ink.secondary)
+            .padding(.horizontal, 12)
+            .frame(height: 26)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(accent ? Ink.action : configuration.isPressed ? Ink.quietFillPressed : Ink.quietFill)
+                    .brightness(accent && configuration.isPressed ? -0.08 : 0)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 }
 
@@ -221,11 +292,11 @@ struct AppTile: View {
                 icon.resizable().interpolation(.high)
             } else {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(.quaternary)
+                    .fill(Ink.quietFill)
                     .overlay(
                         Text(String(appName.prefix(1)).uppercased())
                             .font(.system(size: 17, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Ink.secondary)
                     )
             }
         }
@@ -272,6 +343,7 @@ struct WorkingPill: View {
             WidthCap(max: 290) {
                 Text(appName.map { "Working in \($0)" } ?? "Working")
                     .font(.callout.weight(.medium))
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
@@ -287,7 +359,7 @@ struct StoppedPill: View {
     var body: some View {
         Label("Stopped", systemImage: "stop.circle")
             .font(.callout.weight(.medium))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Ink.secondary)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .background(PillSurface())
