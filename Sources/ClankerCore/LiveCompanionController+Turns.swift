@@ -115,6 +115,8 @@ extension LiveCompanionController {
         guard pendingVoiceContinuation != nil || isSessionRunning || penIsBusy || !drawQueue.isEmpty else { return false }
         let words = raw.lowercased().split { !$0.isLetter }.joined(separator: " ")
         switch words {
+        case "cancel" where pendingVoiceContinuation != nil && raw.trimmingCharacters(in: .punctuationCharacters).lowercased() == "cancel":
+            break
         case "stop", "please stop", "stop please", "stop now", "stop drawing",
              "please stop drawing", "stop drawing please", "stop drawing now", "cancel drawing":
             break
