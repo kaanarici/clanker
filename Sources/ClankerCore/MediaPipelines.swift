@@ -642,7 +642,8 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
             maxSide: maxSide,
             keepingOwnWindows: keepingOwnWindows,
             minFrameNS: minFrameNS,
-            quality: quality
+            quality: quality,
+            includeLuma: false
         )
         return (snap.jpegData, snap.width, snap.height, snap.boundsCG)
     }
@@ -679,6 +680,14 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         minFrameNS: UInt64 = 0,
         quality: Double = 0.72
     ) async throws -> DisplaySnapshot {
+        try await captureDisplayFrame(displayID: displayID, maxSide: maxSide, keepingOwnWindows: keepingOwnWindows,
+                                      minFrameNS: minFrameNS, quality: quality, includeLuma: true)
+    }
+
+    private func captureDisplayFrame(
+        displayID: CGDirectDisplayID, maxSide: Int, keepingOwnWindows: Set<UInt32>,
+        minFrameNS: UInt64, quality: Double, includeLuma: Bool
+    ) async throws -> DisplaySnapshot {
         guard CGPreflightScreenCaptureAccess() else {
             throw NSError(domain: "ScreenCapturePipeline", code: 1, userInfo: [NSLocalizedDescriptionKey: "Screen Recording permission not granted"])
         }
@@ -696,7 +705,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
            ) {
             existing.boostFrameRateIfNeeded()
             scheduleWarmStreamTimers()
-            if let hit = await existing.latestSnapshot(minFrameNS: minFrameNS, waitMS: minFrameNS > 0 ? 70 : 120, maxSide: maxSide, quality: quality) {
+            if let hit = await existing.latestSnapshot(minFrameNS: minFrameNS, waitMS: minFrameNS > 0 ? 70 : 120, maxSide: maxSide, quality: quality, includeLuma: includeLuma) {
                 return hit
             }
         }
@@ -777,7 +786,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
             }
             old?.stopDetached()
             scheduleWarmStreamTimers()
-            if let hit = await started.latestSnapshot(minFrameNS: minFrameNS, waitMS: 220, maxSide: maxSide, quality: quality) {
+            if let hit = await started.latestSnapshot(minFrameNS: minFrameNS, waitMS: 220, maxSide: maxSide, quality: quality, includeLuma: includeLuma) {
                 return hit
             }
         }
@@ -950,6 +959,7 @@ private final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegat
         let sequence: UInt64
         let maxSide: Int
         let quality: Double
+        let includesLuma: Bool
         let snapshot: DisplaySnapshot
     }
 
@@ -1217,7 +1227,8 @@ private final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegat
         return (grid, state.1)
     }
 
-    func latestSnapshot(minFrameNS: UInt64, waitMS: Int, maxSide: Int, quality: Double) async -> DisplaySnapshot? {
+    func latestSnapshot(minFrameNS: UInt64, waitMS: Int, maxSide: Int, quality: Double,
+                        includeLuma: Bool = true) async -> DisplaySnapshot? {
         await waitForFreshness(minFrameNS: minFrameNS, waitMS: waitMS)
 
         let (pb, seq, confirmedNS, cached) = lock.withLock {
@@ -1225,7 +1236,9 @@ private final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegat
         }
         guard let pb else { return nil }
 
+        // A JPEG-only request can reuse a full snapshot, but never the reverse.
         if let cached,
+           !includeLuma || cached.includesLuma,
            cached.sequence == seq,
            cached.maxSide == maxSide,
            abs(cached.quality - quality) < 0.0001 {
@@ -1242,23 +1255,25 @@ private final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegat
             )
         }
 
-        guard let encoded = encode(pb, captureNS: confirmedNS, maxSide: maxSide, quality: quality) else {
+        guard let encoded = encode(pb, captureNS: confirmedNS, maxSide: maxSide, quality: quality, includeLuma: includeLuma) else {
             return nil
         }
         lock.withLock {
             if !stopped && freshness.frameSequence == seq {
-                cachedEncoded = CachedEncodedSnapshot(sequence: seq, maxSide: maxSide, quality: quality, snapshot: encoded)
+                cachedEncoded = CachedEncodedSnapshot(sequence: seq, maxSide: maxSide, quality: quality,
+                                                      includesLuma: includeLuma, snapshot: encoded)
             }
         }
         return encoded
     }
 
-    private func encode(_ pb: CVPixelBuffer, captureNS: UInt64, maxSide: Int, quality: Double) -> DisplaySnapshot? {
+    private func encode(_ pb: CVPixelBuffer, captureNS: UInt64, maxSide: Int, quality: Double,
+                        includeLuma: Bool) -> DisplaySnapshot? {
         guard let cgImage = FrameChangeDetector.copyOwnedCGImage(from: pb),
               let jpeg = FrameChangeDetector.encodeJPEG(cgImage: cgImage, maxSide: maxSide, quality: quality)
         else { return nil }
-        let luma32x18 = FrameChangeDetector.lumaGrid(from: pb, columns: 32, rows: 18) ?? []
-        let luma16x16 = FrameChangeDetector.lumaGrid(from: pb, columns: 16, rows: 16) ?? []
+        let luma32x18 = includeLuma ? (FrameChangeDetector.lumaGrid(from: pb, columns: 32, rows: 18) ?? []) : []
+        let luma16x16 = includeLuma ? (FrameChangeDetector.lumaGrid(from: pb, columns: 16, rows: 16) ?? []) : []
         return DisplaySnapshot(
             jpegData: jpeg,
             cgImage: cgImage,
