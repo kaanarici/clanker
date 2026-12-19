@@ -23,6 +23,8 @@ Tests must not use the network, move the real pointer, type, or capture the scre
 * **Actions** pass through `LiveSessionCoordinator`. Previews can change an overlay. Only a validated proposal can go to a driver. When adding an action, test Guide only, interrupted approvals, a changed target and a follow-up on a fresh observation.
 * **Presentation** lives in `ClankerUI`. Keep network state and action decisions out of SwiftUI views.
 
+For on-device English speech changes, also run `bench/fast_speech.sh` on a Mac with Samantha and speech recognition already authorized. It writes synthesized recordings to a temporary folder without opening the microphone. Pass that folder as the first argument on a second run to compare the same audio. All eight controls and at least 14 of 16 fast recordings must match word for word, ignoring punctuation and case. The Swift suite checks the request configuration without requiring permission.
+
 ## Reproduce a failure offline
 
 ```sh

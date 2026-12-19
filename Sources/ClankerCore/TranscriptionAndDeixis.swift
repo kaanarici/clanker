@@ -995,9 +995,9 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
     // On-device recognition can fuse a control name with the start of the next clause.
     // Hint the boundary, leaving both the requested action and the next clause to the speaker.
     private static let navigationContext: [String] = {
-        let objects = ["tab", "window", "page", "folder", "link", "file", "message", "browser",
-                       "document", "application", "app", "menu", "button", "field", "screen", "dialog",
-                       "sidebar", "desktop", "selection", "clipboard"]
+        // Favor items people step through, not app names or general dictation.
+        let objects = ["tab", "window", "page", "document", "message", "link", "field",
+                       "button", "item", "result", "section", "paragraph", "line", "word"]
         let transitions = ["next", "previous"].flatMap { direction in
             objects.map { "\(direction) \($0) and then" }
         }
@@ -1005,14 +1005,19 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
                               "go back", "go forward", "scroll down", "scroll up"]
     }()
 
-    private func beginRecognitionRequestLocked(anchorNS: UInt64) {
-        guard let rec = recognizer else { return }
+    static func recognitionRequest(for locale: Locale) -> SFSpeechAudioBufferRecognitionRequest {
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.requiresOnDeviceRecognition = true
         req.shouldReportPartialResults = true
-        if rec.locale.language.languageCode == .english {
+        if locale.language.languageCode == .english {
             req.contextualStrings = Self.navigationContext
         }
+        return req
+    }
+
+    private func beginRecognitionRequestLocked(anchorNS: UInt64) {
+        guard let rec = recognizer else { return }
+        let req = Self.recognitionRequest(for: rec.locale)
         turnCounter += 1
         let itemID = "apple-stt-\(turnCounter)"
         request = req
