@@ -17,6 +17,6 @@ The test changes one behavior at a time in temporary copies. Each broken copy mu
 
 ## Limits
 
-The demonstrator uses scripted results and sends keyboard equivalents to its own window. An inactive panel may treat Return, Escape and default buttons differently. Real key focus, VoiceOver output and interaction with a live sheet remain untested. The animation images are samples at selected times. They cannot establish display-rate smoothness.
+The demonstrator uses scripted results and sends keyboard equivalents to its own window. An inactive panel may treat Return, Escape and default buttons differently. Real key focus, VoiceOver output and interaction with a live sheet remain untested. The motion filenames give requested sample times. The filmstrips and log report actual capture start times using a monotonic clock. Encoding happens after the last sample. The light-mode sequence checks for working text in the otherwise empty strip next to the app name. The samples cannot establish display-rate smoothness.
 
 The colored placement tests inspect light-mode pixels. Both appearances have static captures. The edge scenes reuse a generic document sheet to stress different card lengths. A screen with no space beside the dialog still needs a different presentation before integration. The prototype uses standalone SwiftUI styles.

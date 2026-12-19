@@ -265,35 +265,52 @@ struct EdgeScene: View {
         pump(0.4)
         stage.png(out.appendingPathComponent("flow-\(tag)-1-still-open.png"))
         driver.send(.recheckRequested)
+        // Sample on a monotonic clock. PNG encoding between frames used to accumulate
+        // extra delay, while the strip still claimed the requested capture times.
+        let start = ProcessInfo.processInfo.systemUptime
         driver.answer(.dismissed)
-        // The pill takes over at ~600 ms; frames are captured mid-transition, not only at rest.
-        let times = [0.0, 0.3, 0.6, 0.64, 0.68, 0.72, 0.78, 0.9, 1.1]
+        let deadlines = [0, 300, 600, 640, 680, 720, 780, 900, 1100]
+        let samples = deadlines.map { target -> (Int, NSBitmapImageRep) in
+            let delay = start + Double(target) / 1000 - ProcessInfo.processInfo.systemUptime
+            if delay > 0 { pump(delay) }
+            let time = Int(((ProcessInfo.processInfo.systemUptime - start) * 1000).rounded())
+            return (time, stage.bitmap())
+        }
+        let times = samples.map(\.0)
+        print("\(tag) capture start times in ms: \(times)")
         var strip: [URL] = [], cardAlpha: [Int] = [], pillShown: [Bool] = []
-        for (i, t) in times.enumerated() {
-            pump(i == 0 ? 0.01 : t - times[i - 1])
-            let url = out.appendingPathComponent("flow-\(tag)-2-resume-\(String(format: "%04d", Int(t * 1000)))ms.png")
-            let rep = stage.bitmap()
+        for (target, (_, rep)) in zip(deadlines, samples) {
+            let url = out.appendingPathComponent("flow-\(tag)-2-resume-\(String(format: "%04d", target))ms.png")
             try? rep.representation(using: .png, properties: [:])?.write(to: url)
             strip.append(url)
             // A point on the card that the pill never covers: opaque while the card shows, clear after.
             var p = [Int](repeating: 0, count: 4)
             rep.getPixel(&p, atX: Int(360 * CGFloat(rep.pixelsWide) / 400), y: Int(60 * CGFloat(rep.pixelsWide) / 400))
             cardAlpha.append(p[3])
-            // The pill's accent dot: blue clearly above red once the pill is visible.
-            rep.getPixel(&p, atX: Int(140 * CGFloat(rep.pixelsWide) / 400), y: Int(40 * CGFloat(rep.pixelsWide) / 400))
-            pillShown.append(p[3] > 60 && p[2] - p[0] > 50)
+            // The pill's words occupy the blank strip to the right of the app name.
+            // A single dot sample missed visible text while the pill scaled into place.
+            let scale = rep.pixelsWide / 400
+            var ink = 0
+            for y in (34 * scale)..<(47 * scale) {
+                for x in (159 * scale)..<(260 * scale) {
+                    if let c = rep.colorAt(x: x, y: y), c.alphaComponent > 0.16,
+                       max(c.redComponent, c.greenComponent, c.blueComponent) < 0.8 { ink += 1 }
+                }
+            }
+            pillShown.append(ink >= 12 * scale * scale)
         }
-        print("\(tag) card alpha through the transition: \(cardAlpha), pill dot shown: \(pillShown.map { $0 ? 1 : 0 })")
+        print("\(tag) card alpha through the transition: \(cardAlpha), pill text shown: \(pillShown.map { $0 ? 1 : 0 })")
+        if pillShown.first != false || pillShown.last != true { problems.append("\(tag): working pill did not appear after the card") }
         if zip(cardAlpha, pillShown).contains(where: { $0 > 40 && $1 }) { problems.append("\(tag): card and pill visible together (overlapping text)") }
         if cardAlpha.first ?? 0 < 230 || cardAlpha.last ?? 255 > 25 { problems.append("\(tag): card did not go from shown to gone \(cardAlpha)") }
         if !cardAlpha.contains(where: { (40...215).contains($0) }) { problems.append("\(tag): no in-between frame, the card snaps away \(cardAlpha)") }
         let film = Stage(size: CGSize(width: 3 * 260 + 40, height: 3 * 140 + 40), dark: false)
         film.show(LazyVGrid(columns: Array(repeating: GridItem(.fixed(260), spacing: 10), count: 3), spacing: 10) {
-            ForEach(Array(zip(times, strip)), id: \.0) { t, url in
+            ForEach(Array(zip(times, strip)), id: \.1) { t, url in
                 VStack(spacing: 2) {
                     Image(nsImage: NSImage(contentsOf: url)!).resizable().scaledToFit()
                         .overlay(Rectangle().strokeBorder(.black.opacity(0.15)))
-                    Text("\(Int(t * 1000)) ms after verified dismissal").font(.caption2).foregroundStyle(.secondary)
+                    Text("\(t) ms after verified dismissal").font(.caption2).foregroundStyle(.secondary)
                 }
             }
         }.padding(10))
