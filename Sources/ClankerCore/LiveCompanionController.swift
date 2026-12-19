@@ -481,10 +481,7 @@ public final class LiveCompanionController: ObservableObject {
 
     func cancelAllInFlightTasks(preservingDialog: Bool = false) {
         if preservingDialog && waitingForDialog {
-            // Keep the original timeout, but invalidate any check using the old display layout.
-            dialogCheck?.cancel()
-            dialogCheck = nil
-            dialogBlock?.epoch = coordinator.stateEpoch
+            refreshDialogWaitAfterDisplayChange()
         } else {
             clearDialogWait()
         }

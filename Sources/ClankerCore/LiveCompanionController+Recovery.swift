@@ -112,6 +112,7 @@ extension LiveCompanionController {
     }
 
     func resetRecovery() {
+        priorDialogContext = nil
         clearDialogWait()
         reconnectTask?.cancel()
         reconnectTask = nil
@@ -136,6 +137,7 @@ extension LiveCompanionController {
         var note = "The connection dropped and came back, so earlier context is gone. "
             + "Actions you took before may already have taken effect: check this screenshot before repeating any."
         if let priorDialogContext {
+            self.priorDialogContext = nil
             note += "\nPrior request for context only: \(priorDialogContext)\nDo not resume it. Follow only the current task below."
         }
         resumeTask(text, note: note)
@@ -421,9 +423,16 @@ extension LiveCompanionController {
         checkDialogDismissal(block)
     }
 
+    func refreshDialogWaitAfterDisplayChange() {
+        dialogBlock?.epoch = coordinator.stateEpoch
+        // A layout change invalidates the query, not the person's dismissal.
+        if let block = dialogBlock, dialogCheck != nil { checkDialogDismissal(block) }
+    }
+
     private func checkDialogDismissal(_ block: DialogBlock) {
         dialogCheck?.cancel()
         dialogCheck = Task { @MainActor [weak self] in
+            defer { if !Task.isCancelled { self?.dialogCheck = nil } }
             // Mouse-down precedes the actual dismissal and AppKit's close animation.
             try? await Task.sleep(for: .milliseconds(150))
             while let self, !Task.isCancelled, self.userIdleSeconds() < self.takeoverQuietSeconds {

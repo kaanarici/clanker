@@ -18,6 +18,7 @@ extension LiveCompanionController {
             return
         }
         if waitForDialogIfBlocked() { return }
+        priorDialogContext = nil
         isSessionRunning = false
         taskLabel = "Done"
         if !isUserSpeaking {

@@ -2416,3 +2416,64 @@ final class LiveBehaviorTests: XCTestCase {
     }
 }
 
+
+extension LiveBehaviorTests {
+    @MainActor
+    func testPendingDismissalSurvivesDisplayChangeExactlyOnce() async throws {
+        let (ctrl, ws, sheet, closed) = try await blockedDialog()
+        let count = modelTurnCount(ws)
+        ctrl.systemWindowAt = { _ in sheet.info }
+        ctrl.dialogClick(at: CGPoint(x: 405, y: 355))
+        closed.set([sheet.id])
+        ctrl.handleDisplayReconfiguration()
+        ctrl.handleDisplayReconfiguration()
+        let resumed = await waitUntil { modelTurnCount(ws) > count }
+        XCTAssertTrue(resumed)
+        XCTAssertEqual(modelTurnCount(ws), count + 1)
+        XCTAssertFalse(ctrl.waitingForDialog)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testDisplayChangeDoesNotCreateADismissalOrOutliveStop() async throws {
+        let (ctrl, ws, sheet, closed) = try await blockedDialog()
+        let count = modelTurnCount(ws)
+        ctrl.handleDisplayReconfiguration()
+        XCTAssertNil(ctrl.dialogCheck)
+        ctrl.systemWindowAt = { _ in sheet.info }
+        ctrl.dialogClick(at: CGPoint(x: 405, y: 355))
+        closed.set([sheet.id])
+        ctrl.handleDisplayReconfiguration()
+        let pending = ctrl.dialogCheck
+        ctrl.triggerPhysicalTakeover(reason: .stopButton)
+        await pending?.value
+        XCTAssertEqual(modelTurnCount(ws), count)
+        XCTAssertFalse(ctrl.waitingForDialog)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testPriorDialogContextIsConsumedOnceAndClearedOnStop() async throws {
+        let (ctrl, ws, _, _) = try await blockedDialog()
+        let count = modelTurnCount(ws)
+        ctrl.submitOrSteerPrompt("Only the favorites")
+        let sent = await waitUntil { modelTurnCount(ws) > count }
+        XCTAssertTrue(sent)
+        ctrl.networkPathChanged(online: false)
+        let before = modelTurnCount(ws)
+        ctrl.networkPathChanged(online: true)
+        let resumed = await waitUntil(3) {
+            if ws.connectCount >= 2 && modelTurnCount(ws) == before {
+                ws.pushIncomingJSON(["type": "response.created", "response": ["id": "warm"]])
+            }
+            return ctrl.issue == nil && modelTurnCount(ws) > before
+        }
+        XCTAssertTrue(resumed)
+        XCTAssertTrue(sentTexts(ws).last?.contains("Prior request for context only") == true)
+        XCTAssertNil(ctrl.priorDialogContext)
+        ctrl.priorDialogContext = "Previous task"
+        ctrl.triggerPhysicalTakeover(reason: .stopButton)
+        XCTAssertNil(ctrl.priorDialogContext)
+        await ctrl.stopLiveSession()
+    }
+}
