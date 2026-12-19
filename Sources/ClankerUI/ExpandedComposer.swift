@@ -11,6 +11,9 @@ final class ExpandedComposerModel: ObservableObject {
     @Published private(set) var mention: MentionQuery?
     @Published private(set) var anchor: CGRect = .zero
     @Published var highlighted = 0
+    /// The lines part-scrolled past the editor's top and bottom edges: how much of each shows, and what share of it.
+    struct Cut: Equatable { var top: CGFloat = 0, topShare: CGFloat = 0, bottom: CGFloat = 0, bottomShare: CGFloat = 0 }
+    @Published var cut = Cut()
     weak var textView: ComposerTextView?
     var onSend: () -> Void = {}
     var onCollapse: () -> Void = {}
@@ -248,6 +251,29 @@ struct MarkdownEditor: NSViewRepresentable {
         @objc func layoutChanged() {
             updateExclusion()
             refreshMention()
+            updateCutLines()
+        }
+
+        /// Only a line part-scrolled past an edge fades, the more the less of it shows; whole lines, and so the caret's, stay clear.
+        func updateCutLines() {
+            guard let tv = textView, let lm = tv.layoutManager, let container = tv.textContainer,
+                  let visible = tv.enclosingScrollView?.contentView.bounds else { return }
+            func line(at y: CGFloat) -> CGRect? {
+                let point = CGPoint(x: 0, y: y - tv.textContainerOrigin.y)
+                guard lm.numberOfGlyphs > 0, point.y >= 0, point.y < lm.usedRect(for: container).maxY else { return nil }
+                return lm.lineFragmentRect(forGlyphAt: lm.glyphIndex(for: point, in: container), effectiveRange: nil)
+                    .offsetBy(dx: 0, dy: tv.textContainerOrigin.y)
+            }
+            var cut = ExpandedComposerModel.Cut()
+            if let l = line(at: visible.minY + 0.5), l.minY < visible.minY - 0.5 {
+                cut.top = l.maxY - visible.minY
+                cut.topShare = cut.top / l.height
+            }
+            if let l = line(at: visible.maxY - 0.5), l.maxY > visible.maxY + 0.5 {
+                cut.bottom = visible.maxY - l.minY
+                cut.bottomShare = cut.bottom / l.height
+            }
+            if parent.model.cut != cut { parent.model.cut = cut }
         }
 
         func updateExclusion() {
@@ -346,10 +372,24 @@ struct MentionPopover: View {
     private var grouped: Bool { query.isEmpty }
     private var results: [MentionApp] { model.results }
 
-    static func height(results: [MentionApp], grouped: Bool) -> CGFloat {
-        guard !results.isEmpty else { return 44 + 2 * padding }
+    static func height(results: [MentionApp], grouped: Bool, maxHeight: CGFloat = .infinity) -> CGFloat {
+        guard !results.isEmpty else { return min(maxHeight, 44 + 2 * padding) }
+        return listHeight(results: results, grouped: grouped, room: maxHeight - footerHeight - 2 * padding) + footerHeight + 2 * padding
+    }
+
+    /// The list's height in `room`: all of it if it fits, else cut through the middle of a row, never through a heading.
+    static func listHeight(results: [MentionApp], grouped: Bool, room: CGFloat) -> CGFloat {
         let headers = grouped ? CGFloat(Set(results.map(\.isRunning)).count) * headerHeight : 0
-        return min(maxListHeight, CGFloat(results.count) * rowHeight + headers) + footerHeight + 2 * padding
+        let full = CGFloat(results.count) * rowHeight + headers, cap = min(maxListHeight, room)
+        guard full > cap else { return full }
+        let cuts = results.indices.map { rowTop($0, in: results, grouped: grouped) + rowHeight / 2 }
+        return cuts.last { $0 <= cap } ?? max(rowHeight, cap)
+    }
+
+    /// Row `i`'s top within the list: rows above it plus the group headings up to it.
+    static func rowTop(_ i: Int, in results: [MentionApp], grouped: Bool) -> CGFloat {
+        let headings = grouped ? (0...i).filter { $0 == 0 || results[$0 - 1].isRunning != results[$0].isRunning }.count : 0
+        return CGFloat(i) * rowHeight + CGFloat(headings) * headerHeight
     }
 
     var body: some View {
@@ -365,7 +405,7 @@ struct MentionPopover: View {
             }
         }
         .padding(Self.padding)
-        .frame(width: Self.width, height: min(maxHeight, Self.height(results: results, grouped: grouped)), alignment: .top)
+        .frame(width: Self.width, height: Self.height(results: results, grouped: grouped, maxHeight: maxHeight), alignment: .top)
         .liveGlass(RoundedRectangle(cornerRadius: Self.rowRadius + Self.padding, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Apps")
@@ -382,16 +422,10 @@ struct MentionPopover: View {
     /// Rows run out under a soft edge wherever the list continues; the highlighted row is kept clear of it.
     private static let fade: CGFloat = 14
 
-    /// The highlighted row's top within the list: rows above it plus the group headings before it.
-    private func rowTop(_ i: Int) -> CGFloat {
-        let headings = grouped ? (0...i).filter { $0 == 0 || results[$0 - 1].isRunning != results[$0].isRunning }.count : 0
-        return CGFloat(i) * Self.rowHeight + CGFloat(headings) * Self.headerHeight
-    }
-
     /// Scrolls just enough to show row `i` whole, clear of the faded edges (its heading too, at the top).
     private func reveal(_ i: Int, animated: Bool) {
         guard results.indices.contains(i), scroll.visible > 0 else { return }
-        let top = rowTop(i), bottom = top + Self.rowHeight
+        let top = Self.rowTop(i, in: results, grouped: grouped), bottom = top + Self.rowHeight
         let firstOfGroup = grouped && (i == 0 || results[i - 1].isRunning != results[i].isRunning)
         let wantTop = (firstOfGroup ? top - Self.headerHeight : top) - (i == 0 ? 0 : Self.fade)
         let wantBottom = bottom + (i == results.count - 1 ? 0 : Self.fade)
@@ -432,7 +466,7 @@ struct MentionPopover: View {
                                                         below: scroll.offset + scroll.visible < scroll.content - 0.5),
                                         height: Self.fade)
             }
-            .frame(maxHeight: max(Self.rowHeight, min(Self.maxListHeight, maxHeight - Self.footerHeight - 2 * Self.padding)))
+            .frame(height: Self.listHeight(results: results, grouped: grouped, room: maxHeight - Self.footerHeight - 2 * Self.padding))
             .onChange(of: model.highlighted) { _, i in reveal(i, animated: !reduceMotion) }
         }
     }
@@ -533,7 +567,14 @@ public struct ExpandedComposerView: View {
                 }
                 // Text scrolled up under the collapse button fades out instead of showing through it.
                 .mask {
-                    Rectangle().overlay(alignment: .topTrailing) {
+                    VStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black.opacity(model.cut.topShare)], startPoint: .top, endPoint: .bottom)
+                            .frame(height: model.cut.top)
+                        Color.black
+                        LinearGradient(colors: [.black.opacity(model.cut.bottomShare), .clear], startPoint: .top, endPoint: .bottom)
+                            .frame(height: model.cut.bottom)
+                    }
+                    .overlay(alignment: .topTrailing) {
                         Circle().frame(width: Self.control + 8, height: Self.control + 8).blur(radius: 4)
                             .offset(x: 4, y: Self.inset - Self.textTop - 4)
                             .blendMode(.destinationOut)
@@ -574,7 +615,7 @@ public struct ExpandedComposerView: View {
                 let roomBelow = geo.size.height - (a.maxY + 6)
                 let roomAbove = a.minY - 6 - top
                 let below = roomBelow >= h || roomBelow >= roomAbove
-                let fit = max(0, min(h, below ? roomBelow : roomAbove))
+                let fit = MentionPopover.height(results: model.results, grouped: grouped, maxHeight: max(0, below ? roomBelow : roomAbove))
                 let y = below ? a.maxY + 6 : a.minY - 6 - fit
                 // Clear of the collapse control in the top-right corner.
                 let right = geo.size.width - MentionPopover.width - (y < Self.control + top ? Self.control + 12 : 0)
