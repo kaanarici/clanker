@@ -170,6 +170,8 @@ public struct ActionReviewCardView: View {
     public let review: ActionReviewRequest
     public var onApprove: () -> Void
     public var onCancel: () -> Void
+    /// The person scrolled or paged the long list themselves; never layout, redraw or hover.
+    public var onScroll: (() -> Void)?
     @State private var expanded: Bool
     @Environment(\.liveStaticRender) private var isStatic
 
@@ -178,8 +180,9 @@ public struct ActionReviewCardView: View {
     public enum InitialDetail: Sendable { case compact, fullWhenClipped }
 
     public init(review: ActionReviewRequest, expanded: Bool = false, initialDetail: InitialDetail = .compact,
-                onApprove: @escaping () -> Void, onCancel: @escaping () -> Void) {
+                onApprove: @escaping () -> Void, onCancel: @escaping () -> Void, onScroll: (() -> Void)? = nil) {
         self.review = review
+        self.onScroll = onScroll
         self._expanded = State(initialValue: expanded)
         self.onApprove = onApprove
         self.onCancel = onCancel
@@ -320,7 +323,7 @@ public struct ActionReviewCardView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             // Image renders can't draw AppKit views.
                             if isStatic { ScrollView { fullText(split.text) }.frame(height: cap) }
-                            else { ScrollingText(text: split.text).frame(height: cap) }
+                            else { ScrollingText(text: split.text, onScroll: onScroll).frame(height: cap) }
                             if let pinned = split.pinned { fullText(pinned) }
                         }
                     }
@@ -361,9 +364,25 @@ public struct ActionReviewCardView: View {
 /// track that pages on click, so the whole list is reachable by mouse with or without a wheel.
 struct ScrollingText: NSViewRepresentable {
     let text: String
+    var onScroll: (() -> Void)?
+
+    /// Reports only input the person gave: one call per wheel or trackpad gesture (momentum excluded) and one per
+    /// click or drag on the scroller. Programmatic scrolling, layout and hover never reach these overrides.
+    final class UserScrollView: NSScrollView {
+        var onScroll: (() -> Void)?
+        override func scrollWheel(with event: NSEvent) {
+            super.scrollWheel(with: event)
+            if event.phase == .began || event.phase.isEmpty && event.momentumPhase.isEmpty { onScroll?() }
+        }
+    }
 
     final class QuietScroller: NSScroller {
+        var onScroll: (() -> Void)?
         override class var isCompatibleWithOverlayScrollers: Bool { false }
+        override func mouseDown(with event: NSEvent) {
+            super.mouseDown(with: event)
+            onScroll?()
+        }
         override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {
             NSColor.quaternaryLabelColor.setFill()
             NSBezierPath(roundedRect: slotRect.insetBy(dx: 4, dy: 2), xRadius: 3.5, yRadius: 3.5).fill()
@@ -371,12 +390,16 @@ struct ScrollingText: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
+        // AppKit's own text setup, moved into a scroll view that can tell the person's input from layout.
+        let stock = NSTextView.scrollableTextView()
+        let scroll = UserScrollView(frame: stock.frame)
+        scroll.hasVerticalScroller = true
+        let view = stock.documentView as! NSTextView
+        scroll.documentView = view
         scroll.verticalScroller = QuietScroller()
         scroll.scrollerStyle = .legacy
         scroll.autohidesScrollers = false
         scroll.drawsBackground = false
-        let view = scroll.documentView as! NSTextView
         view.isEditable = false
         view.drawsBackground = false
         view.textContainerInset = .zero
@@ -390,6 +413,8 @@ struct ScrollingText: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         let view = scroll.documentView as! NSTextView
         if view.string != text { view.string = text }
+        (scroll as? UserScrollView)?.onScroll = onScroll
+        (scroll.verticalScroller as? QuietScroller)?.onScroll = onScroll
     }
 }
 

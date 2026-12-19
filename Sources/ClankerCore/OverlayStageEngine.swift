@@ -14,7 +14,7 @@ public struct ConfirmPromptState: Equatable, Identifiable, Sendable {
     public let anchorCG: CGPoint
     public let text: String
     public let createdAtSec: Double
-    public let durationSec: Double
+    public fileprivate(set) var durationSec: Double
     public var outcome: Outcome
     public var resolvedAtSec: Double?
     /// Optional target button rect in CG desktop coordinates for the recessed pressed-well frame.
@@ -156,6 +156,16 @@ public final class OverlayStageEngine: @unchecked Sendable {
                                            durationSec: max(0.2, Double(durationMS) / 1000), outcome: .waiting,
                                            resolvedAtSec: nil, targetRectCG: targetRectCG,
                                            ownerID: ownerID, accentColor: accentColor))
+    }
+
+    /// Scroll gestures share the same deadline as drawing, expiry and every approval route.
+    /// A reader gets another 30 seconds from the last gesture, at most three minutes in all.
+    func extendReviewForReading(id: String, nowSec: Double = LiveClock.monotonicSeconds()) {
+        lock.lock(); defer { lock.unlock() }
+        guard let i = confirms.lastIndex(where: { $0.id == id && $0.usesComposerCard && $0.outcome == .waiting }),
+              nowSec < confirms[i].createdAtSec + confirms[i].durationSec else { return }
+        let elapsed = nowSec - confirms[i].createdAtSec
+        confirms[i].durationSec = max(confirms[i].durationSec, min(180, elapsed + 30))
     }
 
     /// Approve (click or Tab) or cancel (Stop, Esc) a waiting prompt. Returns the outcome, or nil if none waits.

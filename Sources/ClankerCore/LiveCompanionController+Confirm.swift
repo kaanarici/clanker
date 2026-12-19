@@ -64,6 +64,13 @@ extension LiveCompanionController {
         return true
     }
 
+    /// Only the visible decision being read can extend its deadline.
+    public func notePendingReviewScrolled(expected review: ActionReviewRequest) {
+        guard pendingReview == review, coordinator.pendingReview == review,
+              activeConfirm?.id == review.commandID else { return }
+        overlayEngine.extendReviewForReading(id: review.commandID)
+    }
+
     /// Shows a confirmation well/pill and waits for it. Only `.approved` lets the action proceed; timeout cancels.
     internal func awaitOverlayConfirm(
         id: String,
@@ -92,11 +99,14 @@ extension LiveCompanionController {
             else { voiceReviewCount?.tool += 1 }
         }
         activeConfirm = (id: id, anchorCG: anchorCG, label: label)
+        // The tool sends prose, not a reliable item count. Budget about 20 characters per
+        // second for an action review. The caller's duration stays the floor for short labels.
+        let readingMS = usesComposerCard ? label.prefix(600).count * 50 : 0
         overlayEngine.presentConfirm(
             id: id,
             anchorCG: anchorCG,
             text: label,
-            durationMS: max(200, min(30_000, durationMS)),
+            durationMS: min(30_000, max(200, durationMS, readingMS)),
             hasTarget: hasTarget, usesComposerCard: usesComposerCard,
             targetRectCG: targetRectCG,
             ownerID: ownerID,

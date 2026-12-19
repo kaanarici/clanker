@@ -205,7 +205,8 @@ public struct ComposerDockView: View {
                     review: review,
                     initialDetail: .fullWhenClipped,
                     onApprove: { controller.approvePendingReview(expected: review) },
-                    onCancel: { controller.denyPendingReview(expected: review) }
+                    onCancel: { controller.denyPendingReview(expected: review) },
+                    onScroll: { controller.notePendingReviewScrolled(expected: review) }
                 )
                 .id(review.id)
                 .padding(.top, 8)
