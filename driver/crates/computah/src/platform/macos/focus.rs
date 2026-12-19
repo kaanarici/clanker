@@ -645,6 +645,8 @@ impl BackgroundFocusScope {
             .spawn(move || {
                 while !stop_bg.load(Ordering::Acquire) && !shared_bg.user_took_over.load(Ordering::Acquire) {
                     if target_jumped_above_user_l0(user_pid, target_pid, wid)
+                        && !shared_bg.user_took_over.load(Ordering::Acquire)
+                        && may_restore_focus(user_pid, target_pid)
                         && let Some(raise) = cf_string("AXRaise")
                     {
                         // SAFETY: `user_win` and `raise` are live owned CF objects.
@@ -769,7 +771,11 @@ fn release_target_key_focus(target_pid: u32) {
 /// any layer-0 window of `target_pid` rose above `user_pid`'s topmost layer-0 window during a
 /// background mutation (e.g. dismissing a floating panel or sheet), restore `user_pid`'s focus.
 pub(super) fn restore_user_z_order_if_jumped(user_pid: u32, target_pid: u32, target_window_id: u64) {
-    let stole_frontmost = frontmost_application_pid() == Some(target_pid);
+    let front = frontmost_application_pid();
+    if front != Some(user_pid) && front != Some(target_pid) {
+        return;
+    }
+    let stole_frontmost = front == Some(target_pid);
     if (stole_frontmost || target_jumped_above_user_l0(user_pid, target_pid, target_window_id))
         && let Ok(user_i32) = i32::try_from(user_pid)
     {
@@ -778,6 +784,9 @@ pub(super) fn restore_user_z_order_if_jumped(user_pid: u32, target_pid: u32, tar
             // SAFETY: `app_el` is a live AXUIElementRef.
             unsafe {
                 let _ = AXUIElementSetMessagingTimeout(app_el.as_ptr(), Z_ORDER_AX_TIMEOUT_SECS);
+            }
+            if !may_restore_focus(user_pid, target_pid) {
+                return;
             }
             if let Some(attr) = cf_string("AXFrontmost") {
                 // SAFETY: `app_el`, `attr`, and `kCFBooleanTrue` are live CF objects.
@@ -788,12 +797,20 @@ pub(super) fn restore_user_z_order_if_jumped(user_pid: u32, target_pid: u32, tar
             // AXFrontmost reports success but does nothing for an app with no windows (Finder on
             // the desktop) or under macOS 14+ Cooperative Activation; fall back promptly to AppKit
             // activation without blocking `leave_foreground` for 150 ms.
-            if stole_frontmost && !frontmost_within(user_pid, Duration::from_millis(15)) {
-                super::verify::activate_running_application(user_i32, 0);
+            if stole_frontmost {
+                match wait_for_user_frontmost(user_pid, target_pid, Duration::from_millis(15)) {
+                    FrontmostWait::ThirdApp => return,
+                    FrontmostWait::UserFront => {}
+                    FrontmostWait::TimedOut if may_restore_focus(user_pid, target_pid) => {
+                        super::verify::activate_running_application(user_i32, 0);
+                    }
+                    FrontmostWait::TimedOut => return,
+                }
             }
             let user_win = copy_ax_element(app_el.as_ptr(), "AXFocusedWindow")
                 .or_else(|| copy_ax_element(app_el.as_ptr(), "AXMainWindow"));
             if let Some(win) = user_win
+                && may_restore_focus(user_pid, target_pid)
                 && let Some(raise) = cf_string("AXRaise")
             {
                 // SAFETY: `win` and `raise` are live CF objects.
@@ -806,14 +823,27 @@ pub(super) fn restore_user_z_order_if_jumped(user_pid: u32, target_pid: u32, tar
     }
 }
 
-fn frontmost_within(pid: u32, wait: Duration) -> bool {
+fn may_restore_focus(user_pid: u32, target_pid: u32) -> bool {
+    matches!(frontmost_application_pid(), Some(pid) if pid == user_pid || pid == target_pid)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrontmostWait {
+    UserFront,
+    ThirdApp,
+    TimedOut,
+}
+
+fn wait_for_user_frontmost(user_pid: u32, target_pid: u32, wait: Duration) -> FrontmostWait {
     let deadline = Instant::now() + wait;
     loop {
-        if frontmost_application_pid() == Some(pid) {
-            return true;
+        match frontmost_application_pid() {
+            Some(front) if front == user_pid => return FrontmostWait::UserFront,
+            Some(front) if front != target_pid => return FrontmostWait::ThirdApp,
+            _ => {}
         }
         if Instant::now() >= deadline {
-            return false;
+            return FrontmostWait::TimedOut;
         }
         std::thread::sleep(Duration::from_millis(15));
     }
