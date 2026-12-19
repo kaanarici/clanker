@@ -1,15 +1,22 @@
-# Blocking-dialog intervention prototype (v0.2)
+# Dialog handoff
 
-Standalone SwiftUI card shown when another app's dialog blocks Clanker, plus its pure state model.
-No provider, driver or input effects: the model only returns requests (`verifyDismissal`, `resumeTask`, `stopTask`, `cancelVerification`) for an integrator.
+This standalone macOS prototype shows which dialog needs attention, lets the person check again or stop, and returns to a working pill after a verified dismissal. It has no provider or driver connection. Neither button operates the other app.
 
-- `Sources/DialogInterventionModel.swift` — state model and `InterventionPlacement` (card beside the dialog, inside the visible screen).
-- `Sources/DialogInterventionView.swift` — card, working pill, stopped pill.
-- `Tests/main.swift` — 41 model checks.
-- `Demo/main.swift` — hidden demonstrator: own borderless window below the desktop and off screen, scripted verifier, Return/Escape, PNG frames.
-- `verify.zsh` — fresh build, tests, three mutations that must fail the tests, demonstrator. Isolated HOME.
-- `frames/` — output of the last verify run.
+## Verification
 
-Rules the model enforces: Check again only asks for verification; only a `.dismissed` result for the current ticket resumes. Still-open and inconclusive results go back to the card with a note. After Stop, every late result, block or settle for that task is ignored; a new task epoch is needed.
+Run `zsh verify.zsh` on macOS with the Swift toolchain. The script builds in a temporary directory, runs the model tests, exercises an offscreen AppKit window, and prints the path to the captured PNGs. A fresh run must produce all required frames. No screen contents from other apps are used.
 
-Limitations: frames come from `cacheDisplay`, so mid-animation frames are not captured (transition motion itself is unverified on screen). The default button renders grey because the hidden window is inactive; an overlay panel that never becomes key would also lose Return/Escape. VoiceOver announcements are wired but not heard. Not integrated with ClankerUI tokens or Liquid Glass.
+The test changes one behavior at a time in temporary copies. Each broken copy must fail for the expected reason. A crash or unrelated test failure cannot pass the check. The render tests cover placement, pill edges and motion with and without Reduce Motion. The fixed-height example deliberately shows an overlap. The other bottom-edge examples must stay clear.
+
+## Connecting a verifier
+
+- Start each task with an increasing epoch, the number that identifies that task.
+- Send `dialogBlocked` once when a window first blocks work. A replacement is a new block, even if the title and instructions are identical. Periodic observations of the same open window belong to the verifier. Reposting the block would cancel its pending check.
+- Keep a dismissal check tied to both the dialog and its parent window. Check again only requests verification. Only a current ticket with a confirmed dismissal can resume work. If a new block supersedes the check, discard the old result. Stop cancels any pending check and prevents subsequent results for the stopped task from resuming it.
+- Measure the current card with `DialogInterventionView.cardSize(for:icon:)` before positioning it. Remeasure after a change to the dialog or the available screen. The placement helper assumes top-left coordinates and reserves space for the tallest card state.
+
+## Limits
+
+The demonstrator uses scripted results and sends keyboard equivalents to its own window. An inactive panel may treat Return, Escape and default buttons differently. Real key focus, VoiceOver output and interaction with a live sheet remain untested. The animation images are samples at selected times. They cannot establish display-rate smoothness.
+
+The colored placement tests inspect light-mode pixels. Both appearances have static captures. The edge scenes reuse a generic document sheet to stress different card lengths. A screen with no space beside the dialog still needs a different presentation before integration. The prototype uses standalone SwiftUI styles.

@@ -21,10 +21,45 @@ final class Stage {
         window.orderFrontRegardless()
         pump(0.35)
     }
-    func png(_ url: URL) {
-        guard let view = window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+    func bitmap() -> NSBitmapImageRep {
+        let view = window.contentView!
+        let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
         view.cacheDisplay(in: view.bounds, to: rep)
-        try? rep.representation(using: .png, properties: [:])?.write(to: url)
+        return rep
+    }
+    func png(_ url: URL) {
+        try? bitmap().representation(using: .png, properties: [:])?.write(to: url)
+    }
+}
+
+/// Reads rendered pixels only; knows nothing about layout. Points are converted at the bitmap's scale.
+struct Pixels {
+    let rep: NSBitmapImageRep
+    let scale: CGFloat
+    init(_ rep: NSBitmapImageRep, points: CGFloat) {
+        self.rep = rep.converting(to: .deviceRGB, renderingIntent: .default)!
+        scale = CGFloat(rep.pixelsWide) / points
+    }
+    func rgb(_ x: Int, _ y: Int) -> (Int, Int, Int) {
+        var p = [Int](repeating: 0, count: 4)
+        rep.getPixel(&p, atX: x, y: y)
+        return (p[0], p[1], p[2])
+    }
+    /// Probe colours: pure blue backdrop (a shadow only darkens it) and pure red dialog.
+    func isBackdrop(_ x: Int, _ y: Int) -> Bool { let (r, g, b) = rgb(x, y); return r < 70 && g < 70 && b > 150 }
+    func isDialog(_ x: Int, _ y: Int) -> Bool { let (r, g, b) = rgb(x, y); return r > 150 && g < 70 && b < 70 }
+    /// Pixels in `rect` (points) that are neither backdrop nor dialog: the card or pill as drawn.
+    func foreign(in rect: CGRect) -> (count: Int, box: CGRect?) {
+        var count = 0, minX = Int.max, minY = Int.max, maxX = -1, maxY = -1
+        let r = CGRect(x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale, height: rect.height * scale).integral
+        for y in max(0, Int(r.minY))..<min(rep.pixelsHigh, Int(r.maxY)) {
+            for x in max(0, Int(r.minX))..<min(rep.pixelsWide, Int(r.maxX)) where !isBackdrop(x, y) && !isDialog(x, y) {
+                count += 1; minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+            }
+        }
+        guard count > 0 else { return (0, nil) }
+        return (count, CGRect(x: CGFloat(minX) / scale, y: CGFloat(minY) / scale,
+                              width: CGFloat(maxX - minX + 1) / scale, height: CGFloat(maxY - minY + 1) / scale))
     }
 }
 
@@ -76,10 +111,25 @@ struct EdgeScene: View {
     let screen: CGSize
     let dialog: CGRect
     let phase: InterventionPhase
+    let card: CGRect
+    /// Flat probe colours so the rendered card can be found from pixels alone.
+    var probe = false
     var body: some View {
-        let card = InterventionPlacement.frame(for: CGSize(width: 340, height: 126), avoiding: dialog,
-                                               in: CGRect(origin: .zero, size: screen))
         ZStack(alignment: .topLeading) {
+            if probe {
+                Color(red: 0, green: 0, blue: 1)
+                Color(red: 1, green: 0, blue: 0).frame(width: dialog.width, height: dialog.height).offset(x: dialog.minX, y: dialog.minY)
+            } else {
+                realistic
+            }
+            DialogInterventionView(phase: phase, onRecheck: {}, onStop: {})
+                .frame(width: card.width, alignment: .leading)
+                .offset(x: card.minX, y: card.minY)
+        }
+        .frame(width: screen.width, height: screen.height)
+    }
+
+    @ViewBuilder private var realistic: some View {
             LinearGradient(colors: [Color(red: 0.16, green: 0.30, blue: 0.42), Color(red: 0.42, green: 0.58, blue: 0.62)],
                            startPoint: .top, endPoint: .bottom)
             RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .textBackgroundColor))
@@ -95,12 +145,32 @@ struct EdgeScene: View {
             .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .windowBackgroundColor))
                 .shadow(radius: 10, y: 4))
             .offset(x: dialog.minX, y: dialog.minY)
-            DialogInterventionView(phase: phase, onRecheck: {}, onStop: {})
-                .frame(width: card.width, alignment: .leading)
-                .offset(x: card.minX, y: card.minY)
-        }
-        .frame(width: screen.width, height: screen.height)
     }
+}
+
+/// Places the card for `dialog` at `size`, renders it, and checks the drawn pixels: nothing of the card
+/// inside the dialog, the whole card inside the screen margin, and drawn height equal to the placed height.
+@MainActor func edgeProblems(_ name: String, stage: Stage, screen: CGSize, dialog rect: CGRect,
+                             blocking: BlockingDialog, size: CGSize, out: URL) -> [String] {
+    let visible = CGRect(origin: .zero, size: screen)
+    let card = InterventionPlacement.frame(for: size, avoiding: rect, in: visible)
+    stage.show(EdgeScene(screen: screen, dialog: rect, phase: .blocked(blocking, note: nil), card: card))
+    stage.png(out.appendingPathComponent("edge-\(name).png"))
+    var problems: [String] = []
+    for phase in [InterventionPhase.blocked(blocking, note: .stillOpen), .checking(blocking), .resuming(blocking)] {
+        stage.show(EdgeScene(screen: screen, dialog: rect, phase: phase, card: card, probe: true))
+        let px = Pixels(stage.bitmap(), points: screen.width)
+        let tag = "edge \(name) \(String(describing: phase).prefix(while: { $0 != "(" }))"
+        let covered = px.foreign(in: rect.insetBy(dx: 1, dy: 1)).count
+        if covered > 0 { problems.append("\(tag): \(covered) card pixels drawn over the dialog") }
+        guard let drawn = px.foreign(in: visible).box else { problems.append("\(tag): card not drawn"); continue }
+        if !visible.insetBy(dx: 11, dy: 11).contains(drawn) { problems.append("\(tag): drawn card \(drawn) leaves the screen margin") }
+        if drawn.height > card.height + 1.5 { problems.append("\(tag): drawn height \(drawn.height) exceeds placed height \(card.height)") }
+        if case .blocked = phase, abs(drawn.height - card.height) > 1.5 {
+            problems.append("\(tag): drawn height \(drawn.height) differs from measured \(card.height)")
+        }
+    }
+    return problems
 }
 
 @MainActor func run(out: URL) -> Int32 {
@@ -129,20 +199,50 @@ struct EdgeScene: View {
         }
     }
 
-    // Screen edges: placement beside a sheet near each edge, on a small 900x560 mock screen.
+    // Screen edges: placement beside a sheet near each edge, on a small 900x560 mock screen,
+    // sized by the card's measured layout and checked from the rendered pixels.
     let screen = CGSize(width: 900, height: 560)
-    let edges: [(String, CGRect)] = [
-        ("centre", CGRect(x: 250, y: 120, width: 400, height: 150)),
-        ("bottom", CGRect(x: 250, y: 395, width: 400, height: 150)),
-        ("top-left", CGRect(x: 0, y: 0, width: 380, height: 150)),
-        ("right", CGRect(x: 560, y: 200, width: 340, height: 150)),
+    let bottom = CGRect(x: 250, y: 395, width: 400, height: 150)
+    let edges: [(String, CGRect, BlockingDialog)] = [
+        ("centre", CGRect(x: 250, y: 120, width: 400, height: 150), d),
+        ("bottom", bottom, d),
+        ("top-left", CGRect(x: 0, y: 0, width: 380, height: 150), d),
+        ("right", CGRect(x: 560, y: 200, width: 340, height: 150), d),
+        ("bottom-long", bottom, long),
+        ("top-left-long", CGRect(x: 0, y: 0, width: 380, height: 150), long),
     ]
     let edgeStage = Stage(size: screen, dark: false)
-    for (name, rect) in edges {
-        edgeStage.show(EdgeScene(screen: screen, dialog: rect, phase: .blocked(d, note: nil)))
-        edgeStage.png(out.appendingPathComponent("edge-\(name).png"))
-        let card = InterventionPlacement.frame(for: CGSize(width: 340, height: 126), avoiding: rect, in: CGRect(origin: .zero, size: screen))
-        if card.intersects(rect) { problems.append("edge \(name): card covers dialog") }
+    for (name, rect, blocking) in edges {
+        let size = DialogInterventionView.cardSize(for: blocking)
+        print("edge \(name): measured card \(Int(size.width))x\(Int(size.height))")
+        problems += edgeProblems(name, stage: edgeStage, screen: screen, dialog: rect, blocking: blocking, size: size, out: out)
+    }
+    // The old fixed 340x126 guess must be caught by the same pixel check (it overlapped a bottom dialog).
+    let before = edgeProblems("bottom-long-fixed-126", stage: edgeStage, screen: screen, dialog: bottom, blocking: long,
+                              size: CGSize(width: 340, height: 126), out: out)
+    if before.isEmpty { problems.append("pixel check missed the fixed-size overlap") }
+    print("fixed-size control (expected to fail): \(before.first ?? "no problem found")")
+
+    // Pills, read from alpha alone (the hosting view is transparent): one drawn run across the middle
+    // row, and each rounded end grows column by column, so no stray flat segment or sliver stands off it.
+    let pillStage = Stage(size: CGSize(width: 400, height: 80), dark: false)
+    for (name, phase) in [("long", InterventionPhase.working(appName: long.appName)), ("short", .working(appName: "TextEdit")), ("stopped", .stopped)] {
+        pillStage.show(DialogInterventionView(phase: phase, onRecheck: {}, onStop: {}))
+        let rep = pillStage.bitmap(), scale = CGFloat(rep.pixelsWide) / 400
+        func solid(_ x: Int, _ y: Int) -> Bool { var p = [Int](repeating: 0, count: 4); rep.getPixel(&p, atX: x, y: y); return p[3] > 25 }
+        let rows = (0..<rep.pixelsWide).map { x in (0..<rep.pixelsHigh).filter { solid(x, $0) }.count }
+        let cols = rows.indices.filter { rows[$0] > 0 }
+        guard let left = cols.first, let right = cols.last else { problems.append("pill \(name): not drawn"); continue }
+        let mid = rep.pixelsHigh / 2
+        var runs = 0, inRun = false
+        for x in 0..<rep.pixelsWide { let s = solid(x, mid); if s && !inRun { runs += 1 }; inRun = s }
+        let ends = (Array(rows[left..<left + 6]), Array(rows[right - 5...right].reversed()))
+        let flat = zip(ends.0, ends.0.dropFirst()).contains { $0 > $1 } || zip(ends.1, ends.1.dropFirst()).contains { $0 > $1 }
+        let width = CGFloat(right - left + 1) / scale
+        print("pill \(name): \(Int(width)) pt wide, runs across middle \(runs), rows per edge column \(ends.0) | \(ends.1)")
+        if runs != 1 { problems.append("pill \(name): \(runs) separate drawn runs across the middle row") }
+        if flat { problems.append("pill \(name): an end column stands taller than the one inside it (sliver) \(ends)") }
+        if width > 340.5 { problems.append("pill \(name): \(width) pt wide, over 340") }
     }
 
     // Live flow with a scripted verifier, frames captured during each transition, then keyboard.
@@ -166,14 +266,27 @@ struct EdgeScene: View {
         stage.png(out.appendingPathComponent("flow-\(tag)-1-still-open.png"))
         driver.send(.recheckRequested)
         driver.answer(.dismissed)
-        let times = [0.0, 0.1, 0.3, 0.58, 0.62, 0.66, 0.7, 0.78, 1.0]
-        var strip: [URL] = []
+        // The pill takes over at ~600 ms; frames are captured mid-transition, not only at rest.
+        let times = [0.0, 0.3, 0.6, 0.64, 0.68, 0.72, 0.78, 0.9, 1.1]
+        var strip: [URL] = [], cardAlpha: [Int] = [], pillShown: [Bool] = []
         for (i, t) in times.enumerated() {
             pump(i == 0 ? 0.01 : t - times[i - 1])
             let url = out.appendingPathComponent("flow-\(tag)-2-resume-\(String(format: "%04d", Int(t * 1000)))ms.png")
-            stage.png(url)
+            let rep = stage.bitmap()
+            try? rep.representation(using: .png, properties: [:])?.write(to: url)
             strip.append(url)
+            // A point on the card that the pill never covers: opaque while the card shows, clear after.
+            var p = [Int](repeating: 0, count: 4)
+            rep.getPixel(&p, atX: Int(360 * CGFloat(rep.pixelsWide) / 400), y: Int(60 * CGFloat(rep.pixelsWide) / 400))
+            cardAlpha.append(p[3])
+            // The pill's accent dot: blue clearly above red once the pill is visible.
+            rep.getPixel(&p, atX: Int(140 * CGFloat(rep.pixelsWide) / 400), y: Int(40 * CGFloat(rep.pixelsWide) / 400))
+            pillShown.append(p[3] > 60 && p[2] - p[0] > 50)
         }
+        print("\(tag) card alpha through the transition: \(cardAlpha), pill dot shown: \(pillShown.map { $0 ? 1 : 0 })")
+        if zip(cardAlpha, pillShown).contains(where: { $0 > 40 && $1 }) { problems.append("\(tag): card and pill visible together (overlapping text)") }
+        if cardAlpha.first ?? 0 < 230 || cardAlpha.last ?? 255 > 25 { problems.append("\(tag): card did not go from shown to gone \(cardAlpha)") }
+        if !cardAlpha.contains(where: { (40...215).contains($0) }) { problems.append("\(tag): no in-between frame, the card snaps away \(cardAlpha)") }
         let film = Stage(size: CGSize(width: 3 * 260 + 40, height: 3 * 140 + 40), dark: false)
         film.show(LazyVGrid(columns: Array(repeating: GridItem(.fixed(260), spacing: 10), count: 3), spacing: 10) {
             ForEach(Array(zip(times, strip)), id: \.0) { t, url in

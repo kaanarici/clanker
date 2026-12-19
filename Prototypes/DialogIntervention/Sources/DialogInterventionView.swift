@@ -24,28 +24,41 @@ public struct DialogInterventionView: View {
     }
 
     public var body: some View {
+        // Each transition carries its own animation: a Group hands `.animation` to its children,
+        // so without that the card-to-pill swap snapped instead of animating.
         Group {
-            switch phase {
-            case let .working(app):
+            if let (dialog, state) = cardContent {
+                // One branch for every card state, so a state change updates the card in place.
+                InterventionCard(dialog: dialog, state: state, icon: icon, reduceMotion: reduceMotion,
+                                 onRecheck: onRecheck, onStop: onStop)
+                    .transition(handoff)
+            } else if case let .working(app) = phase {
                 WorkingPill(appName: app, icon: icon, reduceMotion: reduceMotion)
-                    .transition(entering)
-            case .stopped:
+                    .transition(handoff)
+            } else {
                 StoppedPill()
-                    .transition(entering)
-            case let .blocked(dialog, note):
-                card(dialog, state: .waiting(note))
-            case let .checking(dialog):
-                card(dialog, state: .checking)
-            case let .resuming(dialog):
-                card(dialog, state: .resuming)
+                    .transition(handoff)
             }
         }
         .animation(reduceMotion ? .easeInOut(duration: 0.18) : .spring(response: 0.38, dampingFraction: 0.86),
                    value: phaseKey)
     }
 
-    private var entering: AnyTransition {
-        reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.94, anchor: .top))
+    private var cardContent: (BlockingDialog, CardState)? {
+        switch phase {
+        case let .blocked(dialog, note): (dialog, .waiting(note))
+        case let .checking(dialog): (dialog, .checking)
+        case let .resuming(dialog): (dialog, .resuming)
+        case .working, .stopped: nil
+        }
+    }
+
+    /// The leaving surface is gone before the arriving one shows, so their text never overlaps.
+    private var handoff: AnyTransition {
+        let arrive: AnyTransition = reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.94, anchor: .top))
+        return .asymmetric(
+            insertion: arrive.animation((reduceMotion ? Animation.easeOut(duration: 0.16) : .spring(response: 0.34, dampingFraction: 0.9)).delay(0.11)),
+            removal: .opacity.animation(.easeIn(duration: 0.1)))
     }
 
     private var phaseKey: String {
@@ -57,11 +70,27 @@ public struct DialogInterventionView: View {
         case .resuming: "resuming"
         }
     }
+}
 
-    private func card(_ dialog: BlockingDialog, state: CardState) -> some View {
-        InterventionCard(dialog: dialog, state: state, icon: icon, reduceMotion: reduceMotion,
-                         onRecheck: onRecheck, onStop: onStop)
-            .transition(entering)
+public extension DialogInterventionView {
+    /// The size the card really lays out at for this dialog: the tallest of its card states,
+    /// so a placement made while blocked still holds while checking and resuming.
+    @MainActor static func cardSize(for dialog: BlockingDialog, icon: Image? = nil) -> CGSize {
+        [InterventionPhase.blocked(dialog, note: .stillOpen), .checking(dialog), .resuming(dialog)].reduce(.zero) { size, phase in
+            let fit = NSHostingView(rootView: DialogInterventionView(phase: phase, icon: icon, onRecheck: {}, onStop: {})).fittingSize
+            return CGSize(width: max(size.width, fit.width), height: max(size.height, fit.height))
+        }
+    }
+}
+
+/// Offers its content at most `max` points of width and takes only what the content uses.
+struct WidthCap: Layout {
+    let max: CGFloat
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews[0].sizeThatFits(ProposedViewSize(width: min(proposal.width ?? max, max), height: proposal.height))
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 
@@ -239,18 +268,17 @@ struct WorkingPill: View {
                         withAnimation(.easeInOut(duration: 0.9).repeatForever()) { lit = true }
                     }
             }
-            Text(appName.map { "Working in \($0)" } ?? "Working")
-                .font(.callout.weight(.medium))
-                .lineLimit(1)
-                .truncationMode(.middle)
+            // Only the text is capped (pill at most 340 wide); the capsule always hugs its content.
+            WidthCap(max: 290) {
+                Text(appName.map { "Working in \($0)" } ?? "Working")
+                    .font(.callout.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .frame(maxWidth: 340)
-        .fixedSize(horizontal: true, vertical: false)
-        .background(Capsule(style: .continuous).fill(Color(nsColor: .windowBackgroundColor))
-            .overlay(Capsule(style: .continuous).strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.14), radius: 8, y: 3))
+        .background(PillSurface())
         .accessibilityElement(children: .combine)
     }
 }
@@ -262,9 +290,17 @@ struct StoppedPill: View {
             .foregroundStyle(.secondary)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(Capsule(style: .continuous).fill(Color(nsColor: .windowBackgroundColor))
-                .overlay(Capsule(style: .continuous).strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.14), radius: 8, y: 3))
+            .background(PillSurface())
             .accessibilityLabel("Task stopped")
+    }
+}
+
+/// Circular capsule on purpose: a `.continuous` capsule's hairline stroke draws a flat
+/// one-pixel segment past each rounded end, which shows as a sliver beside the pill.
+struct PillSurface: View {
+    var body: some View {
+        Capsule(style: .circular).fill(Color(nsColor: .windowBackgroundColor))
+            .overlay(Capsule(style: .circular).strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
     }
 }
