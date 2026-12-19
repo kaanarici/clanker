@@ -84,9 +84,8 @@ final class ApprovalFullDecisionTests: XCTestCase {
 
     /// Before/after evidence: the composer card at rest and the overlay bar, light and dark, with the real reviews.
     @MainActor func testRenderApprovalSurfaces() throws {
-        guard let dir = ProcessInfo.processInfo.environment["APPROVAL_RENDER_DIR"].map({ URL(fileURLWithPath: $0) }) else {
-            throw XCTSkip("set APPROVAL_RENDER_DIR to write renders")
-        }
+        let dir = ProcessInfo.processInfo.environment["APPROVAL_RENDER_DIR"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         _ = NSApplication.shared
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let canvas = CGSize(width: 800, height: 600)
@@ -107,6 +106,10 @@ final class ApprovalFullDecisionTests: XCTestCase {
                 let overlayScene = ZStack { Color(white: dark ? 0.16 : 0.86); overlay }.environment(\.colorScheme, scheme)
                 try LiveSnapshotRenderer.renderPNG(overlayScene, size: canvas, scale: 1,
                                                    to: dir.appendingPathComponent("overlay-\(tag).png"))
+                for surface in ["card", "overlay"] {
+                    let file = dir.appendingPathComponent("\(surface)-\(tag).png")
+                    XCTAssertNotNil(NSImage(contentsOf: file), "Missing or undecodable \(file.lastPathComponent)")
+                }
             }
         }
     }
