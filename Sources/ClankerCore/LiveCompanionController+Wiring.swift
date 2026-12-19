@@ -69,6 +69,7 @@ extension LiveCompanionController {
             leases.removeAll()
             await client.shutdown()
         }
+        reviewScenes.removeAll()
         computahClient = nil
         isLiveCapture = false
     }

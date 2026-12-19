@@ -244,10 +244,7 @@ extension LiveCompanionController {
             // Typing and app shortcuts go to the window the agent last worked in (delivered in the
             // background, whatever has the user's focus); system shortcuts go to the real focus.
             // A dialog the work app opened (Save, Open, an alert) sits in front of its window: keys go there.
-            let workWindow = keyboardTarget.flatMap { kt -> ComputahWindowInfo? in
-                guard let i = windows.firstIndex(where: { $0.windowID == kt.windowID && (actionable($0) || reachableOffSpace($0)) }) else { return nil }
-                return windows[..<i].first { $0.pid == kt.pid && $0.layer == 0 && actionable($0) } ?? windows[i]
-            }
+            let workWindow = workWindow(in: windows)
             // Grounded on the off-Space window's own screenshot: act on that window, never on whatever
             // window sits at the same coordinates on the user's current desktop.
             let groundedOffSpace = source.snapshotID.hasPrefix(Self.offSpacePrefix)
@@ -274,7 +271,10 @@ extension LiveCompanionController {
                     hasWorkWindow: workWindow != nil
                 )
                 : nil
+            let changedTarget = ComputahClientError.driverError(ComputahProtocolError(
+                code: "target_moved_or_content_changed", message: "The reviewed window or its contents changed. Check the new screenshot before asking again."))
             if let overlayPID {
+                guard proposal.approvedByReview == nil else { throw changedTarget }
                 actedOnSystemOverlay = true
                 guard preferences.preferForegroundControl else {
                     throw ComputahClientError.driverError(ComputahProtocolError(
@@ -310,26 +310,39 @@ extension LiveCompanionController {
                     : (systemChord || keysFollowFocus ? focusedWindow(in: windows) : workWindow))
             }
             if let target {
-                // Snapshots from before a Stop, takeover or display change belong to a dead epoch and lease.
-                var (windowObs, cached) = try await windowObservation(target, epoch: coordinator.stateEpoch, client: client)
+                let reviewed = proposal.approvedByReview != nil
+                let offSpace = reachableOffSpace(target)
+                let checksWebPage = [.click, .doubleClick, .hotkey].contains(proposal.kind)
+                    || (proposal.kind == .text && proposal.payload.submitAfterTyping)
+                var windowObs: Observation
+                let cached: Bool
+                if reviewed {
+                    baseline = offSpace ? nil : await actionBaseline(for: target, checkWebPage: checksWebPage)
+                    guard isCurrent(epoch) else { return }
+                    guard let checked = try await reviewedObservation(source, to: target, at: usesPointer ? anchor : nil, client: client)
+                    else { throw changedTarget }
+                    windowObs = checked
+                    windowSnapshots[target.windowID] = checked
+                    cached = false
+                } else {
+                    (windowObs, cached) = try await windowObservation(target, epoch: epoch, client: client)
+                }
                 let tObserve = LiveClock.elapsedMilliseconds(since: startNS)
                 guard isCurrent(epoch) else { return }
                 let payload = proposal.payload.mapped(to: pointsCG)
-                let offSpace = reachableOffSpace(target)
                 let point = usesPointer ? proposal.targetPointCG : nil
                 let background = offSpace || !preferences.preferForegroundControl
                 func run(on obs: Observation, _ payload: CommandPayload, background: Bool) async -> ComputahActionReceipt {
                     await client.execute(proposal: proposal.regrounded(on: obs, payload: payload, targetPointCG: point, stayInBackground: background),
                                          liveObservation: obs, coordinator: coordinator)
                 }
-                let checksWebPage = [.click, .doubleClick, .hotkey].contains(proposal.kind)
-                    || (proposal.kind == .text && proposal.payload.submitAfterTyping)
-                baseline = offSpace ? nil : await actionBaseline(for: target, checkWebPage: checksWebPage)
+                if !reviewed && !offSpace { baseline = await actionBaseline(for: target, checkWebPage: checksWebPage) }
+                guard isCurrent(epoch) else { return }
                 receipt = await run(on: windowObs, try offSpacePayload(payload, offSpace: offSpace, proposal: proposal, obs: windowObs), background: background)
                 var acted = target
                 // A review covers one attempt. A refusal cannot transfer that decision to
                 // a different window, a new snapshot or a foreground retry.
-                let mayRetarget = proposal.approvedByReview == nil
+                let mayRetarget = !reviewed
                 if mayRetarget, !receipt.ok, Self.reobserveRefusals.contains(receipt.refusalCode ?? ""), isCurrent(epoch) {
                     let shouldRetry = receipt.refusalCode == "user_active"
                         ? await waitForUserQuiet(epoch: epoch)

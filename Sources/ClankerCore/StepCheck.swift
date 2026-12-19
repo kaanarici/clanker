@@ -21,6 +21,25 @@ public struct LumaGrid: Equatable, Sendable {
         cells = Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: Self.columns * Self.rows))
     }
 
+    /// Compare the visible part of the reviewed window. Activity in another app outside
+    /// the window should not invalidate the decision. Round out to include edge cells.
+    func matches(_ other: LumaGrid, inside window: CGRect, on display: CGRect) -> Bool {
+        let area = window.intersection(display)
+        guard !area.isEmpty else { return false }
+        let sx = CGFloat(Self.columns) / display.width, sy = CGFloat(Self.rows) / display.height
+        let left = max(0, Int(floor((area.minX - display.minX) * sx)))
+        let right = min(Self.columns, Int(ceil((area.maxX - display.minX) * sx)))
+        let top = max(0, Int(floor((area.minY - display.minY) * sy)))
+        let bottom = min(Self.rows, Int(ceil((area.maxY - display.minY) * sy)))
+        for row in top..<bottom {
+            for column in left..<right {
+                let i = row * Self.columns + column
+                if abs(Int(cells[i]) - Int(other.cells[i])) > 12 { return false }
+            }
+        }
+        return true
+    }
+
     /// Whether any cell below the menu bar moved by more than `threshold` levels. JPEG noise stays under it;
     /// a typed character, a highlight or a new page don't. A blinking caret can cross it, which only ever
     /// reports a change that didn't happen, never hides one that did.

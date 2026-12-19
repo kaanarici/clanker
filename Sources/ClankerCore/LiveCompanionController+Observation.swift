@@ -108,7 +108,11 @@ extension LiveCompanionController {
         if let sys = systemWindowAt?(pointCG) {
             return windows.first { $0.windowID == sys.windowID } ?? sys
         }
-        return windows.enumerated()
+        return listedWindow(at: pointCG, in: windows)
+    }
+
+    private func listedWindow(at pointCG: CGPoint, in windows: [ComputahWindowInfo]) -> ComputahWindowInfo? {
+        windows.enumerated()
             .filter { actionable($0.element) && $0.element.bounds.contains(x: Double(pointCG.x), y: Double(pointCG.y)) }
             .min { ($1.element.layer, $0.offset) < ($0.element.layer, $1.offset) }?
             .element
@@ -124,6 +128,60 @@ extension LiveCompanionController {
         let eligible = windows.filter { actionable($0) && $0.layer == 0 }
         guard let front = eligible.first else { return nil }
         return eligible.first { $0.pid == front.pid && $0.focused } ?? front
+    }
+
+    func workWindow(in windows: [ComputahWindowInfo]) -> ComputahWindowInfo? {
+        guard let kt = keyboardTarget, let i = windows.firstIndex(where: {
+            $0.windowID == kt.windowID && $0.pid == kt.pid && (actionable($0) || reachableOffSpace($0))
+        }) else { return nil }
+        return windows[..<i].first { $0.pid == kt.pid && $0.layer == 0 && actionable($0) } ?? windows[i]
+    }
+
+    struct ReviewScene {
+        let frameID: UInt64
+        let windows: [ComputahWindowInfo]
+        let grid: LumaGrid?
+        let keyboard: ComputahWindowInfo?
+    }
+
+    /// Driver leases are acquired after review. Never treat that fresh lease as evidence that
+    /// the user saw this window, or let a new sheet inherit a decision about its parent.
+    func reviewedObservation(_ source: Observation, to target: ComputahWindowInfo, at point: CGPoint?,
+                            client: ComputahProcessClient) async throws -> Observation? {
+        guard let scene = reviewScenes.last(where: { $0.frameID == source.frameID }),
+              let before = scene.grid else { return nil }
+        let offSpace = source.snapshotID.hasPrefix(Self.offSpacePrefix)
+        func recipient(_ windows: [ComputahWindowInfo], keyboard: ComputahWindowInfo?) -> ComputahWindowInfo? {
+            if offSpace { return windows.first { $0.windowID == source.windowID && reachableOffSpace($0) } }
+            if let point { return listedWindow(at: point, in: windows) }
+            return keyboard
+        }
+        func matches(_ w: ComputahWindowInfo?) -> Bool {
+            guard let w else { return false }
+            return w.windowID == target.windowID && w.pid == target.pid && w.title == target.title
+                && w.bounds == target.bounds && w.offSpace == target.offSpace
+        }
+        guard matches(recipient(scene.windows, keyboard: scene.keyboard)) else { return nil }
+
+        let (snapshot, image) = try await observeWindowWithImage(target, client: client, screenshot: offSpace)
+        guard snapshot.windowID == target.windowID, isCurrent(source.epoch) else { return nil }
+        let jpeg: Data
+        if offSpace {
+            guard let image, let data = Self.imageData(fromDataURL: image.dataURL) else { return nil }
+            jpeg = data
+        } else {
+            let shot = try await captureScreen(source.transform.displayID, minFrameNS: LiveClock.monotonicNanoseconds())
+            guard source.transform.imagePixelSize == CGSize(width: shot.width, height: shot.height) else { return nil }
+            jpeg = shot.jpegData
+        }
+        guard let after = LumaGrid(jpeg: jpeg),
+              before.matches(after, inside: target.bounds.cgRect, on: source.windowBoundsCG) else { return nil }
+        let windows = try await client.listWindows()
+        let keyboard = keysFollowFocus ? focusedWindow(in: windows) : workWindow(in: windows)
+        guard matches(recipient(windows, keyboard: keyboard)),
+              let latest = coordinator.latestObservation, source.matchesLiveTarget(latest),
+              isCurrent(source.epoch) else { return nil }
+        return snapshot
     }
 
     /// Display names by id, as the desk map shows them.
@@ -256,6 +314,9 @@ extension LiveCompanionController {
         nextScreenFrameID += 1
         lastScreenGrid = LumaGrid(jpeg: jpeg)
         let frameID = nextScreenFrameID
+        if reviewScenes.count == 2 { reviewScenes.removeFirst() }
+        reviewScenes.append(ReviewScene(frameID: frameID, windows: windows, grid: lastScreenGrid,
+                                        keyboard: keysFollowFocus ? focusedWindow(in: windows) : workWindow(in: windows)))
         latestFrameCGImage = CGImageSourceCreateWithData(jpeg as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
         let frame = CapturedFrame(
             frameID: frameID, width: Int(size.width), height: Int(size.height),

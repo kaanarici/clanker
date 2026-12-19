@@ -530,6 +530,8 @@ public final class LiveCompanionController: ObservableObject {
 
     /// The last screenshot sent to the model, to tell whether the next one shows any change.
     var lastScreenGrid: LumaGrid?
+    // Speech preloading can reuse the preceding frame after comparing the latest one.
+    var reviewScenes: [ReviewScene] = []
     var loopGuard = ActionLoopGuard()
 
     /// Reads and moves the real pointer (set by the app; tests inject fakes so nothing moves).
