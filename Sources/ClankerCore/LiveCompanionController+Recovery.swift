@@ -204,6 +204,11 @@ extension LiveCompanionController {
             || lower.contains("too long") || lower.contains("maximum context") {
             unsentText = taskText
             issue = LiveIssue(.requestTooLong)
+        } else if code == "turn_validation_error" {
+            guard !stoppedByUser, isSessionRunning, let adapter = modelAdapter as? OpenAIResponsesWebSocketAdapter,
+                  !adapter.isBusy else { return }
+            unsentText = taskText
+            issue = LiveIssue(.modelUnavailable)
         } else if code == "output_truncated" {
             issue = LiveIssue(kind: .modelUnavailable, title: "Reply cut short",
                               detail: "The model hit its output limit. Check the last step before continuing.", dismissible: true)

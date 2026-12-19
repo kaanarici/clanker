@@ -95,7 +95,15 @@ public final class LiveCompanionController: ObservableObject {
     var pillSummaryTask: Task<Void, Never>? { didSet { oldValue?.cancel() } }
     internal var pendingHelperReports: [String] = []
     @Published public var isCompactVoiceMode: Bool = false
-    @Published public var isSessionRunning: Bool = false { didSet { updatePhase() } }
+    @Published public var isSessionRunning: Bool = false {
+        didSet {
+            if !isSessionRunning { finishVoiceReviewCount() }
+            updatePhase()
+        }
+    }
+
+    // Starts at actual submission, so a spoken yes or a partial transcript never becomes a new task.
+    var voiceReviewCount: VoiceReviewCount?
 
     /// One plain sentence about the last refused, blocked or declined step; cleared by a new task.
     @Published public internal(set) var lastProblem: String?

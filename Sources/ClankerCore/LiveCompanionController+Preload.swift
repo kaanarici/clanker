@@ -114,6 +114,7 @@ extension LiveCompanionController {
     /// Native audio: speech end starts a task (or, while one runs, adds to it) with the audio the model heard.
     func finishNativeSpokenTurn() {
         guard let adapter = nativeAdapter else { return }
+        startVoiceReviewCount(spoken: true)
         let busy = adapter.isBusy
         var rev = coordinator.steeringRevision
         if !busy {

@@ -72,7 +72,7 @@ extension LiveCompanionController {
     public func handleFinalTranscript(_ utterance: TranscriptUtterance) {
         let trimmed = utterance.text.trimmingCharacters(in: .whitespacesAndNewlines)
         // Counts only: the log never holds what was said.
-        Self.log("voice: heard \(trimmed.split(whereSeparator: \.isWhitespace).count) words")
+        Self.log("voice: final \(trimmed.split(whereSeparator: \.isWhitespace).count) words")
         guard !trimmed.isEmpty else { return }
         continuationFlushTask = nil
         if timeline.speechEndNS != nil, timeline.finalTranscriptNS == nil { timeline.finalTranscriptNS = LiveClock.monotonicNanoseconds() }
@@ -160,6 +160,7 @@ extension LiveCompanionController {
         if !isUserSpeaking {
             liveTranscript = ""
         }
+        startVoiceReviewCount(spoken: preserveVoiceContinuationState)
         let busy = (modelAdapter as? LiveModelLifecycle)?.isBusy == true
         let canNavigate = isLive && !busy && !isSessionRunning && pendingReview == nil && deicticCrop == nil
             && nativeAdapter == nil && modelAdapter.configuration.provider != .offlineRehearsal
@@ -299,6 +300,12 @@ extension LiveCompanionController {
             case .physicalPointerMoved:
                 return
             case .physicalClick:
+                // The global monitor observes a click that already reached another app. Never
+                // authorize a second delivery from that event or from an old cursor sample.
+                if let review = pendingReview, review.commandID == active.id {
+                    denyPendingReview(expected: review)
+                    return
+                }
                 let loc = NSEvent.mouseLocation
                 let primaryH = NSScreen.screens.first?.frame.height ?? primaryDisplayHeight
                 if handleConfirmClick(atCGPoint: CGPoint(x: loc.x, y: primaryH - loc.y)) { return }
@@ -322,6 +329,12 @@ extension LiveCompanionController {
     }
 
     public func triggerPhysicalTakeover(reason: InterruptionReason = .stopButton) {
+        // Escape on a presented policy card is its Cancel shortcut. Outside that card it still stops.
+        if reason == .escapeKey, let review = pendingReview, activeConfirm?.id == review.commandID,
+           overlayEngine.confirmState(id: review.commandID)?.outcome == .cancelled {
+            denyPendingReview(expected: review)
+            return
+        }
         if reason == .stopButton || reason == .stopShortcut {
             stopSession(reason: reason)
         } else {
@@ -342,6 +355,8 @@ extension LiveCompanionController {
         }
         stoppedByUser = true
         haltState = state
+        // Disarm the overlay and its Tab listener synchronously, before removing the card.
+        if let activeConfirm { overlayEngine.resolveConfirm(id: activeConfirm.id, approved: false) }
         activeConfirm = nil
         cancelAllInFlightTasks()
         stopAllHelpers()

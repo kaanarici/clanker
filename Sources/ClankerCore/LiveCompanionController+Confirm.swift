@@ -85,6 +85,10 @@ extension LiveCompanionController {
               coordinator.connectionNamespace == connection,
               !usesComposerCard || coordinator.pendingReview?.commandID == id else { return .cancelled }
 
+        if ownerID == nil {
+            if usesComposerCard { voiceReviewCount?.policy += 1 }
+            else { voiceReviewCount?.tool += 1 }
+        }
         activeConfirm = (id: id, anchorCG: anchorCG, label: label)
         overlayEngine.presentConfirm(
             id: id,

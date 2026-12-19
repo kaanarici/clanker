@@ -1,7 +1,30 @@
 import Foundation
 
+/// One opaque identifier per spoken instruction, independent of provider, app and account IDs.
+struct VoiceReviewCount {
+    let id = UUID()
+    var policy = 0
+    var tool = 0
+
+    var summary: String { "voice request=\(id) policy=\(policy) tool=\(tool)" }
+}
+
 /// The live log: one line per action in ~/Library/Logs/ComputahLive/live.log, capped in size.
 extension LiveCompanionController {
+    func startVoiceReviewCount(spoken: Bool) {
+        finishVoiceReviewCount()
+        guard spoken else { return }
+        let count = VoiceReviewCount()
+        voiceReviewCount = count
+        Self.log("voice request=\(count.id) submitted")
+    }
+
+    func finishVoiceReviewCount() {
+        guard let count = voiceReviewCount else { return }
+        voiceReviewCount = nil
+        Self.log(count.summary)
+    }
+
     nonisolated private static let appBundleIdentifiers: Set<String> = [
         "io.github.kaanarici.computah-live",
     ]

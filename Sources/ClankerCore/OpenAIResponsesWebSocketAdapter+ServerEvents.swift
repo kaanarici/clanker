@@ -46,14 +46,31 @@ extension OpenAIResponsesWebSocketAdapter {
         switch type {
         case "response.incomplete", "response.failed", "error":
             let err = (obj["error"] as? [String: Any]) ?? ((obj["response"] as? [String: Any])?["error"] as? [String: Any])
-            if type != "response.incomplete", let code = err?["code"] as? String, code != "invalid_api_key" {
+            if type == "error", err?["code"] as? String == "validation_error" {
+                // A rejected response.create has no response ID and will never send response.done.
+                // Do not end a real turn on a rejected speculative frame, steer or realtime event.
+                let phase = lock.withLock { () -> String in
+                    if !pendingPreloads.isEmpty || !openPreloads.isEmpty { return "preload" }
+                    guard !configuration.isRealtime, awaitingResponse, activeResponseID == nil,
+                          supersededResponses.isEmpty else { return "other" }
+                    awaitingResponse = false
+                    turnSentNS = nil
+                    queuedUserItems.removeAll()
+                    return "create"
+                }
+                let field = Self.validationField(err?["param"] as? String)
+                LiveCompanionController.log("model error: validation_error phase=\(phase) field=\(field)")
+                if phase == "create" { onServerError?("turn_validation_error", "") }
+            } else if type != "response.incomplete", let code = err?["code"] as? String, code != "invalid_api_key" {
                 let rawMessage = err?["message"] as? String ?? ""
                 let cleanMessage = SecretScrubber.scrub(rawMessage, knownSecrets: runtimeAPIKey.map { [$0] } ?? [])
                 onServerError?(code, cleanMessage)
             }
             let reason = ((obj["response"] as? [String: Any])?["incomplete_details"] as? [String: Any])?["reason"] as? String
             // Codes only: server messages can quote the request.
-            LiveCompanionController.log("model \(type): \(err?["code"] as? String ?? reason ?? "")")
+            if type != "error" || err?["code"] as? String != "validation_error" {
+                LiveCompanionController.log("model \(type): \(err?["code"] as? String ?? reason ?? "")")
+            }
         default:
             break
         }
@@ -200,6 +217,14 @@ extension OpenAIResponsesWebSocketAdapter {
 
         emitted.forEach(emit)
         return emitted
+    }
+
+    // Provider messages and paths may contain user text. Only record a known top-level field.
+    static func validationField(_ path: String?) -> String {
+        guard let path else { return "unknown" }
+        let root = String(path.prefix { $0 != "." && $0 != "[" })
+        return ["input", "tools", "model", "previous_response_id", "generate", "instructions",
+                "tool_choice", "reasoning", "max_output_tokens"].contains(root) ? root : "unknown"
     }
 
     // During overlap, only the final response can prove ownership of an untagged item.
