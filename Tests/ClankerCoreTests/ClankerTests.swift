@@ -791,14 +791,97 @@ final class ClankerTests: XCTestCase {
         adapter.handleServerEventJSON(#"{"type":"response.output_item.added","response_id":"new","item":{"type":"function_call","id":"valid","call_id":"valid","name":"click"}}"#)
         let current = adapter.handleServerEventJSON(#"{"type":"response.function_call_arguments.done","response_id":"new","item_id":"valid","arguments":"{\"x\":0.5,\"y\":0.2}"}"#)
         XCTAssertFalse(current.isEmpty, "A clearly attributed replacement call must still run")
+        adapter.handleServerEventJSON(#"{"type":"response.output_item.added","response_id":"new","item":{"type":"function_call","id":"partial","call_id":"partial","name":"click"}}"#)
+        let owned = adapter.handleServerEventJSON(#"{"type":"response.function_call_arguments.done","item_id":"partial","arguments":"{\"x\":0.25,\"y\":0.75}"}"#)
+        XCTAssertTrue(owned.contains { $0.op == .ready && $0.payload.toolCallID == "partial" },
+                      "An argument update may carry only the item ID after an attributed start")
         let steered = await waitUntil(1) { socket.sentJSONObjects().count > sent }
         XCTAssertTrue(steered)
         XCTAssertEqual(socket.sentJSONObjects().last?["previous_response_id"] as? String, "new")
         await adapter.disconnect()
     }
 
+    /// A packet that was already in transit can finish its read after close.
+    /// Each connection has its own inbox, like a URLSessionWebSocketTask.
+    private final class DelayedSocket: LiveWebSocketTransport, @unchecked Sendable {
+        let first = MockLiveWebSocketTransport()
+        let next = MockLiveWebSocketTransport()
+        let readStarted = TestBox(false)
+        let holdReconnect = TestBox(false)
+        let connecting = TestBox(false)
+        let delivered = TestBox(false)
+        private let count = TestBox(0)
+        var current: MockLiveWebSocketTransport { count.get() == 1 ? first : next }
+        func connect(url: URL, headers: [String:String]) async throws {
+            count.mutate { $0 += 1 }
+            if current === next, holdReconnect.get() {
+                connecting.set(true)
+                guard await waitUntil(3, { !self.holdReconnect.get() }) else { throw LiveWebSocketTransportError.closed }
+            }
+            try await current.connect(url: url, headers: headers)
+        }
+        func send(text: String) async throws { try await current.send(text: text) }
+        func receiveText() async throws -> String {
+            let source = current
+            if source === first { readStarted.set(true) }
+            let text = try await source.receiveText()
+            if source === first { delivered.set(true) }
+            return text
+        }
+        func close() { if current === next { next.close() } }
+    }
+
+    func testNativeStopPreservesNewSpeechDuringReconnectAndRejectsOldAudioReply() async throws {
+        let ws = DelayedSocket()
+        defer { ws.first.close(); ws.next.close() }
+        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .realtimeNative, transport: ws)
+        try await adapter.ensureConnected()
+        let reading = await waitUntil { ws.readStarted.get() }
+        XCTAssertTrue(reading)
+        func speak(_ n: UInt8, onset: Bool) {
+            adapter.streamAudio(AudioChunk(sequence: UInt64(n), captureMonotonicNS: UInt64(n),
+                                           sampleRate: 24_000, pcm16Data: Data([n, 0]), rmsLevel: 0,
+                                           spectrum8Bands: [], isSpeech: true), speechOnset: onset)
+        }
+        func commit(_ rev: UInt64) async {
+            await adapter.submitAudioTurn(observation: makeObservation(frameID: rev), steeringRevision: rev,
+                                          displayGeneration: 0, connectionNamespace: 0)
+        }
+        speak(1, onset: true)
+        await commit(1)
+        adapter.silenceImmediately()
+        ws.holdReconnect.set(true)
+        speak(2, onset: true)
+        let connecting = await waitUntil { ws.connecting.get() }
+        XCTAssertTrue(connecting)
+        speak(3, onset: false)
+        ws.holdReconnect.set(false)
+        await commit(2)
+        let sent = ws.next.sentJSONObjects()
+        XCTAssertEqual(sent.compactMap { $0["type"] as? String }, [
+            "session.update", "input_audio_buffer.append", "input_audio_buffer.append",
+            "input_audio_buffer.commit", "response.create"
+        ])
+        XCTAssertEqual(sent.compactMap { $0["audio"] as? String }, [Data([2, 0]), Data([3, 0])].map { $0.base64EncodedString() })
+        let ids = TestBox([String]())
+        adapter.onRawEvent = { type, event in
+            if type == "response.created", let id = (event["response"] as? [String: Any])?["id"] as? String {
+                ids.mutate { $0.append(id) }
+            }
+        }
+        ws.first.pushIncoming(#"{"type":"response.created","response":{"id":"old"}}"#)
+        let delivered = await waitUntil { ws.delivered.get() }
+        XCTAssertTrue(delivered)
+        ws.next.pushIncoming(#"{"type":"response.created","response":{"id":"new"}}"#)
+        let started = await waitUntil { ids.get().contains("new") }
+        XCTAssertTrue(started)
+        XCTAssertEqual(ids.get(), ["new"])
+        await adapter.disconnect()
+    }
+
     func testStopBeforeFirstReplyCannotGiveItsClickToTheNextRequest() async throws {
-        let ws = MockLiveWebSocketTransport()
+        let ws = DelayedSocket()
+        defer { ws.first.close(); ws.next.close() }
         let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: ws)
         let tools = TestBox([String]())
         adapter.onToolCallReady = { name in tools.mutate { $0.append(name) } }
@@ -810,22 +893,35 @@ final class ClankerTests: XCTestCase {
                                             displayGeneration: 0, connectionNamespace: 0)
         }
         await ask("Click Export", 1)
+        let reading = await waitUntil { ws.readStarted.get() }
+        XCTAssertTrue(reading)
         adapter.silenceImmediately()
         await adapter.cancelInFlight(steeringRevision: 2)
         await ask("Just describe the screen", 3)
-        adapter.playReply("cancelled", [("old", "click", ["x": 0.3, "y": 0.4])])
+        ws.first.pushIncoming(#"{"type":"response.created","response":{"id":"cancelled"}}"#)
+        ws.first.pushIncoming(#"{"type":"response.output_item.added","response_id":"cancelled","item":{"type":"function_call","id":"old","call_id":"old","name":"click"}}"#)
+        ws.first.pushIncoming(#"{"type":"response.function_call_arguments.done","response_id":"cancelled","item_id":"old","arguments":"{\"x\":0.3,\"y\":0.4}"}"#)
+        ws.first.pushIncoming(#"{"type":"response.completed","response":{"id":"cancelled"}}"#)
+        let received = await waitUntil { ws.delivered.get() }
+        XCTAssertTrue(received)
+        XCTAssertEqual(ws.next.sentJSONObjects().count, 1)
+        XCTAssertNil(adapter.activeResponseID)
         XCTAssertTrue(tools.get().isEmpty, "A late click must never be grounded on the replacement screen")
         XCTAssertTrue(adapter.isBusy)
         XCTAssertNil(adapter.previousResponseID)
         XCTAssertEqual(finishes.get(), 0)
-        adapter.playReply("current", [])
+        ws.current.pushIncoming(#"{"type":"response.created","response":{"id":"current"}}"#)
+        ws.current.pushIncoming(#"{"type":"response.completed","response":{"id":"current"}}"#)
+        let finished = await waitUntil { finishes.get() == 1 }
+        XCTAssertTrue(finished)
         XCTAssertEqual(adapter.previousResponseID, "current")
         XCTAssertEqual(finishes.get(), 1)
         await adapter.disconnect()
     }
 
     func testARefusedCancelledStartDoesNotConsumeTheReplacementFailure() async throws {
-        let ws = MockLiveWebSocketTransport()
+        let ws = DelayedSocket()
+        defer { ws.first.close(); ws.next.close() }
         let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: ws)
         let errors = TestBox([String]())
         adapter.onServerError = { code, _ in errors.mutate { $0.append(code) } }
@@ -833,12 +929,20 @@ final class ClankerTests: XCTestCase {
             await adapter.submitInstruction("Describe the window", observation: makeObservation(frameID: UInt64(rev)),
                                             frame: nil, deicticCrop: nil, steeringRevision: UInt64(rev),
                                             displayGeneration: 0, connectionNamespace: 0)
-            if rev == 1 { adapter.silenceImmediately() }
+            if rev == 1 {
+                let reading = await waitUntil { ws.readStarted.get() }
+                XCTAssertTrue(reading)
+                adapter.silenceImmediately()
+            }
         }
-        adapter.handleServerEventJSON(#"{"type":"response.failed","response":{"id":"early","error":{"code":"cancelled_error"}}}"#)
+        ws.first.pushIncoming(#"{"type":"response.failed","response":{"id":"early","error":{"code":"cancelled_error"}}}"#)
+        let received = await waitUntil { ws.delivered.get() }
+        XCTAssertTrue(received)
         XCTAssertTrue(adapter.isBusy)
         XCTAssertEqual(errors.get(), [])
-        adapter.handleServerEventJSON(#"{"type":"response.failed","response":{"id":"current","error":{"code":"current_error"}}}"#)
+        ws.current.pushIncoming(#"{"type":"response.failed","response":{"id":"current","error":{"code":"current_error"}}}"#)
+        let finished = await waitUntil { !adapter.isBusy }
+        XCTAssertTrue(finished)
         XCTAssertFalse(adapter.isBusy)
         XCTAssertEqual(errors.get(), ["current_error"])
         await adapter.disconnect()

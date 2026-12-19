@@ -57,6 +57,8 @@ struct ToolCallStream {
 
     mutating func reset() { openCalls.removeAll() }
 
+    func responseID(for itemID: String) -> String? { openCalls[itemID]?.responseID }
+
     mutating func update(_ call: OpenCall, _ op: CommandUpdateOp, id: String? = nil, kind: CommandKind? = nil,
                         payload: CommandPayload = CommandPayload(), acknowledges: Bool = true) -> CommandUpdate {
         defer { nextSeq += 1 }

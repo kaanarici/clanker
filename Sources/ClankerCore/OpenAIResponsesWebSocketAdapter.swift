@@ -185,15 +185,16 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     public var budget: LiveBudget?
 
     private var isConnected = false
+    private var connecting: Task<Void, Error>?
     var isWarmedUp = false
     private var receiveTask: Task<Void, Never>?
+    /// A stopped create without a response ID cannot be distinguished from
+    /// the next create. Never guess from arrival order or discard a new reply.
+    private var replaceSocketBeforeSend = false
 
     public internal(set) var previousResponseID: String?
     public internal(set) var activeResponseID: String?
     var supersededResponses: Set<String> = []
-    /// Ordered creates stopped before the server assigned their IDs. Keep their
-    /// places on this socket, just as we do for screenshot preloads.
-    var cancelledStarts = 0
     public internal(set) var lastSteerFailure: SteerFailureInfo?
     public internal(set) var acceptedSteerIDs: [String] = []
 
@@ -375,9 +376,26 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     }
 
     public func ensureConnected() async throws {
-        if lock.withLock({ isConnected }) { return }
+        // Speech onset, screen preload and the turn commit share a handshake.
+        let pending: Task<Void, Error>? = lock.withLock {
+            if let connecting { return connecting }
+            guard !isConnected || replaceSocketBeforeSend else { return nil }
+            let task = Task {
+                defer { lock.withLock { connecting = nil } }
+                if lock.withLock({ replaceSocketBeforeSend }) { closeConnection(keepingAudio: true) }
+                try Task.checkCancellation()
+                try await openConnection()
+            }
+            connecting = task
+            return task
+        }
+        try await pending?.value
+    }
+
+    private func openConnection() async throws {
         let (url, headers) = try validateConnectionPreconditions()
         try await transport.connect(url: url, headers: headers)
+        try Task.checkCancellation()
         lock.withLock {
             isConnected = true
             closingOnPurpose = false
@@ -387,8 +405,11 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             guard let self else { return }
             while !Task.isCancelled {
                 do {
-                    self.handleServerEventJSON(try await self.transport.receiveText())
+                    let event = try await self.transport.receiveText()
+                    guard !Task.isCancelled else { return }
+                    self.handleServerEventJSON(event)
                 } catch {
+                    guard !Task.isCancelled else { return }
                     self.lock.withLock {
                         self.isConnected = false
                         self.connectionHealth = .reconnecting
@@ -424,7 +445,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     public func preload(observation: Observation, frame: CapturedFrame?) async -> Bool {
         guard frame?.jpegData != nil, (try? await ensureConnected()) != nil else { return false }
         let payload: [String: Any]? = lock.withLock {
-            guard !isBusyLocked, cancelledStarts == 0, preloadedFrameID != observation.frameID else { return nil }
+            guard !isBusyLocked, preloadedFrameID != observation.frameID else { return nil }
             // Calls left open by a Stop need outputs before the chain can continue.
             let outputs = unansweredCallIDs.sorted().map { Self.output($0, "{\"ok\":false,\"stopped_by_user\":true}") }
             unansweredCallIDs.removeAll()
@@ -465,7 +486,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     /// Streams mic audio to the Realtime session from just before speech onset until the turn is committed.
     /// Call in capture order; chunks go out in that order on one sender.
     public func streamAudio(_ chunk: AudioChunk, speechOnset: Bool) {
-        guard configuration.isRealtime, lock.withLock({ isConnected }) else { return }
+        guard configuration.isRealtime, lock.withLock({ isConnected || connecting != nil }) else { return }
         let toSend: [Data] = lock.withLock {
             if speechOnset && !audioStreaming {
                 audioStreaming = true
@@ -482,8 +503,14 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             let previous = audioSender
             audioSender = Task { [weak self] in
                 await previous?.value
+                // An interrupted native request can require a fresh socket.
+                // Reconnect before the next utterance's first buffered samples.
+                guard let self, !Task.isCancelled else { return }
+                if self.lock.withLock({ self.replaceSocketBeforeSend || self.connecting != nil }) {
+                    guard (try? await self.ensureConnected()) != nil else { return }
+                }
                 for pcm in toSend {
-                    try? await self?.sendJSON(["type": "input_audio_buffer.append", "audio": pcm.base64EncodedString()])
+                    try? await self.sendJSON(["type": "input_audio_buffer.append", "audio": pcm.base64EncodedString()])
                 }
             }
         }
@@ -491,10 +518,12 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
 
     /// Ends a spoken turn: commits the audio and asks for a reply (or, while busy, leaves it for the next reply).
     public func submitAudioTurn(observation: Observation, steeringRevision: UInt64, displayGeneration: UInt64, connectionNamespace: UInt64) async {
-        guard configuration.isRealtime, (try? await ensureConnected()) != nil else { return }
-        await awaitPreloads()
-        // Every chunk of this utterance is in the buffer before it is committed.
+        guard configuration.isRealtime else { return }
+        // The first chunk may need to reopen the session. Finish sending every
+        // buffered sample before committing, even on a short utterance.
         await lock.withLock { audioSender }?.value
+        guard (try? await ensureConnected()) != nil else { return }
+        await awaitPreloads()
         let ctx = TurnContext(rev: steeringRevision, dispGen: displayGeneration, ns: connectionNamespace, obs: observation)
         let payload: [String: Any] = lock.withLock {
             audioStreaming = false
@@ -688,7 +717,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
 
     public func silenceImmediately() {
         lock.withLock {
-            if awaitingResponse { cancelledStarts += 1 }
+            if awaitingResponse { replaceSocketBeforeSend = true }
             stoppedByUser = true
             awaitingResponse = false
             batches.removeAll()
@@ -702,22 +731,38 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     }
 
     public func disconnect() async {
+        let opening = lock.withLock { connecting }
+        opening?.cancel()
+        if let opening {
+            transport.close()
+            _ = await opening.result
+        }
+        closeConnection(keepingAudio: false)
+    }
+
+    private func closeConnection(keepingAudio: Bool) {
         let reader = lock.withLock { () -> Task<Void, Never>? in
             closingOnPurpose = true
+            replaceSocketBeforeSend = false
             isConnected = false
             isWarmedUp = false
             activeResponseID = nil
             supersededResponses.removeAll()
-            cancelledStarts = 0
             previousResponseID = nil
             stream.reset()
+            unansweredCallIDs.removeAll()
             batches.removeAll()
             queuedUserItems.removeAll()
             awaitingResponse = false
             pendingPreloads.removeAll()
             openPreloads.removeAll()
             preloadedFrameID = nil
-            audioStreaming = false
+            if !keepingAudio {
+                audioStreaming = false
+                audioPreroll.removeAll()
+                audioSender?.cancel()
+                audioSender = nil
+            }
             defer { receiveTask = nil }
             return receiveTask
         }
