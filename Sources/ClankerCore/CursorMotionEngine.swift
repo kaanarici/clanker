@@ -49,24 +49,27 @@ public struct CursorState: Equatable, Sendable {
     }
 }
 
-/// A soft hop: fade and shrink out at `from`, then fade and grow in at the cursor's position,
-/// slightly overlapped. With Reduce Motion it only fades.
+/// A quick transition. On one screen the pointer travels continuously. Across displays
+/// the two ends crossfade, and Reduce Motion also suppresses scaling.
 public struct CursorHop: Equatable, Sendable {
     public var from: CGPoint
     public var startSec: Double
     public var fadeOnly: Bool
+    var travelSec: Double? = nil
     public static let outSec = 0.12, inSec = 0.12, overlapSec = 0.06
     public static var totalSec: Double { outSec + inSec - overlapSec }
 
     /// Opacity and scale of the leaving cursor (at `from`) and the arriving one, at `now`.
     public func phases(at now: Double) -> (leaving: (opacity: Double, scale: Double), arriving: (opacity: Double, scale: Double)) {
+        // A moving hop has just one body, drawn at the interpolated hotspot.
+        if travelSec != nil { return ((0, 1), (1, 1)) }
         let t = now - startSec
         let o = min(1, max(0, t / Self.outSec)), i = min(1, max(0, (t - (Self.outSec - Self.overlapSec)) / Self.inSec))
         let eo = o * o * (3 - 2 * o), ei = i * i * (3 - 2 * i)
         return ((1 - eo, fadeOnly ? 1 : 1 - 0.35 * eo), (ei, fadeOnly ? 1 : 0.65 + 0.35 * ei))
     }
 
-    public func isDone(at now: Double) -> Bool { now - startSec >= Self.totalSec }
+    public func isDone(at now: Double) -> Bool { now - startSec >= (travelSec ?? Self.totalSec) }
 }
 
 /// A small cue drawn at the cursor for an action that has no click.
@@ -173,7 +176,7 @@ public final class CursorMotionEngine: @unchecked Sendable {
     public static let maxExplicitMoveSec = 1.2
 
     /// Computes move duration with a logarithmic timing model:
-    /// - Fast preset or speeds >= 4500 pt/s: immediate (0s, or 0.016s smooth snap).
+    /// - Fast and high explicit speeds have no requested duration. A visible cursor still travels.
     /// - Explicit SPEED override: `distance / speed`.
     /// - Ordinary Balanced / Deliberate moves: logarithmic timing calibrated at 600 desktop points.
     public static func computeMoveDuration(
@@ -227,21 +230,17 @@ public final class CursorMotionEngine: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
+        // Streamed arguments preview a target before the final command arrives. Restarting
+        // that flight also treats the token gap as the pace of the next physical action.
+        if activeAnimation, !reduceMotion, !state.holding, legs.isEmpty, targetCG == targetPointCG {
+            return max(0, moveStartSec + moveDurationSec - nowSec)
+        }
         legs.removeAll()
         state.holding = false
         let gap = notePace(nowSec)
         let dist = Double(hypot(targetCG.x - state.positionCG.x, targetCG.y - state.positionCG.y))
-        // Across displays, far from a hidden or parked cursor, or with Reduce Motion: a soft hop
-        // (fade out here, fade in there), never a flight across the desktop and never a pop.
-        let flight = Self.computeMoveDuration(distancePoints: dist, preset: preset,
-                                              explicitSpeedPtsPerSec: explicitSpeedPtsPerSec, reduceMotion: false)
-        let calm = Self.computeMoveDuration(distancePoints: dist, preset: preset,
-                                            explicitSpeedPtsPerSec: explicitSpeedPtsPerSec, reduceMotion: reduceMotion)
-        let duration = Self.pacedFlight(calm, distance: dist, gap: gap)
-        // A visible pointer never pops: a move too quick to fly hops too.
-        let instant = flight < 0.05 && state.visible && dist > 2
-        if (Self.hops(from: state.positionCG, to: targetCG, visible: state.visible, displays: displays, reduceMotion: reduceMotion) || instant),
-           dist > 0.5 {
+        if Self.hops(from: state.positionCG, to: targetCG, visible: state.visible,
+                     displays: displays, reduceMotion: reduceMotion), dist > 0.5 {
             state.hop = CursorHop(from: state.positionCG, startSec: nowSec, fadeOnly: reduceMotion)
             state.positionCG = targetCG
             state.velocityCG = .zero
@@ -257,6 +256,14 @@ public final class CursorMotionEngine: @unchecked Sendable {
             stretchVelocity = 0
             return CursorHop.totalSec
         }
+        let requested = Self.computeMoveDuration(distancePoints: dist, preset: preset,
+                                                 explicitSpeedPtsPerSec: explicitSpeedPtsPerSec, reduceMotion: reduceMotion)
+        // Fast still dispatches immediately. Let the visual hop use enough frames to
+        // cover the distance, with the same acceleration budget as a paced flight.
+        let quick = requested == 0 && dist > 0.5
+        let calm = quick ? max(0.075, dist / (Self.cruiseSpeed * (1 - Self.maxCruiseRamp))) : requested
+        let duration = Self.pacedFlight(calm, distance: dist, gap: gap)
+        state.hop = quick ? CursorHop(from: state.positionCG, startSec: nowSec, fadeOnly: false, travelSec: duration) : nil
         // Mid-flight, the pointer keeps its momentum and curves onto the new target.
         let v = activeAnimation ? state.velocityCG : .zero
         state.visible = true
@@ -264,7 +271,7 @@ public final class CursorMotionEngine: @unchecked Sendable {
         targetPointCG = targetCG
         moveStartSec = nowSec
         moveDurationSec = duration
-        flightRamp = duration < calm - 1e-9 ? Self.cruiseRamp(distance: dist, duration: duration) : nil
+        flightRamp = quick || duration < calm - 1e-9 ? Self.cruiseRamp(distance: dist, duration: duration) : nil
         carryCG = Self.carry(velocity: v, duration: duration)
 
         if duration <= 0.001 {
