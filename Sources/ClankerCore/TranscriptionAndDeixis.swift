@@ -992,11 +992,27 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
         }
     }
 
+    // On-device recognition can fuse a control name with the start of the next clause.
+    // Hint the boundary, leaving both the requested action and the next clause to the speaker.
+    private static let navigationContext: [String] = {
+        let objects = ["tab", "window", "page", "folder", "link", "file", "message", "browser",
+                       "document", "application", "app", "menu", "button", "field", "screen", "dialog",
+                       "sidebar", "desktop", "selection", "clipboard"]
+        let transitions = ["next", "previous"].flatMap { direction in
+            objects.map { "\(direction) \($0) and then" }
+        }
+        return transitions + ["and then", "after that", "no wait", "instead",
+                              "go back", "go forward", "scroll down", "scroll up"]
+    }()
+
     private func beginRecognitionRequestLocked(anchorNS: UInt64) {
         guard let rec = recognizer else { return }
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.requiresOnDeviceRecognition = true
         req.shouldReportPartialResults = true
+        if rec.locale.language.languageCode == .english {
+            req.contextualStrings = Self.navigationContext
+        }
         turnCounter += 1
         let itemID = "apple-stt-\(turnCounter)"
         request = req
