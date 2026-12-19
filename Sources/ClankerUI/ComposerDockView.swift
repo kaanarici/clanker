@@ -27,6 +27,13 @@ public struct ComposerDockView: View {
     /// before the new ones arrive.
     @State private var showsBarWords = true
     @State private var showsEditorWords = false
+    /// Bumped by every open and fold, so a late step of one never lands on the other.
+    @State private var editorGen = 0
+    /// How far the glass has opened into the editor, 0 to 1, on the same spring as its size.
+    @State private var editorOpen: CGFloat = 0
+    @State private var host = HostWindow.Ref()
+    /// Whether the bar's field has more of the draft above or below the lines it shows.
+    @State private var barOverflow = HostWindow.Overflow()
     @Namespace private var glassNS
     @ObservedObject private var flight: ComposerFlight
     @Environment(\.renderingSnapshotPNG) private var renderingSnapshotPNG
@@ -38,6 +45,8 @@ public struct ComposerDockView: View {
     /// Design captures only: stand-in helpers (and one hovered) without running real helper sessions.
     var previewHelpers: [HelperSummary]?
     var previewHover: String?
+    /// Design captures only: open the expanded editor as the view appears.
+    var previewEditorOpen = false
     private var helpers: [HelperSummary] { previewHelpers ?? controller.activeHelpers }
 
     /// Expanded: the glass capsule (plus a working pill while a task runs).
@@ -82,36 +91,39 @@ public struct ComposerDockView: View {
 
     private var motion: Animation? { controller.effectiveReduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.72) }
 
+    private var still: Bool { controller.effectiveReduceMotion }
+    /// The orb is on screen only while the mic is on.
+    private var showsOrb: Bool { VoiceOrb.shows(controller.voiceState) }
+    private var orbWeight: CGFloat { VoiceOrb.weight(voice: showsOrb, progress: flight.progress, inPlace: flight.inPlace) }
+    /// The orb grows in with the mic and melts away after it; with Reduce Motion it only fades.
+    private var orbMotion: Animation { still ? .easeOut(duration: 0.18) : .spring(response: 0.42, dampingFraction: 0.82) }
+    /// Typed, the orb leaves the Dock and is gone before the bar comes into view; with voice it stays.
+    private var orbShown: CGFloat { VoiceOrb.handover(orbWeight, orb: showsOrb) }
+    /// How long the orb waits for the bar to clear its spot when the mic comes on.
+    private static let orbWait = 0.16
+    /// The bar slides out from under the orb's spot quickly; moving back it waits for the orb to melt.
+    private var barShift: Animation {
+        let move: Animation = still ? .easeOut(duration: 0.16) : .spring(response: 0.28, dampingFraction: 0.92)
+        return showsOrb ? move : move.delay(still ? 0.18 : 0.1)
+    }
+
     public var body: some View {
         VStack(spacing: 12) {
             // No glass container: the shell morphs on its own, and the orb must stay a separate
             // piece of glass in front of the pill rather than fusing with it.
-            Group {
-                VStack(spacing: mode == .expanded ? 6 : -4) {
-                    // The orb is always the orb: it flies out of the Dock, lands, and stays. The pill, or
-                    // the field while typing, slides out from under it.
-                    // Helpers rest beside it as marbles: an overlay, so the orb never moves off the pill's centre.
-                    morphingShell
-                        .overlay {
-                            TeammateMarbles(
-                                helpers: helpers,
-                                animated: !isStaticSnapshot && !controller.effectiveReduceMotion,
-                                externalHover: flight.hoveredHelperID,
-                                useExternalHover: flight.pollsMarbleHover && previewHover == nil,
-                                initialHover: previewHover
-                            ) { id in
-                                controller.stopHelper(id: id)
-                            }
-                        }
-                        .scaleEffect(orbFlightScale, anchor: .center)
-                        .zIndex(1)
+            ZStack(alignment: .top) {
+                // The bar, or the pill, sits under the orb with voice and in the orb's own spot without it.
+                VStack(spacing: 6) {
                     if mode == .expanded {
+                        let a = barArrival
                         composerCapsule
-                            .modifier(Emerge(scale: 0.7 + 0.3 * pillArrival, blur: 6 * (1 - pillArrival),
-                                             offsetY: -14 * (1 - pillArrival), anchor: .top, opacity: Double(pillArrival)))
+                            .padding(.top, editing ? VoiceOrb.editorDrop : 0)
+                            .modifier(Emerge(scale: 0.7 + 0.3 * a, blur: 6 * (1 - a),
+                                             offsetY: -14 * (1 - a), anchor: .top, opacity: Double(a)))
                             .transition(.asymmetric(
+                                // A beat late, so a melting orb is gone before the bar takes its spot.
                                 insertion: .modifier(active: Emerge(scale: 0.85, blur: 6, offsetY: -14, anchor: .top), identity: Emerge.identity)
-                                    .animation(.spring(response: 0.42, dampingFraction: 0.8)),
+                                    .animation(.spring(response: 0.42, dampingFraction: 0.8).delay(0.1)),
                                 removal: .modifier(active: Emerge(scale: 0.9, blur: 6, offsetY: -10, anchor: .top), identity: Emerge.identity)
                                     .animation(.easeIn(duration: 0.12))
                             ))
@@ -120,8 +132,9 @@ public struct ComposerDockView: View {
                         dockedPill
                             // Only once the orb has arrived does the pill slide out from under it;
                             // closing, it tucks away first and the orb flies back alone.
-                            .modifier(Emerge(scale: 0.7 + 0.3 * pillArrival, blur: 6 * (1 - pillArrival),
-                                             offsetY: -14 * (1 - pillArrival), anchor: .top, opacity: Double(pillArrival)))
+                            // Typed, like the bar, it waits for the orb from the Dock to go.
+                            .modifier(Emerge(scale: 0.7 + 0.3 * barArrival, blur: 6 * (1 - barArrival),
+                                             offsetY: -14 * (1 - barArrival), anchor: .top, opacity: Double(barArrival)))
                             // The pill slides out from under the orb a beat later, coming into focus.
                             .transition(.asymmetric(
                                 insertion: .modifier(active: Emerge(scale: 0.85, blur: 6, offsetY: -14, anchor: .top), identity: Emerge.identity)
@@ -131,11 +144,48 @@ public struct ComposerDockView: View {
                             ))
                     }
                 }
+                .padding(.top, VoiceOrb.contentTop(orb: showsOrb, expanded: mode == .expanded))
+                // The bar clears the orb's spot before the orb grows in, and waits for it to melt before
+                // moving back, so the two are never drawn on top of each other.
+                .animation(barShift, value: showsOrb)
+                // The orb is the voice. Typing, it only carries the composer out of the Dock and melts into
+                // the bar as it lands (its light goes first, so no blur lingers over the words); it stays
+                // mounted so it can grow back in when the mic comes on.
+                morphingShell
+                    .modifier(Emerge(scale: still ? 1 : 0.6 + 0.4 * orbWeight, blur: still ? 0 : 6 * (1 - orbShown),
+                                     offsetY: 0, anchor: .center, opacity: Double(orbShown * orbShown)))
+                    // Leaving, it is gone before the bar's words slide under it, so no blur crosses them.
+                    .animation(showsOrb ? orbMotion.delay(Self.orbWait) : .easeOut(duration: still ? 0.18 : 0.1), value: showsOrb)
+                    .allowsHitTesting(orbWeight > 0.5)
+                    .accessibilityHidden(orbWeight < 0.5)
+                    .scaleEffect(orbFlightScale, anchor: .center)
+                // Helpers rest on the orb's shoulders, or beside the bar's ends when typing. An overlay on the
+                // orb's spot, so neither the orb nor the bar ever shifts for them.
+                Color.clear
+                    .frame(width: ComposerPanelController.orbSize, height: ComposerPanelController.orbSize)
+                    .overlay {
+                        TeammateMarbles(
+                            helpers: helpers,
+                            animated: !isStaticSnapshot && !still,
+                            externalHover: flight.hoveredHelperID,
+                            useExternalHover: flight.pollsMarbleHover && previewHover == nil,
+                            initialHover: previewHover,
+                            offset: { [orb = showsOrb, width = flight.contentWidth] i, n in
+                                VoiceOrb.marbleOffset(index: i, count: n, orb: orb, contentWidth: width)
+                            }
+                        ) { id in
+                            controller.stopHelper(id: id)
+                        }
+                    }
+                    .scaleEffect(showsOrb ? orbFlightScale : 1, anchor: .center)
+                    // They ride the bar's ends as it resizes instead of jumping ahead of it.
+                    .animation(still ? nil : motion, value: flight.contentWidth)
             }
+            .animation(orbMotion, value: showsOrb)
             // Only fade when no Dock position is available.
             .opacity(flight.inPlace ? Double(min(1, max(0, flight.progress))) : 1)
             // The AppKit menu anchor has no pixels and cannot be rendered by ImageRenderer.
-            .background { if !renderingSnapshotPNG { menuAnchor } }
+            .background { if !renderingSnapshotPNG { menuAnchor; HostWindow(ref: host) } }
 
             if let issue = shownIssue, flight.progress > 0.9, !flight.onboardingVisible {
                 IssueBanner(issue: issue, perform: { action in
@@ -175,7 +225,10 @@ public struct ComposerDockView: View {
                 }
         }
         // The orb never leaves the composer now, so the cursor always has its home to rest in.
-        .onAppear { if !isStaticSnapshot { cursorHome.orbVisible = true } }
+        .onAppear {
+            if !isStaticSnapshot { cursorHome.orbVisible = true }
+            if previewEditorOpen { openEditor() }
+        }
         // A request that couldn't be sent comes back to the field, ready to edit and send again.
         .onChange(of: controller.unsentText) { _, text in
             guard let text, !text.isEmpty else { return }
@@ -191,7 +244,8 @@ public struct ComposerDockView: View {
         .onChange(of: controller.isUserSpeaking) { _, speaking in holdSpeaking(speaking) }
         // A big paste goes straight to the expanded editor, where there's room to read it.
         .onChange(of: controller.promptText) { old, new in
-            if new.count - old.count > 160, isEditingPrompt, !editing { openEditor() }
+            // The bar never shows the pasted text: its field hasn't wrapped it yet.
+            if new.count - old.count > 160, isEditingPrompt, !editing { openEditor(pasted: true) }
         }
         .animation(controller.effectiveReduceMotion ? nil : .easeOut(duration: 0.15), value: shownIssue)
         .onChange(of: showSettingsPopover) { _, open in
@@ -204,9 +258,6 @@ public struct ComposerDockView: View {
         .animation(pillMotion, value: pillContent.motionKey)
         .animation(pillMotion, value: controller.voiceState)
         .animation(pillMotion, value: flight.hovering)
-        .animation(pillMotion, value: composerWidth)
-        // Wrapping onto a new line grows the glass on the same calm spring instead of snapping.
-        .animation(isEditingPrompt ? pillMotion : nil, value: controller.promptText)
         .animation(motion, value: controller.isSessionRunning)
         .animation(motion, value: controller.pendingReview?.id)
     }
@@ -242,10 +293,9 @@ public struct ComposerDockView: View {
 
     /// 0 for most of the flight, then eases to 1 while the orb is still slowing into its spot, so the
     /// pill or field grows out from under it as it arrives rather than after.
-    private var pillArrival: CGFloat {
-        let t = min(1, max(0, (flight.progress - 0.68) / 0.32))
-        return t * t * (3 - 2 * t)
-    }
+    private var pillArrival: CGFloat { VoiceOrb.arrival(flight.progress) }
+    /// Typed, the bar arrives only once the orb from the Dock has gone; under the orb it grows out as before.
+    private var barArrival: CGFloat { showsOrb ? pillArrival : VoiceOrb.handover(pillArrival, orb: false) }
 
 
     /// The focus ring: shown only while the field really has the keyboard.
@@ -262,7 +312,7 @@ public struct ComposerDockView: View {
             Button("Set Up Again…") { NotificationCenter.default.post(name: OnboardingWindowController.openRequest, object: nil) }
             Button("Check for Updates…") { NotificationCenter.default.post(name: Updater.checkRequest, object: nil) }
             if let onHide { Button("Hide Composer", action: onHide) }
-            Button(controller.isCompactVoiceMode ? "Show Composer" : "Fold to Orb") {
+            Button(controller.isCompactVoiceMode ? "Show Composer" : showsOrb ? "Fold to Orb" : "Fold to Pill") {
                 controller.isCompactVoiceMode.toggle()
             }
         }
@@ -270,16 +320,15 @@ public struct ComposerDockView: View {
 
     private var showsHalo: Bool { isOpen && !editorMounted && (isStaticSnapshot ? isEditingPrompt : fieldFocused) }
 
-    /// The field, as its own capsule of glass that slides out from under the orb while typing.
-    /// A few words in, the field widens; a longer request wraps onto more lines, the ends staying round.
-    private var composerWidth: CGFloat {
-        let text = controller.promptText
-        return text.split(whereSeparator: \.isWhitespace).count > 2 || text.count > 18 ? 336 : 256
-    }
+    /// The field, as its own capsule of glass. One measure, empty or full: a longer request wraps onto
+    /// whole new lines (the glass steps with the text, like a native field, so no line is ever half shown)
+    /// and the caret and both edges stay put.
+    private var composerWidth: CGFloat { VoiceOrb.barWidth }
 
 
     /// Three lines is a lot for the bar: offer the expanded editor, in the right-hand column above the mic.
-    private var offersEditor: Bool { barHeight >= 80 && !editing }
+    /// Only once the editor has fully folded away, so the expand and collapse controls are never both shown.
+    private var offersEditor: Bool { barHeight >= 62 && !editorMounted }
 
     private var composerShape: RoundedRectangle {
         RoundedRectangle(cornerRadius: editing ? ExpandedComposerView.cornerRadius : 18, style: .continuous)
@@ -293,11 +342,14 @@ public struct ComposerDockView: View {
     /// back: the same glass resizes (top edge fixed, widening evenly) and rounds its corners, while the
     /// bar's words crossfade into the editor's in the same place. Nothing is recreated, so nothing flashes.
     private var composerCapsule: some View {
+        // The bar's words keep the bar's measure while the glass opens round them, so they never reflow
+        // or reach past its edge.
         composerContents
-            .frame(width: editing ? ExpandedComposerView.size.width : composerWidth,
-                   height: editing ? ExpandedComposerView.size.height : nil, alignment: .topLeading)
+            .frame(width: composerWidth)
             .frame(minHeight: 36)
             .opacity(showsBarWords ? 1 : 0)
+            .frame(width: editing ? ExpandedComposerView.size.width : composerWidth,
+                   height: editing ? ExpandedComposerView.size.height : nil, alignment: .top)
             .overlay(alignment: .topLeading) {
                 if editorMounted {
                     ExpandedComposerView(text: $controller.promptText, onSend: {
@@ -307,13 +359,14 @@ public struct ComposerDockView: View {
                     .frame(width: ExpandedComposerView.size.width, height: ExpandedComposerView.size.height)
                     .offset(y: editing ? 0 : Self.editorLineShift)
                     .opacity(showsEditorWords ? 1 : 0)
+                    .modifier(FitsEditor(open: editorOpen, from: CGSize(width: composerWidth, height: max(36, barHeight))))
                     .allowsHitTesting(editing)
                 }
             }
             // Above the mic, on the centre of the field's top round end: the same column, the same circle.
             .overlay(alignment: .topTrailing) {
                 if offersEditor {
-                    Button(action: openEditor) {
+                    Button { openEditor() } label: {
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(Color.primary.opacity(0.7))
@@ -332,48 +385,94 @@ public struct ComposerDockView: View {
             .clipShape(composerShape)
             .liveGlass(composerShape, interactive: true, id: "composer", in: glassNS)
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { if !editing { barHeight = $0 } }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { flight.contentWidth = $0 }
             .background { shellHalo }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Composer")
-            .hoverClose(enabled: onClose != nil, hovering: flight.hovering) { onClose?() }
+            .hoverClose(enabled: onClose != nil && !helperTagOpen, hovering: flight.hovering) { onClose?() }
     }
 
-    private var editorMotion: Animation {
-        controller.effectiveReduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.46, dampingFraction: 0.9)
+    /// A hovered helper's tag lifts over the glass's top edge; the panel's × steps aside for it.
+    private var helperTagOpen: Bool { (flight.pollsMarbleHover ? flight.hoveredHelperID : previewHover) != nil }
+
+    private var editorMotion: Animation { .spring(response: 0.3, dampingFraction: 1) }
+    /// When the glass has (all but) reached its new size: words are only shown in glass that fits them.
+    private static let editorSettle = 0.24
+
+    /// The editor's words arrive as the opening glass comes to hold their column and toolbar, read from
+    /// the glass's size frame by frame, so no line is ever cut at its right edge and none waits on a timer.
+    private struct FitsEditor: ViewModifier, Animatable {
+        var open: CGFloat
+        let from: CGSize
+        var animatableData: CGFloat {
+            get { open }
+            set { open = newValue }
+        }
+        func body(content: Content) -> some View {
+            let e = ExpandedComposerView.size, inset = ExpandedComposerView.inset
+            let room = min(from.width + (e.width - from.width) * open - (e.width - inset),
+                           from.height + (e.height - from.height) * open - (e.height - inset))
+            content.opacity(Double(min(1, max(0, room / (inset - 4)))))
+        }
     }
 
-    private func openEditor() {
+    private func after(_ seconds: Double, _ gen: Int, _ body: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { if gen == editorGen { body() } }
+    }
+
+    /// The bar's words fade, the glass opens up empty, and the editor's words arrive once it is the
+    /// editor's size, so no line or control is ever cut at its edges. The caret goes with the text.
+    /// With Reduce Motion the glass doesn't morph: the editor fades in where the bar was.
+    private func openEditor(pasted: Bool = false) {
         guard !editing else { return }
+        editorGen += 1
+        let gen = editorGen
+        let selection = HostWindow.barField(in: host.window)?.selectedRange()
         editorMounted = true
         onRequestFocus?(true)
-        let still = controller.effectiveReduceMotion
-        withAnimation(editorMotion) { editing = true }
-        withAnimation(.easeOut(duration: still ? 0.2 : 0.07)) { showsBarWords = false }
-        withAnimation(.easeOut(duration: 0.2).delay(still ? 0 : 0.05)) { showsEditorWords = true }
+        if still || pasted { showsBarWords = false }
+        if still {
+            editing = true
+            editorOpen = 1
+            withAnimation(.easeOut(duration: 0.2)) { showsEditorWords = true }
+        } else {
+            withAnimation(.easeOut(duration: 0.07)) { showsBarWords = false }
+            showsEditorWords = true
+            withAnimation(editorMotion) { editing = true; editorOpen = 1 }
+        }
+        HostWindow.focus(editor: true, in: { host.window }, text: { controller.promptText }, selection: selection) { gen == editorGen }
     }
 
-    /// Folds back into the bar. The caret moves to the bar first, at the end of the text (never selecting
-    /// it all), so the bar is already laid out as it will be when the glass reaches it.
+    /// Folds back into the bar: the editor's words go first, then the glass closes and the bar's words
+    /// come back. The bar takes the keyboard with the editor's caret or selection, scrolled into view.
     private func closeEditor() {
         guard editing else { return }
-        if !controller.promptText.isEmpty {
-            fieldFocused = true
-            DispatchQueue.main.async {
-                let panel = NSApp.windows.first { $0 is NonActivatingComposerPanel && $0.isKeyWindow }
-                if let field = panel?.firstResponder as? NSTextView {
-                    field.setSelectedRange(NSRange(location: (field.string as NSString).length, length: 0))
-                }
-            }
-        }
-        let still = controller.effectiveReduceMotion
-        withAnimation(.easeIn(duration: still ? 0.2 : 0.07)) { showsEditorWords = false }
-        withAnimation(.easeOut(duration: 0.2).delay(still ? 0 : 0.05)) { showsBarWords = true }
-        withAnimation(editorMotion) { editing = false } completion: {
+        editorGen += 1
+        let gen = editorGen
+        let selection = HostWindow.editor(in: host.window)?.selectedRange()
+        if !controller.promptText.isEmpty { fieldFocused = true }
+        let done = {
             // The focus ring comes back softly once the glass is a bar again.
             withAnimation(.easeOut(duration: 0.15)) { editorMounted = false }
+            // Unmounting the editor can hand the field its select-all back; the caret stays where it was.
+            HostWindow.keepSelection(selection, in: host.window)
+        }
+        if still {
+            showsEditorWords = false
+            editing = false
+            editorOpen = 0
+            withAnimation(.easeOut(duration: 0.2)) { showsBarWords = true }
+            after(0.2, gen, done)
+        } else {
+            withAnimation(.easeIn(duration: 0.07)) { showsEditorWords = false }
+            withAnimation(editorMotion.delay(0.07)) { editing = false; editorOpen = 0 }
+            after(0.07 + Self.editorSettle - 0.04, gen) { withAnimation(.easeOut(duration: 0.14)) { showsBarWords = true } }
+            after(0.07 + Self.editorSettle + 0.12, gen, done)
+        }
+        if !controller.promptText.isEmpty {
+            HostWindow.focus(editor: false, in: { host.window }, text: { controller.promptText }, selection: selection) { gen == editorGen }
         }
     }
-
 
     private var shellOrbLayer: some View {
         LuminousVoiceOrbView(
@@ -383,7 +482,8 @@ public struct ComposerDockView: View {
             size: ComposerPanelController.orbSize,
             animated: !isStaticSnapshot && !controller.effectiveReduceMotion,
             bare: true,
-            isVisible: isStaticSnapshot || cursorHome.orbVisible
+            // Hidden, the orb's light stops drawing.
+            isVisible: (isStaticSnapshot || cursorHome.orbVisible) && orbWeight > 0
         )
         // The agent cursor rests inside the orb; the orb swells a little as it leaves or lands.
         // The cursor rests on the orb like a sheet on glass, its shadow falling on the surface.
@@ -461,6 +561,18 @@ public struct ComposerDockView: View {
             TextField("", text: $controller.promptText, axis: .vertical)
                 .lineLimit(1...4)
                 .textFieldStyle(.plain)
+                // Only whole lines show: where more of the draft runs on, that edge fades out, which also
+                // hides the sliver of the next line the field would otherwise cut through.
+                .mask { HostWindow.OverflowMask(overflow: barOverflow) }
+                .onChange(of: controller.promptText, initial: true) { refreshOverflow() }
+                .onReceive(NotificationCenter.default.publisher(for: NSView.boundsDidChangeNotification)) { note in
+                    if let clip = note.object as? NSView, clip.window === host.window, clip.subviews.first === HostWindow.barField(in: host.window) {
+                        refreshOverflow()
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { note in
+                    if let tv = note.object as? NSTextView, tv === HostWindow.barField(in: host.window) { refreshOverflow() }
+                }
                 .padding(.vertical, 6)
                 .background(alignment: .leading) {
                     if controller.promptText.isEmpty {
@@ -478,7 +590,8 @@ public struct ComposerDockView: View {
                 .onAppear { if isEditingPrompt && controller.promptText.isEmpty { fieldFocused = true } }
                 .onChange(of: fieldFocused) { _, focused in
                     // Clicking into Settings moves focus to the popover; that must not fold the composer.
-                    if !focused && showSettingsPopover { return }
+                    // Nor may the expanded editor taking the keyboard: the composer is still being edited.
+                    if !focused && (showSettingsPopover || editorMounted) { return }
                     isEditingPrompt = focused
                     onRequestFocus?(focused)
                 }
@@ -496,6 +609,13 @@ public struct ComposerDockView: View {
                     guard note.object is NonActivatingComposerPanel, !showSettingsPopover else { return }
                     fieldFocused = false
                 }
+        }
+    }
+
+    private func refreshOverflow() {
+        DispatchQueue.main.async {
+            let now = HostWindow.overflow(in: host.window, text: controller.promptText, width: composerWidth - 58)
+            if now != barOverflow { barOverflow = now }
         }
     }
 
@@ -586,9 +706,10 @@ public struct ComposerDockView: View {
     }
 
     private var dockedPill: some View {
-        HStack(spacing: 7) {
+        let m = VoiceOrb.pill(orb: showsOrb)
+        return HStack(spacing: 7) {
             // Only the text expands the composer; Stop and the mic must always win their own taps.
-            pillLabel(fontSize: 12)
+            pillLabel(fontSize: m.font)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Status: \(pillText)")
                 .accessibilityHint("Opens the composer")
@@ -597,16 +718,33 @@ public struct ComposerDockView: View {
                 .onTapGesture(perform: expand)
             // The mic sits on the right with Stop, always there in voice mode, clear of the hover × on the left.
             if let mic = StatusLine.mic(controller.voiceState, speaking: controller.isUserSpeaking || speakingHeld) {
-                PillMicButton(mic: mic, fontSize: 12) { controller.toggleMicMute() }
+                PillMicButton(mic: mic, fontSize: m.font) { controller.toggleMicMute() }
             }
-            LiveStopButton(diameter: 16) { controller.triggerPhysicalTakeover(reason: .stopButton) }
+            // Typed, Stop is there only while there is something to stop.
+            if showsOrb || controller.isSessionRunning {
+                LiveStopButton(diameter: m.stop) { controller.triggerPhysicalTakeover(reason: .stopButton) }
+                    .transition(.scale(scale: 0.5).combined(with: .opacity))
+            }
         }
-        .padding(.leading, 11)
-        .padding(.trailing, 4)
-        .frame(height: 24)
+        .padding(.leading, showsOrb ? 11 : 15)
+        .padding(.trailing, showsOrb || controller.isSessionRunning ? m.trailing : 15)
+        .frame(height: m.height)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { flight.contentWidth = $0 }
         .clipShape(Capsule())
         .liveGlass(Capsule(), interactive: true, id: "pill", in: glassNS)
-        .hoverClose(enabled: onClose != nil, hovering: flight.hovering) { onClose?() }
+        // Under the orb the pill's glass curves away round it, leaving a clear moat instead of two rims crossing.
+        .mask {
+            Rectangle().overlay(alignment: .top) {
+                if showsOrb {
+                    let r = ComposerPanelController.orbSize / 2 + VoiceOrb.pillMoat
+                    Circle().frame(width: 2 * r, height: 2 * r)
+                        .offset(y: ComposerPanelController.orbSize / 2 - VoiceOrb.contentTop(orb: true, expanded: false) - r)
+                        .blendMode(.destinationOut)
+                }
+            }
+            .compositingGroup()
+        }
+        .hoverClose(enabled: onClose != nil && !helperTagOpen, hovering: flight.hovering) { onClose?() }
     }
 }
 

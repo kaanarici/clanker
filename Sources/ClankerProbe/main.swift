@@ -144,6 +144,7 @@ if let idx = args.firstIndex(where: { ["--design-shots", "--glass-shots", "--edi
                 case "--glass-shots": try await LiveDesignShots.generateGlass(in: dir)
                 case "--editor-shots": try await LiveDesignShots.generateExpandedComposer(in: dir)
                 case "--composer-shots": try await LiveDesignShots.generateComposerShots(in: dir) + LiveDesignShots.generatePillStates(in: dir)
+                    + LiveDesignShots.generateVoiceOrbShots(in: dir)
                 default: try await LiveDesignShots.generate(in: dir)
                 }
                 for url in urls {

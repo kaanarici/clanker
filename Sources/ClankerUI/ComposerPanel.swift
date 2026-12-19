@@ -24,6 +24,17 @@ public final class NonActivatingComposerPanel: NSPanel {
 
     public override var canBecomeKey: Bool { allowKeyFocus }
     public override var canBecomeMain: Bool { false }
+
+    /// Counts views taking the keyboard (a field that does selects all its text), so a select-all the
+    /// person chose is told apart from one AppKit made.
+    private(set) var fieldTakeovers = 0
+    /// `fieldTakeovers` when the bar's field was last handed its caret.
+    var takeoversAtHandoff = 0
+
+    public override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        fieldTakeovers &+= 1
+        return super.makeFirstResponder(responder)
+    }
 }
 
 final class ComposerMenuView: NSView {
@@ -72,6 +83,8 @@ public final class ComposerFlight: ObservableObject {
     /// The Dock tile can't be found: open and close by fading where the composer is, never flying
     /// to a guessed spot.
     @Published public var inPlace = false
+    /// Width of the bar or pill under the orb's spot, so polled hover finds typed marbles beside it.
+    @Published public var contentWidth: CGFloat = VoiceOrb.barWidth
     public init() {}
 }
 
@@ -88,7 +101,7 @@ public final class ComposerPanelController: NSObject {
 
     /// Room for the orb, the composer opened up into the expanded editor, and a banner under it. Empty
     /// space is transparent and lets clicks through.
-    static let panelSize = CGSize(width: 720, height: 600)
+    nonisolated static let panelSize = CGSize(width: 720, height: 600)
     private let size = ComposerPanelController.panelSize
     /// Distance from the panel top to the orb's centre (dock view top padding + half the orb): the
     /// orb rides the flight path out of the Dock tile's centre.
@@ -214,6 +227,8 @@ public final class ComposerPanelController: NSObject {
         // Hover is polled from the pointer position: tracking areas don't fire reliably in a
         // non-activating panel while another app is active.
         flight.pollsMarbleHover = true
+        // Helper cursors launch from and land in the marbles where they are drawn, typed or voiced.
+        controller.helperSlotOffset = VoiceOrb.marbleOffsets(controller: controller, flight: flight)
         hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let panel = self.panel, panel.isVisible else { return }
@@ -228,7 +243,9 @@ public final class ComposerPanelController: NSObject {
                         mouseLocation: mouse,
                         panelFrame: panel.frame,
                         helpers: self.controller.activeHelpers,
-                        currentHoveredID: self.flight.hoveredHelperID
+                        currentHoveredID: self.flight.hoveredHelperID,
+                        orb: VoiceOrb.shows(self.controller.voiceState),
+                        contentWidth: self.flight.contentWidth
                     )
                 }()
                 if self.flight.hoveredHelperID != helperHover {
@@ -368,7 +385,9 @@ public final class ComposerPanelController: NSObject {
         mouseLocation: CGPoint,
         panelFrame f: CGRect,
         helpers: [HelperSummary],
-        currentHoveredID: String?
+        currentHoveredID: String?,
+        orb: Bool = true,
+        contentWidth: CGFloat = 0
     ) -> String? {
         guard !helpers.isEmpty else { return nil }
         let orbCenter = CGPoint(x: f.midX, y: f.maxY - Self.orbCenterFromTop)
@@ -376,7 +395,7 @@ public final class ComposerPanelController: NSObject {
         let count = helpers.count
 
         func rect(forIndex i: Int, expanded: Bool) -> CGRect {
-            let o = TeammateSlots.offset(index: i, count: count)
+            let o = VoiceOrb.marbleOffset(index: i, count: count, orb: orb, contentWidth: contentWidth)
             // TeammateSlots uses y-down; AppKit screen coordinates are y-up.
             let center = CGPoint(x: orbCenter.x + o.dx, y: orbCenter.y - o.dy)
             let base = CGRect(
@@ -386,11 +405,14 @@ public final class ComposerPanelController: NSObject {
                 height: marbleR * 2
             )
             guard expanded else { return base }
-            let nameLen = CGFloat(max(4, min(20, helpers[i].name.count)))
-            let tagSpan = nameLen * 7.2 + 44
-            let tagRect: CGRect = o.dx >= 0
-                ? CGRect(x: center.x - marbleR, y: center.y - 16, width: marbleR + tagSpan, height: 32)
-                : CGRect(x: center.x - tagSpan, y: center.y - 16, width: marbleR + tagSpan, height: 32)
+            let tagSpan = VoiceOrb.tagSpan(name: helpers[i].name)
+            let outward = VoiceOrb.tagOpensOutward(dx: o.dx, name: helpers[i].name)
+            // Drawn lifted above the glass when it opens back over the bar or editor (AppKit is y-up).
+            let tagY = center.y + VoiceOrb.tagLift(dy: o.dy, outward: outward, editor: !orb && VoiceOrb.besideEditor(dx: o.dx)) - 16
+            let tagRect: CGRect = (o.dx >= 0) == outward
+                ? CGRect(x: center.x - marbleR, y: tagY, width: 2 * marbleR + tagSpan, height: 32)
+                : CGRect(x: center.x - marbleR - tagSpan, y: tagY, width: 2 * marbleR + tagSpan, height: 32)
+            // The span between sphere and tag stays live, so the pointer can travel to the tag's Stop.
             return base.union(tagRect)
         }
 
@@ -417,8 +439,12 @@ public final class ComposerPanelController: NSObject {
 
     /// Top-centre of a display, 12 pt below its menu bar / safe area (the panel adds 18 pt of padding).
     static func openOrigin(on visibleFrame: CGRect, size: CGSize) -> CGPoint {
-        CGPoint(x: visibleFrame.midX - size.width / 2, y: visibleFrame.maxY - size.height + 18 - 12)
+        CGPoint(x: visibleFrame.midX - size.width / 2, y: visibleFrame.maxY - size.height + topOverhang)
     }
+
+    /// How far the open panel reaches past the top of the usable area: its 18pt top padding, less the 12pt
+    /// the orb keeps below the menu bar.
+    nonisolated static let topOverhang: CGFloat = 18 - 12
 
     public func close(to point: CGPoint? = nil) {
         fold(to: point, stopSession: true)
