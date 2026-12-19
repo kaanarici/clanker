@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import Synchronization
 
 /// Runs one helper agent's model session with its own cursor shard and color, using `controller.arbitrator` whenever foreground focus or `Tab` confirm is needed.
 @MainActor
@@ -10,7 +11,7 @@ internal final class HelperSessionRunner {
     let color: AgentColor
     private weak var controller: LiveCompanionController?
     private var adapter: LiveModelLifecycle?
-    private var runTask: Task<Void, Never>?
+    private let activeTasks = Mutex<[UUID: Task<Void, Never>]?>([:])
     private var cancelled = false
     private var lastSummaryNote: String?
 
@@ -22,8 +23,23 @@ internal final class HelperSessionRunner {
         self.controller = controller
     }
 
+    // Register on the caller's thread so model updates take exactly one hop to MainActor.
+    // Closing the registry prevents late callbacks from launching any more work.
+    private nonisolated func submit(_ operation: @escaping @MainActor @Sendable (HelperSessionRunner) async -> Void) {
+        activeTasks.withLock { tasks in
+            guard tasks != nil else { return }
+            let token = UUID()
+            tasks?[token] = Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { self.activeTasks.withLock { $0?[token] = nil } }
+                guard !self.cancelled, !Task.isCancelled else { return }
+                await operation(self)
+            }
+        }
+    }
+
     func start() {
-        guard let controller else { return }
+        guard !cancelled, let controller else { return }
         let helperInstructions = OpenAIResponsesWebSocketAdapter.instructions
             + "\nYou are helper agent \"\(name)\" working in parallel on a focused sub-task."
             + "\nAll drawings, frost spotlights, and labels you create are tinted \(color.rawValue)."
@@ -70,32 +86,30 @@ internal final class HelperSessionRunner {
             }
         }
 
-        runTask = Task { @MainActor [weak self] in
-            guard let self, let controller = self.controller else { return }
+        submit { runner in
+            guard let controller = runner.controller else { return }
             guard controller.preferences.model.allowNetworkTransmission || controller.helperTransportFactory != nil || controller.helperHTTPTransportFactory != nil else {
                 // Offline practice mode: move shard cleanly onto the practice window and stay active until stopped.
                 let bounds = controller.targetWindowBoundsCG
                 let pt = CGPoint(x: bounds.midX + 90, y: bounds.midY - 30)
-                controller.overlayEngine.moveHelperCursor(id: self.id, to: pt, preset: controller.preferences.cursorSpeed,
+                controller.overlayEngine.moveHelperCursor(id: runner.id, to: pt, preset: controller.preferences.cursorSpeed,
                                                           reduceMotion: controller.effectiveReduceMotion)
-                controller.updateHelperState(id: self.id, phase: .acting)
+                controller.updateHelperState(id: runner.id, phase: .acting)
                 return
             }
 
             do {
-                adapter.setUpdateHandler { [weak self] update in
-                    Task { @MainActor [weak self] in
-                        await self?.handleHelperUpdate(update)
-                    }
+                adapter.setUpdateHandler { [weak runner] update in
+                    runner?.submit { await $0.handleHelperUpdate(update) }
                 }
                 if let wsAdapter = adapter as? OpenAIResponsesWebSocketAdapter {
                     try await wsAdapter.ensureConnected()
                 }
-                guard !self.cancelled else { return }
-                controller.updateHelperState(id: self.id, phase: .thinking)
+                guard !runner.cancelled, !Task.isCancelled else { return }
+                controller.updateHelperState(id: runner.id, phase: .thinking)
                 let obs = controller.coordinator.latestObservation ?? controller.publishFreshFixtureObservation()
                 await adapter.submitInstruction(
-                    taskText,
+                    runner.taskText,
                     observation: obs,
                     frame: nil,
                     deicticCrop: nil,
@@ -104,8 +118,8 @@ internal final class HelperSessionRunner {
                     connectionNamespace: controller.coordinator.connectionNamespace
                 )
             } catch {
-                guard !self.cancelled else { return }
-                controller.helperDidFinish(id: self.id, name: self.name, summary: error.localizedDescription)
+                guard !runner.cancelled, !Task.isCancelled else { return }
+                controller.helperDidFinish(id: runner.id, name: runner.name, summary: error.localizedDescription)
             }
         }
     }
@@ -117,7 +131,11 @@ internal final class HelperSessionRunner {
         let dispGen = controller.coordinator.displayGeneration
         let ns = controller.coordinator.connectionNamespace
         controller.updateHelperState(id: id, phase: .thinking, note: direction)
-        Task {
+        submit { runner in
+            if let wsAdapter = adapter as? OpenAIResponsesWebSocketAdapter {
+                guard (try? await wsAdapter.ensureConnected()) != nil else { return }
+                guard !runner.cancelled, !Task.isCancelled else { return }
+            }
             await adapter.submitInstruction(
                 direction,
                 observation: obs,
@@ -133,10 +151,16 @@ internal final class HelperSessionRunner {
     func cancel() {
         guard !cancelled else { return }
         cancelled = true
-        runTask?.cancel()
-        runTask = nil
+        let tasks = activeTasks.withLock { pending in
+            defer { pending = nil }
+            return pending
+        }
+        // Cancellation handlers may re-enter the runner. Never call them under the lock.
+        tasks?.values.forEach { $0.cancel() }
         let activeAdapter = adapter
-        adapter?.silenceImmediately()
+        adapter = nil
+        activeAdapter?.setUpdateHandler { _ in }
+        activeAdapter?.silenceImmediately()
         Task {
             await activeAdapter?.cancelInFlight(steeringRevision: 0)
             await activeAdapter?.disconnect()
@@ -144,7 +168,7 @@ internal final class HelperSessionRunner {
     }
 
     private func handleHelperUpdate(_ update: CommandUpdate) async {
-        guard !cancelled, let controller, let adapter else { return }
+        guard !cancelled, !Task.isCancelled, let controller, let adapter else { return }
         let callID = update.payload.toolCallID ?? update.commandID
         let obs = controller.coordinator.latestObservation ?? controller.publishFreshFixtureObservation()
         let transform = obs.transform
@@ -257,7 +281,7 @@ internal final class HelperSessionRunner {
                 ownerID: id,
                 accentColor: color
             )
-            guard !cancelled else { return }
+            guard !cancelled, !Task.isCancelled else { return }
             controller.updateHelperState(id: id, phase: .thinking)
             await acknowledge(adapter, callID: callID, json: "{\"approved\":\(outcome == .approved),\"outcome\":\"\(outcome.rawValue)\"}")
 
@@ -265,14 +289,15 @@ internal final class HelperSessionRunner {
             let needsForeground = update.payload.activateTarget || update.kind == .hotkey || update.kind == .text
             if needsForeground {
                 controller.updateHelperState(id: id, phase: .waitingForQueue)
-                let acquired = await controller.arbitrator.acquireForeground(ownerID: id, isMain: false)
-                guard acquired, !cancelled else { return }
+                guard await controller.arbitrator.acquireForeground(ownerID: id, isMain: false) else { return }
             }
             defer {
                 if needsForeground {
-                    Task { await controller.arbitrator.releaseForeground(ownerID: self.id) }
+                    let ownerID = id
+                    Task { await controller.arbitrator.releaseForeground(ownerID: ownerID) }
                 }
             }
+            guard !cancelled, !Task.isCancelled else { return }
             controller.updateHelperState(id: id, phase: .acting)
             let freshObs = controller.coordinator.latestObservation ?? obs
             let proposal = ValidatedActionProposal(
@@ -286,10 +311,10 @@ internal final class HelperSessionRunner {
                 approvedByReview: nil
             )
             let receipt = await controller.executeHelperAction(proposal: proposal, pointsCG: mappedCG)
+            guard !cancelled, !Task.isCancelled else { return }
             if receipt.ok, let pt = mappedCG.first, [.click, .doubleClick, .rightClick].contains(update.kind) {
                 controller.overlayEngine.emitHelperClickRipple(id: id, at: pt, isRightClick: update.kind == .rightClick)
             }
-            guard !cancelled else { return }
             controller.updateHelperState(id: id, phase: .thinking)
             let msg = (receipt.message ?? "").replacingOccurrences(of: "\"", with: "\\\"")
             await acknowledge(adapter, callID: callID, json: "{\"ok\":\(receipt.ok),\"message\":\"\(msg)\"}")
@@ -304,6 +329,7 @@ internal final class HelperSessionRunner {
         default:
             await acknowledge(adapter, callID: callID, json: "{\"ok\":false,\"error\":\"unsupported helper tool\"}")
         }
+        guard !cancelled, !Task.isCancelled else { return }
         controller.renderSnapshot = controller.overlayEngine.tick(reduceMotion: reduceMotion)
     }
 
@@ -315,7 +341,7 @@ internal final class HelperSessionRunner {
     }
 
     private func acknowledge(_ adapter: LiveModelLifecycle, callID: String, json: String) async {
-        guard let controller else { return }
+        guard !cancelled, !Task.isCancelled, let controller else { return }
         let obs = controller.coordinator.latestObservation ?? controller.publishFreshFixtureObservation()
         await adapter.submitToolOutput(
             callID: callID,
