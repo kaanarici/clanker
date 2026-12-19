@@ -327,7 +327,10 @@ extension LiveCompanionController {
                 baseline = offSpace ? nil : await actionBaseline(for: target, checkWebPage: checksWebPage)
                 receipt = await run(on: windowObs, try offSpacePayload(payload, offSpace: offSpace, proposal: proposal, obs: windowObs), background: background)
                 var acted = target
-                if !receipt.ok, Self.reobserveRefusals.contains(receipt.refusalCode ?? ""), isCurrent(epoch) {
+                // A review covers one attempt. A refusal cannot transfer that decision to
+                // a different window, a new snapshot or a foreground retry.
+                let mayRetarget = proposal.approvedByReview == nil
+                if mayRetarget, !receipt.ok, Self.reobserveRefusals.contains(receipt.refusalCode ?? ""), isCurrent(epoch) {
                     let shouldRetry = receipt.refusalCode == "user_active"
                         ? await waitForUserQuiet(epoch: epoch)
                         : true
@@ -337,7 +340,7 @@ extension LiveCompanionController {
                         receipt = await run(on: windowObs, try offSpacePayload(payload, offSpace: offSpace, proposal: proposal, obs: windowObs), background: background)
                     }
                 }
-                if !receipt.ok, !offSpace, receipt.refusalCode == "covered_target", isCurrent(epoch),
+                if mayRetarget, !receipt.ok, !offSpace, receipt.refusalCode == "covered_target", isCurrent(epoch),
                    let topID = Self.coveringWindowID(receipt.message), topID != target.windowID,
                    let top = windows.first(where: { $0.windowID == topID && actionable($0) }) {
                     // The driver saw a different window on top (overlapping windows): act on that one.
@@ -346,7 +349,7 @@ extension LiveCompanionController {
                     receipt = await run(on: topObs, payload, background: !preferences.preferForegroundControl)
                     acted = top
                 }
-                if !receipt.ok, preferences.preferForegroundControl, !offSpace, receipt.refusalCode == "covered_target", isCurrent(epoch), usesPointer {
+                if mayRetarget, !receipt.ok, preferences.preferForegroundControl, !offSpace, receipt.refusalCode == "covered_target", isCurrent(epoch), usesPointer {
                     // Another app's window overlaps the target: bring the target's app forward for this one click.
                     var raised = payload
                     raised.activateTarget = true
