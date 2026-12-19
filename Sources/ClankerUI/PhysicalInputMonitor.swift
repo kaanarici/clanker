@@ -83,6 +83,11 @@ public final class PhysicalInputMonitor {
         return !global || flags.contains(.shift)
     }
 
+    /// Return or keypad Enter with no modifier: the person confirming the dialog that blocked the agent.
+    nonisolated static func isDialogReturn(keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Bool {
+        (keyCode == 36 || keyCode == 76) && flags.isDisjoint(with: [.command, .option, .control, .shift])
+    }
+
     private func handleGlobalEvent(_ event: NSEvent) {
         if Self.isDriverEvent(event) {
             lastPointerLocation = NSEvent.mouseLocation
@@ -104,6 +109,9 @@ public final class PhysicalInputMonitor {
                 controller.dialogClick(at: point)
             } else if event.type == .keyDown, event.keyCode == 53 {
                 controller.triggerPhysicalTakeover(reason: .escapeKey)
+            } else if event.type == .keyDown, !event.isARepeat,
+                      Self.isDialogReturn(keyCode: event.keyCode, flags: event.modifierFlags) {
+                controller.dialogReturn()
             }
             return
         }

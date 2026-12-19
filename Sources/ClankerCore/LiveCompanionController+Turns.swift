@@ -18,6 +18,7 @@ extension LiveCompanionController {
             return
         }
         if waitForDialogIfBlocked() { return }
+        priorDialogContext = nil
         isSessionRunning = false
         taskLabel = "Done"
         if !isUserSpeaking {
@@ -167,10 +168,17 @@ extension LiveCompanionController {
         if instant == nil { summarizeTaskForPill(raw) }
         else { taskLabel = PillSummarizer.localTaskLabel(for: raw) }
 
+        // A recovery on a fresh connection needs the goal as well as the latest correction.
+        let steeringObservation = busy ? coordinator.latestObservation : nil
+        if let goal = taskText, steeringObservation != nil, !waitingForDialog {
+            taskText = "\(goal)\nUser follow-up: \(raw)"
+        } else {
+            // A new request supersedes a blocked one. A reconnect may still need its context.
+            priorDialogContext = waitingForDialog ? taskText : nil
+            taskText = raw
+        }
         clearDialogWait()
-        if busy, let obs = coordinator.latestObservation {
-            // A later takeover must respect corrections made while the provider was streaming.
-            taskText = taskText.map { "\($0)\nUser follow-up: \(raw)" } ?? raw
+        if let obs = steeringObservation {
             let adapter = modelAdapter
             let rev = coordinator.steeringRevision, dispGen = coordinator.displayGeneration, ns = coordinator.connectionNamespace
             // Register the correction before releasing the wait's output. Never wake a later delay.
@@ -190,7 +198,6 @@ extension LiveCompanionController {
         shownDisplayID = nil
         lastProblem = nil
         takeoverResumeTask?.cancel()
-        taskText = raw
         unsentText = nil
         if timeline.finalTranscriptNS == nil { timeline = TurnTimeline(); timeline.mode = "typed" }
         timeline.submitNS = LiveClock.monotonicNanoseconds()

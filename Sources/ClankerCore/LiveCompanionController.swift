@@ -140,6 +140,7 @@ public final class LiveCompanionController: ObservableObject {
 
     /// The text the person typed or said for the current task, kept to resume it and to hand back when it can't be sent.
     var taskText: String?
+    var priorDialogContext: String?
 
     /// Text that couldn't be sent (too long, screen couldn't be captured), for the person to edit.
     @Published public internal(set) var unsentText: String?
@@ -478,8 +479,12 @@ public final class LiveCompanionController: ObservableObject {
 
     var instantCallID: String?
 
-    func cancelAllInFlightTasks() {
-        clearDialogWait()
+    func cancelAllInFlightTasks(preservingDialog: Bool = false) {
+        if preservingDialog && waitingForDialog {
+            refreshDialogWaitAfterDisplayChange()
+        } else {
+            clearDialogWait()
+        }
         instantCallID = nil
         inFlightTasks.values.forEach { $0.cancel() }
         inFlightTasks.removeAll()

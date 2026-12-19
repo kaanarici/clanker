@@ -364,16 +364,10 @@ extension LiveCompanionController {
                     if systemChord { keyboardTarget = nil; keysFollowFocus = true }
                     else if usesPointer { keyboardTarget = acted; keysFollowFocus = false; followWorkWindow = true }
                 }
-                let rect = acted.bounds.cgRect
                 if autoRecover, !offSpace, !systemChord, isCurrent(epoch),
-                   proposal.kind == .click || proposal.kind == .hotkey,
-                   let index = windows.firstIndex(where: { $0.windowID == acted.windowID }),
-                   let parent = windows.dropFirst(index + 1).first(where: {
-                       $0.pid == acted.pid && $0.layer == 0 && actionable($0)
-                           && $0.bounds.cgRect.contains(CGPoint(x: rect.midX, y: rect.midY))
-                           && $0.bounds.cgRect.width * $0.bounds.cgRect.height > rect.width * rect.height
-                   }) {
-                    dialogBlock = DialogBlock(window: acted, parent: parent, epoch: epoch, call: proposal.toolCallID)
+                   proposal.kind == .click || proposal.kind == .hotkey {
+                    dialogBlock = dialogCandidate(for: acted, in: windows, prior: priorBlock,
+                                                  epoch: epoch, call: proposal.toolCallID)
                 }
                 Self.log(String(format: "%@%@ pid=%u wid=%llu list=%.0fms observe=%.0fms%@ total=%.0fms ok=%@ %@ chars=%d",
                                 proposal.kind.rawValue, proposal.payload.hotkeyChord.map { " " + $0 } ?? "",

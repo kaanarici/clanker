@@ -112,6 +112,7 @@ extension LiveCompanionController {
     }
 
     func resetRecovery() {
+        priorDialogContext = nil
         clearDialogWait()
         reconnectTask?.cancel()
         reconnectTask = nil
@@ -133,8 +134,13 @@ extension LiveCompanionController {
         }
         guard let text = resumeTaskText else { return }
         resumeTaskText = nil
-        resumeTask(text, note: "The connection dropped and came back, so earlier context is gone. "
-            + "Actions you took before may already have taken effect: check this screenshot before repeating any.")
+        var note = "The connection dropped and came back, so earlier context is gone. "
+            + "Actions you took before may already have taken effect: check this screenshot before repeating any."
+        if let priorDialogContext {
+            self.priorDialogContext = nil
+            note += "\nPrior request for context only: \(priorDialogContext)\nDo not resume it. Follow only the current task below."
+        }
+        resumeTask(text, note: note)
     }
 
     /// Continues a task with a fresh screenshot and a note for the model, keeping the task's text.
@@ -336,15 +342,36 @@ extension LiveCompanionController {
 /// A failed action in a smaller window over a document. Geometry alone never
 /// authorizes an action. It only identifies which dismissal to check.
 struct DialogBlock {
-    let window: ComputahWindowInfo
+    var window: ComputahWindowInfo
     let parent: ComputahWindowInfo
-    let epoch: UInt64
+    var epoch: UInt64
     let call: String
     var blocked = false
 }
 
 extension LiveCompanionController {
     public var waitingForDialog: Bool { dialogTimeout != nil }
+
+    /// The action receipt must still establish that the candidate actually blocked input.
+    func dialogCandidate(for target: ComputahWindowInfo, in windows: [ComputahWindowInfo],
+                         prior: DialogBlock?, epoch: UInt64, call: String) -> DialogBlock? {
+        guard let index = windows.firstIndex(where: { $0.windowID == target.windowID }) else { return nil }
+        // Trying the covered document must not forget a sheet still in front of it.
+        if let prior, prior.blocked, prior.epoch == epoch,
+           target.pid == prior.parent.pid, target.windowID == prior.parent.windowID,
+           let sheet = windows.prefix(index).first(where: {
+               $0.pid == target.pid && $0.windowID == prior.window.windowID && actionable($0)
+           }) {
+            return DialogBlock(window: sheet, parent: target, epoch: epoch, call: call)
+        }
+        let rect = target.bounds.cgRect
+        guard let parent = windows.dropFirst(index + 1).first(where: {
+            $0.pid == target.pid && $0.layer == 0 && actionable($0)
+                && $0.bounds.cgRect.contains(CGPoint(x: rect.midX, y: rect.midY))
+                && $0.bounds.cgRect.width * $0.bounds.cgRect.height > rect.width * rect.height
+        }) else { return nil }
+        return DialogBlock(window: target, parent: parent, epoch: epoch, call: call)
+    }
 
     func clearDialogWait() {
         dialogTimeout?.cancel()
@@ -354,10 +381,15 @@ extension LiveCompanionController {
         dialogBlock = nil
     }
 
+    // A latency warning is informational. Errors, approvals and spending limits still stop recovery.
+    private var canRecoverDialog: Bool {
+        autoRecover && isLive && activeConfirm == nil && pendingReview == nil &&
+            (issue == nil || issue?.kind == .slowConnection || issue?.kind == .displayChanged) && budget?.allowsMore != false
+    }
+
     func waitForDialogIfBlocked() -> Bool {
         guard let block = dialogBlock, block.blocked, isCurrent(block.epoch),
-              autoRecover, isLive, activeConfirm == nil, pendingReview == nil,
-              issue == nil, taskText != nil, budget?.allowsMore != false else { return false }
+              canRecoverDialog, taskText != nil else { return false }
         if waitingForDialog { return true }
         taskLabel = "Waiting for dialog"
         dialogTimeout = Task { @MainActor [weak self] in
@@ -372,13 +404,35 @@ extension LiveCompanionController {
         return true
     }
 
-    /// Check only after a real click in the blocked window. No screen polling while idle.
     public func dialogClick(at point: CGPoint) {
-        guard waitingForDialog, let block = dialogBlock, block.window.bounds.cgRect.contains(point),
-              let hit = systemWindowAt?(point), hit.pid == block.window.pid,
-              hit.windowID == block.window.windowID || hit.windowID == block.parent.windowID else { return }
+        guard waitingForDialog, let block = dialogBlock,
+              let hit = systemWindowAt?(point), hit.pid == block.window.pid else { return }
+        // A sheet may have expanded. If it closed before hit testing, require the
+        // original footprint and the exact parent underneath the click.
+        if hit.windowID == block.window.windowID {
+            guard hit.bounds.cgRect.contains(point) else { return }
+        } else {
+            guard hit.windowID == block.parent.windowID, block.window.bounds.cgRect.contains(point) else { return }
+        }
+        checkDialogDismissal(block)
+    }
+
+    public func dialogReturn() {
+        guard waitingForDialog, let block = dialogBlock, systemFocusedPID?() == block.window.pid,
+              systemFrontWindow?(block.window.pid)?.windowID == block.window.windowID else { return }
+        checkDialogDismissal(block)
+    }
+
+    func refreshDialogWaitAfterDisplayChange() {
+        dialogBlock?.epoch = coordinator.stateEpoch
+        // A layout change invalidates the query, not the person's dismissal.
+        if let block = dialogBlock, dialogCheck != nil { checkDialogDismissal(block) }
+    }
+
+    private func checkDialogDismissal(_ block: DialogBlock) {
         dialogCheck?.cancel()
         dialogCheck = Task { @MainActor [weak self] in
+            defer { if !Task.isCancelled { self?.dialogCheck = nil } }
             // Mouse-down precedes the actual dismissal and AppKit's close animation.
             try? await Task.sleep(for: .milliseconds(150))
             while let self, !Task.isCancelled, self.userIdleSeconds() < self.takeoverQuietSeconds {
@@ -387,8 +441,7 @@ extension LiveCompanionController {
             guard let self, let parent = await self.dismissedDialogParent(block),
                   self.isCurrent(block.epoch), self.waitingForDialog, self.isSessionRunning, !self.isUserSpeaking,
                   self.systemFocusedPID?() == parent.pid,
-                  self.userIdleSeconds() >= self.takeoverQuietSeconds, self.pendingReview == nil,
-                  self.activeConfirm == nil, self.issue == nil, self.budget?.allowsMore != false,
+                  self.userIdleSeconds() >= self.takeoverQuietSeconds, self.canRecoverDialog,
                   let text = self.taskText else { return }
             self.dialogCheck = nil
             self.clearDialogWait()

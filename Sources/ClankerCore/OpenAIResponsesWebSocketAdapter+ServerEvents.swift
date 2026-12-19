@@ -17,16 +17,19 @@ extension OpenAIResponsesWebSocketAdapter {
             budget?.record(usage: usage, model: configuration.modelID, tier: configuration.speedTier)
         }
         onRawEvent?(type, obj)
+        // A stopped stream can still deliver items after a replacement was requested.
+        // Reject them before recording latency or assigning a call to the new observation.
+        if type == "response.output_item.added" || type.hasPrefix("response.function_call_arguments.") {
+            let owner = obj["response_id"] as? String
+            guard lock.withLock({ !awaitingResponse && (owner == nil || owner == activeResponseID) }) else { return [] }
+        }
+        // A new request can fail before response.created. Reject only terminal
+        // events from replies we explicitly replaced, after accounting for usage.
+        if let respID, type == "response.completed" || type == "response.incomplete" || type == "response.failed",
+           lock.withLock({ supersededResponses.remove(respID) != nil }) {
+            return []
+        }
         switch type {
-        case "response.completed":
-            let output = (obj["response"] as? [String: Any])?["output"] as? [[String: Any]] ?? []
-            let isPreload = respID.map { id in lock.withLock { openPreloads[id] != nil } } ?? false
-            // A streamed call may already be pending even if completion omits the output array.
-            let pendingTools = respID.map { id in lock.withLock { batches.contains { $0.responseID == id } } } ?? false
-            if !isPreload, !pendingTools, !output.contains(where: { ($0["type"] as? String) == "function_call" }) {
-                LiveCompanionController.log("turn ended: no more actions")
-                onTaskFinished?()
-            }
         case "response.incomplete", "response.failed", "error":
             let err = (obj["error"] as? [String: Any]) ?? ((obj["response"] as? [String: Any])?["error"] as? [String: Any])
             if type != "response.incomplete", let code = err?["code"] as? String, code != "invalid_api_key" {
@@ -101,11 +104,22 @@ extension OpenAIResponsesWebSocketAdapter {
             if let respID {
                 // Calls still streaming when a reply ends were never issued.
                 emitted += cancelOpenCalls(responseID: respID)
-                lock.withLock {
+                let output = response?["output"] as? [[String: Any]] ?? []
+                let finished = lock.withLock { () -> Bool in
+                    // A stopped response can finish while its replacement is starting.
+                    guard activeResponseID == respID else { return false }
+                    activeResponseID = nil
+                    guard !awaitingResponse else { return false }
                     previousResponseID = respID
-                    if activeResponseID == respID { activeResponseID = nil }
+                    // Streamed calls can still be pending when completion omits the output array.
+                    return type == "response.completed" && !stoppedByUser && batches.isEmpty
+                        && !output.contains { ($0["type"] as? String) == "function_call" }
                 }
                 finishBatch(responseID: respID)
+                if finished {
+                    LiveCompanionController.log("turn ended: no more actions")
+                    onTaskFinished?()
+                }
             }
 
         case "response.failed":
@@ -148,6 +162,7 @@ extension OpenAIResponsesWebSocketAdapter {
                 let cb = lock.withLock { () -> (@Sendable (String) -> Void)? in
                     previousResponseID = nil
                     activeResponseID = nil
+                    supersededResponses.removeAll()
                     awaitingResponse = false
                     batches.removeAll()
                     unansweredCallIDs.removeAll()
