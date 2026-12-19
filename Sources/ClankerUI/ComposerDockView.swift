@@ -203,6 +203,7 @@ public struct ComposerDockView: View {
             if let review = shownReview {
                 ActionReviewCardView(
                     review: review,
+                    initialDetail: .fullWhenClipped,
                     onApprove: { controller.approvePendingReview(expected: review) },
                     onCancel: { controller.denyPendingReview(expected: review) }
                 )

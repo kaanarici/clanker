@@ -172,12 +172,17 @@ public struct ActionReviewCardView: View {
     public var onCancel: () -> Void
     @State private var expanded: Bool
 
-    public init(review: ActionReviewRequest, expanded: Bool = false,
+    /// How the row first appears. A reusable row starts compact; the composer, where this is the decision being
+    /// asked right now, opens in full whenever the compact row would cut the action or leave out its destination.
+    public enum InitialDetail: Sendable { case compact, fullWhenClipped }
+
+    public init(review: ActionReviewRequest, expanded: Bool = false, initialDetail: InitialDetail = .compact,
                 onApprove: @escaping () -> Void, onCancel: @escaping () -> Void) {
         self.review = review
         self._expanded = State(initialValue: expanded)
         self.onApprove = onApprove
         self.onCancel = onCancel
+        if initialDetail == .fullWhenClipped, overflows { self._expanded = State(initialValue: true) }
     }
 
     static let width: CGFloat = 380
@@ -243,16 +248,28 @@ public struct ActionReviewCardView: View {
     /// True when the row at rest cannot show the whole decision, so it offers the disclosure.
     var overflows: Bool { !hiddenLines.isEmpty }
 
+    /// Opened, the top line is only ever an intact heading: the action when it fits whole, otherwise a plain
+    /// "Confirm action". Nothing clipped is repeated above the full text.
+    var expandedHeading: String {
+        ConfirmPill.measure(lines.primary, font: Self.primaryFont).width <= Self.textWidth ? lines.primary : "Confirm action"
+    }
+
+    /// Opened, the body is the rest of the decision in full, once: everything the heading does not already say.
+    var expandedBody: String {
+        let all = [lines.primary, lines.secondary, destination].compactMap { $0 }
+        return (expandedHeading == lines.primary ? Array(all.dropFirst()) : all).joined(separator: "\n")
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {
                     // The action reads from its verb; the second line keeps both ends of a long window name.
-                    Text(shown.primary)
+                    Text(expanded ? expandedHeading : shown.primary)
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(.primary)
                         .truncationMode(.tail)
-                    if let detail = shown.secondary {
+                    if !expanded, let detail = shown.secondary {
                         Text(detail)
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
@@ -307,7 +324,7 @@ public struct ActionReviewCardView: View {
     }
 
     private var fullText: some View {
-        Text(hiddenLines.joined(separator: "\n"))
+        Text(expandedBody)
             .font(.system(size: 11.5))
             .foregroundStyle(.primary)
             .fixedSize(horizontal: false, vertical: true)
