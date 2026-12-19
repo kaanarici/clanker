@@ -63,7 +63,10 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     private static func tool(_ name: TerraToolName, _ description: String, _ props: [String: Any] = [:], required: [String] = []) -> [String: Any] {
         var properties = props
         if [.click, .type, .key, .drag].contains(name) {
-            properties["review"] = ["type": "string", "description": "For external or destructive actions only. Short effect and destination to show before executing this exact call."]
+            properties["review"] = [
+                "type": ["string", "null"],
+                "description": "For external, destructive or otherwise consequential actions, describe the effect and destination for approval. For routine actions use null. Never use an empty string."
+            ] as [String: Any]
         }
         return [
             "type": "function",

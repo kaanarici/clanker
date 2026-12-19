@@ -260,7 +260,9 @@ struct ToolCallStream {
             p.helperTask = str("text")
         }
         // Bind the decision to the final call; streamed deltas can only preview it.
-        if [.click, .type, .key, .drag].contains(call.tool), args["review"] != nil {
+        // A nullable tool field can be present even when no review was requested.
+        // Keep blank or malformed requests guarded. Local shortcut checks run independently.
+        if [.click, .type, .key, .drag].contains(call.tool), let review = args["review"], !(review is NSNull) {
             p.requiresReview = true
             p.reviewSummary = str("review")
         }
