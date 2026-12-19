@@ -42,9 +42,11 @@ struct TeammateMarbles: View {
         ZStack {
             ForEach(Array(helpers.enumerated()), id: \.element.id) { index, helper in
                 let o = offset(index, helpers.count)
-                marble(helper, outward: o.dx >= 0)
-                    .frame(width: 0, height: TeammateSlots.marbleDiameter, alignment: o.dx >= 0 ? .leading : .trailing)
-                    .offset(x: o.dx >= 0 ? -TeammateSlots.marbleDiameter / 2 : TeammateSlots.marbleDiameter / 2)
+                // The sphere stays on its slot; the tag opens away from it on whichever side has room.
+                let right = (o.dx >= 0) == VoiceOrb.tagOpensOutward(dx: o.dx, name: helper.name)
+                marble(helper, tagOnRight: right)
+                    .frame(width: 0, height: TeammateSlots.marbleDiameter, alignment: right ? .leading : .trailing)
+                    .offset(x: right ? -TeammateSlots.marbleDiameter / 2 : TeammateSlots.marbleDiameter / 2)
                     .offset(x: o.dx, y: o.dy)
                     .zIndex(hoveredID == helper.id ? 1 : 0)
                     .transition(.asymmetric(
@@ -59,7 +61,7 @@ struct TeammateMarbles: View {
         .animation(animated ? .spring(response: 0.26, dampingFraction: 0.84) : nil, value: hoveredID)
     }
 
-    private func marble(_ helper: HelperSummary, outward right: Bool) -> some View {
+    private func marble(_ helper: HelperSummary, tagOnRight right: Bool) -> some View {
         let hover = hoveredID == helper.id
         return HStack(spacing: 6) {
             if !right && hover { tag(helper) }
@@ -100,13 +102,14 @@ struct TeammateMarbles: View {
             .frame(width: d, height: d)
     }
 
-    private func tag(_ helper: HelperSummary) -> some View {
+    func tag(_ helper: HelperSummary) -> some View {
         HStack(spacing: 6) {
             Text(helper.name)
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
-                .fixedSize()
+                // Never wider than the poll's hit area and the panel's room for it; a very wide name truncates.
+                .frame(maxWidth: VoiceOrb.tagSpan(name: helper.name) - 35, alignment: .leading)
             Button { onStop(helper.id) } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 8, weight: .bold))

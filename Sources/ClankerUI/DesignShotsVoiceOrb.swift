@@ -11,10 +11,11 @@ extension LiveDesignShots {
         let stage = CGSize(width: 520, height: 200)
 
         func composer(_ ctrl: LiveCompanionController, editing: Bool = false, flight: ComposerFlight = ComposerFlight(),
-                      helpers: [HelperSummary]? = nil, hover: String? = nil, light: Bool = false) -> some View {
+                      helpers: [HelperSummary]? = nil, hover: String? = nil, light: Bool = false, editor: Bool = false) -> some View {
             var view = ComposerDockView(controller: ctrl, initialEditing: editing, flight: flight, onHide: {})
             view.previewHelpers = helpers
             view.previewHover = hover
+            view.previewEditorOpen = editor
             return ZStack(alignment: .top) {
                 if light { lightWallpaper } else { wallpaper }
                 view.padding(.top, 30)
@@ -22,14 +23,14 @@ extension LiveDesignShots {
             .environment(\.colorScheme, light ? .light : .dark)
         }
         func still(_ name: String, editing: Bool = false, size: CGSize = stage, helpers: [HelperSummary]? = nil,
-                   hover: String? = nil, hovering: Bool = false, light: Bool = false,
+                   hover: String? = nil, hovering: Bool = false, light: Bool = false, editor: Bool = false,
                    _ configure: (LiveCompanionController) -> Void) async throws {
             let ctrl = LiveCompanionController(deltaIntervalMS: 0)
             configure(ctrl)
             let f = ComposerFlight()
             f.hovering = hovering
             let url = dir.appendingPathComponent("vo_\(name).png")
-            try await capture(composer(ctrl, editing: editing, flight: f, helpers: helpers, hover: hover, light: light), size: size, to: url)
+            try await capture(composer(ctrl, editing: editing, flight: f, helpers: helpers, hover: hover, light: light, editor: editor), size: size, to: url)
             urls.append(url)
         }
         let running: (LiveCompanionController) -> Void = { $0.isSessionRunning = true; $0.taskLabel = "Renaming the Q4 deck" }
@@ -51,6 +52,15 @@ extension LiveDesignShots {
         try await still("typed_helpers", helpers: team, running)
         try await still("typed_helpers_hover", helpers: team, hover: "h0", running)
         try await still("typed_helpers_bar", editing: true, helpers: Array(team.prefix(2))) { $0.promptText = "Rename the Q4 deck" }
+        // The expanded editor reaches almost to the panel's edges: a hovered name and its Stop open back over
+        // the editor's end, at either end, rather than off the panel. The stage is the panel's width.
+        let wide = CGSize(width: ComposerPanelController.panelSize.width, height: 500)
+        let long = [team[0], HelperSummary(id: "h1", name: "Quarterly inbox swee", task: "", color: .amber, phase: .acting)]
+        let draft: (LiveCompanionController) -> Void = { $0.promptText = "Rename the Q4 deck" }
+        try await still("typed_editor_hover_right", size: wide, helpers: long, hover: "h0", editor: true, draft)
+        try await still("typed_editor_hover_left", size: wide, helpers: long, hover: "h1", editor: true, draft)
+        try await still("typed_editor_hover_left_light", size: wide, helpers: long, hover: "h1", light: true, editor: true, draft)
+        try await still("typed_helpers_hover_left", helpers: team, hover: "h1", running)
         try await still("voice_listening", voice)
         try await still("voice_working", { voice($0); running($0) })
         try await still("voice_helpers", helpers: team, { voice($0); running($0) })

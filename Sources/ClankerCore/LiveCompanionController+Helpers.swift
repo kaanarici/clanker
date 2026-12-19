@@ -135,7 +135,8 @@ extension LiveCompanionController {
     func marbleHomeCG(for id: String) -> CGPoint? {
         guard let orb = orbHomeCG?() else { return nil }
         guard let index = activeHelpers.firstIndex(where: { $0.id == id }) else { return orb }
-        return TeammateSlots.point(around: orb, index: index, count: activeHelpers.count)
+        let o = helperSlotOffset?(index, activeHelpers.count) ?? TeammateSlots.offset(index: index, count: activeHelpers.count)
+        return CGPoint(x: orb.x + o.dx, y: orb.y + o.dy)
     }
 
     internal func helperDidFinish(id: String, name: String, summary: String) {

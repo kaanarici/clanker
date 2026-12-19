@@ -1,5 +1,6 @@
 import ClankerCore
 import CoreGraphics
+import Foundation
 
 /// The orb is the voice: it is on screen only while the mic is on. Typing, the bar and the work pill
 /// stand on their own, centred on the orb's spot, so the Dock flight, the cursor's home and the hover
@@ -38,6 +39,27 @@ enum VoiceOrb {
     /// on the centre of the round end either way.
     static func pill(orb: Bool) -> (height: CGFloat, font: CGFloat, stop: CGFloat, trailing: CGFloat) {
         orb ? (24, 12, 16, 4) : (30, 13, 20, 5)
+    }
+
+    /// The live marble layout: what the composer draws, the hover poll hit-tests and Core launches helper
+    /// cursors from and retires them into.
+    @MainActor
+    static func marbleOffsets(controller: LiveCompanionController, flight: ComposerFlight) -> (Int, Int) -> CGVector {
+        { [weak controller, weak flight] i, n in
+            marbleOffset(index: i, count: n, orb: controller.map { shows($0.voiceState) } ?? true,
+                         contentWidth: flight?.contentWidth ?? 0)
+        }
+    }
+
+    /// A hovered marble's name and Stop open outward when they fit in the panel, and back over the bar's end
+    /// when they don't (the expanded editor reaches almost to the panel's edges).
+    static func tagOpensOutward(dx: CGFloat, name: String) -> Bool {
+        abs(dx) + TeammateSlots.marbleDiameter / 2 + 6 + tagSpan(name: name) <= ComposerPanelController.panelSize.width / 2 - 4
+    }
+
+    /// The hovered tag's widest extent (its name is capped to fit), past the sphere and its 6pt gap.
+    static func tagSpan(name: String) -> CGFloat {
+        CGFloat(max(4, min(20, name.count))) * 7.2 + 44
     }
 
     /// Helper marbles: on the orb's shoulders with voice; typed, beside the bar's or pill's ends on its

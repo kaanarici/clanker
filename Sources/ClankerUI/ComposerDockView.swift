@@ -38,6 +38,8 @@ public struct ComposerDockView: View {
     /// Design captures only: stand-in helpers (and one hovered) without running real helper sessions.
     var previewHelpers: [HelperSummary]?
     var previewHover: String?
+    /// Design captures only: open the expanded editor as the view appears.
+    var previewEditorOpen = false
     private var helpers: [HelperSummary] { previewHelpers ?? controller.activeHelpers }
 
     /// Expanded: the glass capsule (plus a working pill while a task runs).
@@ -153,6 +155,8 @@ public struct ComposerDockView: View {
                         }
                     }
                     .scaleEffect(showsOrb ? orbFlightScale : 1, anchor: .center)
+                    // They ride the bar's ends as it resizes instead of jumping ahead of it.
+                    .animation(still ? nil : motion, value: flight.contentWidth)
             }
             .animation(orbMotion, value: showsOrb)
             // Only fade when no Dock position is available.
@@ -198,7 +202,10 @@ public struct ComposerDockView: View {
                 }
         }
         // The orb never leaves the composer now, so the cursor always has its home to rest in.
-        .onAppear { if !isStaticSnapshot { cursorHome.orbVisible = true } }
+        .onAppear {
+            if !isStaticSnapshot { cursorHome.orbVisible = true }
+            if previewEditorOpen { openEditor() }
+        }
         // A request that couldn't be sent comes back to the field, ready to edit and send again.
         .onChange(of: controller.unsentText) { _, text in
             guard let text, !text.isEmpty else { return }

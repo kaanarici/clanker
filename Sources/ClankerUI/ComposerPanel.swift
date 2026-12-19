@@ -216,6 +216,8 @@ public final class ComposerPanelController: NSObject {
         // Hover is polled from the pointer position: tracking areas don't fire reliably in a
         // non-activating panel while another app is active.
         flight.pollsMarbleHover = true
+        // Helper cursors launch from and land in the marbles where they are drawn, typed or voiced.
+        controller.helperSlotOffset = VoiceOrb.marbleOffsets(controller: controller, flight: flight)
         hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let panel = self.panel, panel.isVisible else { return }
@@ -392,11 +394,10 @@ public final class ComposerPanelController: NSObject {
                 height: marbleR * 2
             )
             guard expanded else { return base }
-            let nameLen = CGFloat(max(4, min(20, helpers[i].name.count)))
-            let tagSpan = nameLen * 7.2 + 44
-            let tagRect: CGRect = o.dx >= 0
-                ? CGRect(x: center.x - marbleR, y: center.y - 16, width: marbleR + tagSpan, height: 32)
-                : CGRect(x: center.x - tagSpan, y: center.y - 16, width: marbleR + tagSpan, height: 32)
+            let tagSpan = VoiceOrb.tagSpan(name: helpers[i].name)
+            let tagRect: CGRect = (o.dx >= 0) == VoiceOrb.tagOpensOutward(dx: o.dx, name: helpers[i].name)
+                ? CGRect(x: center.x - marbleR, y: center.y - 16, width: 2 * marbleR + tagSpan, height: 32)
+                : CGRect(x: center.x - marbleR - tagSpan, y: center.y - 16, width: 2 * marbleR + tagSpan, height: 32)
             return base.union(tagRect)
         }
 

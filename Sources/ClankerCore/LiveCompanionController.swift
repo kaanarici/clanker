@@ -248,6 +248,10 @@ public final class LiveCompanionController: ObservableObject {
     /// Returns the orb's current desktop CG center so helper shards flick off the orb.
     public var orbHomeCG: (() -> CGPoint?)?
 
+    /// Where helper `index` of `count` rests from the orb's centre (points, y down), as the composer draws it.
+    /// Unset, the marbles sit on the orb's shoulders.
+    public var helperSlotOffset: ((_ index: Int, _ count: Int) -> CGVector)?
+
     /// Fired when the user interacts with an on-screen widget via `window.computah.send(...)`.
     public var onWidgetInteraction: ((_ widgetID: String, _ payload: String) -> Void)?
 
