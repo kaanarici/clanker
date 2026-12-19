@@ -2447,3 +2447,51 @@ final class LiveBehaviorTests: XCTestCase {
     }
 }
 
+
+extension LiveBehaviorTests {
+    @MainActor
+    func testBackgroundShortcutFollowsNewSheetAndWaitsOnRefusal() async throws {
+        let sheet = Win(id: 11, pid: 101, title: "Save", rect: CGRect(x: 200, y: 150, width: 400, height: 250))
+        let hidden = TestBox<Set<Int>>([sheet.id])
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [sheet, Self.notes], offSpace: hidden) { lease, _ in
+            lease == "lease-11" ? ["effect": "refused", "code": "background_unavailable", "reason": "attached sheet needs foreground keys"] : nil
+        }
+        let (ctrl, adapter, ws) = try await recovering(d)
+        ctrl.preferences.preferForegroundControl = false
+        ctrl.movePointer = { _ in XCTFail("A background action moved the pointer") }
+        ctrl.systemFocusedPID = { UInt32(Self.mail.pid) }
+        ctrl.systemWindowAt = { _ in Self.notes.info }
+        await startTask(ctrl, "Save this document", on: ws)
+        try await receipt(ctrl, adapter, "notes", "click", Self.norm(650, 550, in: Self.main))
+        try await receipt(ctrl, adapter, "show", "key", ["keys": "cmd+s"])
+        hidden.set([])
+        let key = try await receipt(ctrl, adapter, "choose", "key", ["keys": "return"])
+        XCTAssertEqual(key.refusalCode, "background_unavailable")
+        XCTAssertEqual(acts(d).map(\.lease), ["lease-10", "lease-10", "lease-11"])
+        adapter.playReply("finished", [])
+        let waiting = await waitUntil { ctrl.waitingForDialog }
+        XCTAssertTrue(waiting)
+        XCTAssertFalse(methods(d).contains("foreground"))
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testForegroundAllowedRetriesOnlyTheRefusedSheetClickAndReleasesFocus() async throws {
+        let sheet = Win(id: 11, pid: 101, title: "Print", rect: CGRect(x: 200, y: 150, width: 400, height: 250))
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [sheet, Self.notes]) { _, n in
+            n == 1 ? ["effect": "refused", "code": "background_unavailable", "reason": "modal control needs a foreground click"] : nil
+        }
+        let (ctrl, adapter, ws) = try await recovering(d)
+        ctrl.preferences.preferForegroundControl = true
+        ctrl.movePointer = { _ in }
+        ctrl.systemFocusedPID = { UInt32(Self.mail.pid) }
+        ctrl.systemWindowAt = { _ in sheet.info }
+        await startTask(ctrl, "Show details", on: ws)
+        let click = try await receipt(ctrl, adapter, "details", "click", Self.norm(400, 350, in: Self.main))
+        XCTAssertTrue(click.ok)
+        XCTAssertEqual(acts(d).map(\.mode), ["background", "foreground"])
+        XCTAssertEqual(acts(d).map(\.lease), ["lease-11", "lease-11"])
+        XCTAssertEqual(methods(d).filter { $0.contains("foreground") }, ["foreground", "end_foreground"])
+        await ctrl.stopLiveSession()
+    }
+}
