@@ -191,6 +191,9 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     /// A stopped create without a response ID cannot be distinguished from
     /// the next create. Never guess from arrival order or discard a new reply.
     private var replaceSocketBeforeSend = false
+    private var contextLostAfterStop = false
+    private static let contextReset = "The previous request was stopped and earlier context is gone. Use the new request and current screen only. Ask if the target is unclear."
+    var unattributedItems: Set<String> = []
 
     public internal(set) var previousResponseID: String?
     public internal(set) var activeResponseID: String?
@@ -529,8 +532,10 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             audioStreaming = false
             lastSent = ctx
             if !stoppedByUser && isBusyLocked { return ["type": "input_audio_buffer.commit"] }
-            let outputs = startTurnLocked(ctx)
+            let lostContext = contextLostAfterStop
+            let outputs = startTurnLocked(ctx, audio: true)
             var p = buildTurnPayload(input: outputs, previousResponseID: previousResponseID)
+            if lostContext { p["instructions"] = instructions + "\n" + Self.contextReset }
             p["commit_audio"] = true
             return p
         }
@@ -545,7 +550,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
 
     /// Start a typed or spoken request. While its creation is pending, corrections
     /// must queue here, never steer a stopped response that is still draining.
-    private func startTurnLocked(_ ctx: TurnContext) -> [[String: Any]] {
+    private func startTurnLocked(_ ctx: TurnContext, audio: Bool = false) -> [[String: Any]] {
         let reason = stoppedByUser ? "{\"ok\":false,\"stopped_by_user\":true}" : "{\"ok\":false,\"interrupted\":true}"
         let outputs = unansweredCallIDs.sorted().map { Self.output($0, reason) }
         stoppedByUser = false
@@ -556,7 +561,11 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         if let activeResponseID { supersededResponses.insert(activeResponseID) }
         activeResponseID = nil
         awaitingResponse = true
-        return outputs
+        guard contextLostAfterStop else { return outputs }
+        contextLostAfterStop = false
+        guard !audio else { return outputs }
+        let reset = Self.buildUserMessageItem(instruction: Self.contextReset, observation: nil, frame: nil, deicticCrop: nil)
+        return outputs + [reset]
     }
 
     public func submitInstruction(
@@ -748,6 +757,8 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             isWarmedUp = false
             activeResponseID = nil
             supersededResponses.removeAll()
+            unattributedItems.removeAll()
+            contextLostAfterStop = keepingAudio
             previousResponseID = nil
             stream.reset()
             unansweredCallIDs.removeAll()

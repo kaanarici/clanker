@@ -1256,3 +1256,51 @@ final class ClankerTests: XCTestCase {
         XCTAssertEqual(guardObj.sanitizeChunk(" next"), "next")
     }
 }
+
+extension ClankerTests {
+    func testReplacementWaitsForOwnershipOfUntaggedCalls() async throws {
+        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: MockLiveWebSocketTransport())
+        func ask(_ question: String, _ rev: UInt64) async {
+            await adapter.submitInstruction(question, observation: makeObservation(frameID: rev), frame: nil,
+                                            deicticCrop: nil, steeringRevision: rev, displayGeneration: 0, connectionNamespace: 0)
+        }
+        await ask("Close this tab", 1)
+        adapter.playReply("old", [], complete: false)
+        await adapter.cancelInFlight(steeringRevision: 2)
+        await ask("Show the header", 3)
+        adapter.playReply("current", [], complete: false)
+        for name in ["stale", "valid"] {
+            adapter.handleServerEventJSON(#"{"type":"response.output_item.added","item":{"type":"function_call","id":"\#(name)","call_id":"\#(name)","name":"click"}}"#)
+            let pending = adapter.handleServerEventJSON(#"{"type":"response.function_call_arguments.done","item_id":"\#(name)","arguments":"{\"x\":0.7,\"y\":0.2}"}"#)
+            XCTAssertTrue(pending.isEmpty)
+        }
+        let completed = #"{"type":"response.completed","response":{"id":"current","output":[{"id":"valid","call_id":"valid","name":"click","type":"function_call","arguments":"{\"x\":0.7,\"y\":0.2}"}]}}"#
+        let updates = adapter.handleServerEventJSON(completed)
+        XCTAssertEqual(updates.filter { $0.op == .ready }.compactMap { $0.payload.toolCallID }, ["valid"])
+        XCTAssertTrue(adapter.handleServerEventJSON(completed).isEmpty)
+        XCTAssertTrue(adapter.handleServerEventJSON(#"{"type":"response.completed","response":{"id":"old","output":[{"id":"stale","call_id":"stale","name":"click","type":"function_call","arguments":"{\"x\":0.7,\"y\":0.2}"}]}}"#).isEmpty)
+        await adapter.disconnect()
+    }
+
+    func testReplacementAfterUnknownStartDisclosesLostContextOnlyOnce() async throws {
+        let socket = MockLiveWebSocketTransport()
+        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: socket)
+        func submit(_ text: String, _ rev: UInt64) async {
+            await adapter.submitInstruction(text, observation: makeObservation(frameID: rev), frame: nil,
+                                            deicticCrop: nil, steeringRevision: rev, displayGeneration: 0, connectionNamespace: 0)
+        }
+        await submit("Describe the spreadsheet", 1)
+        adapter.playReply("first", [])
+        await submit("Click the delete button", 2)
+        await adapter.cancelInFlight(steeringRevision: 3)
+        await submit("Explain that instead", 4)
+        let request = try XCTUnwrap(socket.sentJSONObjects().last)
+        XCTAssertNil(request["previous_response_id"])
+        XCTAssertTrue(String(describing: request["input"]).contains("earlier context is gone"))
+        XCTAssertFalse(String(describing: request["input"]).contains("delete button"))
+        adapter.playReply("next", [])
+        await submit("Zoom in", 5)
+        XCTAssertFalse(String(describing: socket.sentJSONObjects().last?["input"]).contains("earlier context is gone"))
+        await adapter.disconnect()
+    }
+}
