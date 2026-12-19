@@ -1913,7 +1913,8 @@ final class LiveBehaviorTests: XCTestCase {
         await startTask(ctrl, "Organize the pictures", on: ws)
         try await receipt(ctrl, adapter, "blocked", "click", Self.norm(400, 350, in: Self.main))
         adapter.playReply("no_more_calls", [])
-        try await Task.sleep(nanoseconds: 100_000_000)
+        let waiting = await waitUntil { ctrl.waitingForDialog }
+        XCTAssertTrue(waiting)
         XCTAssertTrue(ctrl.isSessionRunning)
         let before = modelTurnCount(ws)
         let deliveries = acts(d).count
@@ -1921,7 +1922,14 @@ final class LiveBehaviorTests: XCTestCase {
         ctrl.dialogClick(at: CGPoint(x: 405, y: 355))
         try await Task.sleep(nanoseconds: 250_000_000)
         XCTAssertEqual(modelTurnCount(ws), before, "A click with the sheet still present is not clearance")
+        func windowReads() -> Int {
+            d.sentRequests.filter { $0["method"] as? String == "windows" }.count
+        }
+        let reads = windowReads()
         ctrl.dialogClick(at: CGPoint(x: 405, y: 355))
+        let checkedWhileClosing = await waitUntil { windowReads() > reads }
+        XCTAssertTrue(checkedWhileClosing)
+        try await Task.sleep(for: .milliseconds(40))
         hidden.set([sheet.id])
         ctrl.systemWindowAt = { _ in Self.notes.info }
         let resumed = await waitUntil(2) { modelTurnCount(ws) > before }

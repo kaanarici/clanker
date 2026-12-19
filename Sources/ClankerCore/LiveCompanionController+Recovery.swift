@@ -384,12 +384,9 @@ extension LiveCompanionController {
             while let self, !Task.isCancelled, self.userIdleSeconds() < self.takeoverQuietSeconds {
                 try? await Task.sleep(for: .milliseconds(100))
             }
-            guard let self, self.isCurrent(block.epoch), self.waitingForDialog,
-                  let windows = try? await self.computahClient?.listWindows(bypassCache: true),
+            guard let self, let parent = await self.dismissedDialogParent(block),
                   self.isCurrent(block.epoch), self.waitingForDialog, self.isSessionRunning, !self.isUserSpeaking,
-                  !windows.contains(where: { $0.windowID == block.window.windowID }),
-                  let parent = windows.first(where: { $0.pid == block.parent.pid && self.actionable($0) }),
-                  parent.windowID == block.parent.windowID, self.systemFocusedPID?() == parent.pid,
+                  self.systemFocusedPID?() == parent.pid,
                   self.userIdleSeconds() >= self.takeoverQuietSeconds, self.pendingReview == nil,
                   self.activeConfirm == nil, self.issue == nil, self.budget?.allowsMore != false,
                   let text = self.taskText else { return }
@@ -403,5 +400,24 @@ extension LiveCompanionController {
             self.lastProblem = nil
             self.resumeTask(text, note: "The person dismissed the blocking window. Check the fresh screenshot and continue only the remaining steps. Do not replay the blocked action or infer approval from the dismissal.")
         }
+    }
+
+    /// A sheet can still be listed during its closing animation. Retry only while
+    /// that same sheet remains in front. Losing focus ends this click's check.
+    private func dismissedDialogParent(_ block: DialogBlock) async -> ComputahWindowInfo? {
+        for delay in [0, 250, 600] {
+            if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+            guard isCurrent(block.epoch), waitingForDialog, isSessionRunning, !isUserSpeaking,
+                  systemFocusedPID?() == block.parent.pid, userIdleSeconds() >= takeoverQuietSeconds,
+                  let windows = try? await computahClient?.listWindows(bypassCache: true),
+                  isCurrent(block.epoch),
+                  let front = windows.first(where: { $0.pid == block.parent.pid && actionable($0) })
+            else { return nil }
+            if front.windowID == block.window.windowID { continue }
+            guard front.windowID == block.parent.windowID,
+                  !windows.contains(where: { $0.windowID == block.window.windowID }) else { return nil }
+            return front
+        }
+        return nil
     }
 }
