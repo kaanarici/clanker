@@ -897,7 +897,8 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
     private var recognizer: SFSpeechRecognizer?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
-    private var utteranceAnchorNS: UInt64 = 0
+    // VAD requires sustained voicing. Keep the beginning of words between recognition requests.
+    private var preRoll: [AudioChunk] = []
     private var turnCounter: UInt64 = 0
 
     public init(localeIdentifier: String = "en-US") {
@@ -923,17 +924,27 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
               rec.supportsOnDeviceRecognition
         else { throw StartError.language }
         lock.withLock {
+            preRoll.removeAll()
             self.recognizer = rec
+            beginRecognitionRequestLocked(anchorNS: LiveClock.monotonicNanoseconds())
         }
-        beginRecognitionRequestLocked(anchorNS: LiveClock.monotonicNanoseconds())
     }
 
     public func appendAudioChunk(_ chunk: AudioChunk, speechOnset: Bool) async {
         let req: SFSpeechAudioBufferRecognitionRequest? = lock.withLock {
-            if speechOnset && request == nil && recognizer != nil {
-                beginRecognitionRequestLocked(anchorNS: chunk.captureMonotonicNS)
-            } else if speechOnset && utteranceAnchorNS == 0 {
-                utteranceAnchorNS = chunk.captureMonotonicNS
+            if request == nil, recognizer != nil {
+                let cutoff = chunk.captureMonotonicNS > 400_000_000 ? chunk.captureMonotonicNS - 400_000_000 : 0
+                preRoll.removeAll { $0.captureMonotonicNS < cutoff }
+                guard speechOnset else {
+                    preRoll.append(chunk)
+                    if preRoll.count > 24 { preRoll.removeFirst() }
+                    return nil
+                }
+                beginRecognitionRequestLocked(anchorNS: preRoll.first?.captureMonotonicNS ?? chunk.captureMonotonicNS)
+                for prior in preRoll {
+                    if let pcm = Self.pcmBuffer(from: prior) { request?.append(pcm) }
+                }
+                preRoll.removeAll()
             }
             return request
         }
@@ -956,6 +967,8 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
             let t = task
             request = nil
             task = nil
+            recognizer = nil
+            preRoll.removeAll()
             return (r, t)
         }
         req?.endAudio()
@@ -986,15 +999,15 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
         req.shouldReportPartialResults = true
         turnCounter += 1
         let itemID = "apple-stt-\(turnCounter)"
-        utteranceAnchorNS = anchorNS
         request = req
 
-        task = rec.recognitionTask(with: req) { [weak self] result, _ in
+        task = rec.recognitionTask(with: req) { [weak self, weak rec] result, _ in
             guard let self, let result else { return }
             let tuples = result.bestTranscription.segments.map {
                 ($0.substring, $0.timestamp, $0.duration, $0.confidence)
             }
-            let anchor = self.lock.withLock { self.utteranceAnchorNS }
+            // An earlier request may finish after the following one has begun.
+            let anchor = anchorNS
             let words = Self.wordsFromSegments(tuples, anchorMonotonicNS: anchor)
             let endNS = words.last?.endMonotonicNS ?? LiveClock.monotonicNanoseconds()
             let utterance = TranscriptUtterance(
@@ -1005,7 +1018,10 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
                 speechOnsetNS: anchor,
                 completedNS: endNS
             )
-            let handler = self.lock.withLock { result.isFinal ? self.onFinal : self.onDelta }
+            let handler = self.lock.withLock {
+                guard let rec, self.recognizer === rec else { return nil as (@Sendable (TranscriptUtterance) -> Void)? }
+                return result.isFinal ? self.onFinal : self.onDelta
+            }
             handler?(utterance)
         }
     }
