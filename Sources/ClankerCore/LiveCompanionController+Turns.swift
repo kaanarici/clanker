@@ -81,6 +81,8 @@ extension LiveCompanionController {
             liveTranscript = ""
             return
         }
+        // Onset has already paused this turn. A complete stop still belongs locally.
+        if pendingVoiceContinuation != nil, stopCurrentTaskIfRequested(trimmed) { return }
         let obs = coordinator.latestObservation ?? publishFreshFixtureObservation(signature: "voice-turn")
         let crop = deicticResolver.resolve(utterance: utterance, cursorLog: cursorLog, observation: obs, frameImage: latestFrameCGImage)
         let combined: String
@@ -110,7 +112,7 @@ extension LiveCompanionController {
 
     /// Match only a complete command. Mixed requests still need the model to interpret the rest.
     private func stopCurrentTaskIfRequested(_ raw: String) -> Bool {
-        guard isSessionRunning || penIsBusy || !drawQueue.isEmpty else { return false }
+        guard pendingVoiceContinuation != nil || isSessionRunning || penIsBusy || !drawQueue.isEmpty else { return false }
         let words = raw.lowercased().split { !$0.isLetter }.joined(separator: " ")
         switch words {
         case "stop", "please stop", "stop please", "stop now", "stop drawing",

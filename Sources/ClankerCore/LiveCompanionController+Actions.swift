@@ -482,7 +482,7 @@ extension LiveCompanionController {
             instantCallID = nil
             // Local navigation has no model looking at a follow-up screenshot. Preserve the
             // delivery receipt and report an uncertain effect without repeating the input.
-            if receipt.ok, !observedChange, receipt.effectKind == "suspected_noop" || receipt.refusalCode == "delivery_uncertain" {
+            if receipt.ok, !observedChange, receipt.effectKind == "suspected_noop" || receipt.effectKind == "unverifiable" || receipt.refusalCode == "delivery_uncertain" {
                 let note = kind == CommandKind.scroll.rawValue ? "Couldn’t confirm scrolling" : "Couldn’t confirm a tab change"
                 lastProblem = note
                 showBriefly(LiveIssue(kind: .navigationUnconfirmed, title: note, dismissible: true), seconds: 2)

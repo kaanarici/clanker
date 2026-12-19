@@ -86,6 +86,8 @@ extension LiveCompanionController {
               !usesComposerCard || coordinator.pendingReview?.commandID == id else { return .cancelled }
 
         if ownerID == nil {
+            // A visible question ends the speech continuation window, even after refusal.
+            lastVoiceSubmit?.hasVisibleAction = true
             if usesComposerCard { voiceReviewCount?.policy += 1 }
             else { voiceReviewCount?.tool += 1 }
         }
