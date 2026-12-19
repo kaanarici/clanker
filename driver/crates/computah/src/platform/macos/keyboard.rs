@@ -1016,11 +1016,10 @@ pub(super) fn post_key_chord(
     let unicode_unit = chord_unicode_unit(key, flags);
     let unicode_slice = unicode_unit.as_ref().map(std::slice::from_ref);
     // Refuse before background activation or posting. The host can then take its
-    // normal foreground lease on the sheet and recheck focus and secure input.
+    // normal foreground lease if allowed. AX focus here belongs to the target app.
     if mode == DeliveryMode::Background
         && target_el.is_none()
         && crate::policy::attended()
-        && frontmost_application_pid() == Some(pid)
         && super::verify::focused_parent_owns_sheet(pid, window_id)
     {
         return ActionEffect::refused(RefusalCode::BackgroundUnavailable, "attached sheet needs foreground keys");
