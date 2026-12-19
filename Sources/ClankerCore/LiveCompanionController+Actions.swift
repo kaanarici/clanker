@@ -393,8 +393,9 @@ extension LiveCompanionController {
         var settleNS: UInt64 = 0
         let later = screenshotLastActionOnly ? await (modelAdapter as? LiveModelLifecycle)?.laterActions(after: proposal.toolCallID) ?? [] : []
         let screenshotFollows = later.isEmpty
+        var observedChange = false
         if let baseline, receipt.ok, screenshotFollows, isCurrent(epoch) {
-            await awaitActionOutcome(baseline, doneNS: doneNS, epoch: epoch)
+            observedChange = await awaitActionOutcome(baseline, doneNS: doneNS, epoch: epoch)
             guard isCurrent(epoch) else { return }
         } else {
             settleNS = [.click, .doubleClick, .rightClick, .drag].contains(proposal.kind) ? 30_000_000 : 18_000_000
@@ -405,7 +406,8 @@ extension LiveCompanionController {
             || proposal.payload.activateTarget
             || (actedOnSystemOverlay && (proposal.kind == .hotkey || proposal.payload.submitAfterTyping))
         await replyWithScreen(receipt, callID: proposal.toolCallID, epoch: epoch, followFocus: receipt.ok && movesFocus, doneNS: doneNS,
-                              minFrameNS: settleNS == 0 ? 0 : doneNS + settleNS, before: before, step: step, kind: proposal.kind.rawValue)
+                              minFrameNS: settleNS == 0 ? 0 : doneNS + settleNS, before: before, step: step, kind: proposal.kind.rawValue,
+                              observedChange: observedChange)
     }
 
     /// What an action does, coarse enough that the same click a few points off counts as the same step.
@@ -463,7 +465,8 @@ extension LiveCompanionController {
     /// Replies to a tool call with a fresh screenshot of the shown display (live) or the practice frame.
     func replyWithScreen(_ receipt: ComputahActionReceipt, callID: String, epoch: UInt64, followFocus: Bool = false,
                                  doneNS: UInt64 = LiveClock.monotonicNanoseconds(), minFrameNS: UInt64 = 0,
-                                 before: LumaGrid? = nil, step stepKey: String? = nil, kind: String? = nil) async {
+                                 before: LumaGrid? = nil, step stepKey: String? = nil, kind: String? = nil,
+                                 observedChange: Bool = false) async {
         guard isCurrent(epoch) else { return }
         lastReceipt = receipt
         onActionReceipt?(receipt)
@@ -474,6 +477,14 @@ extension LiveCompanionController {
         }
         if callID == instantCallID {
             instantCallID = nil
+            // Local navigation has no model looking at a follow-up screenshot. Preserve the
+            // delivery receipt and report an uncertain effect without repeating the input.
+            if receipt.ok, !observedChange, receipt.effectKind == "suspected_noop" || receipt.refusalCode == "delivery_uncertain" {
+                let note = kind == CommandKind.scroll.rawValue ? "Couldn’t confirm scrolling" : "Couldn’t confirm a tab change"
+                lastProblem = note
+                showBriefly(LiveIssue(kind: .navigationUnconfirmed, title: note, dismissible: true), seconds: 2)
+                Self.log("navigation result=unconfirmed")
+            }
             markFirstActionDone()
             finishTask()
             return

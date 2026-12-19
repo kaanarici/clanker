@@ -160,6 +160,7 @@ extension LiveCompanionController {
         if !isUserSpeaking {
             liveTranscript = ""
         }
+        if issue?.kind == .navigationUnconfirmed { clearBriefIssue() }
         startVoiceReviewCount(spoken: preserveVoiceContinuationState)
         let busy = (modelAdapter as? LiveModelLifecycle)?.isBusy == true
         let canNavigate = isLive && !busy && !isSessionRunning && pendingReview == nil && deicticCrop == nil

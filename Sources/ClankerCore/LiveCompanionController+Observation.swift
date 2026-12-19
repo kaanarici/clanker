@@ -488,7 +488,8 @@ extension LiveCompanionController {
     /// after the click lands, and is done once it is no longer busy and its pixels have held still (its last image
     /// paints a moment after). Never longer than `motionCapMS` of motion without a page load (video, spinners)
     /// or `loadCapMS` in all.
-    func awaitActionOutcome(_ baseline: ActionBaseline, doneNS: UInt64, epoch: UInt64) async {
+    @discardableResult
+    func awaitActionOutcome(_ baseline: ActionBaseline, doneNS: UInt64, epoch: UInt64) async -> Bool {
         let web = baseline.page != nil
         let startMS = web ? 400.0 : 110.0, quietMS = web ? 24.0 : 0, loadedQuietMS = 100.0, motionCapMS = 1_500.0, loadCapMS = 6_000.0
         var began = false, loading = false, busy = false, last: [UInt8]? = baseline.grid, lastChangeNS = doneNS
@@ -525,5 +526,6 @@ extension LiveCompanionController {
         }
         Self.log(String(format: "outcome changed=%@ waited=%.0fms %@", began ? "true" : "false",
                         ms(LiveClock.monotonicNanoseconds()), trace.joined(separator: " ")))
+        return began
     }
 }
