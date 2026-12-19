@@ -105,10 +105,63 @@ extension LiveCompanionController {
     /// ones, so a higher layer wins and list order breaks ties. Open/Save panels are drawn by a helper
     /// process the driver doesn't list; the point lands on the host app's panel window, whose lease acts for it.
     func topmostWindow(at pointCG: CGPoint, in windows: [ComputahWindowInfo]) -> ComputahWindowInfo? {
-        if let sys = systemWindowAt?(pointCG) {
-            return windows.first { $0.windowID == sys.windowID } ?? sys
+        guard let sys = systemWindowAt?(pointCG) else { return listedWindow(at: pointCG, in: windows) }
+        let candidate = windows.first { $0.windowID == sys.windowID && $0.pid == sys.pid } ?? sys
+        guard sys.layer > 0 else { return candidate }
+
+        // A regular app may have a transparent floating window that ignores mouse events.
+        // Only cross that layer when accessibility and the front document agree on the hit.
+        guard let hit = Self.accessibilityHit(at: pointCG) else { return nil }
+        if hit.pid == sys.pid { return candidate }
+        return documentUnderOverlay(at: pointCG, in: windows, hit: hit)
+    }
+
+    /// A driver refusal can name a newly visible window. Recheck the actual pointer
+    /// recipient before moving the click and subsequent keyboard focus to it.
+    func coveringPointerWindow(_ id: UInt64, at point: CGPoint, in windows: [ComputahWindowInfo]) -> ComputahWindowInfo? {
+        guard let top = windows.first(where: { $0.windowID == id && actionable($0) && $0.bounds.cgRect.contains(point) })
+        else { return nil }
+        // Without a system hit test only the driver's normal document windows are eligible.
+        guard systemWindowAt != nil else { return top.layer == 0 ? top : nil }
+        guard let hit = topmostWindow(at: point, in: windows), hit.pid == top.pid, hit.windowID == id else { return nil }
+        return top
+    }
+
+    struct WindowHit {
+        let pid: UInt32
+        let frame: CGRect?
+    }
+
+    func documentUnderOverlay(at point: CGPoint, in windows: [ComputahWindowInfo], hit: WindowHit) -> ComputahWindowInfo? {
+        guard let frame = hit.frame, frame.contains(point),
+              let document = windows.first(where: { $0.layer == 0 && actionable($0) && $0.bounds.cgRect.contains(point) }),
+              document.pid == hit.pid, document.bounds.cgRect == frame,
+              document.pid == systemFocusedPID?() || (document.pid == keyboardTarget?.pid && document.windowID == keyboardTarget?.windowID),
+              !windows.contains(where: { $0.windowID != document.windowID && $0.pid == hit.pid && $0.layer == 0 &&
+                                          actionable($0) && $0.bounds.cgRect == frame })
+        else { return nil }
+        return document
+    }
+
+    private static func accessibilityHit(at point: CGPoint) -> WindowHit? {
+        var element: AXUIElement?
+        var pid: pid_t = 0
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &element) == .success,
+              let element, AXUIElementGetPid(element, &pid) == .success, pid > 0 else { return nil }
+        func frame() -> CGRect? {
+            var w: CFTypeRef?, p: CFTypeRef?, s: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXWindowAttribute as CFString, &w) == .success,
+                  let w, CFGetTypeID(w) == AXUIElementGetTypeID() else { return nil }
+            let window = w as! AXUIElement
+            var origin = CGPoint.zero, size = CGSize.zero
+            guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &p) == .success,
+                  AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &s) == .success,
+                  let p, let s, CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID(),
+                  AXValueGetValue(p as! AXValue, .cgPoint, &origin),
+                  AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
+            return CGRect(origin: origin, size: size)
         }
-        return listedWindow(at: pointCG, in: windows)
+        return WindowHit(pid: UInt32(pid), frame: frame())
     }
 
     private func listedWindow(at pointCG: CGPoint, in windows: [ComputahWindowInfo]) -> ComputahWindowInfo? {

@@ -355,8 +355,9 @@ extension LiveCompanionController {
                 }
                 if mayRetarget, !receipt.ok, !offSpace, receipt.refusalCode == "covered_target", isCurrent(epoch),
                    let topID = Self.coveringWindowID(receipt.message), topID != target.windowID,
-                   let top = windows.first(where: { $0.windowID == topID && actionable($0) }) {
-                    // The driver saw a different window on top (overlapping windows): act on that one.
+                   proposal.kind != .text, proposal.kind != .hotkey, let anchor,
+                   let top = coveringPointerWindow(topID, at: anchor, in: windows) {
+                    // Only an unreviewed pointer action can follow the covering window.
                     let topObs = try await observeWindow(top, client: client)
                     windowSnapshots[top.windowID] = topObs
                     receipt = await run(on: topObs, payload, background: !preferences.preferForegroundControl)
@@ -388,7 +389,7 @@ extension LiveCompanionController {
                 }
                 Self.log(String(format: "%@%@ pid=%u wid=%llu list=%.0fms observe=%.0fms%@ total=%.0fms ok=%@ %@ chars=%d",
                                 proposal.kind.rawValue, proposal.payload.hotkeyChord.map { " " + $0 } ?? "",
-                                target.pid, target.windowID, tList, tObserve - tList, cached ? "(cached)" : "",
+                                acted.pid, acted.windowID, tList, tObserve - tList, cached ? "(cached)" : "",
                                 LiveClock.elapsedMilliseconds(since: startNS), receipt.ok ? "true" : "false",
                                 receipt.refusalCode ?? "", proposal.payload.text?.count ?? 0))
             } else if usesPointer {
