@@ -492,7 +492,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                     pendingReview = review
                     pendingReviewPayload = (finalized, targetCG)
                     activeTaskLabel = "Review required"
-                    recordEventLocked("review", "Action review requested for \(update.commandID): \(review.summary)")
+                    recordEventLocked("review", "Action review requested for \(update.kind.rawValue) [\(update.commandID)]")
                     return .reviewRequired(review)
                 }
 
