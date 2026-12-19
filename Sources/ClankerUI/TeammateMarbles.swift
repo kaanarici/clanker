@@ -45,7 +45,7 @@ struct TeammateMarbles: View {
                 // The sphere stays on its slot; the tag opens away from it on whichever side has room.
                 let outward = VoiceOrb.tagOpensOutward(dx: o.dx, name: helper.name)
                 let right = (o.dx >= 0) == outward
-                marble(helper, tagOnRight: right, lift: VoiceOrb.tagLift(dy: o.dy, outward: outward))
+                marble(helper, tagOnRight: right, lift: VoiceOrb.tagLift(dy: o.dy, outward: outward, editor: VoiceOrb.besideEditor(dx: o.dx)))
                     .frame(width: 0, height: TeammateSlots.marbleDiameter, alignment: right ? .leading : .trailing)
                     .offset(x: right ? -TeammateSlots.marbleDiameter / 2 : TeammateSlots.marbleDiameter / 2)
                     .offset(x: o.dx, y: o.dy)

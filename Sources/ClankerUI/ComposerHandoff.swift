@@ -63,13 +63,16 @@ struct HostWindow: NSViewRepresentable {
             let r = clamp(selection, to: target)
             target.setSelectedRange(r)
             reveal(r, in: target)
+            if let p = w as? NonActivatingComposerPanel { p.takeoversAtHandoff = p.fieldTakeovers }
         }
     }
 
-    /// Puts back `selection` if the bar's field has since selected the whole draft on its own.
+    /// Puts back `selection` if the bar's field has since selected the whole draft on its own, by taking
+    /// the keyboard again; a select-all the person made in the meantime stays.
     @MainActor
     static func keepSelection(_ selection: NSRange?, in window: NSWindow?) {
         guard let field = barField(in: window) else { return }
+        if let p = window as? NonActivatingComposerPanel, p.fieldTakeovers == p.takeoversAtHandoff { return }
         let length = (field.string as NSString).length
         let now = field.selectedRange()
         guard length > 0, now.location == 0, now.length == length, selection?.length != length else { return }
@@ -123,13 +126,14 @@ struct HostWindow: NSViewRepresentable {
     /// Opaque where whole lines show; fading out over the edge where more of the draft runs on.
     struct OverflowMask: View {
         let overflow: Overflow
+        var height: CGFloat = 16
         var body: some View {
             VStack(spacing: 0) {
                 LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                    .frame(height: overflow.above ? 16 : 0)
+                    .frame(height: overflow.above ? height : 0)
                 Color.black
                 LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                    .frame(height: overflow.below ? 16 : 0)
+                    .frame(height: overflow.below ? height : 0)
             }
         }
     }

@@ -29,6 +29,8 @@ public struct ComposerDockView: View {
     @State private var showsEditorWords = false
     /// Bumped by every open and fold, so a late step of one never lands on the other.
     @State private var editorGen = 0
+    /// How far the glass has opened into the editor, 0 to 1, on the same spring as its size.
+    @State private var editorOpen: CGFloat = 0
     @State private var host = HostWindow.Ref()
     /// Whether the bar's field has more of the draft above or below the lines it shows.
     @State private var barOverflow = HostWindow.Overflow()
@@ -115,6 +117,7 @@ public struct ComposerDockView: View {
                     if mode == .expanded {
                         let a = barArrival
                         composerCapsule
+                            .padding(.top, editing ? VoiceOrb.editorDrop : 0)
                             .modifier(Emerge(scale: 0.7 + 0.3 * a, blur: 6 * (1 - a),
                                              offsetY: -14 * (1 - a), anchor: .top, opacity: Double(a)))
                             .transition(.asymmetric(
@@ -129,8 +132,9 @@ public struct ComposerDockView: View {
                         dockedPill
                             // Only once the orb has arrived does the pill slide out from under it;
                             // closing, it tucks away first and the orb flies back alone.
-                            .modifier(Emerge(scale: 0.7 + 0.3 * pillArrival, blur: 6 * (1 - pillArrival),
-                                             offsetY: -14 * (1 - pillArrival), anchor: .top, opacity: Double(pillArrival)))
+                            // Typed, like the bar, it waits for the orb from the Dock to go.
+                            .modifier(Emerge(scale: 0.7 + 0.3 * barArrival, blur: 6 * (1 - barArrival),
+                                             offsetY: -14 * (1 - barArrival), anchor: .top, opacity: Double(barArrival)))
                             // The pill slides out from under the orb a beat later, coming into focus.
                             .transition(.asymmetric(
                                 insertion: .modifier(active: Emerge(scale: 0.85, blur: 6, offsetY: -14, anchor: .top), identity: Emerge.identity)
@@ -324,7 +328,7 @@ public struct ComposerDockView: View {
 
     /// Three lines is a lot for the bar: offer the expanded editor, in the right-hand column above the mic.
     /// Only once the editor has fully folded away, so the expand and collapse controls are never both shown.
-    private var offersEditor: Bool { barHeight >= 80 && !editorMounted }
+    private var offersEditor: Bool { barHeight >= 62 && !editorMounted }
 
     private var composerShape: RoundedRectangle {
         RoundedRectangle(cornerRadius: editing ? ExpandedComposerView.cornerRadius : 18, style: .continuous)
@@ -355,6 +359,7 @@ public struct ComposerDockView: View {
                     .frame(width: ExpandedComposerView.size.width, height: ExpandedComposerView.size.height)
                     .offset(y: editing ? 0 : Self.editorLineShift)
                     .opacity(showsEditorWords ? 1 : 0)
+                    .modifier(FitsEditor(open: editorOpen, from: CGSize(width: composerWidth, height: max(36, barHeight))))
                     .allowsHitTesting(editing)
                 }
             }
@@ -394,6 +399,23 @@ public struct ComposerDockView: View {
     /// When the glass has (all but) reached its new size: words are only shown in glass that fits them.
     private static let editorSettle = 0.24
 
+    /// The editor's words arrive as the opening glass comes to hold their column and toolbar, read from
+    /// the glass's size frame by frame, so no line is ever cut at its right edge and none waits on a timer.
+    private struct FitsEditor: ViewModifier, Animatable {
+        var open: CGFloat
+        let from: CGSize
+        var animatableData: CGFloat {
+            get { open }
+            set { open = newValue }
+        }
+        func body(content: Content) -> some View {
+            let e = ExpandedComposerView.size, inset = ExpandedComposerView.inset
+            let room = min(from.width + (e.width - from.width) * open - (e.width - inset),
+                           from.height + (e.height - from.height) * open - (e.height - inset))
+            content.opacity(Double(min(1, max(0, room / (inset - 4)))))
+        }
+    }
+
     private func after(_ seconds: Double, _ gen: Int, _ body: @escaping () -> Void) {
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { if gen == editorGen { body() } }
     }
@@ -411,11 +433,12 @@ public struct ComposerDockView: View {
         if still || pasted { showsBarWords = false }
         if still {
             editing = true
+            editorOpen = 1
             withAnimation(.easeOut(duration: 0.2)) { showsEditorWords = true }
         } else {
             withAnimation(.easeOut(duration: 0.07)) { showsBarWords = false }
-            withAnimation(editorMotion) { editing = true }
-            after(Self.editorSettle, gen) { withAnimation(.easeOut(duration: 0.16)) { showsEditorWords = true } }
+            showsEditorWords = true
+            withAnimation(editorMotion) { editing = true; editorOpen = 1 }
         }
         HostWindow.focus(editor: true, in: { host.window }, text: { controller.promptText }, selection: selection) { gen == editorGen }
     }
@@ -437,11 +460,12 @@ public struct ComposerDockView: View {
         if still {
             showsEditorWords = false
             editing = false
+            editorOpen = 0
             withAnimation(.easeOut(duration: 0.2)) { showsBarWords = true }
             after(0.2, gen, done)
         } else {
             withAnimation(.easeIn(duration: 0.07)) { showsEditorWords = false }
-            withAnimation(editorMotion.delay(0.07)) { editing = false }
+            withAnimation(editorMotion.delay(0.07)) { editing = false; editorOpen = 0 }
             after(0.07 + Self.editorSettle - 0.04, gen) { withAnimation(.easeOut(duration: 0.14)) { showsBarWords = true } }
             after(0.07 + Self.editorSettle + 0.12, gen, done)
         }

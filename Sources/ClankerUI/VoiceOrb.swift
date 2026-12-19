@@ -59,10 +59,20 @@ enum VoiceOrb {
     /// How far a hovered tag's centre sits above its sphere's. Opening outward it rides the sphere's row;
     /// opening back over the bar or editor it lifts into the clear strip above their glass (2pt off the rim),
     /// so it never covers their words or the editor's corner control.
-    static func tagLift(dy: CGFloat, outward: Bool) -> CGFloat {
+    /// Beside the editor, whose glass sits `editorDrop` lower, the tag stays inside the panel's top edge.
+    static func tagLift(dy: CGFloat, outward: Bool, editor: Bool = true) -> CGFloat {
         if outward { return 0 }
-        let rim = contentTop(orb: false, expanded: true) - ComposerPanelController.orbSize / 2
+        let rim = contentTop(orb: false, expanded: true) + (editor ? editorDrop : 0) - ComposerPanelController.orbSize / 2
         return dy - (rim - 2 - tagHeight / 2)
+    }
+
+    /// How far the open editor's glass sits below the bar's top, leaving room above it for a helper's tag
+    /// within the screen's usable area (the panel's top reaches a little past it).
+    static let editorDrop: CGFloat = 6
+
+    /// Whether a typed marble at `dx` rides beside the editor rather than the bar.
+    static func besideEditor(dx: CGFloat) -> Bool {
+        abs(dx) > barWidth / 2 + 10 + TeammateSlots.marbleDiameter / 2 + 1
     }
 
     /// The live marble layout: what the composer draws, the hover poll hit-tests and Core launches helper

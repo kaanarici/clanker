@@ -24,6 +24,17 @@ public final class NonActivatingComposerPanel: NSPanel {
 
     public override var canBecomeKey: Bool { allowKeyFocus }
     public override var canBecomeMain: Bool { false }
+
+    /// Counts views taking the keyboard (a field that does selects all its text), so a select-all the
+    /// person chose is told apart from one AppKit made.
+    private(set) var fieldTakeovers = 0
+    /// `fieldTakeovers` when the bar's field was last handed its caret.
+    var takeoversAtHandoff = 0
+
+    public override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        fieldTakeovers &+= 1
+        return super.makeFirstResponder(responder)
+    }
 }
 
 final class ComposerMenuView: NSView {
@@ -397,7 +408,7 @@ public final class ComposerPanelController: NSObject {
             let tagSpan = VoiceOrb.tagSpan(name: helpers[i].name)
             let outward = VoiceOrb.tagOpensOutward(dx: o.dx, name: helpers[i].name)
             // Drawn lifted above the glass when it opens back over the bar or editor (AppKit is y-up).
-            let tagY = center.y + VoiceOrb.tagLift(dy: o.dy, outward: outward) - 16
+            let tagY = center.y + VoiceOrb.tagLift(dy: o.dy, outward: outward, editor: !orb && VoiceOrb.besideEditor(dx: o.dx)) - 16
             let tagRect: CGRect = (o.dx >= 0) == outward
                 ? CGRect(x: center.x - marbleR, y: tagY, width: 2 * marbleR + tagSpan, height: 32)
                 : CGRect(x: center.x - marbleR - tagSpan, y: tagY, width: 2 * marbleR + tagSpan, height: 32)

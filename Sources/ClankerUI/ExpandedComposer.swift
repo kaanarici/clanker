@@ -371,8 +371,39 @@ struct MentionPopover: View {
         .accessibilityLabel("Apps")
     }
 
+    /// Where the list's scroll stands: what it shows and how much more there is.
+    private struct Scroll: Equatable {
+        var offset: CGFloat = 0
+        var visible: CGFloat = 0
+        var content: CGFloat = 0
+    }
+    @State private var scroll = Scroll()
+    @State private var position = ScrollPosition(edge: .top)
+    /// Rows run out under a soft edge wherever the list continues; the highlighted row is kept clear of it.
+    private static let fade: CGFloat = 14
+
+    /// The highlighted row's top within the list: rows above it plus the group headings before it.
+    private func rowTop(_ i: Int) -> CGFloat {
+        let headings = grouped ? (0...i).filter { $0 == 0 || results[$0 - 1].isRunning != results[$0].isRunning }.count : 0
+        return CGFloat(i) * Self.rowHeight + CGFloat(headings) * Self.headerHeight
+    }
+
+    /// Scrolls just enough to show row `i` whole, clear of the faded edges (its heading too, at the top).
+    private func reveal(_ i: Int, animated: Bool) {
+        guard results.indices.contains(i), scroll.visible > 0 else { return }
+        let top = rowTop(i), bottom = top + Self.rowHeight
+        let firstOfGroup = grouped && (i == 0 || results[i - 1].isRunning != results[i].isRunning)
+        let wantTop = (firstOfGroup ? top - Self.headerHeight : top) - (i == 0 ? 0 : Self.fade)
+        let wantBottom = bottom + (i == results.count - 1 ? 0 : Self.fade)
+        var y = scroll.offset
+        if wantTop < y { y = wantTop } else if wantBottom > y + scroll.visible { y = wantBottom - scroll.visible }
+        y = min(max(0, y), max(0, scroll.content - scroll.visible))
+        guard abs(y - scroll.offset) > 0.5 else { return }
+        if animated { withAnimation(.snappy(duration: 0.18)) { position.scrollTo(y: y) } } else { position.scrollTo(y: y) }
+    }
+
     private var list: some View {
-        ScrollViewReader { proxy in
+        Group {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(results.enumerated()), id: \.element.id) { i, app in
@@ -389,12 +420,20 @@ struct MentionPopover: View {
                 }
             }
             .scrollIndicators(.never)
-            .frame(maxHeight: max(Self.rowHeight, min(Self.maxListHeight, maxHeight - Self.footerHeight - 2 * Self.padding)))
-            .onAppear { if let id = results[safe: model.highlighted]?.id { proxy.scrollTo(id) } }
-            .onChange(of: model.highlighted) { _, i in
-                guard let id = results[safe: i]?.id else { return }
-                if reduceMotion { proxy.scrollTo(id) } else { withAnimation(.snappy(duration: 0.18)) { proxy.scrollTo(id) } }
+            .scrollPosition($position)
+            .onScrollGeometryChange(for: Scroll.self, of: {
+                Scroll(offset: $0.contentOffset.y, visible: $0.containerSize.height, content: $0.contentSize.height)
+            }) { old, new in
+                scroll = new
+                if old.visible == 0 { reveal(model.highlighted, animated: false) }
             }
+            .mask {
+                HostWindow.OverflowMask(overflow: .init(above: scroll.offset > 0.5,
+                                                        below: scroll.offset + scroll.visible < scroll.content - 0.5),
+                                        height: Self.fade)
+            }
+            .frame(maxHeight: max(Self.rowHeight, min(Self.maxListHeight, maxHeight - Self.footerHeight - 2 * Self.padding)))
+            .onChange(of: model.highlighted) { _, i in reveal(i, animated: !reduceMotion) }
         }
     }
 
