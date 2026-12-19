@@ -259,6 +259,11 @@ struct ToolCallStream {
             p.helperName = str("name")
             p.helperTask = str("text")
         }
+        // Bind the decision to the final call; streamed deltas can only preview it.
+        if [.click, .type, .key, .drag].contains(call.tool), args["review"] != nil {
+            p.requiresReview = true
+            p.reviewSummary = str("review")
+        }
         p.points = Array(points.dropFirst(call.emittedPoints))
         return strokes + [update(call, .ready, kind: kind, payload: p)]
     }

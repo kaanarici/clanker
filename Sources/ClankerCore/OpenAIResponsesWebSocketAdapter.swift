@@ -34,8 +34,9 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     One ink call takes many strokes. Give a drawing an id when you may change it later (a score, a counter, a checklist). To change it, send it again with that id and only what changes: it is edited in place and stays put unless you give points. Any colour, fill, opacity, width, size, font, weight or style the user asks for can be set on the stroke. Use ink shape "frost" with [[x1,y1],[x2,y2]] to spotlight a target; use show_widget with native SwiftUI blocks (metric, chart, slider, toggle, picker, checklist, actions, or html for custom SVG) for interactive visuals; use spawn_helper for an independent parallel task.
     For a task of more than a step or two, first set a short title for it.
     Call wait when something is loading.
-    Before anything destructive or external (send, post, delete, buy, publish, transfer), call confirm on its own with a short label.
-    Go ahead only if it returns approved. A timeout or cancel means stop and do not retry.
+    For reversible actions with a clear target (open, navigate, search, type a draft), act directly. Never ask just because you changed apps.
+    For an external or destructive step (send, post, delete, buy, publish, transfer), issue only that action with review set to the exact effect and destination. The app waits for approval before executing it. Never call confirm as well, even for a shortcut.
+    Use standalone confirm only for a decision without an action. A denial or timeout ends that step. Never retry or take another route.
     The user may add to or change the task while you work; decide whether to continue, extend or redo.
     If an action is refused, read the reason and try another way. Do not repeat it unchanged.
     Stop calling tools only when the latest screenshot shows the task is done.
@@ -61,11 +62,15 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     public let instructions: String
 
     private static func tool(_ name: TerraToolName, _ description: String, _ props: [String: Any] = [:], required: [String] = []) -> [String: Any] {
-        [
+        var properties = props
+        if [.click, .type, .key, .drag].contains(name) {
+            properties["review"] = ["type": "string", "description": "For external or destructive actions only. Short effect and destination to show before executing this exact call."]
+        }
+        return [
             "type": "function",
             "name": name.rawValue,
             "description": description,
-            "parameters": ["type": "object", "properties": props, "required": required, "additionalProperties": false] as [String: Any]
+            "parameters": ["type": "object", "properties": properties, "required": required, "additionalProperties": false] as [String: Any]
         ]
     }
 
@@ -118,7 +123,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
                 "display": ["type": "integer"],
                 "all": ["type": "boolean"]
             ]),
-            tool(.confirm, "Ask the user to approve a risky action with a pressed-well ring. Returns approved, cancelled or timeout.", xy.merging([
+            tool(.confirm, "Ask a standalone question. For an action, set review on the action instead. Returns approved, cancelled or timeout.", xy.merging([
                 "label": str,
                 "width": ["type": "number", "description": "optional target button width in normalized 0..1 units"],
                 "height": ["type": "number", "description": "optional target button height in normalized 0..1 units"]

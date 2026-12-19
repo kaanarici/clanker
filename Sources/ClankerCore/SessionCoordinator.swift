@@ -479,7 +479,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                         commandID: update.commandID,
                         kind: update.kind,
                         title: mergedPayload.targetLabel ?? (hotkeySummary != nil ? "Keyboard shortcut" : update.kind.rawValue.capitalized),
-                        summary: mergedPayload.reviewSummary ?? hotkeySummary ?? "Review before executing \(update.kind.rawValue) on \(mergedPayload.targetLabel ?? sourceObs.windowTitle)",
+                        summary: hotkeySummary ?? mergedPayload.reviewSummary ?? "Review before executing \(update.kind.rawValue) on \(mergedPayload.targetLabel ?? sourceObs.windowTitle)",
                         targetDescription: mergedPayload.targetLabel ?? mergedPayload.hotkeyChord ?? sourceObs.windowTitle,
                         sourceObservation: sourceObs
                     )
@@ -658,16 +658,17 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     /// quits an app, closes a window/tab, deletes/empties Trash, or triggers a send shortcut.
     public static func guardedHotkeySummary(for chordRun: String) -> String? {
         for rawStep in chordRun.split(separator: ",") {
+            // Match the modifier spellings and whitespace accepted by the driver's normalize_key_chord.
             let tokens = rawStep
                 .lowercased()
-                .replacingOccurrences(of: " ", with: "")
+                .filter { !$0.isWhitespace }
                 .split(separator: "+")
                 .map { token -> String in
                     switch String(token) {
-                    case "command", "meta", "super", "⌘": return "cmd"
-                    case "option", "alt", "⌥": return "opt"
-                    case "control", "⌃": return "ctrl"
-                    case "shift", "⇧": return "shift"
+                    case "command", "meta", "super", "super_l", "super_r", "win", "⌘": return "cmd"
+                    case "option", "alt", "alt_l", "alt_r", "⌥": return "opt"
+                    case "control", "control_l", "control_r", "⌃": return "ctrl"
+                    case "shift", "shift_l", "shift_r", "⇧": return "shift"
                     case "backspace", "delete", "del", "⌫": return "backspace"
                     case "escape", "esc", "⎋": return "esc"
                     default: return String(token)
