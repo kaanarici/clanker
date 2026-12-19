@@ -56,13 +56,14 @@ public struct CursorHop: Equatable, Sendable {
     public var startSec: Double
     public var fadeOnly: Bool
     var travelSec: Double? = nil
+    public var isCrossfade: Bool { travelSec == nil }
     public static let outSec = 0.12, inSec = 0.12, overlapSec = 0.06
     public static var totalSec: Double { outSec + inSec - overlapSec }
 
     /// Opacity and scale of the leaving cursor (at `from`) and the arriving one, at `now`.
     public func phases(at now: Double) -> (leaving: (opacity: Double, scale: Double), arriving: (opacity: Double, scale: Double)) {
         // A moving hop has just one body, drawn at the interpolated hotspot.
-        if travelSec != nil { return ((0, 1), (1, 1)) }
+        if !isCrossfade { return ((0, 1), (1, 1)) }
         let t = now - startSec
         let o = min(1, max(0, t / Self.outSec)), i = min(1, max(0, (t - (Self.outSec - Self.overlapSec)) / Self.inSec))
         let eo = o * o * (3 - 2 * o), ei = i * i * (3 - 2 * i)
