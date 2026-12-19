@@ -32,7 +32,11 @@ final class ApprovalOverflowTests: XCTestCase {
         XCTAssertFalse(list.autohidesScrollers)
         XCTAssertTrue(list.hasVerticalScroller)
         XCTAssertGreaterThan(list.contentSize.height, 0)
+        let line = try XCTUnwrap(text.layoutManager).lineFragmentRect(forGlyphAt: 0, effectiveRange: nil).height
+        XCTAssertGreaterThan(line, 0)
+        XCTAssertEqual(list.contentSize.height.remainder(dividingBy: line), 0, accuracy: 0.5, "bottom edge cuts through a file name")
         text.scrollRangeToVisible(NSRange(location: text.string.utf16.count - 1, length: 1))
         XCTAssertGreaterThan(list.contentView.bounds.minY, 0)
+        XCTAssertEqual(list.contentView.bounds.minY.remainder(dividingBy: line), 0, accuracy: 0.5, "top edge cuts through a file name")
     }
 }

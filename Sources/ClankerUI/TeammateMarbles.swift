@@ -190,6 +190,7 @@ public struct ActionReviewCardView: View {
     static let primaryFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
     static let detailFont = NSFont.systemFont(ofSize: 11.5)
     static let fullMaxHeight: CGFloat = 170
+    static let detailLineHeight = NSLayoutManager().defaultLineHeight(for: detailFont)
     static let disclosureWidth: CGFloat = 22
     /// [tab] Allow [esc] Cancel as KeyHintButton lays them out.
     static let keysWidth: CGFloat = {
@@ -313,7 +314,9 @@ public struct ActionReviewCardView: View {
                         // Past the cap the list scrolls behind a scroller that stays drawn, so the overflow shows and a
                         // click reaches all of it even without a wheel; where it lands stays in view underneath.
                         let split = expandedSplit
-                        let cap = max(60, Self.fullMaxHeight - (split.pinned.map { Self.textHeight($0) + 4 } ?? 0))
+                        let room = max(60, Self.fullMaxHeight - (split.pinned.map { Self.textHeight($0) + 4 } ?? 0))
+                        // Whole lines only, so neither resting end shows a line sliced through its middle.
+                        let cap = (room / Self.detailLineHeight).rounded(.down) * Self.detailLineHeight
                         VStack(alignment: .leading, spacing: 4) {
                             // Image renders can't draw AppKit views.
                             if isStatic { ScrollView { fullText(split.text) }.frame(height: cap) }
