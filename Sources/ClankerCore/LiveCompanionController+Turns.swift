@@ -317,6 +317,9 @@ extension LiveCompanionController {
         takeoverResumeTask?.cancel()
         takeoverResumeTask = nil
         if [.stopButton, .stopShortcut, .escapeKey].contains(reason) {
+            keyboardTarget = nil
+            keysFollowFocus = false
+            focusBeforeChord = nil
             resetRecovery()
             if case .reconnecting? = issue?.kind { issue = nil }
         }

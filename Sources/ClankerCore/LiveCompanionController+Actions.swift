@@ -353,6 +353,7 @@ extension LiveCompanionController {
                     receipt = await run(on: windowObs, raised, background: false)
                     acted = target
                 }
+                guard isCurrent(epoch) else { return }
                 if !receipt.ok {
                     Self.log("refused \(receipt.refusalCode ?? "unknown")")
                     leases[target.windowID] = nil
