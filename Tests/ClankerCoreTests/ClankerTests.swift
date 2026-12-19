@@ -785,9 +785,62 @@ final class ClankerTests: XCTestCase {
         XCTAssertTrue(lateClick("early").isEmpty)
         adapter.playReply("new", [], complete: false)
         XCTAssertTrue(lateClick("late").isEmpty)
+        adapter.handleServerEventJSON(#"{"type":"response.output_item.added","item":{"type":"function_call","id":"unowned","call_id":"unowned","name":"click"}}"#)
+        let ambiguous = adapter.handleServerEventJSON(#"{"type":"response.function_call_arguments.done","item_id":"unowned","arguments":"{\"x\":0.5,\"y\":0.2}"}"#)
+        XCTAssertTrue(ambiguous.isEmpty, "Two replies overlap and neither claimed this click")
+        adapter.handleServerEventJSON(#"{"type":"response.output_item.added","response_id":"new","item":{"type":"function_call","id":"valid","call_id":"valid","name":"click"}}"#)
+        let current = adapter.handleServerEventJSON(#"{"type":"response.function_call_arguments.done","response_id":"new","item_id":"valid","arguments":"{\"x\":0.5,\"y\":0.2}"}"#)
+        XCTAssertFalse(current.isEmpty, "A clearly attributed replacement call must still run")
         let steered = await waitUntil(1) { socket.sentJSONObjects().count > sent }
         XCTAssertTrue(steered)
         XCTAssertEqual(socket.sentJSONObjects().last?["previous_response_id"] as? String, "new")
+        await adapter.disconnect()
+    }
+
+    func testStopBeforeFirstReplyCannotGiveItsClickToTheNextRequest() async throws {
+        let ws = MockLiveWebSocketTransport()
+        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: ws)
+        let tools = TestBox([String]())
+        adapter.onToolCallReady = { name in tools.mutate { $0.append(name) } }
+        let finishes = TestBox(0)
+        adapter.onTaskFinished = { finishes.mutate { $0 += 1 } }
+        func ask(_ text: String, _ id: UInt64) async {
+            await adapter.submitInstruction(text, observation: makeObservation(frameID: id),
+                                            frame: nil, deicticCrop: nil, steeringRevision: id,
+                                            displayGeneration: 0, connectionNamespace: 0)
+        }
+        await ask("Click Export", 1)
+        adapter.silenceImmediately()
+        await adapter.cancelInFlight(steeringRevision: 2)
+        await ask("Just describe the screen", 3)
+        adapter.playReply("cancelled", [("old", "click", ["x": 0.3, "y": 0.4])])
+        XCTAssertTrue(tools.get().isEmpty, "A late click must never be grounded on the replacement screen")
+        XCTAssertTrue(adapter.isBusy)
+        XCTAssertNil(adapter.previousResponseID)
+        XCTAssertEqual(finishes.get(), 0)
+        adapter.playReply("current", [])
+        XCTAssertEqual(adapter.previousResponseID, "current")
+        XCTAssertEqual(finishes.get(), 1)
+        await adapter.disconnect()
+    }
+
+    func testARefusedCancelledStartDoesNotConsumeTheReplacementFailure() async throws {
+        let ws = MockLiveWebSocketTransport()
+        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: ws)
+        let errors = TestBox([String]())
+        adapter.onServerError = { code, _ in errors.mutate { $0.append(code) } }
+        for rev in 1...2 {
+            await adapter.submitInstruction("Describe the window", observation: makeObservation(frameID: UInt64(rev)),
+                                            frame: nil, deicticCrop: nil, steeringRevision: UInt64(rev),
+                                            displayGeneration: 0, connectionNamespace: 0)
+            if rev == 1 { adapter.silenceImmediately() }
+        }
+        adapter.handleServerEventJSON(#"{"type":"response.failed","response":{"id":"early","error":{"code":"cancelled_error"}}}"#)
+        XCTAssertTrue(adapter.isBusy)
+        XCTAssertEqual(errors.get(), [])
+        adapter.handleServerEventJSON(#"{"type":"response.failed","response":{"id":"current","error":{"code":"current_error"}}}"#)
+        XCTAssertFalse(adapter.isBusy)
+        XCTAssertEqual(errors.get(), ["current_error"])
         await adapter.disconnect()
     }
 

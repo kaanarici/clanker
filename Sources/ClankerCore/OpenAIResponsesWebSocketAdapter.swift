@@ -191,6 +191,9 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     public internal(set) var previousResponseID: String?
     public internal(set) var activeResponseID: String?
     var supersededResponses: Set<String> = []
+    /// Ordered creates stopped before the server assigned their IDs. Keep their
+    /// places on this socket, just as we do for screenshot preloads.
+    var cancelledStarts = 0
     public internal(set) var lastSteerFailure: SteerFailureInfo?
     public internal(set) var acceptedSteerIDs: [String] = []
 
@@ -421,7 +424,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     public func preload(observation: Observation, frame: CapturedFrame?) async -> Bool {
         guard frame?.jpegData != nil, (try? await ensureConnected()) != nil else { return false }
         let payload: [String: Any]? = lock.withLock {
-            guard !isBusyLocked, preloadedFrameID != observation.frameID else { return nil }
+            guard !isBusyLocked, cancelledStarts == 0, preloadedFrameID != observation.frameID else { return nil }
             // Calls left open by a Stop need outputs before the chain can continue.
             let outputs = unansweredCallIDs.sorted().map { Self.output($0, "{\"ok\":false,\"stopped_by_user\":true}") }
             unansweredCallIDs.removeAll()
@@ -685,6 +688,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
 
     public func silenceImmediately() {
         lock.withLock {
+            if awaitingResponse { cancelledStarts += 1 }
             stoppedByUser = true
             awaitingResponse = false
             batches.removeAll()
@@ -704,6 +708,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             isWarmedUp = false
             activeResponseID = nil
             supersededResponses.removeAll()
+            cancelledStarts = 0
             previousResponseID = nil
             stream.reset()
             batches.removeAll()

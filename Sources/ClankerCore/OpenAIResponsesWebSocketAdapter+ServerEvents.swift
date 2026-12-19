@@ -21,14 +21,31 @@ extension OpenAIResponsesWebSocketAdapter {
         // Reject them before recording latency or assigning a call to the new observation.
         if type == "response.output_item.added" || type.hasPrefix("response.function_call_arguments.") {
             let owner = obj["response_id"] as? String
-            guard lock.withLock({ !awaitingResponse && (owner == nil || owner == activeResponseID) }) else { return [] }
+            guard lock.withLock({
+                guard !awaitingResponse else { return false }
+                if let owner { return owner == activeResponseID }
+                // An untagged item is ambiguous while another reply drains.
+                return supersededResponses.isEmpty && cancelledStarts == 0
+            }) else { return [] }
         }
-        // A new request can fail before response.created. Reject only terminal
-        // events from replies we explicitly replaced, after accounting for usage.
-        if let respID, type == "response.completed" || type == "response.incomplete" || type == "response.failed",
-           lock.withLock({ supersededResponses.remove(respID) != nil }) {
-            return []
-        }
+        // Match a stopped create before assigning any tool calls or queued
+        // corrections to the next turn. A refusal may arrive without a create.
+        if let respID, lock.withLock({ () -> Bool in
+            switch type {
+            case "response.created" where cancelledStarts > 0:
+                cancelledStarts -= 1
+                supersededResponses.insert(respID)
+                return true
+            case "response.completed", "response.incomplete", "response.failed":
+                if supersededResponses.remove(respID) != nil { return true }
+                if cancelledStarts > 0, respID != activeResponseID, !openPreloads.keys.contains(respID) {
+                    cancelledStarts -= 1
+                    return true
+                }
+            default: break
+            }
+            return false
+        }) { return [] }
         switch type {
         case "response.incomplete", "response.failed", "error":
             let err = (obj["error"] as? [String: Any]) ?? ((obj["response"] as? [String: Any])?["error"] as? [String: Any])
@@ -163,6 +180,7 @@ extension OpenAIResponsesWebSocketAdapter {
                     previousResponseID = nil
                     activeResponseID = nil
                     supersededResponses.removeAll()
+                    cancelledStarts = 0
                     awaitingResponse = false
                     batches.removeAll()
                     unansweredCallIDs.removeAll()
