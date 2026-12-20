@@ -696,12 +696,25 @@ enum SystemOverlayKeyboard {
         startNS: UInt64,
         focusedPIDProvider: @MainActor () -> UInt32?
     ) async -> ComputahActionReceipt {
-        if let testOverride {
-            return testOverride(proposal, expectedPID)
-        }
         func fail(_ code: String, _ message: String) -> ComputahActionReceipt {
             .refused(proposal, method: proposal.kind.rawValue, since: startNS, code: code, message: message)
         }
+        // This direct CGEvent path never goes through the driver's chord policy.
+        // Validate the entire run before posting even the first key.
+        var keys: [(keycode: CGKeyCode, flags: CGEventFlags)] = []
+        if proposal.kind == .hotkey {
+            for chord in ComputahProcessClient.keyRun(proposal.payload.hotkeyChord) {
+                guard let key = parseChord(chord) else {
+                    return fail("invalid_action", "Unsupported key chord.")
+                }
+                guard !blocked(key.keycode, key.flags) else {
+                    return fail("blocked_key_chord", "That key combination is blocked.")
+                }
+                keys.append(key)
+            }
+            guard !keys.isEmpty else { return fail("invalid_action", "No key chord provided.") }
+        }
+        if let testOverride { return testOverride(proposal, expectedPID) }
         if IsSecureEventInputEnabled() {
             return fail("secure_input", "OS Secure Event Input is active; refusing system overlay keyboard input.")
         }
@@ -740,24 +753,17 @@ enum SystemOverlayKeyboard {
                                          typedTextCommitted: text)
 
         case .hotkey:
-            let chords = ComputahProcessClient.keyRun(proposal.payload.hotkeyChord)
-            guard !chords.isEmpty else {
-                return fail("invalid_action", "No key chord provided.")
-            }
-            for (i, chord) in chords.enumerated() {
+            for (i, key) in keys.enumerated() {
                 if IsSecureEventInputEnabled() {
                     return fail("secure_input", "OS Secure Event Input is active.")
                 }
-                if i > 0, focusedPIDProvider() != expectedPID {
+                guard !Task.isCancelled, focusedPIDProvider() == expectedPID else {
                     return fail("focus_unchanged", "System search lost focus during key sequence.")
                 }
-                guard let parsed = parseChord(chord) else {
-                    return fail("invalid_action", "Unsupported key chord \"\(chord)\".")
+                guard postKey(keycode: key.keycode, flags: key.flags) else {
+                    return fail("permission_denied", "Could not create keyboard event.")
                 }
-                guard postKey(keycode: parsed.keycode, flags: parsed.flags) else {
-                    return fail("permission_denied", "Could not create keyboard event for \(chord).")
-                }
-                if i + 1 < chords.count {
+                if i + 1 < keys.count {
                     try? await Task.sleep(nanoseconds: ComputahProcessClient.keyRunGapNS)
                 }
             }
@@ -766,6 +772,22 @@ enum SystemOverlayKeyboard {
 
         default:
             return fail("invalid_action", "Only typing and keys can target a system search overlay.")
+        }
+    }
+
+    // Match policy.rs BLOCKED_CHORDS_MACOS by physical key, including modifier aliases.
+    // Only the driver's attended foreground route can open Spotlight.
+    private static func blocked(_ code: CGKeyCode, _ flags: CGEventFlags) -> Bool {
+        switch code {
+        case 12: // Q
+            return flags == [.maskControl, .maskCommand] || flags == [.maskShift, .maskCommand]
+                || flags == [.maskAlternate, .maskShift, .maskCommand]
+        case 48, 49: return flags == .maskCommand // Tab, Space
+        case 53: return flags == [.maskAlternate, .maskCommand] // Escape
+        case 51, 117: // Delete, Forward Delete
+            return flags == [.maskControl, .maskAlternate] || flags == [.maskShift, .maskCommand]
+                || flags == [.maskAlternate, .maskCommand] || flags == [.maskAlternate, .maskShift, .maskCommand]
+        default: return false
         }
     }
 

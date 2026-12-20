@@ -617,19 +617,6 @@ public enum WidgetHTMLShell {
           body { padding: 10px 12px; }
           svg { max-width: 100%; height: auto; display: block; }
         </style>
-        <script>
-          window.computah = {
-            send(payload) {
-              try {
-                if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.computah) {
-                  window.webkit.messageHandlers.computah.postMessage(
-                    typeof payload === 'string' ? payload : JSON.stringify(payload)
-                  );
-                }
-              } catch (_) {}
-            }
-          };
-        </script>
         </head>
         <body>
         \(bodyContent)

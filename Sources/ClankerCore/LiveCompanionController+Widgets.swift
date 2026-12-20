@@ -184,7 +184,7 @@ extension LiveCompanionController {
         activeWidgets.removeAll()
     }
 
-    /// Receives an interaction payload from native widget action buttons or `window.computah.send(...)`.
+    /// Receives an interaction payload from native widget action buttons.
     /// When no custom test/embed callback is installed, forwards the user's choice back to the live agent.
     public func handleWidgetMessage(widgetID: String, payload: String) {
         if let onWidgetInteraction {

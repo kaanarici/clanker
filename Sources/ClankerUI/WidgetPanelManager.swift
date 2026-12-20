@@ -269,8 +269,7 @@ public struct GlassWidgetCardView: View {
                 } else if widget.phase == .ready && !widget.html.isEmpty {
                     SandboxedWidgetWebView(
                         html: WidgetHTMLShell.wrap(html: widget.html, title: widget.title, accentHex: widget.accentColor.hex),
-                        onLoaded: { webLoaded = true },
-                        onMessage: onMessage
+                        onLoaded: { webLoaded = true }
                     )
                     .opacity(webLoaded || reduceMotion ? 1 : 0)
                     .blur(radius: (webLoaded || reduceMotion) ? 0 : 8)

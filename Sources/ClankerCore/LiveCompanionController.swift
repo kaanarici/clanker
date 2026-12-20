@@ -248,7 +248,7 @@ public final class LiveCompanionController: ObservableObject {
     /// Returns the orb's current desktop CG center so helper shards flick off the orb.
     public var orbHomeCG: (() -> CGPoint?)?
 
-    /// Fired when the user interacts with an on-screen widget via `window.computah.send(...)`.
+    /// Fired when the user chooses a native widget action.
     public var onWidgetInteraction: ((_ widgetID: String, _ payload: String) -> Void)?
 
     /// Injectable WebSocket transport factory for helper agents (used by tests).
