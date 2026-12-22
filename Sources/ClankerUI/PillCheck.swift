@@ -59,7 +59,9 @@ public enum PillCheck {
         try await wait(900); try shot("6_landed"); voice(false)
         try await load("in the Dock,")
         timed("open again") { composer.show() }
-        try await wait(1200); print("typed again catches", caught(), "of 1080")
+        for ms in [400, 400, 400, 800, 1500] { try await wait(ms); print("typed again catches", caught(), "of 1080, progress", composer.flight.progress) }
+        composer.panel.map { print(map($0).split(separator: "\n").prefix(4).joined(separator: "\n")) }
+        try shot("6b_open_again")
         // A graphics fault: nothing the orb draws arrives, and its picture is gone.
         OrbRenderer.broken = true
         voice(true); try await wait(3500); try shot("7_drawing_broken")

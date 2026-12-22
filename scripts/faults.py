@@ -53,7 +53,7 @@ FAULTS = [
     ("the Dock hears before the orb is drawn", UI + "ComposerPanel.swift", "        leavingTicks = 0\n        flying = true\n", "        leavingTicks = 0\n        flying = true\n        DockIcon.set(emptyState)\n", "PillWindowTests/testTheDock"),
     ("cover lifts from a starved Dock", UI + "OrbFlight.swift", " && answers - answered >= Self.answersNeeded", "", "PillWindowTests/testTheCover"),
     ("close button rides to the Dock", UI + "ComposerPanel.swift", "self.isOpen && self.flight.progress > 0.9 && ", "", "PillWindowTests/testTheCloseButton"),
-    ("no orb when drawing fails", UI + "Orb.swift", "if !drawn { core(", "if false { core(", "PillWindowTests/testThereIsAlwaysAnOrb"),
+    ("no orb when drawing fails", UI + "Orb.swift", "if !drawn { core(phase: phase)", "if !drawn { core(phase: phase).hidden()", "PillWindowTests/testThereIsAlwaysAnOrb"),
     ("silence redraws the pill", CORE + "LiveCompanionController+Wiring.swift", "|| !quiet && now", "|| now", "PillWindowTests/testSilence"),
     ("low voices unheard", CORE + "MediaPipelines.swift", "_minOnsetMS) * 0.4)", "_minOnsetMS) * 4)", "VoiceEndpointAndMigrationTests"),
 ]
