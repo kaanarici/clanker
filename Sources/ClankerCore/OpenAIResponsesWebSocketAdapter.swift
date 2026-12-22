@@ -184,6 +184,8 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     let lock = NSLock()
     public let configuration: ModelConfiguration
     public let allowHelpers: Bool
+    /// The model writes `act` scripts and gives positions in pixels.
+    private let scripted: Bool
     public internal(set) var connectionHealth: ConnectionHealth = .normal
 
     let runtimeAPIKey: String?
@@ -272,14 +274,16 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         runtimeAPIKey: String? = nil,
         transport: LiveWebSocketTransport? = nil,
         instructions custom: String? = nil,
-        allowHelpers: Bool = true
+        allowHelpers: Bool = true,
+        scripted: Bool = true
     ) {
         self.configuration = configuration
         self.allowHelpers = allowHelpers
+        self.scripted = scripted && !configuration.isRealtime
         self.runtimeAPIKey = runtimeAPIKey
         let base = transport ?? URLSessionLiveWebSocketTransport()
-        let terra = custom ?? (configuration.isRealtime ? Self.opening + Self.desktopInstructions(scripted: false) : Self.instructions)
-        stream.pixels = !configuration.isRealtime
+        let terra = custom ?? Self.opening + Self.desktopInstructions(scripted: self.scripted)
+        stream.pixels = self.scripted
         let instructions = configuration.isRealtime ? terra + "\n" + Self.nativeAudioInstructions : terra
         self.instructions = instructions
         if configuration.isRealtime {
@@ -320,7 +324,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             "model": configuration.modelID,
             "store": false,
             "instructions": instructions,
-            "tools": Self.toolSchemas(includeHelpers: allowHelpers, scripted: true),
+            "tools": Self.toolSchemas(includeHelpers: allowHelpers, scripted: scripted),
             "parallel_tool_calls": true,
             "prompt_cache_key": configuration.promptCacheKey
         ]

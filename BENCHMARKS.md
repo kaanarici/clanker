@@ -44,6 +44,27 @@ The first command shuffles four blue rectangles and grades the first proposed to
 
 The workflow keeps one controller and conversation across three turns. A simulated browser must accept a click and the text Paris, submit the query with Return, then open Settings. Each turn must end within 40 seconds with the expected driver actions in order, the correct screen, no pending review and no refusal. Extra actions fail even if the last screenshot looks right. First receipt includes model, controller and simulated driver time. Neither test measures a physical click or speech recognition.
 
+## Does it finish tasks, and how fast?
+
+`bench/pages` holds two made-up apps, a shop admin and a mail client, on hidden web pages. The real controller and the real model work them; the page stands in for the desktop, so nothing appears on screen and several runs can go at once. It needs an OpenAI key and costs about two cents a run.
+
+On December 22, 2026, 18 tasks ran three times each on version 0.1.2 and on the build that writes scripts, in mixed order over the same minutes ([every run](bench/pages/results/2026-12-22-scripts.csv)):
+
+| | 0.1.2 | With scripts |
+|---|---:|---:|
+| Tasks finished | 48 of 54 | 54 of 54 |
+| Median time | 6.5 s | 4.7 s |
+| Model replies per task | 7.5 | 5.9 |
+| Clicks that hit nothing | 9 of 282 | 0 of 311 |
+| Runs that read the screen about a tenth too short | 7 | 0 |
+| Approval cards | 27 | 7 |
+
+The shop page was used while building the change, the mail page was not. Pages are simpler than real apps, and no real app, driver input or voice is involved.
+
+```bash
+python3 bench/pages/compare.py --arm before=<other checkout>/.build/debug/clanker-probe --arm after=.build/debug/clanker-probe --out /tmp/pages.csv
+```
+
 ## Does sharing one app hide the rest of a real display?
 
 Run `sh scripts/check_sharing.sh "Display Name"` with the exact name of a connected, unmirrored display. This opt-in test requires Screen Recording access. It briefly shows two colored windows, leaves focus and the pointer alone, and uses the production capture filter scoped to the fixture. No frames are saved or sent to a model.

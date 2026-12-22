@@ -57,7 +57,7 @@ FAULTS = [
     ("no orb when drawing fails", UI + "Orb.swift", "if !drawn { core(phase: phase)", "if !drawn { core(phase: phase).hidden()", "PillWindowTests/testThereIsAlwaysAnOrb"),
     ("silence redraws the pill", CORE + "LiveCompanionController+Wiring.swift", "|| !quiet && now", "|| now", "PillWindowTests/testSilence"),
     ("a script waits for the whole reply", CORE + "OpenAIResponsesWebSocketAdapter+ServerEvents.swift", "stream.newLines(itemID: itemID, delta: delta).flatMap(runLineLocked) + ", "", "LiveBehaviorTests/testAScriptRuns"),
-    ("pixels taken for fractions", CORE + "OpenAIResponsesWebSocketAdapter.swift", "stream.pixels = !configuration.isRealtime", "stream.pixels = false", "LiveBehaviorTests/testAScriptRuns"),
+    ("pixels taken for fractions", CORE + "OpenAIResponsesWebSocketAdapter.swift", "stream.pixels = self.scripted", "stream.pixels = false", "LiveBehaviorTests/testAScriptRuns"),
     ("a script clicks where a button was", CORE + "LiveCompanionController+Actions.swift", "return !seen.matches(grid, around: spot)", "return false", "LiveBehaviorTests/testALaterClick"),
     ("near misses hit nothing", CORE + "LiveCompanionController+Actions.swift", "isClick && !offSpace ? anchor.flatMap", "false ? anchor.flatMap", "LiveBehaviorTests/testAClickJust"),
     ("Send pressed without asking", CORE + "LiveCompanionController+Actions.swift", "if isClick, !reviewed, let at", "if false, !reviewed, let at", "LiveBehaviorTests/testAButtonThatSends"),

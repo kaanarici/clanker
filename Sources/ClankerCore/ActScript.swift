@@ -19,7 +19,7 @@ enum ActScript {
 
     /// The tool a line stands for and that tool's own arguments. Nil for a line that isn't an action.
     static func parse(_ raw: String) -> (TerraToolName, [String: Any])? {
-        let line = raw.trimmingCharacters(in: .whitespaces)
+        let line = String(raw.drop { $0 == " " || $0 == "\t" }).trimmingCharacters(in: ["\r"])
         let words = line.split(separator: " ", omittingEmptySubsequences: true)
         guard let verb = words.first?.lowercased() else { return nil }
         let numbers = words.dropFirst().prefix { Double($0) != nil }.compactMap { Double($0) }

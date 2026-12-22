@@ -15,6 +15,7 @@ final class ActScriptTests: XCTestCase {
             ("fill 10 20 Ada  Moss", "type text=Ada  Moss x=10.0 y=20.0"),
             ("fill 10 20 14 May", "type text=14 May x=10.0 y=20.0"),
             ("type 42", "type text=42"),
+            ("type and then ", "type text=and then "),
             ("type one\\ntwo", "type text=one\ntwo"),
             ("key cmd+l", "key keys=cmd+l"),
             ("key left,down,left", "key keys=left,down,left"),
