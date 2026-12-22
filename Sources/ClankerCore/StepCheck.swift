@@ -40,6 +40,19 @@ public struct LumaGrid: Equatable, Sendable {
         return true
     }
 
+    /// How much of the window looks different, 0 to 1.
+    func changedShare(_ other: LumaGrid, inside window: CGRect, on display: CGRect) -> Double {
+        let area = window.intersection(display)
+        guard !area.isEmpty else { return 1 }
+        let columns = Int((area.minX - display.minX) / display.width * CGFloat(Self.columns))..<Int((area.maxX - display.minX) / display.width * CGFloat(Self.columns))
+        let rows = Int((area.minY - display.minY) / display.height * CGFloat(Self.rows))..<Int((area.maxY - display.minY) / display.height * CGFloat(Self.rows))
+        guard !columns.isEmpty, !rows.isEmpty else { return 1 }
+        let changed = rows.reduce(0) { n, r in
+            n + columns.filter { abs(Int(cells[r * Self.columns + $0]) - Int(other.cells[r * Self.columns + $0])) > 12 }.count
+        }
+        return Double(changed) / Double(columns.count * rows.count)
+    }
+
     /// Whether what surrounds `point` (0 to 1) still looks the same: about 50 by 30 px, a button's worth.
     func matches(_ other: LumaGrid, around point: CGPoint) -> Bool {
         let column = Int(point.x * CGFloat(Self.columns)), row = Int(point.y * CGFloat(Self.rows))

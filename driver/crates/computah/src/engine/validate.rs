@@ -41,7 +41,7 @@ pub(super) fn validate_action_targets<'a>(
             }
             resolve_target(guard, snapshot, target, mode, has_top_left_traffic_lights, &mut out)?;
         }
-        ActionKind::Hover { target } | ActionKind::Scroll { target, .. } => {
+        ActionKind::Hover { target } | ActionKind::Scroll { target, .. } | ActionKind::ChooseOption { target, .. } => {
             resolve_target(guard, snapshot, target, mode, has_top_left_traffic_lights, &mut out)?;
         }
         ActionKind::SetValue { target, .. } => {

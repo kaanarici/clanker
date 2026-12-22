@@ -41,6 +41,8 @@ const DRAG_READBACK_POLL: Duration = Duration::from_millis(15);
 const DRAG_MOVE_CONFIRM_MIN_PT: f64 = 4.0;
 const DRAG_HYSTERESIS_BREAKOUT_PT: f64 = 6.0;
 const DRAG_IMAGE_LAYER: i32 = 500;
+const DRAG_SURFACE_STEPS: u32 = 12;
+const DRAG_SURFACE_STEP: Duration = Duration::from_millis(9);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct DragMotionReport {
@@ -55,6 +57,8 @@ pub(super) struct DragReadback {
     pub(super) saw_native_drag: bool,
     pub(super) element_id: Option<u32>,
     pub(super) had_element_before: bool,
+    /// The drag was inside a web page or a drawing area: shapes, sliders and maps move, not the element itself.
+    pub(super) on_surface: bool,
     pub(super) element_removed: bool,
     pub(super) element_moved: bool,
     pub(super) value_changed: Option<String>,
@@ -103,6 +107,10 @@ pub(super) fn classify_drag_outcome(rb: DragReadback) -> ActionEffect {
             added_nodes: 0,
             removed_nodes: 0,
         });
+    }
+    if rb.on_surface && !rb.saw_native_drag {
+        // It was delivered. Calling it refused made the host drag again, over the shape it had just drawn.
+        return ActionEffect::unverifiable("drag sent; observe again to see what it did");
     }
     if rb.had_element_before {
         if rb.mode == DeliveryMode::Background && !rb.saw_native_drag {
@@ -358,6 +366,10 @@ pub(super) fn perform_drag(
                 .filter(|(_, role)| !matches!(role.as_str(), "AXWindow" | "AXApplication" | "AXWebArea" | "AXScrollArea"))
                 .map(|(el, _)| (el, None))
         });
+    let on_surface = from_hit.as_ref().is_some_and(|(el, role)| {
+        matches!(role.as_str(), "AXWebArea" | "AXCanvas" | "AXLayoutArea" | "AXSlider" | "AXValueIndicator")
+            || super::ax_actions::web_area(el.as_ptr()).ok().flatten().is_some()
+    });
     let before_bounds = tracked_el.and_then(|(el, _)| read_element_bounds(el.as_ptr()));
     let before_title = tracked_el.and_then(|(el, _)| copy_ax_string(el.as_ptr(), "AXTitle"));
     let before_val = tracked_el.and_then(|(el, _)| copy_ax_string(el.as_ptr(), "AXValue"));
@@ -404,7 +416,7 @@ pub(super) fn perform_drag(
     thread::sleep(DRAG_POST_PRESS_SETTLE);
 
     let motion = if watch_native_drag {
-        background_drag_motion(target, &mut pressed, to, ev_num, last_self_input)
+        background_drag_motion(target, &mut pressed, to, ev_num, on_surface, last_self_input)
     } else {
         foreground_drag_motion(target, &mut pressed, to, ev_num, last_self_input)
     };
@@ -421,6 +433,7 @@ pub(super) fn perform_drag(
             saw_native_drag,
             element_id: tracked_el.and_then(|(_, id)| id),
             had_element_before,
+            on_surface,
             element_removed: false,
             element_moved: false,
             value_changed: None,
@@ -509,6 +522,7 @@ pub(super) fn perform_drag(
         saw_native_drag,
         element_id: tracked_el.and_then(|(_, id)| id),
         had_element_before,
+        on_surface,
         element_removed,
         element_moved,
         value_changed,
@@ -542,6 +556,7 @@ fn background_drag_motion(
     pressed: &mut PressedButton<'_>,
     destination: (f64, f64),
     event_number: i64,
+    on_surface: bool,
     last_self_input: &Mutex<Option<Instant>>,
 ) -> Result<DragMotionReport, ActionEffect> {
     let from = pressed.at;
@@ -560,6 +575,16 @@ fn background_drag_motion(
         saw_native_drag |= target_has_drag_image(target);
     }
 
+    if on_surface && !saw_native_drag {
+        // Pens and sliders follow the way there, and pages often read the pointer only once a frame.
+        let start = pressed.at;
+        for i in 1..DRAG_SURFACE_STEPS {
+            let s = smootherstep(f64::from(i) / f64::from(DRAG_SURFACE_STEPS));
+            let point = (start.0 + (destination.0 - start.0) * s, start.1 + (destination.1 - start.1) * s);
+            move_drag(target, pressed, point, event_number, last_self_input)?;
+            thread::sleep(DRAG_SURFACE_STEP);
+        }
+    }
     move_drag(target, pressed, destination, event_number, last_self_input)?;
     thread::sleep(DRAG_PRE_RELEASE_PAUSE);
     let active_after_move = target_has_drag_image(target);
@@ -653,7 +678,7 @@ mod tests {
         let mut pressed = PressedButton::new(&target, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_MOUSE_BUTTON_LEFT, 7, from);
         let endpoint = (280.0, 172.0);
         let last_input = Mutex::new(None);
-        let res = background_drag_motion(&target, &mut pressed, endpoint, 7, &last_input);
+        let res = background_drag_motion(&target, &mut pressed, endpoint, 7, false, &last_input);
         assert!(res.is_ok(), "background_drag_motion failed: {res:?}");
         let locs = take_native_post_locations();
         assert_eq!(locs.len(), 2, "expected breakout move near source then direct move to destination, got {locs:?}");
@@ -684,6 +709,7 @@ mod tests {
             saw_native_drag: false,
             element_id: None,
             had_element_before: false,
+            on_surface: false,
             element_removed: false,
             element_moved: false,
             value_changed: None,
@@ -714,6 +740,17 @@ mod tests {
             ..base.clone()
         });
         assert_eq!(bg_noop.refusal_code(), Some(RefusalCode::BackgroundUnavailable));
+
+        // On a canvas or in a page nothing "moves", and a second drag would undo the first: never refused.
+        for mode in [DeliveryMode::Background, DeliveryMode::Foreground] {
+            let drawn = classify_drag_outcome(DragReadback {
+                mode,
+                had_element_before: true,
+                on_surface: true,
+                ..base.clone()
+            });
+            assert!(drawn.refusal_code().is_none(), "{drawn:?}");
+        }
 
         // Native drag ran but source element stayed put (rejected drop / bounce-back) -> SuspectedNoop.
         let bounced = classify_drag_outcome(DragReadback {

@@ -533,6 +533,8 @@ extension LiveCompanionController {
             let anchorCG = target ?? CGPoint(x: bounds.midX, y: bounds.midY)
             trackTask { [weak self] in
                 guard let self, self.isCurrent(epoch), self.coordinator.pendingReview == review else { return }
+                if let target { await self.noteReviewedControl(review, at: target) }
+                guard self.isCurrent(epoch), self.coordinator.pendingReview == review else { return }
                 let outcome = await self.awaitOverlayConfirm(id: review.commandID, anchorCG: anchorCG, label: review.summary,
                                                              durationMS: self.defaultConfirmDurationMS, startEpoch: epoch,
                                                              hasTarget: target != nil, usesComposerCard: true)

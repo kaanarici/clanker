@@ -362,6 +362,8 @@ public struct CommandPayload: Equatable, Codable, Sendable {
     public var elementID: UInt32?
     public var elementToken: String?
     public var targetLabel: String?
+    /// For a click on a dropdown: the option to pick instead of opening it.
+    public var option: String?
     public var targetDisplayID: UInt32?
     /// clear: drawing ids from the desk map, or every drawing when `clearAll`.
     public var clearIDs: [String]? = nil

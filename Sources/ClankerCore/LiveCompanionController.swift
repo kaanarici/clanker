@@ -567,6 +567,7 @@ public final class LiveCompanionController: ObservableObject {
     var lastInput: (frameID: UInt64, doneNS: UInt64)?
     // Speech preloading can reuse the preceding frame after comparing the latest one.
     var reviewScenes: [ReviewScene] = []
+    var reviewedControl: ReviewedControl?
     var loopGuard = ActionLoopGuard()
 
     /// Reads and moves the real pointer (set by the app; tests inject fakes so nothing moves).

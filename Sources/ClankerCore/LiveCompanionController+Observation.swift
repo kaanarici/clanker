@@ -232,13 +232,49 @@ extension LiveCompanionController {
             jpeg = shot.jpegData
         }
         guard let after = LumaGrid(jpeg: jpeg),
-              before.matches(after, inside: target.bounds.cgRect, on: source.windowBoundsCG) else { return nil }
+              before.matches(after, inside: target.bounds.cgRect, on: source.windowBoundsCG)
+                || onlyTheSurroundingsMoved(since: source, to: snapshot, before: before, after: after, target: target, at: point) else { return nil }
         let windows = try await client.listWindows()
         let keyboard = keysFollowFocus ? focusedWindow(in: windows) : workWindow(in: windows)
         guard matches(recipient(windows, keyboard: keyboard)),
               let latest = coordinator.latestObservation, source.matchesLiveTarget(latest),
               isCurrent(source.epoch) else { return nil }
         return snapshot
+    }
+
+    /// What a waiting approval is about: the control, and what the form around it says.
+    struct ReviewedControl {
+        let frameID: UInt64
+        let control: ControlUnderPoint
+        let form: [String]
+    }
+
+    func noteReviewedControl(_ review: ActionReviewRequest, at point: CGPoint) async {
+        reviewedControl = nil
+        guard isLive, let client = computahClient, let controlAt, let windows = try? await client.listWindows(),
+              let target = topmostWindow(at: point, in: windows), let snapshot = try? await observeWindow(target, client: client) else { return }
+        let pid = target.pid
+        guard let control = await Task.detached(operation: { controlAt(pid, point) }).value, control.isControl else { return }
+        reviewedControl = ReviewedControl(frameID: review.sourceObservation.frameID, control: control, form: Self.form(snapshot))
+    }
+
+    private static func form(_ window: Observation) -> [String] {
+        window.computahElements.filter { e in
+            ["TextField", "TextArea", "ComboBox", "SearchField", "CheckBox", "RadioButton", "PopUpButton"].contains { e.role.hasSuffix($0) }
+        }.map { "\($0.role)|\($0.label)|\($0.value ?? "")|\($0.flags.filter { $0 != "focused" }.joined(separator: ","))" }
+    }
+
+    /// A page with a moving ad never looks the same twice. The approval still stands when the control is the same one
+    /// in the same place, nothing around it changed, the form says what it said, and most of the window kept still.
+    private func onlyTheSurroundingsMoved(since source: Observation, to snapshot: Observation, before: LumaGrid, after: LumaGrid,
+                                          target: ComputahWindowInfo, at point: CGPoint?) -> Bool {
+        guard let point, let seen = reviewedControl, seen.frameID == source.frameID, let now = controlAt?(target.pid, point),
+              now.role == seen.control.role, now.name == seen.control.name,
+              abs(now.frame.midX - seen.control.frame.midX) < 3, abs(now.frame.midY - seen.control.frame.midY) < 3,
+              Self.form(snapshot) == seen.form else { return false }
+        let display = source.windowBoundsCG
+        let spot = CGPoint(x: (point.x - display.minX) / display.width, y: (point.y - display.minY) / display.height)
+        return before.matches(after, around: spot) && before.changedShare(after, inside: target.bounds.cgRect, on: display) < 0.35
     }
 
     /// Display names by id, as the desk map shows them.

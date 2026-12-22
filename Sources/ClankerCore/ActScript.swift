@@ -9,6 +9,7 @@ enum ActScript {
     right X Y
     fill X Y TEXT  (click that field, then type)
     type TEXT  (into the field that has focus)
+    choose X Y OPTION  (a dropdown list: picks the option by its words, without opening it)
     key KEYS  (cmd+l, return, or a run: left,down,left)
     scroll X Y up|down|left|right [STEPS]
     drag X Y TO_X TO_Y
@@ -37,6 +38,9 @@ enum ActScript {
         case "double": return at(["count": 2]).map { (.click, $0) }
         case "right": return at(["button": "right"]).map { (.click, $0) }
         case "fill": return at(["text": text(after: 2)]).map { (.type, $0) }
+        case "choose":
+            let option = text(after: 2)
+            return option.isEmpty ? nil : at(["option": option]).map { (.click, $0) }
         case "type": return (.type, ["text": text(after: 0)])
         case "key": return words.count > 1 ? (.key, ["keys": text(after: 0)]) : nil
         case "scroll":

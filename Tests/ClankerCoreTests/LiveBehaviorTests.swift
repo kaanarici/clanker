@@ -42,7 +42,7 @@ final class LiveBehaviorTests: XCTestCase {
     /// window id, and a window screenshot when asked for one.
     private func driver(displays: [[String: Any]], windows: [Win],
                         offSpace: TestBox<Set<Int>> = TestBox([]), elements: [Int: [[String: Any]]] = [:],
-                        displaysBox: TestBox<[[String: Any]]>? = nil, closed: TestBox<Set<Int>> = TestBox([]),
+                        displaysBox: TestBox<[[String: Any]]>? = nil, fields: TestBox<[[String: Any]]>? = nil, closed: TestBox<Set<Int>> = TestBox([]),
                         effect: (@Sendable (String, Int) -> [String: Any]?)? = nil) -> MockComputahNDJSONTransport {
         let actCount = TestBox(0), observeCount = TestBox(0)
         let shot = FrameChangeDetector.makeSyntheticCGImage(width: 64, height: 40).flatMap { FrameChangeDetector.encodeJPEG(cgImage: $0) }
@@ -86,7 +86,7 @@ final class LiveBehaviorTests: XCTestCase {
                     "title": window?["title"] ?? "", "bounds": bounds,
                     "scale_x": 1.0, "scale_y": 1.0, "root_kind": "window", "output_mode": "full", "tree_markdown": "",
                     "traversal_complete": true, "truncated": false, "total_nodes": 0, "shown_nodes": 0,
-                    "elements": elements[Int(wid)] ?? [], "elapsed_ms": 1]
+                    "elements": fields?.get() ?? elements[Int(wid)] ?? [], "elapsed_ms": 1]
                 if (params["include_screenshot"] as? Bool) == true, let shot {
                     result["screenshot"] = ["data_url": "data:image/jpeg;base64,\(shot.base64EncodedString())", "width": 600, "height": 500,
                                             "scale_x": 1.0, "scale_y": 1.0, "window_id": wid, "captured_bounds": bounds]
@@ -1515,6 +1515,42 @@ final class LiveBehaviorTests: XCTestCase {
         let sent = await waitUntil(3) { self.acts(d).count == 2 }
         XCTAssertTrue(sent, "asked and approved, it goes")
         await ctrl.stopLiveSession()
+    }
+
+    /// An advert that moves while someone reads the card is not a different page. A different button, answer or page is.
+    @MainActor
+    func testAnApprovedClickSurvivesAMovingAdvertAndNothingElse() async throws {
+        let submit = CGRect(x: 600, y: 600, width: 90, height: 36), advert = CGRect(x: 1100, y: 100, width: 200, height: 260)
+        enum Change: CaseIterable { case advert, renamed, moved, answer, page }
+        for change in Change.allCases {
+            let screen = TestBox(Self.screen([submit])), name = TestBox("Submit"), at = TestBox(submit)
+            let form = { (answer: String) -> [[String: Any]] in
+                [["element_id": 1, "element_token": "t", "role": "AXTextField", "label": "Name", "value": answer, "secure": false]]
+            }
+            let fields = TestBox(form("Deniz"))
+            let d = driver(displays: [display(1, Self.page, main: true)], windows: [Self.window],
+                           fields: fields)
+            let (ctrl, adapter, ws) = try await live(d)
+            ctrl.displayScreenshotProvider = { _ in (screen.get(), 1440, 900, Self.page) }
+            ctrl.systemWindowAt = { _ in Self.window.info }
+            ctrl.controlAt = { _, p in ControlUnderPoint(role: "AXButton", name: name.get(), frame: at.get(), isControl: at.get().contains(p)) }
+            await startTask(ctrl, "Send in the form", on: ws)
+            adapter.playReply("r", [("s1", "click", ["x": 640.0 / 1440, "y": 618.0 / 900, "review": "Submit the form for Deniz"])])
+            let asked = await waitUntil(3) { ctrl.activeConfirm != nil }
+            XCTAssertTrue(asked)
+            switch change {
+            case .advert: screen.set(Self.screen([submit, advert]))
+            case .renamed: name.set("Delete account"); screen.set(Self.screen([submit, advert]))
+            case .moved: at.set(submit.offsetBy(dx: 8, dy: 0)); screen.set(Self.screen([submit, advert]))
+            case .answer: fields.set(form("Somebody else")); screen.set(Self.screen([submit, advert]))
+            case .page: screen.set(Self.screen([submit, CGRect(x: 0, y: 0, width: 1440, height: 500)]))
+            }
+            ctrl.approvePendingReview()
+            let answered = await waitUntil(4) { self.outputItem(ws, "s1") != nil }
+            XCTAssertTrue(answered)
+            XCTAssertEqual(acts(d).count, change == .advert ? 1 : 0, "\(change)")
+            await ctrl.stopLiveSession()
+        }
     }
 
     /// The request went out and nothing ever came back.

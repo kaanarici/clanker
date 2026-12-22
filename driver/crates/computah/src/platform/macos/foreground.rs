@@ -28,7 +28,7 @@ use super::ffi::{
     CGEventCreateKeyboardEvent, CGEventGetIntegerValueField, CGEventGetLocation, CGEventRef,
     CGEventSetIntegerValueField, CGEventSourceButtonState, CGEventSourceCreate, CGEventSourceSecondsSinceLastEventType,
     CGEventTapCreate, CGEventTapEnable, CGPoint, CGWarpMouseCursorPosition, CfRef, K_CG_ANY_INPUT_EVENT_TYPE,
-    COMPUTAH_SYNTHETIC_EVENT_MAGIC, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP,
+    COMPUTAH_SYNTHETIC_EVENT_MAGIC, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP, K_CG_EVENT_LEFT_MOUSE_DOWN,
     K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION, K_CG_EVENT_SOURCE_STATE_HID_SYSTEM,
     K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_TARGET_UNIX_PROCESS_ID,
     K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT,
@@ -535,6 +535,12 @@ fn classify_hid_activity(elapsed_secs: f64, idle_secs: f64, since_self_secs: Opt
     true
 }
 
+/// The system can go on counting our own press as held, for instance while a web menu it opened is up.
+/// A person who pressed before our latest input was already noticed then.
+fn pressed_by_us(down_idle_secs: f64, since_self_secs: Option<f64>) -> bool {
+    since_self_secs.is_some_and(|since_self| down_idle_secs + 0.20 >= since_self)
+}
+
 fn session_idle_secs(event_type: u32) -> f64 {
     // SAFETY: Pure read of Quartz combined session idle time since the specified event type.
     unsafe { CGEventSourceSecondsSinceLastEventType(K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION, event_type) }
@@ -554,7 +560,8 @@ pub(super) fn hid_interacted_since(since_epoch_ms: u64, last_self_input: Option<
     // SAFETY: Pure read of left mouse button state.
     let button_held =
         unsafe { CGEventSourceButtonState(K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION, K_CG_MOUSE_BUTTON_LEFT) != 0 };
-    classify_hid_activity(elapsed_secs, idle_secs, since_self, button_held)
+    let held_by_person = button_held && !pressed_by_us(session_idle_secs(K_CG_EVENT_LEFT_MOUSE_DOWN), since_self);
+    classify_hid_activity(elapsed_secs, idle_secs, since_self, held_by_person)
 }
 
 fn current_cursor_location_point() -> Option<CGPoint> {
@@ -594,6 +601,10 @@ mod tests {
         assert!(!classify_hid_activity(0.50, 0.05, Some(0.12), false));
         // Synthetic post happened 0.10s ago; OS reports idle_secs=0.19s (90ms skew) -> NOT human!
         assert!(!classify_hid_activity(0.50, 0.19, Some(0.10), false));
+        // A button that went down with our own click is ours; one that went down since is a person's.
+        assert!(super::pressed_by_us(1.50, Some(1.52)));
+        assert!(!super::pressed_by_us(0.30, Some(1.52)));
+        assert!(!super::pressed_by_us(0.30, None));
         // No synthetic post since observe, human acted 0.10s ago (elapsed 0.50s) -> human!
         assert!(classify_hid_activity(0.50, 0.10, None, false));
         // Synthetic post happened 0.45s ago, human acted 0.05s ago (400ms AFTER self) -> human!
