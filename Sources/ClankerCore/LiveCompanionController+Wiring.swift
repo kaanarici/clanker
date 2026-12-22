@@ -397,6 +397,7 @@ extension LiveCompanionController {
             let now = LiveClock.monotonicNanoseconds()
             deliver { controller in
                 if controller.pendingStep?.sentNS == nil { controller.pendingStep?.sentNS = now }
+                controller.awaitAnswer()
             }
         }
         live.onToolCallReady = { tool in
@@ -406,6 +407,7 @@ extension LiveCompanionController {
         live.onToolCallStarted = {
             let now = LiveClock.monotonicNanoseconds()
             deliver { controller in
+                controller.gotAnswer()
                 guard controller.timeline.submitNS != nil, controller.timeline.firstToolCallNS == nil else { return }
                 controller.timeline.firstToolCallNS = now
             }

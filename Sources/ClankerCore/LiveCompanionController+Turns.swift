@@ -13,6 +13,7 @@ extension LiveCompanionController {
     func finishTask() {
         logStep(nextNS: LiveClock.monotonicNanoseconds(), next: "done")
         pillSummaryTask = nil
+        gotAnswer()
         guard isSessionRunning else {
             flushHelperReportsIfIdle()
             return
@@ -73,6 +74,7 @@ extension LiveCompanionController {
         let trimmed = utterance.text.trimmingCharacters(in: .whitespacesAndNewlines)
         // Counts only: the log never holds what was said.
         Self.log("voice: final \(trimmed.split(whereSeparator: \.isWhitespace).count) words")
+        gotAnswer()
         guard !trimmed.isEmpty else {
             // A word or more was said and none came back. Say so, rather than leave them waiting.
             let saidMS = Double(utterance.completedNS - min(utterance.completedNS, utterance.speechOnsetNS)) / 1e6 - Double(audioPipeline.meter.lastEndSilenceMS)
@@ -284,6 +286,7 @@ extension LiveCompanionController {
                 self.handleIncomingUpdate(update, origin: .instant)
                 return
             }
+            if live { self.awaitAnswer() }
             await self.modelAdapter.submitInstruction(
                 raw, observation: obs, frame: frame, deicticCrop: deicticCrop,
                 steeringRevision: steerRev, displayGeneration: self.coordinator.displayGeneration,
@@ -376,6 +379,7 @@ extension LiveCompanionController {
         }
         stoppedByUser = true
         haltState = state
+        gotAnswer()
         releaseSpeechHold()
         // Disarm the overlay and its Tab listener synchronously, before removing the card.
         if let activeConfirm { overlayEngine.resolveConfirm(id: activeConfirm.id, approved: false) }

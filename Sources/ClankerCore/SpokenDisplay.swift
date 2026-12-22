@@ -16,7 +16,7 @@ struct SpokenDisplay: Equatable {
         raw = transcript.split(whereSeparator: \.isWhitespace)
         // The transcriber may revise earlier words; then the plainer wording no longer stands for them.
         if let done = rewritten, raw.count >= done.raw.count, zip(raw, done.raw).allSatisfy({ Self.bare($0) == Self.bare($1) }) {
-            let rest = Self.tidy(raw.dropFirst(done.raw.count).joined(separator: " "))
+            let rest = Self.tidy(raw.dropFirst(done.raw.count).joined(separator: " "), startsSentence: false)
             text = rest.isEmpty ? done.text : done.text + " " + rest
         } else {
             rewritten = nil
@@ -38,7 +38,7 @@ struct SpokenDisplay: Equatable {
     private static let fillers: Set<String> = ["um", "umm", "uh", "uhh", "uhm", "erm", "er", "hmm", "mm", "mhm"]
 
     /// Drops hesitation sounds and stutters ("the the"), and nothing that could carry meaning.
-    static func tidy(_ said: String) -> String {
+    static func tidy(_ said: String, startsSentence: Bool = true) -> String {
         var out: [Substring] = []
         for word in said.split(whereSeparator: \.isWhitespace) {
             let w = bare(word)
@@ -50,7 +50,7 @@ struct SpokenDisplay: Equatable {
             out.append(word)
         }
         guard let first = out.first else { return "" }
-        out[0] = Substring(first.prefix(1).uppercased() + first.dropFirst())
+        if startsSentence { out[0] = Substring(first.prefix(1).uppercased() + first.dropFirst()) }
         return out.joined(separator: " ")
     }
 }

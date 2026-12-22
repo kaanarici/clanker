@@ -218,6 +218,33 @@ final class LiveBehaviorTests: XCTestCase {
     private static let mail = Win(id: 20, pid: 102, title: "Mail", rect: CGRect(x: 800, y: 100, width: 600, height: 500))
     private static let search = Win(id: 30, pid: 103, title: "Search", rect: CGRect(x: 500, y: 700, width: 600, height: 300))
 
+    // MARK: - A slow connection
+
+    /// Said while the wait is going on, not after it; gone the moment something comes back; never said about a quick reply.
+    @MainActor
+    func testASlowReplyIsMentionedWhileWaitingAndForgottenWhenItComes() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, _) = try await live(d)
+        ctrl.systemWindowAt = { p in Self.notes.rect.contains(p) ? Self.notes.info : nil }
+        await startTask(ctrl, "Click Notes", on: socket!)
+        await call(ctrl, adapter, "quick", "click", Self.norm(400, 350, in: Self.main))
+        XCTAssertNil(ctrl.issue)
+        ctrl.slowReplyMS = 60
+        await call(ctrl, adapter, "next", "click", Self.norm(420, 350, in: Self.main))
+        let told = await waitUntil(2) { ctrl.issue?.kind == .slowConnection }
+        XCTAssertTrue(told, "nothing has come back yet, and it says so")
+        ctrl.slowReplyMS = 4_000
+        adapter.playReply("resp_late", [("late", "click", Self.norm(440, 350, in: Self.main))], complete: false)
+        let cleared = await waitUntil(1) { ctrl.issue == nil }
+        XCTAssertTrue(cleared)
+        ctrl.slowReplyMS = 60
+        ctrl.awaitAnswer()
+        ctrl.stopSession()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertNil(ctrl.issue, "after Stop nobody is waiting")
+        await ctrl.stopLiveSession()
+    }
+
     // MARK: - The log
 
     /// Whatever happens in a turn, the log file never holds the key, the request, what was typed or what came back.

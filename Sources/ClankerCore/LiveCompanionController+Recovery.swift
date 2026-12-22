@@ -194,8 +194,25 @@ extension LiveCompanionController {
             if slowStreak >= 2, issue == nil { issue = LiveIssue(.slowConnection) }
         } else {
             slowStreak = 0
-            if issue?.kind == .slowConnection { issue = nil }
         }
+        gotAnswer()
+    }
+
+    /// Something was sent and an answer is due: says so if it takes too long, while it is still being waited for.
+    func awaitAnswer() {
+        guard usesInternet else { return }
+        slowWatch = Task { @MainActor [weak self] in
+            guard let ms = self?.slowReplyMS else { return }
+            try? await Task.sleep(for: .milliseconds(ms))
+            guard let self, !Task.isCancelled, !self.stoppedByUser, self.issue == nil else { return }
+            self.issue = LiveIssue(.slowConnection)
+        }
+    }
+
+    /// The answer came, or is no longer wanted. One slow answer is forgotten at once; a run of them keeps the notice up.
+    func gotAnswer() {
+        slowWatch = nil
+        if slowStreak < 2, issue?.kind == .slowConnection { issue = nil }
     }
 
     func handleServerError(code: String, message: String) {

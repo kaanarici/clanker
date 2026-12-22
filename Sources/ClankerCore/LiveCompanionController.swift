@@ -182,6 +182,8 @@ public final class LiveCompanionController: ObservableObject {
     var reconnectTask: Task<Void, Never>?
     var reconnectFailures = 0
     var slowStreak = 0
+    /// Running while a reply, or the words just said, are awaited.
+    var slowWatch: Task<Void, Never>? { didSet { oldValue?.cancel() } }
     var dialogBlock: DialogBlock?
     var dialogTimeout: Task<Void, Never>?
     var dialogCheck: Task<Void, Never>?

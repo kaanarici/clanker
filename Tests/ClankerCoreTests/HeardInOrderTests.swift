@@ -42,4 +42,133 @@ final class HeardInOrderTests: XCTestCase {
         XCTAssertEqual(order, expected, "each turn ends after its own last piece")
         c.stopSession()
     }
+
+    private func piece(_ n: Int, speech: Bool = true) -> AudioChunk {
+        AudioChunk(sequence: UInt64(n), captureMonotonicNS: UInt64(n) * 20_000_000, sampleRate: 24_000, pcm16Data: Data(repeating: UInt8(n), count: 960),
+                   rmsLevel: 0.1, spectrum8Bands: Array(repeating: 0.1, count: 8), isSpeech: speech)
+    }
+
+    /// The voice connection lasts an hour at most, and networks blink. A sentence cut in half by it is said again on the next one.
+    func testASentenceSurvivesADroppedConnection() async throws {
+        let ws = MockLiveWebSocketTransport()
+        let client = GPTLiveTranscribeClient(allowNetworkTransmission: true, runtimeAPIKey: "sk-test", transport: ws)
+        client.reconnectDelayNS = 1_000_000
+        let finals = TestBox<[String]>([])
+        client.setHandlers(onDelta: nil, onFinal: { u in finals.mutate { $0.append(u.text) } })
+        try await client.start()
+        for n in 1...3 { await client.appendAudioChunk(piece(n, speech: false), speechOnset: false) }
+        await client.appendAudioChunk(piece(4), speechOnset: true)
+        await client.appendAudioChunk(piece(5), speechOnset: false)
+        let before = ws.sentJSONObjects().count
+        ws.close()
+        let back = await waitUntil(3) { ws.connectCount == 2 && ws.sentJSONObjects().count >= before + 6 }
+        XCTAssertTrue(back)
+        await client.appendAudioChunk(piece(6), speechOnset: false)
+        await client.commitTurn(endedAtMonotonicNS: 200_000_000)
+        let again = ws.sentJSONObjects().dropFirst(before)
+        XCTAssertEqual(again.first?["type"] as? String, "session.update")
+        XCTAssertEqual(again.compactMap { ($0["audio"] as? String).flatMap { Data(base64Encoded: $0)?.first } }.map(Int.init), [1, 2, 3, 4, 5, 6],
+                       "the whole sentence, from just before it began")
+        XCTAssertEqual(again.last?["type"] as? String, "input_audio_buffer.commit")
+
+        // Committed but unanswered when it drops: said again too. Answered: never twice.
+        let committed = ws.sentJSONObjects().count
+        ws.close()
+        let third = await waitUntil(3) { ws.connectCount == 3 && ws.sentJSONObjects().count == committed + 8 }
+        XCTAssertTrue(third, "\(ws.sentJSONObjects().count - committed)")
+        client.handleServerEventJSON(#"{"type":"input_audio_buffer.committed","item_id":"i"}"#)
+        client.handleServerEventJSON(#"{"type":"conversation.item.input_audio_transcription.completed","item_id":"i","transcript":"open Safari"}"#)
+        XCTAssertEqual(finals.get(), ["open Safari"])
+        let answered = ws.sentJSONObjects().count
+        ws.close()
+        let fourth = await waitUntil(3) { ws.connectCount == 4 && ws.sentJSONObjects().count > answered }
+        XCTAssertTrue(fourth)
+        XCTAssertEqual(ws.sentJSONObjects().count, answered + 1, "only the session is set up again")
+
+        // Stopped on purpose, it stays closed.
+        await client.stop()
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(ws.connectCount, 4)
+    }
+
+    /// Words that already came through are never lost to an empty or failed ending.
+    func testAnEmptyOrFailedEndingKeepsTheWordsThatCameThrough() {
+        let client = GPTLiveTranscribeClient(transport: MockLiveWebSocketTransport())
+        let finals = TestBox<[String]>([])
+        client.setHandlers(onDelta: nil, onFinal: { u in finals.mutate { $0.append(u.text) } })
+        for (id, ending) in [("a", #""type":"conversation.item.input_audio_transcription.completed","transcript":"""#),
+                             ("b", #""type":"conversation.item.input_audio_transcription.failed","error":{"code":"x"}"#)] {
+            client.handleServerEventJSON(#"{"type":"conversation.item.input_audio_transcription.delta","item_id":"\#(id)","delta":"next tab"}"#)
+            client.handleServerEventJSON(#"{"item_id":"\#(id)",\#(ending)}"#)
+        }
+        XCTAssertEqual(finals.get(), ["next tab", "next tab"])
+    }
+
+    func testSpeechThatBringsNoWordsIsOwnedUpTo() {
+        let c = LiveCompanionController(deltaIntervalMS: 0, transcriber: OfflineStubTranscriber())
+        func said(_ text: String, ms: UInt64) {
+            c.handleFinalTranscript(TranscriptUtterance(itemID: "u", text: text, words: [], isFinal: true, speechOnsetNS: 1_000_000_000,
+                                                        completedNS: 1_000_000_000 + ms * 1_000_000))
+        }
+        said("", ms: 400)
+        XCTAssertNil(c.issue, "a cough or a click is nothing to mention")
+        said("", ms: 3_100)
+        XCTAssertEqual(c.issue?.title, "Didn’t catch that")
+        said("open Safari", ms: 2_000)
+        XCTAssertNil(c.issue)
+    }
+
+    func testTheSessionCarriesLanguagesAndNames() throws {
+        let client = GPTLiveTranscribeClient(transport: MockLiveWebSocketTransport())
+        client.context = { SpeechContext(languages: ["en", "tr"], keywords: ["Clanker", "Figma"]) }
+        let session = try XCTUnwrap(client.buildSessionUpdatePayload()["session"] as? [String: Any])
+        let input = try XCTUnwrap((session["audio"] as? [String: Any])?["input"] as? [String: Any])
+        let model = try XCTUnwrap(input["transcription"] as? [String: Any])
+        XCTAssertEqual(model["languages"] as? [String], ["en", "tr"])
+        XCTAssertEqual(model["keywords"] as? [String], ["Clanker", "Figma"])
+        XCTAssertEqual(SpeechContext.current(locale: "en-US").languages.first, "en")
+    }
+
+    // MARK: What the pill shows
+
+    func testThePillTidiesAndRewritesButTheTaskKeepsTheRealWords() async {
+        let c = LiveCompanionController(deltaIntervalMS: 0, transcriber: OfflineStubTranscriber())
+        c.rewriteSpeechOverride = { said in said.hasSuffix("figma file") ? "Open Safari and check the Figma file" : nil }
+        c.showSpoken("um so open the the")
+        XCTAssertEqual(c.spokenText, "So open the", "hesitations and stutters go at once")
+        c.showSpoken("um so open the the safari no um and check the figma file")
+        let reworded = await waitUntil(2) { c.spokenRewrites == 1 }
+        XCTAssertTrue(reworded)
+        XCTAssertEqual(c.spokenText, "Open Safari and check the Figma file")
+        c.showSpoken("um so open the the safari no um and check the figma file uh then close it")
+        XCTAssertEqual(c.spokenText, "Open Safari and check the Figma file then close it")
+        XCTAssertEqual(c.liveTranscript, "um so open the the safari no um and check the figma file uh then close it", "the real words are untouched")
+        c.liveTranscript = ""
+        XCTAssertEqual(c.spokenText, "")
+    }
+
+    /// The model is told what was said, not what the pill made of it.
+    func testTheModelGetsTheWordsAsTheyWereSaid() async throws {
+        let ws = MockLiveWebSocketTransport()
+        let model = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: ws)
+        let c = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: model, transcriber: OfflineStubTranscriber())
+        try await model.ensureConnected()
+        c.showSpoken("um open the the mail")
+        c.handleFinalTranscript(TranscriptUtterance(itemID: "u", text: "um open the the mail", words: [], isFinal: true, speechOnsetNS: 1, completedNS: 2))
+        let sent = await waitUntil(3) { ws.sentMessages.contains { $0.contains("um open the the mail") } }
+        XCTAssertTrue(sent)
+        c.stopSession()
+    }
+
+    func testALateRewriteNeverReplacesNewerWords() {
+        var s = SpokenDisplay()
+        s.hear("open the mail app and")
+        s.hear("close the mail app and wait")
+        s.rewrite("open the mail app and", as: "Open Mail")
+        XCTAssertEqual(s.text, "Close the mail app and wait")
+        XCTAssertEqual(s.rewrites, 0)
+        for (said, shown) in [("no no the other one", "No no the other one"), ("very very big", "Very very big"), ("i i i want 5 5 5", "I want 5 5 5"), ("uh", "")] {
+            XCTAssertEqual(SpokenDisplay.tidy(said), shown)
+        }
+    }
 }

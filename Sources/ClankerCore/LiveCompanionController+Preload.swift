@@ -32,6 +32,7 @@ extension LiveCompanionController {
         } else {
             let active = transcriber
             audioLine.add { await active.commitTurn(endedAtMonotonicNS: endNS) }
+            if active.backend == .gptLiveTranscribe, !isSessionRunning { awaitAnswer() }
             // If speech held a prior partial/continuation and the new tail produced no extra words, flush cleanly.
             if pendingVoiceContinuation != nil {
                 continuationFlushTask = Task { @MainActor [weak self] in
