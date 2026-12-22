@@ -172,4 +172,19 @@ final class ProviderSetupTests: XCTestCase {
         window.close()
         XCTAssertTrue(closed)
     }
+
+    /// The hidden title bar must not leave an empty strip under the buttons.
+    @MainActor
+    func testTheOnboardingWindowIsExactlyItsContent() throws {
+        _ = NSApplication.shared
+        let (ctrl, _, _) = connected()
+        let onboarding = OnboardingWindowController(controller: ctrl, shortcut: nil) {}
+        onboarding.show(hidden: true)
+        let window = try XCTUnwrap(onboarding.shownWindow)
+        window.contentView?.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(window.frame.size, OnboardingView.size)
+        window.delegate = nil
+        window.orderOut(nil)
+    }
 }

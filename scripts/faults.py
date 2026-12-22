@@ -25,6 +25,7 @@ FAULTS = [
     ("widget keeps embeds", CORE + "WidgetCanvas.swift", "<embed\\b", "<embedd\\b", "GlassToolsAndWidgetsTests"),
     ("server reply echoed with the key", UI + "APIKeyValidator.swift", "Try again shortly.\"", "Try again shortly. \\(String(decoding: data, as: UTF8.self))\"", "DesignTests"),
     ("refused key looks connected", UI + "KeySetup.swift", "replacing = keyRefused", "replacing = false", "ProviderSetupTests/testARefusedKey"),
+    ("onboarding keeps an empty strip", UI + "Onboarding.swift", "        host.safeAreaRegions = []\n", "", "ProviderSetupTests/testTheOnboardingWindow"),
     ("key window keeps empty space", UI + "SetupControls.swift", "host.sizingOptions = .preferredContentSize", "host.sizingOptions = []", "ProviderSetupTests/testTheKeyWindow"),
     ("sideways window move unseen", CORE + "ComputahBridge.swift", "            mix(&h, Double(r.bounds.origin.x).bitPattern)\n", "", "CaptureAndWindowCacheTests"),
     ("torn window list cached", CORE + "ComputahBridge.swift", ", fpAfter == fpBefore {", " , fpAfter == fpAfter {", "CaptureAndWindowCacheTests"),

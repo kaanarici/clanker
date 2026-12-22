@@ -49,12 +49,15 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
         win.standardWindowButton(.miniaturizeButton)?.isHidden = true
         win.standardWindowButton(.zoomButton)?.isHidden = true
         win.delegate = self
-        win.contentView = NSHostingView(rootView: OnboardingView(
+        let host = NSHostingView(rootView: OnboardingView(
             controller: controller,
             shortcut: shortcut,
             finish: { [weak self] in self?.finish() },
             dismiss: { [weak self] in self?.window?.close() }
         ))
+        // Otherwise the hidden title bar still adds its height below the buttons.
+        host.safeAreaRegions = []
+        win.contentView = host
         // On the composer's display, just below it, so its arrows point up at it.
         AppDisplay.place(win, fromTop: 110)
         window = win
