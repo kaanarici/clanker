@@ -2,6 +2,11 @@ import AppKit
 import ClankerCore
 import Foundation
 
+/// Why the model can't be reached, once the app itself knows: a probe that only waits looks like a hang.
+@MainActor func connectionProblem(_ ctrl: LiveCompanionController) -> String? {
+    ctrl.issue.map { "ERROR: \($0.title). \($0.detail ?? "")" }
+}
+
 /// One live Terra turn against a still image, printing event timings, tool calls and cost.
 @MainActor func runProbe(imagePath: String, instruction: String, prefs: CompanionPreferences) async -> Int32 {
     guard let image = NSImage(contentsOfFile: imagePath),
@@ -32,7 +37,8 @@ import Foundation
     }
     print("model=\(prefs.model.modelID) effort=\(prefs.model.reasoningEffort.rawValue) tier=\(prefs.model.speedTier.rawValue) spent_before=$\(String(format: "%.4f", budget.spentUSD))")
     await adapter.warmUp()
-    while !done && ms() < 15_000 { try? await Task.sleep(nanoseconds: 5_000_000) }
+    while !done && ms() < 15_000 && ctrl.issue == nil { try? await Task.sleep(nanoseconds: 5_000_000) }
+    guard done else { print(connectionProblem(ctrl) ?? "ERROR: no answer to the warm-up in 15 s"); return 1 }
     done = false
     print(String(format: "--- warm-up done at %.1f ms; sending task", ms()))
     let sendAt = ms()
@@ -137,7 +143,12 @@ import Foundation
     }
 
     await adapter.warmUp()
-    while !warmupDone && ms() < 15_000 { try? await Task.sleep(nanoseconds: 10_000_000) }
+    while !warmupDone && ms() < 15_000 && ctrl.issue == nil { try? await Task.sleep(nanoseconds: 10_000_000) }
+    guard warmupDone else {
+        emit(connectionProblem(ctrl) ?? "ERROR: no answer to the warm-up in 15 s")
+        await ctrl.stopLiveSession()
+        return 1
+    }
     if args.contains("--speak") {
         guard let samples = spokenSamples(instruction) else { emit("ERROR: say failed"); return 1 }
         ctrl.voiceState = .listening

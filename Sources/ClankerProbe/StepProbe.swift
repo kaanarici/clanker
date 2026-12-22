@@ -57,6 +57,7 @@ enum StepProbe {
         guard ctrl.isLiveCapture else { print("scripted driver failed"); return 1 }
         await adapter.warmUp()
         try? await Task.sleep(nanoseconds: 1_000_000_000)
+        if let problem = connectionProblem(ctrl) { print(problem); return 1 }
         replies = 0
         let t0 = ms()
         print("mode=\(before ? "before" : "after") task=\"\(task)\"")
