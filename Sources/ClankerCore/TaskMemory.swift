@@ -75,7 +75,7 @@ public enum TaskMemory {
         return scored.sorted { ($0.score, $0.route.lastUsed) > ($1.score, $1.route.lastUsed) }.prefix(2).map(\.route)
     }
 
-    static func hint(_ routes: [LearnedRoute]) -> String? {
+    public static func hint(_ routes: [LearnedRoute]) -> String? {
         guard !routes.isEmpty else { return nil }
         return (["(What worked before on this Mac for a similar request. Use it only where it fits what you see: the screenshot and the words above win, "
                  + "and approvals still apply. Send every step you can already aim or type in one reply.)"]
@@ -187,6 +187,9 @@ struct TaskTrail {
 /// Learning from tasks as they finish, and handing the route back when a similar one starts.
 extension LiveCompanionController {
     static let regretWindowNS: UInt64 = 90_000_000_000
+
+    /// The routes offered for the task under way.
+    public var recalledRoutes: [LearnedRoute] { trail?.hinted ?? [] }
 
     private var remembers: Bool {
         preferences.learnsFromTasks && isLive && !preferences.guideOnly && !capturePipeline.restricted

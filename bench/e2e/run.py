@@ -155,10 +155,10 @@ TASKS = [
 CLEANUP = {"TextEdit": te_cleanup, "Safari": sf_cleanup, "Finder": fd_cleanup}
 
 
-def run_probe(probe, instruction, spoken, cap, log_path):
+def run_probe(probe, instruction, spoken, cap, log_path, extra=()):
     cmd = [probe, "--preset", "terra", "--live", "--transcriber", "gptLiveTranscribe",
            "--budget-file", str(BUDGET), "--cap", str(cap), "--max-steps", "15", "--log-file", str(log_path),
-           "--probe-window", "frontmost", instruction]
+           *extra, "--probe-window", "frontmost", instruction]
     if spoken:
         cmd.append("--speak")
     # Keep suite runs out of the user's own live.log.

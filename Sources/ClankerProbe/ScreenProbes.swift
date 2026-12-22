@@ -176,6 +176,7 @@ import Foundation
         emit(String(format: "%8.1f ms  task_start (typed)", ms()))
         ctrl.submitOrSteerPrompt(instruction)
     }
+    if let hint = TaskMemory.hint(ctrl.recalledRoutes) { emit("memory: recalled\n\(hint)") }
 
     let deadline = ms() + 120_000
     while ms() < deadline, !finished {
@@ -191,6 +192,7 @@ import Foundation
     try? await Task.sleep(nanoseconds: 300_000_000)
     emit(String(format: "summary: replies=%d receipts=%d ok=%d spent_run=$%.4f spent_total=$%.4f",
                 replies, receipts.count, receipts.filter(\.ok).count, max(0, budget.spentUSD - spentBefore), budget.spentUSD))
+    for route in ctrl.learnedRoutes { emit("memory: \(route.app) | \(route.request) | \(route.steps.joined(separator: " → ")) | \(route.replies) replies") }
     await ctrl.stopLiveSession()
     return finished ? 0 : 2
 }
