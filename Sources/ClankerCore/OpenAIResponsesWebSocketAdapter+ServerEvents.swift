@@ -259,7 +259,9 @@ extension OpenAIResponsesWebSocketAdapter {
     }
 
     func ingestDelta(itemID: String, delta: String) -> [CommandUpdate] {
-        lock.withLock { stream.ingest(itemID: itemID, delta: delta) }
+        lock.withLock {
+            stream.newLines(itemID: itemID, delta: delta).flatMap(runLineLocked) + stream.ingest(itemID: itemID, delta: delta)
+        }
     }
 
     func finishCall(itemID: String, arguments: String) -> [CommandUpdate] {
@@ -267,19 +269,40 @@ extension OpenAIResponsesWebSocketAdapter {
     }
 
     private func finishCallLocked(itemID: String, arguments: String) -> [CommandUpdate] {
-        guard let call = stream.take(itemID) else { return [] }
+        guard var call = stream.take(itemID) else { return [] }
         onToolCallReady?(call.tool.rawValue)
         guard let data = arguments.data(using: .utf8),
               let args = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return [stream.update(call, .cancelled)] }
-        if let i = batches.firstIndex(where: { $0.responseID == call.responseID }) {
-            batches[i].batch.callIDs.append(call.callID)
-            batches[i].batch.tools[call.callID] = call.tool
-        } else {
-            batches.append((call.responseID, Batch(callIDs: [call.callID], tools: [call.callID: call.tool])))
+        if call.tool == .act {
+            let rest = ToolCallStream.lines(&call, args["script"] as? String ?? "", finished: true).flatMap(runLineLocked)
+            // Nothing in it could run: say so, or the model would wait for an answer that never comes.
+            if !batches.contains(where: { $0.batch.lines[call.callID] != nil }) {
+                register(call)
+                batches[batches.count - 1].batch.outputs[call.callID] = Self.output(call.callID, "{\"ok\":false,\"error\":\"No line was an action.\"}")
+            }
+            return rest
         }
-
+        register(call)
         return stream.finish(call, args: args)
+    }
+
+    private func register(_ call: ToolCallStream.OpenCall) {
+        if !batches.contains(where: { $0.responseID == call.responseID }) { batches.append((call.responseID, Batch())) }
+        let i = batches.firstIndex { $0.responseID == call.responseID }!
+        batches[i].batch.callIDs.append(call.callID)
+        batches[i].batch.tools[call.callID] = call.tool
+    }
+
+    /// Starts one line the moment it is complete, while the model is still writing the next.
+    private func runLineLocked(_ step: (call: ToolCallStream.OpenCall, args: [String: Any])) -> [CommandUpdate] {
+        guard !stoppedByUser else { return [] }
+        register(step.call)
+        let outer = String(step.call.callID.prefix(upTo: step.call.callID.lastIndex(of: "/")!))
+        let i = batches.firstIndex { $0.responseID == step.call.responseID }!
+        batches[i].batch.lines[outer, default: []].append(step.call.callID)
+        onToolCallReady?(step.call.tool.rawValue)
+        return stream.finish(step.call, args: step.args)
     }
 
     func cancelOpenCalls(responseID: String?) -> [CommandUpdate] {

@@ -40,6 +40,17 @@ public struct LumaGrid: Equatable, Sendable {
         return true
     }
 
+    /// Whether what surrounds `point` (0 to 1) still looks the same: about 50 by 30 px, a button's worth.
+    func matches(_ other: LumaGrid, around point: CGPoint) -> Bool {
+        let column = Int(point.x * CGFloat(Self.columns)), row = Int(point.y * CGFloat(Self.rows))
+        for r in max(0, row - 1)...min(Self.rows - 1, max(0, row + 1)) {
+            for c in max(0, column - 2)...min(Self.columns - 1, max(0, column + 2)) {
+                if abs(Int(cells[r * Self.columns + c]) - Int(other.cells[r * Self.columns + c])) > 12 { return false }
+            }
+        }
+        return true
+    }
+
     /// Whether any cell below the menu bar moved by more than `threshold` levels. JPEG noise stays under it;
     /// a typed character, a highlight or a new page don't. A blinking caret can cross it, which only ever
     /// reports a change that didn't happen, never hides one that did.

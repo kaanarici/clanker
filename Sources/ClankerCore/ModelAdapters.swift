@@ -120,6 +120,8 @@ public enum TerraToolName: String, CaseIterable, Sendable {
     case spawnHelper = "spawn_helper"
     case stopHelper = "stop_helper"
     case steerHelper = "steer_helper"
+    /// A script of ordinary input, one action a line. Each line runs as its own tool; the call is answered once.
+    case act
 
     var commandKind: CommandKind {
         switch self {
@@ -141,6 +143,7 @@ public enum TerraToolName: String, CaseIterable, Sendable {
         case .spawnHelper: return .spawnHelper
         case .stopHelper: return .stopHelper
         case .steerHelper: return .steerHelper
+        case .act: return .task
         }
     }
 }

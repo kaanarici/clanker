@@ -18,7 +18,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     static let desktopInstructions = """
     Read the desk map before acting. It lists running apps, frontmost app, keyboard focus, displays and windows front to back.
     The screenshot shows the display marked "shown". "composer" marks where the user typed; "cursor" marks their pointer.
-    Coordinates are x and y from 0 to 1, measured from the top-left corner of that screenshot.
+    \(coordinates)
     With several displays, call look with a display id to switch the screenshot. Coordinates then refer to that display.
     click, drag and scroll act in the background on the window that is on top at that point; type and key go to the window you last clicked.
     To open or switch to an app, call open with its name. Prefer a running app matching the user's request (e.g. a running [browser] instead of launching Safari). To switch between windows of the app you are in, click the window with focus=true. cmd+tab is not available.
@@ -31,9 +31,9 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     Write a label only when the user asks for something written or drawn, when you must ask the user something, or when you can't do what was asked. Never narrate progress and never label routine steps. To answer a question about the screen, write one short label right beside the thing it is about, not on it; add a second point for a line only when the label has to sit away from that thing.
     Draw a panel, a rect or a filled shape only when the user asks for one; never put one behind a label otherwise. At the start of a new turn, clear any past-turn labels or drawings (by id, from the desk map) that no longer add to the conversation, and keep only what the user wants kept.
     One ink call takes many strokes. Give a drawing an id when you may change it later (a score, a counter, a checklist). To change it, send it again with that id and only what changes: it is edited in place and stays put unless you give points. Any colour, fill, opacity, width, size, font, weight or style the user asks for can be set on the stroke. Use ink shape "frost" with [[x1,y1],[x2,y2]] to spotlight a target; use show_widget with native SwiftUI blocks (metric, chart, slider, toggle, picker, checklist, actions, or html for custom SVG) for interactive visuals; use spawn_helper for an independent parallel task.
-    For a task of more than a step or two, first set a short title for it.
-    Call wait when something is loading.
+    \(titleInstruction)Call wait when something is loading.
     For reversible actions with a clear target (open, navigate, search, type a draft), act directly. Never ask just because you changed apps.
+    Saving, exporting, renaming or changing a setting inside an app is routine when it was asked for: no review.
     For a send, post, purchase, deletion or other consequential action, issue that call alone with review naming the effect and destination. The app waits for approval. Never also call confirm.
     Use confirm only for a decision without an action. After a denial, timeout or failed reviewed action, stop that step. Never try another route.
     The user may talk while you work. Fold additions in and keep going; on a correction, redo only what it changes (changed_by_user: that call never ran). Words clearly meant for someone else change nothing.
@@ -41,8 +41,17 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     Stop calling tools only when the latest screenshot shows the task is done.
     """
 
+    /// Must be set before the first adapter is made.
+    nonisolated(unsafe) public static var usesPixels: Bool { get { ToolCallStream.pixels } set { ToolCallStream.pixels = newValue } }
+    static var coordinates: String {
+        usesPixels ? "Coordinates are x and y in whole pixels of that screenshot, measured from its top-left corner. Its size comes with it."
+            : "Coordinates are x and y from 0 to 1, measured from the top-left corner of that screenshot."
+    }
+
+    nonisolated(unsafe) public static var titleInstruction = "For a task of more than a step or two, first set a short title for it.\n"
+
     /// Several predictable actions go in one reply; only the last result carries a screenshot.
-    public static let chainingInstruction = "Save round trips: to fill a field, call type once with the field's x, y and submit=true when return should follow "
+    nonisolated(unsafe) public static var chainingInstruction = "Save round trips: to fill a field, call type once with the field's x, y and submit=true when return should follow "
         + "(click, typing and return in one call). For an address bar: key cmd+l, then type with submit=true. "
         + "You may also call several tools in one reply when you can predict each result; they run in order, only the last one returns "
         + "a fresh screenshot, and if one fails the rest are skipped. Predictable key presses (moves in a game, arrows through a list) go in one key call as a comma-separated run. "
@@ -78,6 +87,8 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
 
     /// Tool definitions in a fixed order so the prompt prefix caches.
     public static var toolSchemas: [[String: Any]] { toolSchemas(includeHelpers: true) }
+
+    nonisolated(unsafe) public static var offersScript = false
 
     public static func toolSchemas(includeHelpers: Bool) -> [[String: Any]] {
         let num: [String: Any] = ["type": "number"]
@@ -144,6 +155,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
                 "height": ["type": "number", "description": "card height in points (150..600, default 300)"]
             ]) { $1 }, required: ["title", "x", "y"])
         ]
+        if offersScript { list.append(tool(.act, ActScript.help, ["script": str], required: ["script"])) }
         if includeHelpers {
             list.append(tool(.spawnHelper, "Launch a parallel helper agent with its own tinted cursor shard for an independent task. Returns helper_id and color immediately.", [
                 "name": ["type": "string", "description": "short 1-2 word tag shown beside its cursor, e.g. Flights"],
@@ -332,7 +344,9 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
 
     /// The desk map that rides along with every screenshot.
     private static func screenContext(_ observation: Observation?) -> String {
-        observation?.desktopContext.map { "\n" + $0 } ?? ""
+        guard let observation else { return "" }
+        let size = observation.transform.imagePixelSize
+        return (usesPixels ? String(format: "\nScreenshot: %.0f x %.0f pixels.", size.width, size.height) : "") + (observation.desktopContext.map { "\n" + $0 } ?? "")
     }
 
     /// Tool result. Actions carry a fresh screenshot and the desk map; drawing results are plain text.
@@ -551,7 +565,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
 
     // MARK: - LiveModelAdapter
 
-    private static func output(_ callID: String, _ json: String) -> [String: Any] {
+    static func output(_ callID: String, _ json: String) -> [String: Any] {
         ["type": "function_call_output", "call_id": callID, "output": json]
     }
 
@@ -713,11 +727,31 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         guard let first = batches.first, first.batch.isReady else { return nil }
         batches.removeFirst()
         unansweredCallIDs.subtract(first.batch.callIDs)
-        let payload = buildTurnPayload(input: first.batch.callIDs.compactMap { first.batch.outputs[$0] } + queuedUserItems,
+        unansweredCallIDs.subtract(first.batch.lines.keys)
+        let payload = buildTurnPayload(input: Self.answers(first.batch) + queuedUserItems,
                                        previousResponseID: first.responseID)
         queuedUserItems.removeAll()
         awaitingResponse = true
         return payload
+    }
+
+    /// One output per call the model made: the results of a script go back together, with the last screenshot.
+    static func answers(_ batch: Batch) -> [[String: Any]] {
+        let owner = Dictionary(uniqueKeysWithValues: batch.lines.flatMap { outer, ids in ids.map { ($0, outer) } })
+        var done: Set<String> = []
+        return batch.callIDs.compactMap { id in
+            guard let outer = owner[id] else { return batch.outputs[id] }
+            guard done.insert(outer).inserted else { return nil }
+            var texts: [String] = [], screen: [String: Any]?
+            for (n, step) in batch.lines[outer]!.enumerated() {
+                let out = batch.outputs[step]?["output"]
+                let parts = out as? [[String: Any]] ?? []
+                texts.append("\(n + 1): " + (out as? String ?? parts.first?["text"] as? String ?? "{}"))
+                screen = parts.first { $0["type"] as? String == "input_image" } ?? screen
+            }
+            let text: [String: Any] = ["type": "input_text", "text": texts.joined(separator: "\n")]
+            return ["type": "function_call_output", "call_id": outer, "output": [text] + (screen.map { [$0] } ?? [])]
+        }
     }
 
     func finishBatch(responseID: String) {

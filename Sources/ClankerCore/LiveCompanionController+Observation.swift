@@ -307,7 +307,7 @@ extension LiveCompanionController {
         return lines.joined(separator: "\n")
     }
 
-    private func captureScreen(_ id: UInt32, minFrameNS: UInt64 = 0) async throws -> (jpegData: Data, width: Int, height: Int, boundsCG: CGRect) {
+    func captureScreen(_ id: UInt32, minFrameNS: UInt64 = 0) async throws -> (jpegData: Data, width: Int, height: Int, boundsCG: CGRect) {
         if let provider = displayScreenshotProvider { return try await provider(id) }
         return try await capturePipeline.captureDisplaySnapshot(
             displayID: id,

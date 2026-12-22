@@ -104,6 +104,7 @@ extension LiveCompanionController {
         case "permission_denied": return "macOS permissions blocked that step."
         case "app_not_found": return "That app isn't installed."
         case "read_only_mode": return "Read-only mode is on, so nothing was clicked or typed."
+        case "screen_moved_on": return "The screen changed before that step could run."
         case "repeat_loop": return "That step kept doing nothing, so it stopped repeating it."
         default: return "That step didn't work."
         }
@@ -227,6 +228,10 @@ extension LiveCompanionController {
                 throw ComputahClientError.driverError(ComputahProtocolError(
                     code: "stale_input_context", message: "The screen changed after this action was issued; use the new screenshot."))
             }
+            if usesPointer, let spot = proposal.payload.points.first, await movedAway(from: spot, in: source) {
+                throw ComputahClientError.driverError(ComputahProtocolError(
+                    code: "screen_moved_on", message: "An earlier action in this reply changed what is at this point, so nothing was sent. Aim again from the new screenshot."))
+            }
             let windows = try await client.listWindows()
             let tList = LiveClock.elapsedMilliseconds(since: startNS)
             let anchor = proposal.kind == .drag ? pointsCG.first : proposal.targetPointCG
@@ -329,8 +334,11 @@ extension LiveCompanionController {
                 }
                 let tObserve = LiveClock.elapsedMilliseconds(since: startNS)
                 guard isCurrent(epoch) else { return }
-                let payload = proposal.payload.mapped(to: pointsCG)
-                let point = usesPointer ? proposal.targetPointCG : nil
+                let nudged = [.click, .doubleClick, .rightClick].contains(proposal.kind) && !offSpace
+                    ? anchor.flatMap { Self.nearMiss($0, in: windowObs.computahElements) } : nil
+                if nudged != nil { Self.log("click nudged onto the control beside it") }
+                let payload = proposal.payload.mapped(to: nudged.map { [$0] } ?? pointsCG)
+                let point = usesPointer ? nudged ?? proposal.targetPointCG : nil
                 let background = offSpace || !preferences.preferForegroundControl
                 func run(on obs: Observation, _ payload: CommandPayload, background: Bool) async -> ComputahActionReceipt {
                     await client.execute(proposal: proposal.regrounded(on: obs, payload: payload, targetPointCG: point, stayInBackground: background),
@@ -405,6 +413,7 @@ extension LiveCompanionController {
         }
         guard isCurrent(epoch) else { return }
         let doneNS = LiveClock.monotonicNanoseconds()
+        if receipt.ok { lastInput = (source.frameID, doneNS) }
         // Wait for what the action set off to show before its screenshot. An action with more following in the
         // same reply gets no screenshot, and an off-Space window has no live baseline: those keep a short pause.
         var settleNS: UInt64 = 0
@@ -425,6 +434,32 @@ extension LiveCompanionController {
         await replyWithScreen(receipt, callID: proposal.toolCallID, epoch: epoch, followFocus: receipt.ok && movesFocus, doneNS: doneNS,
                               minFrameNS: settleNS == 0 ? 0 : doneNS + settleNS, before: before, step: step, kind: proposal.kind.rawValue,
                               observedChange: observedChange)
+    }
+
+    static let nearMissPoints: CGFloat = 8
+
+    /// A click that lands on nothing, a few points beside exactly one control, was meant for that control:
+    /// the nearest point inside it. Nil when it is on something already, or when two controls are as close.
+    nonisolated static func nearMiss(_ point: CGPoint, in elements: [ComputahElementSummary]) -> CGPoint? {
+        let near = elements.filter { $0.verbs.contains("click") }.compactMap { $0.bounds?.cgRect }
+            .filter { $0.insetBy(dx: -nearMissPoints, dy: -nearMissPoints).contains(point) }
+        guard near.count == 1, let box = near.first, !box.contains(point) else { return nil }
+        let inside = box.insetBy(dx: min(4, box.width / 2), dy: min(4, box.height / 2))
+        return CGPoint(x: min(max(point.x, inside.minX), inside.maxX), y: min(max(point.y, inside.minY), inside.maxY))
+    }
+
+    /// How long an action gets to show its effect before the next one in the same reply aims.
+    static var settleBeforeAimNS: UInt64 = 100_000_000
+
+    /// Several actions can be aimed from one screenshot. Once the first has run, the next goes ahead only if its
+    /// target still looks the way it did: a menu that opened or a list that moved would take the click instead.
+    private func movedAway(from spot: CGPoint, in source: Observation) async -> Bool {
+        guard let last = lastInput, last.frameID == source.frameID,
+              let seen = reviewScenes.last(where: { $0.frameID == source.frameID })?.grid else { return false }
+        let ready = last.doneNS + Self.settleBeforeAimNS, now = LiveClock.monotonicNanoseconds()
+        if ready > now { try? await Task.sleep(nanoseconds: ready - now) }
+        guard let shot = try? await captureScreen(source.transform.displayID, minFrameNS: last.doneNS), let grid = LumaGrid(jpeg: shot.jpegData) else { return true }
+        return !seen.matches(grid, around: spot)
     }
 
     /// What an action does, coarse enough that the same click a few points off counts as the same step.

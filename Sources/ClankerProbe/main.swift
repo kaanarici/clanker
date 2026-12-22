@@ -24,6 +24,14 @@ if args.contains("--step-probe") {
     }
 }
 
+if args.contains("--page-probe") {
+    MainActor.assumeIsolated {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        Task { @MainActor in exit(await PageProbe.run(args: args)) }
+        NSApplication.shared.run()
+    }
+}
+
 if args.contains("--hear") {
     MainActor.assumeIsolated {
         NSApplication.shared.setActivationPolicy(.prohibited)

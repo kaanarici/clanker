@@ -1,0 +1,52 @@
+import Foundation
+
+/// The `act` tool's language: one action a line, few words, so several actions cost the model little more than one.
+enum ActScript {
+    static let help = """
+    Do one or more actions, one per line, in order. Each line runs as soon as you write it; you get one fresh screenshot after the last. If a line fails, the rest are skipped.
+    click X Y
+    double X Y
+    right X Y
+    fill X Y TEXT  (click that field, then type)
+    type TEXT  (into the field that has focus)
+    key KEYS  (cmd+l, return, or a run: left,down,left)
+    scroll X Y up|down|left|right [STEPS]
+    drag X Y TO_X TO_Y
+    open APP
+    wait SECONDS
+    TEXT runs to the end of the line; write \\n for a new line.
+    """
+
+    /// The tool a line stands for and that tool's own arguments. Nil for a line that isn't an action.
+    static func parse(_ raw: String) -> (TerraToolName, [String: Any])? {
+        let line = raw.trimmingCharacters(in: .whitespaces)
+        let words = line.split(separator: " ", omittingEmptySubsequences: true)
+        guard let verb = words.first?.lowercased() else { return nil }
+        let numbers = words.dropFirst().prefix { Double($0) != nil }.compactMap { Double($0) }
+        /// What follows the verb and `count` more words, spacing kept.
+        func text(after count: Int) -> String {
+            var rest = line[...]
+            for _ in 0...count { rest = rest.drop { $0 != " " }.drop { $0 == " " } }
+            return rest.replacingOccurrences(of: "\\n", with: "\n")
+        }
+        func at(_ extra: [String: Any] = [:]) -> [String: Any]? {
+            numbers.count < 2 ? nil : extra.merging(["x": numbers[0], "y": numbers[1]]) { $1 }
+        }
+        switch verb {
+        case "click": return at().map { (.click, $0) }
+        case "double": return at(["count": 2]).map { (.click, $0) }
+        case "right": return at(["button": "right"]).map { (.click, $0) }
+        case "fill": return at(["text": text(after: 2)]).map { (.type, $0) }
+        case "type": return (.type, ["text": text(after: 0)])
+        case "key": return words.count > 1 ? (.key, ["keys": text(after: 0)]) : nil
+        case "scroll":
+            guard words.count > 3, var args = at(["direction": words[3].lowercased()]) else { return nil }
+            if words.count > 4, let amount = Double(words[4]) { args["amount"] = amount }
+            return (.scroll, args)
+        case "drag": return numbers.count < 4 ? nil : at(["to_x": numbers[2], "to_y": numbers[3]]).map { (.drag, $0) }
+        case "open": return words.count > 1 ? (.open, ["app": text(after: 0)]) : nil
+        case "wait": return (.wait, ["seconds": numbers.first ?? 1])
+        default: return nil
+        }
+    }
+}
