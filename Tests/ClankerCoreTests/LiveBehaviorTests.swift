@@ -120,6 +120,8 @@ final class LiveBehaviorTests: XCTestCase {
         socket = ws
         let adapter = OpenAIResponsesWebSocketAdapter(configuration: config, transport: ws)
         let ctrl = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: adapter, transcriber: OfflineStubTranscriber())
+        // Never the real mouse and keyboard: someone using this Mac must not change a result.
+        ctrl.userIdleSeconds = { 10 }
         ctrl.displayForNewTask = { composer }
         ctrl.displayScreenshotProvider = { _ in (shots.get() ?? jpeg, 1440, 900, .zero) }
         labels = []
