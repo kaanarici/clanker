@@ -251,7 +251,8 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertTrue(log.contains { $0.hasPrefix("click") } && log.contains { $0.contains("secure_input") } && log.contains { $0.hasPrefix("voice: final") },
                       "the turn was logged: \(log)")
         XCTAssertEqual(log.filter { $0.contains("SENTINEL") }, [])
-||||||| parent of 670cae4 (Learn from tasks: remember how a finished task was done, on this Mac and without typed text, and offer the route when a similar request comes in)
+    }
+
     // MARK: - Learning from tasks
 
     /// Does a task in Notes: the Format button, some typing, save. Returns what the model was sent to start it.

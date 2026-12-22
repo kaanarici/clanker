@@ -37,6 +37,9 @@ FAULTS = [
     ("speech before onset lost", CORE + "TranscriptionAndDeixis.swift", "                let batch = preroll + [chunk]\n                preroll.removeAll()\n                appendPrerollLocked", "                let batch = [chunk]\n                preroll.removeAll()\n                appendPrerollLocked", "VoiceEndpointAndMigrationTests/testGPTLive"),
     ("correction doesn't hold work", CORE + "LiveCompanionController+LiveSteering.swift", "        guard speechHoldUntilNS != nil else { return }\n", "        return\n", "LiveSteeringTests"),
     ("hidden cursor flies home early", UI + "CursorHome.swift", "stopped ? timing.stopGrace : timing.grace", "timing.stopGrace", "CursorRetirementTimelineTests"),
+    ("memory keeps typed text", CORE + "TaskMemory.swift", "text = text.replacingOccurrences(of: bare", "_ = text.replacingOccurrences(of: bare", "TaskMemoryTests,LiveBehaviorTests/testAFinishedTask"),
+    ("memory learns from corrected tasks", CORE + "TaskMemory.swift", "guard !unusable, lastStepWorked", "guard lastStepWorked", "LiveBehaviorTests/testABadRoute"),
+    ("memory offers another app's route", CORE + "TaskMemory.swift", "guard named || front", "guard true || named || front", "TaskMemoryTests"),
     ("low voices unheard", CORE + "MediaPipelines.swift", "_minOnsetMS) * 0.4)", "_minOnsetMS) * 4)", "VoiceEndpointAndMigrationTests"),
 ]
 

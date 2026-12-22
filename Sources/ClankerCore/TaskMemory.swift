@@ -26,10 +26,7 @@ public enum TaskMemory {
     static let maxSteps = 14
     static let maxMisses = 2
 
-    public static var fileURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/ComputahLive/task-memory.json")
-    }
+    public static var fileURL: URL { UserFiles.folder.appendingPathComponent("task-memory.json") }
 
     public static func load(from url: URL = fileURL) -> [LearnedRoute] {
         guard let data = try? Data(contentsOf: url) else { return [] }

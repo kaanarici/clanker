@@ -56,7 +56,7 @@ final class ProductionTests: XCTestCase {
     func testTestsCannotTouchThePersonsOwnFiles() throws {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let ctrl = AppLaunch.makeController(CompanionPreferences(), key: nil)
-        let files = try [XCTUnwrap(ctrl.preferencesFile), XCTUnwrap(ctrl.appNotesFile), LiveBudget.defaultFileURL,
+        let files = try [XCTUnwrap(ctrl.preferencesFile), XCTUnwrap(ctrl.appNotesFile), XCTUnwrap(ctrl.taskMemoryFile), LiveBudget.defaultFileURL,
                          APIKeyStore.fileURL(for: .openAIResponses)]
         // Stops here if the protection is gone, before anything is written.
         guard !files.contains(where: { $0.path.hasPrefix(home + "/Library") }) else { return XCTFail("\(files)") }
