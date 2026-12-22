@@ -108,21 +108,22 @@ struct PillLabel: View {
     }
 }
 
-/// The mic at the pill's leading edge, on the centre of its round end: shown while muted (slashed) or while
-/// the pointer is over the pill, to mute with. Muted, the agent hears only silence.
+/// The round mic beside the pill's right end: shown while muted (slashed) or while the pointer is over the
+/// composer, to mute with. Muted, the agent hears only silence.
 struct PillMicButton: View {
     let mic: PillMic
     let fontSize: CGFloat
+    let side: CGFloat
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Image(systemName: mic == .muted ? "mic.slash.fill" : "mic.fill")
                 .font(.system(size: fontSize * 0.85, weight: .medium))
-                .foregroundStyle(mic == .live(speaking: true) ? LiveVisualTokens.accent : Color.primary.opacity(mic == .muted ? 0.75 : 0.6))
+                .foregroundStyle(mic == .live(speaking: true) ? LiveVisualTokens.accent : Color.primary.opacity(mic == .muted ? 0.9 : 0.7))
                 .contentTransition(.symbolEffect(.replace))
-                .frame(width: fontSize * 1.6, height: fontSize * 1.6)
-                .contentShape(Rectangle())
+                .frame(width: side, height: side)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .help(mic == .muted ? "Unmute microphone" : "Mute microphone")

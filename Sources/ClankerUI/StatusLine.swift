@@ -18,7 +18,7 @@ enum PillContent: Equatable {
     }
 }
 
-/// The mic at the pill's leading edge: live bars you can tap to mute, or the muted mic.
+/// The mic beside the pill: live, to mute with, or muted.
 enum PillMic: Equatable {
     case live(speaking: Bool)
     case muted
@@ -52,6 +52,11 @@ enum StatusLine {
         case .muted: .muted
         default: nil
         }
+    }
+
+    /// Live, the mic is out only while the pointer is near; muted, it stays so nobody talks to a closed mic.
+    static func shownMic(_ mic: PillMic?, hovering: Bool) -> PillMic? {
+        mic == .muted || hovering ? mic : nil
     }
 
     /// The pill's words for VoiceOver and tests.

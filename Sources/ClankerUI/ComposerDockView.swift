@@ -722,10 +722,14 @@ public struct ComposerDockView: View {
             .transition(.scale(scale: 0.6, anchor: .top).combined(with: .opacity))
     }
 
+    private var liveMic: PillMic? { StatusLine.mic(controller.voiceState, speaking: controller.isUserSpeaking || speakingHeld) }
+    /// The pill rests without a mic. It comes out while the pointer is over the composer, and stays while muted.
+    private var shownMic: PillMic? { StatusLine.shownMic(liveMic, hovering: flight.hovering) }
+
     private var dockedPill: some View {
         let m = VoiceOrb.pill(orb: showsOrb)
         return HStack(spacing: 7) {
-            // Only the text expands the composer; Stop and the mic must always win their own taps.
+            // Only the text expands the composer; Stop must always win its own taps.
             pillLabel(fontSize: m.font)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Status: \(pillText)")
@@ -733,10 +737,11 @@ public struct ComposerDockView: View {
                 .accessibilityAddTraits([.updatesFrequently, .isButton])
                 .contentShape(Rectangle())
                 .onTapGesture(perform: expand)
-            // The mic sits on the right with Stop, always there in voice mode, clear of the hover × on the left.
-            if let mic = StatusLine.mic(controller.voiceState, speaking: controller.isUserSpeaking || speakingHeld) {
-                PillMicButton(mic: mic, fontSize: m.font) { controller.toggleMicMute() }
-            }
+                .accessibilityActions {
+                    if let mic = liveMic {
+                        Button(mic == .muted ? "Unmute microphone" : "Mute microphone") { controller.toggleMicMute() }
+                    }
+                }
             // Typed, Stop is there only while there is something to stop.
             if showsOrb || controller.isSessionRunning {
                 LiveStopButton(diameter: m.stop) { controller.triggerPhysicalTakeover(reason: .stopButton) }
@@ -749,18 +754,17 @@ public struct ComposerDockView: View {
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { flight.contentWidth = $0 }
         .clipShape(Capsule())
         .liveGlass(Capsule(), interactive: true, id: "pill", in: glassNS)
-        // Under the orb the pill's glass curves away round it, leaving a clear moat instead of two rims crossing.
-        .mask {
-            Rectangle().overlay(alignment: .top) {
-                if showsOrb {
-                    let r = ComposerPanelController.orbSize / 2 + VoiceOrb.pillMoat
-                    Circle().frame(width: 2 * r, height: 2 * r)
-                        .offset(y: ComposerPanelController.orbSize / 2 - VoiceOrb.contentTop(orb: true, expanded: false) - r)
-                        .blendMode(.destinationOut)
-                }
+        // Beside the pill, not in it: nothing inside moves when it appears, and it is a pill's width from the ×.
+        .overlay(alignment: .trailing) {
+            if let mic = shownMic {
+                PillMicButton(mic: mic, fontSize: m.font, side: m.height) { controller.toggleMicMute() }
+                    .liveGlass(Circle(), interactive: true)
+                    .offset(x: m.height + 5)
+                    .transition(still ? .opacity : .modifier(active: Emerge(scale: 0.5, blur: 3, offsetY: 0, anchor: .center, offsetX: -m.height * 0.7),
+                                                             identity: .identity))
             }
-            .compositingGroup()
         }
+        .animation(still ? .easeOut(duration: 0.15) : .spring(response: 0.3, dampingFraction: 0.86), value: shownMic != nil)
         .hoverClose(enabled: onClose != nil && !helperTagOpen, hovering: flight.hovering) { onClose?() }
     }
 }
@@ -788,7 +792,7 @@ private struct HoverClose: ViewModifier {
                     .liveGlass(Circle(), interactive: true)
                     .help("Close")
                     .accessibilityLabel("Close composer")
-                    .offset(x: -6, y: -6)
+                    .offset(x: -9, y: -9)
                     .transition(.scale(scale: 0.6).combined(with: .opacity))
                 }
             }
