@@ -14,6 +14,14 @@ public final class PillSummarizer: @unchecked Sendable {
     public let endpoint: URL
     private let fetch: FetchHandler
 
+    /// One session, so each label or rewrite reuses the open connection instead of shaking hands again.
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 2.5
+        config.timeoutIntervalForResource = 3.0
+        return URLSession(configuration: config)
+    }()
+
     public init(
         modelID: String = PillSummarizer.defaultModelID,
         endpoint: URL = PillSummarizer.defaultEndpoint,
@@ -21,14 +29,7 @@ public final class PillSummarizer: @unchecked Sendable {
     ) {
         self.modelID = modelID
         self.endpoint = endpoint
-        self.fetch = fetch ?? { request in
-            let config = URLSessionConfiguration.ephemeral
-            config.timeoutIntervalForRequest = 2.5
-            config.timeoutIntervalForResource = 3.0
-            let session = URLSession(configuration: config)
-            defer { session.finishTasksAndInvalidate() }
-            return try await session.data(for: request)
-        }
+        self.fetch = fetch ?? { try await Self.session.data(for: $0) }
     }
 
     /// Condenses a user request or step description into a 1–3 word pill status (e.g. "Opening Safari", "Project progress").
