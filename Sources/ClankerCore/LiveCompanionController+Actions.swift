@@ -424,7 +424,12 @@ extension LiveCompanionController {
         // same reply gets no screenshot, and an off-Space window has no live baseline: those keep a short pause.
         var settleNS: UInt64 = 0
         let later = screenshotLastActionOnly ? await (modelAdapter as? LiveModelLifecycle)?.laterActions(after: proposal.toolCallID) ?? [] : []
-        let screenshotFollows = later.isEmpty
+        // What comes next was planned on this having worked: Return after text that isn't in the field, or typing
+        // into an app that search has only started to open. Look again first.
+        let missed = proposal.kind == .text && receipt.readBackDiffers
+        let opening = actedOnSystemOverlay && (proposal.payload.submitAfterTyping
+            || ["return", "enter"].contains { Self.normalizedChord(proposal.payload.hotkeyChord)?.hasSuffix($0) == true })
+        let screenshotFollows = later.isEmpty || missed || opening
         var observedChange = false
         if let baseline, receipt.ok, screenshotFollows, isCurrent(epoch) {
             observedChange = await awaitActionOutcome(baseline, doneNS: doneNS, epoch: epoch, click: usesPointer && proposal.kind != .scroll)
@@ -439,7 +444,7 @@ extension LiveCompanionController {
             || (actedOnSystemOverlay && (proposal.kind == .hotkey || proposal.payload.submitAfterTyping))
         await replyWithScreen(receipt, callID: proposal.toolCallID, epoch: epoch, followFocus: receipt.ok && movesFocus, doneNS: doneNS,
                               minFrameNS: settleNS == 0 ? 0 : doneNS + settleNS, before: before, step: step, kind: proposal.kind.rawValue,
-                              observedChange: observedChange)
+                              observedChange: observedChange, endsReply: missed || opening)
     }
 
     nonisolated static let nearMissPoints: CGFloat = 8
@@ -491,6 +496,9 @@ extension LiveCompanionController {
         let error = receipt.ok ? nil : [receipt.refusalCode, receipt.message].compactMap { $0 }.joined(separator: ": ")
         if let error, !error.isEmpty { obj["error"] = error }
         var notes: [String] = []
+        if receipt.ok, kind == CommandKind.text.rawValue, receipt.readBackDiffers {
+            notes.append("The field may not hold what was typed (\(receipt.message ?? "it reads differently")). Check it before going on; don't type it again unless it is missing.")
+        }
         if let changed, receipt.ok {
             obj["screen_changed"] = changed
             if !changed {
@@ -533,7 +541,7 @@ extension LiveCompanionController {
     func replyWithScreen(_ receipt: ComputahActionReceipt, callID: String, epoch: UInt64, followFocus: Bool = false,
                                  doneNS: UInt64 = LiveClock.monotonicNanoseconds(), minFrameNS: UInt64 = 0,
                                  before: LumaGrid? = nil, step stepKey: String? = nil, kind: String? = nil,
-                                 observedChange: Bool = false) async {
+                                 observedChange: Bool = false, endsReply: Bool = false) async {
         guard isCurrent(epoch) else { return }
         lastReceipt = receipt
         onActionReceipt?(receipt)
@@ -562,7 +570,7 @@ extension LiveCompanionController {
         let later = (screenshotLastActionOnly || receipt.refusalCode == "interrupted") ? await (modelAdapter as? LiveModelLifecycle)?.laterActions(after: callID) ?? [] : []
         guard isCurrent(epoch) else { return }
         if !later.isEmpty {
-            if receipt.ok {
+            if receipt.ok, !endsReply {
                 if let stepKey { loopGuard.add(stepKey) }
                 pendingStep = step
                 reply(callID, json)
@@ -653,7 +661,7 @@ extension LiveCompanionController {
                 return self.reply(callID, Self.json(ok: false, error: "not_confirmed: the confirm before this action was not approved"))
             }
             if self.skippedCallIDs.remove(callID) != nil {
-                return self.reply(callID, Self.json(ok: false, error: "skipped: an earlier action in this reply failed"))
+                return self.reply(callID, Self.json(ok: false, error: "skipped: not done. An earlier action in this reply needs a look first"))
             }
             self.actionsRunning += 1
             self.updatePhase()

@@ -59,6 +59,7 @@ FAULTS = [
     ("a script waits for the whole reply", CORE + "OpenAIResponsesWebSocketAdapter+ServerEvents.swift", "stream.newLines(itemID: itemID, delta: delta).flatMap(runLineLocked) + ", "", "LiveBehaviorTests/testAScriptRuns"),
     ("pixels taken for fractions", CORE + "OpenAIResponsesWebSocketAdapter.swift", "stream.pixels = self.scripted", "stream.pixels = false", "LiveBehaviorTests/testAScriptRuns"),
     ("a script clicks where a button was", CORE + "LiveCompanionController+Actions.swift", "return !seen.matches(grid, around: spot)", "return false", "LiveBehaviorTests/testALaterClick"),
+    ("Return on text that never landed", CORE + "LiveCompanionController+Actions.swift", "endsReply: missed || opening", "endsReply: opening", "LiveBehaviorTests/testNothingFollows"),
     ("near misses hit nothing", CORE + "LiveCompanionController+Actions.swift", "isClick && !offSpace ? anchor.flatMap", "false ? anchor.flatMap", "LiveBehaviorTests/testAClickJust"),
     ("Send pressed without asking", CORE + "LiveCompanionController+Actions.swift", "if isClick, !reviewed, let at", "if false, !reviewed, let at", "LiveBehaviorTests/testAButtonThatSends"),
     ("a lost request waits forever", CORE + "LiveCompanionController+Recovery.swift", "            self.handleLostReply()\n", "", "LiveBehaviorTests/testARequestNobody"),

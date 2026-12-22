@@ -155,6 +155,8 @@ public struct ComputahActionReceipt: Equatable, Codable, Sendable {
     public let message: String?
     public let typedTextCommitted: String?
     public let effectKind: String?
+    /// Sent, but the control doesn't hold what was asked for, or only part of it.
+    var readBackDiffers: Bool { effectKind == "suspected_noop" || effectKind == "partial" }
     public let nonReplayableID: String?
 
     public init(
