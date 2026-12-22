@@ -57,7 +57,12 @@ public enum LiveDesignShots {
     static let hiddenOrigin = CGPoint(x: 120, y: 160)
     static let hiddenLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 1)
 
+    /// Only shots whose name contains this, when set (CLANKER_SHOT_ONLY=voice_), so one state is checked in seconds.
+    private static let only = ProcessInfo.processInfo.environment["CLANKER_SHOT_ONLY"]
+    private static func wanted(_ name: String) -> Bool { only.map(name.contains) ?? true }
+
     public static func capture<V: View>(_ view: V, size: CGSize, to url: URL) async throws {
+        guard wanted(url.lastPathComponent) else { return }
         let window = NSWindow(
             contentRect: CGRect(origin: hiddenOrigin, size: size),
             styleMask: [.borderless],
@@ -93,6 +98,7 @@ public enum LiveDesignShots {
     /// Captures a real window at several moments after `change` runs, to see a transition in motion.
     public static func captureTransition<V: View>(_ view: V, size: CGSize, delays: [Double], to dir: URL, name: String,
                                                   change: @escaping () -> Void) async throws -> [URL] {
+        guard wanted(name) else { return [] }
         let window = NSWindow(contentRect: CGRect(origin: hiddenOrigin, size: size),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.hasShadow = false

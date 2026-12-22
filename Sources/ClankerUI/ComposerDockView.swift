@@ -747,18 +747,6 @@ public struct ComposerDockView: View {
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { flight.contentWidth = $0 }
         .clipShape(Capsule())
         .liveGlass(Capsule(), interactive: true, id: "pill", in: glassNS)
-        // Under the orb the pill's glass curves away round it, leaving a clear moat instead of two rims crossing.
-        .mask {
-            Rectangle().overlay(alignment: .top) {
-                if showsOrb {
-                    let r = ComposerPanelController.orbSize / 2 + VoiceOrb.pillMoat
-                    Circle().frame(width: 2 * r, height: 2 * r)
-                        .offset(y: ComposerPanelController.orbSize / 2 - VoiceOrb.contentTop(orb: true, expanded: false) - r)
-                        .blendMode(.destinationOut)
-                }
-            }
-            .compositingGroup()
-        }
         .hoverClose(enabled: onClose != nil && !helperTagOpen, hovering: flight.hovering) { onClose?() }
     }
 }

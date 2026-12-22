@@ -11,8 +11,8 @@ enum VoiceOrb {
     /// One width, empty or full: text wraps at a fixed measure, so the caret and the bar's edges never
     /// jump as words arrive.
     static let barWidth: CGFloat = 336
-    /// The gap kept between the orb's rim and the voice pill under it.
-    static let pillMoat: CGFloat = 4
+    /// How far the orb rests over the voice pill's top edge.
+    static let pillOverlap: CGFloat = 4
 
     static func shows(_ voice: VoiceState) -> Bool {
         voice == .starting || voice == .listening || voice == .muted
@@ -35,8 +35,7 @@ enum VoiceOrb {
     /// Where the bar or pill starts below the orb's top edge.
     static func contentTop(orb: Bool, expanded: Bool) -> CGFloat {
         let size = ComposerPanelController.orbSize
-        // Under the orb the pill's top edge meets the orb's lowest point; a notch keeps a moat around the rim.
-        if orb { return expanded ? size + 6 : size - 1 }
+        if orb { return expanded ? size + 6 : size - pillOverlap }
         return (size - (expanded ? barHeight : pill(orb: false).height)) / 2
     }
 

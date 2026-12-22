@@ -167,7 +167,7 @@ clanker-probe: developer checks for Clanker (not part of the app)
 
   --qualify <dir>                                         Deterministic latency and safety qualification, offline
   --design-shots <dir>                                    Real windows of each composer state, as PNGs
-  --composer-shots <dir>                                  Just the composer and pill states (CLANKER_SHOT_BACKDROP=<image> to judge glass on a photo)
+  --composer-shots <dir>                                  Just the composer and pill states (CLANKER_SHOT_BACKDROP=<image> for a photo behind, CLANKER_SHOT_ONLY=<text> for matching names)
   --motion <pill|typing|wave|orb|labeldrag> <dir>         Scripted moments as movies: the pill, typing, the cursor's wave and orb landing, a dragged label
   --editor-shots <dir>                                    The expanded editor empty, long Markdown and @ list, light and dark
   --glass-shots <dir>                                     Frost, labels, confirm, helpers and widgets over real windows, light and dark
