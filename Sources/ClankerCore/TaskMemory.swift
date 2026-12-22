@@ -53,9 +53,13 @@ public enum TaskMemory {
     ]
 
     static func words(_ text: String) -> Set<String> {
-        Set(text.lowercased().split { !$0.isLetter }.map(String.init)
-            .map { $0.count > 3 && $0.hasSuffix("s") && !$0.hasSuffix("ss") ? String($0.dropLast()) : $0 }
-            .filter { $0.count > 1 && !skipped.contains($0) })
+        var found: Set<String> = []
+        for part in text.lowercased().split(whereSeparator: { !$0.isLetter }) {
+            let plural = part.count > 3 && part.hasSuffix("s") && !part.hasSuffix("ss")
+            let word = String(plural ? part.dropLast() : part)
+            if word.count > 1, !skipped.contains(word) { found.insert(word) }
+        }
+        return found
     }
 
     /// The best routes for `request`, at most two. A route counts only if nearly all of its own words were said,
@@ -77,9 +81,10 @@ public enum TaskMemory {
 
     public static func hint(_ routes: [LearnedRoute]) -> String? {
         guard !routes.isEmpty else { return nil }
-        return (["(What worked before on this Mac for a similar request. Use it only where it fits what you see: the screenshot and the words above win, "
-                 + "and approvals still apply. Send every step you can already aim or type in one reply.)"]
-            + routes.map { "- \($0.app), “\($0.request)”: \($0.steps.joined(separator: " → "))" }).joined(separator: "\n")
+        var lines = ["(What worked before on this Mac for a similar request. Use it only where it fits what you see: the screenshot and the words above win, "
+            + "and approvals still apply. Send every step you can already aim or type in one reply.)"]
+        for route in routes { lines.append("- \(route.app), “\(route.request)”: \(route.steps.joined(separator: " → "))") }
+        return lines.joined(separator: "\n")
     }
 
     // MARK: - Learning
