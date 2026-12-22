@@ -416,6 +416,9 @@ mod tests {
                 timeout,
             )
         };
+        // macOS prepares the text model the first time a program uses it, which can take most of a minute.
+        // A long-lived driver pays that once; every new test binary pays it here, before the real deadline counts.
+        recognize(Duration::from_secs(120));
         let boxes = recognize(DEFAULT_OCR_TIMEOUT);
         let joined = boxes.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join(" ");
         assert!(joined.contains("10/09/2026"), "expected exact date in 11pt OCR output: {joined:?}");

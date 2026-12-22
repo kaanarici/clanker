@@ -51,6 +51,8 @@ def together(*jobs):
 def workers():
     """As many as there are free cores, within reason: a crowded Mac makes timing tests lie."""
     cores = os.cpu_count() or 2
+    if os.environ.get("CI"):  # Nobody else is on this machine; its load is the build that just ended.
+        return cores
     return max(2, min(6, cores, round(cores - os.getloadavg()[0])))
 
 
@@ -113,7 +115,7 @@ def main():
     LOGS.mkdir(parents=True, exist_ok=True)
     jobs = {"app": lambda: app(args),
             "driver": lambda: run("driver", ["cargo", "test", "--manifest-path", "driver/Cargo.toml", "-p", "computah", "--no-fail-fast"]),
-            "release": lambda: run("release", ["swift", "build", "-c", "release", *STRICT])}
+            "release": lambda: run("release", ["swift", "build", "-c", "release", "--product", "clanker", *STRICT])}
     what = args.what or ["app", "driver"]
     # Two Swift builds can't share .build at once, so a release build follows the app.
     swift = [w for w in what if w != "driver"]

@@ -295,11 +295,12 @@ final class CaptureAndWindowCacheTests: XCTestCase {
             makeRecord(id: 101),
             makeRecord(id: 202)
         ])
-        let callIndex = TestBox(0)
+        let callIndex = TestBox(0), closesFirst = TestBox(false)
         let transport = MockComputahNDJSONTransport { [self] req in
             let id = req["request_id"] as? String ?? ""
             if (req["method"] as? String) == "windows" {
                 let n = callIndex.mutate { $0 += 1; return $0 }
+                if n == 1, closesFirst.get() { liveRecords.mutate { $0.removeAll { $0.windowID == 202 } } }
                 let snapshot = liveRecords.get()
                 if n == 1 {
                     // Simulate window 202 closing while RPC #1 is still in flight.
@@ -327,10 +328,17 @@ final class CaptureAndWindowCacheTests: XCTestCase {
         XCTAssertEqual(second.map(\.windowID), [101])
         XCTAssertEqual(callIndex.get(), 2)
 
-        // Nor under the pre-close one: back in that state, only a fresh list will do.
-        liveRecords.mutate { $0.append(self.makeRecord(id: 202)) }
-        _ = try await client.listWindows()
-        XCTAssertEqual(callIndex.get(), 3)
+        // The other tear: the list is read after 202 closed, and 202 is back before anyone asks again.
+        // The windows look just as they did before the call, but the list from it is missing one.
+        liveRecords.set([makeRecord(id: 101), makeRecord(id: 202)])
+        client.invalidateWindowListCache()
+        callIndex.set(0)
+        closesFirst.set(true)
+        let torn = try await client.listWindows()
+        XCTAssertEqual(torn.map(\.windowID), [101])
+        liveRecords.set([makeRecord(id: 101), makeRecord(id: 202)])
+        let fresh = try await client.listWindows()
+        XCTAssertEqual(fresh.map(\.windowID), [101, 202], "a window that is open must not go missing")
     }
 
     func testWindowServerFingerprintDetectsEveryMutation() {
