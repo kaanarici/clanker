@@ -91,6 +91,24 @@ struct TilePicture: NSViewRepresentable {
     }
 }
 
+/// How long the cover stays: until the Dock has had time to redraw, measured by the Dock itself. It answers our
+/// questions about the tile on the same thread that draws the icon, so a Dock that is starved of processor or
+/// memory answers late, and the cover waits for it. The cover shows what the Dock is about to, so staying costs nothing.
+struct DockHold {
+    static let least = 1.0, answersNeeded = 12, most = 8.0
+    let since: CFTimeInterval, answered: Int
+
+    init(now: CFTimeInterval, answers: Int) {
+        since = now
+        answered = answers
+    }
+
+    func isOver(now: CFTimeInterval, answers: Int) -> Bool {
+        let held = now - since
+        return held > Self.most || held > Self.least && answers - answered >= Self.answersNeeded
+    }
+}
+
 /// Covers the dimple for the moment the Dock takes to show a new icon: the empty dimple as the orb leaves,
 /// the full one as it lands. Every icon is the same outside the dimple, so however late the Dock is, and
 /// whichever icon is under the cover, nothing changes. It follows the tile and ignores the pointer.
@@ -98,9 +116,6 @@ struct TilePicture: NSViewRepresentable {
 final class DockCover {
     /// The dimple with its lit lip, as a fraction of the icon.
     static let fraction: CGFloat = 340.0 / 512
-    /// Longer than the Dock takes, even when it is busy.
-    static let hold = 0.35
-
     private lazy var window: NSPanel = {
         let w = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         w.isOpaque = false

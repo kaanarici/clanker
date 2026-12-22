@@ -24,7 +24,7 @@ struct PillLabel: View {
     @State private var follower = LineFollower()
 
     var body: some View {
-        TimelineView(.animation(paused: !(isHearing && animated))) { tl in
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !(isHearing && animated) || follower.isSettled(at: lineWidth))) { tl in
             let shown = isHearing && animated ? follower.step(toward: lineWidth, at: tl.date.timeIntervalSinceReferenceDate) : lineWidth
             sizer(shown: shown).hidden()
                 .overlay { ZStack { visible(shown: shown) } }
@@ -235,6 +235,9 @@ final class LineFollower {
         last = nil
     }
 
+    /// Nothing left to slide, so nothing to redraw.
+    func isSettled(at target: CGFloat) -> Bool { last != nil && abs(target - x) < 0.25 && abs(v) < 1 }
+
     func step(toward target: CGFloat, at t: Double) -> CGFloat {
         let dt = CGFloat(min(1.0 / 30, max(0, t - (last ?? t))))
         last = t
@@ -252,7 +255,7 @@ private struct Breathing<Content: View>: View {
 
     var body: some View {
         if animated {
-            TimelineView(.animation(minimumInterval: 1.0 / 30)) { tl in
+            TimelineView(.animation(minimumInterval: 1.0 / 20)) { tl in
                 let t = tl.date.timeIntervalSinceReferenceDate
                 content.opacity(0.72 + 0.2 * sin(t * 2 * .pi / 3.2))
             }

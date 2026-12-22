@@ -12,9 +12,12 @@ struct MetalOrbView: NSViewRepresentable {
     var isVisible: Bool = true
     /// Only the colour, thinning out towards the edge, for an orb whose body is system glass.
     var colourOnly = false
+    /// Told when frames have really been drawn.
+    var pulse: OrbPulse?
 
     /// The glass orb's colour is always flowing, so it never drops to a rate where that would stutter.
-    private var framesPerSecond: Int { isListening || voiceLevel > 0.12 ? 60 : colourOnly ? 30 : 15 }
+    /// A voice gets every frame; the slow drift of silence looks the same at half.
+    var framesPerSecond: Int { voiceLevel > 0.26 ? 60 : colourOnly ? 30 : 15 }
 
     func makeCoordinator() -> OrbRenderer? { OrbRenderer.make() }
 
@@ -27,6 +30,7 @@ struct MetalOrbView: NSViewRepresentable {
         view.isPaused = !isVisible || reduceMotion
         view.enableSetNeedsDisplay = false
         view.delegate = context.coordinator
+        context.coordinator?.pulse = pulse
         return view
     }
 
@@ -49,6 +53,14 @@ struct MetalOrbView: NSViewRepresentable {
     static var isAvailable: Bool { OrbRenderer.shared != nil }
 }
 
+/// When the orb last finished a frame on the graphics processor.
+final class OrbPulse: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last = -Double.infinity
+    func beat() { lock.withLock { last = CACurrentMediaTime() } }
+    var age: Double { lock.withLock { CACurrentMediaTime() - last } }
+}
+
 final class OrbRenderer: NSObject, MTKViewDelegate {
     static let shared: (MTLDevice, MTLRenderPipelineState)? = {
         guard let device = MTLCreateSystemDefaultDevice(),
@@ -69,6 +81,7 @@ final class OrbRenderer: NSObject, MTKViewDelegate {
     var listenTarget: Float = 0
     var reduceMotion = false
     var colourOnly = false
+    var pulse: OrbPulse?
 
     private var speech: Float = 0
     private var listen: Float = 0
@@ -103,7 +116,11 @@ final class OrbRenderer: NSObject, MTKViewDelegate {
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
+    /// Checks stop every orb from drawing, as a graphics fault would.
+    nonisolated(unsafe) static var broken = false
+
     func draw(in view: MTKView) {
+        if Self.broken { return }
         if let window = view.window, !window.isVisible { return }
         let now = CACurrentMediaTime()
         let dt = Float(min(1.0 / 20.0, now - lastTime))
@@ -121,6 +138,7 @@ final class OrbRenderer: NSObject, MTKViewDelegate {
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         buffer.present(drawable)
+        if let pulse { buffer.addCompletedHandler { if $0.status == .completed { pulse.beat() } } }
         buffer.commit()
     }
 

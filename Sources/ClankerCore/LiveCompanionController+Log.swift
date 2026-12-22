@@ -72,7 +72,7 @@ extension LiveCompanionController {
     nonisolated(unsafe) static var logWatch: (@Sendable (String) -> Void)?
 
     /// Appends one line per action to ~/Library/Logs/ComputahLive/live.log (timings and outcomes, never typed text).
-    nonisolated static func log(_ line: String) {
+    nonisolated public static func log(_ line: String) {
         logWatch?(line)
         guard let url = resolveLogURL() else { return }
         let stamp = ISO8601DateFormatter()

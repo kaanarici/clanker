@@ -141,7 +141,7 @@ if let idx = args.firstIndex(of: "--motion"), idx + 2 < args.count {
     }
 }
 
-if let idx = args.firstIndex(where: { ["--design-shots", "--setup-shots", "--glass-shots", "--editor-shots", "--composer-shots", "--flight-reel", "--landing-shots"].contains($0) }) {
+if let idx = args.firstIndex(where: { ["--design-shots", "--setup-shots", "--glass-shots", "--editor-shots", "--composer-shots", "--flight-reel", "--landing-shots", "--pill-check"].contains($0) }) {
     let flag = args[idx]
     let outPath = (idx + 1 < args.count) ? args[idx + 1] : FileManager.default.currentDirectoryPath + "/design_shots"
     MainActor.assumeIsolated {
@@ -157,6 +157,7 @@ if let idx = args.firstIndex(where: { ["--design-shots", "--setup-shots", "--gla
                 case "--composer-shots": try await LiveDesignShots.generateComposerShots(in: dir) + LiveDesignShots.generatePillStates(in: dir)
                     + LiveDesignShots.generateVoiceOrbShots(in: dir)
                 case "--flight-reel": try await FlightReel.record(in: dir)
+                case "--pill-check": try await PillCheck.run(in: dir)
                 case "--landing-shots": try await FlightReel.landings(in: dir)
                 default: try await LiveDesignShots.generate(in: dir)
                 }

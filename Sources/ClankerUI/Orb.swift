@@ -31,11 +31,20 @@ public struct LuminousVoiceOrbView: View {
     }
 
     @Environment(\.liveStaticRender) private var isStatic
+    @State private var pulse = OrbPulse()
+    @State private var drawn = false
+    @State private var renderer = 0
 
     public var body: some View {
         Group {
             if !isStatic && MetalOrbView.isAvailable {
-                MetalOrbView(voiceLevel: voiceLevel, isListening: isListening, reduceMotion: !animated, isVisible: isVisible, colourOnly: colourOnly)
+                // A still orb until the moving one has been drawn, so there is always an orb.
+                ZStack {
+                    if !drawn { core(phase: phase).mask { RadialGradient(colors: [.white, .white, .clear], center: .center, startRadius: 0, endRadius: size / 2) } }
+                    MetalOrbView(voiceLevel: voiceLevel, isListening: isListening, reduceMotion: !animated, isVisible: isVisible, colourOnly: colourOnly, pulse: pulse)
+                        .id(renderer)
+                }
+                .task(id: isVisible) { await keepDrawing() }
             } else if animated && isVisible {
                 TimelineView(.animation) { tl in core(phase: tl.date.timeIntervalSinceReferenceDate) }
             } else {
@@ -46,6 +55,29 @@ public struct LuminousVoiceOrbView: View {
         .clipShape(Circle())
         .modifier(OrbMaterial(shaderDrawn: !isStatic && MetalOrbView.isAvailable, bare: bare))
         .accessibilityLabel(isListening ? "Listening" : "Clanker")
+    }
+
+    /// On screen, the moving orb is expected within a moment and to keep going. One that stops is replaced,
+    /// a few times at most, and the still orb stands in for it meanwhile.
+    private func keepDrawing() async {
+        drawn = false
+        guard isVisible else { return }
+        var replaced = 0
+        var waited = 0.0
+        while !Task.isCancelled {
+            let step = drawn ? 2.0 : 0.03
+            do { try await Task.sleep(for: .seconds(step)) } catch { return }
+            // With Reduce Motion one frame is all there is.
+            let alive = animated ? pulse.age < 1.5 : pulse.age < .infinity
+            if alive != drawn { drawn = alive }
+            waited = alive ? 0 : waited + step
+            if waited > 1.5, replaced < 3 {
+                replaced += 1
+                waited = 0
+                renderer += 1
+                LiveCompanionController.log("orb: nothing drawn, replacing it (\(replaced))")
+            }
+        }
     }
 
     private func core(phase: Double) -> some View {

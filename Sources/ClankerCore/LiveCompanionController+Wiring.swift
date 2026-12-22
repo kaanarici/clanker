@@ -293,15 +293,7 @@ extension LiveCompanionController {
             DispatchQueue.main.async { MainActor.assumeIsolated { if let self { body(self) } } }
         }
         audioPipeline.onMeterUpdate = { level, bands, speaking in
-            inOrder { this in
-                let wasSpeaking = this.isUserSpeaking
-                this.voiceLevel = level
-                this.voiceBands = bands
-                this.isUserSpeaking = speaking
-                if wasSpeaking && !speaking {
-                    this.flushHelperReportsIfIdle()
-                }
-            }
+            inOrder { $0.meter(level: level, bands: bands, speaking: speaking) }
         }
         // The mic is input only: audio goes to the transcriber, never to Terra.
         audioPipeline.onAudioChunk = { chunk, speechOnset in
@@ -436,4 +428,21 @@ extension LiveCompanionController {
             }
         )
     }
+
+    /// The microphone reports 50 times a second. Each report shown redraws the composer, so silence shows
+    /// nothing new and speech is shown 30 times a second. Starting and stopping always come through at once.
+    public func meter(level: Float, bands: [Float], speaking: Bool, now: Double = LiveClock.monotonicSeconds()) {
+        let wasSpeaking = isUserSpeaking
+        let quiet = !speaking && level < Self.quietLevel && voiceLevel < Self.quietLevel
+        if speaking != wasSpeaking || !quiet && now - meterShownAt >= 0.03 {
+            meterShownAt = now
+            voiceLevel = level
+            voiceBands = bands
+            if speaking != wasSpeaking { isUserSpeaking = speaking }
+        }
+        if wasSpeaking && !speaking { flushHelperReportsIfIdle() }
+    }
+
+    static let quietLevel: Float = 0.08
+
 }

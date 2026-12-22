@@ -104,6 +104,7 @@ enum DockTileLocator {
     private static var cached: (frame: CGRect, at: Date)?
 
     static func tileFrame(fresh: Bool = false) -> CGRect? {
+        if let rehearsal = ComposerPanelController.rehearsal { return rehearsal.tile }
         // Short cache: the Dock can move, magnify, or auto-hide at any time.
         if !fresh, let cached, Date().timeIntervalSince(cached.at) < 0.5 { return cached.frame }
         // A lookup can fail while the Dock is busy (for instance redrawing our icon); then the last
@@ -144,6 +145,8 @@ enum DockTileLocator {
 
     static func stopFollowing() { follower.stop() }
     static var followed: CGRect? { follower.latest }
+    /// How many times the Dock has answered since launch.
+    static var answers: Int { ComposerPanelController.rehearsal == nil ? follower.answers : Int(CACurrentMediaTime() * 250) }
     private static let follower = Follower()
 
     private final class Follower: @unchecked Sendable {
@@ -151,6 +154,8 @@ enum DockTileLocator {
         private var frame: CGRect?
         private var run = 0
         private var following = false
+        private var answered = 0
+        var answers: Int { lock.withLock { answered } }
 
         var latest: CGRect? { lock.withLock { following ? frame : nil } }
 
@@ -167,7 +172,7 @@ enum DockTileLocator {
             Thread.detachNewThread { [self] in
                 while lock.withLock({ following && run == mine }) {
                     let now = DockTileLocator.frame(of: item, top: top)
-                    lock.withLock { if run == mine, let now { frame = now } }
+                    lock.withLock { if run == mine, let now { frame = now; answered += 1 } }
                     usleep(4_000)
                 }
             }

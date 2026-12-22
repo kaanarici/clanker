@@ -693,7 +693,7 @@ final class DesignTests: XCTestCase {
         let controller = LiveCompanionController(deltaIntervalMS: 0)
         controller.isSessionRunning = true
         controller.taskLabel = "Editing video"
-        let composer = ComposerPanelController(controller: controller)
+        let composer = rehearsedComposer(controller)
         composer.show()
         composer.hide()
         XCTAssertTrue(controller.isSessionRunning)

@@ -98,6 +98,8 @@ enum DockIcon {
     enum State: String { case home, out, stop }
 
     private static var current: (state: State, style: String)?
+    /// What the Dock was last told.
+    static var told: State? { current?.state }
     private static var cache: [String: NSImage] = [:]
     /// Where the rendered states are, and the style to use instead of the person's (tests and the flight reel).
     static var folder = Bundle.main.resourceURL?.appendingPathComponent("DockStates") {

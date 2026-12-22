@@ -11,8 +11,13 @@ public final class NonActivatingComposerPanel: NSPanel {
     public var allowKeyFocus: Bool = false
     fileprivate weak var menuAnchor: ComposerMenuView?
 
+    /// While the orb flies home, a click on it. Never `ignoresMouseEvents`: setting that even once, to false,
+    /// makes the whole 720 by 600 window catch clicks instead of only what is drawn in it.
+    var caughtInFlight: (() -> Void)?
+
     // Present from the event's own window, even in another app's full-screen Space.
     public override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown, let caughtInFlight { return caughtInFlight() }
         if event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)),
            let anchor = menuAnchor, anchor.window === self,
            anchor.containsMenuPoint(event.locationInWindow), let menu = anchor.makeMenu?() {
@@ -22,7 +27,7 @@ public final class NonActivatingComposerPanel: NSPanel {
         super.sendEvent(event)
     }
 
-    public override var canBecomeKey: Bool { allowKeyFocus }
+    public override var canBecomeKey: Bool { allowKeyFocus && ComposerPanelController.rehearsal == nil }
     public override var canBecomeMain: Bool { false }
 
     /// Counts views taking the keyboard (a field that does selects all its text), so a select-all the
@@ -102,8 +107,8 @@ public final class ComposerFlight: ObservableObject {
 @MainActor
 public final class ComposerPanelController: NSObject {
     private let controller: LiveCompanionController
-    private var panel: NonActivatingComposerPanel?
-    private let flight: ComposerFlight = { let f = ComposerFlight(); f.isOpen = false; return f }()
+    private(set) var panel: NonActivatingComposerPanel?
+    let flight: ComposerFlight = { let f = ComposerFlight(); f.isOpen = false; return f }()
     public var onOpenPracticeStudio: (() -> Void)?
 
     /// Room for the orb, the composer opened up into the expanded editor, and a banner under it. Empty
@@ -126,7 +131,11 @@ public final class ComposerPanelController: NSObject {
     /// while the cover waits for the Dock.
     private var flying = false
     private let cover = DockCover()
-    private var coverUntil: CFTimeInterval = 0
+    private var coverState = DockIcon.State.home
+    private var coverHold = DockHold(now: 0, answers: 0)
+    /// Over the tile and not yet known to be on screen. Nothing changes until it is.
+    private var leaving = false
+    private var leavingTicks = 0
     private var target: CGFloat = 1
     private var motion = DockFlight(from: 1, to: 1, velocity: 0)
     private var flightStart: CFTimeInterval = 0
@@ -147,6 +156,9 @@ public final class ComposerPanelController: NSObject {
     private var lastScrollTime: TimeInterval = 0
     /// Finger travel (points) that maps to a full open or close.
     private let pullTravel: CGFloat = 240
+
+    /// Checks run the real thing under the desktop picture, with a spot of their own for the Dock's tile.
+    static var rehearsal: (level: NSWindow.Level, tile: CGRect, pointer: CGPoint)?
 
     public init(controller: LiveCompanionController) {
         self.controller = controller
@@ -226,24 +238,19 @@ public final class ComposerPanelController: NSObject {
         NotificationCenter.default.post(name: ComposerDockView.focusRequest, object: nil)
     }
 
-    private func makePanel() {
-        openOrigin = Self.openOrigin(on: Self.screenUnderPointer().visibleFrame, size: size)
-        CursorSpeedSetting.restore(into: controller)
-        // macOS caches Dock icons per bundle path, so a rebuilt icon can keep showing the old art.
-        // Set the Dock icon from the bundled file so the running app always shows the current one.
-        DockIcon.set(.home)
-        _ = DockTileLocator.tileFrame()   // find the tile once up front, while the Dock is idle
-        // Every other Computah window opens on whichever display holds the composer.
-        // Hover is polled from the pointer position: tracking areas don't fire reliably in a
-        // non-activating panel while another app is active.
-        flight.pollsMarbleHover = true
-        // Helper cursors launch from and land in the marbles where they are drawn, typed or voiced.
-        controller.helperSlotOffset = VoiceOrb.marbleOffsets(controller: controller, flight: flight)
-        hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] _ in
+    /// Only while the composer is on screen: in the Dock, Clanker wakes the processor for nothing.
+    private func watchPointer(_ on: Bool) {
+        guard on != (hoverTimer != nil) else { return }
+        hoverTimer?.invalidate()
+        hoverTimer = nil
+        flight.hovering = false
+        guard on else { return }
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let panel = self.panel, panel.isVisible else { return }
-                let mouse = NSEvent.mouseLocation
-                let over = Self.hoverZone(panelFrame: panel.frame).contains(mouse)
+                let mouse = Self.rehearsal?.pointer ?? NSEvent.mouseLocation
+                // Not on the way to or from the Dock, or its × would ride along beside the orb.
+                let over = self.isOpen && self.flight.progress > 0.9 && Self.hoverZone(panelFrame: panel.frame).contains(mouse)
                 if self.flight.hovering != over { self.flight.hovering = over }
                 let helperHover: String? = {
                     guard self.flight.progress > 0.9,
@@ -265,6 +272,23 @@ public final class ComposerPanelController: NSObject {
                 if !self.flying { DockIcon.set(self.dockState) }
             }
         }
+        timer.tolerance = 0.02
+        hoverTimer = timer
+    }
+
+    private func makePanel() {
+        openOrigin = Self.openOrigin(on: Self.screenUnderPointer().visibleFrame, size: size)
+        CursorSpeedSetting.restore(into: controller)
+        // macOS caches Dock icons per bundle path, so a rebuilt icon can keep showing the old art.
+        // Set the Dock icon from the bundled file so the running app always shows the current one.
+        DockIcon.set(.home)
+        _ = DockTileLocator.tileFrame()   // find the tile once up front, while the Dock is idle
+        // Every other Computah window opens on whichever display holds the composer.
+        // Hover is polled from the pointer position: tracking areas don't fire reliably in a
+        // non-activating panel while another app is active.
+        flight.pollsMarbleHover = true
+        // Helper cursors launch from and land in the marbles where they are drawn, typed or voiced.
+        controller.helperSlotOffset = VoiceOrb.marbleOffsets(controller: controller, flight: flight)
         // "Show in Screen Recordings" switches the composer (with its pill and orb) live.
         recordingObserver = NotificationCenter.default.addObserver(
             forName: RecordingVisibility.changed, object: nil, queue: .main
@@ -276,12 +300,8 @@ public final class ComposerPanelController: NSObject {
             return panel.frame
         }
 
-        let p = NonActivatingComposerPanel(
-            contentRect: CGRect(origin: openOrigin, size: size),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
+        let p = NonActivatingComposerPanel(contentRect: CGRect(origin: openOrigin, size: size),
+                                           styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.animationBehavior = .none
         p.isOpaque = false
         p.backgroundColor = .clear
@@ -293,6 +313,7 @@ public final class ComposerPanelController: NSObject {
         p.sharingType = RecordingVisibility.sharingType
         p.allowKeyFocus = true
         p.becomesKeyOnlyIfNeeded = true
+        if let rehearsal = Self.rehearsal { p.level = rehearsal.level; p.sharingType = .readOnly }
 
         let view = ComposerDockView(
             controller: controller,
@@ -310,7 +331,10 @@ public final class ComposerPanelController: NSObject {
         p.contentView = hosting
         panel = p
         flight.progress = 0
+        // Cutting the orb out of the icon takes a moment: do it once now, not on the first click.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.warmDockArt() }
 
+        if Self.rehearsal != nil { return }
         installSwipeMonitors()
         // The call shortcut flies the composer out of (or back into) the Dock from anywhere.
         shortcut = GlobalShortcut { [weak self] in self?.shortcutPressed() }
@@ -354,16 +378,16 @@ public final class ComposerPanelController: NSObject {
         } else if cover.isUp {
             // Caught as it landed: the full icon must not stay over the tile it is leaving again.
             coverDimple(emptyState, .below, panel)
+            DockIcon.set(emptyState)
         }
         isOpen = true
         panel.allowKeyFocus = true
-        panel.ignoresMouseEvents = false
-        DockIcon.set(dockState)
-        animate(to: 1)
+        panel.caughtInFlight = nil
+        if !leaving { animate(to: 1) }
     }
 
-    /// From hidden, on the display under the pointer: the orb goes exactly over the tile's own, then the empty
-    /// dimple under it, and only then is the Dock told, so its late redraw is never seen.
+    /// From hidden, on the display under the pointer: the orb goes exactly over the tile's own, which changes
+    /// nothing to look at. `leave` does the rest once it is really on screen, however long a busy Mac takes.
     private func appear(_ panel: NSPanel) {
         openOrigin = Self.openOrigin(on: Self.screenUnderPointer().visibleFrame, size: size)
         flight.progress = 0
@@ -371,7 +395,27 @@ public final class ComposerPanelController: NSObject {
         layout()
         panel.contentView?.layoutSubtreeIfNeeded()
         panel.orderFrontRegardless()
+        watchPointer(true)
+        guard anchor?.tile != nil else { return DockIcon.set(emptyState) }
+        leaving = true
+        leavingTicks = 0
+        flying = true
+        startDisplayLink()
+    }
+
+    /// The orb has been drawn over the tile: now the empty dimple goes under it, the Dock is told, and it flies.
+    private func leave(_ panel: NSPanel) {
+        leaving = false
         coverDimple(emptyState, .below, panel)
+        DockIcon.set(emptyState)
+        if isOpen, !dragging { animate(to: 1) }
+    }
+
+    private func warmDockArt() {
+        guard let tile = DockTileLocator.tileFrame() else { return }
+        let side = DockGeometry.iconRect(inTile: tile).width, scale = panel?.backingScaleFactor ?? 2
+        for state in [DockIcon.State.home, .out, .stop] { _ = DockIcon.art(state, side: side, scale: scale) }
+        _ = DockIcon.orb(side: side, scale: scale)
     }
 
     private var emptyState: DockIcon.State { controller.isSessionRunning ? .stop : .out }
@@ -381,7 +425,8 @@ public final class ComposerPanelController: NSObject {
               let art = DockIcon.art(state, side: DockGeometry.iconRect(inTile: tile).width, scale: panel.backingScaleFactor)
         else { return cover.hide() }
         cover.show(art, tile: tile, order, panel)
-        coverUntil = CACurrentMediaTime() + DockCover.hold
+        coverState = state
+        coverHold = DockHold(now: CACurrentMediaTime(), answers: DockTileLocator.answers)
         startDisplayLink()
     }
 
@@ -489,8 +534,8 @@ public final class ComposerPanelController: NSObject {
             Self.parkCursor(controller)
         }
         panel.allowKeyFocus = false
-        // A click meant for the Dock goes to the Dock, not to the orb landing in it.
-        panel.ignoresMouseEvents = true
+        // Clicking the landing orb is clicking the tile it lands in.
+        panel.caughtInFlight = { [weak self] in self?.open(from: NSEvent.mouseLocation) }
         // Crisp landing straight into the Dock dimple without a slow crawl at the end.
         animate(to: 0)
     }
@@ -541,6 +586,7 @@ public final class ComposerPanelController: NSObject {
     }
 
     private func animate(to value: CGFloat) {
+        leaving = false
         target = value
         motion = DockFlight(from: flight.progress, to: value, velocity: flight.velocity)
         flightStart = CACurrentMediaTime()
@@ -562,8 +608,16 @@ public final class ComposerPanelController: NSObject {
     @objc private func step(_ link: CADisplayLink) {
         followTile()
         if cover.isUp {
-            if CACurrentMediaTime() > coverUntil { cover.hide() }
+            if coverHold.isOver(now: CACurrentMediaTime(), answers: DockTileLocator.answers) { cover.hide() }
+            else if isOpen, coverState != emptyState, let panel { coverDimple(emptyState, .below, panel); DockIcon.set(emptyState) }
             else if let tile = anchor?.tile { cover.follow(tile, scale: panel?.backingScaleFactor ?? 2) }
+        }
+        if leaving {
+            // Two turns of the display: what went on screen in one is there before anything in the next.
+            leavingTicks += 1
+            guard leavingTicks > 2, let panel else { return }
+            leave(panel)
+            return
         }
         if dragging { layout(); return }
         guard flying else {
@@ -592,11 +646,13 @@ public final class ComposerPanelController: NSObject {
             closeOrderOutToken = token
             if flight.inPlace {
                 panel.orderOut(nil)
+                watchPointer(false)
                 CursorHome.shared.orbVisible = false
             } else {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.0 / 60) { [weak self] in
                     guard let self, self.closeOrderOutToken == token, !self.isOpen, self.target == 0 else { return }
                     self.panel?.orderOut(nil)
+                    self.watchPointer(false)
                     CursorHome.shared.orbVisible = false
                 }
             }
@@ -706,7 +762,6 @@ public final class ComposerPanelController: NSObject {
             flight.velocity = 0
             if let panel, !panel.isVisible {
                 appear(panel)
-                DockIcon.set(.out)
             } else if cover.isUp, let panel {
                 coverDimple(emptyState, .below, panel)
                 DockIcon.set(emptyState)
@@ -740,7 +795,7 @@ public final class ComposerPanelController: NSObject {
                 isOpen = true
                 CursorHome.shared.orbVisible = true
                 panel?.allowKeyFocus = true
-                panel?.ignoresMouseEvents = false
+                panel?.caughtInFlight = nil
                 animate(to: 1)
             } else {
                 hide()

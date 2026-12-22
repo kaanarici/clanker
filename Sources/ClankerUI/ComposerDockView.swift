@@ -443,7 +443,8 @@ public struct ComposerDockView: View {
             .opacity(glassShown)
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { if !editing { barHeight = $0 } }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { flight.contentWidth = $0 }
-            .background { shellHalo }
+            // Over the glass, never behind it: glass bends what is behind it, and smeared the ring across the bar.
+            .overlay { shellHalo.allowsHitTesting(false) }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Composer")
             .hoverClose(enabled: onClose != nil && !helperTagOpen, hovering: flight.hovering) { onClose?() }
@@ -567,7 +568,13 @@ public struct ComposerDockView: View {
         RoundedRectangle(cornerRadius: (editing ? ExpandedComposerView.cornerRadius : VoiceOrb.barHeight / 2) + 2, style: .continuous)
             .strokeBorder(haloColor.opacity(0.85), lineWidth: 1.5)
             .padding(-2)
-            .shadow(color: haloColor.opacity(0.35), radius: 4)
+            // Clear of the ×, whose glass would bend the ring.
+            .mask {
+                Rectangle().padding(-6).overlay(alignment: .topLeading) {
+                    if flight.hovering, onClose != nil { Circle().frame(width: 25, height: 25).offset(x: -11.5, y: -11.5).blendMode(.destinationOut) }
+                }
+                .compositingGroup()
+            }
             .opacity(showsHalo ? Double(wordsShown) : 0)
             .scaleEffect(showsHalo ? 1 : 0.97)
     }

@@ -213,6 +213,7 @@ public final class LiveCompanionController: ObservableObject {
     }
 
     @Published public var taskLabel: String = "Ready"
+    var meterShownAt = -Double.infinity
     @Published public var voiceState: VoiceState = .off { didSet { voiceSessionChanged() } }
 
     /// Listens for "computer" while no voice session is running.

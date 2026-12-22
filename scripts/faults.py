@@ -49,6 +49,12 @@ FAULTS = [
     ("glyph shows through the landing orb", UI + "DockIcon.swift", "var alpha = min(1, max(0, radius - d + 0.5))", "var alpha = 0.0", "DockLandingTests"),
     ("the orb jumps to the bar", UI + "OrbFlight.swift", "ramp(p, 0.34, 0.96)", "(p < 0.6 ? 0 : 1)", "VoiceOnlyOrbTests"),
     ("orb goes still", UI + "OrbMetal.swift", "float t = phase * 2.0;", "float t = phase * 0.1;", "VoiceOnlyOrbTests/testTheOrbsColour"),
+    ("the whole window catches clicks", UI + "ComposerPanel.swift", "        panel.caughtInFlight = nil\n        if !leaving", "        panel.caughtInFlight = nil\n        panel.ignoresMouseEvents = false\n        if !leaving", "PillWindowTests/testOnlyThePill"),
+    ("the Dock hears before the orb is drawn", UI + "ComposerPanel.swift", "        leavingTicks = 0\n        flying = true\n", "        leavingTicks = 0\n        flying = true\n        DockIcon.set(emptyState)\n", "PillWindowTests/testTheDock"),
+    ("cover lifts from a starved Dock", UI + "OrbFlight.swift", " && answers - answered >= Self.answersNeeded", "", "PillWindowTests/testTheCover"),
+    ("close button rides to the Dock", UI + "ComposerPanel.swift", "self.isOpen && self.flight.progress > 0.9 && ", "", "PillWindowTests/testTheCloseButton"),
+    ("no orb when drawing fails", UI + "Orb.swift", "if !drawn { core(", "if false { core(", "PillWindowTests/testThereIsAlwaysAnOrb"),
+    ("silence redraws the pill", CORE + "LiveCompanionController+Wiring.swift", "|| !quiet && now", "|| now", "PillWindowTests/testSilence"),
     ("low voices unheard", CORE + "MediaPipelines.swift", "_minOnsetMS) * 0.4)", "_minOnsetMS) * 4)", "VoiceEndpointAndMigrationTests"),
 ]
 
