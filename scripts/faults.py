@@ -45,6 +45,8 @@ FAULTS = [
     ("speech before onset lost", CORE + "TranscriptionAndDeixis.swift", "                let batch = preroll + [chunk]\n                preroll.removeAll()\n                appendPrerollLocked", "                let batch = [chunk]\n                preroll.removeAll()\n                appendPrerollLocked", "VoiceEndpointAndMigrationTests/testGPTLive"),
     ("correction doesn't hold work", CORE + "LiveCompanionController+LiveSteering.swift", "        guard speechHoldUntilNS != nil else { return }\n", "        return\n", "LiveSteeringTests"),
     ("hidden cursor flies home early", UI + "CursorHome.swift", "stopped ? timing.stopGrace : timing.grace", "timing.stopGrace", "CursorRetirementTimelineTests"),
+    ("orb lands on the padded tile", UI + "DockGeometry.swift", "min(tile.width, tile.height) - 4)", "min(tile.width, tile.height))", "DockFlightTests"),
+    ("glyph shows through the landing orb", UI + "DockIcon.swift", "var alpha = min(1, max(0, radius - d + 0.5))", "var alpha = 0.0", "DockLandingTests"),
     ("low voices unheard", CORE + "MediaPipelines.swift", "_minOnsetMS) * 0.4)", "_minOnsetMS) * 4)", "VoiceEndpointAndMigrationTests"),
 ]
 

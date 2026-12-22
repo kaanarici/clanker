@@ -3,8 +3,7 @@ import ClankerCore
 
 /// The orb is the voice: it is on screen only while the mic is on. Typing, the bar and the work pill
 /// stand on their own, centred on the orb's spot, so the Dock flight, the cursor's home and the hover
-/// zone keep one point. The orb still carries a typed composer out of the Dock tile (whose artwork is
-/// the orb) and melts into the bar as it lands.
+/// zone keep one point. A typed composer still leaves the Dock tile as its orb.
 enum VoiceOrb {
     /// The bar's one-line height (its minimum).
     static let barHeight: CGFloat = 36
@@ -18,18 +17,11 @@ enum VoiceOrb {
         voice == .starting || voice == .listening || voice == .muted
     }
 
-    /// 0 for most of the flight, then eases to 1 while the orb is still slowing into its spot, so the
-    /// bar or pill grows out of it as it arrives rather than after.
+    /// With voice: 0 for most of the flight, then eases to 1 while the orb is still slowing into its spot,
+    /// so the pill grows out from under it as it arrives rather than after.
     static func arrival(_ progress: CGFloat) -> CGFloat {
         let t = min(1, max(0, (progress - 0.68) / 0.32))
         return t * t * (3 - 2 * t)
-    }
-
-    /// How much orb is on screen. Typed, it hands over to the bar on the same beat the bar arrives;
-    /// without a Dock position there is no flight, so no orb.
-    static func weight(voice: Bool, progress: CGFloat, inPlace: Bool) -> CGFloat {
-        if voice { return 1 }
-        return inPlace ? 0 : 1 - arrival(progress)
     }
 
     /// Where the bar or pill starts below the orb's top edge.
@@ -43,12 +35,6 @@ enum VoiceOrb {
     /// on the centre of the round end either way.
     static func pill(orb: Bool) -> (height: CGFloat, font: CGFloat, stop: CGFloat, trailing: CGFloat) {
         orb ? (24, 12, 16, 4) : (30, 13, 20, 5)
-    }
-
-    /// Typed, the orb only carries the composer out of the Dock. They hand over in turn, never on top of
-    /// each other: the orb is gone by half way and the bar arrives over the second half.
-    static func handover(_ weight: CGFloat, orb: Bool) -> CGFloat {
-        orb ? weight : min(1, max(0, (weight - 0.5) / 0.5))
     }
 
     /// A hovered helper's tag: as tall as its sphere.

@@ -80,6 +80,10 @@ public final class ComposerFlight: ObservableObject {
     /// The orb's size at the Dock, as a fraction of its size on screen: it leaves the tile exactly
     /// as big as the orb drawn in the app icon.
     @Published public var startScale: CGFloat = 0.25
+    /// The orb as the Dock draws it in our tile: what leaves and lands. Nil when the tile can't be found.
+    @Published var icon: TileArt?
+    /// What the window's whole-point position leaves over, so the orb lands on the Dock's own pixels.
+    @Published var nudge = CGSize.zero
     /// The Dock tile can't be found: open and close by fading where the composer is, never flying
     /// to a guessed spot.
     @Published public var inPlace = false
@@ -118,6 +122,11 @@ public final class ComposerPanelController: NSObject {
     private var isOpen = false { didSet { flight.isOpen = isOpen } }
 
     private var displayLink: CADisplayLink?
+    /// The orb is on its way (or held by two fingers). The display link runs on a little after it lands,
+    /// while the cover waits for the Dock.
+    private var flying = false
+    private let cover = DockCover()
+    private var coverUntil: CFTimeInterval = 0
     private var target: CGFloat = 1
     private var motion = DockFlight(from: 1, to: 1, velocity: 0)
     private var flightStart: CFTimeInterval = 0
@@ -253,7 +262,7 @@ public final class ComposerPanelController: NSObject {
                     self.flight.hoveredHelperID = helperHover
                 }
                 self.updateOrbHome(panel)
-                if self.displayLink == nil { DockIcon.set(self.dockState) }
+                if !self.flying { DockIcon.set(self.dockState) }
             }
         }
         // "Show in Screen Recordings" switches the composer (with its pill and orb) live.
@@ -341,22 +350,39 @@ public final class ComposerPanelController: NSObject {
         CursorHome.shared.orbVisible = true
         prepareFlight()
         if !Self.canResumeFlight(visible: panel.isVisible, frame: panel.frame, displays: NSScreen.screens.map(\.frame)) {
-            displayLink?.invalidate()
-            displayLink = nil
-            // Summoned from hidden: open on the display under the user's pointer.
-            openOrigin = Self.openOrigin(on: Self.screenUnderPointer().visibleFrame, size: size)
-            flight.progress = 0
-            flight.velocity = 0
-            // Position the solid orb directly on top of the Dock tile BEFORE showing the panel,
-            // so frame 0 never flashes at the top of the screen and the Dock swap is invisible.
-            layout()
-            panel.orderFrontRegardless()
+            appear(panel)
+        } else if cover.isUp {
+            // Caught as it landed: the full icon must not stay over the tile it is leaving again.
+            coverDimple(emptyState, .below, panel)
         }
         isOpen = true
         panel.allowKeyFocus = true
-        // Now that the solid orb is covering the Dock tile, empty the tile on the next beat.
+        panel.ignoresMouseEvents = false
         DockIcon.set(dockState)
         animate(to: 1)
+    }
+
+    /// From hidden, on the display under the pointer: the orb goes exactly over the tile's own, then the empty
+    /// dimple under it, and only then is the Dock told, so its late redraw is never seen.
+    private func appear(_ panel: NSPanel) {
+        openOrigin = Self.openOrigin(on: Self.screenUnderPointer().visibleFrame, size: size)
+        flight.progress = 0
+        flight.velocity = 0
+        layout()
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.orderFrontRegardless()
+        coverDimple(emptyState, .below, panel)
+    }
+
+    private var emptyState: DockIcon.State { controller.isSessionRunning ? .stop : .out }
+
+    private func coverDimple(_ state: DockIcon.State, _ order: NSWindow.OrderingMode, _ panel: NSPanel) {
+        guard let tile = anchor?.tile,
+              let art = DockIcon.art(state, side: DockGeometry.iconRect(inTile: tile).width, scale: panel.backingScaleFactor)
+        else { return cover.hide() }
+        cover.show(art, tile: tile, order, panel)
+        coverUntil = CACurrentMediaTime() + DockCover.hold
+        startDisplayLink()
     }
 
     /// Keeps the cursor's home (the orb's centre, in global CG points) current. While it rests in the
@@ -452,7 +478,7 @@ public final class ComposerPanelController: NSObject {
     private func fold(to point: CGPoint?, stopSession: Bool) {
         guard let panel, panel.isVisible else { return }
         if let point { dockPoint = point; dockPointAt = Date() }
-        if displayLink == nil, flight.progress == 1 { openOrigin = panel.frame.origin }
+        if !flying, flight.progress == 1 { openOrigin = panel.frame.origin }
         prepareFlight()
         isOpen = false
         ConfirmPill.composerShowsCard = false
@@ -463,6 +489,8 @@ public final class ComposerPanelController: NSObject {
             Self.parkCursor(controller)
         }
         panel.allowKeyFocus = false
+        // A click meant for the Dock goes to the Dock, not to the orb landing in it.
+        panel.ignoresMouseEvents = true
         // Crisp landing straight into the Dock dimple without a slow crawl at the end.
         animate(to: 0)
     }
@@ -488,19 +516,38 @@ public final class ComposerPanelController: NSObject {
     }
 
     private func prepareFlight() {
-        // Preserve the same path through a reversal. A new flight samples the live Dock once.
-        guard displayLink == nil else { return }
-        anchor = resolvedDock()
+        // Preserve the same path through a reversal. Reduce Motion fades in place instead of flying.
+        guard !flying else { return }
+        anchor = reduceMotion ? nil : resolvedDock()
         flight.inPlace = anchor == nil
-        flight.startScale = anchor?.tile.map { DockGeometry.orbStartScale(forTile: $0, orbSize: Self.orbSize) } ?? 1
+        if anchor?.tile != nil { DockTileLocator.startFollowing() }
+        matchTile()
+    }
+
+    /// The flying orb takes the tile's current size, whatever the Dock is doing to it.
+    private func matchTile() {
+        let icon = anchor?.tile.map { DockGeometry.iconRect(inTile: $0) }
+        let art = icon.flatMap { DockIcon.orb(side: $0.width, scale: panel?.backingScaleFactor ?? 2) }
+        if flight.icon != art { flight.icon = art }
+        let scale = anchor?.tile.map { DockGeometry.orbStartScale(forTile: $0, orbSize: Self.orbSize) } ?? 1
+        if flight.startScale != scale { flight.startScale = scale }
+    }
+
+    private func followTile() {
+        guard anchor?.tile != nil, let tile = DockTileLocator.followed, tile != anchor?.tile else { return }
+        anchor?.tile = tile
+        anchor?.point = DockGeometry.orbCenter(inTile: tile, scale: panel?.backingScaleFactor ?? 2)
+        matchTile()
     }
 
     private func animate(to value: CGFloat) {
         target = value
         motion = DockFlight(from: flight.progress, to: value, velocity: flight.velocity)
         flightStart = CACurrentMediaTime()
-        if reduceMotion || motion.duration == 0 { finishFlight() }
-        else { startDisplayLink() }
+        flying = true
+        if motion.duration > 0 { return startDisplayLink() }
+        finishFlight()
+        if displayLink == nil { DockTileLocator.stopFollowing() }
     }
 
     private func startDisplayLink() {
@@ -513,7 +560,16 @@ public final class ComposerPanelController: NSObject {
     }
 
     @objc private func step(_ link: CADisplayLink) {
+        followTile()
+        if cover.isUp {
+            if CACurrentMediaTime() > coverUntil { cover.hide() }
+            else if let tile = anchor?.tile { cover.follow(tile, scale: panel?.backingScaleFactor ?? 2) }
+        }
         if dragging { layout(); return }
+        guard flying else {
+            if !cover.isUp { stopDisplayLink() }
+            return
+        }
         let elapsed = link.targetTimestamp - flightStart
         guard elapsed < motion.duration else { finishFlight(); return }
         let sample = motion.sample(at: elapsed)
@@ -526,25 +582,31 @@ public final class ComposerPanelController: NSObject {
         flight.progress = target
         flight.velocity = 0
         layout()
-        displayLink?.invalidate()
-        displayLink = nil
-        if target == 0 {
-            // Swap the Dock icon back to .home FIRST while the solid orb still covers the dimple,
-            // allow one 60 Hz refresh for the Dock to repaint underneath.
+        flying = false
+        if target == 0, let panel {
+            // The landed orb and the full icon are the same pixels. The icon's own dimple goes over the orb, the
+            // composer leaves behind it, and the cover waits out the Dock.
+            coverDimple(.home, .above, panel)
             DockIcon.set(.home)
             let token = closeOrderOutToken &+ 1
             closeOrderOutToken = token
-            if reduceMotion || flight.inPlace {
-                panel?.orderOut(nil)
+            if flight.inPlace {
+                panel.orderOut(nil)
                 CursorHome.shared.orbVisible = false
             } else {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { [weak self] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0 / 60) { [weak self] in
                     guard let self, self.closeOrderOutToken == token, !self.isOpen, self.target == 0 else { return }
                     self.panel?.orderOut(nil)
                     CursorHome.shared.orbVisible = false
                 }
             }
         }
+    }
+
+    private func stopDisplayLink() {
+        displayLink?.invalidate()
+        displayLink = nil
+        DockTileLocator.stopFollowing()
     }
 
     // MARK: Flight path
@@ -556,7 +618,7 @@ public final class ComposerPanelController: NSObject {
         let screens = NSScreen.screens.map { (frame: $0.frame, visible: $0.visibleFrame) }
         if let tile = DockTileLocator.tileFrame(fresh: true) {
             let edge = DockGeometry.edge(ofTile: tile, screens: screens.map(\.frame))
-            return (DockGeometry.orbCenter(inTile: tile), edge, tile)
+            return (DockGeometry.orbCenter(inTile: tile, scale: panel?.backingScaleFactor ?? 2), edge, tile)
         }
         if let dockPoint, Date().timeIntervalSince(dockPointAt) < 1.5 {
             let edge = DockGeometry.edgePoint(screens: screens, orientation: DockGeometry.orientationSetting(), pointer: dockPoint).edge
@@ -570,18 +632,15 @@ public final class ComposerPanelController: NSObject {
         guard let panel else { return }
         let p = flight.progress
         let end = CGPoint(x: openOrigin.x + size.width / 2, y: openOrigin.y + size.height - Self.orbCenterFromTop)
-        guard let dock = anchor else {
+        guard let dock = anchor, p != 1 else {
             panel.setFrameOrigin(openOrigin)
+            if flight.nudge != .zero { flight.nudge = .zero }
             return
         }
-        let start = dock.point
-        let control = DockGeometry.control(from: start, to: end, edge: dock.edge)
-        let u = 1 - p
-        let center = CGPoint(
-            x: u * u * start.x + 2 * u * p * control.x + p * p * end.x,
-            y: u * u * start.y + 2 * u * p * control.y + p * p * end.y
-        )
-        panel.setFrameOrigin(CGPoint(x: center.x - size.width / 2, y: center.y - size.height + Self.orbCenterFromTop))
+        let center = DockGeometry.point(at: p, from: dock.point, to: end, edge: dock.edge)
+        let spot = DockGeometry.snapped(CGPoint(x: center.x - size.width / 2, y: center.y - size.height + Self.orbCenterFromTop))
+        panel.setFrameOrigin(spot.origin)
+        flight.nudge = spot.rest
     }
 
     // MARK: Dock tile click
@@ -589,7 +648,7 @@ public final class ComposerPanelController: NSObject {
     /// Home while the orb sits in the Dock; out once it leaves; a stop while it is out during a task.
     private var dockState: DockIcon.State {
         guard let panel, panel.isVisible, (isOpen || target > 0 || flight.progress > 0.001) else { return .home }
-        return controller.isSessionRunning ? .stop : .out
+        return emptyState
     }
 
     @objc private func handleReopen(_ event: NSAppleEventDescriptor, withReply reply: NSAppleEventDescriptor) {
@@ -645,15 +704,16 @@ public final class ComposerPanelController: NSObject {
             closeOrderOutToken &+= 1
             prepareFlight()
             flight.velocity = 0
-            if panel?.isVisible == false {
-                openOrigin = Self.openOrigin(on: Self.screenUnderPointer().visibleFrame, size: size)
-                flight.progress = 0
-                layout()
-                panel?.orderFrontRegardless()
+            if let panel, !panel.isVisible {
+                appear(panel)
                 DockIcon.set(.out)
+            } else if cover.isUp, let panel {
+                coverDimple(emptyState, .below, panel)
+                DockIcon.set(emptyState)
             }
-            if displayLink == nil, flight.progress == 1, let panel { openOrigin = panel.frame.origin }
+            if !flying, flight.progress == 1, let panel { openOrigin = panel.frame.origin }
             dragging = true
+            flying = true
             dragStartProgress = flight.progress
             dragDistance = 0
             lastScrollTime = event.timestamp
@@ -680,6 +740,7 @@ public final class ComposerPanelController: NSObject {
                 isOpen = true
                 CursorHome.shared.orbVisible = true
                 panel?.allowKeyFocus = true
+                panel?.ignoresMouseEvents = false
                 animate(to: 1)
             } else {
                 hide()

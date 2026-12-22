@@ -46,17 +46,27 @@ enum DockGeometry {
         }
     }
 
-    /// AX reports a padded tile. The shelf inset is symmetric around the icon,
-    /// including when magnified. The artwork centre is 2 px high in a 512 px asset.
-    static func orbCenter(inTile tile: CGRect) -> CGPoint {
-        CGPoint(x: tile.midX, y: tile.midY + min(tile.width, tile.height) * 2 / 512)
+    /// Where the Dock draws the icon in the tile AX reports: AX adds 2 pt at each side along the Dock and
+    /// 10 pt across it, magnified or not, and the Dock puts the icon's centre on a whole pixel, rounding up and
+    /// to the left. Measured on the Dock's own pixels at two sizes (DockFlightTests).
+    static func iconRect(inTile tile: CGRect, scale: CGFloat = 2) -> CGRect {
+        let side = max(1, min(tile.width, tile.height) - 4)
+        let centre = CGPoint(x: floor(tile.midX * scale) / scale, y: ceil(tile.midY * scale) / scale)
+        return CGRect(x: centre.x - side / 2, y: centre.y - side / 2, width: side, height: side)
+    }
+
+    /// How far the orb sits above the icon's centre, as a fraction of the icon (scripts/icons/make.py).
+    static let orbRise: CGFloat = 8 * 824 / (1024 * 1024)
+
+    static func orbCenter(inTile tile: CGRect, scale: CGFloat = 2) -> CGPoint {
+        let icon = iconRect(inTile: tile, scale: scale)
+        return CGPoint(x: icon.midX, y: icon.midY + icon.width * orbRise)
     }
 
     /// Scale factor that makes the Metal orb's visible glass sphere match the Dock icon's orb diameter 1:1.
     /// Accounts for the non-square AX tile and the 1.06 shader margin inside `OrbMetal.swift`.
     static func orbStartScale(forTile tile: CGRect, orbSize: CGFloat) -> CGFloat {
-        let side = min(tile.width, tile.height)
-        return (side * EmptyDockIconArt.orbFraction * 1.06) / max(1, orbSize)
+        return (iconRect(inTile: tile).width * EmptyDockIconArt.orbFraction * 1.06) / max(1, orbSize)
     }
 
     /// The bend of the flight: out of the Dock's edge first, then across.
@@ -66,6 +76,20 @@ enum DockGeometry {
         case .bottom: return CGPoint(x: start.x + (end.x - start.x) * 0.3, y: start.y + (end.y - start.y) * 0.6)
         case .left, .right: return CGPoint(x: start.x + (end.x - start.x) * 0.6, y: start.y + (end.y - start.y) * 0.3)
         }
+    }
+
+    /// The orb's centre along the bent path between the tile and its open spot.
+    static func point(at p: CGFloat, from start: CGPoint, to end: CGPoint, edge: Edge) -> CGPoint {
+        let bend = control(from: start, to: end, edge: edge), u = 1 - p
+        return CGPoint(x: u * u * start.x + 2 * u * p * bend.x + p * p * end.x,
+                       y: u * u * start.y + 2 * u * p * bend.y + p * p * end.y)
+    }
+
+    /// The panel's origin in whole points, and what is left over: windows sit on whole points, the Dock's
+    /// icon doesn't, so the content makes up the difference.
+    static func snapped(_ origin: CGPoint) -> (origin: CGPoint, rest: CGSize) {
+        let whole = CGPoint(x: origin.x.rounded(), y: origin.y.rounded())
+        return (whole, CGSize(width: origin.x - whole.x, height: whole.y - origin.y))
     }
 
     private static func distance(_ p: CGPoint, _ r: CGRect) -> CGFloat {
@@ -92,10 +116,7 @@ enum DockTileLocator {
         // Reuse the element, never its stale coordinates on a new flight. Reacquire
         // if the Dock restarted or this item was removed since the last click.
         func readFrame(_ item: AXUIElement) -> CGRect? {
-            guard let position = point(item, kAXPositionAttribute), let size = sizeValue(item),
-                  size.width > 0, size.height > 0, let primary = NSScreen.screens.first else { return nil }
-            let frame = CGRect(x: position.x, y: primary.frame.maxY - position.y - size.height,
-                               width: size.width, height: size.height)
+            guard let top = NSScreen.screens.first?.frame.maxY, let frame = frame(of: item, top: top) else { return nil }
             cached = (frame, Date())
             lastGood = frame
             tileItem = item
@@ -114,6 +135,52 @@ enum DockTileLocator {
     }
     private static var lastGood: CGRect?
 
+    /// Keeps reading the tile's frame off the main thread while the orb flies or lands: the Dock magnifies,
+    /// slides away and shifts under it, and a slow answer must not cost a frame.
+    static func startFollowing() {
+        guard let item = tileItem, let top = NSScreen.screens.first?.frame.maxY else { return }
+        follower.start(item, top: top)
+    }
+
+    static func stopFollowing() { follower.stop() }
+    static var followed: CGRect? { follower.latest }
+    private static let follower = Follower()
+
+    private final class Follower: @unchecked Sendable {
+        private let lock = NSLock()
+        private var frame: CGRect?
+        private var run = 0
+        private var following = false
+
+        var latest: CGRect? { lock.withLock { following ? frame : nil } }
+
+        func start(_ item: AXUIElement, top: CGFloat) {
+            let mine: Int? = lock.withLock {
+                if following { return nil }
+                following = true
+                frame = nil
+                run += 1
+                return run
+            }
+            guard let mine else { return }
+            nonisolated(unsafe) let item = item
+            Thread.detachNewThread { [self] in
+                while lock.withLock({ following && run == mine }) {
+                    let now = DockTileLocator.frame(of: item, top: top)
+                    lock.withLock { if run == mine, let now { frame = now } }
+                    usleep(4_000)
+                }
+            }
+        }
+
+        func stop() { lock.withLock { following = false } }
+    }
+
+    nonisolated private static func frame(of item: AXUIElement, top: CGFloat) -> CGRect? {
+        guard let position = point(item, kAXPositionAttribute), let size = sizeValue(item), size.width > 0, size.height > 0 else { return nil }
+        return CGRect(x: position.x, y: top - position.y - size.height, width: size.width, height: size.height)
+    }
+
     private static func children(of element: AXUIElement) -> [AXUIElement] {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value) == .success else { return [] }
@@ -126,7 +193,7 @@ enum DockTileLocator {
         return value as? String
     }
 
-    private static func point(_ element: AXUIElement, _ attribute: String) -> CGPoint? {
+    nonisolated private static func point(_ element: AXUIElement, _ attribute: String) -> CGPoint? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
               let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
@@ -134,7 +201,7 @@ enum DockTileLocator {
         return AXValueGetValue(value as! AXValue, .cgPoint, &p) ? p : nil
     }
 
-    private static func sizeValue(_ element: AXUIElement) -> CGSize? {
+    nonisolated private static func sizeValue(_ element: AXUIElement) -> CGSize? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &value) == .success,
               let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }

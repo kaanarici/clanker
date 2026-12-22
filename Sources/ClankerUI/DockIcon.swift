@@ -99,15 +99,81 @@ enum DockIcon {
 
     private static var current: (state: State, style: String)?
     private static var cache: [String: NSImage] = [:]
+    /// Where the rendered states are, and the style to use instead of the person's (tests and the flight reel).
+    static var folder = Bundle.main.resourceURL?.appendingPathComponent("DockStates") {
+        didSet { if folder != oldValue { cache = [:]; scaled = [:] } }
+    }
+    static var forcedStyle: String?
 
     private static func image(_ state: State, _ style: String) -> NSImage? {
         let key = "\(state.rawValue)-\(style)"
         if let hit = cache[key] { return hit }
-        let made = [key, "\(state.rawValue)-Default"].lazy
-            .compactMap { Bundle.main.url(forResource: $0, withExtension: "png", subdirectory: "DockStates") }
-            .compactMap(NSImage.init(contentsOf:)).first ?? fallback(state)
+        let made = [key, "\(state.rawValue)-Default"]
+            .lazy.compactMap { folder?.appendingPathComponent($0 + ".png") }.compactMap(NSImage.init(contentsOf:)).first ?? fallback(state)
         cache[key] = made
         return made
+    }
+
+    private static var style: String {
+        forcedStyle ?? IconStyle.current(darkMode: NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+    }
+
+    private static var scaled: [String: CGImage] = [:]
+
+    /// A state's picture at the tile's exact pixel size, scaled as finely as the Dock scales it.
+    static func art(_ state: State, side: CGFloat, scale: CGFloat) -> TileArt? {
+        art(state.rawValue, side, scale) { px, style in
+            image(state, style)?.cgImage(forProposedRect: nil, context: nil, hints: nil).flatMap { bitmap(px, drawing: $0)?.makeImage() }
+        }
+    }
+
+    /// The orb cut out of the full icon at that same size: laid over the empty tile it gives the full one back.
+    static func orb(side: CGFloat, scale: CGFloat) -> TileArt? {
+        guard folder.map({ FileManager.default.fileExists(atPath: $0.appendingPathComponent("home-Default.png").path) }) == true,
+              let home = art(.home, side: side, scale: scale), let out = art(.out, side: side, scale: scale) else { return nil }
+        return art("orb", side, scale) { px, _ in cutOut(home: home.image, out: out.image, px: px) }
+    }
+
+    private static func art(_ name: String, _ side: CGFloat, _ scale: CGFloat, make: (Int, String) -> CGImage?) -> TileArt? {
+        let px = Int((side * scale).rounded()), style = style, key = "\(name)-\(style)-\(px)"
+        if let hit = scaled[key] { return TileArt(image: hit, side: side) }
+        guard px > 0, let made = make(px, style) else { return nil }
+        // A magnifying Dock passes through many sizes; only the last few matter.
+        if scaled.count > 24 { scaled.removeAll() }
+        scaled[key] = made
+        return TileArt(image: made, side: side)
+    }
+
+    private static func bitmap(_ px: Int, drawing image: CGImage? = nil) -> CGContext? {
+        let ctx = CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: px * 4,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        ctx?.interpolationQuality = .high
+        if let image { ctx?.draw(image, in: CGRect(x: 0, y: 0, width: px, height: px)) }
+        return ctx
+    }
+
+    /// Opaque across the sphere, so no glyph shows through it; around it, the least paint that turns the empty
+    /// tile into the full one, which is the orb's shadow.
+    static func cutOut(home: CGImage, out: CGImage, px: Int) -> CGImage? {
+        guard let a = bitmap(px, drawing: home), let b = bitmap(px, drawing: out), let made = bitmap(px),
+              let full = a.data?.assumingMemoryBound(to: UInt8.self), let empty = b.data?.assumingMemoryBound(to: UInt8.self),
+              let to = made.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        let size = Double(px), radius = size * EmptyDockIconArt.orbFraction / 2, rise = size * DockGeometry.orbRise
+        for y in 0..<px {
+            for x in 0..<px {
+                let i = (y * px + x) * 4
+                let d = hypot(Double(x) + 0.5 - size / 2, Double(y) + 0.5 - size / 2 + rise)
+                var alpha = min(1, max(0, radius - d + 0.5))
+                for c in i..<i + 3 {
+                    let want = Double(full[c]), have = Double(empty[c])
+                    if want > have { alpha = max(alpha, (want - have) / (255 - have)) } else if want < have { alpha = max(alpha, (have - want) / have) }
+                }
+                alpha = (alpha * 255).rounded(.up) / 255
+                for c in i..<i + 3 { to[c] = UInt8(min(255, max(0, (Double(full[c]) - (1 - alpha) * Double(empty[c])).rounded()))) }
+                to[i + 3] = UInt8(alpha * 255)
+            }
+        }
+        return made.makeImage()
     }
 
     private static func fallback(_ state: State) -> NSImage? {
@@ -123,8 +189,7 @@ enum DockIcon {
     /// Dock, so a crossfade of many frames only made the tile lag behind the orb.
     static func set(_ state: State) {
         guard NSApp != nil else { return }   // no app (tests)
-        let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let style = IconStyle.current(darkMode: dark)
+        let style = style
         guard current?.state != state || current?.style != style, let target = image(state, style) else { return }
         current = (state, style)
         NSApp.applicationIconImage = target

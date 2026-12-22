@@ -94,11 +94,9 @@ public struct ComposerDockView: View {
     private var still: Bool { controller.effectiveReduceMotion }
     /// The orb is on screen only while the mic is on.
     private var showsOrb: Bool { VoiceOrb.shows(controller.voiceState) }
-    private var orbWeight: CGFloat { VoiceOrb.weight(voice: showsOrb, progress: flight.progress, inPlace: flight.inPlace) }
+    private var orbWeight: CGFloat { showsOrb ? 1 : 0 }
     /// The orb grows in with the mic and melts away after it; with Reduce Motion it only fades.
     private var orbMotion: Animation { still ? .easeOut(duration: 0.18) : .spring(response: 0.42, dampingFraction: 0.82) }
-    /// Typed, the orb leaves the Dock and is gone before the bar comes into view; with voice it stays.
-    private var orbShown: CGFloat { VoiceOrb.handover(orbWeight, orb: showsOrb) }
     /// How long the orb waits for the bar to clear its spot when the mic comes on.
     private static let orbWait = 0.16
     /// The bar slides out from under the orb's spot quickly; moving back it waits for the orb to melt.
@@ -148,17 +146,16 @@ public struct ComposerDockView: View {
                 // The bar clears the orb's spot before the orb grows in, and waits for it to melt before
                 // moving back, so the two are never drawn on top of each other.
                 .animation(barShift, value: showsOrb)
-                // The orb is the voice. Typing, it only carries the composer out of the Dock and melts into
-                // the bar as it lands (its light goes first, so no blur lingers over the words); it stays
-                // mounted so it can grow back in when the mic comes on.
+                // The orb is the voice. Typed, it stays mounted, unseen, so it can grow in when the mic comes on.
                 morphingShell
-                    .modifier(Emerge(scale: still ? 1 : 0.6 + 0.4 * orbWeight, blur: still ? 0 : 6 * (1 - orbShown),
-                                     offsetY: 0, anchor: .center, opacity: Double(orbShown * orbShown)))
+                    .modifier(Emerge(scale: still ? 1 : 0.6 + 0.4 * orbWeight, blur: still ? 0 : 6 * (1 - orbWeight),
+                                     offsetY: 0, anchor: .center, opacity: Double(orbWeight)))
                     // Leaving, it is gone before the bar's words slide under it, so no blur crosses them.
                     .animation(showsOrb ? orbMotion.delay(Self.orbWait) : .easeOut(duration: still ? 0.18 : 0.1), value: showsOrb)
                     .allowsHitTesting(orbWeight > 0.5)
                     .accessibilityHidden(orbWeight < 0.5)
                     .scaleEffect(orbFlightScale, anchor: .center)
+                    .opacity(flight.inPlace ? 1 : Double(OrbFlight.live(flight.progress)))
                 // Helpers rest on the orb's shoulders, or beside the bar's ends when typing. An overlay on the
                 // orb's spot, so neither the orb nor the bar ever shifts for them.
                 Color.clear
@@ -215,6 +212,8 @@ public struct ComposerDockView: View {
 
             Spacer(minLength: 0)
         }
+        .offset(flight.nudge)
+        .overlay(alignment: .top) { flightPicture }
         .padding(.top, 18)
         .padding(.horizontal, 14)
         .frame(width: ComposerPanelController.panelSize.width)
@@ -298,7 +297,7 @@ public struct ComposerDockView: View {
     }
 
     private var orbFlightScale: CGFloat {
-        if flight.inPlace { return 0.9 + 0.1 * min(1, max(0, flight.progress)) }
+        if flight.inPlace { return still ? 1 : 0.9 + 0.1 * min(1, max(0, flight.progress)) }
         return Self.orbScale(progress: flight.progress, startScale: flight.startScale)
     }
 
@@ -306,12 +305,22 @@ public struct ComposerDockView: View {
         return (1 + (s0 - 1) * tileWeight(p)) * (1 + min(0.06, max(0, p - 1)))
     }
 
-    /// 0 for most of the flight, then eases to 1 while the orb is still slowing into its spot, so the
-    /// pill or field grows out from under it as it arrives rather than after.
-    private var pillArrival: CGFloat { VoiceOrb.arrival(flight.progress) }
-    /// Typed, the bar arrives only once the orb from the Dock has gone; under the orb it grows out as before.
-    private var barArrival: CGFloat { showsOrb ? pillArrival : VoiceOrb.handover(pillArrival, orb: false) }
+    /// With voice the bar or pill grows out from under the orb as it arrives; typed, it takes the orb's place.
+    private var barArrival: CGFloat {
+        flight.inPlace ? 1 : showsOrb ? VoiceOrb.arrival(flight.progress) : OrbFlight.bar(flight.progress)
+    }
 
+    /// The tile's own picture of the orb.
+    @ViewBuilder private var flightPicture: some View {
+        let shown = OrbFlight.picture(flight.progress, typed: !showsOrb)
+        if !flight.inPlace, shown > 0, let icon = flight.icon {
+            TilePicture(art: icon, scale: OrbFlight.sphere * orbFlightScale / (icon.side * EmptyDockIconArt.orbFraction), nudge: flight.nudge)
+                .opacity(Double(shown))
+                .frame(width: ComposerPanelController.orbSize, height: ComposerPanelController.orbSize)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
 
     /// The focus ring: shown only while the field really has the keyboard.
     private var menuAnchor: some View {
@@ -505,7 +514,7 @@ public struct ComposerDockView: View {
         .overlay {
             // The Dock artwork uses a larger mark (54 px vs 42 px on a 120 px sphere).
             ResidentCursorMark(orbSize: ComposerPanelController.orbSize, animated: !isStaticSnapshot && !controller.effectiveReduceMotion)
-                .scaleEffect(flight.inPlace ? 1 : 1 + (54.0 / 42 - 1) * Self.tileWeight(flight.progress))
+                .scaleEffect(flight.inPlace ? 1 : 1 + (54.0 / 42 - 1) * OrbFlight.picture(flight.progress, typed: false))
         }
         .keyframeAnimator(initialValue: 1.0, trigger: cursorHome.isHome) { [still = controller.effectiveReduceMotion] orb, scale in
             orb.scaleEffect(still ? 1 : scale)

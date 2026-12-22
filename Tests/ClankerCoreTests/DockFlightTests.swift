@@ -5,12 +5,36 @@ import ClankerCore
 
 final class DockFlightTests: XCTestCase {
 
+    /// Two tiles read from a magnifying Dock, with the icon found in the Dock's own pixels: its side by fitting
+    /// the artwork to them, its centre to a whole pixel. The orb must land on the icon, not on the padded tile.
+    func testTheIconIsWhereTheDockDrewIt() {
+        let top: CGFloat = 1169
+        for (tile, side, centre) in [
+            (CGRect(x: 1223.4144, y: 1061.2594, width: 86.7406, height: 102.7406), 82.77, CGPoint(x: 1266.5, y: 1112.5)),
+            (CGRect(x: 1293.3569, y: 1059.3937, width: 88.6063, height: 104.6063), 84.73, CGPoint(x: 1337.5, y: 1111.5)),
+        ] {
+            let icon = DockGeometry.iconRect(inTile: CGRect(x: tile.minX, y: top - tile.maxY, width: tile.width, height: tile.height))
+            XCTAssertEqual(icon.width, side, accuracy: 0.15)
+            XCTAssertEqual(icon.midX, centre.x, accuracy: 0.001)
+            XCTAssertEqual(top - icon.midY, centre.y, accuracy: 0.001)
+        }
+    }
+
     func testSideTilesOnOffsetDisplaysKeepTheirHorizontalCenter() {
         for origin in [CGPoint(x: -1920, y: 200), CGPoint(x: 3200, y: -800)] {
-            let tile = CGRect(origin: origin, size: CGSize(width: 80, height: 64))
-            let center = DockGeometry.orbCenter(inTile: tile)
-            XCTAssertEqual(center.x, origin.x + 40)
-            XCTAssertEqual(center.y, origin.y + 32.25)
+            let icon = DockGeometry.iconRect(inTile: CGRect(origin: origin, size: CGSize(width: 80, height: 64)))
+            XCTAssertEqual(icon, CGRect(x: origin.x + 10, y: origin.y + 2, width: 60, height: 60))
+        }
+    }
+
+    /// The window sits on whole points and the content makes up the rest, so the orb is where the path says.
+    func testSnappingLosesNothing() {
+        for at in [CGPoint(x: 865.3, y: -511.72), CGPoint(x: -1200.5, y: 88.01)] {
+            let s = DockGeometry.snapped(at)
+            XCTAssertEqual(s.origin.x + s.rest.width, at.x, accuracy: 1e-9)
+            XCTAssertEqual(s.origin.y - s.rest.height, at.y, accuracy: 1e-9)
+            XCTAssertEqual(s.origin.x, s.origin.x.rounded())
+            XCTAssertLessThanOrEqual(max(abs(s.rest.width), abs(s.rest.height)), 0.5)
         }
     }
 
@@ -48,9 +72,49 @@ final class DockFlightTests: XCTestCase {
     }
 }
 
+/// Landing must not show: in every icon style, at Dock sizes from smallest to fully magnified.
+@MainActor
+final class DockLandingTests: XCTestCase {
+    private static let states = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("../../Resources/DockStates").standardizedFileURL
+    private static let styles = ["Default", "Dark", "ClearLight", "ClearDark"]
+        + ["Light", "Dark"].flatMap { t in (0..<8).map { "Tinted\(t)-\($0)" } }
+
+    override func setUp() async throws { DockIcon.folder = Self.states }
+    override func tearDown() async throws { DockIcon.forcedStyle = nil }
+
+    private func pixels(_ layers: [CGImage]) -> [UInt8] {
+        let px = layers[0].width
+        let ctx = CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: px * 4,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        for l in layers { ctx.draw(l, in: CGRect(x: 0, y: 0, width: px, height: px)) }
+        return Array(UnsafeRawBufferPointer(start: ctx.data, count: px * px * 4))
+    }
+
+    private func worst(_ a: [UInt8], _ b: [UInt8]) -> Int {
+        var worst = 0
+        for i in a.indices where a[i] != b[i] { worst = max(worst, abs(Int(a[i]) - Int(b[i]))) }
+        return worst
+    }
+
+    func testTheOrbOverTheEmptyTileIsTheFullTile() throws {
+        for style in Self.styles {
+            DockIcon.forcedStyle = style
+            for side: CGFloat in [16, 48, 80.48] {
+                let orb = try XCTUnwrap(DockIcon.orb(side: side, scale: 2)).image
+                let home = pixels([try XCTUnwrap(DockIcon.art(.home, side: side, scale: 2)).image])
+                for state in [DockIcon.State.out, .stop] {
+                    let empty = try XCTUnwrap(DockIcon.art(state, side: side, scale: 2)).image
+                    XCTAssertLessThanOrEqual(worst(pixels([empty, orb]), home), state == .out ? 1 : 2, "\(style) \(state) at \(side)")
+                }
+            }
+        }
+    }
+}
+
 /// The rendered icons (scripts/icons/make.py): one tile and one dimple in every state and style.
 final class DockStateTests: XCTestCase {
-    private static let size = 512
+    private static let size = 256
     private static let styles = ["Default", "Dark", "ClearLight", "ClearDark"]
         + ["Light", "Dark"].flatMap { t in (0..<8).map { "Tinted\(t)-\($0)" } }
 
@@ -70,7 +134,7 @@ final class DockStateTests: XCTestCase {
             for state in ["out", "stop"] {
                 let other = try pixels("\(state)-\(style)")
                 let outside = home.indices.filter { i in
-                    home[i] != other[i] && hypot(Double(i / 4 % Self.size) - 255.5, Double(i / 4 / Self.size) - 255.5) > 168
+                    home[i] != other[i] && hypot(Double(i / 4 % Self.size) - 127.5, Double(i / 4 / Self.size) - 127.5) > 84
                 }
                 XCTAssertTrue(outside.isEmpty, "\(style) \(state): \(outside.count) differ")
             }
@@ -81,10 +145,10 @@ final class DockStateTests: XCTestCase {
     func testTheDimpleIsWhole() throws {
         let p = try pixels("out-Default")
         func light(_ degrees: Double, _ reach: Double) -> Double {
-            let a = degrees * .pi / 180, i = (Int(253 + sin(a) * reach) * Self.size + Int(256 + cos(a) * reach)) * 4
+            let a = degrees * .pi / 180, i = (Int(126.5 + sin(a) * reach) * Self.size + Int(128 + cos(a) * reach)) * 4
             return Double(Int(p[i]) + Int(p[i + 1]) + Int(p[i + 2])) / 765
         }
-        let floor = light(45, 80), wall = stride(from: 0.0, to: 360, by: 15).map { light($0, 151) }
+        let floor = light(45, 40), wall = stride(from: 0.0, to: 360, by: 15).map { light($0, 75.5) }
         for w in wall { XCTAssertLessThan(w, floor - 0.04, "the wall is shaded here too") }
         XCTAssertLessThan(wall.max()! - wall.min()!, 0.16, "no side much darker than another")
         XCTAssertGreaterThan(wall.min()!, 0.6, "soft, not dark")

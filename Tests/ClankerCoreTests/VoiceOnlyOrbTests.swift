@@ -4,33 +4,22 @@ import ClankerCore
 @testable import ClankerUI
 
 /// The orb is the voice: it is on screen only while the mic is on. Typing, the bar and the work pill
-/// stand on their own in the orb's spot; the orb only carries the composer out of the Dock tile.
+/// stand on their own in the orb's spot; the orb from the Dock tile carries the composer.
 final class VoiceOnlyOrbTests: XCTestCase {
     func testTheOrbShowsOnlyWhileTheMicIsOn() {
         for voice: VoiceState in [.starting, .listening, .muted] { XCTAssertTrue(VoiceOrb.shows(voice), "\(voice)") }
         for voice: VoiceState in [.off, .paused, .unavailable] { XCTAssertFalse(VoiceOrb.shows(voice), "\(voice)") }
     }
 
-    /// Typing: the orb leaves the Dock tile (whose artwork is the orb), melts into the bar as it lands
-    /// and is gone at rest. Without a Dock position the bar fades in place with no orb at all.
-    func testTypedFlightCarriesTheOrbOutOfTheDockAndRestsWithout() {
-        XCTAssertEqual(VoiceOrb.weight(voice: false, progress: 0, inPlace: false), 1)
-        XCTAssertEqual(VoiceOrb.weight(voice: false, progress: 0.5, inPlace: false), 1)
-        XCTAssertEqual(VoiceOrb.weight(voice: false, progress: 1, inPlace: false), 0)
-        XCTAssertEqual(VoiceOrb.weight(voice: false, progress: 1.04, inPlace: false), 0, "overshoot never brings it back")
-        for p in stride(from: 0.0, through: 1.0, by: 0.05) {
-            XCTAssertEqual(VoiceOrb.weight(voice: false, progress: p, inPlace: true), 0)
-            XCTAssertEqual(VoiceOrb.weight(voice: true, progress: p, inPlace: false), 1)
-            XCTAssertEqual(VoiceOrb.weight(voice: true, progress: p, inPlace: true), 1)
+    /// At the Dock there is only the tile's own picture; with voice the live orb is all there before it goes.
+    func testOnlyTheTilesPictureTouchesTheDock() {
+        for typed in [false, true] { XCTAssertEqual(OrbFlight.picture(0, typed: typed), 1) }
+        XCTAssertEqual([OrbFlight.live(0), OrbFlight.bar(0)], [0, 0])
+        for p in stride(from: 0.0, through: 1.0, by: 0.01) where OrbFlight.picture(p, typed: false) < 1 {
+            XCTAssertEqual(OrbFlight.live(p), 1, "both thin at \(p)")
         }
-        // The orb and the bar hand over on the same beat: as one grows the other melts, never a frame of neither.
-        var previous: CGFloat = 1
-        for p in stride(from: 0.0, through: 1.0, by: 0.01) {
-            let w = VoiceOrb.weight(voice: false, progress: p, inPlace: false)
-            XCTAssertLessThanOrEqual(w, previous)
-            XCTAssertEqual(w + VoiceOrb.arrival(p), 1, accuracy: 1e-9)
-            previous = w
-        }
+        XCTAssertEqual(OrbFlight.picture(1, typed: true), 0)
+        XCTAssertEqual(OrbFlight.bar(1), 1)
     }
 
     /// Without the orb the bar and the work pill sit centred on the orb's spot, so the Dock flight,

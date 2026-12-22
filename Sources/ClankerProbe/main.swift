@@ -141,7 +141,7 @@ if let idx = args.firstIndex(of: "--motion"), idx + 2 < args.count {
     }
 }
 
-if let idx = args.firstIndex(where: { ["--design-shots", "--setup-shots", "--glass-shots", "--editor-shots", "--composer-shots"].contains($0) }) {
+if let idx = args.firstIndex(where: { ["--design-shots", "--setup-shots", "--glass-shots", "--editor-shots", "--composer-shots", "--flight-reel", "--landing-shots"].contains($0) }) {
     let flag = args[idx]
     let outPath = (idx + 1 < args.count) ? args[idx + 1] : FileManager.default.currentDirectoryPath + "/design_shots"
     MainActor.assumeIsolated {
@@ -156,6 +156,8 @@ if let idx = args.firstIndex(where: { ["--design-shots", "--setup-shots", "--gla
                 case "--editor-shots": try await LiveDesignShots.generateExpandedComposer(in: dir)
                 case "--composer-shots": try await LiveDesignShots.generateComposerShots(in: dir) + LiveDesignShots.generatePillStates(in: dir)
                     + LiveDesignShots.generateVoiceOrbShots(in: dir)
+                case "--flight-reel": try await FlightReel.record(in: dir)
+                case "--landing-shots": try await FlightReel.landings(in: dir)
                 default: try await LiveDesignShots.generate(in: dir)
                 }
                 for url in urls {
@@ -179,6 +181,8 @@ clanker-probe: developer checks for Clanker (not part of the app)
   --composer-shots <dir>                                  Just the composer and pill states (CLANKER_SHOT_BACKDROP=<image> for a photo behind, CLANKER_SHOT_ONLY=<text> for matching names)
   --hear <24 kHz wav> ... | --hear --rewrite <words> ...   Live: how recordings are heard through the real microphone path, or how the pill rewords speech
   --setup-shots <dir>                                     Just onboarding, the key window and permissions, every state, light and dark
+  --flight-reel <dir>                                     The Dock flight stepped at 120 Hz: open, close, reversal, Reduce Motion; typed and voice (run from the repository)
+  --landing-shots <dir>                                   The last flying frame against the tile, every icon style and size, with a late Dock (run from the repository)
   --motion <pill|typing|wave|orb|labeldrag> <dir>         Scripted moments as movies: the pill, typing, the cursor's wave and orb landing, a dragged label
   --editor-shots <dir>                                    The expanded editor empty, long Markdown and @ list, light and dark
   --glass-shots <dir>                                     Frost, labels, confirm, helpers and widgets over real windows, light and dark
