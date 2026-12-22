@@ -10,6 +10,8 @@ struct MetalOrbView: NSViewRepresentable {
     var isListening: Bool
     var reduceMotion: Bool
     var isVisible: Bool = true
+    /// Only the colour, thinning out towards the edge, for an orb whose body is system glass.
+    var colourOnly = false
 
     func makeCoordinator() -> OrbRenderer? { OrbRenderer.make() }
 
@@ -27,6 +29,7 @@ struct MetalOrbView: NSViewRepresentable {
 
     func updateNSView(_ view: MTKView, context: Context) {
         context.coordinator?.voiceTarget = voiceLevel
+        context.coordinator?.colourOnly = colourOnly
         context.coordinator?.listenTarget = isListening ? 1 : 0
         context.coordinator?.reduceMotion = reduceMotion
         let targetFPS = (isListening || voiceLevel > 0.12) ? 60 : 15
@@ -65,6 +68,7 @@ final class OrbRenderer: NSObject, MTKViewDelegate {
     var voiceTarget: Float = 0
     var listenTarget: Float = 0
     var reduceMotion = false
+    var colourOnly = false
 
     private var speech: Float = 0
     private var listen: Float = 0
@@ -111,7 +115,7 @@ final class OrbRenderer: NSObject, MTKViewDelegate {
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
               let buffer = queue.makeCommandBuffer(),
               let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
-        var uniforms = SIMD4<Float>(phase, speech, listen, 0)
+        var uniforms = SIMD4<Float>(phase, speech, listen, colourOnly ? 1 : 0)
         encoder.setRenderPipelineState(pipeline)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
@@ -134,7 +138,7 @@ final class OrbRenderer: NSObject, MTKViewDelegate {
         return o;
     }
 
-    // u.x phase, u.y speech envelope, u.z listening blend
+    // u.x phase, u.y speech envelope, u.z listening blend, u.w colour only
     // Every core pixel hits the core's surface, refracts into it and looks through a soft glowing
     // blue volume; the outer shell reflects a soft sky by Fresnel.
     float3 rotY(float3 v, float a) { float c = cos(a), s = sin(a); return float3(c * v.x + s * v.z, v.y, -s * v.x + c * v.z); }
@@ -198,6 +202,25 @@ final class OrbRenderer: NSObject, MTKViewDelegate {
         body = mix(body, deepBlue * 0.75, saturate(deepAcc * 1.2));
         float density = saturate(1.5 * coreAcc + 1.1 * lightAcc + 0.9 * deepAcc) * saturate(thickness * 1.6);
         float volA = 0.30 + 0.62 * density;
+
+        if (u.w > 0.5) {
+            // Light held in clear glass: pale at the top, deep below, gone before the rim, so the glass's own
+            // edge keeps the wallpaper's colour. The last of it frosts white where it meets the glass.
+            float sink = smoothstep(-0.8, 0.75, po.y);
+            float3 c = mix(mix(iceBlue, midBlue, 0.30), mix(midBlue, deepBlue, 0.62), sink);
+            c = mix(c, iceBlue, saturate(lightAcc * (1.6 + 1.0 * speech)));
+            c = mix(c, deepBlue, saturate(deepAcc * 0.9));
+            float glow = exp(-pow((ro - 0.72) / 0.17, 2.0)) * smoothstep(0.1, 0.85, po.y);
+            c += glow * (0.55 + 0.35 * speech) * float3(0.30, 0.75, 0.85);
+            float fill = 1.0 - smoothstep(0.80, 1.0, ro);
+            float frosted = exp(-pow((ro - 0.91) / 0.06, 2.0));
+            c = mix(c, float3(1.0), 0.45 * frosted);
+            float al = saturate(fill * (0.80 + 0.14 * density) + 0.16 * frosted);
+            // The room's softbox on the ball, up and to the left, much softer than on hard glass.
+            float sheen = exp(-dot(po - float2(-0.36, -0.52), po - float2(-0.36, -0.52)) / 0.055) * 0.55;
+            c = mix(c, float3(1.0), sheen);
+            return half4(half3(saturate(c) * al * cover), half(al * cover));
+        }
 
         // Frosted core surface: a faint milky veil, brighter toward the top where the light scatters in.
         float3 R = reflect(I, N);

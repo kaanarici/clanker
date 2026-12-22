@@ -17,7 +17,7 @@ extension LiveDesignShots {
             view.previewHover = hover
             view.previewEditorOpen = editor
             return ZStack(alignment: .top) {
-                if light { lightWallpaper } else { wallpaper }
+                if let backdrop { Color.clear.overlay { Image(nsImage: backdrop).resizable().scaledToFill() } } else if light { lightWallpaper } else { wallpaper }
                 view.padding(.top, 30)
             }
             .environment(\.colorScheme, light ? .light : .dark)

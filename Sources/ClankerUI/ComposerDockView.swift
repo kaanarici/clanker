@@ -532,7 +532,7 @@ public struct ComposerDockView: View {
     }
 
     private var shellOrbLayer: some View {
-        LuminousVoiceOrbView(
+        var orb = LuminousVoiceOrbView(
             voiceLevel: mode == .listening ? max(controller.voiceLevel, 0.25) : 0.1,
             isListening: mode == .listening,
             phase: 0.8,
@@ -542,6 +542,9 @@ public struct ComposerDockView: View {
             // Hidden, the orb's light stops drawing.
             isVisible: (isStaticSnapshot || cursorHome.orbVisible) && orbWeight > 0
         )
+        // The orb is the same glass as the pill under it, holding our colour; only the colour is drawn.
+        orb.colourOnly = true
+        return orb
         // The agent cursor rests inside the orb; the orb swells a little as it leaves or lands.
         // The cursor rests on the orb like a sheet on glass, its shadow falling on the surface.
         .overlay {
