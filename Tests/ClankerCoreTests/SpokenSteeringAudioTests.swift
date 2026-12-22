@@ -9,15 +9,9 @@ import XCTest
 final class SpokenSteeringAudioTests: XCTestCase {
     private func samples(_ url: URL) throws -> [Float] {
         let file = try AVAudioFile(forReading: url)
-        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
         let input = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
         try file.read(into: input)
-        let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(Double(file.length) * 24_000 / file.processingFormat.sampleRate) + 1024)!
-        var fed = false
-        try XCTUnwrap(AVAudioConverter(from: file.processingFormat, to: format)).convert(to: out, error: nil) { _, status in
-            status.pointee = fed ? .endOfStream : .haveData; fed = true; return input
-        }
-        return Array(UnsafeBufferPointer(start: out.floatChannelData![0], count: Int(out.frameLength)))
+        return AudioVoicePipeline.convert(input, with: try XCTUnwrap(AVAudioConverter(from: file.processingFormat, to: AudioVoicePipeline.speechFormat)))
     }
     private func spoken(_ text: String, _ voice: String) throws -> [Float] {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("steer-\(UUID().uuidString).wav")
