@@ -71,6 +71,22 @@ enum PageProbe {
     }
 }
 
+/// What is where on the page, as of the last picture.
+private final class PageControls: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [ControlUnderPoint] = []
+    func set(_ list: [[String: Any]]) {
+        let read = list.compactMap { c -> ControlUnderPoint? in
+            guard let b = c["bounds"] as? [String: Double], let x = b["x"], let y = b["y"], let w = b["width"], let h = b["height"] else { return nil }
+            return ControlUnderPoint(role: c["role"] as? String ?? "", name: c["label"] as? String ?? "", frame: CGRect(x: x, y: y, width: w, height: h), isControl: true)
+        }
+        lock.withLock { all = read }
+    }
+    func at(_ p: CGPoint) -> ControlUnderPoint? {
+        lock.withLock { all.filter { $0.frame.contains(p) }.min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height } }
+    }
+}
+
 private final class Gaps: @unchecked Sendable {
     private let lock = NSLock()
     private var last = (name: "start", at: LiveClock.monotonicNanoseconds())
@@ -94,6 +110,7 @@ final class PageDesktop: NSObject, WKNavigationDelegate, ComputahNDJSONTransport
     private let url: URL
     private var loaded: CheckedContinuation<Bool, Never>?
     private(set) var actions = 0
+    private let controls = PageControls()
     var note: (String) -> Void = { _ in }
     nonisolated(unsafe) private var onLine: (@Sendable (Data) -> Void)?
 
@@ -128,11 +145,15 @@ final class PageDesktop: NSObject, WKNavigationDelegate, ComputahNDJSONTransport
             note("picture asked")
             let image = try await web.takeSnapshot(configuration: config)
             note("picture taken")
+            controls.set(await eval(Self.controlList) as? [[String: Any]] ?? [])
             guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
                   let jpeg = FrameChangeDetector.encodeJPEG(cgImage: cg, maxSide: 1280, quality: 0.8),
                   let out = CGImageSourceCreateWithData(jpeg as CFData, nil).flatMap({ CGImageSourceCreateImageAtIndex($0, 0, nil) })
             else { throw CancellationError() }
             return (jpeg, out.width, out.height, CGRect(origin: .zero, size: Self.size))
+        }
+        ctrl.controlAt = { [controls] _, p in
+            controls.at(p) ?? ControlUnderPoint(role: "AXGroup", name: "", frame: .zero, isControl: false)
         }
         ctrl.systemWindowAt = { Self.info.bounds.cgRect.contains($0) ? Self.info : nil }
         ctrl.systemFocusedPID = { 4242 }
@@ -174,7 +195,7 @@ final class PageDesktop: NSObject, WKNavigationDelegate, ComputahNDJSONTransport
             return ["snapshot_id": "snap-\(UUID().uuidString.prefix(6))", "lease_id": lease, "generation": 1, "window_id": 10, "title": "Harbor Admin",
                     "bounds": box, "scale_x": 1.0, "scale_y": 1.0, "root_kind": "window", "output_mode": "full", "tree_markdown": "",
                     "traversal_complete": true, "truncated": false, "total_nodes": 0, "shown_nodes": 0,
-                    "elements": await eval(Self.controls) ?? [], "elapsed_ms": 30]
+                    "elements": await eval(Self.controlList) ?? [], "elapsed_ms": 30]
         case "act":
             actions += 1
             let kind = p["kind"] as? [String: Any] ?? [:], target = kind["target"] as? [String: Any]
@@ -193,7 +214,7 @@ final class PageDesktop: NSObject, WKNavigationDelegate, ComputahNDJSONTransport
         }
     }
 
-    private static let controls = """
+    private static let controlList = """
     const role = e => e.type === 'checkbox' ? 'AXCheckBox' : e.tagName === 'INPUT' || e.tagName === 'TEXTAREA' ? 'AXTextField'
       : e.tagName === 'TR' ? 'AXRow' : e.tagName === 'A' ? 'AXLink' : 'AXButton';
     return [...document.querySelectorAll('button,input,textarea,a,tr.row,li,aside div,li>span,.pop div')].map((e, i) => { const r = e.getBoundingClientRect();

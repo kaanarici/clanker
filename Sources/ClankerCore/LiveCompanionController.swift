@@ -556,6 +556,8 @@ public final class LiveCompanionController: ObservableObject {
     /// field included), and which app has keyboard focus. Set by the app; tests leave them nil.
     public var systemWindowAt: ((CGPoint) -> ComputahWindowInfo?)?
 
+    /// The control an app has at a point, asked of the app itself.
+    public var controlAt: (@Sendable (UInt32, CGPoint) -> ControlUnderPoint?)?
     public var systemFocusedPID: (() -> UInt32?)?
     public var systemFrontWindow: ((UInt32) -> ComputahWindowInfo?)?
 
@@ -586,8 +588,8 @@ public final class LiveCompanionController: ObservableObject {
     /// Last observed snapshot per window. The driver keeps a ring of recent snapshots, so actions reuse
     /// this one and only re-observe when the driver calls it stale or the window moved.
     var windowSnapshots: [UInt64: Observation] = [:]
-    /// When each window was last read.
-    var windowReadNS: [UInt64: UInt64] = [:]
+    /// Helper windows found in front of the real one, for actions aimed from this screenshot.
+    var passedOver: (frameID: UInt64, windows: Set<UInt64>) = (0, [])
 
     /// Launches an app by name if needed (set by the app; tests inject a fake). Returns its pid.
     public var launchApp: ((String) async -> UInt32?)?

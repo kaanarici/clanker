@@ -19,7 +19,11 @@ extension LiveCompanionController {
     }
 
     func actionable(_ w: ComputahWindowInfo) -> Bool {
-        !hiddenFromAgent(w) && w.onScreen && w.selectable && !w.minimized && !w.offSpace
+        !hiddenFromAgent(w) && w.onScreen && w.selectable && !w.minimized && !w.offSpace && !isPassedOver(w.windowID)
+    }
+
+    func isPassedOver(_ id: UInt64) -> Bool {
+        passedOver.frameID == coordinator.latestObservation?.frameID && passedOver.windows.contains(id)
     }
 
     /// A standard window on another Space (the user swiped away, or it went full screen). The driver
@@ -105,7 +109,7 @@ extension LiveCompanionController {
     /// ones, so a higher layer wins and list order breaks ties. Open/Save panels are drawn by a helper
     /// process the driver doesn't list; the point lands on the host app's panel window, whose lease acts for it.
     func topmostWindow(at pointCG: CGPoint, in windows: [ComputahWindowInfo]) -> ComputahWindowInfo? {
-        guard let sys = systemWindowAt?(pointCG) else { return listedWindow(at: pointCG, in: windows) }
+        guard let sys = systemWindowAt?(pointCG), !isPassedOver(sys.windowID) else { return listedWindow(at: pointCG, in: windows) }
         let candidate = windows.first { $0.windowID == sys.windowID && $0.pid == sys.pid } ?? sys
         guard sys.layer > 0 else { return candidate }
 
@@ -444,11 +448,9 @@ extension LiveCompanionController {
                     ))
                     leases[w.windowID] = lease
                 }
-                let readNS = LiveClock.monotonicNanoseconds()
                 let resp = try await client.observe(ComputahObserveRequest(
                     leaseID: lease.leaseID, generation: lease.generation, windowID: w.windowID, disableDiffing: true, includeScreenshot: screenshot
                 ))
-                windowReadNS[w.windowID] = readNS
                 let bounds = resp.bounds.cgRect
                 return (Observation(
                     frameID: 0, epoch: coordinator.stateEpoch, displayGeneration: coordinator.displayGeneration,

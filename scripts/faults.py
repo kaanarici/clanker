@@ -60,8 +60,9 @@ FAULTS = [
     ("pixels taken for fractions", CORE + "OpenAIResponsesWebSocketAdapter.swift", "stream.pixels = self.scripted", "stream.pixels = false", "LiveBehaviorTests/testAScriptRuns"),
     ("a script clicks where a button was", CORE + "LiveCompanionController+Actions.swift", "return !seen.matches(grid, around: spot)", "return false", "LiveBehaviorTests/testALaterClick"),
     ("Return on text that never landed", CORE + "LiveCompanionController+Actions.swift", "endsReply: missed || opening", "endsReply: opening", "LiveBehaviorTests/testNothingFollows"),
-    ("near misses hit nothing", CORE + "LiveCompanionController+Actions.swift", "isClick && !offSpace ? anchor.flatMap", "false ? anchor.flatMap", "LiveBehaviorTests/testAClickJust"),
-    ("Send pressed without asking", CORE + "LiveCompanionController+Actions.swift", "if isClick, !reviewed, let at", "if false, !reviewed, let at", "LiveBehaviorTests/testAButtonThatSends"),
+    ("near misses hit nothing", CORE + "ControlUnderPoint.swift", "guard near.count == 1,", "guard near.count == 9,", "LiveBehaviorTests/testAClickJust"),
+    ("Send pressed without asking", CORE + "LiveCompanionController+Actions.swift", "if !reviewed, let pressed, pressed.isConsequential {", "if false, let pressed, pressed.isConsequential {", "LiveBehaviorTests/testAButtonThatSends"),
+    ("a helper window takes the typing", CORE + "LiveCompanionController+Observation.swift", "passedOver.windows.contains(id)", "false", "LiveBehaviorTests/testAHelperWindow"),
     ("a lost request waits forever", CORE + "LiveCompanionController+Recovery.swift", "            self.handleLostReply()\n", "", "LiveBehaviorTests/testARequestNobody"),
     ("low voices unheard", CORE + "MediaPipelines.swift", "_minOnsetMS) * 0.4)", "_minOnsetMS) * 4)", "VoiceEndpointAndMigrationTests"),
 ]
