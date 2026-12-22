@@ -108,7 +108,13 @@ public enum FlightReel {
         config.showsCursor = false
         config.ignoreShadowsSingleWindow = true
         config.colorSpaceName = CGColorSpace.sRGB
-        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        // The system refuses a capture now and then; the stage is holding still, so ask again.
+        var shot: CGImage?
+        for attempt in 1...8 where shot == nil {
+            do { shot = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) }
+            catch { if attempt == 8 { throw error }; try await Task.sleep(for: .milliseconds(150 * attempt)) }
+        }
+        guard let image = shot else { return }
         writes.append(Task.detached(priority: .userInitiated) {
             try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: url)
         })
