@@ -432,7 +432,7 @@ pub fn plan_windows_action(
                 },
             }
         }
-        ActionKind::SetValue { .. } | ActionKind::SelectOption { .. } => {
+        ActionKind::SetValue { .. } | ActionKind::SelectOption { .. } | ActionKind::ChooseOption { .. } => {
             if let Some(el_id) = meta.element_id
                 && meta.supports_value
             {

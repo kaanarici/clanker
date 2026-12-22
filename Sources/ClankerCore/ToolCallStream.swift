@@ -243,6 +243,7 @@ struct ToolCallStream {
         case .click:
             kind = str("button") == "right" ? .rightClick : ((num("count") ?? 1) >= 2 ? .doubleClick : .click)
             p.activateTarget = args["focus"] as? Bool ?? false
+            p.option = str("option")
         case .drag:
             points += [point("to_x", "to_y")].compactMap { $0 }
         case .scroll:

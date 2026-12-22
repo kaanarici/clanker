@@ -232,7 +232,7 @@ fn action_is_navigation(kind: &ActionKind) -> bool {
                         | "space"
                 )
             }),
-        ActionKind::SelectOption { .. } | ActionKind::SecondaryAction { .. } | ActionKind::WindowOp { .. } => true,
+        ActionKind::SelectOption { .. } | ActionKind::ChooseOption { .. } | ActionKind::SecondaryAction { .. } | ActionKind::WindowOp { .. } => true,
         _ => false,
     }
 }

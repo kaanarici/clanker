@@ -222,6 +222,7 @@ extension LiveCompanionController {
         }
         var receipt: ComputahActionReceipt
         var baseline: ActionBaseline?
+        var opensMenu = false
         var actedOnSystemOverlay = false
         do {
             // An earlier action may have changed the screen since this one was issued.
@@ -344,6 +345,7 @@ extension LiveCompanionController {
                         return (moved, controlAt(pid, moved ?? anchor))
                     }.value
                     guard isCurrent(epoch) else { return }
+                    opensMenu = proposal.payload.option == nil && ["AXPopUpButton", "AXMenuButton"].contains(pressed?.role)
                 }
                 if nudged != nil { Self.log("click nudged onto the control beside it") }
                 let payload = proposal.payload.mapped(to: nudged.map { [$0] } ?? pointsCG)
@@ -401,6 +403,9 @@ extension LiveCompanionController {
                     acted = target
                 }
                 guard isCurrent(epoch) else { return }
+                if receipt.refusalCode == "window_moved", isClick, target.title.isEmpty {
+                    receipt = refused("menu_open", "An open menu can't be clicked. Press escape, then use choose on its control, or the arrow keys and return.")
+                }
                 if !receipt.ok {
                     Self.log("refused \(receipt.refusalCode ?? "unknown")")
                     leases[target.windowID] = nil
@@ -441,9 +446,9 @@ extension LiveCompanionController {
         var settleNS: UInt64 = 0
         let later = screenshotLastActionOnly ? await (modelAdapter as? LiveModelLifecycle)?.laterActions(after: proposal.toolCallID) ?? [] : []
         // What comes next was planned on this having worked: Return after text that isn't in the field, or typing
-        // into an app that search has only started to open. Look again first.
+        // into an app that search has only started to open, or into a menu that isn't up yet. Look again first.
         let missed = proposal.kind == .text && receipt.readBackDiffers
-        let opening = actedOnSystemOverlay && (proposal.payload.submitAfterTyping
+        let opening = opensMenu || actedOnSystemOverlay && (proposal.payload.submitAfterTyping
             || ["return", "enter"].contains { Self.normalizedChord(proposal.payload.hotkeyChord)?.hasSuffix($0) == true })
         let screenshotFollows = later.isEmpty || missed || opening
         var observedChange = false

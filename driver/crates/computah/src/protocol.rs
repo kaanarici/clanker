@@ -750,6 +750,11 @@ pub enum ActionKind {
         target: ElementTarget,
         value: String,
     },
+    /// Picks an option of the dropdown at a point, without opening its menu.
+    ChooseOption {
+        target: ActionTarget,
+        value: String,
+    },
     TypeText {
         text: String,
         #[serde(default)]

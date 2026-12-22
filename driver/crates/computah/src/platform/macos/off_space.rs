@@ -194,6 +194,7 @@ pub(super) fn action_refusal(kind: &ActionKind, mode: DeliveryMode) -> Option<Ac
     match kind {
         ActionKind::Click { target: ActionTarget::Point { .. }, .. } => refuse("a click at a point"),
         ActionKind::Hover { .. } => refuse("hover"),
+        ActionKind::ChooseOption { .. } => refuse("choosing at a point"),
         ActionKind::Drag { .. } => refuse("drag"),
         ActionKind::Scroll { target: ActionTarget::Point { .. }, .. } => refuse("a scroll at a point"),
         ActionKind::Paste { .. } => refuse("paste"),

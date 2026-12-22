@@ -504,6 +504,24 @@ pub(super) fn dispatch_action(
                 Err(refusal) => refusal,
             }
         }
+        ActionKind::ChooseOption { value, .. } => {
+            let Some(pt) = ctx.resolved_point else {
+                return ActionEffect::refused(RefusalCode::InvalidAction, "choosing an option needs a point");
+            };
+            let hit = match super::ax_security::check_live_point_target_hit(pid, window_id, pt, mode) {
+                Ok(hit) => hit,
+                Err(eff) => return eff,
+            };
+            let mut at = hit.map(|(el, _)| el);
+            for _ in 0..4 {
+                let Some(el) = at else { break };
+                if copy_ax_string(el.as_ptr(), "AXRole").as_deref() == Some("AXPopUpButton") {
+                    return perform_select_option(el.as_ptr(), 0, value, mode, pid, window_id, None);
+                }
+                at = super::ax_filters::copy_ax_ui_element(el.as_ptr(), "AXParent");
+            }
+            ActionEffect::refused(RefusalCode::InvalidAction, "there is no dropdown at that point; click it and look at what opens")
+        }
         ActionKind::SecondaryAction { target, action_name } => {
             let Some(el) = ax_element else { return stale(target.element_id); };
             if mode == DeliveryMode::Background && action_name == "AXShowMenu" {

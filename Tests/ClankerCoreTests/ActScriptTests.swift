@@ -17,6 +17,7 @@ final class ActScriptTests: XCTestCase {
             ("type 42", "type text=42"),
             ("type and then ", "type text=and then "),
             ("type one\\ntwo", "type text=one\ntwo"),
+            ("choose 12 34 New Zealand", "click option=New Zealand x=12.0 y=34.0"),
             ("key cmd+l", "key keys=cmd+l"),
             ("key left,down,left", "key keys=left,down,left"),
             ("scroll 700 400 down 6", "scroll amount=6.0 direction=down x=700.0 y=400.0"),
@@ -28,7 +29,7 @@ final class ActScriptTests: XCTestCase {
     }
 
     func testAnythingElseIsNotAnAction() {
-        for line in ["", "   ", "click", "click 3", "click the button", "key", "scroll 3 4", "drag 1 2 3", "open", "Now I will click", "```"] {
+        for line in ["", "   ", "click", "click 3", "click the button", "choose 3 4", "key", "scroll 3 4", "drag 1 2 3", "open", "Now I will click", "```"] {
             XCTAssertEqual(read(line), "nothing", line)
         }
     }
