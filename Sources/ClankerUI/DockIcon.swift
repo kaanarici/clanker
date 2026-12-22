@@ -3,7 +3,7 @@ import ClankerCore
 import SwiftUI
 
 /// The app icon's pearl-white tile drawn in SwiftUI (512 pt artwork, 412 pt tile).
-/// The shipped icons are made in Icon Composer (Resources/AppIcon.icon and AppIconEmpty.icon); this
+/// The shipped icons are made in Icon Composer (Resources/AppIcon*.icon); this
 /// is the fallback when the rendered empty icon isn't bundled.
 struct AppIconTile: View {
     var body: some View {
@@ -40,10 +40,10 @@ struct EmptyDockIconArt: View {
             Circle()
                 .fill(Color(red: 0.84, green: 0.87, blue: 0.93))
                 .overlay {
-                    // Pressed in: shadow under the upper rim, a little light on the lower lip.
-                    Circle().strokeBorder(LinearGradient(colors: [.black.opacity(0.35), .clear, .white.opacity(0.5)],
+                    // Pressed in: a soft shadow all the way round the wall, a little deeper at the top.
+                    Circle().strokeBorder(LinearGradient(colors: [.black.opacity(0.24), .black.opacity(0.12)],
                                                          startPoint: .top, endPoint: .bottom), lineWidth: 14)
-                        .blur(radius: 8)
+                        .blur(radius: 10)
                 }
                 .clipShape(Circle())
                 .frame(width: Self.wellDiameter, height: Self.wellDiameter)
@@ -91,7 +91,8 @@ enum IconStyle {
 
 /// What the Dock tile shows: the full icon while the orb is home; while it is out, the empty dimple with
 /// a chevron, or a stop square during a task (clicking the tile then stops it). Every state is rendered
-/// in each icon style (Resources/DockStates, made by scripts/icons), so the tile matches the user's Dock.
+/// in each icon style (Resources/DockStates, made by scripts/icons), so the tile matches the user's Dock,
+/// and every state has the same tile and dimple to the pixel.
 @MainActor
 enum DockIcon {
     enum State: String { case home, out, stop }

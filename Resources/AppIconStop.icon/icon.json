@@ -63,12 +63,23 @@
     {
       "layers": [
         {
-          "image-name": "well_shade.png",
+          "image-name-specializations": [
+            {
+              "value": "well_shade.png"
+            },
+            {
+              "appearance": "dark",
+              "value": "well_shade_dark.png"
+            },
+            {
+              "appearance": "tinted",
+              "value": "well_shade_tinted.png"
+            }
+          ],
           "name": "Well shading",
           "glass": false,
-          "opacity": 1.0,
           "position": {
-            "scale": 0.765,
+            "scale": 0.79608,
             "translation-in-points": [
               0,
               -8
@@ -93,7 +104,7 @@
           "name": "Well",
           "glass": false,
           "position": {
-            "scale": 0.765,
+            "scale": 0.79608,
             "translation-in-points": [
               0,
               -8
@@ -102,13 +113,19 @@
           "fill-specializations": [
             {
               "value": {
-                "solid": "srgb:0.84000,0.87000,0.93000,1.00000"
+                "solid": "srgb:0.88500,0.90500,0.95000,1.00000"
               }
             },
             {
               "appearance": "dark",
               "value": {
-                "solid": "srgb:0.10000,0.12000,0.18000,1.00000"
+                "solid": "srgb:0.08500,0.10000,0.15000,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.24000,0.24000,0.24000,1.00000"
               }
             }
           ]

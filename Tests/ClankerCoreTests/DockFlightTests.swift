@@ -47,3 +47,46 @@ final class DockFlightTests: XCTestCase {
         }
     }
 }
+
+/// The rendered icons (scripts/icons/make.py): one tile and one dimple in every state and style.
+final class DockStateTests: XCTestCase {
+    private static let size = 512
+    private static let styles = ["Default", "Dark", "ClearLight", "ClearDark"]
+        + ["Light", "Dark"].flatMap { t in (0..<8).map { "Tinted\(t)-\($0)" } }
+
+    private func pixels(_ name: String) throws -> [UInt8] {
+        let n = Self.size, url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Resources/DockStates/\(name).png")
+        let image = try XCTUnwrap(NSImage(contentsOf: url)?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4,
+                                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: n, height: n))
+        return Array(UnsafeRawBufferPointer(start: ctx.data, count: n * n * 4))
+    }
+
+    /// Leaving or landing, the Dock swaps one of these for another: outside the dimple nothing may change.
+    func testStatesDifferOnlyInsideTheDimple() throws {
+        for style in Self.styles {
+            let home = try pixels("home-\(style)")
+            for state in ["out", "stop"] {
+                let other = try pixels("\(state)-\(style)")
+                let outside = home.indices.filter { i in
+                    home[i] != other[i] && hypot(Double(i / 4 % Self.size) - 255.5, Double(i / 4 / Self.size) - 255.5) > 168
+                }
+                XCTAssertTrue(outside.isEmpty, "\(style) \(state): \(outside.count) differ")
+            }
+        }
+    }
+
+    /// The empty dimple is one even dish: shaded all the way round, no more than gently darker at the top.
+    func testTheDimpleIsWhole() throws {
+        let p = try pixels("out-Default")
+        func light(_ degrees: Double, _ reach: Double) -> Double {
+            let a = degrees * .pi / 180, i = (Int(253 + sin(a) * reach) * Self.size + Int(256 + cos(a) * reach)) * 4
+            return Double(Int(p[i]) + Int(p[i + 1]) + Int(p[i + 2])) / 765
+        }
+        let floor = light(45, 80), wall = stride(from: 0.0, to: 360, by: 15).map { light($0, 151) }
+        for w in wall { XCTAssertLessThan(w, floor - 0.04, "the wall is shaded here too") }
+        XCTAssertLessThan(wall.max()! - wall.min()!, 0.16, "no side much darker than another")
+        XCTAssertGreaterThan(wall.min()!, 0.6, "soft, not dark")
+    }
+}
