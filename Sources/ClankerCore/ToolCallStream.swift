@@ -45,9 +45,9 @@ struct ToolCallStream {
     private var nextSeq: UInt64 = 1
     private var openCalls: [String: OpenCall] = [:]
 
-    /// What one unit of x and y means: a fraction of the screenshot, or one of its pixels.
-    nonisolated(unsafe) static var pixels = false
-    private static func unit(_ ctx: TurnContext) -> CGSize {
+    /// Whether the model gives positions in pixels of its screenshot instead of fractions of it.
+    var pixels = false
+    private func unit(_ ctx: TurnContext) -> CGSize {
         guard pixels, let size = ctx.obs?.transform.imagePixelSize, size.width > 0, size.height > 0 else { return CGSize(width: 1, height: 1) }
         return size
     }
@@ -108,7 +108,7 @@ struct ToolCallStream {
                   let y = PartialToolArgumentExtractor.extractNumber(named: "y", from: call.args)
             else { return [] }
             call.emittedPoints = 1
-            let unit = Self.unit(call.ctx)
+            let unit = self.unit(call.ctx)
             return [update(call, .delta, payload: CommandPayload(points: [CGPoint(x: x / unit.width, y: y / unit.height)]))]
         case .type:
             guard let text = PartialToolArgumentExtractor.extractPartialString(named: "text", from: call.args),
@@ -131,7 +131,7 @@ struct ToolCallStream {
             let y = PartialToolArgumentExtractor.extractNumber(named: "y", from: call.args)
             call.emittedPoints = 1
             call.emittedStrokes = parsedBlocks.count
-            let unit = Self.unit(call.ctx)
+            let unit = self.unit(call.ctx)
             var p = CommandPayload(points: (x != nil && y != nil) ? [CGPoint(x: x! / unit.width, y: y! / unit.height)] : [CGPoint(x: 0.5, y: 0.5)])
             p.widgetTitle = title
             if !parsedBlocks.isEmpty { p.widgetBlocks = parsedBlocks }
@@ -155,7 +155,7 @@ struct ToolCallStream {
         guard strokes.count > call.emittedStrokes else { return [] }
         let fresh = strokes[call.emittedStrokes...].enumerated().map { offset, stroke -> CommandUpdate in
             let shape = (stroke["shape"] as? String)?.lowercased()
-            let unit = Self.unit(call.ctx)
+            let unit = self.unit(call.ctx)
             let points = ((stroke["points"] as? [[NSNumber]]) ?? []).compactMap {
                 $0.count >= 2 ? CGPoint(x: $0[0].doubleValue / unit.width, y: $0[1].doubleValue / unit.height) : nil
             }
@@ -223,7 +223,7 @@ struct ToolCallStream {
         }
         func point(_ xKey: String, _ yKey: String) -> CGPoint? {
             guard let x = num(xKey), let y = num(yKey) else { return nil }
-            let unit = Self.unit(input.ctx)
+            let unit = self.unit(input.ctx)
             return CGPoint(x: x / unit.width, y: y / unit.height)
         }
 
@@ -236,7 +236,7 @@ struct ToolCallStream {
             p.labelText = str("label")
         case .confirm:
             p.labelText = str("label")
-            let unit = Self.unit(call.ctx)
+            let unit = self.unit(call.ctx)
             if let w = num("width").map({ $0 / unit.width }), let h = num("height").map({ $0 / unit.height }), w > 0, h > 0, let center = points.first {
                 p.targetRect = CGRect(x: center.x - w / 2, y: center.y - h / 2, width: w, height: h)
             }

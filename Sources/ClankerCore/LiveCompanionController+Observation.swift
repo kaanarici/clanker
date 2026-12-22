@@ -444,9 +444,11 @@ extension LiveCompanionController {
                     ))
                     leases[w.windowID] = lease
                 }
+                let readNS = LiveClock.monotonicNanoseconds()
                 let resp = try await client.observe(ComputahObserveRequest(
                     leaseID: lease.leaseID, generation: lease.generation, windowID: w.windowID, disableDiffing: true, includeScreenshot: screenshot
                 ))
+                windowReadNS[w.windowID] = readNS
                 let bounds = resp.bounds.cgRect
                 return (Observation(
                     frameID: 0, epoch: coordinator.stateEpoch, displayGeneration: coordinator.displayGeneration,
@@ -597,15 +599,18 @@ extension LiveCompanionController {
     }
 
     /// After an action, waits until what it set off has shown. The change has a short window to begin: the target
-    /// window's pixels move, its page goes busy, or its title or address changes. Without web content the first
-    /// changed frame is the result. Web content gets a longer window, since a link's page starts loading a moment
+    /// window's pixels move, its page goes busy, or its title or address changes. A click first lights its button up,
+    /// so what it opened counts only once the pixels hold still. Otherwise, without web content, the first changed
+    /// frame is the result. Web content gets a longer window, since a link's page starts loading a moment
     /// after the click lands, and is done once it is no longer busy and its pixels have held still (its last image
     /// paints a moment after). Never longer than `motionCapMS` of motion without a page load (video, spinners)
     /// or `loadCapMS` in all.
+    static let clickQuietMS = 120.0
+
     @discardableResult
-    func awaitActionOutcome(_ baseline: ActionBaseline, doneNS: UInt64, epoch: UInt64) async -> Bool {
+    func awaitActionOutcome(_ baseline: ActionBaseline, doneNS: UInt64, epoch: UInt64, click: Bool = false) async -> Bool {
         let web = baseline.page != nil
-        let startMS = web ? 400.0 : 110.0, quietMS = web ? 24.0 : 0, loadedQuietMS = 100.0, motionCapMS = 1_500.0, loadCapMS = 6_000.0
+        let startMS = web ? 400.0 : 110.0, quietMS = click ? Self.clickQuietMS : web ? 24.0 : 0, loadedQuietMS = 100.0, motionCapMS = 1_500.0, loadCapMS = 6_000.0
         var began = false, loading = false, busy = false, last: [UInt8]? = baseline.grid, lastChangeNS = doneNS
         var lastPagePollNS: UInt64 = 0
         var cachedPage: PageState? = baseline.page

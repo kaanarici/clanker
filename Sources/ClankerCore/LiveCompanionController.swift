@@ -200,6 +200,10 @@ public final class LiveCompanionController: ObservableObject {
 
     /// Replies slower than this, twice in a row, mean a slow connection.
     public var slowReplyMS: Double = 4_000
+    /// No word at all from the model for this long: the request is lost, so it goes out again on a new connection.
+    public var lostReplyMS: Double = 12_000
+    var lostReplies = 0
+    var lostReplyWatch: Task<Void, Never>? { didSet { oldValue?.cancel() } }
 
     /// Quiet time after the person's last input before a paused task resumes.
     public var takeoverQuietSeconds: Double = 1.0
@@ -582,6 +586,8 @@ public final class LiveCompanionController: ObservableObject {
     /// Last observed snapshot per window. The driver keeps a ring of recent snapshots, so actions reuse
     /// this one and only re-observe when the driver calls it stale or the window moved.
     var windowSnapshots: [UInt64: Observation] = [:]
+    /// When each window was last read.
+    var windowReadNS: [UInt64: UInt64] = [:]
 
     /// Launches an app by name if needed (set by the app; tests inject a fake). Returns its pid.
     public var launchApp: ((String) async -> UInt32?)?

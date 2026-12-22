@@ -17,10 +17,6 @@ enum PageProbe {
             .appendingPathComponent("page-probe-\(ProcessInfo.processInfo.processIdentifier).json"))
         var config = ModelConfiguration.preferredTerraFast
         config.allowNetworkTransmission = true
-        OpenAIResponsesWebSocketAdapter.offersScript = args.contains("--script")
-        OpenAIResponsesWebSocketAdapter.usesPixels = args.contains("--pixels")
-        if args.contains("--no-title") { OpenAIResponsesWebSocketAdapter.titleInstruction = "" }
-        if let file = arg("--chaining"), let text = try? String(contentsOfFile: file, encoding: .utf8) { OpenAIResponsesWebSocketAdapter.chainingInstruction = text }
         let words = arg("--instructions").flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }
         let adapter = OpenAIResponsesWebSocketAdapter(configuration: config, runtimeAPIKey: key, instructions: words)
         adapter.budget = budget
@@ -30,9 +26,14 @@ enum PageProbe {
 
         let desktop = PageDesktop(url: URL(fileURLWithPath: page))
         guard await desktop.load() else { print("ERROR: the page didn't load"); return 1 }
+        let quiet = Gaps()
+        desktop.note = { quiet.note($0) }
         desktop.attach(to: ctrl)
         var replies = 0, calls: [String] = [], done = false
+        // Long silences, with the event before and after: where a slow turn lost its time.
+        adapter.onOutputsSent = { quiet.note("outputs sent") }
         adapter.onRawEvent = { type, obj in
+            quiet.note(type + (type == "error" ? " \((obj["error"] as? [String: Any])?["code"] ?? "")" : ""))
             DispatchQueue.main.async {
                 if type == "response.completed", let u = (obj["response"] as? [String: Any])?["usage"] as? [String: Any],
                    (u["output_tokens"] as? Int ?? 0) > 0 { replies += 1; calls.append("--") }
@@ -49,14 +50,16 @@ enum PageProbe {
         if let issue = ctrl.issue { print("ERROR: \(issue.title). \(issue.detail ?? "")"); return 1 }
         replies = 0
         calls = []
+        quiet.note("task sent")
         let start = LiveClock.monotonicNanoseconds()
         ctrl.submitOrSteerPrompt(task)
         var approvals = 0
-        while !done, LiveClock.elapsedMilliseconds(since: start) < 90_000, budget.allowsMore {
+        while !done, LiveClock.elapsedMilliseconds(since: start) < 60_000, budget.allowsMore {
             // Stands in for the person saying yes.
             if ctrl.activeConfirm != nil { approvals += 1; ctrl.approvePendingReview(); _ = ctrl.overlayEngine.resolveConfirm(approved: true) }
             try? await Task.sleep(for: .milliseconds(20))
         }
+        quiet.note("end")
         let ms = LiveClock.elapsedMilliseconds(since: start)
         let passed = await desktop.eval("return !!(\(arg("--done") ?? "true"))") as? Bool ?? false
         if args.contains("--verbose") { calls.forEach { print("  \($0)") } }
@@ -65,6 +68,17 @@ enum PageProbe {
         print("RESULT " + String(decoding: try! JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]), as: UTF8.self))
         await ctrl.stopLiveSession()
         return passed ? 0 : 2
+    }
+}
+
+private final class Gaps: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last = (name: "start", at: LiveClock.monotonicNanoseconds())
+    func note(_ name: String) {
+        lock.lock(); defer { lock.unlock() }
+        let gap = LiveClock.elapsedMilliseconds(since: last.at)
+        if gap > 4_000 { print("GAP \(Int(gap)) ms, \(last.name) -> \(name)") }
+        last = (name, LiveClock.monotonicNanoseconds())
     }
 }
 
@@ -80,6 +94,7 @@ final class PageDesktop: NSObject, WKNavigationDelegate, ComputahNDJSONTransport
     private let url: URL
     private var loaded: CheckedContinuation<Bool, Never>?
     private(set) var actions = 0
+    var note: (String) -> Void = { _ in }
     nonisolated(unsafe) private var onLine: (@Sendable (Data) -> Void)?
 
     init(url: URL) {
@@ -110,7 +125,9 @@ final class PageDesktop: NSObject, WKNavigationDelegate, ComputahNDJSONTransport
         ctrl.displayScreenshotProvider = { [self] _ in
             let config = WKSnapshotConfiguration()
             config.snapshotWidth = 1280
+            note("picture asked")
             let image = try await web.takeSnapshot(configuration: config)
+            note("picture taken")
             guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
                   let jpeg = FrameChangeDetector.encodeJPEG(cgImage: cg, maxSide: 1280, quality: 0.8),
                   let out = CGImageSourceCreateWithData(jpeg as CFData, nil).flatMap({ CGImageSourceCreateImageAtIndex($0, 0, nil) })
@@ -179,13 +196,13 @@ final class PageDesktop: NSObject, WKNavigationDelegate, ComputahNDJSONTransport
     private static let controls = """
     const role = e => e.type === 'checkbox' ? 'AXCheckBox' : e.tagName === 'INPUT' || e.tagName === 'TEXTAREA' ? 'AXTextField'
       : e.tagName === 'TR' ? 'AXRow' : e.tagName === 'A' ? 'AXLink' : 'AXButton';
-    return [...document.querySelectorAll('button,input,textarea,a,tr.row')].map((e, i) => { const r = e.getBoundingClientRect();
+    return [...document.querySelectorAll('button,input,textarea,a,tr.row,li,aside div,li>span,.pop div')].map((e, i) => { const r = e.getBoundingClientRect();
       return { element_id: i + 1, element_token: 't' + i, role: role(e), label: (e.getAttribute('aria-label') || e.innerText || '').trim(),
         bounds: { x: r.x, y: r.y, width: r.width, height: r.height }, verbs: ['click'], flags: [] } }).filter(e => e.bounds.width > 0);
     """
 
     private static let aim = """
-    const all = [...document.querySelectorAll('button,input,textarea,a,tr.row')].map(e => { const r = e.getBoundingClientRect();
+    const all = [...document.querySelectorAll('button,input,textarea,a,tr.row,li,aside div,li>span,.pop div')].map(e => { const r = e.getBoundingClientRect();
       const out = Math.max(r.left - x, x - r.right, 0) + Math.max(r.top - y, y - r.bottom, 0);
       return { out, dy: y - (r.top + r.height / 2), h: r.height, cy: r.top + r.height / 2, t: (e.getAttribute('aria-label') || e.innerText || '').trim().slice(0, 18) } })
       .filter(e => e.h > 0).sort((a, b) => a.out - b.out || Math.abs(a.dy) - Math.abs(b.dy))[0];

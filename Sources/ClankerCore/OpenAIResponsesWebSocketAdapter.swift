@@ -13,25 +13,29 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     /// One response's function calls. Their outputs go back together in one `response.create`.
     typealias Batch = ToolCallBatch<[String: Any]>
 
-    public static let instructions = "You are Clanker, a silent macOS agent. You act only through tools and never reply in text.\n" + desktopInstructions
+    static let opening = "You are Clanker, a silent macOS agent. You act only through tools and never reply in text.\n"
+    public static let instructions = opening + desktopInstructions(scripted: true)
 
-    static let desktopInstructions = """
+    /// `scripted`: positions are pixels and ordinary input goes through `act`. The other providers and the native-audio
+    /// model haven't been measured that way, so they keep fractions and one tool per action.
+    static func desktopInstructions(scripted: Bool) -> String {
+    """
     Read the desk map before acting. It lists running apps, frontmost app, keyboard focus, displays and windows front to back.
     The screenshot shows the display marked "shown". "composer" marks where the user typed; "cursor" marks their pointer.
-    \(coordinates)
+    \(scripted ? pixelCoordinates : fractionCoordinates)
     With several displays, call look with a display id to switch the screenshot. Coordinates then refer to that display.
     click, drag and scroll act in the background on the window that is on top at that point; type and key go to the window you last clicked.
     To open or switch to an app, call open with its name. Prefer a running app matching the user's request (e.g. a running [browser] instead of launching Safari). To switch between windows of the app you are in, click the window with focus=true. cmd+tab is not available.
     ctrl+left or ctrl+right switches Spaces on the display you are looking at. cmd+w closes; cmd+c and cmd+v copy and paste.
     There are no pinch or rotate gestures: zoom with cmd+= and cmd+- (cmd+0 resets) or the app's zoom controls.
-    \(chainingInstruction)
+    \(scripted ? scriptInstruction : chainingInstruction)
     move, ink and clear only draw on the overlay and never touch apps. Moving cannot reveal the Dock. For Dock apps use open, for menu commands use known shortcuts, and for desktop files use Finder.
     For unconfirmed input, verify the effect on screen before continuing. Never repeat a boundary scroll or irreversible action.
     To open something that is visible on screen (a link, result, button or tab), click it. Type only into fields.
     Write a label only when the user asks for something written or drawn, when you must ask the user something, or when you can't do what was asked. Never narrate progress and never label routine steps. To answer a question about the screen, write one short label right beside the thing it is about, not on it; add a second point for a line only when the label has to sit away from that thing.
     Draw a panel, a rect or a filled shape only when the user asks for one; never put one behind a label otherwise. At the start of a new turn, clear any past-turn labels or drawings (by id, from the desk map) that no longer add to the conversation, and keep only what the user wants kept.
     One ink call takes many strokes. Give a drawing an id when you may change it later (a score, a counter, a checklist). To change it, send it again with that id and only what changes: it is edited in place and stays put unless you give points. Any colour, fill, opacity, width, size, font, weight or style the user asks for can be set on the stroke. Use ink shape "frost" with [[x1,y1],[x2,y2]] to spotlight a target; use show_widget with native SwiftUI blocks (metric, chart, slider, toggle, picker, checklist, actions, or html for custom SVG) for interactive visuals; use spawn_helper for an independent parallel task.
-    \(titleInstruction)Call wait when something is loading.
+    \(scripted ? "" : titleInstruction)Call wait when something is loading.
     For reversible actions with a clear target (open, navigate, search, type a draft), act directly. Never ask just because you changed apps.
     Saving, exporting, renaming or changing a setting inside an app is routine when it was asked for: no review.
     For a send, post, purchase, deletion or other consequential action, issue that call alone with review naming the effect and destination. The app waits for approval. Never also call confirm.
@@ -40,18 +44,21 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     If ordinary navigation fails, read the reason and try a different approach.
     Stop calling tools only when the latest screenshot shows the task is done.
     """
-
-    /// Must be set before the first adapter is made.
-    nonisolated(unsafe) public static var usesPixels: Bool { get { ToolCallStream.pixels } set { ToolCallStream.pixels = newValue } }
-    static var coordinates: String {
-        usesPixels ? "Coordinates are x and y in whole pixels of that screenshot, measured from its top-left corner. Its size comes with it."
-            : "Coordinates are x and y from 0 to 1, measured from the top-left corner of that screenshot."
     }
 
-    nonisolated(unsafe) public static var titleInstruction = "For a task of more than a step or two, first set a short title for it.\n"
+    // Asked for fractions, Terra now and then reads the whole screen a tenth too short and keeps missing for the rest
+    // of the task. In pixels it doesn't.
+    private static let pixelCoordinates = "Coordinates are x and y in whole pixels of that screenshot, measured from its top-left corner. Its size comes with it."
+    private static let fractionCoordinates = "Coordinates are x and y from 0 to 1, measured from the top-left corner of that screenshot."
+    private static let titleInstruction = "For a task of more than a step or two, first set a short title for it.\n"
+
+    private static let scriptInstruction = "Use act for all ordinary input. Every call costs the user a second, so write every line you can already aim from the current screenshot: "
+        + "filling each field of a visible form and pressing its button, clicking several visible targets, a shortcut and the text that follows it. "
+        + "End the script where the next target depends on what the screen will show (a page load, a menu, a dialog). For an address bar: key cmd+l, then type, then key return. "
+        + "Use the click, type, key and drag tools only for an action that needs review, or a click with focus=true."
 
     /// Several predictable actions go in one reply; only the last result carries a screenshot.
-    nonisolated(unsafe) public static var chainingInstruction = "Save round trips: to fill a field, call type once with the field's x, y and submit=true when return should follow "
+    static let chainingInstruction = "Save round trips: to fill a field, call type once with the field's x, y and submit=true when return should follow "
         + "(click, typing and return in one call). For an address bar: key cmd+l, then type with submit=true. "
         + "You may also call several tools in one reply when you can predict each result; they run in order, only the last one returns "
         + "a fresh screenshot, and if one fails the rest are skipped. Predictable key presses (moves in a game, arrows through a list) go in one key call as a comma-separated run. "
@@ -88,9 +95,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     /// Tool definitions in a fixed order so the prompt prefix caches.
     public static var toolSchemas: [[String: Any]] { toolSchemas(includeHelpers: true) }
 
-    nonisolated(unsafe) public static var offersScript = false
-
-    public static func toolSchemas(includeHelpers: Bool) -> [[String: Any]] {
+    public static func toolSchemas(includeHelpers: Bool, scripted: Bool = false) -> [[String: Any]] {
         let num: [String: Any] = ["type": "number"]
         let str: [String: Any] = ["type": "string"]
         let xy: [String: Any] = ["x": num, "y": num]
@@ -155,7 +160,11 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
                 "height": ["type": "number", "description": "card height in points (150..600, default 300)"]
             ]) { $1 }, required: ["title", "x", "y"])
         ]
-        if offersScript { list.append(tool(.act, ActScript.help, ["script": str], required: ["script"])) }
+        if scripted {
+            // The pill titles itself; asking the model for one cost a whole round trip.
+            list.removeAll { $0["name"] as? String == TerraToolName.status.rawValue }
+            list.insert(tool(.act, ActScript.help, ["script": str], required: ["script"]), at: 0)
+        }
         if includeHelpers {
             list.append(tool(.spawnHelper, "Launch a parallel helper agent with its own tinted cursor shard for an independent task. Returns helper_id and color immediately.", [
                 "name": ["type": "string", "description": "short 1-2 word tag shown beside its cursor, e.g. Flights"],
@@ -255,6 +264,9 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         lock.withLock { isBusyLocked }
     }
 
+    /// A turn is out and the model hasn't started its answer.
+    var isAwaitingFirstWord: Bool { lock.withLock { turnSentNS != nil } }
+
     public init(
         configuration: ModelConfiguration = .preferredTerraFast,
         runtimeAPIKey: String? = nil,
@@ -266,7 +278,8 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         self.allowHelpers = allowHelpers
         self.runtimeAPIKey = runtimeAPIKey
         let base = transport ?? URLSessionLiveWebSocketTransport()
-        let terra = custom ?? Self.instructions
+        let terra = custom ?? (configuration.isRealtime ? Self.opening + Self.desktopInstructions(scripted: false) : Self.instructions)
+        stream.pixels = !configuration.isRealtime
         let instructions = configuration.isRealtime ? terra + "\n" + Self.nativeAudioInstructions : terra
         self.instructions = instructions
         if configuration.isRealtime {
@@ -307,7 +320,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             "model": configuration.modelID,
             "store": false,
             "instructions": instructions,
-            "tools": Self.toolSchemas(includeHelpers: allowHelpers),
+            "tools": Self.toolSchemas(includeHelpers: allowHelpers, scripted: true),
             "parallel_tool_calls": true,
             "prompt_cache_key": configuration.promptCacheKey
         ]
@@ -343,10 +356,10 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     }
 
     /// The desk map that rides along with every screenshot.
-    private static func screenContext(_ observation: Observation?) -> String {
+    private static func screenContext(_ observation: Observation?, pixels: Bool) -> String {
         guard let observation else { return "" }
         let size = observation.transform.imagePixelSize
-        return (usesPixels ? String(format: "\nScreenshot: %.0f x %.0f pixels.", size.width, size.height) : "") + (observation.desktopContext.map { "\n" + $0 } ?? "")
+        return (pixels ? String(format: "\nScreenshot: %.0f x %.0f pixels.", size.width, size.height) : "") + (observation.desktopContext.map { "\n" + $0 } ?? "")
     }
 
     /// Tool result. Actions carry a fresh screenshot and the desk map; drawing results are plain text.
@@ -354,7 +367,8 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         callID: String,
         outputJSON: String,
         postActionFrame: CapturedFrame?,
-        observation: Observation? = nil
+        observation: Observation? = nil,
+        pixels: Bool = false
     ) -> [String: Any] {
         guard let jpeg = postActionFrame?.jpegData else {
             return ["type": "function_call_output", "call_id": callID, "output": outputJSON]
@@ -362,7 +376,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         return [
             "type": "function_call_output",
             "call_id": callID,
-            "output": [["type": "input_text", "text": outputJSON + screenContext(observation)], image(jpeg)]
+            "output": [["type": "input_text", "text": outputJSON + screenContext(observation, pixels: pixels)], image(jpeg)]
         ]
     }
 
@@ -370,13 +384,17 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         instruction: String,
         observation: Observation?,
         frame: CapturedFrame?,
-        deicticCrop: DeicticCropAttachment?
+        deicticCrop: DeicticCropAttachment?,
+        pixels: Bool = false,
+        imageSize: CGSize? = nil
     ) -> [String: Any] {
         var text = instruction
         if let d = deicticCrop {
-            text += String(format: "\n(\"%@\" points at x=%.3f y=%.3f; the crop shows that spot.)", d.phrase, d.normalizedPoint.x, d.normalizedPoint.y)
+            let size = pixels ? imageSize ?? observation?.transform.imagePixelSize ?? CGSize(width: 1, height: 1) : CGSize(width: 1, height: 1)
+            text += String(format: "\n(\"%@\" points at x=%.*f y=%.*f; the crop shows that spot.)", d.phrase, pixels ? 0 : 3, d.normalizedPoint.x * size.width,
+                           pixels ? 0 : 3, d.normalizedPoint.y * size.height)
         }
-        var content: [[String: Any]] = [["type": "input_text", "text": text + screenContext(observation)]]
+        var content: [[String: Any]] = [["type": "input_text", "text": text + screenContext(observation, pixels: pixels)]]
         if let crop = deicticCrop?.cropJPEGData { content.append(image(crop)) }
         if let jpeg = frame?.jpegData { content.append(image(jpeg)) }
         return ["type": "message", "role": "user", "content": content]
@@ -473,7 +491,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             // Calls left open by a Stop need outputs before the chain can continue.
             let outputs = unansweredCallIDs.sorted().map { Self.output($0, "{\"ok\":false,\"stopped_by_user\":true}") }
             unansweredCallIDs.removeAll()
-            let screen = Self.buildUserMessageItem(instruction: "The screen now.", observation: observation, frame: frame, deicticCrop: nil)
+            let screen = Self.buildUserMessageItem(instruction: "The screen now.", observation: observation, frame: frame, deicticCrop: nil, pixels: stream.pixels)
             var p = buildTurnPayload(input: outputs + [screen], previousResponseID: previousResponseID)
             // `prompt_cache_options.prewarm` is refused on this request (live check), so the screenshot is
             // uploaded and prepared here, and written to the prompt cache by the turn itself.
@@ -606,7 +624,8 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         let sameFrame = uploaded == observation.frameID
         let samePixels = uploaded != nil && frame?.identicalPreloadID == uploaded
         let message = Self.buildUserMessageItem(instruction: instruction,
-            observation: sameFrame ? nil : observation, frame: sameFrame || samePixels ? nil : frame, deicticCrop: deicticCrop)
+            observation: sameFrame ? nil : observation, frame: sameFrame || samePixels ? nil : frame, deicticCrop: deicticCrop,
+            pixels: stream.pixels, imageSize: observation.transform.imagePixelSize)
         enum Route { case steer(String), queued, create([[String: Any]]) }
         let route = lock.withLock { () -> Route in
             lastSent = ctx
@@ -637,7 +656,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         connectionNamespace: UInt64
     ) async {
         guard (try? await ensureConnected()) != nil else { return }
-        let item = Self.buildFunctionCallOutputItem(callID: callID, outputJSON: outputJSON, postActionFrame: postActionFrame, observation: observation)
+        let item = Self.buildFunctionCallOutputItem(callID: callID, outputJSON: outputJSON, postActionFrame: postActionFrame, observation: observation, pixels: stream.pixels)
         let payload: [String: Any]? = lock.withLock {
             guard !stoppedByUser, let i = batches.firstIndex(where: { $0.batch.callIDs.contains(callID) }) else { return nil }
             batches[i].batch.outputs[callID] = item

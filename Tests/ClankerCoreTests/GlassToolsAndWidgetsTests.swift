@@ -38,6 +38,7 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
             runtimeAPIKey: "sk-test-fake",
             transport: ws
         )
+        adapter.stream.pixels = false  // raw wire JSON below, in fractions
         let ctrl = LiveCompanionController(modelAdapter: adapter)
         ctrl.publishFreshFixtureObservation()
 

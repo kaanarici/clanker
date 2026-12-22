@@ -75,8 +75,6 @@ enum StepProbe {
 
     /// The instructions before this change, for `--before`.
     static let previousInstructions = OpenAIResponsesWebSocketAdapter.instructions
-        .replacingOccurrences(of: OpenAIResponsesWebSocketAdapter.chainingInstruction,
-                              with: "Do one app action (click, drag, scroll, type, key) per reply, then check the fresh screenshot you get back.")
         .replacingOccurrences(of: "One ink call takes many strokes.",
                               with: "Drawing can be batched: one ink call takes many strokes, and you may call several drawing tools at once.")
 }

@@ -38,7 +38,7 @@ final class PreloadMapTests: XCTestCase {
             let message = try XCTUnwrap((socket.sentJSONObjects().last?["input"] as? [[String:Any]])?.last)
             let content = try XCTUnwrap(message["content"] as? [[String:Any]])
             XCTAssertEqual(content.compactMap { $0["type"] as? String }, ["input_text"])
-            XCTAssertEqual(content.first?["text"] as? String, "Read the title\nRunning apps: Draft, Other")
+            XCTAssertEqual(content.first?["text"] as? String, "Read the title\nScreenshot: 1000 x 540 pixels.\nRunning apps: Draft, Other")
 
             // A fresh connection has no copy of these pixels, even if the controller remembers the upload.
             let replacement = MockLiveWebSocketTransport()

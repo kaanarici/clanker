@@ -706,6 +706,13 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
         return nil
     }
 
+    /// Whether pressing a control with this name sends, buys, posts or deletes something. A long name is a headline
+    /// or a message that happens to use the word, not the button that does it.
+    static func isConsequential(label: String) -> Bool {
+        let words = label.lowercased().split { !$0.isLetter }.map(String.init)
+        return words.count <= 5 && words.contains { guardedKeywords.contains($0) }
+    }
+
     func shouldRequireActionReview(kind: CommandKind, payload: CommandPayload) -> Bool {
         if payload.requiresReview {
             return true

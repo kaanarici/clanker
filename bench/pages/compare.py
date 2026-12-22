@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The same tasks under different instructions or tools, on hidden pages with the real model. Nothing appears on screen.
+"""The same tasks with two builds, on hidden pages with the real model. Nothing appears on screen.
 
-  python3 bench/pages/compare.py --arm now= --arm steps="--steps --chaining bench/pages/steps.txt" --n 3 --out /tmp/pages.csv
+  python3 bench/pages/compare.py --arm before=<other checkout>/.build/debug/clanker-probe --arm after=.build/debug/clanker-probe --out /tmp/pages.csv
 """
 import argparse, csv, json, random, shlex, statistics as st, subprocess, tempfile, threading
 from concurrent.futures import ThreadPoolExecutor
@@ -13,16 +13,16 @@ KEEP = ("passed", "finished", "ms", "replies", "actions", "approvals", "spent")
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--arm", action="append", required=True, help="name=probe options")
+    ap.add_argument("--arm", action="append", required=True, help="name=path of a clanker-probe, with any options")
     ap.add_argument("--n", type=int, default=3)
     ap.add_argument("--out", required=True)
     ap.add_argument("--cap", type=float, default=1.5, help="dollars; no new run starts past it")
     ap.add_argument("--at-once", type=int, default=6)
     ap.add_argument("--only", default="")
-    ap.add_argument("--probe", default=str(HERE.parent.parent / ".build/debug/clanker-probe"))
+    ap.add_argument("--page", nargs="+", default=["shop", "mail"])
     a = ap.parse_args()
     arms = dict(x.split("=", 1) for x in a.arm)
-    tasks = [t for t in json.loads((HERE / "tasks.json").read_text()) if a.only in t["id"]]
+    tasks = [{**t, "page": page} for page in a.page for t in json.loads((HERE / f"{page}.json").read_text()) if a.only in t["id"]]
     folder, lock, spent = Path(tempfile.mkdtemp(prefix="pages-")), threading.Lock(), [0.0]
     jobs = [(t, arm, rep) for rep in range(a.n) for t in tasks for arm in arms]
     random.Random(1).shuffle(jobs)
@@ -31,9 +31,9 @@ def main():
         t, arm, rep = job
         if spent[0] >= a.cap:
             return None
-        cmd = [a.probe, "--page-probe", str(HERE / "shop.html"), "--task", t["task"], "--done", t["done"], "--verbose", *shlex.split(arms[arm])]
+        cmd = [shlex.split(arms[arm])[0], "--page-probe", str(HERE / f"{t['page']}.html"), "--task", t["task"], "--done", t["done"], "--verbose", *shlex.split(arms[arm])[1:]]
         try:
-            out = subprocess.run(cmd, capture_output=True, text=True, timeout=130).stdout
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=100).stdout
         except subprocess.TimeoutExpired as e:
             out = (e.stdout or b"").decode()
         (folder / f"{arm}-{t['id']}-{rep}.log").write_text(out)

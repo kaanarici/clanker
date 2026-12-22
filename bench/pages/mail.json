@@ -1,0 +1,10 @@
+[
+ {"id": "star", "task": "Star the message from Priya Nair.", "done": "S.mail[3].star"},
+ {"id": "file", "task": "Move the flight change email to Travel.", "done": "S.mail[9].box==='Travel'"},
+ {"id": "below", "task": "Archive the recipe from Yara Haddad.", "done": "S.mail[16].box==='Archive'"},
+ {"id": "draft", "task": "Start a new message to Oskar Dahl with the subject Bike and the text I will come by at five. Save it as a draft.", "done": "S.drafts.some(d=>/oskar/i.test(d.to)&&/bike/i.test(d.sub)&&/five/i.test(d.body))"},
+ {"id": "reply", "task": "Reply to June Park with Thursday is perfect, and save the reply as a draft.", "done": "S.drafts.some(d=>/june/i.test(d.to)&&/thursday is perfect/i.test(d.body))"},
+ {"id": "tag", "task": "Tag the nightly failed message as Urgent.", "done": "S.mail[7].tags.includes('Urgent')"},
+ {"id": "three-stars", "task": "Star the first three messages.", "done": "S.mail[0].star&&S.mail[1].star&&S.mail[2].star&&S.mail.filter(m=>m.star).length===3"},
+ {"id": "compact", "task": "Switch the list to the compact view.", "done": "S.density==='Compact'"}
+]
