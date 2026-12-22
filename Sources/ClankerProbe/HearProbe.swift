@@ -12,7 +12,9 @@ enum HearProbe {
             let samples = data[(mark.upperBound + 4)...].withUnsafeBytes { raw in
                 (0..<raw.count / 2).map { Float(raw.loadUnaligned(fromByteOffset: $0 * 2, as: Int16.self)) / 32_768 }
             }
-            let ear = Ear(GPTLiveTranscribeClient(allowNetworkTransmission: true, runtimeAPIKey: key))
+            let client = GPTLiveTranscribeClient(allowNetworkTransmission: true, runtimeAPIKey: key)
+            if !args.contains("--no-context") { client.context = { SpeechContext.current(locale: "en-US") } }
+            let ear = Ear(client)
             let ctrl = LiveCompanionController(transcriber: ear)
             do { try await ear.start() } catch { print("ERROR: \(error)"); return 1 }
             try? await Task.sleep(for: .milliseconds(600))

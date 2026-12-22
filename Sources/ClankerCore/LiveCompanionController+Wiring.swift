@@ -139,7 +139,10 @@ extension LiveCompanionController {
         log("voice: \(backend.rawValue)")
         switch backend {
         case .appleOnDevice: return AppleOnDeviceTranscriber(localeIdentifier: locale)
-        case .gptLiveTranscribe: return GPTLiveTranscribeClient(allowNetworkTransmission: allowNetwork, runtimeAPIKey: key)
+        case .gptLiveTranscribe:
+            let client = GPTLiveTranscribeClient(allowNetworkTransmission: allowNetwork, runtimeAPIKey: key)
+            client.context = { SpeechContext.current(locale: locale) }
+            return client
         case .offlineStub: return OfflineStubTranscriber()
         }
     }
@@ -412,17 +415,21 @@ extension LiveCompanionController {
     private func wireTranscriberCallbacks() {
         transcriber.setHandlers(
             onDelta: { [weak self, weak source = transcriber] partial in
-                Task { @MainActor [weak self, weak source] in
-                    guard let self, let source, self.transcriber === source else { return }
-                    self.audioPipeline.meter.transcriptLooksUnfinished = SpeechEndpointer.looksUnfinished(partial.text)
-                    self.liveTranscript = partial.text
-                    self.noticeSpokenWords(partial.text)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, let source, self.transcriber === source else { return }
+                        self.audioPipeline.meter.transcriptLooksUnfinished = SpeechEndpointer.looksUnfinished(partial.text)
+                        self.showSpoken(partial.text)
+                        self.noticeSpokenWords(partial.text)
+                    }
                 }
             },
             onFinal: { [weak self, weak source = transcriber] utterance in
-                Task { @MainActor [weak self, weak source] in
-                    guard let self, let source, self.transcriber === source else { return }
-                    self.handleFinalTranscript(utterance)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, let source, self.transcriber === source else { return }
+                        self.handleFinalTranscript(utterance)
+                    }
                 }
             }
         )

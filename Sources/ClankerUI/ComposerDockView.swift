@@ -658,7 +658,7 @@ public struct ComposerDockView: View {
             speaking: controller.isUserSpeaking || speakingHeld,
             running: controller.isSessionRunning,
             taskLabel: controller.taskLabel,
-            liveTranscript: controller.liveTranscript,
+            liveTranscript: controller.spokenText,
         )
     }
 
@@ -675,8 +675,10 @@ public struct ComposerDockView: View {
             fontSize: fontSize,
             shimmer: controller.isSessionRunning && !muted,
             reduceMotion: controller.effectiveReduceMotion,
-            animated: !isStaticSnapshot && !controller.effectiveReduceMotion
+            animated: !isStaticSnapshot && !controller.effectiveReduceMotion,
+            rewrites: controller.spokenRewrites
         )
+        .animation(pillMotion, value: controller.spokenRewrites)
     }
 
     /// A new task starts fresh: whatever speech was being held belongs to the request just sent.

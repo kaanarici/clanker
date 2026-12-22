@@ -12,6 +12,8 @@ struct PillLabel: View {
     let shimmer: Bool
     let reduceMotion: Bool
     let animated: Bool
+    /// Changes when the words so far were reworded, so the line dissolves to its new wording.
+    var rewrites = 0
 
     static func speechWidth(_ fontSize: CGFloat) -> CGFloat { fontSize * 13 }
 
@@ -55,6 +57,7 @@ struct PillLabel: View {
             Breathing(animated: animated) { Text("Listening") }.fixedSize().transition(dissolve)
         case .hearing(let line):
             SpeechLine(text: line, fontSize: fontSize, shown: shown, width: hearingWidth(shown), natural: $lineWidth)
+                .id(rewrites)
                 .transition(dissolve)
         case .status(let title):
             status(title, shimmer: shimmer && animated).id(title).transition(dissolve)

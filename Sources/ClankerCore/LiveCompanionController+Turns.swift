@@ -73,7 +73,16 @@ extension LiveCompanionController {
         let trimmed = utterance.text.trimmingCharacters(in: .whitespacesAndNewlines)
         // Counts only: the log never holds what was said.
         Self.log("voice: final \(trimmed.split(whereSeparator: \.isWhitespace).count) words")
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else {
+            // A word or more was said and none came back. Say so, rather than leave them waiting.
+            let saidMS = Double(utterance.completedNS - min(utterance.completedNS, utterance.speechOnsetNS)) / 1e6 - Double(audioPipeline.meter.lastEndSilenceMS)
+            if saidMS > 500, pendingVoiceContinuation == nil, !isUserSpeaking {
+                liveTranscript = ""
+                showBriefly(LiveIssue(kind: .notHeard, title: "Didn’t catch that", dismissible: true), seconds: 2.5)
+            }
+            return
+        }
+        if issue?.kind == .notHeard { clearBriefIssue() }
         continuationFlushTask = nil
         if timeline.speechEndNS != nil, timeline.finalTranscriptNS == nil { timeline.finalTranscriptNS = LiveClock.monotonicNanoseconds() }
         // A spoken yes or no answers a waiting confirmation without steering the task.

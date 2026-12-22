@@ -88,7 +88,18 @@ public final class LiveCompanionController: ObservableObject {
         didSet { if oldValue.isEmpty && !promptText.isEmpty { beginTurn(mode: "typed") } }
     }
 
-    @Published public var liveTranscript: String = ""
+    @Published public var liveTranscript: String = "" {
+        didSet {
+            guard liveTranscript != oldValue else { return }
+            if liveTranscript.isEmpty { speechRewrite = nil; spoken = SpokenDisplay() } else { spoken.hear(liveTranscript) }
+        }
+    }
+    /// The same words as the pill shows them.
+    @Published var spoken = SpokenDisplay()
+    public var spokenText: String { spoken.text }
+    public var spokenRewrites: Int { spoken.rewrites }
+    var speechRewrite: Task<Void, Never>? { didSet { oldValue?.cancel() } }
+    var rewriteSpeechOverride: (@Sendable (String) async -> String?)?
 
     public let pillSummarizer = PillSummarizer()
     /// Replacing or clearing the task cancels the old one.

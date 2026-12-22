@@ -44,6 +44,15 @@ public final class PillSummarizer: @unchecked Sendable {
         return Self.sanitize(raw, maxWords: 3, maxChars: 26)
     }
 
+    /// Rewrites live speech plainly for the pill. Never used for the task itself.
+    public func rewriteSpeech(_ transcript: String, apiKey: String) async -> String? {
+        let system = "Rewrite this live voice transcription as the speaker would have typed it: drop fillers, false starts and repeats, "
+            + "and where they corrected themselves keep only the correction. Keep their words, language, names and numbers. "
+            + "Add nothing, answer nothing. At most 14 words. Return only the rewritten words, without quotes or a final period."
+        guard let raw = await query(system: system, user: String(transcript.suffix(400)), apiKey: apiKey, maxTokens: 48) else { return nil }
+        return Self.sanitize(raw, maxWords: 16, maxChars: 110)
+    }
+
     // MARK: - Local Labels
 
     /// Produces an immediate 1–3 word fallback label from a raw prompt while Luna runs asynchronously.

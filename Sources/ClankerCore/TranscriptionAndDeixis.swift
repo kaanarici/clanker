@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import CoreGraphics
 import Foundation
@@ -422,6 +423,22 @@ public protocol StreamingTranscriber: AnyObject, Sendable {
     func stop() async
 }
 
+/// What helps a transcriber hear right: the languages someone speaks, and names that sound like other words.
+public struct SpeechContext: Sendable {
+    public var languages: [String]
+    public var keywords: [String]
+    public var prompt = "Short spoken requests to a Mac assistant called Clanker about apps, files, windows and web pages."
+
+    /// The chosen voice language, then the Mac's other languages; and the names of open apps.
+    public static func current(locale: String) -> SpeechContext {
+        let languages = ([locale] + Locale.preferredLanguages).compactMap { Locale(identifier: $0).language.languageCode?.identifier }
+        let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.localizedName)
+        var seen = Set<String>()
+        return SpeechContext(languages: Array(languages.filter { seen.insert($0).inserted }.prefix(3)),
+                             keywords: Array((["Clanker"] + apps.filter { $0 != "Clanker" }).prefix(30)))
+    }
+}
+
 // MARK: - OpenAI gpt-live-transcribe WebSocket Client (Input-Only Transcription)
 
 /// Streams 24 kHz mono PCM16 mic audio to `wss://api.openai.com/v1/realtime?intent=transcription`
@@ -443,10 +460,19 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
     private let transport: LiveWebSocketTransport
     private let usesCustomTransport: Bool
 
+    /// Languages, names and setting that help it hear right, read at each connection.
+    public var context: (@Sendable () -> SpeechContext)?
+
     private var onDelta: (@Sendable (TranscriptUtterance) -> Void)?
     private var onFinal: (@Sendable (TranscriptUtterance) -> Void)?
     private var receiveTask: Task<Void, Never>?
     private var isConnected: Bool = false
+    /// Started and not stopped: a socket that closes now is reopened.
+    private var wanted = false
+    /// The turn being said, then turns waiting for their words. Said again if the connection drops.
+    private var turns: [(audio: [Data], window: (onsetNS: UInt64, endNS: UInt64)?)] = []
+    private static let maxTurnChunks = 3_000
+    var reconnectDelayNS: UInt64 = 250_000_000
 
     // Active utterance timing state
     private var activeSpeechOnsetNS: UInt64 = 0
@@ -492,7 +518,13 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
     /// `session.type = "transcription"`, 24 kHz PCM16, `model = "gpt-live-transcribe"`,
     /// and `turn_detection = null` (client-side VAD commits turns).
     public func buildSessionUpdatePayload() -> [String: Any] {
-        [
+        var transcription: [String: Any] = ["model": Self.transcriptionModelID]
+        if let hints = context?() {
+            transcription["languages"] = hints.languages
+            transcription["keywords"] = hints.keywords
+            transcription["prompt"] = hints.prompt
+        }
+        return [
             "type": "session.update",
             "session": [
                 "type": "transcription",
@@ -502,9 +534,7 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
                             "type": "audio/pcm",
                             "rate": 24000
                         ],
-                        "transcription": [
-                            "model": Self.transcriptionModelID
-                        ],
+                        "transcription": transcription,
                         "turn_detection": NSNull()
                     ]
                 ]
@@ -544,26 +574,59 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
         if let key = runtimeAPIKey, !key.isEmpty {
             headers["Authorization"] = "Bearer \(key)"
         }
-        try await transport.connect(url: url, headers: headers)
-        lock.withLock { isConnected = true }
-
-        let sessionData = try JSONSerialization.data(withJSONObject: buildSessionUpdatePayload())
-        if let str = String(data: sessionData, encoding: .utf8) {
-            try await transport.send(text: str)
-        }
-
+        lock.withLock { wanted = true }
+        try await open(url, headers)
         let reader = Task { [weak self] in
-            guard let self else { return }
             while !Task.isCancelled {
+                guard let self else { return }
                 do {
                     let text = try await self.transport.receiveText()
                     self.handleServerEventJSON(text, receivedAtMonotonicNS: LiveClock.monotonicNanoseconds())
                 } catch {
-                    break
+                    guard await self.reopen(url, headers) else { return }
                 }
             }
         }
         lock.withLock { receiveTask = reader }
+    }
+
+    private func open(_ url: URL, _ headers: [String: String]) async throws {
+        try await transport.connect(url: url, headers: headers)
+        try await send(buildSessionUpdatePayload())
+        lock.withLock { isConnected = true }
+    }
+
+    private func send(_ payload: [String: Any]) async throws {
+        try await transport.send(text: String(decoding: JSONSerialization.data(withJSONObject: payload), as: UTF8.self))
+    }
+
+    /// The socket closed under us (they last an hour at most). Opens another and says again whatever has no words yet.
+    private func reopen(_ url: URL, _ headers: [String: String]) async -> Bool {
+        lock.withLock { isConnected = false }
+        for attempt in 0..<8 {
+            guard lock.withLock({ wanted }), !Task.isCancelled else { return false }
+            if transport.handshakeStatus == 401 { break }
+            try? await Task.sleep(nanoseconds: reconnectDelayNS << UInt64(min(attempt, 4)))
+            guard lock.withLock({ wanted }), !Task.isCancelled else { return false }
+            do {
+                try await transport.connect(url: url, headers: headers)
+                try await send(buildSessionUpdatePayload())
+                let again = lock.withLock { () -> [(audio: [Data], window: (onsetNS: UInt64, endNS: UInt64)?)] in
+                    pendingCommittedItemQueue = turns.compactMap(\.window)
+                    itemWindows.removeAll(); accumulatedTextByItem.removeAll(); timedWordsByItem.removeAll(); pendingWordFragmentByItem.removeAll()
+                    return turns
+                }
+                for turn in again {
+                    for audio in turn.audio { try await send(buildAudioAppendPayload(pcm16Data: audio)) }
+                    if turn.window != nil { try await send(buildAudioCommitPayload()) }
+                }
+                lock.withLock { isConnected = true }
+                LiveCompanionController.log("voice: reconnected after \(attempt + 1)")
+                return true
+            } catch { continue }
+        }
+        LiveCompanionController.log("voice: connection lost")
+        return false
     }
 
     /// Send audio only around speech: a short pre-roll from just before the voice starts, then the
@@ -571,7 +634,7 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
     /// Off: in the voice probe it made speech end → final transcript slower (median 1046 ms vs 977 ms,
     /// worse tail) with the same accuracy.
     public var sendsOnlySpeech = false
-    public var prerollMS: Double = 400
+    public var prerollMS: Double = 1_000
     /// Maximum idle non-speech audio kept in the server's input buffer before clearing stale silence.
     public var maxIdleBufferMS: Double = 2_000
     private var preroll: [AudioChunk] = []
@@ -619,12 +682,17 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
             if speechOnset {
                 inUtterance = true
                 bufferedIdleMS = 0
+                turns.removeAll { $0.window == nil }
+                turns.append((preroll.map(\.pcm16Data) + [chunk.pcm16Data], nil))
                 preroll.removeAll()
                 appendedAudioBytes += chunk.pcm16Data.count
                 return (false, [chunk])
             }
             if inUtterance || chunk.isSpeech {
                 bufferedIdleMS = 0
+                if !turns.isEmpty, turns[turns.count - 1].window == nil, turns[turns.count - 1].audio.count < Self.maxTurnChunks {
+                    turns[turns.count - 1].audio.append(chunk.pcm16Data)
+                }
                 appendedAudioBytes += chunk.pcm16Data.count
                 return (false, [chunk])
             }
@@ -670,6 +738,7 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
             let onset = activeSpeechOnsetNS > 0 ? activeSpeechOnsetNS : endedAtMonotonicNS
             activeSpeechEndNS = max(onset, endedAtMonotonicNS)
             pendingCommittedItemQueue.append((onsetNS: onset, endNS: activeSpeechEndNS))
+            if !turns.isEmpty, turns[turns.count - 1].window == nil { turns[turns.count - 1].window = (onset, activeSpeechEndNS) }
             activeSpeechOnsetNS = 0
             return true
         }
@@ -683,6 +752,8 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
     public func stop() async {
         let reader = lock.withLock { () -> Task<Void, Never>? in
             isConnected = false
+            wanted = false
+            turns.removeAll()
             inUtterance = false
             appendedAudioBytes = 0
             bufferedIdleMS = 0
@@ -791,7 +862,10 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
                 if let frag = pendingWordFragmentByItem.removeValue(forKey: itemID), !frag.text.isEmpty {
                     streamedWords.append(TimedWord(word: frag.text, startMonotonicNS: frag.startNS, endMonotonicNS: adjustedEnd))
                 }
-                accumulatedTextByItem.removeValue(forKey: itemID)
+                // An empty result after words already came through keeps the words.
+                let heard = accumulatedTextByItem.removeValue(forKey: itemID) ?? ""
+                let transcript = transcript.allSatisfy(\.isWhitespace) ? heard : transcript
+                if turns.first?.window != nil { turns.removeFirst() }
 
                 let finalTokens = transcript.split(whereSeparator: \.isWhitespace).map(String.init)
                 let alignedWords = Self.alignFinalWords(
@@ -815,14 +889,14 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
             return utterance
 
         case "conversation.item.input_audio_transcription.failed":
-            if let itemID = obj["item_id"] as? String {
-                lock.withLock {
-                    accumulatedTextByItem.removeValue(forKey: itemID)
-                    timedWordsByItem.removeValue(forKey: itemID)
-                    pendingWordFragmentByItem.removeValue(forKey: itemID)
-                    itemWindows.removeValue(forKey: itemID)
-                }
-            }
+            // Ends the turn with whatever words did arrive, never in silence.
+            LiveCompanionController.log("voice: transcription failed \((obj["error"] as? [String: Any])?["code"] as? String ?? "")")
+            guard let itemID = obj["item_id"] as? String else { return nil }
+            return handleServerEventJSON(#"{"type":"conversation.item.input_audio_transcription.completed","item_id":"\#(itemID)","transcript":""}"#,
+                                         receivedAtMonotonicNS: receivedAtMonotonicNS)
+
+        case "error":
+            LiveCompanionController.log("voice: error \((obj["error"] as? [String: Any])?["code"] as? String ?? "unknown")")
             return nil
 
         default:
