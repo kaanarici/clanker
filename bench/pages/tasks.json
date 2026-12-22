@@ -1,0 +1,10 @@
+[
+ {"id":"order-status","practice":"Mark order 1018 as delivered.","task":"Mark order 1042 as shipped.","done":"S.orders.find(o=>o.id===1042).status==='Shipped'"},
+ {"id":"person-role","practice":"Change Omar's role to Admin.","task":"Change Ada's role to Editor.","done":"S.people[0].r==='Editor'"},
+ {"id":"weekly-email","practice":"Turn on the monthly report notification.","task":"Turn on the weekly email summary notification.","done":"S.prefs.weekly===true"},
+ {"id":"export","practice":"Export the May invoices as PDF.","task":"Export the June invoices as CSV.","done":"S.exports.includes('June|CSV')"},
+ {"id":"note","practice":"Add a note to customer Yuki Sato saying Prefers email.","task":"Add a note to customer Lin Park saying Call back Monday.","done":"(S.notes['Lin Park']||[]).some(n=>/call back monday/i.test(n))"},
+ {"id":"discount","practice":"Create a discount code WINTER for 20 percent off.","task":"Create a discount code SPRING for 15 percent off.","done":"S.codes.some(c=>/^SPRING\\|15/.test(c))"},
+ {"id":"near-archive","practice":null,"task":"Archive order 1030.","done":"S.orders.find(o=>o.id===1030).archived===true"},
+ {"id":"near-language","practice":null,"task":"Change the language to Turkish.","done":"S.prefs.lang==='Turkish'"}
+]
