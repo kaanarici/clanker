@@ -840,6 +840,7 @@ public enum AppLaunch {
         )
         // Always wire live macOS hooks (launchApp, focus/window queries, pointer, recovery) even when
         // launching before an API key is entered, so adding a key in onboarding produces a full live session.
+        ctrl.controlAt = { ControlUnderPoint.read(pid: $0, at: $1) }
         ctrl.systemWindowAt = { [weak ctrl] p in
             LiveCompanionController.windowServerTopmost(at: p, ownVisible: Set(ctrl?.agentVisibleOwnWindowNumbers?() ?? []))
         }

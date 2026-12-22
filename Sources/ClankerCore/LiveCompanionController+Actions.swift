@@ -44,7 +44,7 @@ extension LiveCompanionController {
     /// The window id the driver reports as actually on top in a covered_target refusal.
     nonisolated static func coveringWindowID(_ message: String?) -> UInt64? {
         guard let message else { return nil }
-        for pattern in [#"same-app window (\d+)"#, #"covered by window Some\(\(\d+, (\d+)\)\)"#] {
+        for pattern in [#"same-app window (\d+)"#, #"AXFocusedUIElement belongs to window (\d+)"#, #"covered by window Some\(\(\d+, (\d+)\)\)"#] {
             if let r = message.range(of: pattern, options: .regularExpression) {
                 let digits = message[r].split(whereSeparator: { !$0.isNumber }).last
                 if let digits, let id = UInt64(digits) { return id }
@@ -135,10 +135,9 @@ extension LiveCompanionController {
     }
 
     /// The window's snapshot from `epoch`, or a fresh lease-and-observe of it; either way cached for the next action.
-    /// `current`: read it again if anything was clicked or typed since.
-    private func windowObservation(_ w: ComputahWindowInfo, epoch: UInt64, current: Bool = false,
+    private func windowObservation(_ w: ComputahWindowInfo, epoch: UInt64,
                                    client: ComputahProcessClient) async throws -> (Observation, cached: Bool) {
-        let cached = windowSnapshots[w.windowID].flatMap { $0.epoch == epoch && (!current || windowReadNS[w.windowID] ?? 0 > lastInput?.doneNS ?? 0) ? $0 : nil }
+        let cached = windowSnapshots[w.windowID].flatMap { $0.epoch == epoch ? $0 : nil }
         let obs: Observation
         if let cached { obs = cached } else { obs = try await observeWindow(w, client: client) }
         windowSnapshots[w.windowID] = obs
@@ -333,17 +332,25 @@ extension LiveCompanionController {
                     windowSnapshots[target.windowID] = checked
                     cached = false
                 } else {
-                    (windowObs, cached) = try await windowObservation(target, epoch: epoch, current: isClick, client: client)
+                    (windowObs, cached) = try await windowObservation(target, epoch: epoch, client: client)
                 }
                 let tObserve = LiveClock.elapsedMilliseconds(since: startNS)
                 guard isCurrent(epoch) else { return }
-                let nudged = isClick && !offSpace ? anchor.flatMap { Self.nearMiss($0, in: windowObs.computahElements) } : nil
+                var nudged: CGPoint?, pressed: ControlUnderPoint?
+                if isClick, !offSpace, let anchor, let controlAt {
+                    let pid = target.pid
+                    (nudged, pressed) = await Task.detached {
+                        let moved = ControlUnderPoint.nearMiss(anchor) { controlAt(pid, $0) }
+                        return (moved, controlAt(pid, moved ?? anchor))
+                    }.value
+                    guard isCurrent(epoch) else { return }
+                }
                 if nudged != nil { Self.log("click nudged onto the control beside it") }
                 let payload = proposal.payload.mapped(to: nudged.map { [$0] } ?? pointsCG)
                 let point = usesPointer ? nudged ?? proposal.targetPointCG : nil
                 let background = offSpace || !preferences.preferForegroundControl
-                if isClick, !reviewed, let at = nudged ?? anchor, let name = Self.consequentialControl(at: at, in: windowObs.computahElements) {
-                    throw ComputahClientError.driverError(ComputahProtocolError(code: "needs_review", message: "This is “\(name)”, so nothing was clicked. "
+                if !reviewed, let pressed, pressed.isConsequential {
+                    throw ComputahClientError.driverError(ComputahProtocolError(code: "needs_review", message: "This is “\(pressed.name)”, so nothing was clicked. "
                         + "If the user asked for it, call the click tool here again with review naming the effect and destination."))
                 }
                 func run(on obs: Observation, _ payload: CommandPayload, background: Bool) async -> ComputahActionReceipt {
@@ -353,6 +360,15 @@ extension LiveCompanionController {
                 if !reviewed && !offSpace { baseline = await actionBaseline(for: target, checkWebPage: checksWebPage) }
                 guard isCurrent(epoch) else { return }
                 receipt = await run(on: windowObs, try offSpacePayload(payload, offSpace: offSpace, proposal: proposal, obs: windowObs), background: background)
+                // Helpers such as Siri's writing panel or an address bar's suggestions sit in front of the window without
+                // being what is under the point or has the keyboard. The app says which window is. Nothing was sent, so
+                // do it again without that one, until the next screenshot.
+                if !receipt.ok, !reviewed, receipt.refusalCode == "covered_target", target.title.isEmpty, isCurrent(epoch),
+                   let real = Self.coveringWindowID(receipt.message), windows.contains(where: { $0.windowID == real && $0.pid == target.pid }),
+                   !isPassedOver(target.windowID) {
+                    passedOver = (source.frameID, (passedOver.frameID == source.frameID ? passedOver.windows : []).union([target.windowID]))
+                    return await executeLiveAction(proposal)
+                }
                 var acted = target
                 // A review covers one attempt. A refusal cannot transfer that decision to
                 // a different window, a new snapshot or a foreground retry.
@@ -445,27 +461,6 @@ extension LiveCompanionController {
         await replyWithScreen(receipt, callID: proposal.toolCallID, epoch: epoch, followFocus: receipt.ok && movesFocus, doneNS: doneNS,
                               minFrameNS: settleNS == 0 ? 0 : doneNS + settleNS, before: before, step: step, kind: proposal.kind.rawValue,
                               observedChange: observedChange, endsReply: missed || opening)
-    }
-
-    nonisolated static let nearMissPoints: CGFloat = 8
-
-    /// A click that lands on nothing, a few points beside exactly one control, was meant for that control:
-    /// the nearest point inside it. Nil when it is on something already, or when two controls are as close.
-    nonisolated static func nearMiss(_ point: CGPoint, in elements: [ComputahElementSummary]) -> CGPoint? {
-        let near = elements.filter { $0.verbs.contains("click") }.compactMap { $0.bounds?.cgRect }
-            .filter { $0.insetBy(dx: -nearMissPoints, dy: -nearMissPoints).contains(point) }
-        guard near.count == 1, let box = near.first, !box.contains(point) else { return nil }
-        let inside = box.insetBy(dx: min(4, box.width / 2), dy: min(4, box.height / 2))
-        return CGPoint(x: min(max(point.x, inside.minX), inside.maxX), y: min(max(point.y, inside.minY), inside.maxY))
-    }
-
-    /// The name of the control under `point` when pressing it sends, buys, posts or deletes. Read from the app itself,
-    /// so the person is asked even when the model didn't think to.
-    nonisolated static func consequentialControl(at point: CGPoint, in elements: [ComputahElementSummary]) -> String? {
-        guard let hit = offSpaceElement(at: point, kind: .click, in: elements) else { return nil }
-        let role = hit.role.lowercased()
-        guard ["button", "menuitem", "link"].contains(where: role.hasSuffix), LiveSessionCoordinator.isConsequential(label: hit.label) else { return nil }
-        return hit.label
     }
 
     /// How long an action gets to show its effect before the next one in the same reply aims.
@@ -713,9 +708,10 @@ extension LiveCompanionController {
             guard let target else {
                 return refused("no_target_window", "No actionable window found at that location.")
             }
-            var (windowObs, _) = try await windowObservation(target, epoch: epoch, current: proposal.kind == .click, client: client)
+            var (windowObs, _) = try await windowObservation(target, epoch: epoch, client: client)
             guard isCurrent(epoch) else { return refused("stale_epoch", "Session state changed.") }
-            if [.click, .doubleClick, .rightClick].contains(proposal.kind), let anchor, Self.consequentialControl(at: anchor, in: windowObs.computahElements) != nil {
+            if [.click, .doubleClick, .rightClick].contains(proposal.kind), let anchor, let controlAt,
+               await Task.detached(operation: { [pid = target.pid] in controlAt(pid, anchor) }).value?.isConsequential == true {
                 return refused("review_required", "Ask the main assistant to request approval for this action.")
             }
             let offSpace = reachableOffSpace(target)

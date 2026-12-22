@@ -680,13 +680,13 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertEqual(acts(d).count, 2)
         XCTAssertNotEqual(acts(d).first?.snapshot, acts(d).last?.snapshot)
 
-        // A click reads the window again after any earlier input; a refusal re-observes once more and retries once.
+        // Later actions reuse the snapshot; a refusal re-observes once and retries once.
         for code in ["user_active", "stale_snapshot"] {
             queue.set([refusal(code)])
             let (o, n) = (observes(), acts(d).count)
             r = try await receipt(ctrl, adapter, "c_\(code)", "click", point)
             XCTAssertTrue(r.ok, code)
-            XCTAssertEqual(observes(), o + 2, "\(code) re-observes once")
+            XCTAssertEqual(observes(), o + 1, "\(code) re-observes once")
             let tail = acts(d).suffix(2)
             XCTAssertEqual(acts(d).count, n + 2, code)
             XCTAssertNotEqual(tail.first?.snapshot, tail.last?.snapshot, "\(code) retries on the fresh snapshot")
@@ -1355,11 +1355,18 @@ final class LiveBehaviorTests: XCTestCase {
     private static let page = CGRect(x: 0, y: 0, width: 1440, height: 900)
     private static let window = Win(id: 10, pid: 101, title: "Shop", rect: page)
 
+    private static func controls(_ all: [(role: String, name: String, frame: CGRect)]) -> @Sendable (UInt32, CGPoint) -> ControlUnderPoint? {
+        { _, p in
+            all.first { $0.frame.contains(p) }.map { ControlUnderPoint(role: $0.role, name: $0.name, frame: $0.frame, isControl: true) }
+                ?? ControlUnderPoint(role: "AXGroup", name: "", frame: page, isControl: false)
+        }
+    }
+
     @MainActor
-    private func scripted(_ elements: [[String: Any]] = [], screen: TestBox<Data>,
+    private func scripted(screen: TestBox<Data>,
                           effect: (@Sendable (String, Int) -> [String: Any]?)? = nil) async throws
         -> (LiveCompanionController, OpenAIResponsesWebSocketAdapter, MockLiveWebSocketTransport, MockComputahNDJSONTransport) {
-        let d = driver(displays: [display(1, Self.page, main: true)], windows: [Self.window], elements: [10: elements], effect: effect)
+        let d = driver(displays: [display(1, Self.page, main: true)], windows: [Self.window], effect: effect)
         let (ctrl, adapter, ws) = try await live(d)
         ctrl.displayScreenshotProvider = { _ in (screen.get(), 1440, 900, Self.page) }
         ctrl.systemWindowAt = { _ in Self.window.info }
@@ -1449,10 +1456,35 @@ final class LiveBehaviorTests: XCTestCase {
         }
     }
 
+    /// Siri's writing panel and an address bar's suggestions are listed in front of the window they belong to, with
+    /// no name and nothing under the click or the keyboard.
+    @MainActor
+    func testAHelperWindowInFrontDoesNotTakeTheClickOrTheTyping() async throws {
+        let paper = Win(id: 10, pid: 101, title: "Letter", rect: CGRect(x: 200, y: 120, width: 900, height: 680))
+        for name in ["", "Save"] {
+            let front = Win(id: 11, pid: 101, title: name, rect: CGRect(x: 25, y: 122, width: 280, height: 168))
+            let d = driver(displays: [display(1, Self.page, main: true)], windows: [front, paper]) { lease, _ in
+                lease == "lease-11" ? ["effect": "refused", "code": "covered_target",
+                                       "reason": "live pointer hit-test resolved same-app window 10 “Letter”, not leased window 11"] : nil
+            }
+            let (ctrl, adapter, ws) = try await live(d)
+            ctrl.displayScreenshotProvider = { _ in (Self.screen([]), 1440, 900, Self.page) }
+            ctrl.systemWindowAt = { p in front.rect.contains(p) ? front.info : paper.info }
+            await startTask(ctrl, "Write hello", on: ws)
+            adapter.playReply("r", [("s1", "act", ["script": "click 240 140\ntype hello"])])
+            let answered = await waitUntil(4) { self.outputItem(ws, "s1") != nil }
+            XCTAssertTrue(answered)
+            let landed = acts(d).filter { $0.lease == "lease-10" }.map(\.action)
+            XCTAssertEqual(landed, name.isEmpty ? ["click", "type_text"] : [], "a dialog with a name keeps the click")
+            if name.isEmpty { XCTAssertEqual(acts(d).filter { $0.lease == "lease-11" }.count, 1, "found out once") }
+            await ctrl.stopLiveSession()
+        }
+    }
+
     @MainActor
     func testAClickJustBesideTheOnlyControlLandsOnIt() async throws {
-        let button = Self.element(1, "AXButton", "CSV", CGRect(x: 600, y: 300, width: 80, height: 30))
-        let (ctrl, adapter, _, d) = try await scripted([button], screen: TestBox(Self.screen([])))
+        let (ctrl, adapter, _, d) = try await scripted(screen: TestBox(Self.screen([])))
+        ctrl.controlAt = Self.controls([("AXButton", "CSV", CGRect(x: 600, y: 300, width: 80, height: 30))])
         adapter.playReply("r", [("s1", "act", ["script": "click 596 315"])])
         let clicked = await waitUntil(3) { !self.acts(d).isEmpty }
         XCTAssertTrue(clicked)
@@ -1463,9 +1495,9 @@ final class LiveBehaviorTests: XCTestCase {
     /// The model pressed Send without asking. The app's own name for the button is what stops it.
     @MainActor
     func testAButtonThatSendsIsNotPressedWithoutAReviewEvenIfTheModelForgets() async throws {
-        let send = Self.element(1, "AXButton", "Send", CGRect(x: 600, y: 300, width: 80, height: 30))
-        let row = Self.element(2, "AXRow", "Send me the notes", CGRect(x: 100, y: 500, width: 400, height: 40))
-        let (ctrl, adapter, ws, d) = try await scripted([send, row], screen: TestBox(Self.screen([])))
+        let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
+        ctrl.controlAt = Self.controls([("AXButton", "Send", CGRect(x: 600, y: 300, width: 80, height: 30)),
+                                        ("AXRow", "Send me the notes", CGRect(x: 100, y: 500, width: 400, height: 40))])
         adapter.playReply("r1", [("s1", "act", ["script": "click 640 315\nkey return"])])
         let refused = await waitUntil(3) { self.outputItem(ws, "s1") != nil }
         XCTAssertTrue(refused)
