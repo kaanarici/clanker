@@ -3,10 +3,7 @@ import Foundation
 /// Saves `CompanionPreferences` as JSON next to spend.json and reads it back at launch.
 /// Fields missing from an older file keep their defaults; fields this version doesn't know are ignored.
 public enum PreferencesStore {
-    public static var fileURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/ComputahLive/preferences.json")
-    }
+    public static var fileURL: URL { UserFiles.folder.appendingPathComponent("preferences.json") }
 
     public static func load(from url: URL = fileURL) -> CompanionPreferences? {
         guard let data = try? Data(contentsOf: url),

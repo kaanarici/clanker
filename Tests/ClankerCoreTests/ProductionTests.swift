@@ -51,11 +51,23 @@ final class ProductionTests: XCTestCase {
         XCTAssertTrue(rejected)
     }
 
+    /// The app's own wiring, exactly as it launches: under test it must not reach the real settings, notes, spending or keys.
+    @MainActor
+    func testTestsCannotTouchThePersonsOwnFiles() throws {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let ctrl = AppLaunch.makeController(CompanionPreferences(), key: nil)
+        let files = try [XCTUnwrap(ctrl.preferencesFile), XCTUnwrap(ctrl.appNotesFile), LiveBudget.defaultFileURL,
+                         APIKeyStore.fileURL(for: .openAIResponses)]
+        // Stops here if the protection is gone, before anything is written.
+        guard !files.contains(where: { $0.path.hasPrefix(home + "/Library") }) else { return XCTFail("\(files)") }
+        ctrl.preferences.spendCapUSD = 7
+        XCTAssertEqual(PreferencesStore.load(from: files[0])?.spendCapUSD, 7, "a change is still saved, just not there")
+    }
+
     @MainActor
     func testTheAppAsksForAKeyWhenThereIsNone() {
         let ctrl = AppLaunch.makeController(CompanionPreferences(), key: nil)
         XCTAssertEqual(ctrl.issue?.kind, .keyMissing)
-        ctrl.preferencesFile = nil
     }
 
     @MainActor

@@ -32,16 +32,7 @@ struct ProviderKeyVault {
 }
 
 public enum APIKeyStore {
-    public static var directoryURL: URL {
-        let home: URL
-        if let envHome = ProcessInfo.processInfo.environment["HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !envHome.isEmpty {
-            home = URL(fileURLWithPath: envHome, isDirectory: true)
-        } else {
-            home = FileManager.default.homeDirectoryForCurrentUser
-        }
-        return home.appendingPathComponent("Library/Application Support/ComputahLive", isDirectory: true)
-    }
+    public static var directoryURL: URL { UserFiles.keys }
 
     public static func fileURL(for provider: ModelProviderKind, directory: URL? = nil) -> URL {
         let base = directory ?? directoryURL

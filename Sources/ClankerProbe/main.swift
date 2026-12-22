@@ -5,6 +5,8 @@ import Foundation
 
 // Developer probes and benchmarks. Not shipped in the app.
 let args = CommandLine.arguments
+// A probe may read the saved key, but never writes to the person's settings, notes or spending.
+UserFiles.useScratch()
 
 if args.contains("--check-local") {
     MainActor.assumeIsolated {

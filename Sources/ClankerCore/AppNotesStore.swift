@@ -8,10 +8,7 @@ public enum AppNotesStore {
     public static let maxNotesPerApp = 5
     public static let maxNoteLength = 200
 
-    public static var fileURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/ComputahLive/app-notes.json")
-    }
+    public static var fileURL: URL { UserFiles.folder.appendingPathComponent("app-notes.json") }
 
     public static func load(from url: URL = fileURL) -> [String: [String]] {
         guard !url.path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,

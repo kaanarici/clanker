@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CORE, UI = "Sources/ClankerCore/", "Sources/ClankerUI/"
 # name, file, the code, the fault, the tests that must fail
 FAULTS = [
+    ("tests reach the real settings", CORE + "UserFiles.swift", 'if NSClassFromString("XCTestCase") != nil { return scratch }', "", "ProductionTests/testTestsCannot"),
     ("update signature unchecked", CORE + "Updater.swift", 'do { try run("/usr/bin/codesign"', 'do { if false { try run("/usr/bin/codesign"', "UpdaterTests"),
     ("update checksum unchecked", CORE + "Updater.swift", "        try verify(zip, checksumFile:", "        if false { try verify(zip, checksumFile:", "UpdaterTests"),
     ("approval follows a refusal", CORE + "LiveCompanionController+Actions.swift", "if mayRetarget, !receipt.ok, preferences.preferForegroundControl,", "if !receipt.ok, preferences.preferForegroundControl,", "ReviewedDeliveryTests"),

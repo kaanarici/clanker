@@ -27,10 +27,7 @@ public final class LiveBudget: @unchecked Sendable {
         spent = data.flatMap { try? JSONDecoder().decode([String: Double].self, from: $0)["spent_usd"] } ?? 0
     }
 
-    public static var defaultFileURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/ComputahLive/spend.json")
-    }
+    public static var defaultFileURL: URL { UserFiles.folder.appendingPathComponent("spend.json") }
 
     public var spentUSD: Double { lock.withLock { spent } }
     public var allowsMore: Bool { lock.withLock { spent < cap } }
