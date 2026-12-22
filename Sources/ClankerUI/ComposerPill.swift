@@ -67,11 +67,29 @@ struct PillLabel: View {
         case "Muted":
             Text(title).opacity(0.7).fixedSize()
         default:
-            ShimmerText(title, active: shimmer)
-                .truncationMode(.tail)
-                .frame(maxWidth: fontSize * 17)
+            // A long title ends on a whole word; the full title shows on hover.
+            let shown = Self.fit(title, fontSize: fontSize, width: fontSize * 17)
+            ShimmerText(shown, active: shimmer)
                 .fixedSize()
+                .help(shown == title ? "" : title)
         }
+    }
+
+    /// The title, or as many whole words of it as fit the width followed by an ellipsis.
+    static func fit(_ title: String, fontSize: CGFloat, width: CGFloat) -> String {
+        let font = NSFont.systemFont(ofSize: fontSize, weight: .medium)
+        func fits(_ s: String) -> Bool { (s as NSString).size(withAttributes: [.font: font]).width <= width }
+        if fits(title) { return title }
+        var words = title.split(separator: " ")
+        while words.count > 1 {
+            words.removeLast()
+            let s = words.joined(separator: " ").trimmingCharacters(in: .punctuationCharacters) + "…"
+            if fits(s) { return s }
+        }
+        // One very long word: cut it where it fits.
+        var cut = String(words.first ?? "")
+        while cut.count > 1 && !fits(cut + "…") { cut.removeLast() }
+        return cut + "…"
     }
 
     /// The old words leave quickly and the new ones only start arriving once they're mostly gone, so two

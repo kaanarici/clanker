@@ -856,6 +856,7 @@ public enum AppLaunch {
         ctrl.systemFocusedPID = LiveCompanionController.accessibilityFocusedPID
         ctrl.systemFrontWindow = LiveCompanionController.windowServerFrontWindow
         ctrl.launchApp = { name in await AppLaunch.openOrFindApp(named: name) }
+        ctrl.quitTargets = NamedAppQuit.running
         ctrl.autoRecover = true
         ctrl.preferencesFile = PreferencesStore.fileURL
         ctrl.appNotesFile = AppNotesStore.fileURL

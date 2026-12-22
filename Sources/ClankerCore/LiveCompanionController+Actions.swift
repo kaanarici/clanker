@@ -244,10 +244,7 @@ extension LiveCompanionController {
             // Typing and app shortcuts go to the window the agent last worked in (delivered in the
             // background, whatever has the user's focus); system shortcuts go to the real focus.
             // A dialog the work app opened (Save, Open, an alert) sits in front of its window: keys go there.
-            let workWindow = keyboardTarget.flatMap { kt -> ComputahWindowInfo? in
-                guard let i = windows.firstIndex(where: { $0.windowID == kt.windowID && (actionable($0) || reachableOffSpace($0)) }) else { return nil }
-                return windows[..<i].first { $0.pid == kt.pid && $0.layer == 0 && actionable($0) } ?? windows[i]
-            }
+            let workWindow = workWindow(in: windows)
             // Grounded on the off-Space window's own screenshot: act on that window, never on whatever
             // window sits at the same coordinates on the user's current desktop.
             let groundedOffSpace = source.snapshotID.hasPrefix(Self.offSpacePrefix)
@@ -274,7 +271,10 @@ extension LiveCompanionController {
                     hasWorkWindow: workWindow != nil
                 )
                 : nil
+            let changedTarget = ComputahClientError.driverError(ComputahProtocolError(
+                code: "target_moved_or_content_changed", message: "The reviewed window or its contents changed. Check the new screenshot before asking again."))
             if let overlayPID {
+                guard proposal.approvedByReview == nil else { throw changedTarget }
                 actedOnSystemOverlay = true
                 guard preferences.preferForegroundControl else {
                     throw ComputahClientError.driverError(ComputahProtocolError(
@@ -310,24 +310,40 @@ extension LiveCompanionController {
                     : (systemChord || keysFollowFocus ? focusedWindow(in: windows) : workWindow))
             }
             if let target {
-                // Snapshots from before a Stop, takeover or display change belong to a dead epoch and lease.
-                var (windowObs, cached) = try await windowObservation(target, epoch: coordinator.stateEpoch, client: client)
+                let reviewed = proposal.approvedByReview != nil
+                let offSpace = reachableOffSpace(target)
+                let checksWebPage = [.click, .doubleClick, .hotkey].contains(proposal.kind)
+                    || (proposal.kind == .text && proposal.payload.submitAfterTyping)
+                var windowObs: Observation
+                let cached: Bool
+                if reviewed {
+                    baseline = offSpace ? nil : await actionBaseline(for: target, checkWebPage: checksWebPage)
+                    guard isCurrent(epoch) else { return }
+                    guard let checked = try await reviewedObservation(source, to: target, at: usesPointer ? anchor : nil, client: client)
+                    else { throw changedTarget }
+                    windowObs = checked
+                    windowSnapshots[target.windowID] = checked
+                    cached = false
+                } else {
+                    (windowObs, cached) = try await windowObservation(target, epoch: epoch, client: client)
+                }
                 let tObserve = LiveClock.elapsedMilliseconds(since: startNS)
                 guard isCurrent(epoch) else { return }
                 let payload = proposal.payload.mapped(to: pointsCG)
-                let offSpace = reachableOffSpace(target)
                 let point = usesPointer ? proposal.targetPointCG : nil
                 let background = offSpace || !preferences.preferForegroundControl
                 func run(on obs: Observation, _ payload: CommandPayload, background: Bool) async -> ComputahActionReceipt {
                     await client.execute(proposal: proposal.regrounded(on: obs, payload: payload, targetPointCG: point, stayInBackground: background),
                                          liveObservation: obs, coordinator: coordinator)
                 }
-                let checksWebPage = [.click, .doubleClick, .hotkey].contains(proposal.kind)
-                    || (proposal.kind == .text && proposal.payload.submitAfterTyping)
-                baseline = offSpace ? nil : await actionBaseline(for: target, checkWebPage: checksWebPage)
+                if !reviewed && !offSpace { baseline = await actionBaseline(for: target, checkWebPage: checksWebPage) }
+                guard isCurrent(epoch) else { return }
                 receipt = await run(on: windowObs, try offSpacePayload(payload, offSpace: offSpace, proposal: proposal, obs: windowObs), background: background)
                 var acted = target
-                if !receipt.ok, Self.reobserveRefusals.contains(receipt.refusalCode ?? ""), isCurrent(epoch) {
+                // A review covers one attempt. A refusal cannot transfer that decision to
+                // a different window, a new snapshot or a foreground retry.
+                let mayRetarget = !reviewed
+                if mayRetarget, !receipt.ok, Self.reobserveRefusals.contains(receipt.refusalCode ?? ""), isCurrent(epoch) {
                     let shouldRetry = receipt.refusalCode == "user_active"
                         ? await waitForUserQuiet(epoch: epoch)
                         : true
@@ -337,22 +353,24 @@ extension LiveCompanionController {
                         receipt = await run(on: windowObs, try offSpacePayload(payload, offSpace: offSpace, proposal: proposal, obs: windowObs), background: background)
                     }
                 }
-                if !receipt.ok, !offSpace, receipt.refusalCode == "covered_target", isCurrent(epoch),
+                if mayRetarget, !receipt.ok, !offSpace, receipt.refusalCode == "covered_target", isCurrent(epoch),
                    let topID = Self.coveringWindowID(receipt.message), topID != target.windowID,
-                   let top = windows.first(where: { $0.windowID == topID && actionable($0) }) {
-                    // The driver saw a different window on top (overlapping windows): act on that one.
+                   proposal.kind != .text, proposal.kind != .hotkey, let anchor,
+                   let top = coveringPointerWindow(topID, at: anchor, in: windows) {
+                    // Only an unreviewed pointer action can follow the covering window.
                     let topObs = try await observeWindow(top, client: client)
                     windowSnapshots[top.windowID] = topObs
                     receipt = await run(on: topObs, payload, background: !preferences.preferForegroundControl)
                     acted = top
                 }
-                if !receipt.ok, preferences.preferForegroundControl, !offSpace, receipt.refusalCode == "covered_target", isCurrent(epoch), usesPointer {
+                if mayRetarget, !receipt.ok, preferences.preferForegroundControl, !offSpace, receipt.refusalCode == "covered_target", isCurrent(epoch), usesPointer {
                     // Another app's window overlaps the target: bring the target's app forward for this one click.
                     var raised = payload
                     raised.activateTarget = true
                     receipt = await run(on: windowObs, raised, background: false)
                     acted = target
                 }
+                guard isCurrent(epoch) else { return }
                 if !receipt.ok {
                     Self.log("refused \(receipt.refusalCode ?? "unknown")")
                     leases[target.windowID] = nil
@@ -364,20 +382,14 @@ extension LiveCompanionController {
                     if systemChord { keyboardTarget = nil; keysFollowFocus = true }
                     else if usesPointer { keyboardTarget = acted; keysFollowFocus = false; followWorkWindow = true }
                 }
-                let rect = acted.bounds.cgRect
                 if autoRecover, !offSpace, !systemChord, isCurrent(epoch),
-                   proposal.kind == .click || proposal.kind == .hotkey,
-                   let index = windows.firstIndex(where: { $0.windowID == acted.windowID }),
-                   let parent = windows.dropFirst(index + 1).first(where: {
-                       $0.pid == acted.pid && $0.layer == 0 && actionable($0)
-                           && $0.bounds.cgRect.contains(CGPoint(x: rect.midX, y: rect.midY))
-                           && $0.bounds.cgRect.width * $0.bounds.cgRect.height > rect.width * rect.height
-                   }) {
-                    dialogBlock = DialogBlock(window: acted, parent: parent, epoch: epoch, call: proposal.toolCallID)
+                   proposal.kind == .click || proposal.kind == .hotkey {
+                    dialogBlock = dialogCandidate(for: acted, in: windows, prior: priorBlock,
+                                                  epoch: epoch, call: proposal.toolCallID)
                 }
                 Self.log(String(format: "%@%@ pid=%u wid=%llu list=%.0fms observe=%.0fms%@ total=%.0fms ok=%@ %@ chars=%d",
                                 proposal.kind.rawValue, proposal.payload.hotkeyChord.map { " " + $0 } ?? "",
-                                target.pid, target.windowID, tList, tObserve - tList, cached ? "(cached)" : "",
+                                acted.pid, acted.windowID, tList, tObserve - tList, cached ? "(cached)" : "",
                                 LiveClock.elapsedMilliseconds(since: startNS), receipt.ok ? "true" : "false",
                                 receipt.refusalCode ?? "", proposal.payload.text?.count ?? 0))
             } else if usesPointer {
@@ -398,8 +410,9 @@ extension LiveCompanionController {
         var settleNS: UInt64 = 0
         let later = screenshotLastActionOnly ? await (modelAdapter as? LiveModelLifecycle)?.laterActions(after: proposal.toolCallID) ?? [] : []
         let screenshotFollows = later.isEmpty
+        var observedChange = false
         if let baseline, receipt.ok, screenshotFollows, isCurrent(epoch) {
-            await awaitActionOutcome(baseline, doneNS: doneNS, epoch: epoch)
+            observedChange = await awaitActionOutcome(baseline, doneNS: doneNS, epoch: epoch)
             guard isCurrent(epoch) else { return }
         } else {
             settleNS = [.click, .doubleClick, .rightClick, .drag].contains(proposal.kind) ? 30_000_000 : 18_000_000
@@ -410,7 +423,8 @@ extension LiveCompanionController {
             || proposal.payload.activateTarget
             || (actedOnSystemOverlay && (proposal.kind == .hotkey || proposal.payload.submitAfterTyping))
         await replyWithScreen(receipt, callID: proposal.toolCallID, epoch: epoch, followFocus: receipt.ok && movesFocus, doneNS: doneNS,
-                              minFrameNS: settleNS == 0 ? 0 : doneNS + settleNS, before: before, step: step, kind: proposal.kind.rawValue)
+                              minFrameNS: settleNS == 0 ? 0 : doneNS + settleNS, before: before, step: step, kind: proposal.kind.rawValue,
+                              observedChange: observedChange)
     }
 
     /// What an action does, coarse enough that the same click a few points off counts as the same step.
@@ -468,7 +482,8 @@ extension LiveCompanionController {
     /// Replies to a tool call with a fresh screenshot of the shown display (live) or the practice frame.
     func replyWithScreen(_ receipt: ComputahActionReceipt, callID: String, epoch: UInt64, followFocus: Bool = false,
                                  doneNS: UInt64 = LiveClock.monotonicNanoseconds(), minFrameNS: UInt64 = 0,
-                                 before: LumaGrid? = nil, step stepKey: String? = nil, kind: String? = nil) async {
+                                 before: LumaGrid? = nil, step stepKey: String? = nil, kind: String? = nil,
+                                 observedChange: Bool = false) async {
         guard isCurrent(epoch) else { return }
         lastReceipt = receipt
         onActionReceipt?(receipt)
@@ -479,6 +494,14 @@ extension LiveCompanionController {
         }
         if callID == instantCallID {
             instantCallID = nil
+            // Local navigation has no model looking at a follow-up screenshot. Preserve the
+            // delivery receipt and report an uncertain effect without repeating the input.
+            if receipt.ok, !observedChange, receipt.effectKind == "suspected_noop" || receipt.effectKind == "unverifiable" || receipt.refusalCode == "delivery_uncertain" {
+                let note = kind == CommandKind.scroll.rawValue ? "Couldn’t confirm scrolling" : "Couldn’t confirm a tab change"
+                lastProblem = note
+                showBriefly(LiveIssue(kind: .navigationUnconfirmed, title: note, dismissible: true), seconds: 2)
+                Self.log("navigation result=unconfirmed")
+            }
             markFirstActionDone()
             finishTask()
             return

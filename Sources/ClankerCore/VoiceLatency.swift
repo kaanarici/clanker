@@ -148,20 +148,22 @@ public final class RealtimeDialectTransport: LiveWebSocketTransport, @unchecked 
         try await inner.connect(url: url, headers: headers)
         // Configure before any audio arrives, or the server would run its own VAD and speak.
         try await inner.send(text: Self.encode(Self.sessionUpdate(from: sessionSource)))
-        let reader = Task { [weak self, inner] in
-            while !Task.isCancelled {
-                do {
-                    if let mapped = Self.mapIncoming(try await inner.receiveText()) { self?.deliver(.success(mapped)) }
-                } catch {
-                    self?.deliver(.failure(error))
-                    return
-                }
-            }
-        }
         lock.withLock {
             inbox.removeAll()
             pump?.cancel()
-            pump = reader
+            pump = Task { [weak self, inner] in
+                while !Task.isCancelled {
+                    do {
+                        let raw = try await inner.receiveText()
+                        guard !Task.isCancelled else { return }
+                        if let mapped = Self.mapIncoming(raw) { self?.deliver(.success(mapped)) }
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        self?.deliver(.failure(error))
+                        return
+                    }
+                }
+            }
         }
     }
 
@@ -221,7 +223,11 @@ public final class RealtimeDialectTransport: LiveWebSocketTransport, @unchecked 
             if (obj["commit_audio"] as? Bool) == true {
                 out.append(["type": "input_audio_buffer.commit"])
             }
-            out.append(["type": "response.create"])
+            var create: [String: Any] = ["type": "response.create"]
+            if let instructions = obj["instructions"] as? String, instructions != sessionSource["instructions"] as? String {
+                create["response"] = ["instructions": instructions]
+            }
+            out.append(create)
             return out
         case "response.steer":
             return ((obj["input"] as? [[String: Any]]) ?? []).flatMap(Self.items)

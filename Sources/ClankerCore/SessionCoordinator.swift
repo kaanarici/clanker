@@ -34,6 +34,9 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     public private(set) var activePreviews: [String: ActivePreviewCommand] = [:]
     public private(set) var pendingReview: ActionReviewRequest?
     private var pendingReviewPayload: (command: ActivePreviewCommand, targetPointCG: CGPoint?)?
+    var pendingReviewToolCallID: String? {
+        withLock { pendingReviewPayload?.command.payload.toolCallID ?? pendingReview?.commandID }
+    }
     public var pendingReviewTargetPointCG: CGPoint? {
         withLock { pendingReviewPayload?.targetPointCG }
     }
@@ -472,18 +475,24 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                     let hotkeySummary = update.kind == .hotkey
                         ? mergedPayload.hotkeyChord.flatMap(Self.guardedHotkeySummary(for:))
                         : nil
+                    // Keep the local warning first. The call may also name recipients or affected files.
+                    var summary = hotkeySummary ?? mergedPayload.reviewSummary
+                    if let warning = hotkeySummary, let detail = mergedPayload.reviewSummary,
+                       !detail.isEmpty, detail != warning {
+                        summary = "\(warning) \(detail)"
+                    }
                     let review = ActionReviewRequest(
                         commandID: update.commandID,
                         kind: update.kind,
                         title: mergedPayload.targetLabel ?? (hotkeySummary != nil ? "Keyboard shortcut" : update.kind.rawValue.capitalized),
-                        summary: mergedPayload.reviewSummary ?? hotkeySummary ?? "Review before executing \(update.kind.rawValue) on \(mergedPayload.targetLabel ?? sourceObs.windowTitle)",
+                        summary: summary ?? "Review before executing \(update.kind.rawValue) on \(mergedPayload.targetLabel ?? sourceObs.windowTitle)",
                         targetDescription: mergedPayload.targetLabel ?? mergedPayload.hotkeyChord ?? sourceObs.windowTitle,
                         sourceObservation: sourceObs
                     )
                     pendingReview = review
                     pendingReviewPayload = (finalized, targetCG)
                     activeTaskLabel = "Review required"
-                    recordEventLocked("review", "Action review requested for \(update.commandID): \(review.summary)")
+                    recordEventLocked("review", "Action review requested for \(update.kind.rawValue) [\(update.commandID)]")
                     return .reviewRequired(review)
                 }
 
@@ -625,6 +634,15 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     }
 
     // MARK: - Helpers
+
+    /// A process-bound quit has no screenshot or focus target. Apply the same session
+    /// and physical-input gates as a shortcut without allowing a provider to claim user intent.
+    var allowsNamedAppQuit: Bool {
+        withLock {
+            !preferences.guideOnly && !isPausedForLockOrSecureInput && pendingReview == nil &&
+                !isInsideQuietPeriodLocked(for: .hotkey, nowNS: inputClock())
+        }
+    }
 
     private func isInsideQuietPeriodLocked(for kind: CommandKind, nowNS: UInt64) -> Bool {
         if lastPhysicalPointerNS > 0 {

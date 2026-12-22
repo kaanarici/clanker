@@ -17,26 +17,60 @@ extension OpenAIResponsesWebSocketAdapter {
             budget?.record(usage: usage, model: configuration.modelID, tier: configuration.speedTier)
         }
         onRawEvent?(type, obj)
+        // A stopped stream can still deliver items after a replacement was requested.
+        // Reject them before recording latency or assigning a call to the new observation.
+        if type == "response.output_item.added" || type.hasPrefix("response.function_call_arguments.") {
+            let owner = obj["response_id"] as? String
+            guard lock.withLock({
+                guard !awaitingResponse else { return false }
+                if let owner { return owner == activeResponseID }
+                // Realtime may only tag the first event. Subsequent arguments
+                // belong to that same item even while a stopped reply drains.
+                if supersededResponses.isEmpty { return true }
+                if type == "response.output_item.added", let item = obj["item"] as? [String: Any],
+                   item["type"] as? String == "function_call", let id = item["id"] as? String {
+                    unattributedItems.insert(id)
+                    return false
+                }
+                guard let itemID = obj["item_id"] as? String,
+                      let responseID = stream.responseID(for: itemID) else { return false }
+                return responseID == activeResponseID
+            }) else { return [] }
+        }
+        // A new request can fail before response.created. Reject only terminal
+        // events from replies we explicitly replaced, after accounting for usage.
+        if let respID, type == "response.completed" || type == "response.incomplete" || type == "response.failed",
+           lock.withLock({ supersededResponses.remove(respID) != nil }) {
+            return []
+        }
         switch type {
-        case "response.completed":
-            let output = (obj["response"] as? [String: Any])?["output"] as? [[String: Any]] ?? []
-            let isPreload = respID.map { id in lock.withLock { openPreloads[id] != nil } } ?? false
-            // A streamed call may already be pending even if completion omits the output array.
-            let pendingTools = respID.map { id in lock.withLock { batches.contains { $0.responseID == id } } } ?? false
-            if !isPreload, !pendingTools, !output.contains(where: { ($0["type"] as? String) == "function_call" }) {
-                LiveCompanionController.log("turn ended: no more actions")
-                onTaskFinished?()
-            }
         case "response.incomplete", "response.failed", "error":
             let err = (obj["error"] as? [String: Any]) ?? ((obj["response"] as? [String: Any])?["error"] as? [String: Any])
-            if type != "response.incomplete", let code = err?["code"] as? String, code != "invalid_api_key" {
+            if type == "error", err?["code"] as? String == "validation_error" {
+                // A rejected response.create has no response ID and will never send response.done.
+                // Do not end a real turn on a rejected speculative frame, steer or realtime event.
+                let phase = lock.withLock { () -> String in
+                    if !pendingPreloads.isEmpty || !openPreloads.isEmpty { return "preload" }
+                    guard !configuration.isRealtime, awaitingResponse, activeResponseID == nil,
+                          supersededResponses.isEmpty else { return "other" }
+                    awaitingResponse = false
+                    turnSentNS = nil
+                    queuedUserItems.removeAll()
+                    return "create"
+                }
+                let field = Self.validationField(err?["param"] as? String)
+                LiveCompanionController.log("model error: validation_error phase=\(phase) field=\(field)")
+                if phase == "create" { onServerError?("turn_validation_error", "") }
+            } else if type != "response.incomplete", let code = err?["code"] as? String, code != "invalid_api_key" {
                 let rawMessage = err?["message"] as? String ?? ""
                 let cleanMessage = SecretScrubber.scrub(rawMessage, knownSecrets: runtimeAPIKey.map { [$0] } ?? [])
                 onServerError?(code, cleanMessage)
             }
             let reason = ((obj["response"] as? [String: Any])?["incomplete_details"] as? [String: Any])?["reason"] as? String
             // Codes only: server messages can quote the request.
-            LiveCompanionController.log("model \(type): \(err?["code"] as? String ?? reason ?? "")")
+            if type != "error" || err?["code"] as? String != "validation_error" {
+                LiveCompanionController.log("model \(type): \(err?["code"] as? String ?? reason ?? "")")
+            }
         default:
             break
         }
@@ -54,6 +88,7 @@ extension OpenAIResponsesWebSocketAdapter {
             if let respID {
                 let late: [[String: Any]] = lock.withLock {
                     activeResponseID = respID
+                    unattributedItems.removeAll()
                     active = lastSent
                     awaitingResponse = false
                     defer { queuedUserItems.removeAll() }
@@ -101,11 +136,25 @@ extension OpenAIResponsesWebSocketAdapter {
             if let respID {
                 // Calls still streaming when a reply ends were never issued.
                 emitted += cancelOpenCalls(responseID: respID)
-                lock.withLock {
+                let output = response?["output"] as? [[String: Any]] ?? []
+                if type == "response.completed" {
+                    emitted += finishUnattributedCalls(output, responseID: respID)
+                }
+                let finished = lock.withLock { () -> Bool in
+                    // A stopped response can finish while its replacement is starting.
+                    guard activeResponseID == respID else { return false }
+                    activeResponseID = nil
+                    guard !awaitingResponse else { return false }
                     previousResponseID = respID
-                    if activeResponseID == respID { activeResponseID = nil }
+                    // Streamed calls can still be pending when completion omits the output array.
+                    return type == "response.completed" && !stoppedByUser && batches.isEmpty
+                        && !output.contains { ($0["type"] as? String) == "function_call" }
                 }
                 finishBatch(responseID: respID)
+                if finished {
+                    LiveCompanionController.log("turn ended: no more actions")
+                    onTaskFinished?()
+                }
             }
 
         case "response.failed":
@@ -148,6 +197,7 @@ extension OpenAIResponsesWebSocketAdapter {
                 let cb = lock.withLock { () -> (@Sendable (String) -> Void)? in
                     previousResponseID = nil
                     activeResponseID = nil
+                    supersededResponses.removeAll()
                     awaitingResponse = false
                     batches.removeAll()
                     unansweredCallIDs.removeAll()
@@ -169,13 +219,43 @@ extension OpenAIResponsesWebSocketAdapter {
         return emitted
     }
 
-    func beginCall(itemID: String, callID: String, tool: TerraToolName) -> [CommandUpdate] {
+    // Provider messages and paths may contain user text. Only record a known top-level field.
+    static func validationField(_ path: String?) -> String {
+        guard let path else { return "unknown" }
+        let root = String(path.prefix { $0 != "." && $0 != "[" })
+        return ["input", "tools", "model", "previous_response_id", "generate", "instructions",
+                "tool_choice", "reasoning", "max_output_tokens"].contains(root) ? root : "unknown"
+    }
+
+    // During overlap, only the final response can prove ownership of an untagged item.
+    // Never use speculative arguments from the draining stream.
+    private func finishUnattributedCalls(_ output: [[String: Any]], responseID: String) -> [CommandUpdate] {
         lock.withLock {
-            unansweredCallIDs.insert(callID)
-            if stoppedByUser { return [] }
-            onToolCallStarted?()
-            return stream.begin(itemID: itemID, callID: callID, tool: tool, responseID: activeResponseID ?? "", context: active)
+            guard activeResponseID == responseID, !stoppedByUser, !unattributedItems.isEmpty else { return [] }
+            defer { unattributedItems.removeAll() }
+            var updates: [CommandUpdate] = []
+            for item in output {
+                guard item["type"] as? String == "function_call",
+                      let id = item["id"] as? String, unattributedItems.remove(id) != nil,
+                      let call = item["call_id"] as? String, !unansweredCallIDs.contains(call),
+                      let tool = (item["name"] as? String).flatMap(TerraToolName.init(rawValue:)),
+                      let arguments = item["arguments"] as? String else { continue }
+                updates += beginCallLocked(itemID: id, callID: call, tool: tool)
+                updates += finishCallLocked(itemID: id, arguments: arguments)
+            }
+            return updates
         }
+    }
+
+    func beginCall(itemID: String, callID: String, tool: TerraToolName) -> [CommandUpdate] {
+        lock.withLock { beginCallLocked(itemID: itemID, callID: callID, tool: tool) }
+    }
+
+    private func beginCallLocked(itemID: String, callID: String, tool: TerraToolName) -> [CommandUpdate] {
+        unansweredCallIDs.insert(callID)
+        if stoppedByUser { return [] }
+        onToolCallStarted?()
+        return stream.begin(itemID: itemID, callID: callID, tool: tool, responseID: activeResponseID ?? "", context: active)
     }
 
     func ingestDelta(itemID: String, delta: String) -> [CommandUpdate] {
@@ -183,21 +263,23 @@ extension OpenAIResponsesWebSocketAdapter {
     }
 
     func finishCall(itemID: String, arguments: String) -> [CommandUpdate] {
-        lock.withLock { () -> [CommandUpdate] in
-            guard let call = stream.take(itemID) else { return [] }
-            onToolCallReady?(call.tool.rawValue)
-            guard let data = arguments.data(using: .utf8),
-                  let args = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { return [stream.update(call, .cancelled)] }
-            if let i = batches.firstIndex(where: { $0.responseID == call.responseID }) {
-                batches[i].batch.callIDs.append(call.callID)
-                batches[i].batch.tools[call.callID] = call.tool
-            } else {
-                batches.append((call.responseID, Batch(callIDs: [call.callID], tools: [call.callID: call.tool])))
-            }
+        lock.withLock { finishCallLocked(itemID: itemID, arguments: arguments) }
+    }
 
-            return stream.finish(call, args: args)
+    private func finishCallLocked(itemID: String, arguments: String) -> [CommandUpdate] {
+        guard let call = stream.take(itemID) else { return [] }
+        onToolCallReady?(call.tool.rawValue)
+        guard let data = arguments.data(using: .utf8),
+              let args = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return [stream.update(call, .cancelled)] }
+        if let i = batches.firstIndex(where: { $0.responseID == call.responseID }) {
+            batches[i].batch.callIDs.append(call.callID)
+            batches[i].batch.tools[call.callID] = call.tool
+        } else {
+            batches.append((call.responseID, Batch(callIDs: [call.callID], tools: [call.callID: call.tool])))
         }
+
+        return stream.finish(call, args: args)
     }
 
     func cancelOpenCalls(responseID: String?) -> [CommandUpdate] {

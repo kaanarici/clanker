@@ -458,3 +458,28 @@ final class VoiceLatencyTests: XCTestCase {
         XCTAssertEqual(cost, expected / 1_000_000, accuracy: 1e-12)
     }
 }
+
+extension VoiceLatencyTests {
+    func testNativeReplacementExplainsTheResetWithoutInsertingAnAudioTurn() async throws {
+        let (adapter, socket) = try await native()
+        let state = screen(8, jpeg: try jpeg())
+        func speak(_ rev: UInt64) async {
+            await adapter.submitAudioTurn(observation: state.observation, steeringRevision: rev,
+                                          displayGeneration: 1, connectionNamespace: 1)
+        }
+        await speak(1)
+        await adapter.cancelInFlight(steeringRevision: 2)
+        await speak(3)
+        let sent = socket.sentJSONObjects()
+        XCTAssertEqual(sent.suffix(3).compactMap { $0["type"] as? String },
+                       ["session.update", "input_audio_buffer.commit", "response.create"])
+        let response = try XCTUnwrap(sent.last?["response"] as? [String: Any])
+        let instructions = try XCTUnwrap(response["instructions"] as? String)
+        XCTAssertTrue(instructions.hasPrefix(adapter.instructions))
+        XCTAssertTrue(instructions.contains("earlier context is gone"))
+        adapter.playReply("current", [])
+        await speak(4)
+        XCTAssertNil(socket.sentJSONObjects().last?["response"])
+        await adapter.disconnect()
+    }
+}

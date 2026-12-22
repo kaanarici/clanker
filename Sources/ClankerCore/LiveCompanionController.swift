@@ -95,7 +95,15 @@ public final class LiveCompanionController: ObservableObject {
     var pillSummaryTask: Task<Void, Never>? { didSet { oldValue?.cancel() } }
     internal var pendingHelperReports: [String] = []
     @Published public var isCompactVoiceMode: Bool = false
-    @Published public var isSessionRunning: Bool = false { didSet { updatePhase() } }
+    @Published public var isSessionRunning: Bool = false {
+        didSet {
+            if !isSessionRunning { finishVoiceReviewCount() }
+            updatePhase()
+        }
+    }
+
+    // Starts at actual submission, so a spoken yes or a partial transcript never becomes a new task.
+    var voiceReviewCount: VoiceReviewCount?
 
     /// One plain sentence about the last refused, blocked or declined step; cleared by a new task.
     @Published public internal(set) var lastProblem: String?
@@ -113,6 +121,7 @@ public final class LiveCompanionController: ObservableObject {
     }
 
     var dismissedIssueKind: LiveIssue.Kind?
+    var briefIssue: (shown: LiveIssue, setup: LiveIssue?, timer: Task<Void, Never>)?
 
     /// Live model spending so far, mirrored from the budget.
     @Published public private(set) var spentUSD: Double = 0
@@ -140,6 +149,7 @@ public final class LiveCompanionController: ObservableObject {
 
     /// The text the person typed or said for the current task, kept to resume it and to hand back when it can't be sent.
     var taskText: String?
+    var priorDialogContext: String?
 
     /// Text that couldn't be sent (too long, screen couldn't be captured), for the person to edit.
     @Published public internal(set) var unsentText: String?
@@ -247,6 +257,10 @@ public final class LiveCompanionController: ObservableObject {
 
     /// Returns the orb's current desktop CG center so helper shards flick off the orb.
     public var orbHomeCG: (() -> CGPoint?)?
+
+    /// Where helper `index` of `count` rests from the orb's centre (points, y down), as the composer draws it.
+    /// Unset, the marbles sit on the orb's shoulders.
+    public var helperSlotOffset: ((_ index: Int, _ count: Int) -> CGVector)?
 
     /// Fired when the user chooses a native widget action.
     public var onWidgetInteraction: ((_ widgetID: String, _ payload: String) -> Void)?
@@ -477,10 +491,23 @@ public final class LiveCompanionController: ObservableObject {
     }
 
     var instantCallID: String?
+    var localQuitTask: Task<Void, Never>?
+    var observingQuit = false
 
-    func cancelAllInFlightTasks() {
-        clearDialogWait()
+    func cancelAllInFlightTasks(displayChanged: Bool = false) {
+        if displayChanged && waitingForDialog {
+            refreshDialogWaitAfterDisplayChange()
+        } else {
+            clearDialogWait()
+        }
         instantCallID = nil
+        // After dispatch the only remaining work is checking the bound process for exit.
+        if !displayChanged || !observingQuit {
+            localQuitTask?.cancel()
+            localQuitTask = nil
+            observingQuit = false
+        }
+        pendingStep = nil
         inFlightTasks.values.forEach { $0.cancel() }
         inFlightTasks.removeAll()
     }
@@ -503,6 +530,8 @@ public final class LiveCompanionController: ObservableObject {
 
     /// The last screenshot sent to the model, to tell whether the next one shows any change.
     var lastScreenGrid: LumaGrid?
+    // Speech preloading can reuse the preceding frame after comparing the latest one.
+    var reviewScenes: [ReviewScene] = []
     var loopGuard = ActionLoopGuard()
 
     /// Reads and moves the real pointer (set by the app; tests inject fakes so nothing moves).
@@ -527,6 +556,9 @@ public final class LiveCompanionController: ObservableObject {
 
     /// Launches an app by name if needed (set by the app; tests inject a fake). Returns its pid.
     public var launchApp: ((String) async -> UInt32?)?
+
+    /// Populated by the live Mac host only. Practice and tests cannot quit real apps.
+    var quitTargets: () -> [NamedAppQuit] = { [] }
 
     func isCurrent(_ epoch: UInt64) -> Bool {
         !stoppedByUser && !Task.isCancelled && coordinator.stateEpoch == epoch

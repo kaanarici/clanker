@@ -16,13 +16,12 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     public static let instructions = "You are Clanker, a silent macOS agent. You act only through tools and never reply in text.\n" + desktopInstructions
 
     static let desktopInstructions = """
-    Each turn shows one display and a desk map listing all displays (name, id, rotation, relative position) and their windows front to back.
+    Read the desk map before acting. It lists running apps, frontmost app, keyboard focus, displays and windows front to back.
     The screenshot shows the display marked "shown". "composer" marks where the user typed; "cursor" marks their pointer.
     Coordinates are x and y from 0 to 1, measured from the top-left corner of that screenshot.
     With several displays, call look with a display id to switch the screenshot. Coordinates then refer to that display.
     click, drag and scroll act in the background on the window that is on top at that point; type and key go to the window you last clicked.
     To open or switch to an app, call open with its name. Prefer a running app matching the user's request (e.g. a running [browser] instead of launching Safari). To switch between windows of the app you are in, click the window with focus=true. cmd+tab is not available.
-    Read the desk map before acting: it lists running apps, the frontmost app, keyboard focus, every display and its windows.
     ctrl+left or ctrl+right switches Spaces on the display you are looking at. cmd+w closes; cmd+c and cmd+v copy and paste.
     There are no pinch or rotate gestures: zoom with cmd+= and cmd+- (cmd+0 resets) or the app's zoom controls.
     \(chainingInstruction)
@@ -34,10 +33,11 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     One ink call takes many strokes. Give a drawing an id when you may change it later (a score, a counter, a checklist). To change it, send it again with that id and only what changes: it is edited in place and stays put unless you give points. Any colour, fill, opacity, width, size, font, weight or style the user asks for can be set on the stroke. Use ink shape "frost" with [[x1,y1],[x2,y2]] to spotlight a target; use show_widget with native SwiftUI blocks (metric, chart, slider, toggle, picker, checklist, actions, or html for custom SVG) for interactive visuals; use spawn_helper for an independent parallel task.
     For a task of more than a step or two, first set a short title for it.
     Call wait when something is loading.
-    Before anything destructive or external (send, post, delete, buy, publish, transfer), call confirm on its own with a short label.
-    Go ahead only if it returns approved. A timeout or cancel means stop and do not retry.
+    For reversible actions with a clear target (open, navigate, search, type a draft), act directly. Never ask just because you changed apps.
+    For a send, post, purchase, deletion or other consequential action, issue that call alone with review naming the effect and destination. The app waits for approval. Never also call confirm.
+    Use confirm only for a decision without an action. After a denial, timeout or failed reviewed action, stop that step. Never try another route.
     The user may add to or change the task while you work; decide whether to continue, extend or redo.
-    If an action is refused, read the reason and try another way. Do not repeat it unchanged.
+    If ordinary navigation fails, read the reason and try a different approach.
     Stop calling tools only when the latest screenshot shows the task is done.
     """
 
@@ -61,11 +61,18 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     public let instructions: String
 
     private static func tool(_ name: TerraToolName, _ description: String, _ props: [String: Any] = [:], required: [String] = []) -> [String: Any] {
-        [
+        var properties = props
+        if [.click, .type, .key, .drag].contains(name) {
+            properties["review"] = [
+                "type": ["string", "null"],
+                "description": "For external, destructive or otherwise consequential actions, describe the effect and destination for approval. For routine actions use null. Never use an empty string."
+            ] as [String: Any]
+        }
+        return [
             "type": "function",
             "name": name.rawValue,
             "description": description,
-            "parameters": ["type": "object", "properties": props, "required": required, "additionalProperties": false] as [String: Any]
+            "parameters": ["type": "object", "properties": properties, "required": required, "additionalProperties": false] as [String: Any]
         ]
     }
 
@@ -118,7 +125,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
                 "display": ["type": "integer"],
                 "all": ["type": "boolean"]
             ]),
-            tool(.confirm, "Ask the user to approve a risky action with a pressed-well ring. Returns approved, cancelled or timeout.", xy.merging([
+            tool(.confirm, "Ask a standalone question. For an action, set review on the action instead. Returns approved, cancelled or timeout.", xy.merging([
                 "label": str,
                 "width": ["type": "number", "description": "optional target button width in normalized 0..1 units"],
                 "height": ["type": "number", "description": "optional target button height in normalized 0..1 units"]
@@ -185,11 +192,19 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     public var budget: LiveBudget?
 
     private var isConnected = false
+    private var connecting: Task<Void, Error>?
     var isWarmedUp = false
     private var receiveTask: Task<Void, Never>?
+    /// A stopped create without a response ID cannot be distinguished from
+    /// the next create. Never guess from arrival order or discard a new reply.
+    private var replaceSocketBeforeSend = false
+    private var contextLostAfterStop = false
+    private static let contextReset = "The previous request was stopped and earlier context is gone. Use the new request and current screen only. Ask if the target is unclear."
+    var unattributedItems: Set<String> = []
 
     public internal(set) var previousResponseID: String?
     public internal(set) var activeResponseID: String?
+    var supersededResponses: Set<String> = []
     public internal(set) var lastSteerFailure: SteerFailureInfo?
     public internal(set) var acceptedSteerIDs: [String] = []
 
@@ -371,9 +386,26 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     }
 
     public func ensureConnected() async throws {
-        if lock.withLock({ isConnected }) { return }
+        // Speech onset, screen preload and the turn commit share a handshake.
+        let pending: Task<Void, Error>? = lock.withLock {
+            if let connecting { return connecting }
+            guard !isConnected || replaceSocketBeforeSend else { return nil }
+            let task = Task {
+                defer { lock.withLock { connecting = nil } }
+                if lock.withLock({ replaceSocketBeforeSend }) { closeConnection(keepingAudio: true) }
+                try Task.checkCancellation()
+                try await openConnection()
+            }
+            connecting = task
+            return task
+        }
+        try await pending?.value
+    }
+
+    private func openConnection() async throws {
         let (url, headers) = try validateConnectionPreconditions()
         try await transport.connect(url: url, headers: headers)
+        try Task.checkCancellation()
         lock.withLock {
             isConnected = true
             closingOnPurpose = false
@@ -383,8 +415,11 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             guard let self else { return }
             while !Task.isCancelled {
                 do {
-                    self.handleServerEventJSON(try await self.transport.receiveText())
+                    let event = try await self.transport.receiveText()
+                    guard !Task.isCancelled else { return }
+                    self.handleServerEventJSON(event)
                 } catch {
+                    guard !Task.isCancelled else { return }
                     self.lock.withLock {
                         self.isConnected = false
                         self.connectionHealth = .reconnecting
@@ -461,7 +496,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     /// Streams mic audio to the Realtime session from just before speech onset until the turn is committed.
     /// Call in capture order; chunks go out in that order on one sender.
     public func streamAudio(_ chunk: AudioChunk, speechOnset: Bool) {
-        guard configuration.isRealtime, lock.withLock({ isConnected }) else { return }
+        guard configuration.isRealtime, lock.withLock({ isConnected || connecting != nil }) else { return }
         let toSend: [Data] = lock.withLock {
             if speechOnset && !audioStreaming {
                 audioStreaming = true
@@ -478,8 +513,14 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             let previous = audioSender
             audioSender = Task { [weak self] in
                 await previous?.value
+                // An interrupted native request can require a fresh socket.
+                // Reconnect before the next utterance's first buffered samples.
+                guard let self, !Task.isCancelled else { return }
+                if self.lock.withLock({ self.replaceSocketBeforeSend || self.connecting != nil }) {
+                    guard (try? await self.ensureConnected()) != nil else { return }
+                }
                 for pcm in toSend {
-                    try? await self?.sendJSON(["type": "input_audio_buffer.append", "audio": pcm.base64EncodedString()])
+                    try? await self.sendJSON(["type": "input_audio_buffer.append", "audio": pcm.base64EncodedString()])
                 }
             }
         }
@@ -487,24 +528,21 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
 
     /// Ends a spoken turn: commits the audio and asks for a reply (or, while busy, leaves it for the next reply).
     public func submitAudioTurn(observation: Observation, steeringRevision: UInt64, displayGeneration: UInt64, connectionNamespace: UInt64) async {
-        guard configuration.isRealtime, (try? await ensureConnected()) != nil else { return }
-        await awaitPreloads()
-        // Every chunk of this utterance is in the buffer before it is committed.
+        guard configuration.isRealtime else { return }
+        // The first chunk may need to reopen the session. Finish sending every
+        // buffered sample before committing, even on a short utterance.
         await lock.withLock { audioSender }?.value
+        guard (try? await ensureConnected()) != nil else { return }
+        await awaitPreloads()
         let ctx = TurnContext(rev: steeringRevision, dispGen: displayGeneration, ns: connectionNamespace, obs: observation)
         let payload: [String: Any] = lock.withLock {
             audioStreaming = false
             lastSent = ctx
             if !stoppedByUser && isBusyLocked { return ["type": "input_audio_buffer.commit"] }
-            let reason = stoppedByUser ? "{\"ok\":false,\"stopped_by_user\":true}" : "{\"ok\":false,\"interrupted\":true}"
-            let outputs = unansweredCallIDs.sorted().map { Self.output($0, reason) }
-            stoppedByUser = false
-            unansweredCallIDs.removeAll()
-            batches.removeAll()
-            queuedUserItems.removeAll()
-            active = ctx
-            awaitingResponse = true
+            let lostContext = contextLostAfterStop
+            let outputs = startTurnLocked(ctx, audio: true)
             var p = buildTurnPayload(input: outputs, previousResponseID: previousResponseID)
+            if lostContext { p["instructions"] = instructions + "\n" + Self.contextReset }
             p["commit_audio"] = true
             return p
         }
@@ -515,6 +553,26 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
 
     private static func output(_ callID: String, _ json: String) -> [String: Any] {
         ["type": "function_call_output", "call_id": callID, "output": json]
+    }
+
+    /// Start a typed or spoken request. While its creation is pending, corrections
+    /// must queue here, never steer a stopped response that is still draining.
+    private func startTurnLocked(_ ctx: TurnContext, audio: Bool = false) -> [[String: Any]] {
+        let reason = stoppedByUser ? "{\"ok\":false,\"stopped_by_user\":true}" : "{\"ok\":false,\"interrupted\":true}"
+        let outputs = unansweredCallIDs.sorted().map { Self.output($0, reason) }
+        stoppedByUser = false
+        unansweredCallIDs.removeAll()
+        batches.removeAll()
+        queuedUserItems.removeAll()
+        active = ctx
+        if let activeResponseID { supersededResponses.insert(activeResponseID) }
+        activeResponseID = nil
+        awaitingResponse = true
+        guard contextLostAfterStop else { return outputs }
+        contextLostAfterStop = false
+        guard !audio else { return outputs }
+        let reset = Self.buildUserMessageItem(instruction: Self.contextReset, observation: nil, frame: nil, deicticCrop: nil)
+        return outputs + [reset]
     }
 
     public func submitInstruction(
@@ -529,11 +587,12 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         guard (try? await ensureConnected()) != nil else { return }
         await awaitPreloads()
         let ctx = TurnContext(rev: steeringRevision, dispGen: displayGeneration, ns: connectionNamespace, obs: observation)
-        // The model already has this screenshot and desk map from a preload: send just the words.
-        let preloaded = lock.withLock { preloadedFrameID != nil && preloadedFrameID == observation.frameID }
-        let message = preloaded
-            ? Self.buildUserMessageItem(instruction: instruction, observation: nil, frame: nil, deicticCrop: deicticCrop)
-            : Self.buildUserMessageItem(instruction: instruction, observation: observation, frame: frame, deicticCrop: deicticCrop)
+        // Only a completed preload on the current connection can stand in for an upload.
+        let uploaded = lock.withLock { preloadedFrameID }
+        let sameFrame = uploaded == observation.frameID
+        let samePixels = uploaded != nil && frame?.identicalPreloadID == uploaded
+        let message = Self.buildUserMessageItem(instruction: instruction,
+            observation: sameFrame ? nil : observation, frame: sameFrame || samePixels ? nil : frame, deicticCrop: deicticCrop)
         enum Route { case steer(String), queued, create([[String: Any]]) }
         let route = lock.withLock { () -> Route in
             lastSent = ctx
@@ -542,16 +601,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
                 queuedUserItems.append(message)
                 return .queued
             }
-            // Every call still open in the chain needs an output before the next turn.
-            let reason = stoppedByUser ? "{\"ok\":false,\"stopped_by_user\":true}" : "{\"ok\":false,\"interrupted\":true}"
-            let outputs = unansweredCallIDs.sorted().map { Self.output($0, reason) }
-            stoppedByUser = false
-            unansweredCallIDs.removeAll()
-            batches.removeAll()
-            queuedUserItems.removeAll()
-            active = ctx
-            awaitingResponse = true
-            return .create(outputs)
+            return .create(startTurnLocked(ctx))
         }
         switch route {
         case .steer(let responseID):
@@ -684,6 +734,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
 
     public func silenceImmediately() {
         lock.withLock {
+            if awaitingResponse { replaceSocketBeforeSend = true }
             stoppedByUser = true
             awaitingResponse = false
             batches.removeAll()
@@ -697,20 +748,40 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     }
 
     public func disconnect() async {
+        let opening = lock.withLock { connecting }
+        opening?.cancel()
+        if let opening {
+            transport.close()
+            _ = await opening.result
+        }
+        closeConnection(keepingAudio: false)
+    }
+
+    private func closeConnection(keepingAudio: Bool) {
         let reader = lock.withLock { () -> Task<Void, Never>? in
             closingOnPurpose = true
+            replaceSocketBeforeSend = false
             isConnected = false
             isWarmedUp = false
             activeResponseID = nil
+            supersededResponses.removeAll()
+            unattributedItems.removeAll()
+            contextLostAfterStop = keepingAudio
             previousResponseID = nil
             stream.reset()
+            unansweredCallIDs.removeAll()
             batches.removeAll()
             queuedUserItems.removeAll()
             awaitingResponse = false
             pendingPreloads.removeAll()
             openPreloads.removeAll()
             preloadedFrameID = nil
-            audioStreaming = false
+            if !keepingAudio {
+                audioStreaming = false
+                audioPreroll.removeAll()
+                audioSender?.cancel()
+                audioSender = nil
+            }
             defer { receiveTask = nil }
             return receiveTask
         }

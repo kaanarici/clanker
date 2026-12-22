@@ -18,6 +18,7 @@ extension LiveCompanionController {
             return
         }
         if waitForDialogIfBlocked() { return }
+        priorDialogContext = nil
         isSessionRunning = false
         taskLabel = "Done"
         if !isUserSpeaking {
@@ -71,7 +72,7 @@ extension LiveCompanionController {
     public func handleFinalTranscript(_ utterance: TranscriptUtterance) {
         let trimmed = utterance.text.trimmingCharacters(in: .whitespacesAndNewlines)
         // Counts only: the log never holds what was said.
-        Self.log("voice: heard \(trimmed.split(whereSeparator: \.isWhitespace).count) words")
+        Self.log("voice: final \(trimmed.split(whereSeparator: \.isWhitespace).count) words")
         guard !trimmed.isEmpty else { return }
         continuationFlushTask = nil
         if timeline.speechEndNS != nil, timeline.finalTranscriptNS == nil { timeline.finalTranscriptNS = LiveClock.monotonicNanoseconds() }
@@ -80,6 +81,8 @@ extension LiveCompanionController {
             liveTranscript = ""
             return
         }
+        // Onset has already paused this turn. A complete stop still belongs locally.
+        if pendingVoiceContinuation != nil, stopCurrentTaskIfRequested(trimmed) { return }
         let obs = coordinator.latestObservation ?? publishFreshFixtureObservation(signature: "voice-turn")
         let crop = deicticResolver.resolve(utterance: utterance, cursorLog: cursorLog, observation: obs, frameImage: latestFrameCGImage)
         let combined: String
@@ -109,9 +112,11 @@ extension LiveCompanionController {
 
     /// Match only a complete command. Mixed requests still need the model to interpret the rest.
     private func stopCurrentTaskIfRequested(_ raw: String) -> Bool {
-        guard isSessionRunning || penIsBusy || !drawQueue.isEmpty else { return false }
+        guard pendingVoiceContinuation != nil || isSessionRunning || penIsBusy || !drawQueue.isEmpty else { return false }
         let words = raw.lowercased().split { !$0.isLetter }.joined(separator: " ")
         switch words {
+        case "cancel" where pendingVoiceContinuation != nil && raw.trimmingCharacters(in: .punctuationCharacters).lowercased() == "cancel":
+            break
         case "stop", "please stop", "stop please", "stop now", "stop drawing",
              "please stop drawing", "stop drawing please", "stop drawing now", "cancel drawing":
             break
@@ -159,18 +164,30 @@ extension LiveCompanionController {
         if !isUserSpeaking {
             liveTranscript = ""
         }
+        if issue?.kind == .navigationUnconfirmed { clearBriefIssue() }
+        startVoiceReviewCount(spoken: preserveVoiceContinuationState)
         let busy = (modelAdapter as? LiveModelLifecycle)?.isBusy == true
         let canNavigate = isLive && !busy && !isSessionRunning && pendingReview == nil && deicticCrop == nil
             && nativeAdapter == nil && modelAdapter.configuration.provider != .offlineRehearsal
         let instant = canNavigate ? InstantCommand(raw) : nil
+        let quit = canNavigate && activeConfirm == nil && !preferences.guideOnly && !preferences.useOfflinePractice
+            ? NamedAppQuit.match(raw, running: quitTargets) : nil
         isSessionRunning = true
-        if instant == nil { summarizeTaskForPill(raw) }
+        if let quit { taskLabel = "Closing \(quit.name)" }
+        else if instant == nil { summarizeTaskForPill(raw) }
         else { taskLabel = PillSummarizer.localTaskLabel(for: raw) }
 
+        // A recovery on a fresh connection needs the goal as well as the latest correction.
+        let steeringObservation = busy ? coordinator.latestObservation : nil
+        if let goal = taskText, steeringObservation != nil, !waitingForDialog {
+            taskText = "\(goal)\nUser follow-up: \(raw)"
+        } else {
+            // A new request supersedes a blocked one. A reconnect may still need its context.
+            priorDialogContext = waitingForDialog ? taskText : nil
+            taskText = raw
+        }
         clearDialogWait()
-        if busy, let obs = coordinator.latestObservation {
-            // A later takeover must respect corrections made while the provider was streaming.
-            taskText = taskText.map { "\($0)\nUser follow-up: \(raw)" } ?? raw
+        if let obs = steeringObservation {
             let adapter = modelAdapter
             let rev = coordinator.steeringRevision, dispGen = coordinator.displayGeneration, ns = coordinator.connectionNamespace
             // Register the correction before releasing the wait's output. Never wake a later delay.
@@ -190,7 +207,6 @@ extension LiveCompanionController {
         shownDisplayID = nil
         lastProblem = nil
         takeoverResumeTask?.cancel()
-        taskText = raw
         unsentText = nil
         if timeline.finalTranscriptNS == nil { timeline = TurnTimeline(); timeline.mode = "typed" }
         timeline.submitNS = LiveClock.monotonicNanoseconds()
@@ -208,6 +224,19 @@ extension LiveCompanionController {
 
         let live = isLive
         let epoch = coordinator.stateEpoch
+        if let quit {
+            // The process is already bound. A reconnect must never replay this as a model request.
+            taskText = nil
+            resumeTaskText = nil
+            preloadTask?.cancel()
+            preloadRefreshTask?.cancel()
+            preloadTask = nil
+            preloadRefreshTask = nil
+            preloadedScreen = nil
+            preloadChecked = false
+            localQuitTask = Task { [weak self] in await self?.requestQuit(quit, epoch: epoch, revision: steerRev) }
+            return
+        }
         trackTask { [weak self] in
             guard let self else { return }
             let obs: Observation
@@ -275,6 +304,12 @@ extension LiveCompanionController {
             case .physicalPointerMoved:
                 return
             case .physicalClick:
+                // The global monitor observes a click that already reached another app. Never
+                // authorize a second delivery from that event or from an old cursor sample.
+                if let review = pendingReview, review.commandID == active.id {
+                    denyPendingReview(expected: review)
+                    return
+                }
                 let loc = NSEvent.mouseLocation
                 let primaryH = NSScreen.screens.first?.frame.height ?? primaryDisplayHeight
                 if handleConfirmClick(atCGPoint: CGPoint(x: loc.x, y: primaryH - loc.y)) { return }
@@ -298,6 +333,12 @@ extension LiveCompanionController {
     }
 
     public func triggerPhysicalTakeover(reason: InterruptionReason = .stopButton) {
+        // Escape on a presented policy card is its Cancel shortcut. Outside that card it still stops.
+        if reason == .escapeKey, let review = pendingReview, activeConfirm?.id == review.commandID,
+           overlayEngine.confirmState(id: review.commandID)?.outcome == .cancelled {
+            denyPendingReview(expected: review)
+            return
+        }
         if reason == .stopButton || reason == .stopShortcut {
             stopSession(reason: reason)
         } else {
@@ -310,11 +351,16 @@ extension LiveCompanionController {
         takeoverResumeTask?.cancel()
         takeoverResumeTask = nil
         if [.stopButton, .stopShortcut, .escapeKey].contains(reason) {
+            keyboardTarget = nil
+            keysFollowFocus = false
+            focusBeforeChord = nil
             resetRecovery()
             if case .reconnecting? = issue?.kind { issue = nil }
         }
         stoppedByUser = true
         haltState = state
+        // Disarm the overlay and its Tab listener synchronously, before removing the card.
+        if let activeConfirm { overlayEngine.resolveConfirm(id: activeConfirm.id, approved: false) }
         activeConfirm = nil
         cancelAllInFlightTasks()
         stopAllHelpers()
@@ -456,17 +502,23 @@ extension LiveCompanionController {
 
         case .reviewRequired(let review):
             pendingReview = review
-            taskLabel = "Confirm: \(review.summary)"
+            taskLabel = "Waiting for you"
             let epoch = coordinator.stateEpoch
             let bounds = review.sourceObservation.windowBoundsCG
-            let anchorCG = coordinator.pendingReviewTargetPointCG ?? CGPoint(x: bounds.midX, y: bounds.midY)
+            let target = review.kind == .hotkey ? nil : coordinator.pendingReviewTargetPointCG
+            let anchorCG = target ?? CGPoint(x: bounds.midX, y: bounds.midY)
             trackTask { [weak self] in
                 guard let self, self.isCurrent(epoch), self.coordinator.pendingReview == review else { return }
                 let outcome = await self.awaitOverlayConfirm(id: review.commandID, anchorCG: anchorCG, label: review.summary,
-                                                             durationMS: self.defaultConfirmDurationMS, startEpoch: epoch)
+                                                             durationMS: self.defaultConfirmDurationMS, startEpoch: epoch,
+                                                             hasTarget: target != nil, usesComposerCard: true)
                 // Skip if it was already resolved by hand.
                 guard self.coordinator.pendingReview == review else { return }
-                outcome == .approved ? self.approvePendingReview() : self.denyPendingReview(outcome: outcome)
+                if outcome == .approved {
+                    self.executeApprovedReview(review)
+                } else {
+                    self.denyPendingReview(outcome: outcome, expected: review)
+                }
             }
 
         case .reviewCancelled:

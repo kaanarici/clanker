@@ -105,10 +105,67 @@ extension LiveCompanionController {
     /// ones, so a higher layer wins and list order breaks ties. Open/Save panels are drawn by a helper
     /// process the driver doesn't list; the point lands on the host app's panel window, whose lease acts for it.
     func topmostWindow(at pointCG: CGPoint, in windows: [ComputahWindowInfo]) -> ComputahWindowInfo? {
-        if let sys = systemWindowAt?(pointCG) {
-            return windows.first { $0.windowID == sys.windowID } ?? sys
+        guard let sys = systemWindowAt?(pointCG) else { return listedWindow(at: pointCG, in: windows) }
+        let candidate = windows.first { $0.windowID == sys.windowID && $0.pid == sys.pid } ?? sys
+        guard sys.layer > 0 else { return candidate }
+
+        // A regular app may have a transparent floating window that ignores mouse events.
+        // Only cross that layer when accessibility and the front document agree on the hit.
+        guard let hit = Self.accessibilityHit(at: pointCG) else { return nil }
+        if hit.pid == sys.pid { return candidate }
+        return documentUnderOverlay(at: pointCG, in: windows, hit: hit)
+    }
+
+    /// A driver refusal can name a newly visible window. Recheck the actual pointer
+    /// recipient before moving the click and subsequent keyboard focus to it.
+    func coveringPointerWindow(_ id: UInt64, at point: CGPoint, in windows: [ComputahWindowInfo]) -> ComputahWindowInfo? {
+        guard let top = windows.first(where: { $0.windowID == id && actionable($0) && $0.bounds.cgRect.contains(point) })
+        else { return nil }
+        // Without a system hit test only the driver's normal document windows are eligible.
+        guard systemWindowAt != nil else { return top.layer == 0 ? top : nil }
+        guard let hit = topmostWindow(at: point, in: windows), hit.pid == top.pid, hit.windowID == id else { return nil }
+        return top
+    }
+
+    struct WindowHit {
+        let pid: UInt32
+        let frame: CGRect?
+    }
+
+    func documentUnderOverlay(at point: CGPoint, in windows: [ComputahWindowInfo], hit: WindowHit) -> ComputahWindowInfo? {
+        guard let frame = hit.frame, frame.contains(point),
+              let document = windows.first(where: { $0.layer == 0 && actionable($0) && $0.bounds.cgRect.contains(point) }),
+              document.pid == hit.pid, document.bounds.cgRect == frame,
+              document.pid == systemFocusedPID?() || (document.pid == keyboardTarget?.pid && document.windowID == keyboardTarget?.windowID),
+              !windows.contains(where: { $0.windowID != document.windowID && $0.pid == hit.pid && $0.layer == 0 &&
+                                          actionable($0) && $0.bounds.cgRect == frame })
+        else { return nil }
+        return document
+    }
+
+    private static func accessibilityHit(at point: CGPoint) -> WindowHit? {
+        var element: AXUIElement?
+        var pid: pid_t = 0
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &element) == .success,
+              let element, AXUIElementGetPid(element, &pid) == .success, pid > 0 else { return nil }
+        func frame() -> CGRect? {
+            var w: CFTypeRef?, p: CFTypeRef?, s: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXWindowAttribute as CFString, &w) == .success,
+                  let w, CFGetTypeID(w) == AXUIElementGetTypeID() else { return nil }
+            let window = w as! AXUIElement
+            var origin = CGPoint.zero, size = CGSize.zero
+            guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &p) == .success,
+                  AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &s) == .success,
+                  let p, let s, CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID(),
+                  AXValueGetValue(p as! AXValue, .cgPoint, &origin),
+                  AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
+            return CGRect(origin: origin, size: size)
         }
-        return windows.enumerated()
+        return WindowHit(pid: UInt32(pid), frame: frame())
+    }
+
+    private func listedWindow(at pointCG: CGPoint, in windows: [ComputahWindowInfo]) -> ComputahWindowInfo? {
+        windows.enumerated()
             .filter { actionable($0.element) && $0.element.bounds.contains(x: Double(pointCG.x), y: Double(pointCG.y)) }
             .min { ($1.element.layer, $0.offset) < ($0.element.layer, $1.offset) }?
             .element
@@ -124,6 +181,60 @@ extension LiveCompanionController {
         let eligible = windows.filter { actionable($0) && $0.layer == 0 }
         guard let front = eligible.first else { return nil }
         return eligible.first { $0.pid == front.pid && $0.focused } ?? front
+    }
+
+    func workWindow(in windows: [ComputahWindowInfo]) -> ComputahWindowInfo? {
+        guard let kt = keyboardTarget, let i = windows.firstIndex(where: {
+            $0.windowID == kt.windowID && $0.pid == kt.pid && (actionable($0) || reachableOffSpace($0))
+        }) else { return nil }
+        return windows[..<i].first { $0.pid == kt.pid && $0.layer == 0 && actionable($0) } ?? windows[i]
+    }
+
+    struct ReviewScene {
+        let frameID: UInt64
+        let windows: [ComputahWindowInfo]
+        let grid: LumaGrid?
+        let keyboard: ComputahWindowInfo?
+    }
+
+    /// Driver leases are acquired after review. Never treat that fresh lease as evidence that
+    /// the user saw this window, or let a new sheet inherit a decision about its parent.
+    func reviewedObservation(_ source: Observation, to target: ComputahWindowInfo, at point: CGPoint?,
+                            client: ComputahProcessClient) async throws -> Observation? {
+        guard let scene = reviewScenes.last(where: { $0.frameID == source.frameID }),
+              let before = scene.grid else { return nil }
+        let offSpace = source.snapshotID.hasPrefix(Self.offSpacePrefix)
+        func recipient(_ windows: [ComputahWindowInfo], keyboard: ComputahWindowInfo?) -> ComputahWindowInfo? {
+            if offSpace { return windows.first { $0.windowID == source.windowID && reachableOffSpace($0) } }
+            if let point { return listedWindow(at: point, in: windows) }
+            return keyboard
+        }
+        func matches(_ w: ComputahWindowInfo?) -> Bool {
+            guard let w else { return false }
+            return w.windowID == target.windowID && w.pid == target.pid && w.title == target.title
+                && w.bounds == target.bounds && w.offSpace == target.offSpace
+        }
+        guard matches(recipient(scene.windows, keyboard: scene.keyboard)) else { return nil }
+
+        let (snapshot, image) = try await observeWindowWithImage(target, client: client, screenshot: offSpace)
+        guard snapshot.windowID == target.windowID, isCurrent(source.epoch) else { return nil }
+        let jpeg: Data
+        if offSpace {
+            guard let image, let data = Self.imageData(fromDataURL: image.dataURL) else { return nil }
+            jpeg = data
+        } else {
+            let shot = try await captureScreen(source.transform.displayID, minFrameNS: LiveClock.monotonicNanoseconds())
+            guard source.transform.imagePixelSize == CGSize(width: shot.width, height: shot.height) else { return nil }
+            jpeg = shot.jpegData
+        }
+        guard let after = LumaGrid(jpeg: jpeg),
+              before.matches(after, inside: target.bounds.cgRect, on: source.windowBoundsCG) else { return nil }
+        let windows = try await client.listWindows()
+        let keyboard = keysFollowFocus ? focusedWindow(in: windows) : workWindow(in: windows)
+        guard matches(recipient(windows, keyboard: keyboard)),
+              let latest = coordinator.latestObservation, source.matchesLiveTarget(latest),
+              isCurrent(source.epoch) else { return nil }
+        return snapshot
     }
 
     /// Display names by id, as the desk map shows them.
@@ -256,6 +367,9 @@ extension LiveCompanionController {
         nextScreenFrameID += 1
         lastScreenGrid = LumaGrid(jpeg: jpeg)
         let frameID = nextScreenFrameID
+        if reviewScenes.count == 2 { reviewScenes.removeFirst() }
+        reviewScenes.append(ReviewScene(frameID: frameID, windows: windows, grid: lastScreenGrid,
+                                        keyboard: keysFollowFocus ? focusedWindow(in: windows) : workWindow(in: windows)))
         latestFrameCGImage = CGImageSourceCreateWithData(jpeg as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
         let frame = CapturedFrame(
             frameID: frameID, width: Int(size.width), height: Int(size.height),
@@ -488,7 +602,8 @@ extension LiveCompanionController {
     /// after the click lands, and is done once it is no longer busy and its pixels have held still (its last image
     /// paints a moment after). Never longer than `motionCapMS` of motion without a page load (video, spinners)
     /// or `loadCapMS` in all.
-    func awaitActionOutcome(_ baseline: ActionBaseline, doneNS: UInt64, epoch: UInt64) async {
+    @discardableResult
+    func awaitActionOutcome(_ baseline: ActionBaseline, doneNS: UInt64, epoch: UInt64) async -> Bool {
         let web = baseline.page != nil
         let startMS = web ? 400.0 : 110.0, quietMS = web ? 24.0 : 0, loadedQuietMS = 100.0, motionCapMS = 1_500.0, loadCapMS = 6_000.0
         var began = false, loading = false, busy = false, last: [UInt8]? = baseline.grid, lastChangeNS = doneNS
@@ -525,5 +640,6 @@ extension LiveCompanionController {
         }
         Self.log(String(format: "outcome changed=%@ waited=%.0fms %@", began ? "true" : "false",
                         ms(LiveClock.monotonicNanoseconds()), trace.joined(separator: " ")))
+        return began
     }
 }

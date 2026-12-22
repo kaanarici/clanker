@@ -184,6 +184,8 @@ struct IssueBanner: View {
         case .requestTooLong: "text.badge.minus"
         case .driverRestarting: "arrow.clockwise"
         case .modelUnavailable: "slider.horizontal.3"
+        case .appStillOpen: "macwindow"
+        case .navigationUnconfirmed: "hand.point.up.left"
         }
     }
 

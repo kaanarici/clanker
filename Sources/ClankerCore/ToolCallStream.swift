@@ -57,6 +57,8 @@ struct ToolCallStream {
 
     mutating func reset() { openCalls.removeAll() }
 
+    func responseID(for itemID: String) -> String? { openCalls[itemID]?.responseID }
+
     mutating func update(_ call: OpenCall, _ op: CommandUpdateOp, id: String? = nil, kind: CommandKind? = nil,
                         payload: CommandPayload = CommandPayload(), acknowledges: Bool = true) -> CommandUpdate {
         defer { nextSeq += 1 }
@@ -256,6 +258,13 @@ struct ToolCallStream {
         case .steerHelper:
             p.helperName = str("name")
             p.helperTask = str("text")
+        }
+        // Bind the decision to the final call; streamed deltas can only preview it.
+        // A nullable tool field can be present even when no review was requested.
+        // Keep blank or malformed requests guarded. Local shortcut checks run independently.
+        if [.click, .type, .key, .drag].contains(call.tool), let review = args["review"], !(review is NSNull) {
+            p.requiresReview = true
+            p.reviewSummary = str("review")
         }
         p.points = Array(points.dropFirst(call.emittedPoints))
         return strokes + [update(call, .ready, kind: kind, payload: p)]

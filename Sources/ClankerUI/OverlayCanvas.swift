@@ -342,8 +342,10 @@ public struct OverlayCanvasView: View {
                 layer.scaleBy(x: cursorScale, y: cursorScale)
                 layer.translateBy(x: -localHotspot.x - off.width, y: -localHotspot.y - off.height)
             }
-            AgentCursorRenderer.draw(in: &layer, at: localHotspot, state: snapshot.cursor, time: snapshot.timestampSec,
-                                     wave: idle.wave(snapshot.cursor, now: snapshot.timestampSec, reduceMotion: reduceMotion))
+            var cursor = snapshot.cursor
+            if reduceMotion { cursor.stretch = 0 }   // Reduce Motion: no liquid give
+            AgentCursorRenderer.draw(in: &layer, at: localHotspot, state: cursor, time: snapshot.timestampSec,
+                                     wave: idle.wave(cursor, now: snapshot.timestampSec, reduceMotion: reduceMotion))
         }
     }
 }
