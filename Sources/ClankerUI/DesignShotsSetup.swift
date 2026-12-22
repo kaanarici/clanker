@@ -6,66 +6,6 @@ import SwiftUI
 extension LiveDesignShots {
     static func generateSetupShots(in dir: URL) async throws -> [URL] {
         var urls: [URL] = []
-        // Onboarding, one real window per step (with a fake key source; the real key is never read).
-
-        for step in OnboardingStep.allCases {
-            let ctrl = LiveCompanionController(deltaIntervalMS: 0)
-            let url = dir.appendingPathComponent("onboarding_\(step.rawValue).png")
-            try await capture(OnboardingView(controller: ctrl, shortcut: nil, startAt: step, finish: {}),
-                              size: CGSize(width: 700, height: 560), to: url)
-            urls.append(url)
-        }
-        // The permission and key steps in light appearance too.
-        do {
-            let saved = NSApp.appearance
-            NSApp.appearance = NSAppearance(named: .aqua)
-            defer { NSApp.appearance = saved }
-            for step in [OnboardingStep.permissions, .apiKey] {
-                let url = dir.appendingPathComponent("onboarding_\(step.rawValue)_light.png")
-                try await capture(OnboardingView(controller: LiveCompanionController(deltaIntervalMS: 0), shortcut: nil, startAt: step, finish: {}),
-                                  size: CGSize(width: 700, height: 560), to: url)
-                urls.append(url)
-            }
-        }
-        do {
-            KeySource.load = { "sk-preview-00000000000000ab12" }
-            let url = dir.appendingPathComponent("onboarding_apikey_connected.png")
-            try await capture(OnboardingView(controller: LiveCompanionController(deltaIntervalMS: 0), shortcut: nil,
-                                             startAt: .apiKey, singleStep: true, finish: {}),
-                              size: CGSize(width: 700, height: 560), to: url)
-            urls.append(url)
-            // Connected: the provider is set up and allowed to send, so the step is ready.
-            let ready = LiveCompanionController(deltaIntervalMS: 0)
-            var prefs = ready.preferences
-            prefs.model = ModelConfiguration.defaultConfiguration(for: .openAIResponses)
-            prefs.model.allowNetworkTransmission = true
-            ready.preferences = prefs
-            let readyURL = dir.appendingPathComponent("onboarding_apikey_ready.png")
-            try await capture(OnboardingView(controller: ready, shortcut: nil, startAt: .apiKey, singleStep: true, finish: {}),
-                              size: CGSize(width: 700, height: 560), to: readyURL)
-            urls.append(readyURL)
-            KeySource.load = { APIKeyStore.load() }
-        }
-        do {
-            let guide = HStack(spacing: 30) {
-                PermissionGuideView(kind: .accessibility)
-                PermissionGuideView(kind: .screen).environment(\.colorScheme, .light)
-            }
-            .padding(30)
-            .background(lightWallpaper)
-            let url = dir.appendingPathComponent("permission_guide.png")
-            try await capture(guide, size: CGSize(width: 640, height: 210), to: url)
-            urls.append(url)
-            // The guide's real window, padded for its shadow exactly as the app builds it, both sides,
-            // light and dark (transparent, to check the corners).
-            for (name, side, dark) in [("right_light", PermissionGuide.Side.right, false), ("left_dark", .left, true)] {
-                let u = dir.appendingPathComponent("guide_window_\(name).png")
-                try await captureTransparent(PermissionGuideView(kind: .accessibility, side: side).padding(ShadowSafe.margin)
-                    .environment(\.colorScheme, dark ? .dark : .light),
-                                             size: ShadowSafe.windowSize(for: PermissionGuide.cardSize), to: u)
-                urls.append(u)
-            }
-        }
         // Orb at real sizes (menu bar, Dock flight at 64 and 128 pt tiles, composer), idle then
         // listening, and one large listening orb to judge the core inside the glass, on dark and light.
         do {

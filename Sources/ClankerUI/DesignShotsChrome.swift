@@ -8,7 +8,7 @@ extension LiveDesignShots {
         var urls: [URL] = []
         // The real onboarding window (title bar hidden, hero to the top edge).
         do {
-            KeySource.load = { nil }
+            KeySource.load = { _ in nil }
             let onboarding = OnboardingWindowController(controller: LiveCompanionController(deltaIntervalMS: 0), shortcut: nil) {}
             onboarding.show(hidden: true)
             try await Task.sleep(for: .milliseconds(1200))
@@ -22,7 +22,7 @@ extension LiveDesignShots {
                 win.delegate = nil
                 win.orderOut(nil)
             }
-            KeySource.load = { APIKeyStore.load() }
+            KeySource.load = { APIKeyStore.load(for: $0) }
         }
         // Confirmation prompt over a post button: waiting (30%, 75%), approved, cancelled.
         do {

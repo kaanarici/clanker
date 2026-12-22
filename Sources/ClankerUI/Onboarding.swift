@@ -4,7 +4,8 @@ import ClankerCore
 import SwiftUI
 
 /// First-run setup: welcome, permissions, shortcut, voice, a few live practice tasks, done.
-/// One window with only a close button; a live hero on top, a light card with the step below.
+/// One window with only a close button. Every step has the same shape: something live on the sky, a line
+/// about it, and the buttons in a bar that never moves.
 @MainActor
 public final class OnboardingWindowController: NSObject, NSWindowDelegate {
     public static let openRequest = Notification.Name("ComputahLive.openOnboarding")
@@ -18,25 +19,15 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
     private let controller: LiveCompanionController
     private let shortcut: GlobalShortcut?
     private let onFinish: () -> Void
-    private let startAt: OnboardingStep
-    private let singleStep: Bool
     private var window: NSWindow?
     /// The real window, for design shots.
     var shownWindow: NSWindow? { window }
 
-    /// `singleStep` shows just `startAt` (e.g. "API Key…") without the rest of the setup.
-    init(controller: LiveCompanionController, shortcut: GlobalShortcut?, startAt: OnboardingStep = .welcome,
-         singleStep: Bool = false, onFinish: @escaping () -> Void) {
+    public init(controller: LiveCompanionController, shortcut: GlobalShortcut?, onFinish: @escaping () -> Void) {
         self.controller = controller
         self.shortcut = shortcut
         self.onFinish = onFinish
-        self.startAt = startAt
-        self.singleStep = singleStep
         super.init()
-    }
-
-    public convenience init(controller: LiveCompanionController, shortcut: GlobalShortcut?, onFinish: @escaping () -> Void) {
-        self.init(controller: controller, shortcut: shortcut, startAt: .welcome, singleStep: false, onFinish: onFinish)
     }
 
     /// `hidden` (design shots) builds the real window under the desktop picture without taking focus.
@@ -47,8 +38,7 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
             NSApp.activate()
             return
         }
-        let size = CGSize(width: 700, height: 560)
-        let win = NSWindow(contentRect: CGRect(origin: .zero, size: size),
+        let win = NSWindow(contentRect: CGRect(origin: .zero, size: OnboardingView.size),
                            styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
         win.titlebarAppearsTransparent = true
         win.titleVisibility = .hidden
@@ -62,8 +52,6 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
         win.contentView = NSHostingView(rootView: OnboardingView(
             controller: controller,
             shortcut: shortcut,
-            startAt: startAt,
-            singleStep: singleStep,
             finish: { [weak self] in self?.finish() },
             dismiss: { [weak self] in self?.window?.close() }
         ))
@@ -83,7 +71,7 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
     }
 
     private func finish() {
-        if !singleStep { Self.isCompleted = true }
+        Self.isCompleted = true
         window?.close()
     }
 
@@ -99,6 +87,8 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
 
 enum OnboardingStep: Int, CaseIterable {
     case welcome, apiKey, permissions, shortcut, voice, practice, finish
+
+    var previous: OnboardingStep? { OnboardingStep(rawValue: rawValue - 1) }
 }
 
 struct PracticeTask: Identifiable {
@@ -129,58 +119,58 @@ struct PracticeBaseline {
 ]
 
 struct OnboardingView: View {
+    static let size = CGSize(width: 680, height: 496)
+
     @ObservedObject var controller: LiveCompanionController
     let shortcut: GlobalShortcut?
     let finish: () -> Void
     var dismiss: () -> Void = {}
 
     @State private var step: OnboardingStep
-    @State private var selectedProvider: ModelProviderKind
-    @State private var editingProvider = false
+    @StateObject private var setup: KeySetup
     @State private var taskIndex = 0
     @State private var taskDone = false
     @State private var baseline = PracticeBaseline()
-    @State private var tick = 0
+    @State private var allGranted: Bool
+    @State private var relaunchFailed = false
     @State private var screenWasMissing = !PermissionKind.screen.isGranted
-    @State private var recording = false
+    @State private var recording: Bool
     @State private var candidate: LiveShortcut?
     @State private var heldModifiers: NSEvent.ModifierFlags = []
     @State private var tries = 0
     @State private var keyMonitor: Any?
-    /// When each permission was asked for, to spot a switch that's on but not taking (a stale entry).
-    @State private var askedAt: [PermissionKind: Date] = [:]
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let poll = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
-    let singleStep: Bool
-
     init(controller: LiveCompanionController, shortcut: GlobalShortcut?, startAt: OnboardingStep = .welcome,
-         singleStep: Bool = false, finish: @escaping () -> Void, dismiss: @escaping () -> Void = {}) {
+         setup: KeySetup? = nil, recording: Bool = false, finish: @escaping () -> Void, dismiss: @escaping () -> Void = {}) {
         self.controller = controller
         self.shortcut = shortcut
         self.finish = finish
         self.dismiss = dismiss
-        self.singleStep = singleStep
-        self._step = State(initialValue: startAt)
-        let current = controller.preferences.model.provider
-        self._selectedProvider = State(initialValue: current == .offlineRehearsal ? .openAIResponses : current)
+        _step = State(initialValue: startAt)
+        _recording = State(initialValue: recording)
+        _setup = StateObject(wrappedValue: setup ?? KeySetup(controller: controller))
+        _allGranted = State(initialValue: Self.required.allSatisfy(\.isGranted))
     }
 
     var body: some View {
         VStack(spacing: 0) {
             hero
-                // One height for every step, so the heading never jumps; the practice app needs more room.
-                .frame(height: step == .practice ? 300 : 232)
+                .frame(height: 300)
                 .clipped()
                 .overlay(alignment: .topLeading) { closeButton }
-            card
+            words
+            actionBar
         }
-        .frame(width: 700, height: 560)
+        .frame(width: Self.size.width, height: Self.size.height)
         // The window has no title bar; let the hero reach the very top edge.
         .ignoresSafeArea()
         .background(Color(nsColor: .windowBackgroundColor))
-        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: step)
-        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: taskDone)
+        .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.85), value: step)
+        .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.8), value: taskDone)
         .onReceive(poll) { _ in onPoll() }
         .onReceive(NotificationCenter.default.publisher(for: GlobalShortcut.pressed)) { _ in
             if step == .shortcut { tries += 1 }
@@ -209,23 +199,13 @@ struct OnboardingView: View {
                     WelcomeComposerMock()
                 }
             case .permissions:
-                HStack(spacing: 14) {
-                    permissionChip(.screen, symbol: "rectangle.dashed")
-                    permissionChip(.accessibility, symbol: "cursorarrow.click.2")
-                    permissionChip(.microphone, symbol: "mic")
-                }
+                SetupGroup(raised: true) { PermissionRows(kinds: Self.required, leads: true) }
+                    .frame(width: 480)
+                    .environment(\.colorScheme, scheme)
             case .apiKey:
-                VStack(spacing: 12) {
-                    Image(systemName: isProviderReady ? "checkmark.circle" : selectedProvider == .customCompatible ? "desktopcomputer" : "key.horizontal")
-                        .font(.system(size: 40, weight: .regular))
-                        .contentTransition(.symbolEffect(.replace))
-                        .accessibilityHidden(true)
-                    Text(APIKeyPanel.name(selectedProvider))
-                        .font(.headline)
-                        .lineLimit(1).truncationMode(.middle)
-                        .frame(maxWidth: 400)
-                }
-                .foregroundStyle(.white)
+                KeyPanel(setup: setup, ready: setup.ready, raised: true)
+                    .frame(width: 440)
+                    .environment(\.colorScheme, scheme)
             case .shortcut:
                 VStack(spacing: 18) {
                     HStack(spacing: 10) {
@@ -233,7 +213,9 @@ struct OnboardingView: View {
                             Keycap(label: cap, lit: isLit(cap))
                         }
                     }
-                    if tries > 0 {
+                    // Faded while it waits for new keys, so the old shortcut doesn't read as the answer.
+                    .opacity(recording && candidate == nil && heldModifiers.isEmpty ? 0.45 : 1)
+                    if tries > 0, !recording {
                         Label(tries == 1 ? "Composer opened" : "Shortcut works", systemImage: "checkmark.circle.fill")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(.white.opacity(0.9))
@@ -266,39 +248,8 @@ struct OnboardingView: View {
         .environment(\.colorScheme, .dark)
     }
 
-    private func permissionChip(_ kind: PermissionKind, symbol: String) -> some View {
-        let granted = kind.isGranted
-        return VStack(spacing: 10) {
-            Image(systemName: granted ? "checkmark" : symbol)
-                .font(.system(size: 26, weight: .regular))
-                .contentTransition(.symbolEffect(.replace))
-            Text(kind.title).font(.system(size: 13, weight: .medium))
-        }
-        .foregroundStyle(.white)
-        .frame(width: 140, height: 112)
-        .liveGlass(RoundedRectangle(cornerRadius: 26, style: .continuous),
-                   tint: granted ? Color.green.opacity(0.35) : nil)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(kind.title): \(granted ? "allowed" : "not allowed yet")")
-        .id(tick)
-    }
-
-    /// The three permissions Computah needs, each with what it's for and its live state.
+    /// The three permissions Clanker needs, each with what it's for and its live state.
     static let required: [PermissionKind] = [.screen, .accessibility, .microphone]
-
-    private var allGranted: Bool { Self.required.allSatisfy(\.isGranted) }
-
-    private var permissionList: some View {
-        VStack(spacing: 8) {
-            ForEach(Self.required) { kind in
-                PermissionRow(kind: kind, granted: kind.isGranted, asked: askedAt[kind], tick: tick) {
-                    askedAt[kind] = Date()
-                    kind.request()
-                }
-            }
-        }
-        .frame(width: 470)
-    }
 
     private func isLit(_ cap: String) -> Bool {
         switch cap {
@@ -321,72 +272,74 @@ struct OnboardingView: View {
         }
         .buttonStyle(.plain)
         .liveGlass(Circle(), interactive: true)
-        .keyboardShortcut(.cancelAction)
+        // While a key is being replaced, Esc takes that back instead.
+        .keyboardShortcut(step == .apiKey && setup.canKeepKey ? nil : .cancelAction)
         .help("Close")
+        .accessibilityLabel("Close")
         .padding(14)
         .environment(\.colorScheme, .dark)
     }
 
-    // MARK: Card
+    // MARK: Words and buttons
 
-    private var card: some View {
-        VStack(spacing: 0) {
-            VStack(spacing: 10) {
-                Text(title)
-                    .font(.system(size: 24, weight: .semibold))
-                    .multilineTextAlignment(.center)
-                    .contentTransition(.opacity)
-                Text(subtitle)
-                    .font(.system(size: 15))
-                    .lineSpacing(3)
-                    .foregroundStyle(.primary.opacity(0.8))
-                    .multilineTextAlignment(.center)
-                    .lineLimit(nil)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 430)
+    private var words: some View {
+        VStack(spacing: 7) {
+            Text(title)
+                .font(.system(size: 22, weight: .semibold))
+            Text(subtitle)
+                .font(.system(size: 14))
+                .lineSpacing(2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 440)
+            if step == .practice, !taskDone {
+                ShimmerText("\(taskIndex + 1) of \(practiceTasks.count) · Waiting for you to ask…", active: !controller.effectiveReduceMotion)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 4)
             }
-            .padding(.top, 28)
-            .id("\(step)-\(taskIndex)")
-            .transition(.opacity.combined(with: .offset(y: 6)))
-
-            VStack(spacing: 12) {
-                primary
-                // Every step's quiet way out sits in the same place, in the same style.
-                Group {
-                    if let secondary = secondaryTitle {
-                        Button(secondary, action: secondaryAction)
-                            .buttonStyle(.plain)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.primary.opacity(0.6))
-                    } else {
-                        Text(" ").font(.system(size: 13))
-                    }
-                }
-            }
-            // The same gap under every heading; what's left goes below.
-            .padding(.top, 24)
-            Spacer(minLength: 12)
-
-            if !singleStep { progressDots.padding(.bottom, 18) } else { Color.clear.frame(height: 24) }
         }
-        .frame(maxWidth: .infinity)
+        .multilineTextAlignment(.center)
+        .id("\(step)-\(taskIndex)")
+        .transition(.opacity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.top, 8)
+    }
+
+    /// Back on the left, where you are in the middle, what's next on the right: the same spot on every step.
+    private var actionBar: some View {
+        ZStack {
+            progressDots
+            HStack(spacing: 8) {
+                if let previous = step.previous, step != .finish {
+                    Button("Back") { step = previous }.buttonStyle(.setup(.quiet)).disabled(setup.check.checking || recording)
+                }
+                Spacer()
+                actions
+            }
+            .padding(.leading, 14)
+            .padding(.trailing, 20)
+        }
+        .frame(height: 72)
     }
 
     private var progressDots: some View {
         HStack(spacing: 6) {
             ForEach(OnboardingStep.allCases, id: \.self) { s in
                 Capsule()
-                    .fill(s == step ? Color.primary.opacity(0.7) : Color.primary.opacity(0.18))
+                    .fill(Color.primary.opacity(s == step ? 0.7 : 0.18))
                     .frame(width: s == step ? 16 : 6, height: 6)
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Step \(step.rawValue + 1) of \(OnboardingStep.allCases.count)")
     }
 
     private var title: String {
         switch step {
         case .welcome: return "Welcome to Clanker"
         case .permissions: return allGranted ? "All set" : "Permissions"
-        case .apiKey: return isProviderReady ? "Connected" : "Connect a model"
+        case .apiKey: return setup.ready ? "Connected" : setup.replacing ? "Replace your key" : "Connect a model"
         case .shortcut: return recording ? "Press your new shortcut" : "Keyboard shortcut"
         case .voice: return "Voice"
         case .practice: return taskDone ? "Done" : "Say “\(practiceTasks[taskIndex].say)”"
@@ -400,18 +353,13 @@ struct OnboardingView: View {
         case .welcome:
             return "Ask by voice or text. Clanker sees your screen and can point, click and type for you. Press Esc to stop it."
         case .permissions:
+            if relaunchFailed { return "Couldn’t reopen the app. Quit it and open it again." }
             if allGranted {
                 return screenWasMissing ? "Screen Recording takes effect when the app reopens." : "Everything Clanker needs is on."
             }
-            return "Turn on Screen Recording and Accessibility in System Settings. Allow the microphone here."
+            return "Clanker needs these to see your screen, act for you and hear you."
         case .apiKey:
-            // Where your screen and voice go, said plainly before anything is sent.
-            switch selectedProvider {
-            case .openAIResponses: return "Screenshots and your voice go to OpenAI."
-            case .customCompatible: return "Screenshots go to the server you choose. Start it, then find a vision model."
-            case .offlineRehearsal: return "Practice mode runs on this Mac and sends nothing."
-            default: return "Screenshots go to \(selectedProvider.shortName). Your voice stays on this Mac."
-            }
+            return setup.destination
         case .shortcut:
             if let candidate, let app = candidate.systemConflict { return "\(app) already uses this shortcut. Try another." }
             if !recording, shortcut?.registrationFailed == true { return "Another app already uses \(keys). Try another." }
@@ -424,117 +372,67 @@ struct OnboardingView: View {
         case .practice:
             return taskDone ? "Clanker did it." : practiceTasks[taskIndex].why
         case .finish:
-            return "Press \(keys) to open Clanker. Press Esc or ⌘⇧. to stop a task."
+            return "Press \(keys) to open Clanker, and Esc to stop a task."
         }
     }
 
     @ViewBuilder
-    private var primary: some View {
+    private var actions: some View {
         switch step {
         case .welcome:
-            prominent("Get started") { step = .apiKey }
-        case .permissions:
-            VStack(spacing: 14) {
-                permissionList
-                if allGranted {
-                    if screenWasMissing {
-                        prominent("Relaunch") { relaunch() }
-                    } else {
-                        prominent("Continue") { step = .shortcut }
-                    }
-                }
-            }
+            primary("Get started") { step = .apiKey }
         case .apiKey:
-            VStack(spacing: 20) {
-                APIKeyPanel(
-                    ready: isProviderReady,
-                    initialProvider: selectedProvider,
-                    initialModelID: controller.preferences.model.provider == selectedProvider ? controller.preferences.model.modelID : nil,
-                    initialEndpointURL: controller.preferences.model.provider == selectedProvider ? controller.preferences.model.endpointURL : nil,
-                    onProviderChanged: { next in selectedProvider = next; editingProvider = true },
-                    onConnected: { editingProvider = false; tick &+= 1 }
-                )
-                if isProviderReady {
-                    if singleStep {
-                        prominent("Done") { finish() }
-                    } else {
-                        prominent("Continue") { step = .permissions }
-                    }
+            if setup.ready {
+                primary("Continue") { step = .permissions }
+            } else {
+                if setup.canKeepKey {
+                    Button("Cancel", action: setup.keepKey).buttonStyle(.setup(.quiet)).keyboardShortcut(.cancelAction)
+                } else {
+                    quiet("Later") { setup.cancelCheck(); step = .permissions }
                 }
+                Button(setup.actionTitle, action: setup.submit)
+                    .buttonStyle(.setup(.primary, busy: setup.check.checking))
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!setup.canCheck)
+            }
+        case .permissions:
+            if allGranted, screenWasMissing {
+                primary("Relaunch") { relaunchApp { relaunchFailed = true } }
+            } else {
+                if !allGranted { quiet("Later") { step = .shortcut } }
+                primary("Continue") { step = .shortcut }.disabled(!allGranted)
             }
         case .shortcut:
-            HStack(spacing: 10) {
-                if recording {
-                    plain("Cancel") { candidate = nil; stopRecording() }
-                } else {
-                    plain("Change shortcut") { startRecording() }
-                    prominent("Continue") { step = .voice }
-                }
+            if recording {
+                Button("Cancel") { candidate = nil; stopRecording() }.buttonStyle(.setup(.secondary))
+            } else {
+                Button("Change shortcut") { startRecording() }.buttonStyle(.setup(.secondary))
+                primary("Continue") { step = .voice }
             }
         case .voice:
             if controller.voiceState == .listening {
-                prominent("Continue") { step = .practice }
+                primary("Continue") { step = .practice }
             } else {
-                prominent("Use voice", symbol: "mic.fill") { controller.toggleVoice() }
+                quiet("Skip") { step = .practice }
+                primary("Use voice") { controller.toggleVoice() }
             }
         case .practice:
             if taskDone {
-                prominent(taskIndex + 1 < practiceTasks.count ? "Next" : "Finish") { nextTask() }
+                primary(taskIndex + 1 < practiceTasks.count ? "Next" : "Finish") { nextTask() }
             } else {
-                ShimmerText("Waiting for you to ask…", active: !controller.effectiveReduceMotion)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.secondary)
+                Button("Skip") { nextTask() }.buttonStyle(.setup(.secondary))
             }
         case .finish:
-            prominent("Done") { finish() }
+            primary("Done") { finish() }
         }
     }
 
-    private func prominent(_ title: String, symbol: String? = nil, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                if let symbol { Image(systemName: symbol) }
-                Text(title)
-            }
-            .font(.system(size: 14, weight: .semibold))
-            .padding(.horizontal, 22)
-            .frame(height: 38)
-        }
-        .buttonStyle(OnboardingPrimaryStyle())
-        .keyboardShortcut(.defaultAction)
+    private func primary(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action).buttonStyle(.setup(.primary)).keyboardShortcut(.defaultAction)
     }
 
-    private func plain(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).font(.system(size: 14, weight: .medium)).padding(.horizontal, 20).frame(height: 38)
-        }
-        .buttonStyle(OnboardingSecondaryStyle())
-    }
-
-    private var isProviderReady: Bool {
-        let active = controller.preferences.model
-        return !editingProvider && active.provider == selectedProvider && active.allowNetworkTransmission
-            && !active.modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private var secondaryTitle: String? {
-        switch step {
-        case .welcome, .finish: return nil
-        case .permissions: return nil
-        case .apiKey: return singleStep || isProviderReady ? nil : "Later"
-        case .shortcut: return nil
-        case .voice: return controller.voiceState == .listening ? nil : "Continue without voice"
-        case .practice: return taskDone ? nil : "Skip"
-        }
-    }
-
-    private func secondaryAction() {
-        switch step {
-        case .apiKey: step = .permissions
-        case .voice: step = .practice
-        case .practice: nextTask()
-        default: break
-        }
+    private func quiet(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action).buttonStyle(.setup(.quiet))
     }
 
     // MARK: Behaviour
@@ -546,11 +444,14 @@ struct OnboardingView: View {
     }
 
     private func onPoll() {
-        tick &+= 1
-        // Moves on by itself the moment the last permission is granted (unless a relaunch is needed).
-        if step == .permissions, allGranted, !screenWasMissing {
-            PermissionGuide.shared.dismiss()
-            step = .shortcut
+        let granted = Self.required.allSatisfy(\.isGranted)
+        if granted != allGranted {
+            allGranted = granted
+            // Moves on by itself the moment the last permission is granted (unless a relaunch is needed).
+            if step == .permissions, granted, !screenWasMissing {
+                PermissionGuide.shared.dismiss()
+                step = .shortcut
+            }
         }
         if step == .practice, !taskDone, practiceTasks[taskIndex].check(controller, baseline) {
             taskDone = true
@@ -596,14 +497,5 @@ struct OnboardingView: View {
         recording = false
         heldModifiers = []
         shortcut?.register(LiveShortcut.saved)
-    }
-
-    private func relaunch() {
-        let config = NSWorkspace.OpenConfiguration()
-        config.createsNewApplicationInstance = true
-        config.arguments = Array(CommandLine.arguments.dropFirst())
-        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { _, _ in
-            DispatchQueue.main.async { NSApp.terminate(nil) }
-        }
     }
 }

@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import ClankerCore
 @testable import ClankerUI
@@ -63,5 +64,112 @@ final class ProviderSetupTests: XCTestCase {
         let missing = AppLaunch.parsePreferences(["app"], hasKey: false, saved: saved)
         XCTAssertEqual(missing.model.provider, .gemini)
         XCTAssertFalse(missing.model.allowNetworkTransmission)
+    }
+
+    // MARK: The key window
+
+    @MainActor
+    private func connected(_ checker: @escaping KeySetup.Checker = { _, _, _, _ in .init(result: .rejected) })
+        -> (LiveCompanionController, OpenAIResponsesWebSocketAdapter, KeySetup) {
+        KeySource.load = { $0 == .openAIResponses ? "sk-test-0000000000000000old1" : nil }
+        addTeardownBlock { @MainActor in KeySource.load = { APIKeyStore.load(for: $0) } }
+        let adapter = OpenAIResponsesWebSocketAdapter(transport: MockLiveWebSocketTransport())
+        var prefs = CompanionPreferences()
+        prefs.model = .defaultConfiguration(for: .openAIResponses)
+        prefs.model.allowNetworkTransmission = true
+        let ctrl = LiveCompanionController(preferences: prefs, modelAdapter: adapter, transcriber: OfflineStubTranscriber())
+        return (ctrl, adapter, KeySetup(controller: ctrl, checker: checker))
+    }
+
+    @MainActor
+    private func settle(_ done: () -> Bool) async {
+        for _ in 0..<1000 where !done() { await Task.yield() }
+    }
+
+    /// A key the provider turned down opens on the field for a new one, never on "connected".
+    @MainActor
+    func testARefusedKeyAsksForANewOne() async {
+        let (ctrl, adapter, before) = connected()
+        XCTAssertTrue(before.ready)
+        XCTAssertFalse(before.asksForKey)
+        adapter.onAuthRejected?()
+        await settle { ctrl.issue?.kind == .keyRejected }
+        let setup = KeySetup(controller: ctrl)
+        XCTAssertFalse(setup.ready)
+        XCTAssertTrue(setup.asksForKey)
+        XCTAssertFalse(setup.canKeepKey, "a refused key is nothing to go back to")
+        XCTAssertFalse(before.ready, "a window already open must stop saying connected")
+        // Another provider's key was never refused.
+        setup.choose(.anthropic)
+        XCTAssertFalse(setup.keyRefused)
+    }
+
+    /// Trying a bad key, looking at another provider, or changing your mind leaves the working key in use.
+    @MainActor
+    func testTheWorkingKeySurvivesAFailedReplacement() async {
+        var asked: [String] = []
+        let (_, _, setup) = connected { _, key, _, _ in asked.append(key); return .init(result: .rejected) }
+        let posted = expectation(forNotification: APIKeyStore.didChange, object: nil)
+        posted.isInverted = true
+        setup.startReplacing()
+        XCTAssertFalse(setup.canCheck)
+        setup.binding(\.entry).wrappedValue = " sk-test-0000000000000000new2 "
+        setup.submit()
+        // Fields write their own text back when they lose focus; that isn't an edit.
+        setup.binding(\.entry).wrappedValue = setup.entry
+        XCTAssertTrue(setup.check.checking)
+        await settle { !setup.check.checking }
+        XCTAssertEqual(asked, ["sk-test-0000000000000000new2"])
+        XCTAssertEqual(setup.check.result, .rejected)
+        XCTAssertEqual(setup.saved, "sk-…old1")
+        setup.keepKey()
+        XCTAssertTrue(setup.ready)
+        setup.choose(.gemini)
+        XCTAssertFalse(setup.ready)
+        setup.choose(.openAIResponses)
+        XCTAssertTrue(setup.ready)
+        await fulfillment(of: [posted], timeout: 0.05)
+    }
+
+    @MainActor
+    func testAGoodReplacementIsSavedAndPutToUse() async {
+        let (_, _, setup) = connected { _, _, _, _ in .init(result: .connected) }
+        addTeardownBlock { APIKeyStore.save("", for: .openAIResponses) }
+        var used: String?
+        let watch = NotificationCenter.default.addObserver(forName: APIKeyStore.didChange, object: nil, queue: nil) { used = $0.object as? String }
+        defer { NotificationCenter.default.removeObserver(watch) }
+        setup.startReplacing()
+        setup.entry = "sk-test-0000000000000000new2"
+        setup.submit()
+        await settle { used != nil }
+        XCTAssertEqual(used, "sk-test-0000000000000000new2")
+        XCTAssertEqual(APIKeyStore.load(for: .openAIResponses), used)
+        XCTAssertEqual(setup.saved, "sk-…new2")
+        XCTAssertTrue(setup.ready)
+    }
+
+    /// The window is always as tall as what's in it, and the agent can't see it.
+    @MainActor
+    func testTheKeyWindowFitsItsContent() async throws {
+        _ = NSApplication.shared
+        let (ctrl, _, setup) = connected()
+        var closed = false
+        let keys = KeyWindowController(controller: ctrl, setup: setup) { closed = true }
+        keys.show(hidden: true)
+        let window = try XCTUnwrap(keys.window), content = try XCTUnwrap(window.contentView)
+        func height() -> CGFloat {
+            content.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            return window.frame.height
+        }
+        let small = height()
+        XCTAssertEqual(small, content.fittingSize.height, accuracy: 1)
+        setup.choose(.customCompatible)
+        let tall = height()
+        XCTAssertGreaterThan(tall, small)
+        XCTAssertEqual(tall, content.fittingSize.height, accuracy: 1)
+        XCTAssertFalse(PracticeSurfaces.windowNumbers.contains(UInt32(window.windowNumber)))
+        window.close()
+        XCTAssertTrue(closed)
     }
 }
