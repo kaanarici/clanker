@@ -244,6 +244,16 @@ final class DesignTests: XCTestCase {
         XCTAssertNil(StatusLine.mic(.off, speaking: false))
     }
 
+    /// The pill rests with no mic, even mid-sentence; the pointer brings it out, and muted it never hides.
+    func testTheMicIsOutOnlyWhenNeeded() {
+        for speaking in [false, true] {
+            XCTAssertNil(StatusLine.shownMic(.live(speaking: speaking), hovering: false))
+            XCTAssertEqual(StatusLine.shownMic(.live(speaking: speaking), hovering: true), .live(speaking: speaking))
+        }
+        XCTAssertEqual(StatusLine.shownMic(.muted, hovering: false), .muted)
+        XCTAssertNil(StatusLine.shownMic(nil, hovering: true))
+    }
+
     /// The mute toggle only applies while voice is on, and clears any half-heard speech.
     @MainActor
     func testMicMuteToggle() {

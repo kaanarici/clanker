@@ -63,6 +63,16 @@ extension LiveDesignShots {
         try await still("typed_helpers_hover_left", helpers: team, hover: "h1", running)
         try await still("voice_listening", voice)
         try await still("voice_working", { voice($0); running($0) })
+        // The pill's whole outline on real glass at its narrowest and widest, with the mic out and muted.
+        for light in [false, true] {
+            let tag = light ? "_light" : ""
+            let speak: (LiveCompanionController, String) -> Void = { voice($0); $0.isUserSpeaking = true; $0.liveTranscript = $1 }
+            try await still("voice_narrow\(tag)", light: light) { speak($0, "Do") }
+            try await still("voice_wide\(tag)", light: light) { speak($0, "can you open Safari and check the Figma file then put a summary") }
+            try await still("voice_hover\(tag)", hovering: true, light: light, voice)
+            try await still("voice_muted\(tag)", light: light) { voice($0); $0.voiceState = .muted }
+            try await still("voice_narrow_hover\(tag)", hovering: true, light: light) { speak($0, "Do") }
+        }
         try await still("voice_helpers", helpers: team, { voice($0); running($0) })
 
         // The Dock flight, typed and with voice: the orb leaves the tile either way; typed, the bar takes
