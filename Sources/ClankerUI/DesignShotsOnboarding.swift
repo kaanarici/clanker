@@ -116,6 +116,10 @@ extension LiveDesignShots {
                 windows.append(("onboarding_\(step.rawValue)_\(step)_\(look)", show(plain(
                     OnboardingView(controller: controller(), shortcut: nil, startAt: step, finish: {}), OnboardingView.size), light: light)))
             }
+            // The app's own window, with its hidden title bar.
+            let real = OnboardingWindowController(controller: controller(), shortcut: nil) {}
+            real.show(hidden: true)
+            if let win = real.shownWindow { windows.append(("onboarding_window_\(look)", show(win, light: light))) }
             // Moments inside a step.
             let listening = controller(), practised = controller()
             listening.voiceState = .listening
