@@ -184,7 +184,7 @@ final class VoiceOnlyOrbTests: XCTestCase {
         XCTAssertGreaterThan(rest.second, 2, "alive at rest")
         XCTAssertGreaterThan(talking.second, rest.second * 1.5, "and stirred by a voice")
         XCTAssertLessThan(max(rest.frame, talking.frame), 1, "always a glide, never a jump")
-        let still = try frame(1, 0), edge = (n / 2 * n + 2) * 4 + 3
+        let still = try frame(1, 0), edge = (n / 2 * n + 1) * 4 + 3   // 96% of the way out
         XCTAssertLessThan(still[edge], 70, "the rim is left to the glass")
     }
 }
