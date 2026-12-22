@@ -203,12 +203,15 @@ final class ProductionTests: XCTestCase {
             .filter { $0.pathExtension == "swift" }
             .map { try String(contentsOf: $0, encoding: .utf8) }
             .joined(separator: "\n")
-        let logCalls = sources.split(separator: "\n").filter { $0.contains(".log(") && !$0.contains("func log") }
-        XCTAssertFalse(logCalls.isEmpty)
+        // Whole calls, over as many lines as they take, however the function is reached.
+        let calls = try NSRegularExpression(pattern: #"(?<!func )\blog\((?:[^()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))*\)"#)
+        let logCalls = calls.matches(in: sources, range: NSRange(sources.startIndex..., in: sources)).compactMap { Range($0.range, in: sources).map { String(sources[$0]) } }
+        XCTAssertGreaterThan(logCalls.count, 20)
         for call in logCalls {
-            for banned in ["message", "utterance.text", "payload.text", "promptText", "instruction", "runtimeAPIKey", "jpeg"] {
-                XCTAssertFalse(call.contains(banned), "a log line uses \(banned): \(call)")
+            for banned in ["message", "utterance.text", "payload.text", "promptText", "instruction", "APIKey", "jpeg"] {
+                XCTAssertFalse(call.replacingOccurrences(of: "payload.text?.count", with: "").contains(banned), "a log line uses \(banned): \(call)")
             }
+            XCTAssertNil(call.firstMatch(of: #/\bkey\b(?!["\s])/#), "a log line uses a key: \(call)")
         }
     }
 

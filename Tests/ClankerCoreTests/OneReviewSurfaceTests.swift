@@ -37,29 +37,32 @@ final class OneReviewSurfaceTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: view)
         defer { window.contentView = nil }
-        func settle() { RunLoop.main.run(until: Date().addingTimeInterval(0.8)) }
         func strips() -> Int { ConfirmPill.onOverlay([policyPrompt(review.commandID)], composerShowsCard: ConfirmPill.composerShowsCard).count }
+        func settle(_ done: () -> Bool) {
+            let deadline = Date().addingTimeInterval(4)
+            repeat { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) } while !done() && Date() < deadline
+        }
 
-        settle()
+        settle { strips() == 1 }
         XCTAssertEqual(strips(), 1, "expanded editor hides the card, so the strip must ask")
         NotificationCenter.default.post(name: ComposerDockView.editorRequest, object: false)
-        settle()
+        settle { strips() == 0 }
         XCTAssertEqual(strips(), 0, "editor closed: the card asks, the strip steps aside")
         NotificationCenter.default.post(name: ComposerDockView.editorRequest, object: true)
-        settle()
+        settle { strips() == 1 }
         XCTAssertEqual(strips(), 1, "editor reopened over a live card: the strip comes back")
         NotificationCenter.default.post(name: ComposerDockView.editorRequest, object: false)
-        settle()
+        settle { strips() == 0 }
         XCTAssertEqual(strips(), 0)
         flight.progress = 0.5
-        settle()
+        settle { strips() == 1 }
         XCTAssertEqual(strips(), 1, "mid-flight the card is gone, so the strip asks")
         flight.progress = 1
-        settle()
+        settle { strips() == 0 }
         XCTAssertEqual(strips(), 0)
         c.activeConfirm = nil
         c.pendingReview = nil
-        settle()
+        settle { !ConfirmPill.composerShowsCard }
         XCTAssertFalse(ConfirmPill.composerShowsCard, "resolved review leaves no card claim behind")
         // A targeted well or a model's own confirm is never suppressed by the card.
         var well = policyPrompt("w"); well.hasTarget = true

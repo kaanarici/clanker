@@ -17,6 +17,7 @@ final class NamedAppQuitTests: XCTestCase {
         let adapter = HTTPStreamingModelAdapter(configuration: prefs.model, transport: http)
         let c = LiveCompanionController(preferences: prefs, modelAdapter: adapter, transcriber: OfflineStubTranscriber())
         c.isLiveCapture = true
+        c.pollPause = { _ in await Task.yield() }
         c.computahClient = ComputahProcessClient(transport: driver)
         c.displayScreenshotProvider = { _ in
             XCTFail("A named quit should never need a display")
@@ -70,7 +71,7 @@ final class NamedAppQuitTests: XCTestCase {
     }
 
     func testStopSecureInputLockAndGuideOnlyBlockDelivery() async throws {
-        for reason in ["stop", "secure", "lock", "guide"] {
+        for reason in ["stop", "secure", "lock", "guide", "review"] {
             let (c, http, _) = controller(secure: reason == "secure", locked: reason == "lock")
             defer { c.stopSession() }
             let target = NamedAppQuit(name: "Ledger", pid: 45, request: { XCTFail(reason); return false }, exited: { false })
@@ -78,6 +79,18 @@ final class NamedAppQuitTests: XCTestCase {
             c.submitOrSteerPrompt("close Ledger")
             if reason == "stop" { c.stopSession() }
             if reason == "guide" { c.preferences.guideOnly = true }
+            defer { XCTAssertTrue(http.recordedRequests.isEmpty, reason) }
+            if reason == "review" {
+                // Something else is already waiting on the person's decision.
+                let obs = c.publishFreshFixtureObservation()
+                guard case .reviewRequired = c.coordinator.ingest(CommandUpdate(sequenceID: 1, commandID: "k", op: .ready, kind: .hotkey,
+                    sourceFrameID: obs.frameID, steeringRevision: c.coordinator.steeringRevision,
+                    payload: CommandPayload(hotkeyChord: "cmd+w"))) else { return XCTFail("expected a review") }
+                let ended = await waitUntil(3) { !c.isSessionRunning }
+                XCTAssertTrue(ended)
+                XCTAssertEqual(c.lastProblem, "Input is paused.", reason)
+                continue
+            }
             try await waitForIdle(c)
             try await Task.sleep(for: .milliseconds(20))
             XCTAssertTrue(http.recordedRequests.isEmpty)
@@ -126,11 +139,13 @@ final class NamedAppQuitTests: XCTestCase {
         for accepted in [false, true] {
             let (c, http, _) = controller()
             defer { c.stopSession() }
-            var requests = 0
+            var requests = 0, waited = Duration.zero
+            c.pollPause = { waited += $0; await Task.yield() }
             c.quitTargets = { [NamedAppQuit(name: "Ledger", pid: 45, request: { requests += 1; return accepted }, exited: { false })] }
             c.submitOrSteerPrompt("close Ledger")
             try await waitForIdle(c)
             XCTAssertEqual(requests, 1)
+            XCTAssertEqual(waited, accepted ? .milliseconds(1_500) : .zero, "time to save before it says the app is still open")
             XCTAssertEqual(c.issue?.kind, .appStillOpen)
             XCTAssertTrue(http.recordedRequests.isEmpty)
         }
@@ -138,42 +153,28 @@ final class NamedAppQuitTests: XCTestCase {
 }
 
 extension NamedAppQuitTests {
-    func testRefusalIsVisibleDuringSetupAndSuccessClearsItOnRetry() async throws {
-        let (c, http, _) = controller()
-        defer { c.stopSession() }
-        var model = ModelConfiguration.preferredTerraFast
-        model.allowNetworkTransmission = false
-        c.preferences.model = model
-        let setup = LiveIssue.keyMissing(for: .openAIResponses)
-        c.issue = setup
-        var exits = false, closed = false
-        c.quitTargets = { [NamedAppQuit(name: "Studio", pid: 42, request: { closed = exits; return exits }, exited: { closed })] }
-        c.submitOrSteerPrompt("close Studio")
-        try await waitForIdle(c)
-        XCTAssertEqual(c.issue?.kind, .appStillOpen)
-        exits = true
-        c.submitOrSteerPrompt("quit Studio")
-        try await waitForIdle(c)
-        XCTAssertNil(c.lastProblem)
-        XCTAssertEqual(c.issue, setup)
-        XCTAssertTrue(http.recordedRequests.isEmpty)
-    }
-
-    func testSuccessfulRetryDoesNotLeaveTheOldRefusalOnScreen() async throws {
-        let (c, _, _) = controller()
-        defer { c.stopSession() }
-        var closed = false, calls = 0
-        c.quitTargets = { [NamedAppQuit(name: "Studio", pid: 42, request: {
-            calls += 1
-            closed = calls == 2
-            return closed
-        }, exited: { closed })] }
-        c.submitOrSteerPrompt("close Studio")
-        try await waitForIdle(c)
-        XCTAssertEqual(c.issue?.kind, .appStillOpen)
-        c.submitOrSteerPrompt("close Studio")
-        try await waitForIdle(c)
-        XCTAssertEqual(calls, 2)
-        XCTAssertNil(c.issue)
+    func testARefusalShowsAndASuccessfulRetryPutsBackWhatWasThere() async throws {
+        for setup in [LiveIssue.keyMissing(for: .openAIResponses), nil] {
+            let (c, http, _) = controller()
+            defer { c.stopSession() }
+            if setup != nil {
+                var model = ModelConfiguration.preferredTerraFast
+                model.allowNetworkTransmission = false
+                c.preferences.model = model
+            }
+            c.issue = setup
+            var exits = false, closed = false, calls = 0
+            c.quitTargets = { [NamedAppQuit(name: "Studio", pid: 42, request: { calls += 1; closed = exits; return exits }, exited: { closed })] }
+            c.submitOrSteerPrompt("close Studio")
+            try await waitForIdle(c)
+            XCTAssertEqual(c.issue?.kind, .appStillOpen)
+            exits = true
+            c.submitOrSteerPrompt("quit Studio")
+            try await waitForIdle(c)
+            XCTAssertEqual(calls, 2)
+            XCTAssertNil(c.lastProblem)
+            XCTAssertEqual(c.issue, setup)
+            XCTAssertTrue(http.recordedRequests.isEmpty)
+        }
     }
 }

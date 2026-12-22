@@ -15,6 +15,9 @@ final class QuitObservationTests: XCTestCase {
                 return [["type": "result", "request_id": request["request_id"] ?? "missing", "ok": true, "result": health]]
             }
             c.isLiveCapture = true
+            // The display changes while it is still waiting to see the app exit.
+            let gate = TestBox(false)
+            c.pollPause = { _ in while !gate.get(), !Task.isCancelled { try? await Task.sleep(for: .milliseconds(1)) } }
             c.computahClient = ComputahProcessClient(transport: driver)
             c.setModelAdapter(OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: MockLiveWebSocketTransport()))
             c.preferences.useOfflinePractice = false
@@ -25,6 +28,7 @@ final class QuitObservationTests: XCTestCase {
             for _ in 0..<100 where requests == 0 { try await Task.sleep(for: .milliseconds(5)) }
             XCTAssertEqual(requests, 1)
             c.handleDisplayReconfiguration()
+            gate.set(true)
             if stopped { c.stopSession() }
             for _ in 0..<240 where c.isSessionRunning { try await Task.sleep(for: .milliseconds(10)) }
             XCTAssertFalse(c.isSessionRunning)

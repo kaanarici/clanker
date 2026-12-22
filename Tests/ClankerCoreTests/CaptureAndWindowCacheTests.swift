@@ -226,15 +226,31 @@ final class CaptureAndWindowCacheTests: XCTestCase {
         _ = try await client.listWindows()
         XCTAssertEqual(windowsRPCs.get(), 3)
 
-        // Driver mutation (foreground) invalidates cache.
-        _ = try await client.foreground(leaseID: "lease-1", windowID: 101, reason: "test")
-        _ = try await client.listWindows()
-        XCTAssertEqual(windowsRPCs.get(), 4)
-
-        // Explicit invalidation clears cache.
-        client.invalidateWindowListCache()
-        _ = try await client.listWindows()
-        XCTAssertEqual(windowsRPCs.get(), 5)
+        // Everything the driver does to a window invalidates it too, whatever the reply looked like.
+        let act = LiveSessionCoordinator()
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let obs = Observation(frameID: 1, epoch: 0, displayGeneration: 0, windowID: 101, windowBoundsCG: bounds,
+                              transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 600,
+                                                             targetBoundsCG: bounds, imagePixelSize: bounds.size),
+                              leaseID: "lease-1", leaseGeneration: 1, snapshotID: "s", regionRevision: 1, targetRegionHash: 1)
+        act.registerObservation(obs)
+        guard case .actionReady(let click) = act.ingest(CommandUpdate(sequenceID: 1, commandID: "c", op: .ready, kind: .click, sourceFrameID: 1,
+                                                                      payload: CommandPayload(points: [CGPoint(x: 0.5, y: 0.5)])))
+        else { return XCTFail("expected a click") }
+        let mutations: [(String, () async throws -> Void)] = [
+            ("start", { _ = try await client.startLease(ComputahStartRequest(sessionID: "s", pid: 420, windowID: 101, deliveryMode: .background, resetUserStop: true)) }),
+            ("foreground", { _ = try await client.foreground(leaseID: "lease-1", windowID: 101, reason: "test") }),
+            ("end_foreground", { _ = try await client.endForeground(leaseID: "lease-1") }),
+            ("stop", { _ = try await client.stopLease(leaseID: "lease-1") }),
+            ("act", { _ = try await client.actRaw(proposal: click) }),
+            ("by hand", { client.invalidateWindowListCache() }),
+        ]
+        for (name, mutate) in mutations {
+            let before = windowsRPCs.get()
+            try? await mutate()
+            _ = try await client.listWindows()
+            XCTAssertEqual(windowsRPCs.get(), before + 1, name)
+        }
     }
 
     func testWindowListCacheInvalidatesOnTTLExpiryAndSeparatesFilters() async throws {
@@ -310,6 +326,11 @@ final class CaptureAndWindowCacheTests: XCTestCase {
         let second = try await client.listWindows()
         XCTAssertEqual(second.map(\.windowID), [101])
         XCTAssertEqual(callIndex.get(), 2)
+
+        // Nor under the pre-close one: back in that state, only a fresh list will do.
+        liveRecords.mutate { $0.append(self.makeRecord(id: 202)) }
+        _ = try await client.listWindows()
+        XCTAssertEqual(callIndex.get(), 3)
     }
 
     func testWindowServerFingerprintDetectsEveryMutation() {
@@ -336,6 +357,15 @@ final class CaptureAndWindowCacheTests: XCTestCase {
         // onScreen flipped
         let offSpace = [makeRecord(id: 1, pid: 10, title: "A", rect: CGRect(x: 0, y: 0, width: 400, height: 300), onScreen: false), base[1]]
         XCTAssertNotEqual(baseFP, WindowServerStateFingerprint.compute(records: offSpace, frontmostPID: 10))
+        // The live list goes through the same hash, once its dictionaries are read.
+        func listed(_ layer: Int, x: Int = 5) -> [String: Any] {
+            [kCGWindowNumber as String: 7, kCGWindowOwnerPID as String: 70, kCGWindowLayer as String: layer,
+             kCGWindowIsOnscreen as String: true, kCGWindowAlpha as String: 0.5, kCGWindowName as String: "Dräfts",
+             kCGWindowBounds as String: ["X": x, "Y": 6, "Width": 300, "Height": 200]]
+        }
+        let read = WindowServerStateFingerprint.records(from: [listed(0), listed(25), listed(-1)] as CFArray)
+        XCTAssertEqual(read, [WindowServerWindowRecord(windowID: 7, pid: 70, layer: 0, onScreen: true, alpha: 0.5,
+                                                       bounds: CGRect(x: 5, y: 6, width: 300, height: 200), title: "Dräfts")])
         // Frontmost PID changed
         XCTAssertNotEqual(baseFP, WindowServerStateFingerprint.compute(records: base, frontmostPID: 20))
     }
@@ -399,6 +429,13 @@ final class CaptureAndWindowCacheTests: XCTestCase {
             keepingOwnWindows: [902],
             previousExcluded: [10],
             newExcluded: [10, 902],
+            isForeignWindow: { _ in false }
+        ))
+        XCTAssertTrue(ScreenCapturePipeline.shouldInvalidateWarmStream(
+            usesAppLevelExclusion: true,
+            keepingOwnWindows: [902],
+            previousExcluded: [10, 902],
+            newExcluded: [10],
             isForeignWindow: { _ in false }
         ))
 
@@ -470,7 +507,4 @@ final class CaptureAndWindowCacheTests: XCTestCase {
         XCTAssertLessThan(blue.redComponent, 0.05)
     }
 
-    func testLiveWindowServerFingerprintSucceeds() {
-        XCTAssertNotNil(WindowServerStateFingerprint.liveFingerprint())
-    }
 }

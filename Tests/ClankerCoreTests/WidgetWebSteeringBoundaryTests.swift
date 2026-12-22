@@ -48,7 +48,11 @@ final class WidgetWebSteeringBoundaryTests: XCTestCase {
         _ = try? await webView.evaluateJavaScript(
             "window.computah && window.computah.send('fixture-later'); "
             + "try { window.webkit.messageHandlers.computah.postMessage('fixture-later-direct'); } catch (_) {} true")
-        try await Task.sleep(nanoseconds: 600_000_000)
+        // A reply to a later script arrives after every message posted before it.
+        for _ in 0..<2 {
+            _ = try await webView.callAsyncJavaScript("await new Promise(r => setTimeout(r, 0)); return 1", contentWorld: .page)
+            await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
+        }
 
         XCTAssertEqual(received, [], "web content reached the steering callback")
     }

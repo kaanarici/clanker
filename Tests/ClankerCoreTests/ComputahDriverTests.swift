@@ -920,12 +920,13 @@ final class ComputahDriverTests: XCTestCase {
         ctrl.voiceState = .listening
         ctrl.isCompactVoiceMode = true
         ctrl.promptText = "draft"
+        await startTask(ctrl, "Click Export PDF", on: mockWS)
         ctrl.overlayEngine.upsertStroke(
             id: "s1", kind: .circle,
             pointsCG: [CGPoint(x: 100, y: 100), CGPoint(x: 140, y: 120)],
             style: InkStyle(), isFinalized: true
         )
-        await startTask(ctrl, "Click Export PDF", on: mockWS)
+        _ = ctrl.overlayEngine.tick(nowSec: LiveClock.monotonicSeconds() + 5, reduceMotion: true)
 
         let obs1 = try XCTUnwrap(ctrl.coordinator.latestObservation)
         adapter.handleServerEventJSON("{\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}")
@@ -944,7 +945,7 @@ final class ComputahDriverTests: XCTestCase {
         XCTAssertEqual(ctrl.promptText, "")
         XCTAssertFalse(ctrl.isSessionRunning)
         // Stop halts drawing in progress but keeps finished drawings on screen.
-        XCTAssertTrue(ctrl.overlayEngine.tick(reduceMotion: true).strokes.allSatisfy(\.isFinalized))
+        XCTAssertEqual(ctrl.overlayEngine.tick(reduceMotion: true).strokes.map(\.id), ["s1"])
 
         // Late click arguments + completion arrive after Stop -> ZERO driver acts and ZERO WebSocket sends!
         adapter.handleServerEventJSON("""

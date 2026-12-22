@@ -60,6 +60,32 @@ final class UpdaterTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: installed.path))
     }
 
+    func testAnUnsignedCopyOrAWrongChecksumNeverReplacesTheApp() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("updater-refuse-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let installed = try makeApp(in: root.appendingPathComponent("Applications"), id: "io.example.mine")
+        let unsigned = try makeApp(in: root.appendingPathComponent("payload"), id: "io.example.mine")
+        let zip = root.appendingPathComponent("update.zip")
+        try run("/usr/bin/ditto", ["-c", "-k", "--keepParent", unsigned.path, zip.path])
+        let work = root.appendingPathComponent("work")
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        XCTAssertThrowsError(try Updater.unpackAndSwap(zip: zip, in: work, replacing: installed, bundleID: "io.example.mine")) {
+            XCTAssertEqual($0 as? Updater.Failure, .invalidSignature)
+        }
+
+        // The whole install, with every download answered by the zip: its own bytes are not its checksum.
+        MultiProviderMockURLProtocol.respond = (200, try Data(contentsOf: zip))
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MultiProviderMockURLProtocol.self]
+        let url = URL(string: "https://example.com/a.zip")!
+        let release = Updater.Release(version: try XCTUnwrap(AppVersion("9.9.9")), zipURL: url, checksumURL: url, pageURL: url)
+        do {
+            _ = try await Updater.install(release, replacing: installed, bundleID: "io.example.mine", session: URLSession(configuration: config))
+            XCTFail("installed an unchecked download")
+        } catch { XCTAssertEqual(error as? Updater.Failure, .checksumMismatch) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: installed.path))
+    }
+
     private func makeApp(in folder: URL, id: String) throws -> URL {
         let app = folder.appendingPathComponent("Clanker.app")
         let contents = app.appendingPathComponent("Contents")

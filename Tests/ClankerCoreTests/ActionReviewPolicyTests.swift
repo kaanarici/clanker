@@ -97,7 +97,7 @@ final class ActionReviewPolicyTests: XCTestCase {
 
     func testGuardedDriverSpellingsRequireOneReviewPerCall() throws {
         let obs = observe()
-        for chord in ["cmd+q", "left,super_l+q", "win+w", "command\t+q", "shift_r+super_r+d", "alt_l+cmd+esc", "cmd+delete"] {
+        for chord in ["cmd+q", "left,super_l+q", "win+w", "command\t+q", "down,cmd+\tw", "shift_r+super_r+d", "alt_l+cmd+esc", "cmd+delete"] {
             guard case .reviewRequired(let review) = try ingest(.key, ["keys": chord], on: obs) else {
                 XCTFail("Expected a review for \(chord)")
                 continue

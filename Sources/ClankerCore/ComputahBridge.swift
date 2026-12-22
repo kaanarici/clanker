@@ -71,79 +71,35 @@ public enum WindowServerStateFingerprint {
         guard let arr = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) else {
             return nil
         }
-        let kNum = Unmanaged.passUnretained(kCGWindowNumber).toOpaque()
-        let kPID = Unmanaged.passUnretained(kCGWindowOwnerPID).toOpaque()
-        let kLayer = Unmanaged.passUnretained(kCGWindowLayer).toOpaque()
-        let kOnScreen = Unmanaged.passUnretained(kCGWindowIsOnscreen).toOpaque()
-        let kAlpha = Unmanaged.passUnretained(kCGWindowAlpha).toOpaque()
-        let kBounds = Unmanaged.passUnretained(kCGWindowBounds).toOpaque()
-        let kName = Unmanaged.passUnretained(kCGWindowName).toOpaque()
+        let front = NSWorkspace.shared.frontmostApplication.map { UInt32(max(0, $0.processIdentifier)) }
+        return compute(records: records(from: arr), frontmostPID: front)
+    }
 
-        var h = fnvOffset
-        let frontPID = NSWorkspace.shared.frontmostApplication.map { UInt32(max(0, $0.processIdentifier)) } ?? 0
-        mix(&h, UInt64(frontPID))
-
-        let count = CFArrayGetCount(arr)
-        var includedCount: UInt64 = 0
-        var titleBuf = [UniChar](repeating: 0, count: 128)
-
-        for i in 0..<count {
-            let dict = unsafeBitCast(CFArrayGetValueAtIndex(arr, i), to: CFDictionary.self)
-            var layer: Int32 = -1
-            if let v = CFDictionaryGetValue(dict, kLayer) {
-                CFNumberGetValue(unsafeBitCast(v, to: CFNumber.self), .sInt32Type, &layer)
-            }
-            if layer < 0 || layer > 20 { continue }
-            includedCount += 1
-
-            var wid: Int64 = 0
-            if let v = CFDictionaryGetValue(dict, kNum) {
-                CFNumberGetValue(unsafeBitCast(v, to: CFNumber.self), .sInt64Type, &wid)
-            }
-            var pid: Int32 = 0
-            if let v = CFDictionaryGetValue(dict, kPID) {
-                CFNumberGetValue(unsafeBitCast(v, to: CFNumber.self), .sInt32Type, &pid)
-            }
-            let onScreen: UInt64 = (CFDictionaryGetValue(dict, kOnScreen).map {
-                CFBooleanGetValue(unsafeBitCast($0, to: CFBoolean.self))
-            } ?? false) ? 1 : 0
-            var alpha: Double = 1.0
-            if let v = CFDictionaryGetValue(dict, kAlpha) {
-                CFNumberGetValue(unsafeBitCast(v, to: CFNumber.self), .doubleType, &alpha)
-            }
-
-            mix(&h, UInt64(bitPattern: wid))
-            mix(&h, UInt64(UInt32(bitPattern: pid)))
-            mix(&h, UInt64(UInt32(bitPattern: layer)))
-            mix(&h, onScreen)
-            mix(&h, UInt64(bitPattern: Int64((alpha * 1000.0).rounded())))
-
-            if let v = CFDictionaryGetValue(dict, kBounds) {
-                var rect = CGRect.zero
-                if CGRectMakeWithDictionaryRepresentation(unsafeBitCast(v, to: CFDictionary.self), &rect) {
-                    mix(&h, Double(rect.origin.x).bitPattern)
-                    mix(&h, Double(rect.origin.y).bitPattern)
-                    mix(&h, Double(rect.size.width).bitPattern)
-                    mix(&h, Double(rect.size.height).bitPattern)
-                }
-            }
-            if let v = CFDictionaryGetValue(dict, kName) {
-                let cfStr = unsafeBitCast(v, to: CFString.self)
-                let len = CFStringGetLength(cfStr)
-                mix(&h, UInt64(len))
-                let take = min(len, titleBuf.count)
-                if take > 0 {
-                    CFStringGetCharacters(cfStr, CFRange(location: 0, length: take), &titleBuf)
-                    for j in 0..<take {
-                        mix(&h, UInt64(titleBuf[j]))
-                    }
-                }
-            } else {
-                mix(&h, 0)
-            }
+    /// The standard and panel windows in a WindowServer list.
+    static func records(from arr: CFArray) -> [WindowServerWindowRecord] {
+        func value(_ dict: CFDictionary, _ key: CFString) -> UnsafeRawPointer? {
+            CFDictionaryGetValue(dict, Unmanaged.passUnretained(key).toOpaque())
         }
-        mix(&h, includedCount)
-        return h
+        func number<T: BitwiseCopyable>(_ dict: CFDictionary, _ key: CFString, _ type: CFNumberType, _ fallback: T) -> T {
+            var out = fallback
+            if let v = value(dict, key) { CFNumberGetValue(unsafeBitCast(v, to: CFNumber.self), type, &out) }
+            return out
+        }
+        return (0..<CFArrayGetCount(arr)).compactMap { i in
+            let dict = unsafeBitCast(CFArrayGetValueAtIndex(arr, i), to: CFDictionary.self)
+            let layer = number(dict, kCGWindowLayer, .sInt32Type, Int32(-1))
+            guard (0...20).contains(layer) else { return nil }
+            var rect = CGRect.zero
+            if let v = value(dict, kCGWindowBounds) { CGRectMakeWithDictionaryRepresentation(unsafeBitCast(v, to: CFDictionary.self), &rect) }
+            return WindowServerWindowRecord(
+                windowID: UInt64(bitPattern: number(dict, kCGWindowNumber, .sInt64Type, Int64(0))),
+                pid: UInt32(bitPattern: number(dict, kCGWindowOwnerPID, .sInt32Type, Int32(0))),
+                layer: layer,
+                onScreen: value(dict, kCGWindowIsOnscreen).map { CFBooleanGetValue(unsafeBitCast($0, to: CFBoolean.self)) } ?? false,
+                alpha: number(dict, kCGWindowAlpha, .doubleType, 1.0),
+                bounds: rect,
+                title: value(dict, kCGWindowName).map { unsafeBitCast($0, to: CFString.self) as String } ?? "")
+        }
     }
 }
 
@@ -882,7 +838,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                     let receipt = try await dispatchWithForegroundFallback(step, startEpoch: startEpoch, coordinator: coordinator)
                     last = receipt
                     if isRefused(receipt) { break }
-                    try? await Task.sleep(nanoseconds: Self.keyRunGapNS)
+                    try? await Task.sleep(nanoseconds: keyRunGapNS)
                 }
                 return mapReceipt(last!, proposal: proposal, startNS: startNS, coordinator: coordinator)
             }
@@ -908,6 +864,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
 
     /// Pause between keys in a run, so apps (and games) register each one.
     static let keyRunGapNS: UInt64 = 40_000_000
+    var keyRunGapNS = ComputahProcessClient.keyRunGapNS
     static let keyRunCap = 30
 
     /// The keys of a comma-separated run, at most `keyRunCap`. A single chord (including one with a comma key) stays whole.

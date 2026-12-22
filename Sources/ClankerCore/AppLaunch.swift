@@ -320,15 +320,6 @@ public enum AppLaunch {
         layer == 0 && onScreen && alpha > 0.01 && width > 90 && height > 90
     }
 
-    /// Pure decision for whether an already-running app needs LaunchServices reopen (`openApplication`)
-    /// to switch Spaces, leave/enter full-screen, unminimize, or create a fresh window.
-    static func needsBundleReopen(
-        hasOnScreenStandardWindow: Bool,
-        isActiveAndRaised: Bool
-    ) -> Bool {
-        !hasOnScreenStandardWindow || !isActiveAndRaised
-    }
-
     /// The running app matching `name` (name, localized/bundle display name, alias, bundle id, or
     /// generic role like "browser"), or the installed one, launched and brought forward.
     @MainActor public static func openOrFindApp(named raw: String) async -> UInt32? {
@@ -517,8 +508,7 @@ public enum AppLaunch {
                 try? await Task.sleep(for: .milliseconds(8))
             }
             let isActiveAndRaised = (activated || isFrontNow()) && isFrontNow() && isTopmostStandardWindowOnOwnDisplay(pid: pid)
-            if let bundleURL = app.bundleURL,
-               needsBundleReopen(hasOnScreenStandardWindow: true, isActiveAndRaised: isActiveAndRaised) {
+            if let bundleURL = app.bundleURL, !isActiveAndRaised {
                 let config = NSWorkspace.OpenConfiguration()
                 config.activates = true
                 _ = try? await NSWorkspace.shared.openApplication(at: bundleURL, configuration: config)

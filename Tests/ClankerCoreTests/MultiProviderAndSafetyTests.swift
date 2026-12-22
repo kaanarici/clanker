@@ -441,6 +441,11 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         XCTAssertFalse(scrubbed.contains("sk-ant-"))
         XCTAssertFalse(scrubbed.contains("AIzaSy"))
         XCTAssertFalse(scrubbed.contains(":pw@"))
+        // Shapes no other rule would catch: the header and the query parameter have to do it alone.
+        XCTAssertFalse(SecretScrubber.scrub("Authorization: CustomScheme opaque99zz").contains("opaque99zz"))
+        for name in ["key", "api_key", "token", "access_token"] {
+            XCTAssertFalse(SecretScrubber.scrub("https://h/?a=1&\(name)=plainvalue123").contains("plainvalue123"), name)
+        }
 
         // Screenshot pruning drops older base64 images past maxRetainedImageTurns
         let pruneTransport = MockLiveHTTPStreamTransport()
@@ -767,16 +772,6 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         let blocks = followup.flatMap { $0["content"] as? [[String: Any]] ?? [] }
         XCTAssertFalse(blocks.contains { $0["tool_use_id"] as? String == "toolu_old" })
         XCTAssertFalse(blocks.contains { $0["id"] as? String == "toolu_old" })
-
-        let original = KeySource.loadProvider
-        KeySource.loadProvider = { _ in nil }
-        defer { KeySource.loadProvider = original }
-        let ctrl = LiveCompanionController(deltaIntervalMS: 0, transcriber: OfflineStubTranscriber())
-        for provider in ModelProviderKind.configurableLiveProviders {
-            ctrl.preferences.model = ModelConfiguration.defaultConfiguration(for: provider)
-            _ = SettingsPopover(controller: ctrl)
-            _ = APIKeyPanel(initialProvider: provider)
-        }
     }
 }
 

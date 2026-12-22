@@ -126,6 +126,9 @@ extension LiveCompanionController {
 
     /// Before any action: waits while a correction is being said.
     func waitWhileHeldForSpeech() async {
+        guard speechHoldUntilNS != nil else { return }
+        actionsHeldForSpeech += 1
+        defer { actionsHeldForSpeech -= 1 }
         while let until = speechHoldUntilNS, !stoppedByUser, !Task.isCancelled {
             if LiveClock.monotonicNanoseconds() >= until, !isUserSpeaking { return releaseSpeechHold() }
             try? await Task.sleep(for: .milliseconds(20))

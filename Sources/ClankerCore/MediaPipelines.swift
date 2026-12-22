@@ -1456,12 +1456,18 @@ public final class VoiceActivityMeter: @unchecked Sendable {
         var out = [Float](repeating: 0, count: samples.count)
         var x1 = hpX1, x2 = hpX2, y1 = hpY1, y2 = hpY2
         let b0 = hpB0, b1 = hpB1, b2 = hpB2, a1 = hpA1, a2 = hpA2
-        for i in 0..<samples.count {
-            let x = samples[i]
-            let y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
-            x2 = x1; x1 = x
-            y2 = y1; y1 = y
-            out[i] = y
+        samples.withUnsafeBufferPointer { input in
+            out.withUnsafeMutableBufferPointer { output in
+                var i = 0
+                while i < input.count {
+                    let x = input[i]
+                    let y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+                    x2 = x1; x1 = x
+                    y2 = y1; y1 = y
+                    output[i] = y
+                    i += 1
+                }
+            }
         }
         hpX1 = x1; hpX2 = x2; hpY1 = y1; hpY2 = y2
         return out
@@ -1504,9 +1510,10 @@ public final class VoiceActivityMeter: @unchecked Sendable {
             let e2 = cumSq[decCount] - cumSq[lag]
             let denom = sqrt(e1 * e2)
             guard denom > 1e-8 else { continue }
-            var num: Float = 0
-            for i in 0..<len {
-                num += decimated[i] * decimated[i + lag]
+            let num = decimated.withUnsafeBufferPointer { d in
+                var sum: Float = 0
+                vDSP_dotpr(d.baseAddress!, 1, d.baseAddress! + lag, 1, &sum, vDSP_Length(len))
+                return sum
             }
             let r = num / denom
             if r > bestR {
@@ -1597,12 +1604,15 @@ public final class VoiceActivityMeter: @unchecked Sendable {
         // RMS and zero-crossing rate on the 85 Hz high-passed frame.
         var sumSq: Float = 0
         var zeroCrossings = 0
-        var prev = filtered[0]
-        for i in 0..<filtered.count {
-            let s = filtered[i]
-            sumSq += s * s
-            if i > 0, (s >= 0) != (prev >= 0) { zeroCrossings += 1 }
-            prev = s
+        filtered.withUnsafeBufferPointer { f in
+            var prev = f[0], i = 0
+            while i < f.count {
+                let s = f[i]
+                sumSq += s * s
+                if (s >= 0) != (prev >= 0) { zeroCrossings += 1 }
+                prev = s
+                i += 1
+            }
         }
         let rms = sqrt(sumSq / Float(filtered.count))
         let zcr = filtered.count > 1 ? Float(zeroCrossings) / Float(filtered.count - 1) : 0
@@ -1611,7 +1621,7 @@ public final class VoiceActivityMeter: @unchecked Sendable {
         let n = min(filtered.count, 480)
         ensureAnalysisTablesLocked(windowLength: n, sampleRate: rate)
         var windowed = [Float](repeating: 0, count: n)
-        for i in 0..<n { windowed[i] = filtered[i] * cachedHannWindow[i] }
+        vDSP_vmul(filtered, 1, cachedHannWindow, 1, &windowed, 1, vDSP_Length(n))
 
         var bands = [Float](repeating: 0, count: 8)
         var logPowerSum: Double = 0
@@ -1621,10 +1631,14 @@ public final class VoiceActivityMeter: @unchecked Sendable {
             let coeff = cachedGoertzelCoeffs[bi]
             var s1: Float = 0
             var s2: Float = 0
-            for i in 0..<n {
-                let s0 = windowed[i] + coeff * s1 - s2
-                s2 = s1
-                s1 = s0
+            windowed.withUnsafeBufferPointer { w in
+                var i = 0
+                while i < n {
+                    let s0 = w[i] + coeff * s1 - s2
+                    s2 = s1
+                    s1 = s0
+                    i += 1
+                }
             }
             let power = max(0, s1 * s1 + s2 * s2 - coeff * s1 * s2)
             let mag = sqrt(power) * invN

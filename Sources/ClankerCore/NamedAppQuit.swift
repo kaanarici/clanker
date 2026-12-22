@@ -73,7 +73,7 @@ extension LiveCompanionController {
             markFirstActionDone()
             for _ in 0..<30 {
                 if app.exited() { break }
-                try? await Task.sleep(for: .milliseconds(50))
+                await pollPause(.milliseconds(50))
                 guard !Task.isCancelled, !stoppedByUser, coordinator.steeringRevision == revision else { return }
             }
         }

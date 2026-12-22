@@ -4,13 +4,6 @@ import XCTest
 
 /// Labels answer and ask; they never narrate. Style belongs to labels and fill to shapes.
 final class LabelPolicyTests: XCTestCase {
-    func testLabelsAreForAnswersAndAsksNotNarration() {
-        let text = OpenAIResponsesWebSocketAdapter.instructions
-        XCTAssertTrue(text.contains("Never narrate progress"))
-        XCTAssertTrue(text.contains("never put one behind a label"))
-        XCTAssertFalse(text.contains("Labels are how you talk"))
-        XCTAssertFalse(text.contains("for panels and dots"))
-    }
 
     /// Fill and style mean something on every shape: a pill colour or a dash on a line.
     func testFillAndStyleReachEveryShape() {

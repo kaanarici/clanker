@@ -8,11 +8,12 @@ Requires macOS 26+ (Apple silicon), Xcode 26+, Rust 1.89+, Python 3, and zsh. Th
 
 ```bash
 swift build                      # the app (clanker) and the developer probes (clanker-probe)
-swift test                       # unit and behavior tests; no network, no real input, no screen capture
+scripts/check.py                 # everything GitHub checks, side by side: app, qualification, driver
+scripts/check.py app --only Voice   # just the test classes you're working on
 scripts/bundle.sh                # the signed app bundle in build/Clanker.app (override signing with CODESIGN_IDENTITY)
-
-cargo test --manifest-path driver/Cargo.toml   # the driver
 ```
+
+A test earns its place by failing when the feature breaks. `scripts/faults.py` plants known faults one at a time and proves the tests notice; add a line there when you test something that matters (privacy, approvals, updates, stopping). Don't test wording, constants or a mock's own behavior. For time, step a `SteppedClock`, `pollPause` or `inputClock` instead of sleeping. `scripts/check.py app --repeat 5` hunts for flaky tests.
 
 Tests must not use the network, move the real pointer, type, or capture the screen. Use the mock socket (`MockLiveWebSocketTransport`) and the scripted driver in the tests instead.
 
@@ -68,4 +69,4 @@ Pass `--skip-notarize` to sign only.
 - Plain, short names and comments. Say why, not what.
 - Text the user sees is plain English: no error codes, no underscores.
 - Keep the app's command-line flags to what users need; developer flags belong in the probe.
-- Run `swift build` with no warnings before sending a change.
+- Run `scripts/check.py` before sending a change. Warnings are errors.

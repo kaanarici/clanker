@@ -1,10 +1,12 @@
 name: macOS Live
 
-# Builds and tests the Clanker app and the driver it ships with.
+# Builds and tests the Clanker app and the driver it ships with. scripts/check.py runs the same checks locally.
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
 
 permissions:
@@ -15,31 +17,29 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  app:
+  check:
+    # app: warnings as errors, every test, offline qualification. release: the optimised build. driver: the Rust crate.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [app, release, driver]
+    name: ${{ matrix.part }}
     runs-on: macos-26
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Toolchain
-        run: |
-          sw_vers
-          swift --version
-      - name: Build with warnings as errors
-        run: swift build -Xswiftc -warnings-as-errors
-      - name: Tests (no network, no real input)
-        run: |
-          export COMPUTAH_REVIEW_TRACE="$RUNNER_TEMP/reviews.json"
-          swift test -Xswiftc -warnings-as-errors
-          python3 scripts/review_benchmark.py --check "$COMPUTAH_REVIEW_TRACE"
-          python3 -m doctest scripts/replay_timings.py
-      - name: Offline qualification
-        run: swift run --skip-build clanker-probe --qualify "$RUNNER_TEMP/qualification"
-      - name: Release build
-        run: swift build -c release -Xswiftc -warnings-as-errors
-
-  driver:
-    runs-on: macos-26
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - name: Driver tests
-        run: cargo test --manifest-path driver/Cargo.toml -p computah
+        if: matrix.part == 'driver'
+      # The voices the endpoint test replays. Speaking them takes longer than every other test together.
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: matrix.part == 'app'
+        with:
+          path: ~/Library/Caches/clanker-test-voices
+          key: voices-${{ runner.arch }}-${{ hashFiles('Tests/ClankerCoreTests/VoiceEndpointAndMigrationTests.swift') }}
+          restore-keys: voices-${{ runner.arch }}-
+      - run: scripts/check.py ${{ matrix.part }}
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: failure()
+        with:
+          name: logs-${{ matrix.part }}
+          path: .build/check/*.log

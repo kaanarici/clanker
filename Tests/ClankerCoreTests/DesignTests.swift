@@ -318,8 +318,7 @@ final class DesignTests: XCTestCase {
     }
 
     /// Main 1800x1169 at the origin, a portrait 1440x2560 display to the right, a 2560x1440 display above.
-    /// A cursor path from main to each neighbour is visible on at most one display at a time, and never in a gap.
-    func testCursorPathBelongsToOneDisplayAtATime() {
+    func testDisplayOriginsFlipIntoGlobalCoordinates() {
         let primaryHeight: CGFloat = 1169
         let main = CGRect(x: 0, y: 0, width: 1800, height: 1169)               // AppKit frames
         let portrait = CGRect(x: 1800, y: -600, width: 1440, height: 2560)
@@ -330,20 +329,6 @@ final class DesignTests: XCTestCase {
         XCTAssertEqual(displays[0].origin, .zero)
         XCTAssertEqual(displays[1].origin, CGPoint(x: 1800, y: 1169 - 1960))   // portrait reaches above the main top
         XCTAssertEqual(displays[2].origin, CGPoint(x: -380, y: -1440))          // directly above: negative y
-
-        func visibleOn(_ p: CGPoint) -> [Int] { displays.indices.filter { displays[$0].contains(p) } }
-        let start = CGPoint(x: 900, y: 600)
-        for target in [CGPoint(x: 2600, y: 200), CGPoint(x: 900, y: -700)] {
-            var crossed = false
-            for i in 0...100 {
-                let t = CGFloat(i) / 100
-                let p = CGPoint(x: start.x + (target.x - start.x) * t, y: start.y + (target.y - start.y) * t)
-                let on = visibleOn(p)
-                XCTAssertLessThanOrEqual(on.count, 1, "cursor drawn on two displays at \(p)")
-                if on == [1] || on == [2] { crossed = true }
-            }
-            XCTAssertTrue(crossed, "never reached the neighbouring display")
-        }
     }
 
     /// Long moves, often across displays, are capped so they never feel slow; speed is in points.
@@ -352,9 +337,6 @@ final class DesignTests: XCTestCase {
         XCTAssertLessThanOrEqual(CursorMotionEngine.computeMoveDuration(distancePoints: 5000, preset: .deliberate), 0.95)
         XCTAssertLessThanOrEqual(CursorMotionEngine.computeMoveDuration(distancePoints: 9000, preset: .balanced,
                                                                          explicitSpeedPtsPerSec: 300), 1.2)
-        // Same distance in points takes the same time regardless of pixel density.
-        XCTAssertEqual(CursorMotionEngine.computeMoveDuration(distancePoints: 600, preset: .balanced),
-                       CursorMotionEngine.computeMoveDuration(distancePoints: 600, preset: .balanced))
     }
 
     /// When summoned, the composer opens at the top-centre of the display under the pointer,
@@ -791,14 +773,6 @@ final class DesignTests: XCTestCase {
         XCTAssertFalse(PhysicalInputMonitor.isStopShortcut(keyCode: 43, flags: cmdShift, global: true), "a comma is not a period")
     }
 
-    /// Between turns the cursor rests where it last acted; it goes home only after a beat (short after
-    /// Stop), and never while a task runs.
-    func testTheCursorRestsBetweenTurnsAndGoesHomeOnlyAfterABeat() {
-        XCTAssertFalse(CursorRetirement.shouldRetire(sessionRunning: true, strokes: []))
-        XCTAssertGreaterThanOrEqual(CursorRetirement.restBeforeHome(stoppedByUser: false), 3, "time for the next turn to pick up right there")
-        XCTAssertLessThanOrEqual(CursorRetirement.restBeforeHome(stoppedByUser: true), 1)
-    }
-
     func testTheCursorNeverFliesHomeAcrossDisplays() {
         // The laptop is the main display; the big monitor sits above it, offset to the bottom-right.
         let laptop = CGRect(x: 0, y: 0, width: 1512, height: 982)
@@ -884,15 +858,11 @@ final class DesignTests: XCTestCase {
         var plain = label("#FFD60A", style: .plain)
         XCTAssertNil(LabelPen.palette(plain).pill, "bare text keeps no pill")
         XCTAssertNotNil(LabelPen.palette(plain).halo, "and reads through its halo")
+        plain.colorHex = nil
+        XCTAssertNil(LabelPen.palette(plain).pill)
+        XCTAssertNotNil(LabelPen.palette(plain).halo)
         plain.fillHex = "#0A84FF"
         XCTAssertNotNil(LabelPen.palette(plain).pill, "a fill gives even plain text a pill")
-    }
-
-    func testPlainTextHasAHaloInsteadOfAPill() {
-        var l = CalloutLabelState(id: "a", anchorCG: .zero, fullText: "x", revealedCharacters: 1, createdAtSec: 0, opacity: 1, isCancelled: false)
-        l.style = .plain
-        XCTAssertNil(LabelPen.palette(l).pill, "bare text has no pill")
-        XCTAssertNotNil(LabelPen.palette(l).halo, "but a halo to read on any background")
     }
 
     func testTheDockTileFollowsTheIconStyle() {
@@ -996,25 +966,6 @@ final class DesignTests: XCTestCase {
         XCTAssertTrue(home.isHome)
         XCTAssertEqual(CursorRetirement.opacity(fadeStart: home.fadeStart, now: 2, duration: home.fadeDuration), 0,
                        "and once landed the flying pointer is gone")
-    }
-
-    @MainActor
-    func testScrollAndSpeechKeepCursorFromRetiringBetweenSteps() {
-        let home = CursorHome.shared
-        defer { home.isHome = true; home.fadeStart = -.infinity; home.homing = nil }
-        home.isHome = false
-        home.fadeStart = nil
-        home.homing = nil
-        // While user is speaking or session is running, cursor does not retire.
-        XCTAssertFalse(CursorRetirement.shouldRetire(sessionRunning: true, strokes: []))
-        XCTAssertGreaterThanOrEqual(CursorRetirement.restBeforeHome(stoppedByUser: false), 6.0)
-        // A scroll/key/text gesture bumps revision and keeps the cursor out by cancelling any pending return.
-        let ended = CursorActivity(revision: 3, retiring: true)
-        XCTAssertTrue(ended.update(home, from: CursorActivity(revision: 3, retiring: false), now: 10))
-        let pendingGen = home.homeGeneration
-        let nextAction = CursorActivity(revision: 4, retiring: false)
-        XCTAssertFalse(nextAction.update(home, from: ended, now: 12))
-        XCTAssertNotEqual(home.homeGeneration, pendingGen, "next action must cancel pending return timer")
     }
 
     func testOverlayStageReportsIdleWhenNothingAnimates() {
@@ -1155,7 +1106,7 @@ final class DesignTests: XCTestCase {
     }
 
     func testServerErrorNeverEchoesTheKey() async {
-        let v = validator(status: 500, body: "oops")
+        let v = validator(status: 500, body: "bad key \(fakeKey)")
         let result = await openAICheck(v, fakeKey)
         guard case .unreachable(let message) = result else { return XCTFail("expected unreachable") }
         XCTAssertFalse(message.contains(fakeKey))

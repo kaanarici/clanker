@@ -36,31 +36,23 @@ final class LiveSteeringTests: XCTestCase {
     private func clicked(_ c: LiveCompanionController, within s: Double = 5) async -> Bool {
         await waitUntil(s) { c.fixtureDriver.clickedButtons.count == 1 }
     }
-    /// How long the same click takes when nothing holds it. Held clicks are watched for much longer than this.
-    private func unheldClick() async throws -> Double {
-        let (c, _, _, model) = try await working()
-        defer { c.stopSession() }
-        let start = LiveClock.monotonicSeconds()
-        model.playReply("free", [click])
-        let landed = await clicked(c)
-        XCTAssertTrue(landed)
-        return LiveClock.monotonicSeconds() - start
-    }
+    /// The click has reached its turn and is parked behind the hold; nothing but the hold keeps it from landing.
+    private func parked(_ c: LiveCompanionController) async -> Bool { await waitUntil(5) { c.actionsHeldForSpeech == 1 } }
     private func output(_ ws: MockLiveWebSocketTransport, _ id: String) -> String? {
         ws.sentJSONObjects().flatMap { ($0["input"] as? [[String: Any]]) ?? [] }.first { ($0["call_id"] as? String) == id }?["output"].map { "\($0)" }
     }
 
     /// The point of it all: "no, the other one" stops the next click while the words are still coming.
     func testACorrectionStopsTheNextActionBeforeTheSentenceIsFinished() async throws {
-        let free = try await unheldClick()
         let (c, voice, ws, model) = try await working()
         defer { c.stopSession() }
         voice.hear("no the")
         let held = await waitUntil(1) { c.isHeldForSpeech }
         XCTAssertTrue(held)
         model.playReply("r1", [click])
-        try await Task.sleep(for: .seconds(max(1, free * 3)))
-        XCTAssertEqual(c.fixtureDriver.clickedButtons.count, 0, "the click must not land mid-correction (it takes \(free) s unheld)")
+        let waiting = await parked(c)
+        XCTAssertTrue(waiting)
+        XCTAssertEqual(c.fixtureDriver.clickedButtons.count, 0, "the click must not land mid-correction")
         XCTAssertTrue(c.isSessionRunning, "the task itself keeps going")
         c.taskLabel = "Tidying the list"
         voice.finish("No, the other one.")
@@ -109,7 +101,6 @@ final class LiveSteeringTests: XCTestCase {
     }
 
     func testWaitHoldsUntilGoOnAndNeitherCostsAModelTurn() async throws {
-        let free = try await unheldClick()
         let (c, voice, ws, model) = try await working()
         defer { c.stopSession() }
         let sent = ws.sentMessages.count
@@ -118,7 +109,8 @@ final class LiveSteeringTests: XCTestCase {
         let paused = await waitUntil(1) { c.taskLabel.hasPrefix("Paused") }
         XCTAssertTrue(paused)
         model.playReply("r1", [click], complete: false)
-        try await Task.sleep(for: .seconds(max(1, free * 3)))
+        let waiting = await parked(c)
+        XCTAssertTrue(waiting)
         XCTAssertEqual(c.fixtureDriver.clickedButtons.count, 0)
         voice.hear("go on")
         voice.finish("Go on.")
@@ -144,18 +136,22 @@ final class LiveSteeringTests: XCTestCase {
     }
 
     func testStopStillEndsEverythingWhilePaused() async throws {
-        let free = try await unheldClick()
         let (c, voice, _, model) = try await working()
         defer { c.stopSession() }
         voice.hear("wait"); voice.finish("Wait.")
         let paused = await waitUntil(2) { c.isHeldForSpeech }
         XCTAssertTrue(paused)
         model.playReply("r1", [click])
+        let waiting = await parked(c)
+        XCTAssertTrue(waiting)
+        let action = c.actionTail
+        XCTAssertNotNil(action)
         voice.finish("Stop.")
         let stopped = await waitUntil(2) { !c.isSessionRunning }
         XCTAssertTrue(stopped)
         XCTAssertFalse(c.isHeldForSpeech)
-        try await Task.sleep(for: .seconds(max(1, free * 3)))
+        await action?.value
+        XCTAssertEqual(c.actionsHeldForSpeech, 0)
         XCTAssertEqual(c.fixtureDriver.clickedButtons.count, 0)
     }
 

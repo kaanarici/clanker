@@ -4,13 +4,6 @@ import ClankerCore
 @testable import ClankerUI
 
 final class DockFlightTests: XCTestCase {
-    @MainActor
-    func testComposerFitsItsFlightFrame() {
-        _ = NSApplication.shared
-        let host = FirstMouseHostingView(rootView: ComposerDockView(
-            controller: LiveCompanionController(), isStaticSnapshot: true, onHide: {}))
-        XCTAssertEqual(host.fittingSize.width, ComposerPanelController.panelSize.width)
-    }
 
     func testSideTilesOnOffsetDisplaysKeepTheirHorizontalCenter() {
         for origin in [CGPoint(x: -1920, y: 200), CGPoint(x: 3200, y: -800)] {

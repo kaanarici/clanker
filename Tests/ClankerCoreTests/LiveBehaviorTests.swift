@@ -218,6 +218,41 @@ final class LiveBehaviorTests: XCTestCase {
     private static let mail = Win(id: 20, pid: 102, title: "Mail", rect: CGRect(x: 800, y: 100, width: 600, height: 500))
     private static let search = Win(id: 30, pid: 103, title: "Search", rect: CGRect(x: 500, y: 700, width: 600, height: 300))
 
+    // MARK: - The log
+
+    /// Whatever happens in a turn, the log file never holds the key, the request, what was typed or what came back.
+    @MainActor
+    func testTheLogNeverHoldsAKeyOrAnyonesWords() async throws {
+        let lines = TestBox<[String]>([])
+        LiveCompanionController.logWatch = { l in lines.mutate { $0.append(l) } }
+        defer { LiveCompanionController.logWatch = nil }
+        let refuse = TestBox(false)
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes], effect: { _, _ in
+            refuse.get() ? ["effect": "refused", "code": "secure_input", "reason": "field holds SENTINEL-reason"] : nil
+        })
+        let (ctrl, adapter, _) = try await live(d)
+        ctrl.systemWindowAt = { p in Self.notes.rect.contains(p) ? Self.notes.info : nil }
+        // The key passes through these on its way to every provider and voice engine. Nothing is connected.
+        for config in ModelProviderKind.configurableLiveProviders.map(ModelConfiguration.defaultConfiguration(for:)) {
+            _ = LiveCompanionController.makeAdapter(config, key: "sk-SENTINEL-key", budget: nil)
+        }
+        for backend in [TranscriptionBackendKind.gptLiveTranscribe, .appleOnDevice] {
+            _ = LiveCompanionController.makeTranscriber(for: backend, locale: "en-US", allowNetwork: false, key: "sk-SENTINEL-key")
+        }
+        await startTask(ctrl, "Write SENTINEL-request", on: socket!)
+        await call(ctrl, adapter, "a1", "click", Self.norm(400, 350, in: Self.main))
+        await call(ctrl, adapter, "a2", "type", ["text": "SENTINEL-typed"])
+        refuse.set(true)
+        await call(ctrl, adapter, "a3", "type", ["text": "SENTINEL-again"])
+        ctrl.handleServerError(code: "server_error", message: "SENTINEL-server")
+        ctrl.handleFinalTranscript(TranscriptUtterance(itemID: "v", text: "and SENTINEL-spoken", words: [], isFinal: true, speechOnsetNS: 1, completedNS: 2))
+        await ctrl.stopLiveSession()
+        let log = lines.get()
+        XCTAssertTrue(log.contains { $0.hasPrefix("click") } && log.contains { $0.contains("secure_input") } && log.contains { $0.hasPrefix("voice: final") },
+                      "the turn was logged: \(log)")
+        XCTAssertEqual(log.filter { $0.contains("SENTINEL") }, [])
+    }
+
     // MARK: - 1, 2: Where keys go, and who takes the foreground
 
     @MainActor
@@ -810,6 +845,8 @@ final class LiveBehaviorTests: XCTestCase {
             // A click is already streaming when the user stops or takes over; its arguments land after.
             adapter.handleServerEventJSON("{\"type\":\"response.created\",\"response\":{\"id\":\"resp_late_\(i)\"}}")
             adapter.handleServerEventJSON("{\"type\":\"response.output_item.added\",\"item\":{\"id\":\"it_\(i)\",\"type\":\"function_call\",\"call_id\":\"c_late_\(i)\",\"name\":\"click\"}}")
+            let stops = { self.methods(d).filter { $0 == "stop" }.count }
+            let released = stops()
             ctrl.triggerPhysicalTakeover(reason: reason)
             let (sent, acted) = (ws.sentJSONObjects().count, acts(d).count)
             adapter.handleServerEventJSON("{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"it_\(i)\",\"arguments\":\"{\\\"x\\\":0.2,\\\"y\\\":0.3}\"}")
@@ -823,7 +860,8 @@ final class LiveBehaviorTests: XCTestCase {
             XCTAssertEqual(ws.sentJSONObjects().count, sent, "\(reason): nothing goes to Terra after the halt")
             XCTAssertEqual(ctrl.haltState, reason == .stopButton ? .stopped : .pausedByTakeover)
             XCTAssertFalse(ctrl.isSessionRunning)
-            XCTAssertTrue(d.sentRequests.contains { ($0["method"] as? String) == "stop" }, "the lease is released")
+            let letGo = await waitUntil { stops() > released }
+            XCTAssertTrue(letGo, "\(reason): the lease is released")
         }
         XCTAssertEqual(labels.last, "Paused · You have control")
         assertCleanLabels()
@@ -1460,13 +1498,6 @@ final class LiveBehaviorTests: XCTestCase {
         await ctrl.stopLiveSession()
     }
 
-    func testInstructionsAskForChainedPredictableSteps() {
-        let text = OpenAIResponsesWebSocketAdapter.instructions
-        XCTAssertTrue(text.contains("submit=true"))
-        XCTAssertTrue(text.contains("several tools in one reply"))
-        XCTAssertFalse(text.contains("Do one app action"))
-    }
-
     @MainActor
     func testTypeAtAPointWithSubmitClicksTypesAndPressesReturnInOneCall() async throws {
         let wins = [Self.notes, Self.mail]
@@ -1679,6 +1710,8 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertEqual(shots.get(), 1)
         XCTAssertEqual(outputItem(ws, "k1")?.image, true)
 
+        XCTAssertEqual(ctrl.computahClient?.keyRunGapNS, 40_000_000, "a steady, visible pace")
+        ctrl.computahClient?.keyRunGapNS = 1_000_000
         let long = Array(repeating: "up", count: 40).joined(separator: ",")
         let before = acts(d).count
         _ = try await receipt(ctrl, adapter, "k2", "key", ["keys": long])
@@ -1884,6 +1917,14 @@ final class LiveBehaviorTests: XCTestCase {
         ws.close()
         let countdown = await waitUntil { if case .reconnecting? = ctrl.issue?.kind { return true }; return false }
         XCTAssertTrue(countdown)
+        let before = turns(ws).count
+        let back = await waitUntil(3) {
+            if ws.connectCount >= 2 && self.turns(ws).count == before {
+                ws.pushIncomingJSON(["type": "response.created", "response": ["id": "resp_warm"]])
+            }
+            return ctrl.issue == nil && self.turns(ws).count > before
+        }
+        XCTAssertTrue(back, "and it picks the task up again")
         await ctrl.stopLiveSession()
     }
 
@@ -2285,6 +2326,7 @@ final class LiveBehaviorTests: XCTestCase {
         let shown = await waitUntil { ctrl.issue?.kind == .displayChanged }
         XCTAssertTrue(shown)
         XCTAssertEqual(ctrl.issue?.dismissible, true)
+        XCTAssertNotEqual(ctrl.shownDisplayID, 2, "it no longer looks at a display that is gone")
         await ctrl.stopLiveSession()
     }
 
@@ -2332,6 +2374,8 @@ final class LiveBehaviorTests: XCTestCase {
         let (ctrl, adapter, _) = try await live(d)
         ctrl.systemWindowAt = { p in wins.first { $0.rect.contains(p) }?.info }
         ctrl.preferences.pointerQuietPeriodMS = 1_500
+        let now = TestBox(LiveClock.monotonicNanoseconds())
+        ctrl.coordinator.inputClock = { now.get() }
         await startTask(ctrl, "Click Notes", on: socket!)
         ctrl.triggerPhysicalTakeover(reason: .physicalPointerMoved)
 
@@ -2340,7 +2384,10 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertEqual(early.refusalCode, "quiet_period_active")
         XCTAssertTrue(acts(d).isEmpty)
 
-        try? await Task.sleep(nanoseconds: 1_600_000_000)  // the quiet period itself is the thing under test
+        now.mutate { $0 += 1_400_000_000 }
+        let still = try await receipt(ctrl, adapter, "c_still", "click", Self.norm(400, 350, in: Self.main))
+        XCTAssertEqual(still.refusalCode, "quiet_period_active")
+        now.mutate { $0 += 200_000_000 }
         let later = try await receipt(ctrl, adapter, "c_later", "click", Self.norm(400, 350, in: Self.main))
         XCTAssertTrue(later.ok, later.refusalCode ?? "")
         XCTAssertEqual(acts(d).count, 1)

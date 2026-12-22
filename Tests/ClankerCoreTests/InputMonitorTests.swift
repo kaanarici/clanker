@@ -5,15 +5,6 @@ import XCTest
 @testable import ClankerUI
 
 final class InputMonitorTests: XCTestCase {
-    /// The agent's own clicks and keystrokes must never count as the user taking over.
-    func testDriverStampedEventsAreNotTakeovers() throws {
-        let stamped = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true))
-        stamped.setIntegerValueField(.eventSourceUserData, value: 0x434D_5054_4148_5359)
-        XCTAssertTrue(PhysicalInputMonitor.isDriverEvent(try XCTUnwrap(NSEvent(cgEvent: stamped))))
-
-        let human = try XCTUnwrap(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: .zero, mouseButton: .left))
-        XCTAssertFalse(PhysicalInputMonitor.isDriverEvent(try XCTUnwrap(NSEvent(cgEvent: human))))
-    }
 
     /// When windows overlap, the driver names the window really on top; the app retries on it.
     func testCoveringWindowIsParsedFromDriverRefusals() {

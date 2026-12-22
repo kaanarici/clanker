@@ -4,7 +4,7 @@ import XCTest
 @MainActor
 final class ReviewedDeliveryTests: XCTestCase {
     func testApprovalCannotFollowARefusalToAnotherWindowOrSnapshot() async throws {
-        for refusal in ["covered_target", "stale_snapshot"] {
+        for (refusal, foreground) in [("covered_target", false), ("stale_snapshot", false), ("covered_target", true), ("stale_snapshot", true)] {
             let desktop = TestBox(ResilienceDesktop(names: ["Drafts", "Mail"]))
             let driver = MockComputahNDJSONTransport { req in
                 if req["method"] as? String == "act", let p = req["params"] as? [String: Any] {
@@ -18,7 +18,7 @@ final class ReviewedDeliveryTests: XCTestCase {
             }
             let adapter = OpenAIResponsesWebSocketAdapter(transport: MockLiveWebSocketTransport())
             let c = LiveCompanionController(modelAdapter: adapter, transcriber: OfflineStubTranscriber())
-            c.preferences.preferForegroundControl = false
+            c.preferences.preferForegroundControl = foreground
             c.pageState = { _ in nil }
             c.displayDescriptorsOverride = []
             c.fixtureDesktopContext = "Drafts, Mail"
@@ -37,7 +37,7 @@ final class ReviewedDeliveryTests: XCTestCase {
             c.approvePendingReview()
             for _ in 0..<200 where c.lastReceipt == nil { try await Task.sleep(for: .milliseconds(5)) }
             XCTAssertEqual(c.lastReceipt?.refusalCode, refusal)
-            XCTAssertEqual(driver.sentRequests.filter { $0["method"] as? String == "act" }.count, 1, refusal)
+            XCTAssertEqual(driver.sentRequests.filter { $0["method"] as? String == "act" }.count, 1, "\(refusal) foreground=\(foreground)")
             await c.stopLiveSession()
             await adapter.disconnect()
         }

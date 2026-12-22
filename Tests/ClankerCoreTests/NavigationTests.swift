@@ -4,7 +4,10 @@ import Foundation
 import XCTest
 @testable import ClankerCore
 
+@MainActor
 final class NavigationTests: XCTestCase {
+    /// What the system does while `open` polls is scheduled on this, so nothing waits for real.
+    private let time = SteppedClock()
     private static let mainBounds = CGRect(x: 0, y: 0, width: 1800, height: 1169)
     private static let secondBounds = CGRect(x: -1440, y: 0, width: 1440, height: 900)
 
@@ -134,6 +137,11 @@ final class NavigationTests: XCTestCase {
         let ctrl = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: adapter, transcriber: OfflineStubTranscriber())
         ctrl.displayForNewTask = { 1 }
         ctrl.displayScreenshotProvider = { _ in (jpeg, 1800, 1169, Self.mainBounds) }
+        let time = time
+        ctrl.pollPause = { gap in
+            time.advance(gap / .seconds(1))
+            await Task.yield()
+        }
         await ctrl.startLiveSession(driver: ComputahProcessClient(transport: driver))
         try await adapter.ensureConnected()
         return (ctrl, adapter, ws)
@@ -161,35 +169,6 @@ final class NavigationTests: XCTestCase {
         return try XCTUnwrap(box.get())
     }
 
-    @MainActor func testFocusAndVisibleWindowRequired() async {
-        let window = ComputahWindowInfo(windowID: 33, pid: 99, title: "", bounds: .init(x: 0, y: 0, width: 900, height: 650))
-        var current = true
-        var focus: UInt32 = 91
-        var visible: ComputahWindowInfo?
-        var polls = 0
-        func check() async -> ComputahWindowInfo? {
-            await Navigation.verify(pid: 99, valid: { current }, focused: { focus }, window: {
-                polls += 1
-                return visible
-            }, attempts: 2)
-        }
-        visible = window
-        let wrongApp = await check()
-        XCTAssertNil(wrongApp)
-        focus = 99
-        visible = nil
-        let noWindow = await check()
-        XCTAssertNil(noWindow)
-        visible = window
-        let found = await check()
-        XCTAssertEqual(found?.windowID, 33)
-        current = false
-        let before = polls
-        let stopped = await check()
-        XCTAssertNil(stopped)
-        XCTAssertEqual(polls, before)
-    }
-
     /// Reproduces live.log L2963/L3172/L3183: window is on another Space, driver `foreground` refuses
     /// (user_active / 200ms Space race), and macOS completes the Space switch ~680ms after activation.
     @MainActor
@@ -210,9 +189,8 @@ final class NavigationTests: XCTestCase {
         ctrl.systemFrontWindow = { pid in
             winState.get().first { UInt32($0.pid) == pid && $0.onScreen && !$0.offSpace }?.info
         }
-        ctrl.launchApp = { _ in
-            Task {
-                try? await Task.sleep(for: .milliseconds(680))
+        ctrl.launchApp = { [time] _ in
+            time.after(0.680) {
                 frontPID.set(202)
                 winState.set([
                     FakeWin(id: 20, pid: 202, title: "Browser", rect: CGRect(x: -1200, y: 100, width: 1000, height: 700),
@@ -280,11 +258,10 @@ final class NavigationTests: XCTestCase {
                 UInt32($0.pid) == pid && $0.onScreen && !$0.offSpace && $0.rect.width > 90 && $0.rect.height > 90
             }?.info
         }
-        ctrl.launchApp = { _ in
+        ctrl.launchApp = { [time] _ in
             // macOS marks the full-screen app frontmost immediately, then finishes the Space slide ~700ms later.
             frontPID.set(203)
-            Task {
-                try? await Task.sleep(for: .milliseconds(700))
+            time.after(0.700) {
                 winState.set([toolbar, contentOn])
             }
             return 203
@@ -410,9 +387,8 @@ final class NavigationTests: XCTestCase {
         ctrl.systemFrontWindow = { pid in
             winState.get().first { UInt32($0.pid) == pid && $0.onScreen && !$0.minimized }?.info
         }
-        ctrl.launchApp = { _ in
-            Task {
-                try? await Task.sleep(for: .milliseconds(160))
+        ctrl.launchApp = { [time] _ in
+            time.after(0.160) {
                 winState.set([
                     FakeWin(id: 602, pid: 206, title: "Draft.rtf", rect: CGRect(x: 100, y: 100, width: 800, height: 600),
                             onScreen: true, offSpace: false, minimized: false, focused: true)
@@ -436,12 +412,6 @@ final class NavigationTests: XCTestCase {
         XCTAssertFalse(AppLaunch.isStandardOnScreenWindow(layer: 0, onScreen: true, alpha: 0.0, width: 1200, height: 800))
         XCTAssertFalse(AppLaunch.isStandardOnScreenWindow(layer: 25, onScreen: true, alpha: 1.0, width: 1200, height: 800))
         XCTAssertTrue(AppLaunch.isStandardOnScreenWindow(layer: 0, onScreen: true, alpha: 1.0, width: 1000, height: 700))
-    }
-
-    func testNeedsBundleReopenTriggersForOffSpaceMinimizedWindowlessOrInactiveApp() {
-        XCTAssertTrue(AppLaunch.needsBundleReopen(hasOnScreenStandardWindow: false, isActiveAndRaised: true))
-        XCTAssertTrue(AppLaunch.needsBundleReopen(hasOnScreenStandardWindow: true, isActiveAndRaised: false))
-        XCTAssertFalse(AppLaunch.needsBundleReopen(hasOnScreenStandardWindow: true, isActiveAndRaised: true))
     }
 
     func testResolveAppHandlesLocalizedDisplayNamesAliasesRolesAndAmbiguity() {
@@ -528,8 +498,7 @@ final class NavigationTests: XCTestCase {
         let prevSurfacer = Navigation.surfaceOffSpaceWindow
         Navigation.surfaceOffSpaceWindow = { pid, title in
             surfaceCalls.mutate { $0.append((pid, title)) }
-            Task {
-                try? await Task.sleep(for: .milliseconds(120))
+            self.time.after(0.120) {
                 winState.set([
                     FakeWin(id: 701, pid: 207, title: "Aside — Research", rect: Self.mainBounds,
                             onScreen: true, offSpace: false, focused: true)
@@ -567,14 +536,14 @@ final class NavigationTests: XCTestCase {
     func testPickWindowMenuItemMatchesExactTruncatedAndFallbackAfterSeparator() {
         let items = [
             "Minimize", "Zoom", "", "Bring All to Front", "",
-            "Inbox — Mail", "Project Roadmap: Quarterly… — Docs"
+            "Inbox — Mail", "Project Roadmap: Quarterly… — Docs", "Drafts — Mail"
         ]
-        let enabled = [true, true, false, true, false, true, true]
+        let enabled = [true, true, false, true, false, true, true, true]
 
         // Exact title match
         XCTAssertEqual(
-            AppLaunch.pickWindowMenuItemIndex(titles: items, preferredTitles: ["Inbox — Mail"], enabledFlags: enabled),
-            5
+            AppLaunch.pickWindowMenuItemIndex(titles: items, preferredTitles: ["Drafts — Mail"], enabledFlags: enabled),
+            7
         )
         // Truncated ellipsis match
         XCTAssertEqual(

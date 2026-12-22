@@ -54,18 +54,4 @@ final class OverlayKeyPolicyTests: XCTestCase {
         XCTAssertEqual(result.refusalCode, "blocked_key_chord")
     }
 
-    @MainActor
-    func testQuitAndCloseVariantsStillRequireReviewBeforeRouting() {
-        let controller = LiveCompanionController()
-        let observation = controller.publishFreshFixtureObservation()
-        let session = controller.coordinator
-        for (index, chord) in ["command\t+q", "down,cmd+\tw", "left,super_l+q", "win+w",
-                               "shift_r+super_r+d", "alt_l+cmd+esc"].enumerated() {
-            let outcome = session.ingest(CommandUpdate(sequenceID: UInt64(index + 1), commandID: "key-\(index)",
-                op: .ready, kind: .hotkey, sourceFrameID: observation.frameID,
-                payload: CommandPayload(hotkeyChord: chord)), liveObservation: observation)
-            guard case .reviewRequired = outcome else { XCTFail("Missing review for \(chord)"); continue }
-            _ = session.resolvePendingReview(decision: .denied)
-        }
-    }
 }

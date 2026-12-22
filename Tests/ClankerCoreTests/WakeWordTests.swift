@@ -260,12 +260,6 @@ final class WakeWordEngineTests: XCTestCase {
 }
 
 final class WakeWordPreferencesTests: XCTestCase {
-    func testDefaults() {
-        let p = CompanionPreferences()
-        XCTAssertFalse(p.wakeWordEnabled)
-        XCTAssertEqual(p.wakeWords, ["computer"])
-        XCTAssertEqual(p.wakeWordSensitivity, .balanced)
-    }
 
     func testOldFileWithoutWakeFieldsLoads() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("wake-\(UUID().uuidString).json")

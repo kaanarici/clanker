@@ -5,7 +5,7 @@ import XCTest
 @testable import ClankerUI
 
 /// After the grace (or on Stop) the pointer goes home unseen: it is parked once, never shown again, and
-/// the orb's mark fades in instead of popping, also under Reduce Motion. Real timers, engine and canvas.
+/// the orb's mark fades in instead of popping, also under Reduce Motion. The real engine and schedule, on a stepped clock.
 @MainActor
 final class CursorQuietReturnTests: XCTestCase {
     private let fast = CursorRetirement.Timing(hold: 0.08, fade: 0.06, grace: 0.5, stopGrace: 0.2)
@@ -18,59 +18,37 @@ final class CursorQuietReturnTests: XCTestCase {
 
     struct Row { var t: Double; var x: CGFloat; var y: CGFloat; var alpha: Double; var home: Bool; var mark: Double; var ticks: Bool }
 
-    private func scenario(stopped: Bool = false, timing: CursorRetirement.Timing? = nil, seconds: Double,
-                          draw: String? = nil) -> (rows: [Row], parks: Int, home: CursorHome) {
-        let timing = timing ?? fast
+    private func scenario(stopped: Bool = false, seconds: Double) -> (rows: [Row], parks: Int, home: CursorHome, end: Double) {
+        let time = SteppedClock()
         let stage = OverlayStageEngine(cursorEngine: CursorMotionEngine(initialPositionCG: rest))
         let engine = stage.cursorEngine
         let home = CursorHome()
+        home.clock = { time.now }
+        home.after = { delay, work in time.after(delay) { work() } }
         home.orbVisible = true
         home.orbCenterCG = orb
-        var parks = 0, rows: [Row] = [], frames: [(Double, CGImage)] = []
-        let t0 = LiveClock.monotonicSeconds()
-        func sample() {
-            let now = LiveClock.monotonicSeconds()
-            let snap = stage.tick(nowSec: now)
-            let alpha = home.opacity(now: now)
-            let mark = home.isHome ? home.markOpacity(age: now - home.landedAt) : 0
-            rows.append(Row(t: now - t0, x: snap.cursor.positionCG.x, y: snap.cursor.positionCG.y, alpha: alpha,
-                            home: home.isHome, mark: mark, ticks: home.markTicks(animated: false)))
-            guard draw != nil else { return }
-            let scene = ZStack(alignment: .topLeading) {
-                LinearGradient(colors: [Color(red: 0.16, green: 0.2, blue: 0.3), Color(red: 0.38, green: 0.3, blue: 0.42)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-                Circle().fill(Color(white: 0.12)).frame(width: 58, height: 58)
-                    .overlay { ResidentCursorMark(home: home, orbSize: 58, animated: false) }
-                    .position(orb)
-                Text("orb body not drawn offscreen (stand-in disc); pointer + mark are production drawing")
-                    .font(.system(size: 9)).foregroundStyle(.white.opacity(0.7)).position(x: 280, y: 288)
-                OverlayCanvasView(snapshot: snap, cursorOpacity: alpha, cursorScale: home.flightScale(now: now), reduceMotion: true)
-            }.frame(width: 560, height: 300)
-            let r = ImageRenderer(content: scene)
-            r.scale = 2
-            if let img = r.cgImage { frames.append((now - t0, img)) }
+        var parks = 0, rows: [Row] = []
+        let t0 = time.now
+        func run(_ seconds: Double) {
+            time.advance(seconds, step: 1.0 / 240) {
+                let snap = stage.tick(nowSec: time.now)
+                rows.append(Row(t: time.now - t0, x: snap.cursor.positionCG.x, y: snap.cursor.positionCG.y,
+                                alpha: home.opacity(now: time.now), home: home.isHome,
+                                mark: home.isHome ? home.markOpacity(age: time.now - home.landedAt) : 0,
+                                ticks: home.markTicks(animated: false)))
+            }
         }
-        func pump(_ sec: Double) {
-            let end = Date().addingTimeInterval(sec)
-            while Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(1.0 / 240)); sample() }
-        }
-        pump(0.2)
-        let launch = LiveClock.monotonicSeconds()
-        home.leave(now: launch)
-        _ = engine.moveTo(spot, preset: .balanced, nowSec: launch)
-        pump(0.9)
-        home.retire(stopped: stopped, timing: timing, idle: { true }, moving: { engine.hasActiveAnimation() }, park: {
+        run(0.2)
+        home.leave(now: time.now)
+        _ = engine.moveTo(spot, preset: .balanced, nowSec: time.now)
+        run(0.9)
+        home.retire(stopped: stopped, timing: fast, idle: { true }, moving: { engine.hasActiveAnimation(at: time.now) }, park: {
             parks += 1
-            _ = engine.moveTo(self.rest, preset: .fast, reduceMotion: true)
+            _ = engine.moveTo(self.rest, preset: .fast, reduceMotion: true, nowSec: time.now)
             engine.hide()
         })
-        pump(seconds)
-        if let draw, let dir = ProcessInfo.processInfo.environment["CURSOR_QUIET_OUT"] {
-            XCTAssertFalse(frames.isEmpty)
-            CursorRejoinWriter.write(rows: rows.map { ($0.t, $0.x, $0.y, $0.alpha, $0.home, $0.mark) }, frames: frames,
-                                     to: URL(fileURLWithPath: dir).appendingPathComponent(draw))
-        }
-        return (rows, parks, home)
+        run(seconds)
+        return (rows, parks, home, time.now)
     }
 
     func testQuietReturnAndStopFadeTheMarkInWithoutAPop() {
@@ -110,7 +88,7 @@ final class CursorQuietReturnTests: XCTestCase {
         let tail = run.rows.filter { $0.t > 1.1 + fast.grace + fast.fade + 0.15 }
         XCTAssertFalse(tail.isEmpty)
         XCTAssert(tail.allSatisfy { $0.alpha == 0 && $0.home }, "no reappearance after parking")
-        XCTAssertFalse(home.needsFrames(now: LiveClock.monotonicSeconds()), "the overlay goes idle")
+        XCTAssertFalse(home.needsFrames(now: run.end), "the overlay goes idle")
     }
 
     /// The orb moving to another display while the pointer rests: the hidden pointer jumps with it in one
@@ -129,39 +107,4 @@ final class CursorQuietReturnTests: XCTestCase {
         XCTAssertLessThan(hypot(c.positionCG.x - (2200 - off.width), c.positionCG.y - (500 - off.height)), 0.5)
     }
 
-    /// Offscreen key frames and a 120 Hz sequence for a quarter-speed video. Only writes when CURSOR_QUIET_OUT is set.
-    func testRenderQuietEvidence() throws {
-        let record = ProcessInfo.processInfo.environment["CURSOR_QUIET_OUT"] != nil
-        let short = CursorRetirement.Timing(grace: 1.2)
-        for stopped in [false, true] {
-            let name = stopped ? "stop" : "grace"
-            let run = scenario(stopped: stopped, timing: short, seconds: stopped ? 1.6 : 2.2, draw: record ? name : nil)
-            let left = try XCTUnwrap(run.rows.firstIndex { !$0.home })
-            let landed = try XCTUnwrap(run.rows[left...].firstIndex { $0.home })
-            XCTAssertEqual(run.parks, 1)
-            XCTAssertTrue(run.rows[landed...].allSatisfy { $0.alpha == 0 })
-            XCTAssertTrue(run.rows[landed...].contains { $0.mark > 0 && $0.mark < 1 })
-            XCTAssertEqual(run.rows.last?.mark, 1)
-        }
-    }
-}
-
-enum CursorRejoinWriter {
-    static func write(rows: [(Double, CGFloat, CGFloat, Double, Bool, Double)], frames: [(Double, CGImage)], to dir: URL) {
-        try? FileManager.default.createDirectory(at: dir.appendingPathComponent("seq"), withIntermediateDirectories: true)
-        var csv = "t,x,y,pointer_alpha,home,mark_alpha\n"
-        for r in rows { csv += String(format: "%.4f,%.2f,%.2f,%.3f,%d,%.3f\n", r.0, r.1, r.2, r.3, r.4 ? 1 : 0, r.5) }
-        try? csv.write(to: dir.appendingPathComponent("path.csv"), atomically: true, encoding: .utf8)
-        guard let last = frames.last?.0 else { return }
-        var i = 0, t = 0.0
-        while t <= last {
-            if let f = frames.last(where: { $0.0 <= t }) {
-                try? NSBitmapImageRep(cgImage: f.1).representation(using: .png, properties: [:])?
-                    .write(to: dir.appendingPathComponent(String(format: "seq/%05d.png", i)))
-            }
-            i += 1; t += 1.0 / 120
-        }
-        try? "captured \(frames.count) frames over \(String(format: "%.2f", last)) s\n"
-            .write(to: dir.appendingPathComponent("capture.txt"), atomically: true, encoding: .utf8)
-    }
 }

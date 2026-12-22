@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import XCTest
 @testable import ClankerCore
@@ -240,13 +241,12 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
         XCTAssertEqual(afterEmpty, ["session.update"])
 
         // Stream 2.4 seconds of idle silence (120 x 20ms chunks) before speech onset.
-        let silentPCM = Data(repeating: 0, count: 960)
         for seq: UInt64 in 1...120 {
             let chunk = AudioChunk(
                 sequence: seq,
                 captureMonotonicNS: seq * 20_000_000,
                 sampleRate: 24_000,
-                pcm16Data: silentPCM,
+                pcm16Data: Data(repeating: UInt8(seq), count: 960),
                 rmsLevel: 0,
                 spectrum8Bands: Array(repeating: 0, count: 8),
                 isSpeech: false
@@ -257,7 +257,7 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
             sequence: 121,
             captureMonotonicNS: 121 * 20_000_000,
             sampleRate: 24_000,
-            pcm16Data: Data(repeating: 7, count: 960),
+            pcm16Data: Data(repeating: 200, count: 960),
             rmsLevel: 0.2,
             spectrum8Bands: Array(repeating: 0.2, count: 8),
             isSpeech: true
@@ -268,6 +268,15 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
         let types = ws.sentJSONObjects().compactMap { $0["type"] as? String }
         XCTAssertTrue(types.contains("input_audio_buffer.clear"), "stale idle silence should clear before speech commits")
         XCTAssertEqual(types.last, "input_audio_buffer.commit")
+        // What was said just before the meter noticed is sent again after the clear, in order, up to the speech itself.
+        let events = ws.sentJSONObjects()
+        let clear = try XCTUnwrap(events.lastIndex { $0["type"] as? String == "input_audio_buffer.clear" })
+        let kept = events[clear...].compactMap { ($0["audio"] as? String).flatMap { Data(base64Encoded: $0)?.first } }.map(Int.init)
+        let first = try XCTUnwrap(kept.first)
+        XCTAssertGreaterThan(kept.count, 3)
+        XCTAssertEqual(kept, Array(first...120) + [200])
+        let cleared = events[..<clear].compactMap { ($0["audio"] as? String).flatMap { Data(base64Encoded: $0)?.first } }.map(Int.init)
+        XCTAssertTrue(cleared.contains(first), "the clear dropped audio that is then sent again")
         await client.stop()
     }
 
@@ -292,24 +301,10 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
             | (UInt32(data[srOffset + 1]) << 8)
             | (UInt32(data[srOffset + 2]) << 16)
             | (UInt32(data[srOffset + 3]) << 24)
-        let pcm = data[(dataRange.upperBound + 4)...]
-        let samples = stride(from: pcm.startIndex, to: pcm.endIndex - 1, by: 2).map { i in
-            Float(Int16(littleEndian: Int16(bitPattern: UInt16(pcm[i]) | (UInt16(pcm[i + 1]) << 8)))) / 32_768.0
+        let samples = data[(dataRange.upperBound + 4)...].withUnsafeBytes { raw in
+            (0..<raw.count / 2).map { Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: $0 * 2, as: Int16.self))) / 32_768.0 }
         }
         return (Double(sr), samples)
-    }
-
-    private static func synthesizeSay(_ text: String, voice: String = "Samantha", rate: Int = 175) throws -> [Float] {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("clip-\(UUID().uuidString).wav")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-        p.arguments = ["-v", voice, "-r", String(rate), "-o", url.path, "--file-format=WAVE", "--data-format=LEI16@24000", text]
-        try p.run()
-        p.waitUntilExit()
-        XCTAssertEqual(p.terminationStatus, 0)
-        return try loadWAV(url).samples
     }
 
     private static func replayClip(
@@ -347,29 +342,60 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
         return ClipResult(label: label, category: category, turns: turns, endpointMS: lastEndMS, turnEndProb: lastProb)
     }
 
+    /// Speaks every phrase. Starting `say` costs far more than a phrase, so each voice and rate runs once with a
+    /// long silence between phrases, and the recording is split there. Speaking is several times slower than the
+    /// test itself, so recordings are kept in the user's caches; new words, voices or a macOS update record again.
     private static func synthesizeBatch(_ specs: [(voice: String, rate: Int, text: String)]) throws -> [[Float]] {
-        let lock = NSLock()
-        var out = Array(repeating: [Float](), count: specs.count)
-        var firstError: Error?
-        let group = DispatchGroup()
-        let sem = DispatchSemaphore(value: 8)
-        let queue = DispatchQueue(label: "voice.clip.synth", attributes: .concurrent)
-        for (idx, spec) in specs.enumerated() {
-            sem.wait()
-            group.enter()
-            queue.async {
-                defer { sem.signal(); group.leave() }
-                do {
-                    let s = try synthesizeSay(spec.text, voice: spec.voice, rate: spec.rate)
-                    lock.lock(); out[idx] = s; lock.unlock()
-                } catch {
-                    lock.lock(); if firstError == nil { firstError = error }; lock.unlock()
-                }
-            }
+        let folder = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            .appendingPathComponent("clanker-test-voices")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let groups = Dictionary(grouping: specs.indices) { "\(specs[$0].voice) \(specs[$0].rate)" }.values
+        let recordings = try groups.map { ids -> (ids: [Int], url: URL, take: (process: Process, url: URL)?) in
+            let arguments = ["-v", specs[ids[0]].voice, "-r", String(specs[ids[0]].rate), "--file-format=WAVE", "--data-format=LEI16@24000",
+                             ids.map { specs[$0].text }.joined(separator: " [[slnc 3000]] ")]
+            let name = SHA256.hash(data: Data((arguments + [ProcessInfo.processInfo.operatingSystemVersionString]).joined(separator: "\n").utf8))
+            let kept = folder.appendingPathComponent(name.map { String(format: "%02x", $0) }.joined() + ".wav")
+            guard !FileManager.default.fileExists(atPath: kept.path) else { return (ids, kept, nil) }
+            let take = folder.appendingPathComponent("take-\(UUID().uuidString).wav")
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+            p.arguments = ["-o", take.path] + arguments
+            try p.run()
+            return (ids, kept, (p, take))
         }
-        group.wait()
-        if let firstError { throw firstError }
+        var out = Array(repeating: [Float](), count: specs.count)
+        for (ids, kept, take) in recordings {
+            if let take {
+                take.process.waitUntilExit()
+                XCTAssertEqual(take.process.terminationStatus, 0)
+            }
+            let clips = split(try loadWAV(take?.url ?? kept).samples, atSilenceOf: 2 * 24_000)
+            guard clips.count == ids.count else {
+                XCTFail("\(clips.count) recordings for \(ids.count) phrases")
+                try? FileManager.default.removeItem(at: take?.url ?? kept)
+                continue
+            }
+            if let take { _ = try? FileManager.default.replaceItemAt(kept, withItemAt: take.url) }
+            for (id, clip) in zip(ids, clips) { out[id] = clip }
+        }
         return out
+    }
+
+    private static func split(_ samples: [Float], atSilenceOf gap: Int) -> [[Float]] {
+        var clips: [[Float]] = [], start: Int?, last = 0
+        samples.withUnsafeBufferPointer { s in
+            var i = 0
+            while i < s.count {
+                if abs(s[i]) > 0.002 {
+                    if let from = start, i - last > gap { clips.append(Array(s[from...last])); start = i }
+                    if start == nil { start = i }
+                    last = i
+                }
+                i += 1
+            }
+            if let from = start { clips.append(Array(s[from...last])) }
+        }
+        return clips
     }
 
     private static func percentile(_ values: [Int], p: Double) -> Int {
@@ -382,11 +408,9 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
     func testClipReplayEndOfSpeechLatencyAndZeroSplits() throws {
         var results: [ClipResult] = []
 
-        // 1. Recorded assets (read-only fixture directory when provided or present)
-        let assetsPath = ProcessInfo.processInfo.environment["CLIP_REPLAY_ASSETS_DIR"]
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("computah-omni/assets").path
-        let assetsDir = URL(fileURLWithPath: assetsPath)
-        if let files = try? FileManager.default.contentsOfDirectory(at: assetsDir, includingPropertiesForKeys: nil) {
+        // 1. Recorded assets (only when CLIP_REPLAY_ASSETS_DIR names a folder of them)
+        if let folder = ProcessInfo.processInfo.environment["CLIP_REPLAY_ASSETS_DIR"],
+           let files = try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: folder), includingPropertiesForKeys: nil) {
             for url in files.filter({ $0.pathExtension == "wav" }).sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
                 let (sr, samples) = try Self.loadWAV(url)
                 results.append(Self.replayClip(label: url.lastPathComponent, category: "recorded", samples: samples, sampleRate: sr))
@@ -402,7 +426,9 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
             "Open Safari, go to the weather page, and tell me if it will rain tomorrow.",
             "Find the email from Sarah about the budget, then reply that I agree.",
             "Draw a circle around the export button, and label it with the word export.",
-            "Hmm, okay, so, close this window, and then open the calendar."
+            "Hmm, okay, so, close this window, and then open the calendar.",
+            "Scroll down to the bottom of the page and click on the link that says terms.",
+            "Move this file to the documents folder, then rename it to report final."
         ]
         var regularSpecs: [(voice: String, rate: Int, text: String)] = []
         for (rate, voice) in [(150, "Samantha"), (175, "Samantha"), (190, "Daniel")] {

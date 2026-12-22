@@ -19,3 +19,23 @@ func startTask(_ ctrl: LiveCompanionController, _ text: String, on ws: MockLiveW
     ctrl.submitOrSteerPrompt(text)
     _ = await waitUntil(5) { modelTurnCount(ws) > before }
 }
+
+/// Time that moves only when a test moves it. Work scheduled on it runs, in order, as it passes.
+@MainActor
+final class SteppedClock {
+    private(set) var now = 1_000.0
+    private var pending: [(due: Double, work: () -> Void)] = []
+
+    func after(_ delay: Double, _ work: @escaping () -> Void) { pending.append((now + delay, work)) }
+
+    func advance(_ seconds: Double, step: Double = 0.01, _ each: () -> Void = {}) {
+        let end = now + seconds
+        while now < end - 1e-9 {
+            now = min(end, now + step)
+            while let i = pending.indices.filter({ pending[$0].due <= now + 1e-9 }).min(by: { pending[$0].due < pending[$1].due }) {
+                pending.remove(at: i).work()
+            }
+            each()
+        }
+    }
+}

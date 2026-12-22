@@ -28,7 +28,7 @@ The qualification report includes macOS version, permission flags and display co
 
 ## Does the voice meter hear one complete request?
 
-Run `VAD_SWEEP=1 swift test --filter VADSweepTests` to synthesize seven requests at three speaking rates into temporary files. The configured endpoint must detect exactly one turn per clip. Silence and split sentences both fail. The shortest passing pause is specific to this synthetic voice and cannot predict microphone performance.
+`VoiceEndpointAndMigrationTests` speaks every request in its list with macOS voices at several rates and replays them through the real meter. Each must be exactly one turn. It cannot predict microphone performance.
 
 
 ## Can a local model see and act?

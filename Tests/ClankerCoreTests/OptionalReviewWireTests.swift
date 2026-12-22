@@ -10,6 +10,7 @@ final class OptionalReviewWireTests: XCTestCase {
                 let props = try XCTUnwrap(params["properties"] as? [String: Any])
                 let review = try XCTUnwrap(props["review"] as? [String: Any])
                 XCTAssertEqual(review["type"] as? [String], ["string", "null"], name)
+                XCTAssertFalse((params["required"] as? [String])?.contains("review") ?? false, name)
             }
         }
     }

@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Plants one fault at a time in the source and proves the named tests notice.
+
+  scripts/faults.py            every fault (about 20 s each)
+  scripts/faults.py update     only faults whose name contains "update"
+
+A fault that survives means a test has gone soft. Each file is put back afterwards; it won't start on uncommitted source.
+"""
+import re, subprocess, sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CORE, UI = "Sources/ClankerCore/", "Sources/ClankerUI/"
+# name, file, the code, the fault, the tests that must fail
+FAULTS = [
+    ("update signature unchecked", CORE + "Updater.swift", 'do { try run("/usr/bin/codesign"', 'do { if false { try run("/usr/bin/codesign"', "UpdaterTests"),
+    ("update checksum unchecked", CORE + "Updater.swift", "        try verify(zip, checksumFile:", "        if false { try verify(zip, checksumFile:", "UpdaterTests"),
+    ("approval follows a refusal", CORE + "LiveCompanionController+Actions.swift", "if mayRetarget, !receipt.ok, preferences.preferForegroundControl,", "if !receipt.ok, preferences.preferForegroundControl,", "ReviewedDeliveryTests"),
+    ("query token not scrubbed", CORE + "APIKeyStore.swift", "|key|token|access_token)=", "|keyy)=", "MultiProviderAndSafetyTests"),
+    ("unknown auth scheme not scrubbed", CORE + "APIKeyStore.swift", "(authorization\\s*", "(authorizationn\\s*", "MultiProviderAndSafetyTests"),
+    ("key in the log", CORE + "LiveCompanionController+Wiring.swift", 'log("model: \\(config.provider.rawValue)/\\(config.modelID)")', 'log("model: \\(config.provider.rawValue)/\\(config.modelID) \\(key ?? "")")', "LiveBehaviorTests/testTheLog,ProductionTests"),
+    ("typed text in the log", CORE + "LiveCompanionController+Actions.swift", 'receipt.refusalCode ?? "", proposal.payload.text?.count ?? 0))', 'receipt.refusalCode ?? (proposal.payload.text ?? ""), proposal.payload.text?.count ?? 0))', "LiveBehaviorTests/testTheLog"),
+    ("widget may reach the network", CORE + "WidgetCanvas.swift", "default-src 'none';", "default-src 'none'; connect-src *;", "GlassToolsAndWidgetsTests"),
+    ("widget keeps embeds", CORE + "WidgetCanvas.swift", "<embed\\b", "<embedd\\b", "GlassToolsAndWidgetsTests"),
+    ("server reply echoed with the key", UI + "APIKeyValidator.swift", "Try again shortly.\"", "Try again shortly. \\(String(decoding: data, as: UTF8.self))\"", "DesignTests"),
+    ("sideways window move unseen", CORE + "ComputahBridge.swift", "            mix(&h, Double(r.bounds.origin.x).bitPattern)\n", "", "CaptureAndWindowCacheTests"),
+    ("torn window list cached", CORE + "ComputahBridge.swift", ", fpAfter == fpBefore {", " , fpAfter == fpAfter {", "CaptureAndWindowCacheTests"),
+    ("windows stale after an action", CORE + "ComputahBridge.swift", "defer { invalidateWindowListCache() }\n        return try await call(prefix: \"act\")", "return try await call(prefix: \"act\")", "CaptureAndWindowCacheTests"),
+    ("practice window restored unseen", CORE + "MediaPipelines.swift", "previousExcluded.symmetricDifference(newExcluded)", "newExcluded.subtracting(previousExcluded)", "CaptureAndWindowCacheTests"),
+    ("exact menu title ignored", CORE + "AppLaunch.swift", "if t == pref || pref.contains(t) || t.contains(pref) { return true }", "", "NavigationTests"),
+    ("quit ignores an open review", CORE + "NamedAppQuit.swift", "              coordinator.allowsNamedAppQuit,\n", "", "NamedAppQuitTests"),
+    ("takeover keeps the lease", CORE + "LiveCompanionController+Turns.swift", "for id in leaseIDs {", "for id in leaseIDs where reason == .stopButton {", "LiveBehaviorTests/testStopAndTakeover"),
+    ("stop wipes finished drawings", CORE + "LiveCompanionController+Turns.swift", "        halt(.stopped, reason: reason)\n", "        halt(.stopped, reason: reason)\n        overlayEngine.clearAllAnnotations()\n", "ComputahDriverTests/testStopButton"),
+    ("never reconnects", CORE + "LiveCompanionController+Recovery.swift", "await self?.attemptReconnect()", "_ = self", "LiveBehaviorTests/testADroppedSocket"),
+    ("keeps looking at a lost display", CORE + "LiveCompanionController+Wiring.swift", "self.shownDisplayID = nil", "_ = self", "LiveBehaviorTests/testLosingTheShownDisplay"),
+    ("speech before onset lost", CORE + "TranscriptionAndDeixis.swift", "                let batch = preroll + [chunk]\n                preroll.removeAll()\n                appendPrerollLocked", "                let batch = [chunk]\n                preroll.removeAll()\n                appendPrerollLocked", "VoiceEndpointAndMigrationTests/testGPTLive"),
+    ("correction doesn't hold work", CORE + "LiveCompanionController+LiveSteering.swift", "        guard speechHoldUntilNS != nil else { return }\n", "        return\n", "LiveSteeringTests"),
+    ("hidden cursor flies home early", UI + "CursorHome.swift", "stopped ? timing.stopGrace : timing.grace", "timing.stopGrace", "CursorRetirementTimelineTests"),
+    ("low voices unheard", CORE + "MediaPipelines.swift", "_minOnsetMS) * 0.4)", "_minOnsetMS) * 4)", "VoiceEndpointAndMigrationTests"),
+]
+
+
+def sh(*cmd):
+    return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+
+
+def build():
+    r = sh("swift", "build", "--build-tests")
+    return r.returncode == 0, "\n".join(l for l in (r.stdout + r.stderr).splitlines() if "error:" in l)[:600]
+
+
+def failing(filters):
+    wanted = [f"--filter={f.replace('/', '/.*')}" for f in filters.split(",")]
+    out = sh("swift", "test", "--skip-build", *wanted)
+    text = out.stdout + out.stderr
+    ran = re.findall(r"Test Case '-\[\S+ (\w+)\]' (passed|failed)", text)
+    return ran, [t for t, how in ran if how == "failed"]
+
+
+def main():
+    chosen = [f for f in FAULTS if not sys.argv[1:] or any(a.lower() in f[0] for a in sys.argv[1:])]
+    if sh("git", "diff", "--quiet", "HEAD", "--", "Sources").returncode:
+        sys.exit("Commit or stash the changes in Sources first.")
+    survived = 0
+    for name, file, code, fault, tests in chosen:
+        path = ROOT / file
+        original = path.read_text()
+        if original.count(code) != 1:
+            print(f"STALE     {name}: the code is there {original.count(code)} times in {file}")
+            survived += 1
+            continue
+        changed = original.replace(code, fault)
+        if "if false {" in fault:  # close the brace opened above, at the end of that statement's line
+            at = changed.index(fault)
+            end = changed.index("\n", at)
+            line = changed[at:end]
+            line = line.replace(" } catch", " } } catch") if " } catch" in line else line + " }"
+            changed = changed[:at] + line + changed[end:]
+        try:
+            path.write_text(changed)
+            ok, why = build()
+            ran, caught = failing(tests) if ok else ([], [])
+        finally:
+            path.write_text(original)
+        good = bool(ran and caught)
+        survived += not good
+        print(f"{'caught' if good else 'SURVIVED':9} {name}" + (f": {', '.join(sorted(set(caught))[:3])}" if good else f" ({len(ran)} tests ran) {why}"), flush=True)
+    build()
+    print(f"{len(chosen) - survived} of {len(chosen)} faults caught")
+    sys.exit(bool(survived))
+
+
+if __name__ == "__main__":
+    main()

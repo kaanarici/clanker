@@ -65,6 +65,8 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         <script src="https://evil.example/a.js"></script>
         <iframe src="https://evil.example"></iframe>
         <link rel="stylesheet" href="https://evil.example/style.css">
+        <object data="https://evil.example/o"></object>
+        <embed src="https://evil.example/e">
         <div class="card">
           <input type="range" id="s" min="0" max="100" value="42">
           <svg width="80" height="40"><circle cx="20" cy="20" r="10"/></svg>
@@ -78,7 +80,11 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         XCTAssertTrue(wrapped.contains("<input type=\"range\""))
         XCTAssertTrue(wrapped.contains("<svg"))
         XCTAssertFalse(wrapped.contains("evil.example"))
-        XCTAssertFalse(wrapped.contains("<iframe"))
+        for tag in ["<iframe", "<object", "<embed"] { XCTAssertFalse(wrapped.contains(tag), tag) }
+        // The policy is spelled out here, so loosening it in the source fails.
+        let policy = WidgetHTMLShell.contentSecurityPolicy
+        XCTAssertTrue(policy.hasPrefix("default-src 'none'"), policy)
+        for opening in ["connect-src", "frame-src", "http", "*", "unsafe-eval"] { XCTAssertFalse(policy.contains(opening), opening) }
     }
 
     @MainActor

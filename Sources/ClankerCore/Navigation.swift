@@ -45,24 +45,6 @@ enum Navigation {
         AppLaunch.surfaceOffSpaceWindow(pid: pid, preferredTitle: title)
     }
 
-    @MainActor static func verify(
-        pid: UInt32,
-        valid: () -> Bool,
-        focused: () -> UInt32?,
-        window: () -> ComputahWindowInfo?,
-        attempts: Int = 12,
-        pollInterval: Duration = .milliseconds(25)
-    ) async -> ComputahWindowInfo? {
-        for i in 0..<attempts {
-            guard !Task.isCancelled, valid() else { return nil }
-            if focused() == pid, let w = window(), isUsableWindow(w, pid: pid),
-               w.onScreen, !w.minimized, !w.offSpace {
-                return w
-            }
-            if i + 1 < attempts { try? await Task.sleep(for: pollInterval) }
-        }
-        return nil
-    }
 }
 
 extension LiveCompanionController {
@@ -143,7 +125,7 @@ extension LiveCompanionController {
                     }
                 }
                 if i + 1 < attempts {
-                    try? await Task.sleep(for: .milliseconds(25))
+                    await pollPause(.milliseconds(25))
                 }
             }
             return (nil, lastPick)
@@ -193,7 +175,7 @@ extension LiveCompanionController {
                         )
                         if lastPick != nil { break }
                     }
-                    if i < 47 { try? await Task.sleep(for: .milliseconds(25)) }
+                    if i < 47 { await pollPause(.milliseconds(25)) }
                 }
             }
         }

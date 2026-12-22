@@ -33,6 +33,12 @@ final class CursorHome: ObservableObject {
     var revealFrom = 1.0
     var revealAt = -Double.infinity
 
+    /// Engine time, and work done after a delay in it (tests step both by hand).
+    var clock: () -> Double = { LiveClock.monotonicSeconds() }
+    var after: (Double, @escaping @MainActor @Sendable () -> Void) -> Void = { delay, work in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
     /// Keeps the hidden, resting pointer under the orb's mark wherever the orb now is, so the next task
     /// lifts off from the mark instead of from wherever the orb used to be. A working pointer is left alone.
     func follow(orb center: CGPoint, engine: CursorMotionEngine) {
@@ -79,25 +85,25 @@ final class CursorHome: ObservableObject {
     func retire(stopped: Bool, timing: CursorRetirement.Timing = .live,
                 idle: @escaping () -> Bool, moving: @escaping () -> Bool, park: @escaping () -> Void) {
         let generation = homeGeneration
-        let giveUpAt = LiveClock.monotonicSeconds() + timing.hold + 3
+        let giveUpAt = clock() + timing.hold + 3
         fadeOut(generation, after: 0, settling: !stopped, timing: timing, giveUpAt: giveUpAt,
                 idle: idle, moving: stopped ? { false } : moving)
-        DispatchQueue.main.asyncAfter(deadline: .now() + (stopped ? timing.stopGrace : timing.grace)) { [self] in
+        self.after(stopped ? timing.stopGrace : timing.grace) { [self] in
             guard homeGeneration == generation, !isHome, idle() else { return }
-            let now = LiveClock.monotonicSeconds()
+            let now = clock()
             if fadeStart == nil { startFade(now: now, timing: timing) }
             let left = max(0, (fadeStart ?? now) + fadeDuration - now)
-            DispatchQueue.main.asyncAfter(deadline: .now() + left) { [self] in
+            self.after(left) { [self] in
                 guard homeGeneration == generation, !isHome, idle() else { return }
                 park()
                 homing = nil
                 fadeStart = -.infinity
-                landedAt = LiveClock.monotonicSeconds()
+                landedAt = clock()
                 landedQuietly = true
                 settling = true
                 isHome = true
                 onActivity?()
-                DispatchQueue.main.asyncAfter(deadline: .now() + CursorRetirement.fadeSec + 0.05) { [self] in
+                self.after(CursorRetirement.fadeSec + 0.05) { [self] in
                     guard homeGeneration == generation else { return }
                     settling = false
                 }
@@ -111,7 +117,7 @@ final class CursorHome: ObservableObject {
                          giveUpAt: Double, idle: @escaping () -> Bool, moving: @escaping () -> Bool) {
         let step: @MainActor @Sendable () -> Void = { [self] in
             guard homeGeneration == generation, !isHome, fadeStart == nil, idle() else { return }
-            let now = LiveClock.monotonicSeconds()
+            let now = clock()
             if now < giveUpAt, moving() || settling {
                 let still = !moving()
                 return fadeOut(generation, after: still ? timing.hold : 0.05, settling: !still, timing: timing,
@@ -119,7 +125,7 @@ final class CursorHome: ObservableObject {
             }
             startFade(now: now, timing: timing)
         }
-        if delay > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: step) } else { step() }
+        if delay > 0 { self.after(delay, step) } else { step() }
     }
 
     private func startFade(now: Double, timing: CursorRetirement.Timing) {
@@ -136,21 +142,21 @@ final class CursorHome: ObservableObject {
         homing = now...(now + flight)
         fadeStart = nil
         onActivity?()
-        DispatchQueue.main.asyncAfter(deadline: .now() + flight) { [self] in
+        self.after(flight) { [self] in
             guard homeGeneration == generation else { return }
-            landedAt = LiveClock.monotonicSeconds()
+            landedAt = clock()
             landedQuietly = false
             isHome = true
             settling = true
             onActivity?()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { [self] in
+            self.after(1.0 / 60) { [self] in
                 guard homeGeneration == generation else { return }
                 homing = nil
                 fadeDuration = 0.0001
                 fadeStart = -.infinity
                 onActivity?()
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [self] in
+            self.after(0.7) { [self] in
                 guard homeGeneration == generation else { return }
                 settling = false
             }

@@ -190,6 +190,9 @@ public final class LiveCompanionController: ObservableObject {
     /// Quiet time after the person's last input before a paused task resumes.
     public var takeoverQuietSeconds: Double = 1.0
 
+    /// Waits between polls while an app opens or quits (tests step a fake clock).
+    var pollPause: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+
     /// Seconds since the person's last mouse or key input (tests inject it).
     public var userIdleSeconds: () -> Double = {
         CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
@@ -373,6 +376,8 @@ public final class LiveCompanionController: ObservableObject {
     var speechHoldUntilNS: UInt64?
     /// Counts spoken corrections; an action queued before the latest one is out of date.
     var speechCorrections = 0
+    /// Actions waiting for a correction to be finished.
+    var actionsHeldForSpeech = 0
     var labelBeforeHold: String?
     var labelBeforeNote: String?
     var steerNoteTask: Task<Void, Never>? { didSet { oldValue?.cancel() } }

@@ -35,13 +35,6 @@ final class BoundActionReviewTests: XCTestCase {
     }
 
     func testReviewIsOptionalForOrdinaryActionsAndCannotSuppressGuardedKeys() throws {
-        let schemas = OpenAIResponsesWebSocketAdapter.toolSchemas
-        for tool in [TerraToolName.click, .type, .drag, .key] {
-            let schema = try XCTUnwrap(schemas.first { $0["name"] as? String == tool.rawValue })
-            let params = try XCTUnwrap(schema["parameters"] as? [String: Any])
-            XCTAssertNotNil((params["properties"] as? [String: Any])?["review"])
-            XCTAssertFalse((params["required"] as? [String])?.contains("review") ?? false)
-        }
         let c = LiveCompanionController()
         let obs = c.publishFreshFixtureObservation()
         var stream = ToolCallStream()

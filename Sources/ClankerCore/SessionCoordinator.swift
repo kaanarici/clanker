@@ -59,7 +59,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
         "pay", "checkout", "publish", "post", "transfer", "wire"
     ]
 
-    private let inputClock: @Sendable () -> UInt64
+    var inputClock: @Sendable () -> UInt64
 
     public convenience init(preferences: CompanionPreferences = CompanionPreferences()) {
         self.init(preferences: preferences, inputClock: { LiveClock.monotonicNanoseconds() })
