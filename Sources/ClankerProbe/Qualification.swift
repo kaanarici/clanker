@@ -154,7 +154,7 @@ enum QualificationRunner {
         // 4. Interruptible typing + post-dispatch disconnect + duplicate completion rejection
         do {
             let ctrl = LiveCompanionController(deltaIntervalMS: 0)
-            ctrl.fixtureDriver.perCharDelayMS = 8
+            ctrl.fixtureDriver.perCharDelayMS = 40
             ctrl.fixtureDriver.resetDocument("")
             let obs = ctrl.publishFreshFixtureObservation(signature: "typing-doc")
             let proposal = ValidatedActionProposal(
@@ -170,7 +170,8 @@ enum QualificationRunner {
             let task = Task {
                 await ctrl.fixtureDriver.execute(proposal: proposal, liveObservation: obs, coordinator: ctrl.coordinator)
             }
-            try? await Task.sleep(nanoseconds: 35_000_000)
+            // Interrupt once typing has really started: a busy machine can take longer than any fixed wait.
+            for _ in 0..<600 where ctrl.fixtureDriver.documentText.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
             ctrl.triggerPhysicalTakeover(reason: .physicalKeystroke)
             let receipt = await task.value
 
