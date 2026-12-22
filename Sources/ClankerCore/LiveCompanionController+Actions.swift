@@ -591,9 +591,14 @@ extension LiveCompanionController {
     func inOrder(_ callID: String, _ body: @escaping @MainActor () async -> Void) {
         let previous = actionTail
         let denialsAtIssue = confirmDenials
+        let correctionsAtIssue = speechCorrections
         actionTail = trackTask { [weak self] in
             await previous?.value
+            await self?.waitWhileHeldForSpeech()
             guard let self, !self.stoppedByUser, !Task.isCancelled else { return }
+            if self.speechCorrections != correctionsAtIssue {
+                return self.reply(callID, Self.json(ok: false, error: "changed_by_user: not done. The user corrected the task first; follow their newest words"))
+            }
             if self.confirmDenials != denialsAtIssue {
                 return self.reply(callID, Self.json(ok: false, error: "not_confirmed: the confirm before this action was not approved"))
             }
@@ -631,6 +636,8 @@ extension LiveCompanionController {
         if preferences.guideOnly && (proposal.kind.injectsOSInput || proposal.kind == .openApp) {
             return refused("guide_only", "Guide only is on. Explain or point instead.")
         }
+        await waitWhileHeldForSpeech()
+        guard isCurrent(epoch) else { return refused("interrupted", "The user stopped the task.") }
         if coordinator.shouldRequireActionReview(kind: proposal.kind, payload: proposal.payload) {
             return refused("review_required", "Ask the main assistant to request approval for this action.")
         }

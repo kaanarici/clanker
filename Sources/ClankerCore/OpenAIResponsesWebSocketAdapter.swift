@@ -36,7 +36,8 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     For reversible actions with a clear target (open, navigate, search, type a draft), act directly. Never ask just because you changed apps.
     For a send, post, purchase, deletion or other consequential action, issue that call alone with review naming the effect and destination. The app waits for approval. Never also call confirm.
     Use confirm only for a decision without an action. After a denial, timeout or failed reviewed action, stop that step. Never try another route.
-    The user may add to or change the task while you work; decide whether to continue, extend or redo.
+    The user may talk while you work. Fold additions in and keep going; on a correction, redo only what it changes. Words clearly meant for someone else change nothing.
+    changed_by_user means that call never ran.
     If ordinary navigation fails, read the reason and try a different approach.
     Stop calling tools only when the latest screenshot shows the task is done.
     """

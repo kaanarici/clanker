@@ -369,6 +369,13 @@ public final class LiveCompanionController: ObservableObject {
 
     /// App actions, confirms, looks and waits run one at a time, in the order Terra issued them.
     var actionTail: Task<Void, Never>?
+    /// Set while spoken words hold the work: until when, or `.max` after a bare "wait".
+    var speechHoldUntilNS: UInt64?
+    /// Counts spoken corrections; an action queued before the latest one is out of date.
+    var speechCorrections = 0
+    var labelBeforeHold: String?
+    var labelBeforeNote: String?
+    var steerNoteTask: Task<Void, Never>? { didSet { oldValue?.cancel() } }
 
     /// Bumped when a confirm is not approved, so actions queued behind it are refused.
     var confirmDenials = 0

@@ -413,6 +413,7 @@ extension LiveCompanionController {
                     guard let self, let source, self.transcriber === source else { return }
                     self.audioPipeline.meter.transcriptLooksUnfinished = SpeechEndpointer.looksUnfinished(partial.text)
                     self.liveTranscript = partial.text
+                    self.noticeSpokenWords(partial.text)
                 }
             },
             onFinal: { [weak self, weak source = transcriber] utterance in

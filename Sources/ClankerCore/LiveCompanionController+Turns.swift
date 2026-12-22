@@ -81,6 +81,7 @@ extension LiveCompanionController {
             liveTranscript = ""
             return
         }
+        if handleSpokenSteer(trimmed) { return }
         // Onset has already paused this turn. A complete stop still belongs locally.
         if pendingVoiceContinuation != nil, stopCurrentTaskIfRequested(trimmed) { return }
         let obs = coordinator.latestObservation ?? publishFreshFixtureObservation(signature: "voice-turn")
@@ -173,7 +174,9 @@ extension LiveCompanionController {
         let quit = canNavigate && activeConfirm == nil && !preferences.guideOnly && !preferences.useOfflinePractice
             ? NamedAppQuit.match(raw, running: quitTargets) : nil
         isSessionRunning = true
-        if let quit { taskLabel = "Closing \(quit.name)" }
+        if busy, StatusTitle.isSet(taskLabel) {
+            noteSteer(SpokenCue.read(raw) == .correct || speechHoldUntilNS == .max ? "Changing that" : "Adding that")
+        } else if let quit { taskLabel = "Closing \(quit.name)" }
         else if instant == nil { summarizeTaskForPill(raw) }
         else { taskLabel = PillSummarizer.localTaskLabel(for: raw) }
 
@@ -191,16 +194,21 @@ extension LiveCompanionController {
             let adapter = modelAdapter
             let rev = coordinator.steeringRevision, dispGen = coordinator.displayGeneration, ns = coordinator.connectionNamespace
             // Register the correction before releasing the wait's output. Never wake a later delay.
-            let delay = Self.replacesPendingAction(raw) ? requestedDelay : nil
+            let delay = Self.replacesPendingAction(raw) || SpokenCue.read(raw) == .correct ? requestedDelay : nil
+            let held = speechHoldUntilNS
             Task {
                 await adapter.submitInstruction(raw, observation: obs, frame: nil, deicticCrop: deicticCrop,
                                                 steeringRevision: rev, displayGeneration: dispGen, connectionNamespace: ns)
                 delay?.cancel()
+                // Only now: the correction is on its way before any held action reports back.
+                // A newer "wait" keeps its own hold.
+                if self.speechHoldUntilNS == held { self.releaseSpeechHold() }
             }
             return refreshUIState()
         }
 
         cancelAllInFlightTasks()
+        releaseSpeechHold()
         activeWidgets.removeAll { $0.phase == .building && $0.ownerID == nil }
         stoppedByUser = false
         haltState = .active
@@ -359,6 +367,7 @@ extension LiveCompanionController {
         }
         stoppedByUser = true
         haltState = state
+        releaseSpeechHold()
         // Disarm the overlay and its Tab listener synchronously, before removing the card.
         if let activeConfirm { overlayEngine.resolveConfirm(id: activeConfirm.id, approved: false) }
         activeConfirm = nil
@@ -391,6 +400,8 @@ extension LiveCompanionController {
         let activeTranscriber = transcriber
         Task { await activeTranscriber.stop() }
         voiceState = .off
+        // With the mic off nobody can say "go on".
+        releaseSpeechHold()
     }
 
     public func toggleVoice() {
