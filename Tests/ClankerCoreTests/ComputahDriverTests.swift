@@ -1242,7 +1242,7 @@ final class ComputahDriverTests: XCTestCase {
 
     func testRealComputahBinaryHealthAndDisplaysOverStdioNDJSON() async throws {
         guard let bin = ComputahProcessClient.locateBinary() else {
-            throw XCTSkip("computah release binary not built; run cargo build --release")
+            throw XCTSkip("the driver isn't built; scripts/check.py builds it")
         }
         let client = ComputahProcessClient(binaryURL: bin)
         defer { client.terminate() }

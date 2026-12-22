@@ -9,7 +9,7 @@
 Tests are dealt out over several processes. The run fails unless every listed test reported a result.
 Full output goes to .build/check/; only what failed is printed.
 """
-import argparse, collections, os, re, subprocess, sys, threading, time
+import argparse, collections, json, os, re, subprocess, sys, threading, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -93,8 +93,18 @@ def tests(only, rounds, trace):
     return good
 
 
+def driver_binary():
+    """The app's tests talk to the real driver too, so it is built beside them."""
+    if not run("driver-build", ["cargo", "build", "--manifest-path", "driver/Cargo.toml", "-p", "computah"]):
+        return False
+    about = subprocess.run(["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", "driver/Cargo.toml"],
+                           cwd=ROOT, capture_output=True, text=True).stdout
+    os.environ["COMPUTAH_BINARY"] = str(Path(json.loads(about)["target_directory"]) / "debug/computah")
+    return True
+
+
 def app(args):
-    if not run("build", ["swift", "build", "--build-tests", *STRICT]):
+    if not together(lambda: run("build", ["swift", "build", "--build-tests", *STRICT]), driver_binary):
         return False
     if args.only:
         return tests(args.only.split(","), args.repeat, None)
