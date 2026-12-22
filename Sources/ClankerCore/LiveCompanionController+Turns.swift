@@ -20,6 +20,7 @@ extension LiveCompanionController {
         if waitForDialogIfBlocked() { return }
         priorDialogContext = nil
         isSessionRunning = false
+        endTrail()
         taskLabel = "Done"
         if !isUserSpeaking {
             liveTranscript = ""
@@ -191,6 +192,7 @@ extension LiveCompanionController {
         }
         clearDialogWait()
         if let obs = steeringObservation {
+            trail?.unusable = true
             let adapter = modelAdapter
             let rev = coordinator.steeringRevision, dispGen = coordinator.displayGeneration, ns = coordinator.connectionNamespace
             // Register the correction before releasing the wait's output. Never wake a later delay.
@@ -207,6 +209,7 @@ extension LiveCompanionController {
             return refreshUIState()
         }
 
+        let request = instant == nil && quit == nil ? beginTrail(raw) : raw
         cancelAllInFlightTasks()
         releaseSpeechHold()
         activeWidgets.removeAll { $0.phase == .building && $0.ownerID == nil }
@@ -276,7 +279,7 @@ extension LiveCompanionController {
                 return
             }
             await self.modelAdapter.submitInstruction(
-                raw, observation: obs, frame: frame, deicticCrop: deicticCrop,
+                request, observation: obs, frame: frame, deicticCrop: deicticCrop,
                 steeringRevision: steerRev, displayGeneration: self.coordinator.displayGeneration,
                 connectionNamespace: self.coordinator.connectionNamespace
             )
@@ -367,6 +370,7 @@ extension LiveCompanionController {
         }
         stoppedByUser = true
         haltState = state
+        abandonTrail(byUser: [.stopButton, .stopShortcut, .escapeKey].contains(reason))
         releaseSpeechHold()
         // Disarm the overlay and its Tab listener synchronously, before removing the card.
         if let activeConfirm { overlayEngine.resolveConfirm(id: activeConfirm.id, approved: false) }
@@ -474,6 +478,7 @@ extension LiveCompanionController {
             default:
                 // Drawing is acknowledged as soon as its arguments are in, not when the pen finishes.
                 draw(cmd)
+                if cmd.kind == .label { trail?.unusable = true }
                 if cmd.kind == .label, let text = cmd.labelText { speakReply(text) }
                 reply(callID, Self.json(ok: true))
             }

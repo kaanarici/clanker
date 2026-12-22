@@ -851,6 +851,8 @@ public enum AppLaunch {
         ctrl.preferencesFile = PreferencesStore.fileURL
         ctrl.appNotesFile = AppNotesStore.fileURL
         ctrl.appNotes = AppNotesStore.load()
+        ctrl.learnedRoutes = TaskMemory.load()
+        ctrl.taskMemoryFile = TaskMemory.fileURL
         ctrl.currentPointer = { CGEvent(source: nil)?.location ?? .zero }
         ctrl.movePointer = { point in
             CGWarpMouseCursorPosition(point)

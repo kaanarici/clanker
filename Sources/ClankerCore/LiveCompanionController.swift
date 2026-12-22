@@ -141,6 +141,19 @@ public final class LiveCompanionController: ObservableObject {
         }
     }
 
+    /// Where learned routes are saved (set by the app; tests leave it nil and nothing is written).
+    public var taskMemoryFile: URL?
+
+    /// How past tasks were done, offered to the model when a similar request comes in.
+    @Published public var learnedRoutes: [LearnedRoute] = [] {
+        didSet {
+            if let taskMemoryFile, learnedRoutes != oldValue { TaskMemory.save(learnedRoutes, to: taskMemoryFile) }
+        }
+    }
+
+    var trail: TaskTrail?
+    var lastLearned: (id: UUID, atNS: UInt64)?
+
     /// Recover from drops, takeovers, the spend cap and driver crashes on its own (set by the app).
     public var autoRecover = false
 

@@ -354,6 +354,7 @@ extension LiveCompanionController {
         guard !stoppedByUser, isSessionRunning, context.rev == coordinator.steeringRevision,
               context.ns == coordinator.connectionNamespace, context.dispGen == coordinator.displayGeneration,
               let transform = context.obs?.transform else { return }
+        trail?.unusable = true
         let anchor = transform.normalizedToCGDesktop(CGPoint(x: 0.5, y: 0.28))
         overlayEngine.upsertLabel(id: "assistant-reply", anchorCG: anchor, text: text, reduceMotion: effectiveReduceMotion)
         speakReply(text)
@@ -391,6 +392,7 @@ extension LiveCompanionController {
             let now = LiveClock.monotonicNanoseconds()
             deliver { controller in
                 if controller.pendingStep?.sentNS == nil { controller.pendingStep?.sentNS = now }
+                controller.trail?.replies += 1
             }
         }
         live.onToolCallReady = { tool in

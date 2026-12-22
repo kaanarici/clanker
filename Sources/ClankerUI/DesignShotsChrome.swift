@@ -91,6 +91,23 @@ extension LiveDesignShots {
             let url = dir.appendingPathComponent("settings.png")
             try await capture(pair, size: CGSize(width: 780, height: 400), to: url)
             urls.append(url)
+
+            ctrl.learnedRoutes = [
+                LearnedRoute(app: "TextEdit", request: "Change the text to all capital letters", steps: ["key cmd+a", "click “Edit”", "click “Make Upper Case”"], replies: 3),
+                LearnedRoute(app: "Finder", request: "Rename the file to …", steps: ["click", "key return", "type … with submit"], replies: 4),
+            ]
+            let learned = HStack(alignment: .top, spacing: 20) {
+                ForEach([ColorScheme.dark, .light], id: \.self) { scheme in
+                    SettingsPopover(controller: ctrl).learnedSection(expanded: true).font(.system(size: 13)).padding(16).frame(width: 340)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                        .environment(\.colorScheme, scheme)
+                }
+            }
+            .padding(20)
+            .background(wallpaper)
+            let learnedURL = dir.appendingPathComponent("settings_learned.png")
+            try await capture(learned, size: CGSize(width: 780, height: 260), to: learnedURL)
+            urls.append(learnedURL)
         }
         // The cursor leaving the orb (it rests there as the orb's mark between tasks).
         do {

@@ -69,6 +69,10 @@ import Foundation
     ctrl.preferencesFile = nil
     ctrl.appNotesFile = nil
     ctrl.appNotes = [:]
+    // Learned routes come from and go to a scratch file, or nowhere: never the user's own.
+    ctrl.taskMemoryFile = arg("--memory-file").map { URL(fileURLWithPath: $0) }
+    ctrl.learnedRoutes = ctrl.taskMemoryFile.map { TaskMemory.load(from: $0) } ?? []
+    ctrl.preferences.learnsFromTasks = ctrl.taskMemoryFile != nil
     guard let adapter = ctrl.modelAdapter as? OpenAIResponsesWebSocketAdapter else {
         emit("ERROR: --probe-window needs --live and an API key")
         return 1

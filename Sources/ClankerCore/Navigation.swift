@@ -263,6 +263,7 @@ extension LiveCompanionController {
 
         let receipt: ComputahActionReceipt
         if let finalWindow = openedWindow {
+            noteStep(proposal, ok: true, pid: pid)
             if cachedDisplays.isEmpty { await refreshDisplays() }
             offSpaceWorkWindow = nil
             windowSnapshots[finalWindow.windowID] = nil

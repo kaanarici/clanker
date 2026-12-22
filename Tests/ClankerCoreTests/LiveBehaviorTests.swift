@@ -251,6 +251,91 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertTrue(log.contains { $0.hasPrefix("click") } && log.contains { $0.contains("secure_input") } && log.contains { $0.hasPrefix("voice: final") },
                       "the turn was logged: \(log)")
         XCTAssertEqual(log.filter { $0.contains("SENTINEL") }, [])
+||||||| parent of 670cae4 (Learn from tasks: remember how a finished task was done, on this Mac and without typed text, and offer the route when a similar request comes in)
+    // MARK: - Learning from tasks
+
+    /// Does a task in Notes: the Format button, some typing, save. Returns what the model was sent to start it.
+    @MainActor
+    private func doTask(_ ctrl: LiveCompanionController, _ adapter: OpenAIResponsesWebSocketAdapter, _ request: String,
+                        _ run: String, finish: Bool = true) async -> String {
+        let before = socket?.sentMessages.count ?? 0
+        await startTask(ctrl, request, on: socket!)
+        let sent = (socket?.sentMessages.dropFirst(before) ?? []).joined(separator: "\n")
+        await call(ctrl, adapter, "\(run)1", "click", Self.norm(180, 160, in: Self.main))
+        guard finish else { ctrl.stopSession(); return sent }
+        await call(ctrl, adapter, "\(run)2", "type", ["text": "Buy oat milk"])
+        await call(ctrl, adapter, "\(run)3", "key", ["keys": "cmd+s"])
+        adapter.playReply("\(run)_end", [])
+        _ = await waitUntil(3) { !ctrl.isSessionRunning }
+        return sent
+    }
+
+    @MainActor
+    private func learner() async throws -> (LiveCompanionController, OpenAIResponsesWebSocketAdapter) {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes],
+                       elements: [10: [Self.element(2, "AXButton", "Format", CGRect(x: 150, y: 150, width: 80, height: 30))]])
+        let (ctrl, adapter, _) = try await live(d)
+        ctrl.systemFocusedPID = { 101 }
+        ctrl.systemWindowAt = { p in Self.notes.rect.contains(p) ? Self.notes.info : nil }
+        return (ctrl, adapter)
+    }
+
+    @MainActor
+    func testAFinishedTaskIsRememberedAndOfferedForTheNextOneLikeIt() async throws {
+        let (ctrl, adapter) = try await learner()
+        let first = await doTask(ctrl, adapter, "Add Buy oat milk to the shopping note", "a")
+        XCTAssertFalse(first.contains("What worked before"))
+        let learned = try XCTUnwrap(ctrl.learnedRoutes.first)
+        XCTAssertEqual(learned.steps, ["click “Format”", "type …", "key cmd+s"])
+        XCTAssertEqual(learned.request, "Add … to the shopping note")
+        XCTAssertEqual(learned.app, "App101")
+        XCTAssertFalse(String(data: try JSONEncoder().encode(ctrl.learnedRoutes), encoding: .utf8)!.contains("oat"))
+
+        let second = await doTask(ctrl, adapter, "Add eggs to the shopping note", "b")
+        XCTAssertTrue(second.contains("What worked before"), second)
+        XCTAssertTrue(second.contains("Format"))
+        XCTAssertEqual(ctrl.taskText, "Add eggs to the shopping note", "the hint never becomes part of the user's own words")
+        XCTAssertEqual(ctrl.learnedRoutes.count, 1)
+
+        let other = await doTask(ctrl, adapter, "Make the window bigger", "c", finish: false)
+        XCTAssertFalse(other.contains("What worked before"))
+
+        ctrl.preferences.learnsFromTasks = false
+        let off = await doTask(ctrl, adapter, "Add rice to the shopping note", "d")
+        XCTAssertFalse(off.contains("What worked before"))
+        XCTAssertEqual(ctrl.learnedRoutes.count, 1)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testABadRouteIsForgotten() async throws {
+        let (ctrl, adapter) = try await learner()
+        // Stopped or steered tasks teach nothing.
+        _ = await doTask(ctrl, adapter, "Add eggs to the shopping note", "a", finish: false)
+        XCTAssertTrue(ctrl.learnedRoutes.isEmpty)
+        await startTask(ctrl, "Add eggs to the shopping note", on: socket!)
+        await call(ctrl, adapter, "s1", "click", Self.norm(180, 160, in: Self.main))
+        ctrl.submitOrSteerPrompt("and make it bold")
+        await call(ctrl, adapter, "s2", "key", ["keys": "cmd+b"])
+        await call(ctrl, adapter, "s3", "key", ["keys": "cmd+s"])
+        adapter.playReply("s_end", [])
+        _ = await waitUntil(3) { !ctrl.isSessionRunning }
+        XCTAssertFalse(ctrl.isSessionRunning)
+        XCTAssertTrue(ctrl.learnedRoutes.isEmpty)
+
+        // "No, that's wrong" straight after takes the lesson back.
+        _ = await doTask(ctrl, adapter, "Add eggs to the shopping note", "b")
+        XCTAssertEqual(ctrl.learnedRoutes.count, 1)
+        _ = await doTask(ctrl, adapter, "No, that's the wrong note", "c", finish: false)
+        XCTAssertTrue(ctrl.learnedRoutes.isEmpty)
+
+        // Two tasks in a row stopped while following a route, and it goes.
+        _ = await doTask(ctrl, adapter, "Add eggs to the shopping note", "d")
+        _ = await doTask(ctrl, adapter, "Add jam to the shopping note", "e", finish: false)
+        XCTAssertEqual(ctrl.learnedRoutes.first?.misses, 1)
+        _ = await doTask(ctrl, adapter, "Add tea to the shopping note", "f", finish: false)
+        XCTAssertTrue(ctrl.learnedRoutes.isEmpty)
+        await ctrl.stopLiveSession()
     }
 
     // MARK: - 1, 2: Where keys go, and who takes the foreground

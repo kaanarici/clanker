@@ -33,6 +33,9 @@ enum StepProbe {
         prefs.model = config
         let ctrl = LiveCompanionController(preferences: prefs, modelAdapter: adapter, transcriber: OfflineStubTranscriber(), budget: budget)
         ctrl.screenshotLastActionOnly = !before
+        ctrl.taskMemoryFile = arg("--memory-file").map { URL(fileURLWithPath: $0) }
+        ctrl.learnedRoutes = ctrl.taskMemoryFile.map { TaskMemory.load(from: $0) } ?? []
+        ctrl.preferences.learnsFromTasks = ctrl.taskMemoryFile != nil
         browser.attach(to: ctrl, side: side)
 
         var replies = 0, calls: [String] = []

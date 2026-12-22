@@ -962,6 +962,8 @@ public struct CompanionPreferences: Equatable, Codable, Sendable {
     public var wakeWordSensitivity: WakeWordSensitivity = .balanced
     /// Include user-authored per-app instructions when that app is active or visible on screen.
     public var appNotesEnabled: Bool = true
+    /// Remember how finished tasks were done, on this Mac, and reuse it for similar requests.
+    public var learnsFromTasks: Bool = true
 
     public init() {}
 
@@ -977,7 +979,7 @@ public struct CompanionPreferences: Equatable, Codable, Sendable {
         case preferForegroundControl, showOverlaysInRecordings, voiceMode
         case spendCapUSD, endOfSpeechSilenceMS, endOfSpeechHoldMS
         case enableHelpers, wakeWordEnabled, wakeWords, wakeWordSensitivity
-        case appNotesEnabled
+        case appNotesEnabled, learnsFromTasks
     }
 
     public init(from decoder: Decoder) throws {
@@ -1018,6 +1020,7 @@ public struct CompanionPreferences: Equatable, Codable, Sendable {
         wakeWords = try c.decodeIfPresent([String].self, forKey: .wakeWords) ?? d.wakeWords
         wakeWordSensitivity = try c.decodeIfPresent(WakeWordSensitivity.self, forKey: .wakeWordSensitivity) ?? d.wakeWordSensitivity
         appNotesEnabled = try c.decodeIfPresent(Bool.self, forKey: .appNotesEnabled) ?? d.appNotesEnabled
+        learnsFromTasks = try c.decodeIfPresent(Bool.self, forKey: .learnsFromTasks) ?? d.learnsFromTasks
 
         if voiceBackendMigrationVersion < Self.currentVoiceBackendMigrationVersion {
             if model.provider == .openAIResponses,

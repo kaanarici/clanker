@@ -287,6 +287,7 @@ extension LiveCompanionController {
                     startNS: startNS,
                     focusedPIDProvider: focusedPIDProvider
                 )
+                noteStep(proposal, ok: receipt.ok, pid: overlayPID)
                 if receipt.ok {
                     keyboardTarget = nil
                     keysFollowFocus = true
@@ -376,6 +377,8 @@ extension LiveCompanionController {
                     leases[target.windowID] = nil
                     windowSnapshots[target.windowID] = nil
                 }
+                let control = point.flatMap { Self.offSpaceElement(at: $0, kind: proposal.kind, in: windowObs.computahElements) }
+                noteStep(proposal, ok: receipt.ok, pid: acted.pid, control: control)
                 if receipt.ok {
                     // A system shortcut moves focus somewhere new (search, another app); keys follow focus
                     // until the agent clicks somewhere, which makes that window the work window.
@@ -489,6 +492,7 @@ extension LiveCompanionController {
         onActionReceipt?(receipt)
         let json = Self.json(ok: receipt.ok, error: receipt.ok ? nil : [receipt.refusalCode, receipt.message].compactMap { $0 }.joined(separator: ": "))
         if !receipt.ok {
+            trail?.lastStepWorked = false
             lastProblem = Self.plainProblem(receipt.refusalCode)
             if receipt.refusalCode == "permission_denied" { return pauseForPermission(.accessibilityOff) }
         }

@@ -84,6 +84,7 @@ extension LiveCompanionController {
         ownerID: String? = nil,
         accentColor: AgentColor = .cobalt
     ) async -> ConfirmToolOutcome {
+        if ownerID == nil { trail?.unusable = true }
         let slotOwner = ownerID ?? "main"
         let connection = coordinator.connectionNamespace
         guard await arbitrator.acquireConfirm(ownerID: slotOwner, isMain: ownerID == nil) else { return .cancelled }

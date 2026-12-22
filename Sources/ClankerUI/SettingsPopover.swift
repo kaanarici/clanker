@@ -9,6 +9,7 @@ public struct SettingsPopover: View {
     @ObservedObject public var controller: LiveCompanionController
     @State private var wakeWordsText = ""
     @State private var showAppNotes = false
+    @State private var showLearned = false
     @State private var newNoteApp = ""
     @State private var newNoteText = ""
 
@@ -71,6 +72,7 @@ public struct SettingsPopover: View {
                 }
                 wakeWord
                 appNotesSection
+                learnedSection(expanded: showLearned)
                 spendingLimit
 
                 Divider()
@@ -249,6 +251,62 @@ public struct SettingsPopover: View {
                     }
                 }
             }
+        }
+    }
+
+    func learnedSection(expanded: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            row("Learn from tasks") {
+                HStack(spacing: 8) {
+                    if !controller.learnedRoutes.isEmpty {
+                        Button(expanded ? "Hide" : "Show (\(controller.learnedRoutes.count))") { showLearned.toggle() }
+                            .controlSize(.small)
+                    }
+                    Toggle("Learn from tasks", isOn: $controller.preferences.learnsFromTasks)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+            }
+            if expanded || controller.learnedRoutes.isEmpty {
+                Text("Remembers how a task was done so the next one like it goes faster. Kept on this Mac, without the text it typed.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if expanded, !controller.learnedRoutes.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(controller.learnedRoutes.sorted { $0.lastUsed > $1.lastUsed }) { learnedRow($0) }
+                    }
+                }
+                .frame(maxHeight: 200)
+                Button("Forget all") { controller.learnedRoutes = [] }
+                    .controlSize(.small)
+            }
+        }
+    }
+
+    private func learnedRow(_ route: LearnedRoute) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(route.request)
+                    .font(.system(size: 11.5, weight: .medium))
+                Text("\(route.app): \(route.steps.joined(separator: " → "))")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button {
+                controller.learnedRoutes.removeAll { $0.id == route.id }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Forget: \(route.request)")
         }
     }
 
