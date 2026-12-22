@@ -65,6 +65,36 @@ final class PillWindowTests: XCTestCase {
         }
     }
 
+    /// The cards under the pill are pressed too: the approval, a problem's banner and the opened editor.
+    func testCardsAndTheEditorTakeClicks() throws {
+        let c = LiveCompanionController(deltaIntervalMS: 0), composer = rehearsedComposer(c)
+        composer.show()
+        run { composer.flight.progress == 1 && !composer.flight.parts.isEmpty }
+        let panel = try XCTUnwrap(composer.panel)
+        func takes(_ down: CGFloat) -> Bool {
+            ComposerPanelController.rehearsal?.pointer = CGPoint(x: panel.frame.midX, y: panel.frame.maxY - down)
+            composer.catchPointer()
+            return !panel.ignoresMouseEvents
+        }
+        XCTAssertFalse(takes(100))
+        c.issue = LiveIssue(.microphoneOff)
+        run { takes(100) }
+        XCTAssertTrue(takes(100), "the banner")
+        c.issue = nil
+        run { !takes(100) }
+        XCTAssertFalse(takes(100), "gone with the banner")
+        c.runActionReviewDemo()
+        run { c.pendingReview != nil && takes(130) }
+        XCTAssertNotNil(c.pendingReview)
+        XCTAssertTrue(takes(130), "the approval card")
+        c.stopSession()
+        run { !takes(130) }
+        XCTAssertFalse(takes(130))
+        NotificationCenter.default.post(name: ComposerDockView.editorRequest, object: true)
+        run { takes(200) }
+        XCTAssertTrue(takes(200), "the editor")
+    }
+
     /// The tile changes only under an orb that is already on screen. Told any earlier, the Dock can show its
     /// arrow before there is an orb over it.
     func testTheDockIsToldOnceTheOrbIsDrawn() throws {
