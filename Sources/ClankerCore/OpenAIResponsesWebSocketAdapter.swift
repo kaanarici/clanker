@@ -54,7 +54,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
 
     private static let scriptInstruction = "Use act for all ordinary input. Every call costs the user a second, so write every line you can already aim from the current screenshot: "
         + "filling each field of a visible form and pressing its button, clicking several visible targets, a shortcut and the text that follows it. "
-        + "End the script where the next target depends on what the screen will show (a page load, a menu, a dialog). For an address bar: key cmd+l, then type, then key return. "
+        + "End the script where the next target depends on what the screen will show (a page load, a menu, a dialog). Keys and type go only to a window you have clicked in this task, so begin with a click or fill there, in the same script. For an address bar: click it, then type, then key return. "
         + "Use the click, type, key and drag tools only for an action that needs review, or a click with focus=true."
 
     /// Several predictable actions go in one reply; only the last result carries a screenshot.
