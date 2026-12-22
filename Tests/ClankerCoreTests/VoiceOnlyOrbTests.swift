@@ -16,7 +16,7 @@ final class VoiceOnlyOrbTests: XCTestCase {
     func testTypedOrbWidensIntoTheBarWithoutAStep() {
         let bar = CGRect(x: 0, y: 0, width: VoiceOrb.barWidth, height: VoiceOrb.barHeight)
         func glass(_ p: CGFloat) -> CGRect {
-            WideningOrb(open: OrbFlight.widen(p), radius: 18, centre: 18).path(in: bar).boundingRect
+            WideningOrb(open: OrbFlight.widen(p), radius: 20, centre: 20).path(in: bar).boundingRect
         }
         XCTAssertEqual(glass(0.2).width, OrbFlight.sphere, accuracy: 0.01, "a circle for the first part of the flight")
         XCTAssertEqual(glass(0.2).height, OrbFlight.sphere, accuracy: 0.01)
@@ -65,7 +65,7 @@ final class VoiceOnlyOrbTests: XCTestCase {
     func testTheTypedWorkPillStandsOnItsOwn() {
         for orb in [false, true] {
             let m = VoiceOrb.pill(orb: orb)
-            XCTAssertEqual((m.height - m.stop) / 2, m.trailing, accuracy: 0.01)
+            XCTAssertEqual(m.stop / m.height, 0.59, accuracy: 0.02, "Stop fills the round end evenly")
         }
         XCTAssertEqual(VoiceOrb.pill(orb: false).height, 30)
         XCTAssertEqual(VoiceOrb.pill(orb: false).font, 13)

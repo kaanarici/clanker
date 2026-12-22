@@ -383,15 +383,15 @@ public struct ComposerDockView: View {
 
     /// Three lines is a lot for the bar: offer the expanded editor, in the right-hand column above the mic.
     /// Only once the editor has fully folded away, so the expand and collapse controls are never both shown.
-    private var offersEditor: Bool { barHeight >= 62 && !editorMounted }
+    private var offersEditor: Bool { barHeight >= VoiceOrb.barHeight + 26 && !editorMounted }
 
     private var composerShape: WideningOrb {
-        glassShape(radius: editing ? ExpandedComposerView.cornerRadius : 18, firstLine: VoiceOrb.barHeight)
+        glassShape(radius: editing ? ExpandedComposerView.cornerRadius : VoiceOrb.barHeight / 2, firstLine: VoiceOrb.barHeight)
     }
 
-    /// The bar's first line sits 10pt down (row and field padding); the editor centres its first line on its
+    /// The bar's first line sits 11.5pt down (row and field padding); the editor centres its first line on its
     /// 32pt corner control. This lines the two up so the words stay put as the bar opens.
-    private static let editorLineShift: CGFloat = 10 + 8.5 - (ExpandedComposerView.textTop + MarkdownTheme.lineHeight / 2)
+    private static let editorLineShift: CGFloat = 11.5 + 8.5 - (ExpandedComposerView.textTop + MarkdownTheme.lineHeight / 2)
 
     /// One piece of glass that is the bar and, opened up, the expanded editor. It never leaves or comes
     /// back: the same glass resizes (top edge fixed, widening evenly) and rounds its corners, while the
@@ -401,7 +401,7 @@ public struct ComposerDockView: View {
         // or reach past its edge.
         composerContents
             .frame(width: composerWidth)
-            .frame(minHeight: 36)
+            .frame(minHeight: VoiceOrb.barHeight)
             .opacity(showsBarWords ? 1 : 0)
             .modifier(Emerge(scale: 1, blur: 5 * (1 - wordsShown), offsetY: 0, anchor: .center, opacity: Double(wordsShown)))
             .frame(width: editing ? ExpandedComposerView.size.width : composerWidth,
@@ -415,7 +415,7 @@ public struct ComposerDockView: View {
                     .frame(width: ExpandedComposerView.size.width, height: ExpandedComposerView.size.height)
                     .offset(y: editing ? 0 : Self.editorLineShift)
                     .opacity(showsEditorWords ? 1 : 0)
-                    .modifier(FitsEditor(open: editorOpen, from: CGSize(width: composerWidth, height: max(36, barHeight))))
+                    .modifier(FitsEditor(open: editorOpen, from: CGSize(width: composerWidth, height: max(VoiceOrb.barHeight, barHeight))))
                     .allowsHitTesting(editing)
                 }
             }
@@ -432,8 +432,8 @@ public struct ComposerDockView: View {
                     .buttonStyle(.plain)
                     .help("Expand")
                     .accessibilityLabel("Expand the composer")
-                    .padding(.top, 5)
-                    .padding(.trailing, 6)
+                    .padding(.top, 7)
+                    .padding(.trailing, 8)
                     .transition(.blurReplace)
                 }
             }
@@ -560,9 +560,10 @@ public struct ComposerDockView: View {
     }
 
     private var shellHalo: some View {
-        RoundedRectangle(cornerRadius: (editing ? ExpandedComposerView.cornerRadius : 18) + 3, style: .continuous)
-            .strokeBorder(haloColor.opacity(0.8), lineWidth: 2)
-            .padding(-3)
+        // A thin ring on the glass's own edge.
+        RoundedRectangle(cornerRadius: (editing ? ExpandedComposerView.cornerRadius : VoiceOrb.barHeight / 2) + 2, style: .continuous)
+            .strokeBorder(haloColor.opacity(0.85), lineWidth: 1.5)
+            .padding(-2)
             .shadow(color: haloColor.opacity(0.35), radius: 4)
             .opacity(showsHalo ? Double(wordsShown) : 0)
             .scaleEffect(showsHalo ? 1 : 0.97)
@@ -589,13 +590,14 @@ public struct ComposerDockView: View {
             micButton
             if controller.isSessionRunning {
                 LiveStopButton(diameter: 26) { controller.triggerPhysicalTakeover(reason: .stopButton) }
+                    .frame(height: 28)   // a line of text and the mic are as tall, so all three share a centre
                     .transition(.scale(scale: 0.5).combined(with: .opacity))
             }
         }
-        .padding(.leading, 16)
+        .padding(.leading, 15)
         // The last control sits on the centre of the field's round end, whichever one it is.
-        .padding(.trailing, controller.isSessionRunning ? 5 : 6)
-        .padding(.vertical, 4)
+        .padding(.trailing, controller.isSessionRunning ? 7 : 8)
+        .padding(.vertical, 6)
     }
 
     @ViewBuilder
@@ -612,7 +614,7 @@ public struct ComposerDockView: View {
             }
             .font(.system(size: 14))
             .lineLimit(1...4)
-            .padding(.vertical, 6)
+            .padding(.vertical, 5.5)
         } else {
             // Return still sends; Option-Return starts a new line.
             TextField("", text: $controller.promptText, axis: .vertical)
@@ -630,7 +632,7 @@ public struct ComposerDockView: View {
                 .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { note in
                     if let tv = note.object as? NSTextView, tv === HostWindow.barField(in: host.window) { refreshOverflow() }
                 }
-                .padding(.vertical, 6)
+                .padding(.vertical, 5.5)
                 .background(alignment: .leading) {
                     if controller.promptText.isEmpty {
                         Text(placeholder).foregroundStyle(.primary.opacity(0.7)).allowsHitTesting(false)
@@ -678,10 +680,16 @@ public struct ComposerDockView: View {
 
     private var micButton: some View {
         Button { controller.toggleVoice() } label: {
-            Image(systemName: controller.voiceState == .muted ? "mic.slash" : controller.voiceState == .listening ? "mic.fill" : "mic")
-                .font(.system(size: 15, weight: .light))
-                .foregroundStyle(controller.voiceState == .listening ? AnyShapeStyle(LiveVisualTokens.accent) : AnyShapeStyle(.primary))
-                .contentTransition(.symbolEffect(.replace))
+            Group {
+                if controller.voiceState == .listening {
+                    VoiceBars(bands: controller.voiceBands, still: still || isStaticSnapshot).transition(.opacity)
+                } else {
+                    Image(systemName: controller.voiceState == .muted ? "mic.slash" : "mic")
+                        .font(.system(size: 15, weight: .light))
+                        .contentTransition(.symbolEffect(.replace))
+                        .transition(.opacity)
+                }
+            }
             // As tall as Stop, so it shares the round end's centre on the last line of text.
             .frame(width: 24, height: 28)
             .contentShape(Circle())
@@ -771,7 +779,7 @@ public struct ComposerDockView: View {
     private var dockedPill: some View {
         let m = VoiceOrb.pill(orb: showsOrb)
         let shape = glassShape(radius: m.height / 2, firstLine: m.height)
-        return HStack(spacing: 7) {
+        return HStack(spacing: m.gap) {
             // Only the text expands the composer; Stop must always win its own taps.
             pillLabel(fontSize: m.font)
                 .accessibilityElement(children: .ignore)
@@ -791,8 +799,8 @@ public struct ComposerDockView: View {
                     .transition(.scale(scale: 0.5).combined(with: .opacity))
             }
         }
-        .padding(.leading, showsOrb ? 11 : 15)
-        .padding(.trailing, showsOrb || controller.isSessionRunning ? m.trailing : 15)
+        .padding(.leading, m.inset)
+        .padding(.trailing, showsOrb || controller.isSessionRunning ? (m.height - m.stop) / 2 : m.inset)
         .frame(height: m.height)
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { flight.contentWidth = $0 }
         .modifier(Emerge(scale: 1, blur: 5 * (1 - wordsShown), offsetY: 0, anchor: .center, opacity: Double(wordsShown)))

@@ -73,6 +73,8 @@ extension LiveDesignShots {
             try await still("voice_muted\(tag)", light: light) { voice($0); $0.voiceState = .muted }
             try await still("voice_narrow_hover\(tag)", hovering: true, light: light) { speak($0, "Do") }
         }
+        try await still("typed_listening_light", editing: true, light: true) { $0.voiceState = .listening; $0.voiceBands = [0.2, 0.5, 0.9, 0.7, 0.4, 0.8, 0.3, 0.1]; $0.isSessionRunning = true }
+        try await still("typed_idle_light", light: true) { _ in }
         try await still("voice_helpers", helpers: team, { voice($0); running($0) })
 
         // The Dock flight, typed and with voice: the orb leaves the tile either way; typed, the bar takes

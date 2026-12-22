@@ -181,7 +181,8 @@ public struct LiveStopButton: View {
                         .fill(colorScheme == .dark ? LiveVisualTokens.stopFace : Color.white)
                 }
                 .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
-                .contentShape(Circle())
+                // Small, it still takes a click a few points round it.
+                .contentShape(Circle().inset(by: -max(3, (24 - diameter) / 2)))
         }
         .buttonStyle(.plain)
         .help("Stop (Esc or ⌘⇧.)")

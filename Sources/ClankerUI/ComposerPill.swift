@@ -131,6 +131,27 @@ struct PillMicButton: View {
     }
 }
 
+/// The mic in the bar while it is listening: four small bars that rise with the voice.
+struct VoiceBars: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let bands: [Float]
+    let still: Bool
+
+    static func height(_ i: Int, bands: [Float]) -> CGFloat {
+        let pair = bands.dropFirst(i * 2).prefix(2)
+        return 6 + 8 * CGFloat(min(1, max(0, pair.max() ?? 0)))
+    }
+
+    var body: some View {
+        HStack(spacing: 2.2) {
+            ForEach(0..<4, id: \.self) { i in
+                Capsule().fill(colorScheme == .dark ? Color.white : .black).frame(width: 2, height: still ? 9 : Self.height(i, bands: bands))
+            }
+        }
+        .animation(still ? nil : .easeOut(duration: 0.09), value: bands)
+    }
+}
+
 /// Speech as one line. It's revealed by a soft right edge that follows the transcript on the pill's one
 /// follower: while words are still arriving the edge fades them in, and once they've all arrived it's
 /// crisp. Past the pill's room the line slides left under that same edge and older words fade out at

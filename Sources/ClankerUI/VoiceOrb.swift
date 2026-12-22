@@ -6,12 +6,12 @@ import ClankerCore
 /// zone keep one point. A typed composer still leaves the Dock tile as its orb, and widens into the bar.
 enum VoiceOrb {
     /// The bar's one-line height (its minimum).
-    static let barHeight: CGFloat = 36
+    static let barHeight: CGFloat = 40
     /// One width, empty or full: text wraps at a fixed measure, so the caret and the bar's edges never
     /// jump as words arrive.
-    static let barWidth: CGFloat = 336
+    static let barWidth: CGFloat = 290
     /// How far the orb rests over the voice pill's top edge.
-    static let pillOverlap: CGFloat = 4
+    static let pillOverlap: CGFloat = 5
 
     static func shows(_ voice: VoiceState) -> Bool {
         voice == .starting || voice == .listening || voice == .muted
@@ -31,10 +31,10 @@ enum VoiceOrb {
         return (size - (expanded ? barHeight : pill(orb: false).height)) / 2
     }
 
-    /// Under the orb the pill is a small caption; alone it reads at the status pill's size. Stop sits
-    /// on the centre of the round end either way.
-    static func pill(orb: Bool) -> (height: CGFloat, font: CGFloat, stop: CGFloat, trailing: CGFloat) {
-        orb ? (24, 12, 16, 4) : (30, 13, 20, 5)
+    /// Under the orb the pill is a small caption, half the orb's height; alone it reads at the status pill's
+    /// size. Either way Stop is a little over half the pill's height, on the centre of its round end.
+    static func pill(orb: Bool) -> (height: CGFloat, font: CGFloat, stop: CGFloat, inset: CGFloat, gap: CGFloat) {
+        orb ? (24, 12, 14, 10, 6) : (30, 13, 18, 12, 8)
     }
 
     /// A hovered helper's tag: as tall as its sphere.
@@ -54,7 +54,7 @@ enum VoiceOrb {
 
     /// How far the open editor's glass sits below the bar's top, leaving room above it for a helper's tag
     /// within the screen's usable area (the panel's top reaches a little past it).
-    static let editorDrop: CGFloat = 6
+    static let editorDrop: CGFloat = 8
 
     /// Whether a typed marble at `dx` rides beside the editor rather than the bar.
     static func besideEditor(dx: CGFloat) -> Bool {
