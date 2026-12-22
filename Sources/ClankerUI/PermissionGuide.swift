@@ -133,26 +133,32 @@ final class PermissionGuide {
 struct PermissionGuideView: View {
     let kind: PermissionKind
     var side: PermissionGuide.Side = .right
+    var app = Bundle.main.bundleURL
     @State private var nudge = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var appIsBundle: Bool { Bundle.main.bundleURL.pathExtension == "app" }
-    private var appName: String { appIsBundle ? (NSRunningApplication.current.localizedName ?? "Clanker") : "Clanker" }
+    private var appIsBundle: Bool { app.pathExtension == "app" }
+    private var appName: String { appIsBundle ? app.deletingPathExtension().lastPathComponent : "Clanker" }
 
     /// Points at the Settings window, whichever side the guide is on.
     private var arrow: some View {
-        Image(systemName: side == .right ? "arrow.left" : "arrow.right")
+        let (symbol, dx, dy): (String, CGFloat, CGFloat) = switch side {
+        case .right: ("arrow.left", -5, 0)
+        case .left: ("arrow.right", 5, 0)
+        case .above: ("arrow.down", 0, 5)
+        case .below: ("arrow.up", 0, -5)
+        }
+        return Image(systemName: symbol)
             .font(.system(size: 20, weight: .semibold))
             .foregroundStyle(.primary)
-            .offset(x: nudge && !reduceMotion ? (side == .right ? -5 : 5) : 0)
+            .offset(x: nudge && !reduceMotion ? dx : 0, y: nudge && !reduceMotion ? dy : 0)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.8).repeatForever(autoreverses: true), value: nudge)
             .accessibilityHidden(true)
     }
 
     var body: some View {
         HStack(spacing: 14) {
-            if side == .right { arrow }
-            if side == .above || side == .below { Image(systemName: side == .above ? "arrow.down" : "arrow.up") }
+            if side != .left { arrow }
             VStack(alignment: .leading, spacing: 8) {
                 Text("Turn on \(appName)")
                     .font(.system(size: 14, weight: .semibold))
@@ -164,7 +170,7 @@ struct PermissionGuideView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 if appIsBundle {
                     HStack(spacing: 8) {
-                        Image(nsImage: NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath))
+                        Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
                             .resizable()
                             .frame(width: 28, height: 28)
                         Text(appName).font(.system(size: 12.5, weight: .medium))

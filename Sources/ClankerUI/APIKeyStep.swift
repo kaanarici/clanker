@@ -2,350 +2,191 @@ import AppKit
 import ClankerCore
 import SwiftUI
 
-/// Where the UI reads saved keys. Design shots swap in a fake one so no real key is ever read or shown.
-@MainActor
-enum KeySource {
-    static var load: () -> String? = { APIKeyStore.load() }
-    static var loadProvider: (ModelProviderKind) -> String? = { provider in
-        provider == .openAIResponses ? KeySource.load() : APIKeyStore.load(for: provider)
+/// Provider, model and key as rows. The buttons that act on it belong to the window around it.
+struct KeyPanel: View {
+    @ObservedObject var setup: KeySetup
+    let ready: Bool
+    var raised = false
+    @FocusState private var focus: Field?
+    private enum Field { case key, model, server }
+
+    var body: some View {
+        SetupGroup(raised: raised) {
+            SetupRow(label: "Provider") {
+                Spacer(minLength: 0)
+                menu(setup.name) {
+                    ForEach(ModelProviderKind.configurableLiveProviders) { item in
+                        Toggle(KeySetup.name(item), isOn: Binding(get: { item == setup.provider }, set: { _ in setup.choose(item) }))
+                    }
+                }
+                .accessibilityLabel("Provider: \(setup.name)")
+            }
+            if setup.isLocal { serverRow }
+            if setup.showsModel { modelRow }
+            keyRow
+            if let note = setup.note { noteRow(note) }
+        }
+        .disabled(setup.check.checking)
+        // A task, not onAppear: focus set before the field is in its window is dropped.
+        .task(id: setup.asksForKey) { if setup.asksForKey { focus = .key } }
+        // A key can be turned down while this is open.
+        .onChange(of: setup.keyRefused) { _, refused in if refused { setup.startReplacing() } }
+        // A failed check hands the field back, ready to paste again.
+        .onChange(of: setup.check.checking) { _, checking in if !checking, setup.asksForKey { focus = .key } }
+    }
+
+    private var serverRow: some View {
+        SetupRow(label: "Server") {
+            TextField("http://127.0.0.1:11434/v1", text: setup.binding(\.endpointURL, clearModels: true))
+                .focused($focus, equals: .server)
+                .setupField(focused: focus == .server)
+                .onSubmit(setup.submit)
+                .accessibilityLabel("Server address")
+            menu("Presets") {
+                Button("Ollama") { setup.chooseServer(port: 11434) }
+                Button("LM Studio") { setup.chooseServer(port: 1234) }
+                Button("vLLM") { setup.chooseServer(port: 8000) }
+            }
+        }
+    }
+
+    private var modelRow: some View {
+        SetupRow(label: "Model") {
+            TextField("Model ID", text: setup.binding(\.modelID))
+                .focused($focus, equals: .model)
+                .setupField(focused: focus == .model, problem: setup.check.result == .noModelAccess || setup.modelRefused)
+                .onSubmit(setup.submit)
+            if !setup.modelChoices.isEmpty {
+                menu("Choose") {
+                    ForEach(setup.modelChoices, id: \.self) { id in
+                        Button(id) { setup.binding(\.modelID).wrappedValue = id }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var keyRow: some View {
+        if setup.asksForKey || setup.isLocal {
+            SetupRow(label: "Key") {
+                SecureField(setup.isLocal ? "Optional" : "Paste your \(setup.name) key", text: setup.binding(\.entry, clearModels: true))
+                    .focused($focus, equals: .key)
+                    .setupField(focused: focus == .key, problem: setup.check.result == .rejected || setup.check.result == .malformed)
+                    .onSubmit(setup.submit)
+                    .accessibilityLabel("\(setup.name) key")
+                if let page = setup.provider.apiKeyPageURL {
+                    Button("Get a key") { NSWorkspace.shared.open(page) }
+                        .buttonStyle(.setup(.secondary, small: true))
+                        .help("Opens \(page.host ?? "the provider’s site")")
+                }
+            }
+        } else {
+            SetupRow(label: "Key") {
+                Text(setup.saved ?? "Set when Clanker was opened")
+                    .font(.system(size: 13).monospaced())
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(setup.saved.map { "Saved key ending \($0.suffix(4))" } ?? "Set when Clanker was opened")
+                if ready {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("Connected")
+                }
+                Spacer(minLength: 0)
+                Button("Replace") { setup.startReplacing() }
+                    .buttonStyle(.setup(.secondary, small: true))
+                    .accessibilityLabel("Replace key")
+            }
+        }
+    }
+
+    private func noteRow(_ note: KeySetup.Note) -> some View {
+        let (text, symbol, color): (String, String, Color) = switch note {
+        case .info(let text): (text, "info.circle", .secondary)
+        case .good(let text): (text, "checkmark.circle.fill", .green)
+        case .problem(let text): (text, "exclamationmark.circle.fill", .orange)
+        }
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: symbol).foregroundStyle(color).accessibilityHidden(true)
+            Text(text).foregroundStyle(color == .orange ? .primary : .secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: 12))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    private func menu(_ title: String, @ViewBuilder items: () -> some View) -> some View {
+        Menu(content: items) {
+            HStack(spacing: 5) {
+                Text(title)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+            }
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .buttonStyle(.setup(.secondary, small: true))
+        .fixedSize()
     }
 }
 
-/// The model & key step: defaults to OpenAI, with a clean provider picker for Anthropic, Gemini,
-/// OpenRouter, or a local OpenAI-compatible server (Ollama, LM Studio, vLLM).
-struct APIKeyPanel: View {
-    let validator: APIKeyValidator
-    /// The chosen provider already works: show only the saved key, nothing to press here.
-    let ready: Bool
-    let onProviderChanged: (ModelProviderKind) -> Void
-    let onConnected: () -> Void
+/// The key on its own, from Settings, the composer's menu, or a refused key: only as big as it needs to be.
+@MainActor
+final class KeyWindowController: NSObject, NSWindowDelegate {
+    let setup: KeySetup
+    private let controller: LiveCompanionController
+    private let onClose: () -> Void
+    private(set) var window: NSWindow?
 
-    @State private var provider: ModelProviderKind
-    @State private var modelID: String
-    @State private var endpointURL: String
-    @State private var existing: String?
-    @State private var replacing = false
-    @State private var entry = ""
-    @State private var setup = ProviderSetup()
-    @State private var request: Task<Void, Never>?
-    private var checking: Bool { setup.checking }
-    private var result: APIKeyValidator.Result? { setup.result }
-    private var discoveredModels: [String] { setup.models }
-    @FocusState private var fieldFocused: Bool
-
-    init(
-        validator: APIKeyValidator = APIKeyValidator(),
-        ready: Bool = false,
-        initialProvider: ModelProviderKind = .openAIResponses,
-        initialModelID: String? = nil,
-        initialEndpointURL: String? = nil,
-        onProviderChanged: @escaping (ModelProviderKind) -> Void = { _ in },
-        onConnected: @escaping () -> Void = {}
-    ) {
-        self.validator = validator
-        self.ready = ready
-        self.onProviderChanged = onProviderChanged
-        self.onConnected = onConnected
-        let active = initialProvider == .offlineRehearsal ? .openAIResponses : initialProvider
-        let defaults = ModelConfiguration.defaultConfiguration(for: active)
-        _provider = State(initialValue: active)
-        _modelID = State(initialValue: initialModelID ?? defaults.modelID)
-        _endpointURL = State(initialValue: initialEndpointURL ?? defaults.endpointURL)
-        _existing = State(initialValue: KeySource.loadProvider(active).map(APIKeyValidator.masked))
+    init(controller: LiveCompanionController, setup: KeySetup? = nil, onClose: @escaping () -> Void) {
+        self.controller = controller
+        self.setup = setup ?? KeySetup(controller: controller)
+        self.onClose = onClose
+        super.init()
     }
 
-    private func edit(clearModels: Bool = false) {
-        request?.cancel()
-        setup.edit(clearModels: clearModels)
-        onProviderChanged(provider)
-    }
-
-    private func draft(_ value: Binding<String>, clearModels: Bool = false) -> Binding<String> {
-        Binding(get: { value.wrappedValue }, set: { updated in
-            edit(clearModels: clearModels)
-            value.wrappedValue = updated
+    func show(hidden: Bool = false) {
+        let win = window ?? SetupWindow.make("Model and Key", KeyWindowView(controller: controller, setup: setup) { [weak self] in
+            self?.window?.close()
         })
+        win.delegate = self
+        window = win
+        SetupWindow.present(win, hidden: hidden)
     }
+
+    func windowWillClose(_ notification: Notification) {
+        setup.cancelCheck()
+        window = nil
+        onClose()
+    }
+}
+
+struct KeyWindowView: View {
+    @ObservedObject var controller: LiveCompanionController
+    @ObservedObject var setup: KeySetup
+    let close: () -> Void
 
     var body: some View {
-        VStack(spacing: 14) {
-            if provider == .customCompatible {
-                localServerPanel
-            } else if let existing, !replacing {
-                savedKeyPanel(maskedKey: existing)
+        SetupSheet(title: title, subtitle: setup.destination) {
+            KeyPanel(setup: setup, ready: setup.ready)
+        } actions: {
+            if setup.ready {
+                Button("Done", action: close).buttonStyle(.setup(.primary)).keyboardShortcut(.defaultAction)
             } else {
-                hostedKeyEntryPanel
-            }
-            footer
-        }
-        .onChange(of: provider) { _, next in
-            let defaults = ModelConfiguration.defaultConfiguration(for: next)
-            modelID = defaults.modelID
-            endpointURL = defaults.endpointURL
-            existing = KeySource.loadProvider(next).map(APIKeyValidator.masked)
-            replacing = false
-            entry = ""
-            edit(clearModels: true)
-        }
-        .onDisappear { request?.cancel(); setup.edit() }
-        .animation(.spring(response: 0.3, dampingFraction: 0.85), value: replacing)
-        .animation(.spring(response: 0.3, dampingFraction: 0.85), value: provider)
-    }
-
-    /// One quiet row of ways to change course: replace or get a key, keep the old one, or switch provider.
-    private var footer: some View {
-        HStack(spacing: 18) {
-            if provider != .customCompatible {
-                if let existing, !replacing {
-                    Label(existing, systemImage: "key")
-                        .font(.system(size: 12.5).monospaced())
-                        .accessibilityLabel("Saved key ending \(existing.suffix(4))")
-                    Button("Replace key") { replacing = true; edit() }
-                } else {
-                    if let page = provider.apiKeyPageURL { Link("Get a key", destination: page) }
-                    if existing != nil {
-                        Button("Keep current key") { replacing = false; entry = ""; edit() }
-                    }
-                }
-            }
-            Menu {
-                ForEach(ModelProviderKind.configurableLiveProviders.filter { $0 != provider }) { item in
-                    Button(Self.name(item)) { provider = item }
-                }
-            } label: {
-                HStack(spacing: 3) {
-                    Text("Other provider")
-                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-                }
-            }
-            .menuStyle(.button)
-            .menuIndicator(.hidden)
-            .fixedSize()
-        }
-        .buttonStyle(.plain)
-        .font(.system(size: 13, weight: .medium))
-        .foregroundStyle(.secondary)
-    }
-
-    static func name(_ provider: ModelProviderKind) -> String {
-        provider == .customCompatible ? "Local server" : provider.shortName
-    }
-
-    @ViewBuilder
-    private func savedKeyPanel(maskedKey: String) -> some View {
-        if !ready {
-            VStack(spacing: 10) {
-                if provider != .openAIResponses { modelPickerRow }
-                Button(action: check) {
-                    Text(checking ? "Checking…" : "Use \(provider.shortName)")
-                        .font(.system(size: 14, weight: .semibold))
-                        .padding(.horizontal, 22)
-                        .frame(height: 38)
-                }
-                .disabled(checking)
-                .buttonStyle(OnboardingPrimaryStyle())
-                .keyboardShortcut(.defaultAction)
-                if let result, result != .connected { statusLine }
+                // Back to the key that works, or out if there isn't one.
+                Button("Cancel") { if setup.canKeepKey { setup.keepKey() } else { close() } }
+                    .buttonStyle(.setup(.secondary))
+                    .keyboardShortcut(.cancelAction)
+                Button(setup.actionTitle, action: setup.submit)
+                    .buttonStyle(.setup(.primary, busy: setup.check.checking))
+                    .disabled(!setup.canCheck)
+                    .keyboardShortcut(.defaultAction)
             }
         }
+        .onExitCommand(perform: close)
     }
 
-    private var hostedKeyEntryPanel: some View {
-        VStack(spacing: 10) {
-            if provider != .openAIResponses {
-                modelPickerRow
-            }
-            HStack(spacing: 8) {
-                // The same height as the Connect button beside it, so the row reads as one control.
-                SecureField("Paste your \(provider.shortName) API key", text: draft($entry, clearModels: true))
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 14))
-                    .padding(.horizontal, 12)
-                    .frame(height: 36)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.06)))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(fieldFocused ? Color.accentColor.opacity(0.7) : Color.primary.opacity(0.12), lineWidth: 1))
-                    .focused($fieldFocused)
-                    .onAppear { fieldFocused = true }
-                    .frame(width: 354)
-                    .onSubmit(check)
-                    .disabled(checking)
-                Button(action: check) {
-                    Group {
-                        if checking { ProgressView().controlSize(.small) } else { Text("Connect") }
-                    }
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(width: 78, height: 36)
-                }
-                .buttonStyle(OnboardingPrimaryStyle())
-                .opacity(entry.isEmpty && !checking ? 0.45 : 1)
-                .disabled(entry.isEmpty || checking)
-            }
-            if result != nil { statusLine }
-        }
-    }
-
-    private var localServerPanel: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Menu {
-                    Button("Ollama") { selectServer(port: 11434) }
-                    Button("LM Studio") { selectServer(port: 1234) }
-                    Button("vLLM") { selectServer(port: 8000) }
-                } label: {
-                    Label("Server presets", systemImage: "server.rack")
-                        .labelStyle(.iconOnly)
-                }
-                .fixedSize()
-                .help("Fill in a local server address")
-                TextField("Server URL", text: draft($endpointURL, clearModels: true))
-                    .textFieldStyle(.roundedBorder)
-                    .controlSize(.large)
-                    .font(.system(size: 13).monospaced())
-                Button(action: check) {
-                    Group {
-                        if checking { ProgressView().controlSize(.small) } else { Text(modelID.isEmpty ? "Find" : "Use") }
-                    }
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .frame(width: 78, height: 36)
-                }
-                .buttonStyle(OnboardingPrimaryStyle())
-                .disabled(endpointURL.trimmingCharacters(in: .whitespaces).isEmpty || checking)
-            }
-            .frame(width: 440)
-            HStack(spacing: 8) {
-                TextField("Model ID", text: draft($modelID))
-                    .textFieldStyle(.roundedBorder)
-                    .controlSize(.large)
-                    .font(.system(size: 13).monospaced())
-                    .frame(maxWidth: .infinity)
-                if !discoveredModels.isEmpty {
-                    Menu("Pick") {
-                        ForEach(discoveredModels, id: \.self) { id in
-                            Button(id) { edit(); modelID = id }
-                        }
-                    }
-                    .controlSize(.large)
-                }
-                SecureField("Optional key", text: draft($entry, clearModels: true))
-                    .textFieldStyle(.roundedBorder)
-                    .controlSize(.large)
-                    .font(.system(size: 13).monospaced())
-                    .frame(width: 130)
-            }
-            .frame(width: 440)
-            statusLine
-        }
-    }
-
-    private func selectServer(port: Int) {
-        edit(clearModels: true)
-        endpointURL = "http://127.0.0.1:\(port)/v1"
-        entry = ""
-        modelID = ""
-    }
-
-    private var modelPickerRow: some View {
-        HStack(spacing: 8) {
-            Text("Model").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
-            TextField("Model ID", text: draft($modelID))
-                .textFieldStyle(.roundedBorder)
-                .controlSize(.large)
-                .font(.system(size: 13).monospaced())
-                .frame(maxWidth: .infinity)
-            let choices = discoveredModels.isEmpty || provider == .openRouter ? provider.suggestedModelIDs : discoveredModels
-            if !choices.isEmpty {
-                Menu("Presets") {
-                    ForEach(choices.prefix(20), id: \.self) { id in
-                        Button(id) { edit(); modelID = id }
-                    }
-                }
-                .controlSize(.large)
-                .fixedSize()
-            }
-        }
-        .frame(width: 440)
-    }
-
-    @ViewBuilder
-    private var statusLine: some View {
-        switch result {
-        case .none:
-            if provider == .customCompatible {
-                Text(ModelProviderKind.isLocalEndpoint(endpointURL)
-                     ? "Choose a server preset or enter an address."
-                     : "This server is outside your Mac. Check the address before connecting.")
-                    .font(.callout).foregroundStyle(.secondary)
-            } else {
-                EmptyView()
-            }
-        case .connected?:
-            if provider == .customCompatible {
-                status(modelID.isEmpty ? "Choose a model, then click Use." : "Model found. Check that it handles images and tools.", ok: true)
-            } else {
-                status("Key works.", ok: true)
-            }
-        case .noModelAccess?:
-            let target = modelID.isEmpty ? provider.defaultModelID : modelID
-            status(provider == .customCompatible ? "Model not found. Choose one from the list." : "This account can’t access \(target). Choose another model or key.", ok: false)
-        case .rejected?:
-            status("\(provider.shortName) didn't accept this key. Check it was copied in full.", ok: false)
-        case .malformed?:
-            status(malformedHint(for: provider), ok: false)
-        case .unreachable(let message)?:
-            status(message, ok: false)
-        }
-    }
-
-    private func malformedHint(for provider: ModelProviderKind) -> String {
-        switch provider {
-        case .openAIResponses: return "That doesn't look like an OpenAI API key. Keys start with “sk-”."
-        case .anthropic: return "That doesn't look like an Anthropic API key. Keys start with “sk-ant-”."
-        case .openRouter: return "That doesn't look like an OpenRouter API key. Keys start with “sk-or-”."
-        default: return "Check that the \(provider.shortName) API key was copied in full."
-        }
-    }
-
-    private func status(_ text: String, ok: Bool) -> some View {
-        Label(text, systemImage: ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-            .font(.system(size: 13))
-            .foregroundStyle(ok ? Color.green : Color.orange)
-            .multilineTextAlignment(.center)
-            .transition(.opacity)
-    }
-
-    private func check() {
-        guard !checking else { return }
-        let useSaved = provider.requiresAPIKey && existing != nil && !replacing
-        let key = (useSaved ? KeySource.loadProvider(provider) ?? "" : entry)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !provider.requiresAPIKey || !key.isEmpty else {
-            setup.fail("No key found. Enter a key and try again.")
-            return
-        }
-        let selection = provider
-        let endpoint = endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let typedModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let model = typedModel.isEmpty ? selection.defaultModelID : typedModel
-        let id = setup.begin()
-        onProviderChanged(selection)
-        request = Task {
-            let response = await validator.check(provider: selection, rawKey: key, endpointURL: endpoint, modelID: model)
-            guard !Task.isCancelled, setup.finish(id, response, provider: selection, model: model) else { return }
-            if !useSaved && !key.isEmpty {
-                guard APIKeyStore.save(key, for: selection) else {
-                    setup.fail("Couldn’t save the key on this Mac. Check there's free disk space and try again.")
-                    return
-                }
-                existing = APIKeyValidator.masked(key)
-            }
-            modelID = model
-            replacing = false
-            entry = ""
-            NotificationCenter.default.post(name: APIKeyStore.didChange, object: key, userInfo: [
-                "provider": selection.rawValue, "modelID": model, "endpointURL": endpoint
-            ])
-            onConnected()
-        }
+    private var title: String {
+        if setup.ready { return "\(setup.name) is connected" }
+        return setup.replacing ? "Replace your \(setup.name) key" : "Connect \(setup.isLocal ? "a local server" : setup.name)"
     }
 }

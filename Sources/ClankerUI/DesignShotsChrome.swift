@@ -6,24 +6,6 @@ import SwiftUI
 extension LiveDesignShots {
     static func generateChromeShots(in dir: URL) async throws -> [URL] {
         var urls: [URL] = []
-        // The real onboarding window (title bar hidden, hero to the top edge).
-        do {
-            KeySource.load = { nil }
-            let onboarding = OnboardingWindowController(controller: LiveCompanionController(deltaIntervalMS: 0), shortcut: nil) {}
-            onboarding.show(hidden: true)
-            try await Task.sleep(for: .milliseconds(1200))
-            if let win = onboarding.shownWindow {
-                let url = dir.appendingPathComponent("onboarding_window.png")
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-                p.arguments = ["-x", "-l\(win.windowNumber)", url.path]
-                try p.run(); p.waitUntilExit()
-                urls.append(url)
-                win.delegate = nil
-                win.orderOut(nil)
-            }
-            KeySource.load = { APIKeyStore.load() }
-        }
         // Confirmation prompt over a post button: waiting (30%, 75%), approved, cancelled.
         do {
             let cases: [(String, Double, Bool?, String)] = [("waiting", 0.9, nil, "Post"), ("almost", 2.25, nil, "Send email"),

@@ -8,33 +8,45 @@ import SwiftUI
 /// Shared by onboarding and the standalone permissions menu.
 @MainActor
 public final class PermissionsWindowController {
-    private var window: NSWindow?
+    private(set) var window: NSWindow?
     public init() {}
 
     public static let openRequest = Notification.Name("ComputahLive.openPermissions")
 
     public static var allGranted: Bool { PermissionKind.allCases.allSatisfy(\.isGranted) }
 
-    public func show() {
-        if window == nil {
-            let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 456, height: 408),
-                               styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
-            win.titlebarAppearsTransparent = true
-            win.titleVisibility = .hidden
-            win.isMovableByWindowBackground = true
-            win.isReleasedWhenClosed = false
-            win.title = "Permissions"
-            win.standardWindowButton(.miniaturizeButton)?.isHidden = true
-            win.standardWindowButton(.zoomButton)?.isHidden = true
-            let host = NSHostingView(rootView: PermissionsView())
-            host.safeAreaRegions = []
-            win.contentView = host
-            win.setContentSize(host.fittingSize)
-            window = win
+    public func show() { show(hidden: false) }
+
+    func show(hidden: Bool) {
+        let win = window ?? SetupWindow.make("Permissions", PermissionsView { [weak self] in self?.window?.close() })
+        window = win
+        SetupWindow.present(win, hidden: hidden)
+    }
+}
+
+/// What macOS says about each permission. Design shots swap it, so every state can be drawn on any Mac.
+enum PermissionSource {
+    enum Status { case granted, unasked, off }
+
+    nonisolated(unsafe) static var status: (PermissionKind) -> Status = system
+
+    static let system: (PermissionKind) -> Status = { kind in
+        switch kind {
+        case .screen: CGPreflightScreenCaptureAccess() ? .granted : .off
+        case .accessibility: AXIsProcessTrusted() ? .granted : .off
+        case .microphone:
+            switch AVCaptureDevice.authorizationStatus(for: .audio) {
+            case .authorized: .granted
+            case .notDetermined: .unasked
+            default: .off
+            }
+        case .speech:
+            switch SFSpeechRecognizer.authorizationStatus() {
+            case .authorized: .granted
+            case .notDetermined: .unasked
+            default: .off
+            }
         }
-        if let window { AppDisplay.place(window) }
-        NSApp.activate()
-        window?.makeKeyAndOrderFront(nil)
     }
 }
 
@@ -60,14 +72,7 @@ enum PermissionKind: CaseIterable, Identifiable {
         }
     }
 
-    var isGranted: Bool {
-        switch self {
-        case .screen: CGPreflightScreenCaptureAccess()
-        case .accessibility: AXIsProcessTrusted()
-        case .microphone: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-        case .speech: SFSpeechRecognizer.authorizationStatus() == .authorized
-        }
-    }
+    var isGranted: Bool { PermissionSource.status(self) == .granted }
 
     var symbol: String {
         switch self {
@@ -93,13 +98,7 @@ enum PermissionKind: CaseIterable, Identifiable {
         }
     }
 
-    var currentRoute: Route {
-        switch self {
-        case .microphone: route(undetermined: AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined)
-        case .speech: route(undetermined: SFSpeechRecognizer.authorizationStatus() == .notDetermined)
-        default: route(undetermined: false)
-        }
-    }
+    var currentRoute: Route { route(undetermined: PermissionSource.status(self) == .unasked) }
 
     var actionTitle: String {
         if case .settings = currentRoute { return "Open Settings" }
@@ -122,110 +121,126 @@ enum PermissionKind: CaseIterable, Identifiable {
     }
 }
 
-struct PermissionsView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+/// One row per permission: what it's for, and a button, waiting, or a checkmark. It keeps itself up to date.
+struct PermissionRows: View {
+    let kinds: [PermissionKind]
+    /// The first one still missing gets the solid button.
+    var leads = false
     @State private var granted: Set<PermissionKind>
-    private let preview: Bool
-    @State private var screenWasMissing = !PermissionKind.screen.isGranted
-    @State private var requested: PermissionKind?
-    @State private var relaunchFailed = false
-    private let timer = Timer.publish(every: 0.7, on: .main, in: .common).autoconnect()
+    @State private var askedAt: [PermissionKind: Date]
+    @State private var now = Date()
+    private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
-    init(previewGrants: Set<PermissionKind>? = nil) {
-        preview = previewGrants != nil
-        _granted = State(initialValue: previewGrants ?? Set(PermissionKind.allCases.filter(\.isGranted)))
+    init(kinds: [PermissionKind], leads: Bool = false, askedAt: [PermissionKind: Date] = [:]) {
+        self.kinds = kinds
+        self.leads = leads
+        _granted = State(initialValue: Set(kinds.filter(\.isGranted)))
+        _askedAt = State(initialValue: askedAt)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 14) {
-                LuminousVoiceOrbView(voiceLevel: 0.15, isListening: false, size: 58, animated: !reduceMotion, bare: true)
-                    .frame(width: 58, height: 58).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Permissions").font(.title.bold())
-                    Text(status).foregroundStyle(.secondary)
-                }
+        ForEach(kinds) { row($0) }
+            .onReceive(timer) { _ in
+                let current = Set(kinds.filter(\.isGranted))
+                if current != granted { granted = current }
+                if !askedAt.isEmpty { now = Date() }
             }
-            .padding(.horizontal, 20)
-            Form {
-                Section("Desktop") {
-                    row(.screen)
-                    row(.accessibility)
-                }
-                Section("Voice (optional)") {
-                    row(.microphone)
-                    row(.speech)
-                }
+    }
+
+    private func row(_ kind: PermissionKind) -> some View {
+        let isOn = granted.contains(kind)
+        let asked = isOn ? nil : askedAt[kind]
+        // Asked a while ago and still not on: likely switched on for an old copy of the app.
+        let stuck = kind.usesGuide && asked.map { now.timeIntervalSince($0) > 12 } == true
+        return HStack(spacing: 12) {
+            Image(systemName: kind.symbol)
+                .font(.system(size: 16))
+                .foregroundStyle(.secondary)
+                .frame(width: 24)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(kind.title).font(.system(size: 13, weight: .semibold))
+                (stuck ? Text("\(Text(Image(systemName: "exclamationmark.circle.fill")).foregroundStyle(.orange)) Already on? Remove Clanker with\u{00A0}−, then add it again with +.")
+                       : Text(kind.why).foregroundStyle(.secondary))
+                    .font(.system(size: 12))
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .formStyle(.grouped)
-            .scrollDisabled(true)
-            .frame(height: 366)
-            if screenWasMissing && granted.contains(.screen) {
-                HStack {
-                    Text(relaunchFailed ? "Quit and reopen the app." : "Restart to apply screen access.")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Relaunch", action: relaunch).buttonStyle(.borderedProminent)
+            Spacer(minLength: 8)
+            if isOn {
+                Label("Allowed", systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .labelStyle(AllowedLabel())
+            } else {
+                if asked != nil, !stuck { Text("Waiting…").font(.system(size: 12)).foregroundStyle(.secondary) }
+                Button(asked != nil && kind.usesGuide ? "Open again" : kind.actionTitle) {
+                    askedAt[kind] = Date()
+                    now = Date()
+                    kind.request()
                 }
-                .padding([.horizontal, .bottom], 20)
+                .buttonStyle(.setup(leads && asked == nil && kind == kinds.first { !granted.contains($0) } ? .primary : .secondary, small: true))
+                .accessibilityLabel("\(kind.actionTitle) for \(kind.title)")
             }
         }
-        .padding(.top, 38)
-        .frame(width: 456)
-        .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: granted)
+        .padding(.leading, 14)
+        .padding(.trailing, 12)
+        .padding(.vertical, 10)
+        .frame(minHeight: 60)
+        .animation(.easeOut(duration: 0.2), value: isOn)
+    }
+
+    private struct AllowedLabel: LabelStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            HStack(spacing: 5) {
+                configuration.title.foregroundStyle(.secondary)
+                configuration.icon.font(.system(size: 16)).foregroundStyle(.green)
+            }
+        }
+    }
+}
+
+struct PermissionsView: View {
+    let close: () -> Void
+    @State private var screenWasMissing = !PermissionKind.screen.isGranted
+    @State private var granted = PermissionKind.allCases.filter(\.isGranted)
+    @State private var relaunchFailed = false
+    private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        SetupSheet(title: "Permissions", subtitle: status) {
+            section("Desktop") { PermissionRows(kinds: [.screen, .accessibility], leads: true) }
+            section("Voice (optional)") { PermissionRows(kinds: [.microphone, .speech]) }
+        } actions: {
+            if needsRelaunch {
+                Button("Later", action: close).buttonStyle(.setup(.secondary))
+                Button("Relaunch") { relaunchApp { relaunchFailed = true } }
+                    .buttonStyle(.setup(.primary)).keyboardShortcut(.defaultAction)
+            } else {
+                Button("Done", action: close)
+                    .buttonStyle(.setup(granted.contains(.screen) && granted.contains(.accessibility) ? .primary : .secondary))
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .onExitCommand(perform: close)
         .onReceive(timer) { _ in
-            guard !preview else { return }
-            let current = Set(PermissionKind.allCases.filter(\.isGranted))
+            let current = PermissionKind.allCases.filter(\.isGranted)
             if current != granted { granted = current }
-            if let requested, current.contains(requested) { self.requested = nil }
         }
         .onDisappear { PermissionGuide.shared.dismiss() }
     }
 
+    private var needsRelaunch: Bool { screenWasMissing && granted.contains(.screen) }
+
     private var status: String {
-        if granted.count == PermissionKind.allCases.count { return "All permissions granted" }
-        if requested?.usesGuide == true { return "Drag the app into Settings if it’s missing." }
-        return "Choose what Clanker can access."
+        if relaunchFailed { return "Couldn’t reopen the app. Quit it and open it again." }
+        if needsRelaunch { return "Relaunch Clanker so it can see your screen." }
+        if granted.count == PermissionKind.allCases.count { return "Everything is allowed." }
+        return "Choose what Clanker can use."
     }
 
-    private func row(_ kind: PermissionKind) -> some View {
-        LabeledContent {
-            if granted.contains(kind) {
-                Label("Allowed", systemImage: "checkmark.circle.fill")
-                    .labelStyle(.titleAndIcon)
-                    .foregroundStyle(.secondary)
-            } else {
-                Button(preview ? (kind.usesGuide ? "Open Settings" : "Allow") : kind.actionTitle) {
-                    requested = kind
-                    kind.request()
-                }
-                .accessibilityLabel("\(kind.actionTitle) for \(kind.title)")
-            }
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: kind.symbol)
-                    .font(.title3)
-                    .frame(width: 24)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(kind.title).fontWeight(.medium)
-                    Text(kind.why).font(.subheadline).foregroundStyle(.secondary)
-                }
-            }
-            .padding(.vertical, 3)
-        }
-    }
-
-    private func relaunch() {
-        let config = NSWorkspace.OpenConfiguration()
-        config.createsNewApplicationInstance = true
-        config.arguments = Array(CommandLine.arguments.dropFirst())
-        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { app, error in
-            DispatchQueue.main.async {
-                if app != nil && error == nil { NSApp.terminate(nil) }
-                else { relaunchFailed = true }
-            }
+    private func section(_ title: String, @ViewBuilder rows: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary).padding(.leading, 4)
+            SetupGroup(content: rows)
         }
     }
 }

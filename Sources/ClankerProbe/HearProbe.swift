@@ -7,6 +7,14 @@ import Foundation
 enum HearProbe {
     static func run(args: [String]) async -> Int32 {
         guard let i = args.firstIndex(of: "--hear"), let key = AppLaunch.resolveAPIKey(args) else { print("Needs an OpenAI key"); return 1 }
+        if let j = args.firstIndex(of: "--rewrite") {
+            for said in args[(j + 1)...] {
+                let start = LiveClock.monotonicNanoseconds()
+                let plainer = await PillSummarizer().rewriteSpeech(said, apiKey: key)
+                print("\(Int(LiveClock.elapsedMilliseconds(since: start))) ms | \(said)\n       -> \(plainer ?? "nothing")")
+            }
+            return 0
+        }
         for path in args[(i + 1)...].prefix(while: { !$0.hasPrefix("--") }) {
             guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)), let mark = data.range(of: Data("data".utf8)) else { print("Can't read \(path)"); return 1 }
             let samples = data[(mark.upperBound + 4)...].withUnsafeBytes { raw in

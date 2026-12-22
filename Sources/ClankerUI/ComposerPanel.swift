@@ -128,7 +128,7 @@ public final class ComposerPanelController: NSObject {
     private var onboarding: OnboardingWindowController?
     private var onboardingObserver: NSObjectProtocol?
     private var apiKeyObserver: NSObjectProtocol?
-    private var apiKeyWindow: OnboardingWindowController?
+    private var keyWindow: KeyWindowController?
     private var recordingObserver: NSObjectProtocol?
     private var hoverTimer: Timer?
     private var closeOrderOutToken = 0
@@ -164,24 +164,23 @@ public final class ComposerPanelController: NSObject {
     public func hide() { fold(to: nil, stopSession: false) }
 
     private func syncOnboardingVisible() {
-        flight.onboardingVisible = onboarding != nil || apiKeyWindow != nil
+        flight.onboardingVisible = onboarding != nil || keyWindow != nil
     }
 
-    /// Just the API key step, from "API Key…" in the composer's menu.
+    /// The model and key on their own, from Settings, the composer's menu, or a key that was turned down.
     public func showAPIKey() {
         if let onboarding {
             onboarding.show()
             return
         }
-        if apiKeyWindow == nil {
-            apiKeyWindow = OnboardingWindowController(controller: controller, shortcut: shortcut, startAt: .apiKey,
-                                                      singleStep: true) { [weak self] in
-                self?.apiKeyWindow = nil
+        if keyWindow == nil {
+            keyWindow = KeyWindowController(controller: controller) { [weak self] in
+                self?.keyWindow = nil
                 self?.syncOnboardingVisible()
             }
         }
         syncOnboardingVisible()
-        apiKeyWindow?.show()
+        keyWindow?.show()
     }
 
     /// First-run setup (and "Set Up Again…" from the context menu). Finishing tucks the composer into the Dock.

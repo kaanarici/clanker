@@ -19,7 +19,7 @@ Tests must not use the network, move the real pointer, type, or capture the scre
 
 ## Where to make a change
 
-* **Provider setup** lives in `APIKeyStep`, `APIKeyValidator` and `ProviderSetup`. Discovery lists models. Only a successful check of the current selection should change the active model.
+* **Provider setup** lives in `KeySetup` (the choices and checks), `APIKeyStep` (the rows and the key window), `APIKeyValidator` and `ProviderSetup`. Discovery lists models. Only a successful check of the current selection should change the active model.
 * **Model requests** go through `LiveModelAdapter`. The default OpenAI adapter uses a persistent socket. For HTTP providers, `HTTPConversation` owns screenshot retention, `HTTPRequestBody` encodes each provider’s messages, and `HTTPStreamTransport` handles delivery.
 * **Actions** pass through `LiveSessionCoordinator`. Previews can change an overlay. Only a validated proposal can go to a driver. When adding an action, test Guide only, interrupted approvals, a changed target and a follow-up on a fresh observation.
 * **Presentation** lives in `ClankerUI`. Keep network state and action decisions out of SwiftUI views.

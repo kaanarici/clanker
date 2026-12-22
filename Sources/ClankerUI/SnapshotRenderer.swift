@@ -171,8 +171,9 @@ public enum LiveDesignShots {
         var urls = try await generateComposerShots(in: dir)
         urls += try await generateLabelShots(in: dir)
         urls += try await generateCursorShots(in: dir)
-        KeySource.load = { nil }
-        defer { KeySource.load = { APIKeyStore.load() } }
+        KeySource.load = { _ in nil }
+        defer { KeySource.load = { APIKeyStore.load(for: $0) } }
+        urls += try await generateOnboardingShots(in: dir)
         urls += try await generateSetupShots(in: dir)
         urls += try await generateChromeShots(in: dir)
         urls += try await generatePillStates(in: dir)
