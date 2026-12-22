@@ -371,6 +371,15 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertEqual(overlayCalls[0].text, "Safari")
         XCTAssertEqual(overlayCalls[1].pid, 769)
         XCTAssertEqual(overlayCalls[1].chord, "return")
+
+        // In one script: Return opens the app, and what was meant for it waits until it can be seen.
+        overlayCalls = []
+        adapter.playReply("r", [("s_open", "act", ["script": "type Notes\nkey down\nkey return\ntype hello"])])
+        let answered = await waitUntil(3) { self.outputItem(self.socket!, "s_open") != nil }
+        XCTAssertTrue(answered)
+        XCTAssertEqual(overlayCalls.map { $0.text ?? $0.chord }, ["Notes", "down", "return"])
+        XCTAssertTrue(outputItem(socket!, "s_open")?.text.contains("skipped") == true)
+        XCTAssertEqual(acts(d).count, driverActsAfterCmdSpace)
         assertCleanLabels()
         await ctrl.stopLiveSession()
     }
@@ -1417,6 +1426,25 @@ final class LiveBehaviorTests: XCTestCase {
             } else {
                 XCTAssertEqual(acts(d).map(\.action), ["click", "click", "type_text"], "a change elsewhere doesn't stop it")
             }
+            await ctrl.stopLiveSession()
+        }
+    }
+
+    /// Return on a form whose field stayed empty would send it like that.
+    @MainActor
+    func testNothingFollowsTextThatIsNotInTheField() async throws {
+        for (effect, goesOn) in [("suspected_noop", false), ("unverifiable", true)] {
+            let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([]))) { _, n in
+                n == 2 ? ["effect": effect, "reason": "the field did not change"] : nil
+            }
+            adapter.playReply("r", [("s1", "act", ["script": "fill 360 225 Ada\nkey return"])])
+            let answered = await waitUntil(4) { self.outputItem(ws, "s1") != nil }
+            XCTAssertTrue(answered)
+            XCTAssertEqual(acts(d).map(\.action), ["click", "type_text"] + (goesOn ? ["press_key"] : []), effect)
+            let out = try XCTUnwrap(outputItem(ws, "s1"))
+            XCTAssertTrue(out.image)
+            XCTAssertEqual(out.text.contains("the field did not change"), !goesOn, out.text)
+            XCTAssertEqual(out.text.contains("skipped"), !goesOn, out.text)
             await ctrl.stopLiveSession()
         }
     }
