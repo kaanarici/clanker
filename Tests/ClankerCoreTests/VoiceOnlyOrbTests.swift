@@ -1,4 +1,5 @@
 import AppKit
+import MetalKit
 import XCTest
 import ClankerCore
 @testable import ClankerUI
@@ -134,5 +135,56 @@ final class VoiceOnlyOrbTests: XCTestCase {
                 XCTAssertEqual(host.fittingSize.width, ComposerPanelController.panelSize.width)
             }
         }
+    }
+
+    /// The colour inside the glass orb visibly flows, a voice stirs it more, no frame jumps, and its edge stays clear
+    /// for the glass. Drawn offscreen by the real shader.
+    func testTheOrbsColourKeepsFlowing() throws {
+        guard let (device, pipeline) = OrbRenderer.shared, let queue = device.makeCommandQueue() else { throw XCTSkip("no GPU here") }
+        let n = 32
+        let about = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: n, height: n, mipmapped: false)
+        about.usage = [.renderTarget]
+        about.storageMode = .shared
+        let texture = try XCTUnwrap(device.makeTexture(descriptor: about))
+        func frame(_ phase: Float, _ speech: Float) throws -> [UInt8] {
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = texture
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].storeAction = .store
+            let buffer = try XCTUnwrap(queue.makeCommandBuffer())
+            let encoder = try XCTUnwrap(buffer.makeRenderCommandEncoder(descriptor: pass))
+            var u = SIMD4<Float>(phase, speech, 1, 1)
+            encoder.setRenderPipelineState(pipeline)
+            encoder.setFragmentBytes(&u, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            encoder.endEncoding()
+            buffer.commit()
+            buffer.waitUntilCompleted()
+            var bytes = [UInt8](repeating: 0, count: n * n * 4)
+            texture.getBytes(&bytes, bytesPerRow: n * 4, from: MTLRegionMake2D(0, 0, n, n), mipmapLevel: 0)
+            return bytes
+        }
+        func apart(_ a: [UInt8], _ b: [UInt8]) -> Double { zip(a, b).reduce(0) { $0 + abs(Double($1.0) - Double($1.1)) } / Double(a.count) }
+        /// Mean change over each of eight seconds, and the largest between two frames at 60 Hz.
+        func motion(_ level: Float) throws -> (second: Double, frame: Double) {
+            var speech = level, phase: Float = 0, seconds: [Double] = [], step = 0.0
+            var last = try frame(phase, speech), mark = last
+            for i in 1...480 {
+                (speech, phase) = OrbRenderer.step(speech: speech, phase: phase, level: level == 0 ? 0 : 0.12 + 0.88 * level, dt: 1 / 60, still: false)
+                // Two neighbouring frames, six times a second.
+                guard i % 10 < 2 else { continue }
+                let now = try frame(phase, speech)
+                if i % 10 == 1 { step = max(step, apart(last, now)) }
+                last = now
+                if i % 60 == 0 { seconds.append(apart(mark, now)); mark = now }
+            }
+            return (seconds.reduce(0, +) / Double(seconds.count), step)
+        }
+        let rest = try motion(0), talking = try motion(0.7)
+        XCTAssertGreaterThan(rest.second, 2, "alive at rest")
+        XCTAssertGreaterThan(talking.second, rest.second * 1.5, "and stirred by a voice")
+        XCTAssertLessThan(max(rest.frame, talking.frame), 1, "always a glide, never a jump")
+        let still = try frame(1, 0), edge = (n / 2 * n + 2) * 4 + 3
+        XCTAssertLessThan(still[edge], 70, "the rim is left to the glass")
     }
 }

@@ -13,6 +13,9 @@ struct MetalOrbView: NSViewRepresentable {
     /// Only the colour, thinning out towards the edge, for an orb whose body is system glass.
     var colourOnly = false
 
+    /// The glass orb's colour is always flowing, so it never drops to a rate where that would stutter.
+    private var framesPerSecond: Int { isListening || voiceLevel > 0.12 ? 60 : colourOnly ? 30 : 15 }
+
     func makeCoordinator() -> OrbRenderer? { OrbRenderer.make() }
 
     func makeNSView(context: Context) -> MTKView {
@@ -20,7 +23,7 @@ struct MetalOrbView: NSViewRepresentable {
         view.colorPixelFormat = .bgra8Unorm
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         view.layer?.isOpaque = false
-        view.preferredFramesPerSecond = isListening ? 60 : 15
+        view.preferredFramesPerSecond = framesPerSecond
         view.isPaused = !isVisible || reduceMotion
         view.enableSetNeedsDisplay = false
         view.delegate = context.coordinator
@@ -32,10 +35,7 @@ struct MetalOrbView: NSViewRepresentable {
         context.coordinator?.colourOnly = colourOnly
         context.coordinator?.listenTarget = isListening ? 1 : 0
         context.coordinator?.reduceMotion = reduceMotion
-        let targetFPS = (isListening || voiceLevel > 0.12) ? 60 : 15
-        if view.preferredFramesPerSecond != targetFPS {
-            view.preferredFramesPerSecond = targetFPS
-        }
+        if view.preferredFramesPerSecond != framesPerSecond { view.preferredFramesPerSecond = framesPerSecond }
         let shouldPause = !isVisible || reduceMotion
         if view.isPaused != shouldPause {
             view.isPaused = shouldPause
@@ -160,6 +160,43 @@ final class OrbRenderer: NSObject, MTKViewDelegate {
         float cover = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, ro);
         if (cover <= 0.0) return half4(0);
 
+        float3 deepBlue = mix(float3(0.10, 0.24, 0.70), float3(0.04, 0.28, 0.92), listen);
+        float3 midBlue  = mix(float3(0.30, 0.52, 0.95), float3(0.20, 0.60, 1.00), listen);
+        float3 iceBlue  = mix(float3(0.78, 0.88, 1.00), float3(0.70, 0.92, 1.00), listen);
+
+        if (u.w > 0.5) {
+            // Coloured light held in clear glass, always on the move: the whole gradient sways, three pools wander
+            // through it, and the folds between them keep turning over. A voice stirs it faster (the phase) and
+            // sends the pools further out. Gone before the rim, so the glass's own edge keeps the wallpaper's colour.
+            float t = phase * 2.0;
+            float2 q = po;
+            q += (0.17 + 0.05 * speech) * float2(sin(2.3 * po.y + 1.1 * t), cos(2.0 * po.x - 0.9 * t));
+            q += 0.08 * float2(sin(3.9 * q.y - 1.6 * t + 1.3), cos(3.5 * q.x + 1.3 * t));
+            float tilt = 0.60 * sin(0.47 * t) + 0.28 * sin(0.83 * t + 1.0);
+            float2 down = float2(sin(tilt), cos(tilt));
+            float reach = 0.36 + 0.12 * speech;
+            float2 light = q - (float2(-0.10, -0.18) + reach * float2(cos(0.90 * t), 0.85 * sin(1.13 * t)));
+            float2 deep  = q - (float2(0.06, 0.20) + reach * float2(cos(0.71 * t + 2.6), sin(0.97 * t + 0.8)));
+            float2 aqua  = q - (float2(0.0, 0.12) + (reach + 0.10) * float2(sin(0.61 * t + 4.0), cos(0.79 * t + 2.1)));
+
+            float sink = smoothstep(-0.80, 0.75, dot(q, down));
+            float3 c = mix(mix(iceBlue, midBlue, 0.30), mix(midBlue, deepBlue, 0.68), sink);
+            c = mix(c, deepBlue, 0.80 * exp(-dot(deep, deep) * 5.0));
+            c = mix(c, float3(0.30, 0.86, 0.98), 0.62 * exp(-dot(aqua, aqua) * 6.5));
+            c = mix(c, iceBlue, (0.72 + 0.20 * speech) * exp(-dot(light, light) * (7.0 - 2.0 * speech)));
+            // Light gathers low in the ball and swings with the gradient.
+            float glow = exp(-pow((ro - 0.72) / 0.17, 2.0)) * smoothstep(0.1, 0.85, dot(po, down));
+            c += glow * (0.50 + 0.40 * speech) * float3(0.30, 0.75, 0.85);
+            float fill = 1.0 - smoothstep(0.80, 1.0, ro);
+            float frosted = exp(-pow((ro - 0.91) / 0.06, 2.0));
+            c = mix(c, float3(1.0), 0.45 * frosted);
+            float al = saturate(fill * 0.90 + 0.16 * frosted);
+            // The room's softbox stays where the room is, up and to the left: the colour moves under it.
+            float2 box = po - float2(-0.36, -0.52);
+            c = mix(c, float3(1.0), 0.55 * exp(-dot(box, box) / 0.055));
+            return half4(half3(saturate(c) * al * cover), half(al * cover));
+        }
+
         // The frosted blue core is a ball of its own floating just inside the clear glass. The shell
         // squeezes what's behind its edge a little, so the core's light bends near the rim.
         float2 p = po / rc;
@@ -194,33 +231,11 @@ final class OrbRenderer: NSObject, MTKViewDelegate {
         float thickness = tExit * 0.5;                         // 0 at the rim, ~1 through the middle
 
         // The colour lives inside: a glowing marble core floating in clear glass.
-        float3 deepBlue = mix(float3(0.10, 0.24, 0.70), float3(0.04, 0.28, 0.92), listen);
-        float3 midBlue  = mix(float3(0.30, 0.52, 0.95), float3(0.20, 0.60, 1.00), listen);
-        float3 iceBlue  = mix(float3(0.78, 0.88, 1.00), float3(0.70, 0.92, 1.00), listen);
         float3 body = mix(deepBlue, midBlue, saturate(0.2 + 1.4 * coreAcc));
         body = mix(body, iceBlue, saturate(lightAcc * (1.8 + 0.8 * speech)));
         body = mix(body, deepBlue * 0.75, saturate(deepAcc * 1.2));
         float density = saturate(1.5 * coreAcc + 1.1 * lightAcc + 0.9 * deepAcc) * saturate(thickness * 1.6);
         float volA = 0.30 + 0.62 * density;
-
-        if (u.w > 0.5) {
-            // Light held in clear glass: pale at the top, deep below, gone before the rim, so the glass's own
-            // edge keeps the wallpaper's colour. The last of it frosts white where it meets the glass.
-            float sink = smoothstep(-0.8, 0.75, po.y);
-            float3 c = mix(mix(iceBlue, midBlue, 0.30), mix(midBlue, deepBlue, 0.62), sink);
-            c = mix(c, iceBlue, saturate(lightAcc * (1.6 + 1.0 * speech)));
-            c = mix(c, deepBlue, saturate(deepAcc * 0.9));
-            float glow = exp(-pow((ro - 0.72) / 0.17, 2.0)) * smoothstep(0.1, 0.85, po.y);
-            c += glow * (0.55 + 0.35 * speech) * float3(0.30, 0.75, 0.85);
-            float fill = 1.0 - smoothstep(0.80, 1.0, ro);
-            float frosted = exp(-pow((ro - 0.91) / 0.06, 2.0));
-            c = mix(c, float3(1.0), 0.45 * frosted);
-            float al = saturate(fill * (0.80 + 0.14 * density) + 0.16 * frosted);
-            // The room's softbox on the ball, up and to the left, much softer than on hard glass.
-            float sheen = exp(-dot(po - float2(-0.36, -0.52), po - float2(-0.36, -0.52)) / 0.055) * 0.55;
-            c = mix(c, float3(1.0), sheen);
-            return half4(half3(saturate(c) * al * cover), half(al * cover));
-        }
 
         // Frosted core surface: a faint milky veil, brighter toward the top where the light scatters in.
         float3 R = reflect(I, N);
