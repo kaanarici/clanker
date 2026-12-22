@@ -29,21 +29,39 @@ final class PillWindowTests: XCTestCase {
         while !done(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
     }
 
-    /// Below the pill there is nothing to press or drag: clicks go to the app underneath, however often it
-    /// has been to the Dock and back.
-    func testOnlyThePillCatchesClicks() throws {
-        let composer = rehearsedComposer()
+    /// What is drawn takes clicks, all of it, and nothing else does: not the empty space under it, which goes to
+    /// the app underneath, however often it has been to the Dock and back, typed or with the mic.
+    func testOnlyWhatIsDrawnTakesClicks() throws {
+        let c = LiveCompanionController(deltaIntervalMS: 0), composer = rehearsedComposer(c)
+        func at(_ dx: CGFloat, _ down: CGFloat) throws -> (own: Bool, server: Bool?) {
+            let panel = try XCTUnwrap(composer.panel), p = CGPoint(x: panel.frame.midX + dx, y: panel.frame.maxY - down)
+            ComposerPanelController.rehearsal?.pointer = p
+            composer.catchPointer()
+            let own = !panel.ignoresMouseEvents
+            // The window server hears a few milliseconds later.
+            run(upTo: 0.5) { PillCheck.serverGives(panel, clickAt: p) == own }
+            return (own, PillCheck.serverGives(panel, clickAt: p))
+        }
+        func check(_ spots: [(CGFloat, CGFloat, Bool)], _ when: String) throws {
+            for (dx, down, takes) in spots {
+                let got = try at(dx, down)
+                XCTAssertEqual(got.own, takes, "\(when), \(dx) across, \(down) down")
+                if let server = got.server { XCTAssertEqual(server, takes, "\(when), \(dx) across, \(down) down, in the window server") }
+            }
+        }
+        let below: [(CGFloat, CGFloat, Bool)] = [(0, 100, false), (0, 300, false), (-140, 580, false), (300, 41, false)]
         for trip in 1...2 {
             composer.show()
-            run { composer.flight.progress == 1 }
-            let panel = try XCTUnwrap(composer.panel)
-            var rows: [Substring] = []
-            run { rows = PillCheck.map(panel).split(separator: "\n"); return rows.prefix(4).joined().contains("#") }
-            guard rows.count > 20 else { throw XCTSkip("no window server here") }
-            XCTAssertTrue(rows.prefix(4).joined().contains("#"), "the pill itself takes clicks, trip \(trip)")
-            XCTAssertFalse(rows.dropFirst(4).joined().contains("#"), "the empty space under it doesn't, trip \(trip)")
+            run { composer.flight.progress == 1 && composer.flight.parts.values.contains { $0.width > 280 } }
+            try check([(-140, 41, true), (0, 41, true), (125, 41, true)] + below, "typed, trip \(trip)")
+            c.voiceState = .listening
+            c.isCompactVoiceMode = true
+            run { composer.flight.parts.count >= 2 && composer.flight.parts.values.allSatisfy { $0.width < 150 } }
+            try check([(0, 41, true), (0, 71, true), (-140, 41, false), (125, 41, false)] + below, "listening, trip \(trip)")
+            c.voiceState = .off
+            c.isCompactVoiceMode = false
             composer.hide()
-            run { !panel.isVisible }
+            run { composer.panel?.isVisible == false }
         }
     }
 

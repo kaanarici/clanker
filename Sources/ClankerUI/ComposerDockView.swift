@@ -195,6 +195,7 @@ public struct ComposerDockView: View {
                     default: controller.perform(action)
                     }
                 }, dismiss: { dismissedIssue = issue })
+                    .takesPointer(in: flight)
                     .transition(.opacity)
             }
 
@@ -206,6 +207,7 @@ public struct ComposerDockView: View {
                     onCancel: { controller.denyPendingReview(expected: review) },
                     onScroll: { controller.notePendingReviewScrolled(expected: review) }
                 )
+                .takesPointer(in: flight)
                 .id(review.id)
                 .padding(.top, 8)
                 .transition(.opacity)
@@ -440,6 +442,7 @@ public struct ComposerDockView: View {
             // Text never shows outside the glass, even while the glass is still catching up.
             .clipShape(composerShape)
             .liveGlass(composerShape, interactive: true, id: "composer", in: glassNS)
+            .takesPointer(in: flight)
             .opacity(glassShown)
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { if !editing { barHeight = $0 } }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { flight.contentWidth = $0 }
@@ -447,7 +450,7 @@ public struct ComposerDockView: View {
             .overlay { shellHalo.allowsHitTesting(false) }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Composer")
-            .hoverClose(enabled: onClose != nil && !helperTagOpen, hovering: flight.hovering) { onClose?() }
+            .hoverClose(enabled: onClose != nil && !helperTagOpen, in: flight) { onClose?() }
     }
 
     /// A hovered helper's tag lifts over the glass's top edge; the panel's × steps aside for it.
@@ -592,6 +595,7 @@ public struct ComposerDockView: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { expand() }
             .liveGlass(Circle(), interactive: true, id: "orb", in: glassNS)
+            .takesPointer(in: flight, showsOrb)
     }
 
     private var composerContents: some View {
@@ -779,6 +783,7 @@ public struct ComposerDockView: View {
             .frame(height: 30)
             .clipShape(Capsule())
             .liveGlass(Capsule(), id: "status", in: glassNS)
+            .takesPointer(in: flight)
             .transition(.scale(scale: 0.6, anchor: .top).combined(with: .opacity))
     }
 
@@ -816,19 +821,21 @@ public struct ComposerDockView: View {
         .modifier(Emerge(scale: 1, blur: 5 * (1 - wordsShown), offsetY: 0, anchor: .center, opacity: Double(wordsShown)))
         .clipShape(shape)
         .liveGlass(shape, interactive: true, id: "pill", in: glassNS)
+        .takesPointer(in: flight)
         .opacity(glassShown)
         // Beside the pill, not in it: nothing inside moves when it appears, and it is a pill's width from the ×.
         .overlay(alignment: .trailing) {
             if let mic = shownMic {
                 PillMicButton(mic: mic, fontSize: m.font, side: m.height) { controller.toggleMicMute() }
                     .liveGlass(Circle(), interactive: true)
+                    .takesPointer(in: flight)
                     .offset(x: m.height + 5)
                     .transition(still ? .opacity : .modifier(active: Emerge(scale: 0.5, blur: 3, offsetY: 0, anchor: .center, offsetX: -m.height * 0.7),
                                                              identity: .identity))
             }
         }
         .animation(still ? .easeOut(duration: 0.15) : .spring(response: 0.3, dampingFraction: 0.86), value: shownMic != nil)
-        .hoverClose(enabled: onClose != nil && !helperTagOpen, hovering: flight.hovering) { onClose?() }
+        .hoverClose(enabled: onClose != nil && !helperTagOpen, in: flight) { onClose?() }
     }
 }
 
@@ -837,6 +844,7 @@ public struct ComposerDockView: View {
 /// sits opposite Stop so it can't take Stop's tap.
 private struct HoverClose: ViewModifier {
     let enabled: Bool
+    let flight: ComposerFlight
     let hovering: Bool
     let action: () -> Void
 
@@ -853,6 +861,7 @@ private struct HoverClose: ViewModifier {
                     }
                     .buttonStyle(.plain)
                     .liveGlass(Circle(), interactive: true)
+                    .takesPointer(in: flight)
                     .help("Close")
                     .accessibilityLabel("Close composer")
                     .offset(x: -9, y: -9)
@@ -864,7 +873,7 @@ private struct HoverClose: ViewModifier {
 }
 
 private extension View {
-    func hoverClose(enabled: Bool, hovering: Bool, action: @escaping () -> Void) -> some View {
-        modifier(HoverClose(enabled: enabled, hovering: hovering, action: action))
+    func hoverClose(enabled: Bool, in flight: ComposerFlight, action: @escaping () -> Void) -> some View {
+        modifier(HoverClose(enabled: enabled, flight: flight, hovering: flight.hovering, action: action))
     }
 }

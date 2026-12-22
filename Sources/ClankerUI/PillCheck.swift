@@ -40,10 +40,10 @@ public enum PillCheck {
                 p.arguments = ["\(getpid())", "3", "-file", dir.appendingPathComponent("profile.txt").path]; try p.run()
             }
             let c0 = cpu(); try await wait(4000); print(name, "processor", String(format: "%.1f%%", (cpu() - c0) / 4 * 100)) }
-        func caught() -> Int { composer.panel.map { map($0).filter { $0 == "#" }.count } ?? -1 }
+        func caught() -> Int { map(composer).filter { $0 == "#" }.count }
         let tile = ComposerPanelController.rehearsal!.tile
         timed("first open") { composer.show() }
-        try await wait(1500); try shot("1_opened"); print("typed\n" + (composer.panel.map(map) ?? ""))
+        try await wait(1500); try shot("1_opened"); print("typed\n" + map(composer))
         try await load("typed, idle,")
         if let f = composer.panel?.frame { ComposerPanelController.rehearsal?.pointer = CGPoint(x: f.midX + 125, y: f.maxY - 41) }
         try await wait(500); try shot("1b_hovering")
@@ -59,8 +59,8 @@ public enum PillCheck {
         try await wait(900); try shot("6_landed"); voice(false)
         try await load("in the Dock,")
         timed("open again") { composer.show() }
-        for ms in [400, 400, 400, 800, 1500] { try await wait(ms); print("typed again catches", caught(), "of 1080, progress", composer.flight.progress) }
-        composer.panel.map { print(map($0).split(separator: "\n").prefix(4).joined(separator: "\n")) }
+        try await wait(1200); print("typed again catches", caught(), "of 1080")
+        print(map(composer).split(separator: "\n").prefix(4).joined(separator: "\n"))
         try shot("6b_open_again")
         // A graphics fault: nothing the orb draws arrives, and its picture is gone.
         OrbRenderer.broken = true
@@ -69,16 +69,25 @@ public enum PillCheck {
         return urls
     }
 
-    /// Where a click would land on the window: # on it, . through it. 20 points a cell.
-    static func map(_ panel: NSWindow) -> String {
-        let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-        let ids = all.compactMap { $0[kCGWindowNumber as String] as? Int }
-        guard let at = ids.firstIndex(of: panel.windowNumber) else { return "not on screen" }
-        let above = at > 0 ? ids[at - 1] : 0
-        return stride(from: panel.frame.maxY - 5, to: panel.frame.minY, by: -20).map { y in
+    /// Walks the pointer over the window: # where it would take a click, . where the click goes through.
+    /// 20 points a cell.
+    static func map(_ composer: ComposerPanelController) -> String {
+        guard let panel = composer.panel, let was = ComposerPanelController.rehearsal?.pointer else { return "" }
+        defer { ComposerPanelController.rehearsal?.pointer = was; composer.catchPointer() }
+        return stride(from: panel.frame.maxY - 10, to: panel.frame.minY, by: -20).map { y in
             stride(from: panel.frame.minX + 10, to: panel.frame.maxX, by: 20).map { x in
-                NSWindow.windowNumber(at: CGPoint(x: x, y: y), belowWindowWithWindowNumber: above) == panel.windowNumber ? "#" : "."
+                ComposerPanelController.rehearsal?.pointer = CGPoint(x: x, y: y)
+                composer.catchPointer()
+                return panel.ignoresMouseEvents ? "." : "#"
             }.joined()
         }.joined(separator: "\n")
+    }
+
+    /// Whether the window server would give the composer a click at a point, or nil without a window server.
+    static func serverGives(_ panel: NSWindow, clickAt point: CGPoint) -> Bool? {
+        let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        let ids = all.compactMap { $0[kCGWindowNumber as String] as? Int }
+        guard let at = ids.firstIndex(of: panel.windowNumber) else { return nil }
+        return NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: at > 0 ? ids[at - 1] : 0) == panel.windowNumber
     }
 }

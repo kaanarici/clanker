@@ -11,13 +11,8 @@ public final class NonActivatingComposerPanel: NSPanel {
     public var allowKeyFocus: Bool = false
     fileprivate weak var menuAnchor: ComposerMenuView?
 
-    /// While the orb flies home, a click on it. Never `ignoresMouseEvents`: setting that even once, to false,
-    /// makes the whole 720 by 600 window catch clicks instead of only what is drawn in it.
-    var caughtInFlight: (() -> Void)?
-
     // Present from the event's own window, even in another app's full-screen Space.
     public override func sendEvent(_ event: NSEvent) {
-        if event.type == .leftMouseDown, let caughtInFlight { return caughtInFlight() }
         if event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)),
            let anchor = menuAnchor, anchor.window === self,
            anchor.containsMenuPoint(event.locationInWindow), let menu = anchor.makeMenu?() {
@@ -97,7 +92,30 @@ public final class ComposerFlight: ObservableObject {
     /// The panel is open (not folding away). With `progress` it decides whether the composer may show a
     /// review card; true for static captures, which have no panel.
     @Published public var isOpen = true
+    /// Where each thing drawn in the window is, from its top left. Only these take the pointer.
+    var parts: [UUID: CGRect] = [:]
     public init() {}
+
+    func catches(_ point: CGPoint) -> Bool {
+        hoveredHelperID != nil || parts.values.contains { $0.insetBy(dx: -3, dy: -3).contains(point) }
+    }
+}
+
+/// A piece of the composer that takes clicks while it is on screen.
+private struct TakesPointer: ViewModifier {
+    let flight: ComposerFlight
+    let on: Bool
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGRect?.self) { [on] in on ? $0.frame(in: .global) : nil } action: { flight.parts[id] = $0 }
+            .onDisappear { flight.parts[id] = nil }
+    }
+}
+
+extension View {
+    func takesPointer(in flight: ComposerFlight, _ on: Bool = true) -> some View { modifier(TakesPointer(flight: flight, on: on)) }
 }
 
 /// Owns the composer panel and its flight between the Dock tile and the top of the screen:
@@ -112,7 +130,7 @@ public final class ComposerPanelController: NSObject {
     public var onOpenPracticeStudio: (() -> Void)?
 
     /// Room for the orb, the composer opened up into the expanded editor, and a banner under it. Empty
-    /// space is transparent and lets clicks through.
+    /// space is transparent and lets clicks through (`catchPointer`).
     nonisolated static let panelSize = CGSize(width: 720, height: 600)
     private let size = ComposerPanelController.panelSize
     /// Distance from the panel top to the orb's centre (dock view top padding + half the orb): the
@@ -149,6 +167,7 @@ public final class ComposerPanelController: NSObject {
     private var keyWindow: KeyWindowController?
     private var recordingObserver: NSObjectProtocol?
     private var hoverTimer: Timer?
+    private var pointerMonitors: [Any] = []
     private var closeOrderOutToken = 0
     private var dragging = false
     private var dragStartProgress: CGFloat = 0
@@ -243,12 +262,14 @@ public final class ComposerPanelController: NSObject {
         guard on != (hoverTimer != nil) else { return }
         hoverTimer?.invalidate()
         hoverTimer = nil
+        pointerMonitors.forEach(NSEvent.removeMonitor)
+        pointerMonitors = []
         flight.hovering = false
         guard on else { return }
         let timer = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let panel = self.panel, panel.isVisible else { return }
-                let mouse = Self.rehearsal?.pointer ?? NSEvent.mouseLocation
+                let mouse = self.pointer
                 // Not on the way to or from the Dock, or its × would ride along beside the orb.
                 let over = self.isOpen && self.flight.progress > 0.9 && Self.hoverZone(panelFrame: panel.frame).contains(mouse)
                 if self.flight.hovering != over { self.flight.hovering = over }
@@ -268,12 +289,34 @@ public final class ComposerPanelController: NSObject {
                 if self.flight.hoveredHelperID != helperHover {
                     self.flight.hoveredHelperID = helperHover
                 }
+                self.catchPointer()
                 self.updateOrbHome(panel)
                 if !self.flying { DockIcon.set(self.dockState) }
             }
         }
         timer.tolerance = 0.02
         hoverTimer = timer
+        // Every move, so the window is ready before a click can follow.
+        let moves: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseUp, .rightMouseUp]
+        if let far = NSEvent.addGlobalMonitorForEvents(matching: moves, handler: { [weak self] _ in MainActor.assumeIsolated { self?.catchPointer() } }) {
+            pointerMonitors.append(far)
+        }
+        if let near = NSEvent.addLocalMonitorForEvents(matching: moves, handler: { [weak self] event in
+            MainActor.assumeIsolated { self?.catchPointer() }
+            return event
+        }) { pointerMonitors.append(near) }
+    }
+
+    private var pointer: CGPoint { Self.rehearsal?.pointer ?? NSEvent.mouseLocation }
+
+    /// The window is far bigger than what is drawn in it, and macOS doesn't reliably know which part that is
+    /// while the glass changes shape: it left the whole window, or only the middle of the bar, taking clicks.
+    /// So it takes the pointer only while the pointer is on something drawn. A press in progress is left alone.
+    func catchPointer() {
+        guard let panel, NSEvent.pressedMouseButtons == 0 || Self.rehearsal != nil else { return }
+        let f = panel.frame, at = CGPoint(x: pointer.x - f.minX, y: f.maxY - pointer.y)
+        let ignores = !(isOpen && flight.progress > 0.9 && flight.catches(at))
+        if panel.ignoresMouseEvents != ignores { panel.ignoresMouseEvents = ignores }
     }
 
     private func makePanel() {
@@ -309,6 +352,7 @@ public final class ComposerPanelController: NSObject {
         // Float one level above the .statusBar overlay so Frost Spotlight never blurs the orb or Stop button.
         p.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
         p.isMovableByWindowBackground = true
+        p.ignoresMouseEvents = true   // until the pointer is on something drawn: `catchPointer`
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         p.sharingType = RecordingVisibility.sharingType
         p.allowKeyFocus = true
@@ -382,7 +426,6 @@ public final class ComposerPanelController: NSObject {
         }
         isOpen = true
         panel.allowKeyFocus = true
-        panel.caughtInFlight = nil
         if !leaving { animate(to: 1) }
     }
 
@@ -534,8 +577,8 @@ public final class ComposerPanelController: NSObject {
             Self.parkCursor(controller)
         }
         panel.allowKeyFocus = false
-        // Clicking the landing orb is clicking the tile it lands in.
-        panel.caughtInFlight = { [weak self] in self?.open(from: NSEvent.mouseLocation) }
+        // A click meant for the Dock goes to the Dock, not to the orb landing in it.
+        catchPointer()
         // Crisp landing straight into the Dock dimple without a slow crawl at the end.
         animate(to: 0)
     }
@@ -795,7 +838,6 @@ public final class ComposerPanelController: NSObject {
                 isOpen = true
                 CursorHome.shared.orbVisible = true
                 panel?.allowKeyFocus = true
-                panel?.caughtInFlight = nil
                 animate(to: 1)
             } else {
                 hide()
