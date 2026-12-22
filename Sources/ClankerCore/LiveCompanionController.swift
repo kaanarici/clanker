@@ -167,6 +167,7 @@ public final class LiveCompanionController: ObservableObject {
     var resumeTaskText: String?
 
     var voiceStoppedForConnection = false
+    let audioLine = AudioLine()
     var reconnectTask: Task<Void, Never>?
     var reconnectFailures = 0
     var slowStreak = 0

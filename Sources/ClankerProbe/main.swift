@@ -24,6 +24,14 @@ if args.contains("--step-probe") {
     }
 }
 
+if args.contains("--hear") {
+    MainActor.assumeIsolated {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        Task { @MainActor in exit(await HearProbe.run(args: args)) }
+        NSApplication.shared.run()
+    }
+}
+
 if args.contains("--load-wait") {
     MainActor.assumeIsolated {
         NSApplication.shared.setActivationPolicy(.prohibited)

@@ -285,38 +285,41 @@ extension LiveCompanionController {
             }
         )
 
-        audioPipeline.onMeterUpdate = { [weak self] level, bands, speaking in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let wasSpeaking = self.isUserSpeaking
-                self.voiceLevel = level
-                self.voiceBands = bands
-                self.isUserSpeaking = speaking
+        // The main queue keeps these in the order the microphone sent them. A task each would not.
+        let inOrder: @Sendable (@escaping @MainActor @Sendable (LiveCompanionController) -> Void) -> Void = { [weak self] body in
+            DispatchQueue.main.async { MainActor.assumeIsolated { if let self { body(self) } } }
+        }
+        audioPipeline.onMeterUpdate = { level, bands, speaking in
+            inOrder { this in
+                let wasSpeaking = this.isUserSpeaking
+                this.voiceLevel = level
+                this.voiceBands = bands
+                this.isUserSpeaking = speaking
                 if wasSpeaking && !speaking {
-                    self.flushHelperReportsIfIdle()
+                    this.flushHelperReportsIfIdle()
                 }
             }
         }
         // The mic is input only: audio goes to the transcriber, never to Terra.
-        audioPipeline.onAudioChunk = { [weak self] chunk, speechOnset in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+        audioPipeline.onAudioChunk = { chunk, speechOnset in
+            inOrder { this in
                 if speechOnset {
                     Self.log("voice: speech started")
-                    self.handleSpeechOnset(atMonotonicNS: chunk.captureMonotonicNS)
-                    self.beginTurn(mode: self.nativeAdapter == nil ? "transcribe" : "native")
+                    this.handleSpeechOnset(atMonotonicNS: chunk.captureMonotonicNS)
+                    this.beginTurn(mode: this.nativeAdapter == nil ? "transcribe" : "native")
                 }
                 // Native: the realtime model hears the mic. Otherwise audio goes only to the transcriber.
-                if let native = self.nativeAdapter {
+                if let native = this.nativeAdapter {
                     native.streamAudio(chunk, speechOnset: speechOnset)
                 } else {
-                    await self.transcriber.appendAudioChunk(chunk, speechOnset: speechOnset)
+                    let ear = this.transcriber
+                    this.audioLine.add { await ear.appendAudioChunk(chunk, speechOnset: speechOnset) }
                 }
             }
         }
-        audioPipeline.onSpeechEnd = { [weak self] endNS in
+        audioPipeline.onSpeechEnd = { endNS in
             Self.log("voice: speech ended")
-            Task { @MainActor [weak self] in self?.handleSpeechEnd(endNS) }
+            inOrder { $0.handleSpeechEnd(endNS) }
         }
         fixtureDriver.onDocumentChanged = { [weak self] text in
             Task { @MainActor [weak self] in self?.practiceDocumentText = text }

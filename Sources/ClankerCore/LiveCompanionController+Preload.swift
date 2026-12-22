@@ -31,7 +31,7 @@ extension LiveCompanionController {
             finishNativeSpokenTurn()
         } else {
             let active = transcriber
-            Task { await active.commitTurn(endedAtMonotonicNS: endNS) }
+            audioLine.add { await active.commitTurn(endedAtMonotonicNS: endNS) }
             // If speech held a prior partial/continuation and the new tail produced no extra words, flush cleanly.
             if pendingVoiceContinuation != nil {
                 continuationFlushTask = Task { @MainActor [weak self] in
