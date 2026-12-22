@@ -47,6 +47,7 @@ FAULTS = [
     ("hidden cursor flies home early", UI + "CursorHome.swift", "stopped ? timing.stopGrace : timing.grace", "timing.stopGrace", "CursorRetirementTimelineTests"),
     ("orb lands on the padded tile", UI + "DockGeometry.swift", "min(tile.width, tile.height) - 4)", "min(tile.width, tile.height))", "DockFlightTests"),
     ("glyph shows through the landing orb", UI + "DockIcon.swift", "var alpha = min(1, max(0, radius - d + 0.5))", "var alpha = 0.0", "DockLandingTests"),
+    ("the orb jumps to the bar", UI + "OrbFlight.swift", "ramp(p, 0.34, 0.96)", "(p < 0.6 ? 0 : 1)", "VoiceOnlyOrbTests"),
     ("low voices unheard", CORE + "MediaPipelines.swift", "_minOnsetMS) * 0.4)", "_minOnsetMS) * 4)", "VoiceEndpointAndMigrationTests"),
 ]
 

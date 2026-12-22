@@ -3,7 +3,7 @@ import ClankerCore
 
 /// The orb is the voice: it is on screen only while the mic is on. Typing, the bar and the work pill
 /// stand on their own, centred on the orb's spot, so the Dock flight, the cursor's home and the hover
-/// zone keep one point. A typed composer still leaves the Dock tile as its orb.
+/// zone keep one point. A typed composer still leaves the Dock tile as its orb, and widens into the bar.
 enum VoiceOrb {
     /// The bar's one-line height (its minimum).
     static let barHeight: CGFloat = 36

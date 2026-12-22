@@ -4,22 +4,51 @@ import ClankerCore
 @testable import ClankerUI
 
 /// The orb is the voice: it is on screen only while the mic is on. Typing, the bar and the work pill
-/// stand on their own in the orb's spot; the orb from the Dock tile carries the composer.
+/// stand on their own in the orb's spot; the orb from the Dock tile widens into them.
 final class VoiceOnlyOrbTests: XCTestCase {
     func testTheOrbShowsOnlyWhileTheMicIsOn() {
         for voice: VoiceState in [.starting, .listening, .muted] { XCTAssertTrue(VoiceOrb.shows(voice), "\(voice)") }
         for voice: VoiceState in [.off, .paused, .unavailable] { XCTAssertFalse(VoiceOrb.shows(voice), "\(voice)") }
     }
 
+    /// Typed, one piece of glass goes from the orb's circle to the bar and back: its width only ever grows
+    /// with the flight, nothing steps, and there is never a frame with neither the orb's colour nor the words.
+    func testTypedOrbWidensIntoTheBarWithoutAStep() {
+        let bar = CGRect(x: 0, y: 0, width: VoiceOrb.barWidth, height: VoiceOrb.barHeight)
+        func glass(_ p: CGFloat) -> CGRect {
+            WideningOrb(open: OrbFlight.widen(p), radius: 18, centre: 18).path(in: bar).boundingRect
+        }
+        XCTAssertEqual(glass(0.2).width, OrbFlight.sphere, accuracy: 0.01, "a circle for the first part of the flight")
+        XCTAssertEqual(glass(0.2).height, OrbFlight.sphere, accuracy: 0.01)
+        XCTAssertEqual(glass(1), bar)
+        XCTAssertEqual(glass(1.04), bar, "a rubber-banded swipe never stretches the bar")
+        let motion = DockFlight(from: 0, to: 1, velocity: 0)
+        var last = glass(0), frames = 0
+        for i in 0...Int(motion.duration * 120) + 1 {
+            let p = motion.sample(at: Double(i) / 120).progress, now = glass(p)
+            XCTAssertGreaterThanOrEqual(now.width, last.width - 0.001)
+            XCTAssertLessThan(now.width - last.width, 45, "jumps at \(p)")
+            XCTAssertEqual(now.midX, bar.midX, accuracy: 0.01)
+            XCTAssertEqual(now.midY, bar.midY, accuracy: 0.01, "stays on the orb's spot")
+            if now.width > last.width + 0.5 { frames += 1 }
+            XCTAssertGreaterThan(OrbFlight.picture(p, typed: true) + OrbFlight.words(p), 0.1, "empty glass at \(p)")
+            last = now
+        }
+        XCTAssertGreaterThan(frames, 12, "slow enough to be seen widening")
+        // A draft of several lines opens from the first line, where the orb is.
+        let tall = CGRect(x: 0, y: 0, width: 336, height: 88)
+        XCTAssertEqual(WideningOrb(open: 0, radius: 18, centre: 18).path(in: tall).boundingRect.midY, 18, accuracy: 0.01)
+    }
+
     /// At the Dock there is only the tile's own picture; with voice the live orb is all there before it goes.
     func testOnlyTheTilesPictureTouchesTheDock() {
         for typed in [false, true] { XCTAssertEqual(OrbFlight.picture(0, typed: typed), 1) }
-        XCTAssertEqual([OrbFlight.live(0), OrbFlight.bar(0)], [0, 0])
+        XCTAssertEqual([OrbFlight.live(0), OrbFlight.glass(0), OrbFlight.widen(0), OrbFlight.words(0)], [0, 0, 0, 0])
         for p in stride(from: 0.0, through: 1.0, by: 0.01) where OrbFlight.picture(p, typed: false) < 1 {
             XCTAssertEqual(OrbFlight.live(p), 1, "both thin at \(p)")
         }
         XCTAssertEqual(OrbFlight.picture(1, typed: true), 0)
-        XCTAssertEqual(OrbFlight.bar(1), 1)
+        XCTAssertEqual(OrbFlight.words(1), 1)
     }
 
     /// Without the orb the bar and the work pill sit centred on the orb's spot, so the Dock flight,

@@ -175,6 +175,7 @@ public struct ComposerDockView: View {
                         }
                     }
                     .scaleEffect(showsOrb ? orbFlightScale : 1, anchor: .center)
+                    .opacity(Double(wordsShown))
                     // They ride the bar's ends as it resizes instead of jumping ahead of it.
                     .animation(still ? nil : motion, value: flight.contentWidth)
             }
@@ -305,20 +306,50 @@ public struct ComposerDockView: View {
         return (1 + (s0 - 1) * tileWeight(p)) * (1 + min(0.06, max(0, p - 1)))
     }
 
-    /// With voice the bar or pill grows out from under the orb as it arrives; typed, it takes the orb's place.
-    private var barArrival: CGFloat {
-        flight.inPlace ? 1 : showsOrb ? VoiceOrb.arrival(flight.progress) : OrbFlight.bar(flight.progress)
+    /// With voice the bar or pill grows out from under the orb as it arrives. Typed, the orb is the bar.
+    private var barArrival: CGFloat { widens || flight.inPlace ? 1 : VoiceOrb.arrival(flight.progress) }
+
+    // MARK: The orb becoming the bar
+
+    /// Typed and flying to or from the Dock: one piece of glass, a circle at the Dock and the bar at rest.
+    private var widens: Bool { !showsOrb && !flight.inPlace }
+    private var glassShown: Double { widens ? Double(OrbFlight.glass(flight.progress)) : 1 }
+    private var wordsShown: CGFloat { widens ? OrbFlight.words(flight.progress) : 1 }
+
+    private func glassShape(radius: CGFloat, firstLine: CGFloat) -> WideningOrb {
+        WideningOrb(open: widens ? OrbFlight.widen(flight.progress) : 1, radius: radius,
+                    diameter: OrbFlight.sphere * orbFlightScale, centre: firstLine / 2)
     }
 
-    /// The tile's own picture of the orb.
+    /// The tile's own picture of the orb. Typed, it spreads with the glass and drains into it.
     @ViewBuilder private var flightPicture: some View {
-        let shown = OrbFlight.picture(flight.progress, typed: !showsOrb)
+        let p = flight.progress, shown = OrbFlight.picture(p, typed: widens), open = widens ? OrbFlight.widen(p) : 0
         if !flight.inPlace, shown > 0, let icon = flight.icon {
-            TilePicture(art: icon, scale: OrbFlight.sphere * orbFlightScale / (icon.side * EmptyDockIconArt.orbFraction), nudge: flight.nudge)
-                .opacity(Double(shown))
-                .frame(width: ComposerPanelController.orbSize, height: ComposerPanelController.orbSize)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            let scale = OrbFlight.sphere * orbFlightScale / (icon.side * EmptyDockIconArt.orbFraction)
+            let height = mode == .expanded ? VoiceOrb.barHeight : VoiceOrb.pill(orb: false).height
+            let bar = (width: flight.contentWidth, height: height, shape: glassShape(radius: height / 2, firstLine: height))
+            Group {
+                if open == 0 {
+                    TilePicture(art: icon, scale: scale, nudge: flight.nudge)
+                } else {
+                    Image(decorative: icon.image, scale: CGFloat(icon.image.width) / icon.side)
+                        .resizable().interpolation(.high)
+                        .frame(width: icon.side, height: icon.side)
+                        // The pointer melts first, so it is never seen stretched.
+                        .blur(radius: 11 * OrbFlight.ramp(open, 0, 0.45))
+                        .scaleEffect(x: scale * (1 + (bar.width / OrbFlight.sphere - 1) * open), y: scale,
+                                     anchor: UnitPoint(x: 0.5, y: 0.5 - DockGeometry.orbRise))
+                        .offset(y: icon.side * DockGeometry.orbRise)
+                        .frame(width: bar.width, height: bar.height)
+                        // Its colour stays in the glass; the clip closes in as the shadow goes.
+                        .clipShape(bar.shape.inset(by: -8 * (1 - OrbFlight.ramp(open, 0, 0.07))))
+                        .offset(flight.nudge)
+                }
+            }
+            .opacity(Double(shown))
+            .frame(width: ComposerPanelController.orbSize, height: ComposerPanelController.orbSize)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
     }
 
@@ -354,8 +385,8 @@ public struct ComposerDockView: View {
     /// Only once the editor has fully folded away, so the expand and collapse controls are never both shown.
     private var offersEditor: Bool { barHeight >= 62 && !editorMounted }
 
-    private var composerShape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: editing ? ExpandedComposerView.cornerRadius : 18, style: .continuous)
+    private var composerShape: WideningOrb {
+        glassShape(radius: editing ? ExpandedComposerView.cornerRadius : 18, firstLine: VoiceOrb.barHeight)
     }
 
     /// The bar's first line sits 10pt down (row and field padding); the editor centres its first line on its
@@ -372,6 +403,7 @@ public struct ComposerDockView: View {
             .frame(width: composerWidth)
             .frame(minHeight: 36)
             .opacity(showsBarWords ? 1 : 0)
+            .modifier(Emerge(scale: 1, blur: 5 * (1 - wordsShown), offsetY: 0, anchor: .center, opacity: Double(wordsShown)))
             .frame(width: editing ? ExpandedComposerView.size.width : composerWidth,
                    height: editing ? ExpandedComposerView.size.height : nil, alignment: .top)
             .overlay(alignment: .topLeading) {
@@ -408,6 +440,7 @@ public struct ComposerDockView: View {
             // Text never shows outside the glass, even while the glass is still catching up.
             .clipShape(composerShape)
             .liveGlass(composerShape, interactive: true, id: "composer", in: glassNS)
+            .opacity(glassShown)
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { if !editing { barHeight = $0 } }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { flight.contentWidth = $0 }
             .background { shellHalo }
@@ -531,7 +564,7 @@ public struct ComposerDockView: View {
             .strokeBorder(haloColor.opacity(0.8), lineWidth: 2)
             .padding(-3)
             .shadow(color: haloColor.opacity(0.35), radius: 4)
-            .opacity(showsHalo ? 1 : 0)
+            .opacity(showsHalo ? Double(wordsShown) : 0)
             .scaleEffect(showsHalo ? 1 : 0.97)
     }
 
@@ -737,6 +770,7 @@ public struct ComposerDockView: View {
 
     private var dockedPill: some View {
         let m = VoiceOrb.pill(orb: showsOrb)
+        let shape = glassShape(radius: m.height / 2, firstLine: m.height)
         return HStack(spacing: 7) {
             // Only the text expands the composer; Stop must always win its own taps.
             pillLabel(fontSize: m.font)
@@ -761,8 +795,10 @@ public struct ComposerDockView: View {
         .padding(.trailing, showsOrb || controller.isSessionRunning ? m.trailing : 15)
         .frame(height: m.height)
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { flight.contentWidth = $0 }
-        .clipShape(Capsule())
-        .liveGlass(Capsule(), interactive: true, id: "pill", in: glassNS)
+        .modifier(Emerge(scale: 1, blur: 5 * (1 - wordsShown), offsetY: 0, anchor: .center, opacity: Double(wordsShown)))
+        .clipShape(shape)
+        .liveGlass(shape, interactive: true, id: "pill", in: glassNS)
+        .opacity(glassShown)
         // Beside the pill, not in it: nothing inside moves when it appears, and it is a pill's width from the ×.
         .overlay(alignment: .trailing) {
             if let mic = shownMic {
