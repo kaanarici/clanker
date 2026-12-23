@@ -44,6 +44,10 @@ class Model(BaseHTTPRequestHandler):
             delta = {"tool_calls": [{"index": 0, "id": f"c{time.time_ns()}", "type": "function", "function": {"name": tool, "arguments": json.dumps(args)}}]}
         else:
             delta = {"content": "OK"}; log.append((time.time(), "end"))
+        try: self.stream(delta)
+        except OSError: pass   # stopped by Esc, it no longer listens
+
+    def stream(self, delta):
         self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
         for part in ({"choices": [{"delta": delta}]}, {"choices": [{"delta": {}, "finish_reason": "stop"}]}, None):
             self.wfile.write(b"data: " + (json.dumps(part).encode() if part else b"[DONE]") + b"\n\n")
@@ -84,6 +88,8 @@ def used():
 
 def one_round(r):
     start(); note = []
+    if front() != ID:   # opened, but behind something: words typed now would go elsewhere
+        record("typing lands", False); shot(f"task {r} not in front"); return [f"MISSED: opened behind {front()}"]
     def check(name, ok, what): record(name, ok); note.append(f"{what} {'ok' if ok else 'MISSED'}"); ok or shot(f"task {r} {what}"); return ok
     at, began = say("Look around"); until(5, lambda: seen(at, "request"))
     if check("typing lands", seen(at, "request"), "first request"): record("request leaves", round((log[at][0] - began) * 1000))
@@ -112,6 +118,7 @@ try:
     osa(f'tell application "System Events" to set frontmost of (first process whose unix id is {desk.pid}) to true')
     for _ in range(5):
         start(patience=60)
+        if front() != ID: osa(f'tell application "System Events" to set frontmost of (first process whose bundle identifier is "{ID}") to true'); time.sleep(1)
         if not allow():
             say("Look around"); time.sleep(3)
             if not allow(): break

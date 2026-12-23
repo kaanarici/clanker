@@ -26,7 +26,7 @@ MINIMUMS = [
     ("page hears", "Text typed into a web page reaches the page", 1.0, "share", 20, "page"),
     ("request leaves", "A typed request is on its way at once", 1000, "ms", 8, "task"),
     ("idle processor", "It costs next to nothing while it waits", 10, "%", 4, "task"),
-    ("memory", "It stays small", 400, "MB", 4, "task"),
+    ("memory", "It stays small", 200, "MB", 4, "task"),
 ]
 # The first match names the parts a file belongs to. A file nobody listed counts as every part.
 PARTS = [
@@ -90,6 +90,7 @@ def report(text):
 def judge(only=None):
     got = collections.defaultdict(list)
     for f in RESULTS.rglob("*.json"):
+        if f.parent.name != RESULTS.name: continue   # other checks keep their own files beside these
         for name, value in json.loads(f.read_text()): got[name].append(value)
     good, rows = True, ["| What you can count on | Limit | Measured | |", "|---|---|---|---|"]
     for name, promise, limit, unit, least, checks in MINIMUMS:
