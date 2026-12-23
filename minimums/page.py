@@ -45,7 +45,7 @@ class Driver:
         self.lease = {"lease_id": lease["lease_id"], "generation": lease["generation"]}
 
     def act(self, **kind):
-        for _ in range(4):   # a refusal to look says why; the window may still be settling
+        for _ in range(30):   # while Chrome is stuck, as on a slow machine it can be, the driver says so and does nothing
             seen = self.call("observe", **self.lease, window_id=self.w["window_id"], disable_diffing=True, include_screenshot=False)
             if "result" in seen: break
             print("could not look yet:", json.dumps(seen)[:300], flush=True); time.sleep(.5)
@@ -65,8 +65,11 @@ try:
             x, y = page(f"start('{field}', {json.dumps(before)})")
             driver.act(action="click", target={"kind": "point", "x": x, "y": y}); time.sleep(.12)
             if chord: driver.act(action="press_key", chord="cmd+right" if (field, chord) == ("line", "cmd+down") else chord); time.sleep(.08)
-            driver.act(action="type_text", text=text); time.sleep(.4)
-            heard, shown = map(clean, page(f"look('{field}')")); ok = record("page hears", heard == want == shown); right += ok
+            driver.act(action="type_text", text=text)
+            for _ in range(15):   # a slow page takes in long text for a while
+                time.sleep(.2); heard, shown = map(clean, page(f"look('{field}')"))
+                if heard == want: break
+            ok = record("page hears", heard == want == shown); right += ok
             print("ok  " if ok else "LOST", what, field, "" if ok else f"page heard {heard[:60]!r}, shows {shown[:60]!r}", flush=True)
             if not ok: shot(f"page {what} {field}")
 finally:
