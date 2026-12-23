@@ -173,122 +173,74 @@ public struct HelperCursorState: Equatable, Identifiable, Sendable {
 /// - Foreground actions (real mouse/keyboard focus) and `Tab` confirm prompts serialize globally
 ///   with main-agent priority and FIFO ordering among helpers.
 public actor ForegroundArbitrator {
-    private struct Waiter {
-        let token: UUID
-        let ownerID: String
-        let isMain: Bool
-        let continuation: CheckedContinuation<Bool, Never>
+    /// One owner at a time; the rest wait in line, the main agent first.
+    private struct Turnstile {
+        var owner: String?
+        var waiting: [(token: UUID, ownerID: String, isMain: Bool, answer: CheckedContinuation<Bool, Never>)] = []
+
+        mutating func take(_ ownerID: String) -> Bool {
+            guard owner == nil || owner == ownerID else { return false }
+            owner = ownerID
+            return true
+        }
+
+        mutating func wait(_ token: UUID, _ ownerID: String, isMain: Bool, _ answer: CheckedContinuation<Bool, Never>) {
+            let place = isMain ? waiting.firstIndex { !$0.isMain } ?? waiting.endIndex : waiting.endIndex
+            waiting.insert((token, ownerID, isMain, answer), at: place)
+        }
+
+        mutating func release(_ ownerID: String) {
+            guard owner == ownerID else { return }
+            let next = waiting.isEmpty ? nil : waiting.removeFirst()
+            owner = next?.ownerID
+            next?.answer.resume(returning: true)
+        }
+
+        mutating func giveUp(where leaves: (UUID, String) -> Bool) {
+            let leaving = waiting.filter { leaves($0.token, $0.ownerID) }
+            waiting.removeAll { leaves($0.token, $0.ownerID) }
+            leaving.forEach { $0.answer.resume(returning: false) }
+        }
     }
 
-    private var foregroundOwner: String?
-    private var foregroundWaiters: [Waiter] = []
-
-    private var confirmOwner: String?
-    private var confirmWaiters: [Waiter] = []
+    private enum Shared: CaseIterable { case foreground, confirm }
+    private var lines: [Shared: Turnstile] = [:]
 
     public init() {}
 
-    /// Acquires exclusive foreground focus. Returns `true` if acquired, `false` if cancelled while waiting.
+    /// Exclusive foreground focus. False if cancelled while waiting.
     public func acquireForeground(ownerID: String, isMain: Bool) async -> Bool {
-        if foregroundOwner == nil || foregroundOwner == ownerID {
-            foregroundOwner = ownerID
-            return true
-        }
-        let token = UUID()
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { cont in
-                if foregroundOwner == nil || foregroundOwner == ownerID {
-                    foregroundOwner = ownerID
-                    cont.resume(returning: true)
-                    return
-                }
-                let waiter = Waiter(token: token, ownerID: ownerID, isMain: isMain, continuation: cont)
-                insertPriority(waiter, into: &foregroundWaiters)
-            }
-        } onCancel: {
-            Task { await self.cancelForegroundWaiter(token: token) }
-        }
+        await acquire(.foreground, ownerID, isMain)
     }
 
-    public func releaseForeground(ownerID: String) {
-        guard foregroundOwner == ownerID else { return }
-        if let next = foregroundWaiters.first {
-            foregroundWaiters.removeFirst()
-            foregroundOwner = next.ownerID
-            next.continuation.resume(returning: true)
-        } else {
-            foregroundOwner = nil
-        }
-    }
+    public func releaseForeground(ownerID: String) { lines[.foreground]?.release(ownerID) }
 
-    /// Acquires exclusive confirm prompt slot so `Tab` is always unambiguous.
+    /// The one confirmation prompt, so `Tab` is always unambiguous. False if cancelled while waiting.
     public func acquireConfirm(ownerID: String, isMain: Bool) async -> Bool {
-        if confirmOwner == nil || confirmOwner == ownerID {
-            confirmOwner = ownerID
-            return true
-        }
-        let token = UUID()
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { cont in
-                if confirmOwner == nil || confirmOwner == ownerID {
-                    confirmOwner = ownerID
-                    cont.resume(returning: true)
-                    return
-                }
-                let waiter = Waiter(token: token, ownerID: ownerID, isMain: isMain, continuation: cont)
-                insertPriority(waiter, into: &confirmWaiters)
-            }
-        } onCancel: {
-            Task { await self.cancelConfirmWaiter(token: token) }
-        }
+        await acquire(.confirm, ownerID, isMain)
     }
 
-    public func releaseConfirm(ownerID: String) {
-        guard confirmOwner == ownerID else { return }
-        if let next = confirmWaiters.first {
-            confirmWaiters.removeFirst()
-            confirmOwner = next.ownerID
-            next.continuation.resume(returning: true)
-        } else {
-            confirmOwner = nil
-        }
-    }
+    public func releaseConfirm(ownerID: String) { lines[.confirm]?.release(ownerID) }
 
     /// Releases every lock and cancels every queued waiter belonging to `ownerID`.
     public func cancelAll(for ownerID: String) {
-        let fgCancelled = foregroundWaiters.filter { $0.ownerID == ownerID }
-        foregroundWaiters.removeAll { $0.ownerID == ownerID }
-        for w in fgCancelled { w.continuation.resume(returning: false) }
-        if foregroundOwner == ownerID { releaseForeground(ownerID: ownerID) }
-
-        let cfCancelled = confirmWaiters.filter { $0.ownerID == ownerID }
-        confirmWaiters.removeAll { $0.ownerID == ownerID }
-        for w in cfCancelled { w.continuation.resume(returning: false) }
-        if confirmOwner == ownerID { releaseConfirm(ownerID: ownerID) }
-    }
-
-    private func insertPriority(_ waiter: Waiter, into list: inout [Waiter]) {
-        if waiter.isMain {
-            if let firstHelper = list.firstIndex(where: { !$0.isMain }) {
-                list.insert(waiter, at: firstHelper)
-            } else {
-                list.append(waiter)
-            }
-        } else {
-            list.append(waiter)
+        for line in Shared.allCases {
+            lines[line]?.giveUp { $1 == ownerID }
+            lines[line]?.release(ownerID)
         }
     }
 
-    private func cancelForegroundWaiter(token: UUID) {
-        guard let idx = foregroundWaiters.firstIndex(where: { $0.token == token }) else { return }
-        let removed = foregroundWaiters.remove(at: idx)
-        removed.continuation.resume(returning: false)
+    private func acquire(_ line: Shared, _ ownerID: String, _ isMain: Bool) async -> Bool {
+        if lines[line, default: Turnstile()].take(ownerID) { return true }
+        let token = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { lines[line, default: Turnstile()].wait(token, ownerID, isMain: isMain, $0) }
+        } onCancel: {
+            Task { await self.giveUp(line, token) }
+        }
     }
 
-    private func cancelConfirmWaiter(token: UUID) {
-        guard let idx = confirmWaiters.firstIndex(where: { $0.token == token }) else { return }
-        let removed = confirmWaiters.remove(at: idx)
-        removed.continuation.resume(returning: false)
+    private func giveUp(_ line: Shared, _ token: UUID) {
+        lines[line]?.giveUp { waiting, _ in waiting == token }
     }
-
 }
