@@ -45,25 +45,6 @@ extension LiveCompanionController {
         return resolved != nil
     }
 
-    /// A spoken approval ("yes", "go ahead") or refusal ("no", "cancel") while a confirmation waits.
-    @discardableResult
-    public func handleConfirmVoiceTranscript(_ text: String) -> Bool {
-        guard activeConfirm != nil || pendingReview != nil else { return false }
-        let normalized = text.lowercased().trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
-        let approve: Set<String> = ["yes", "yeah", "yep", "yup", "confirm", "confirmed", "approve", "approved", "do it", "go ahead",
-                                    "proceed", "ok", "okay", "sure", "send it", "post it", "delete it"]
-        let deny: Set<String> = ["no", "nope", "cancel", "stop", "abort", "dont", "don't", "never mind", "nevermind", "deny"]
-        guard approve.contains(normalized) || deny.contains(normalized) else { return false }
-        let approved = approve.contains(normalized)
-        if activeConfirm != nil {
-            resolveActiveConfirm(approved: approved)
-        } else if !approved {
-            // A refusal can cancel a queued review. A yes only counts once it is presented.
-            denyPendingReview()
-        }
-        return true
-    }
-
     /// Only the visible decision being read can extend its deadline.
     public func notePendingReviewScrolled(expected review: ActionReviewRequest) {
         guard pendingReview == review, coordinator.pendingReview == review,

@@ -99,6 +99,10 @@ public final class LiveCompanionController: ObservableObject {
     public var spokenText: String { spoken.text }
     public var spokenRewrites: Int { spoken.rewrites }
     var speechRewrite: Task<Void, Never>? { didSet { oldValue?.cancel() } }
+    /// Words the small model is reading as an answer to a card.
+    var wordsForCard: (cardID: String, said: TranscriptUtterance)?
+    var cardReading: Task<Void, Never>? { didSet { oldValue?.cancel() } }
+    var readAnswerOverride: (@Sendable (_ said: String, _ card: String) async -> SpokenAnswer?)?
     var rewriteSpeechOverride: (@Sendable (String) async -> String?)?
 
     public let pillSummarizer = PillSummarizer()

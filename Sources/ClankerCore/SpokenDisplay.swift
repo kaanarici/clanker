@@ -70,11 +70,16 @@ extension LiveCompanionController {
         }
     }
 
+    var smallModelKey: String? {
+        guard preferences.model.provider == .openAIResponses, preferences.model.allowNetworkTransmission,
+              budget?.allowsMore != false, let key = effectiveOpenAIAPIKey, !key.isEmpty else { return nil }
+        return key
+    }
+
     /// Asks the small model, with the OpenAI key already in use. Nil when there is none: tidying still works.
     var rewriteSpeech: (@Sendable (String) async -> String?)? {
         if let rewriteSpeechOverride { return rewriteSpeechOverride }
-        guard preferences.model.provider == .openAIResponses, preferences.model.allowNetworkTransmission,
-              budget?.allowsMore != false, let key = effectiveOpenAIAPIKey, !key.isEmpty else { return nil }
+        guard let key = smallModelKey else { return nil }
         let summarizer = pillSummarizer
         return { await summarizer.rewriteSpeech($0, apiKey: key) }
     }
