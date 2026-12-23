@@ -8,7 +8,11 @@ import XCTest
 /// The real composer under the desktop picture, with a spot of its own for the Dock's tile.
 @MainActor
 func rehearsedComposer(_ controller: LiveCompanionController? = nil) -> ComposerPanelController {
-    _ = NSApplication.shared
+    // The app has one composer. One left over from an earlier test would answer the same requests for the keyboard.
+    for old in NSApplication.shared.windows where old is NonActivatingComposerPanel {
+        old.contentView = nil
+        old.close()
+    }
     let screen = NSScreen.screens.first?.frame ?? .zero
     ComposerPanelController.rehearsal = (LiveDesignShots.hiddenLevel, CGRect(x: screen.midX + 300, y: 5, width: 84, height: 100), .zero)
     DockIcon.folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
