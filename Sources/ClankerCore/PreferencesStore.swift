@@ -8,14 +8,23 @@ public enum PreferencesStore {
     public static func load(from url: URL = fileURL) -> CompanionPreferences? {
         guard let data = try? Data(contentsOf: url),
               let saved = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let defaults = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(CompanionPreferences())) as? [String: Any],
-              let merged = try? JSONSerialization.data(withJSONObject: overlay(saved, on: defaults)),
-              var prefs = try? JSONDecoder().decode(CompanionPreferences.self, from: merged)
+              let defaults = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(CompanionPreferences())) as? [String: Any]
         else { return nil }
+        let merged = overlay(saved, on: defaults)
+        // A value this version doesn't know costs only itself, never the settings beside it.
+        let readable = { merged.reduce(into: defaults) { good, setting in
+            let next = good.merging([setting.key: setting.value]) { $1 }
+            if decode(next) != nil { good = next }
+        } }
+        guard var prefs = decode(merged) ?? decode(readable()) else { return nil }
         // Read-only is a per-launch choice (--read-only), never carried over.
         prefs.readOnlyGuidanceOnly = false
         prefs.excludedApplicationIDs = []
         return prefs
+    }
+
+    private static func decode(_ settings: [String: Any]) -> CompanionPreferences? {
+        try? JSONDecoder().decode(CompanionPreferences.self, from: JSONSerialization.data(withJSONObject: settings))
     }
 
     public static func save(_ prefs: CompanionPreferences, to url: URL = fileURL) {
