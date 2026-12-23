@@ -94,7 +94,7 @@ final class WakeWordMatcherTests: XCTestCase {
     func testMatchesWholeWordsOnly() {
         let m = WakeWordMatcher()
         for yes in ["computer", "Hey, computer!", "COMPUTER.", "computer, open Safari"] {
-            XCTAssertEqual(m.match(yes)?.phrase, "computer", yes)
+            XCTAssertEqual(m.match(yes), "computer", yes)
         }
         for no in ["commuter", "compute", "supercomputer", "recomputer", "computers", ""] {
             XCTAssertNil(m.match(no), no)
@@ -103,10 +103,8 @@ final class WakeWordMatcherTests: XCTestCase {
 
     func testMultiWordPhrasesAndCommand() {
         let m = WakeWordMatcher(phrases: ["Hey Computer", "jarvis"])
-        XCTAssertEqual(m.match("ok, hey computer open safari")?.phrase, "hey computer")
-        XCTAssertEqual(m.match("ok, hey computer open safari")?.command, "open safari")
+        XCTAssertEqual(m.match("ok, hey computer open safari"), "hey computer")
         XCTAssertNil(m.match("computer hey"))
-        XCTAssertEqual(m.match("Jarvis")?.command, "")
     }
 
     func testParseNormalizesAndFallsBack() {
@@ -144,7 +142,6 @@ final class WakeWordEngineTests: XCTestCase {
         engine.permissionProblem = { nil }
         engine.refresh()
         XCTAssertEqual(engine.state, .armed)
-        XCTAssertNotNil(engine.armedSince)
         XCTAssertTrue(source.isRunning)
     }
 
@@ -176,7 +173,6 @@ final class WakeWordEngineTests: XCTestCase {
         XCTAssertEqual(fired, ["computer"])
         XCTAssertFalse(runningAtCallback, "the mic tap is closed before the voice session starts")
         XCTAssertEqual(engine.state, .suspendedForSession)
-        XCTAssertEqual(engine.lastTriggeredPhrase, "computer")
         XCTAssertEqual(engine.bufferedSampleCount, 0)
         XCTAssertGreaterThan(backend.cancels, 0)
     }
@@ -279,7 +275,6 @@ final class WakeWordEngineTests: XCTestCase {
         source.feed(tone(500, amplitude: 0.1, ms: 40))
         backend.onTranscript?("hey computer")
         XCTAssertEqual(phrases, ["computer"])
-        XCTAssertEqual(ctrl.wakeWordEngine.lastTriggeredPhrase, "computer")
         XCTAssertEqual(ctrl.wakeWordState, .armed, "nothing started a voice session, so it listens again")
     }
 }

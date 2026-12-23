@@ -485,8 +485,7 @@ final class CaptureAndWindowCacheTests: XCTestCase {
 
         let solidWhite = try makeBGRA(width: 128, height: 72) { _, _ in (255, 255, 255, 255) }
         let whiteGrid = try XCTUnwrap(FrameChangeDetector.lumaGrid(from: solidWhite, columns: 32, rows: 18))
-        XCTAssertGreaterThan(FrameChangeDetector.maxCellDelta(grid32x18, whiteGrid), 240)
-        XCTAssertEqual(FrameChangeDetector.maxCellDelta(whiteGrid, whiteGrid), 0)
+        XCTAssertTrue(whiteGrid.allSatisfy { $0 > 245 })
     }
 
     func testCopyOwnedCGImagePreservesBGRAChannelsAndDoesNotPinPixelBuffer() throws {

@@ -149,12 +149,6 @@ final class ClankerTests: XCTestCase {
         let roundTrip = transform.appKitDesktopToCGDesktop(appKit)
         XCTAssertEqual(roundTrip.x, cg.x, accuracy: 0.001)
         XCTAssertEqual(roundTrip.y, cg.y, accuracy: 0.001)
-
-        // Local coordinates inside overlay panel covering that left portrait display
-        let overlayAppKitFrame = CGRect(x: -1440, y: 1964 - 2560, width: 1440, height: 2560)
-        let local = transform.cgDesktopToOverlayLocal(cg, overlayAppKitFrame: overlayAppKitFrame)
-        XCTAssertEqual(local.x, 600, accuracy: 0.001)
-        XCTAssertEqual(local.y, appKit.y - overlayAppKitFrame.origin.y, accuracy: 0.001)
     }
 
     func testDisplayReconfigurationInvalidatesInFlightCommands() {
@@ -1121,9 +1115,9 @@ final class ClankerTests: XCTestCase {
         // Apple on-device segment timing helper
         let appleWords = AppleOnDeviceTranscriber.wordsFromSegments(
             [
-                (substring: "Click", timestamp: 0.1, duration: 0.2, confidence: 0.96),
-                (substring: "this", timestamp: 0.4, duration: 0.15, confidence: 0.98),
-                (substring: "one", timestamp: 0.55, duration: 0.2, confidence: 0.99)
+                (substring: "Click", timestamp: 0.1, duration: 0.2),
+                (substring: "this", timestamp: 0.4, duration: 0.15),
+                (substring: "one", timestamp: 0.55, duration: 0.2)
             ],
             anchorMonotonicNS: 5_000_000_000
         )

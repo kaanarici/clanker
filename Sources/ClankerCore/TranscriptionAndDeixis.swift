@@ -100,13 +100,11 @@ public struct TimedWord: Equatable, Codable, Sendable {
     public let word: String
     public let startMonotonicNS: UInt64
     public let endMonotonicNS: UInt64
-    public let confidence: Float?
 
-    public init(word: String, startMonotonicNS: UInt64, endMonotonicNS: UInt64, confidence: Float? = nil) {
+    public init(word: String, startMonotonicNS: UInt64, endMonotonicNS: UInt64) {
         self.word = word
         self.startMonotonicNS = startMonotonicNS
         self.endMonotonicNS = max(startMonotonicNS, endMonotonicNS)
-        self.confidence = confidence
     }
 }
 
@@ -117,34 +115,12 @@ public struct TranscriptUtterance: Equatable, Codable, Sendable {
     public let isFinal: Bool
     public let speechOnsetNS: UInt64
     public let completedNS: UInt64
-
-    public init(
-        itemID: String,
-        text: String,
-        words: [TimedWord],
-        isFinal: Bool,
-        speechOnsetNS: UInt64,
-        completedNS: UInt64
-    ) {
-        self.itemID = itemID
-        self.text = text
-        self.words = words
-        self.isFinal = isFinal
-        self.speechOnsetNS = speechOnsetNS
-        self.completedNS = completedNS
-    }
 }
 
 public struct CursorSample: Equatable, Codable, Sendable {
     public let monotonicNS: UInt64
     public let pointCG: CGPoint
     public let displayID: UInt32
-
-    public init(monotonicNS: UInt64, pointCG: CGPoint, displayID: UInt32 = CGMainDisplayID()) {
-        self.monotonicNS = monotonicNS
-        self.pointCG = pointCG
-        self.displayID = displayID
-    }
 }
 
 /// Bounded ring buffer of physical mouse positions stamped with monotonic nanoseconds
@@ -244,27 +220,11 @@ public final class CursorTrajectoryLog: @unchecked Sendable {
         }
     }
 
-    /// Computes the cursor centroid across `[startNS, endNS]` shifted earlier by optional `leadOffsetNS`.
-    public func centroid(
-        from startNS: UInt64,
-        to endNS: UInt64,
-        leadOffsetNS: UInt64 = 0,
-        maxToleranceNS: UInt64 = 500_000_000
-    ) -> CGPoint? {
-        let adjStart = startNS > leadOffsetNS ? (startNS - leadOffsetNS) : 0
-        let adjEnd = max(adjStart, endNS > leadOffsetNS ? (endNS - leadOffsetNS) : 0)
-
-        let inWindow: [CursorSample] = lock.withLock {
-            samples.filter { $0.monotonicNS >= adjStart && $0.monotonicNS <= adjEnd }
-        }
-        if !inWindow.isEmpty {
-            let sumX = inWindow.reduce(CGFloat(0)) { $0 + $1.pointCG.x }
-            let sumY = inWindow.reduce(CGFloat(0)) { $0 + $1.pointCG.y }
-            let inv = 1.0 / CGFloat(inWindow.count)
-            return CGPoint(x: sumX * inv, y: sumY * inv)
-        }
-        let midpoint = adjStart + (adjEnd - adjStart) / 2
-        return sample(atMonotonicNS: midpoint, maxToleranceNS: maxToleranceNS)?.pointCG
+    /// The middle of where the cursor was from `startNS` to `endNS`.
+    public func centroid(from startNS: UInt64, to endNS: UInt64) -> CGPoint? {
+        let inWindow = lock.withLock { samples.filter { $0.monotonicNS >= startNS && $0.monotonicNS <= endNS } }.map(\.pointCG)
+        guard !inWindow.isEmpty else { return sample(atMonotonicNS: startNS + (max(startNS, endNS) - startNS) / 2)?.pointCG }
+        return CGPoint(x: inWindow.map(\.x).reduce(0, +) / CGFloat(inWindow.count), y: inWindow.map(\.y).reduce(0, +) / CGFloat(inWindow.count))
     }
 }
 
@@ -272,30 +232,8 @@ public final class CursorTrajectoryLog: @unchecked Sendable {
 
 public struct DeicticCropAttachment: Equatable, Sendable {
     public let phrase: String
-    public let wordStartNS: UInt64
-    public let wordEndNS: UInt64
-    public let cursorPointCG: CGPoint
     public let normalizedPoint: CGPoint
-    public let normalizedCropRect: CGRect
     public let cropJPEGData: Data?
-
-    public init(
-        phrase: String,
-        wordStartNS: UInt64,
-        wordEndNS: UInt64,
-        cursorPointCG: CGPoint,
-        normalizedPoint: CGPoint,
-        normalizedCropRect: CGRect,
-        cropJPEGData: Data?
-    ) {
-        self.phrase = phrase
-        self.wordStartNS = wordStartNS
-        self.wordEndNS = wordEndNS
-        self.cursorPointCG = cursorPointCG
-        self.normalizedPoint = normalizedPoint
-        self.normalizedCropRect = normalizedCropRect
-        self.cropJPEGData = cropJPEGData
-    }
 }
 
 public struct DeicticPointerResolver: Sendable {
@@ -319,16 +257,10 @@ public struct DeicticPointerResolver: Sendable {
         ["here"]
     ]
 
-    public let cropNormalizedSize: CGSize
-    public let leadOffsetNS: UInt64
+    /// How much of the screen around the spot goes along, as a share of its width and height.
+    private static let cropSide = 0.26
 
-    public init(
-        cropNormalizedSize: CGSize = CGSize(width: 0.26, height: 0.26),
-        leadOffsetMS: Double = 0
-    ) {
-        self.cropNormalizedSize = cropNormalizedSize
-        self.leadOffsetNS = UInt64(max(0, leadOffsetMS) * 1_000_000.0)
-    }
+    public init() {}
 
     public func findDeicticSpan(in words: [TimedWord]) -> (phrase: String, startNS: UInt64, endNS: UInt64)? {
         guard !words.isEmpty else { return nil }
@@ -366,13 +298,7 @@ public struct DeicticPointerResolver: Sendable {
         guard let span = findDeicticSpan(in: utterance.words) else {
             return nil
         }
-        guard let cursorCG = cursorLog.centroid(
-            from: span.startNS,
-            to: span.endNS,
-            leadOffsetNS: leadOffsetNS
-        ) else {
-            return nil
-        }
+        guard let cursorCG = cursorLog.centroid(from: span.startNS, to: span.endNS) else { return nil }
 
         let bounds = observation.transform.targetBoundsCG
         guard bounds.width > 0, bounds.height > 0 else { return nil }
@@ -383,25 +309,14 @@ public struct DeicticPointerResolver: Sendable {
             y: max(0.0, min(1.0, rawNormY))
         )
 
-        let cw = min(1.0, max(0.08, cropNormalizedSize.width))
-        let ch = min(1.0, max(0.08, cropNormalizedSize.height))
-        let cx = max(0.0, min(1.0 - cw, normPt.x - cw * 0.5))
-        let cy = max(0.0, min(1.0 - ch, normPt.y - ch * 0.5))
-        let cropRect = CGRect(x: cx, y: cy, width: cw, height: ch)
+        let side = Self.cropSide
+        let cropRect = CGRect(x: max(0, min(1 - side, normPt.x - side / 2)), y: max(0, min(1 - side, normPt.y - side / 2)), width: side, height: side)
 
         let cropJPEG = frameImage.flatMap {
             FrameChangeDetector.encodeJPEG(cgImage: $0, normalizedCrop: cropRect, maxSide: 512, quality: 0.82)
         }
 
-        return DeicticCropAttachment(
-            phrase: span.phrase,
-            wordStartNS: span.startNS,
-            wordEndNS: span.endNS,
-            cursorPointCG: cursorCG,
-            normalizedPoint: normPt,
-            normalizedCropRect: cropRect,
-            cropJPEGData: cropJPEG
-        )
+        return DeicticCropAttachment(phrase: span.phrase, normalizedPoint: normPt, cropJPEGData: cropJPEG)
     }
 
     private static func normalizeToken(_ raw: String) -> String {
@@ -552,10 +467,6 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
         ["type": "input_audio_buffer.commit"]
     }
 
-    public func buildAudioClearPayload() -> [String: Any] {
-        ["type": "input_audio_buffer.clear"]
-    }
-
     public func start() async throws {
         if !usesCustomTransport {
             guard allowNetworkTransmission else {
@@ -650,16 +561,16 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
     }
 
     /// Audio kept from just before someone starts to speak, so the first sound of a sentence is never missing.
-    public var prerollMS: Double = 1_000
+    private let prerollMS: Double = 1_000
     /// Maximum idle non-speech audio kept in the server's input buffer before clearing stale silence.
-    public var maxIdleBufferMS: Double = 2_000
+    private let maxIdleBufferMS: Double = 2_000
     private var preroll: [AudioChunk] = []
     private var inUtterance = false
     private var appendedAudioBytes = 0
     private var bufferedIdleMS: Double = 0
     /// Quiet this long and audio stops going out until someone speaks: silence is billed like speech. The moment before
     /// they speak is kept, so nothing is cut off. Not sooner, because the words come a little later after a gap.
-    public var quietAfterMS: Double = 10_000
+    private let quietAfterMS: Double = 10_000
     private var quietMS: Double = 0
     public var budget: LiveBudget?
     private var unbilledSeconds = 0.0
@@ -726,18 +637,9 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
             return (isConnected, false, [chunk])
         }
         guard connected else { return }
-        if shouldClear,
-           let clearData = try? JSONSerialization.data(withJSONObject: buildAudioClearPayload()),
-           let clearStr = String(data: clearData, encoding: .utf8) {
-            try? await transport.send(text: clearStr)
-        }
+        if shouldClear { try? await send(["type": "input_audio_buffer.clear"]) }
         bill(toSend.reduce(0.0) { $0 + Self.chunkDurationMS($1) } / 1_000)
-        for c in toSend {
-            if let data = try? JSONSerialization.data(withJSONObject: buildAudioAppendPayload(pcm16Data: c.pcm16Data)),
-               let str = String(data: data, encoding: .utf8) {
-                try? await transport.send(text: str)
-            }
-        }
+        for c in toSend { try? await send(buildAudioAppendPayload(pcm16Data: c.pcm16Data)) }
     }
 
     /// In steps of a few seconds: the total is saved to disk each time.
@@ -768,11 +670,7 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
             activeSpeechOnsetNS = 0
             return isConnected
         }
-        guard shouldCommit else { return }
-        if let data = try? JSONSerialization.data(withJSONObject: buildAudioCommitPayload()),
-           let str = String(data: data, encoding: .utf8) {
-            try? await transport.send(text: str)
-        }
+        if shouldCommit { try? await send(buildAudioCommitPayload()) }
     }
 
     public func stop() async {
@@ -942,7 +840,7 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
         guard !finalTokens.isEmpty else { return [] }
         if streamedWords.count == finalTokens.count {
             return zip(finalTokens, streamedWords).map { token, sw in
-                TimedWord(word: token, startMonotonicNS: sw.startMonotonicNS, endMonotonicNS: sw.endMonotonicNS, confidence: sw.confidence)
+                TimedWord(word: token, startMonotonicNS: sw.startMonotonicNS, endMonotonicNS: sw.endMonotonicNS)
             }
         }
 
@@ -1078,7 +976,7 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
 
     /// Pure deterministic converter from Apple `SFTranscriptionSegment`-like tuples to `TimedWord`s.
     public static func wordsFromSegments(
-        _ segments: [(substring: String, timestamp: TimeInterval, duration: TimeInterval, confidence: Float)],
+        _ segments: [(substring: String, timestamp: TimeInterval, duration: TimeInterval)],
         anchorMonotonicNS: UInt64
     ) -> [TimedWord] {
         segments.map { seg in
@@ -1087,8 +985,7 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
             return TimedWord(
                 word: seg.substring,
                 startMonotonicNS: startNS,
-                endMonotonicNS: startNS + durNS,
-                confidence: seg.confidence
+                endMonotonicNS: startNS + durNS
             )
         }
     }
@@ -1126,18 +1023,17 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
         task = rec.recognitionTask(with: req) { [weak self, weak rec] result, _ in
             guard let self, let result else { return }
             let tuples = result.bestTranscription.segments.map {
-                ($0.substring, $0.timestamp, $0.duration, $0.confidence)
+                ($0.substring, $0.timestamp, $0.duration)
             }
-            // An earlier request may finish after the following one has begun.
-            let anchor = anchorNS
-            let words = Self.wordsFromSegments(tuples, anchorMonotonicNS: anchor)
+            // Its own start: an earlier request may finish after the following one has begun.
+            let words = Self.wordsFromSegments(tuples, anchorMonotonicNS: anchorNS)
             let endNS = words.last?.endMonotonicNS ?? LiveClock.monotonicNanoseconds()
             let utterance = TranscriptUtterance(
                 itemID: itemID,
                 text: result.bestTranscription.formattedString,
                 words: words,
                 isFinal: result.isFinal,
-                speechOnsetNS: anchor,
+                speechOnsetNS: anchorNS,
                 completedNS: endNS
             )
             let handler = self.lock.withLock {
@@ -1168,34 +1064,17 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
 // MARK: - Offline Deterministic Stub Transcriber
 
 public final class OfflineStubTranscriber: StreamingTranscriber, @unchecked Sendable {
-    private let lock = NSLock()
     public let backend: TranscriptionBackendKind = .offlineStub
-    private var onDelta: (@Sendable (TranscriptUtterance) -> Void)?
-    private var onFinal: (@Sendable (TranscriptUtterance) -> Void)?
 
     public init() {}
 
     public func setHandlers(
         onDelta: (@Sendable (TranscriptUtterance) -> Void)?,
         onFinal: (@Sendable (TranscriptUtterance) -> Void)?
-    ) {
-        lock.withLock {
-            self.onDelta = onDelta
-            self.onFinal = onFinal
-        }
-    }
+    ) {}
 
     public func start() async throws {}
     public func appendAudioChunk(_ chunk: AudioChunk, speechOnset: Bool) async {}
     public func commitTurn(endedAtMonotonicNS: UInt64) async {}
     public func stop() async {}
-
-}
-
-private extension NSLock {
-    func withLock<T>(_ body: () -> T) -> T {
-        lock()
-        defer { unlock() }
-        return body()
-    }
 }

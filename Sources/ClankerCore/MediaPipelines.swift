@@ -14,17 +14,12 @@ public struct PermissionSnapshot: Equatable, Codable, Sendable {
     public let screenRecordingGranted: Bool
     public let accessibilityGranted: Bool
     public let microphoneGranted: Bool
-    public let microphoneStatusRaw: Int
 
     public static func currentReadOnly() -> PermissionSnapshot {
-        let screen = CGPreflightScreenCaptureAccess()
-        let ax = AXIsProcessTrusted()
-        let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
-        return PermissionSnapshot(
-            screenRecordingGranted: screen,
-            accessibilityGranted: ax,
-            microphoneGranted: micStatus == .authorized,
-            microphoneStatusRaw: micStatus.rawValue
+        PermissionSnapshot(
+            screenRecordingGranted: CGPreflightScreenCaptureAccess(),
+            accessibilityGranted: AXIsProcessTrusted(),
+            microphoneGranted: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         )
     }
 }
@@ -330,82 +325,9 @@ public enum FrameChangeDetector {
         )
     }
 
-    /// Maximum per-cell absolute luma difference between two equal-sized grids.
-    public static func maxCellDelta(_ a: [UInt8], _ b: [UInt8]) -> Int {
-        guard !a.isEmpty, a.count == b.count else { return 255 }
-        var maxDiff = 0
-        for i in 0..<a.count {
-            let d = abs(Int(a[i]) - Int(b[i]))
-            if d > maxDiff { maxDiff = d }
-        }
-        return maxDiff
-    }
-
-    /// Creates a small solid/patterned CGImage in memory for offline crop & JPEG pipeline tests.
-    public static func makeSyntheticCGImage(width: Int = 320, height: Int = 200, seed: UInt8 = 42) -> CGImage? {
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        for y in 0..<height {
-            for x in 0..<width {
-                let idx = (y * width + x) * 4
-                pixels[idx] = UInt8((x + Int(seed)) & 0xFF)
-                pixels[idx + 1] = UInt8((y + Int(seed)) & 0xFF)
-                pixels[idx + 2] = UInt8(((x ^ y) + Int(seed)) & 0xFF)
-                pixels[idx + 3] = 255
-            }
-        }
-        let data = Data(pixels)
-        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
-        return CGImage(
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bitsPerPixel: 32,
-            bytesPerRow: width * 4,
-            space: colorSpace,
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
-            provider: provider,
-            decode: nil,
-            shouldInterpolate: false,
-            intent: .defaultIntent
-        )
-    }
 }
 
 // MARK: - Display Screenshots + Controlled Fixture Source
-
-/// Rich display capture payload produced directly from the warm `SCStream`'s `CVPixelBuffer`
-/// (or one-shot fallback) so callers never need to decode JPEG back to `CGImage` or recompute luma grids.
-public struct DisplaySnapshot: @unchecked Sendable {
-    public let jpegData: Data
-    public let cgImage: CGImage
-    public let width: Int
-    public let height: Int
-    public let boundsCG: CGRect
-    public let captureMonotonicNS: UInt64
-    public let lumaGrid32x18: [UInt8]
-    public let lumaGrid16x16: [UInt8]
-
-    public init(
-        jpegData: Data,
-        cgImage: CGImage,
-        width: Int,
-        height: Int,
-        boundsCG: CGRect,
-        captureMonotonicNS: UInt64,
-        lumaGrid32x18: [UInt8],
-        lumaGrid16x16: [UInt8]
-    ) {
-        self.jpegData = jpegData
-        self.cgImage = cgImage
-        self.width = width
-        self.height = height
-        self.boundsCG = boundsCG
-        self.captureMonotonicNS = captureMonotonicNS
-        self.lumaGrid32x18 = lumaGrid32x18
-        self.lumaGrid16x16 = lumaGrid16x16
-    }
-}
 
 /// Pure freshness state machine for `WarmDisplayStream`. Tracks both pixel-producing `.complete`
 /// frames and compositor-unchanged `.idle` confirmations against host-clock PTS timestamps so a
@@ -414,7 +336,6 @@ public struct DisplaySnapshot: @unchecked Sendable {
 public struct WarmFrameFreshnessState: Equatable, Sendable {
     public private(set) var hasBuffer: Bool = false
     public private(set) var frameSequence: UInt64 = 0
-    public private(set) var latestCompleteNS: UInt64 = 0
     public private(set) var latestConfirmedNS: UInt64 = 0
 
     public init() {}
@@ -422,7 +343,6 @@ public struct WarmFrameFreshnessState: Equatable, Sendable {
     public mutating func recordComplete(ptsNS: UInt64) {
         hasBuffer = true
         frameSequence &+= 1
-        if ptsNS > latestCompleteNS { latestCompleteNS = ptsNS }
         if ptsNS > latestConfirmedNS { latestConfirmedNS = ptsNS }
     }
 
@@ -438,12 +358,8 @@ public struct WarmFrameFreshnessState: Equatable, Sendable {
 
 public enum CapturePipelineState: String, Sendable {
     case idle
-    case runningLiveSCK
-    case runningFixture
-    case pausedPermissionMissing
     case pausedScreenLocked
     case pausedSecureInput
-    case pausedWindowLost
 }
 
 public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
@@ -470,6 +386,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
             return window[kCGWindowNumber as String] as? CGWindowID
         })
     }
+    public typealias Screenshot = (jpegData: Data, width: Int, height: Int, boundsCG: CGRect)
     private static let maskColor = CGColor(gray: 0, alpha: 1)
     private let stateLock = NSLock()
 
@@ -481,12 +398,10 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
     private var warmStream: WarmDisplayStream?
     private var streamIdleTask: Task<Void, Never>?
     private var streamRelaxTask: Task<Void, Never>?
-    private var _warmStreamStartCount: Int = 0
-    internal var warmStreamStartCount: Int { stateLock.withLock { _warmStreamStartCount } }
-    /// Auto-stop the warm display stream after this many seconds of inactivity so idle CPU & capture indicator stay off.
-    public var warmStreamIdleTimeoutSec: Double = 15.0
-    /// Lower warm-stream FPS after this many seconds without captures while keeping it warm.
-    public var warmStreamRelaxTimeoutSec: Double = 3.0
+    /// With no captures for this long the warm stream stops, so the processor and the recording indicator rest.
+    private static let warmStreamIdleTimeout = Duration.seconds(15)
+    /// With no captures for this long it only slows down.
+    private static let warmStreamRelaxTimeout = Duration.seconds(3)
 
     public init(sharedApplicationID: String? = nil, excludedApplicationIDs: [String] = []) {
         self.excludedApplicationIDs = excludedApplicationIDs
@@ -600,18 +515,6 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         !excluded && owner == app && !app.isEmpty && !frame.isEmpty && display.intersects(frame)
     }
 
-    /// Reads the latest warm `CVPixelBuffer` directly as a downsampled luma grid without encoding JPEG.
-    /// Returns `nil` when no warm stream is active for `displayID`.
-    public func latestWarmLumaGrid(
-        displayID: CGDirectDisplayID,
-        columns: Int = 32,
-        rows: Int = 18
-    ) -> (grid: [UInt8], monotonicNS: UInt64, sequence: UInt64)? {
-        guard let stream = stateLock.withLock({ warmStream }),
-              stream.matchesDisplay(displayID) else { return nil }
-        return stream.latestLumaGrid(columns: columns, rows: rows)
-    }
-
     /// Reads a normalized ROI luma grid directly from the warm `CVPixelBuffer` without encoding JPEG.
     public func latestWarmROILumaGrid(
         displayID: CGDirectDisplayID,
@@ -628,25 +531,6 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
     public func setActiveFrameRateBoost(_ boosted: Bool) async {
         guard let stream = stateLock.withLock({ warmStream }) else { return }
         await stream.setHighFrameRate(boosted)
-    }
-
-    /// Captures a full-display JPEG via a warm per-display `SCStream` with app-level exclusion of our
-    /// own process windows and automatic one-shot `SCScreenshotManager` fallback.
-    public func captureDisplaySnapshot(
-        displayID: CGDirectDisplayID,
-        maxSide: Int = 1280,
-        keepingOwnWindows: Set<UInt32> = [],
-        minFrameNS: UInt64 = 0,
-        quality: Double = 0.72
-    ) async throws -> (jpegData: Data, width: Int, height: Int, boundsCG: CGRect) {
-        let snap = try await captureDisplayFrame(
-            displayID: displayID,
-            maxSide: maxSide,
-            keepingOwnWindows: keepingOwnWindows,
-            minFrameNS: minFrameNS,
-            quality: quality
-        )
-        return (snap.jpegData, snap.width, snap.height, snap.boundsCG)
     }
 
     /// Runs an async ScreenCaptureKit call with a hard deadline. macOS can leave one unanswered for half a minute and
@@ -675,15 +559,15 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         return try await withCheckedThrowingContinuation { answer.wait($0) }
     }
 
-    /// Captures a full `DisplaySnapshot` (JPEG, `CGImage`, 32×18 and 16×16 luma grids, host timestamp)
-    /// directly from the warm `SCStream`'s `CVPixelBuffer` off the main actor.
-    public func captureDisplayFrame(
+    /// Captures a full-display JPEG via a warm per-display `SCStream` with app-level exclusion of our
+    /// own process windows and automatic one-shot `SCScreenshotManager` fallback.
+    public func captureDisplaySnapshot(
         displayID: CGDirectDisplayID,
         maxSide: Int = 1280,
         keepingOwnWindows: Set<UInt32> = [],
         minFrameNS: UInt64 = 0,
         quality: Double = 0.72
-    ) async throws -> DisplaySnapshot {
+    ) async throws -> Screenshot {
         guard CGPreflightScreenCaptureAccess() else {
             throw NSError(domain: "ScreenCapturePipeline", code: 1, userInfo: [NSLocalizedDescriptionKey: "Screen Recording permission not granted"])
         }
@@ -781,7 +665,6 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
             let old = stateLock.withLock { () -> WarmDisplayStream? in
                 let prev = warmStream
                 warmStream = started
-                _warmStreamStartCount += 1
                 return prev
             }
             old?.stopDetached()
@@ -805,7 +688,6 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         var cgImage = try await Self.withCaptureTimeout(seconds: 4.0, label: "SCScreenshotManager") {
             try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
         }
-        let capturedNS = LiveClock.monotonicNanoseconds()
         if restricted {
             guard sharedWindowIDs.isSubset(of: Self.visibleWindows()),
                   currentExcludedWindowNumbers.isDisjoint(with: sharedWindowIDs) else { throw CocoaError(.fileNoSuchFile) }
@@ -825,30 +707,17 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         guard let jpeg = FrameChangeDetector.encodeJPEG(cgImage: cgImage, maxSide: maxSide, quality: quality) else {
             throw NSError(domain: "ScreenCapturePipeline", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to encode display screenshot"])
         }
-        let luma32x18 = FrameChangeDetector.lumaGrid(from: cgImage, columns: 32, rows: 18) ?? []
-        let luma16x16 = FrameChangeDetector.lumaGrid(from: cgImage, columns: 16, rows: 16) ?? []
-        return DisplaySnapshot(
-            jpegData: jpeg,
-            cgImage: cgImage,
-            width: cgImage.width,
-            height: cgImage.height,
-            boundsCG: bounds,
-            captureMonotonicNS: capturedNS,
-            lumaGrid32x18: luma32x18,
-            lumaGrid16x16: luma16x16
-        )
+        return (jpeg, cgImage.width, cgImage.height, bounds)
     }
 
     private func scheduleWarmStreamTimers() {
-        let timeoutSec = warmStreamIdleTimeoutSec
-        let relaxSec = warmStreamRelaxTimeoutSec
         let nextIdleTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(max(1.0, timeoutSec) * 1_000_000_000))
+            try? await Task.sleep(for: Self.warmStreamIdleTimeout)
             guard !Task.isCancelled, let self else { return }
             await self.stopWarmStream()
         }
         let nextRelaxTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(max(0.5, relaxSec) * 1_000_000_000))
+            try? await Task.sleep(for: Self.warmStreamRelaxTimeout)
             guard !Task.isCancelled, let self else { return }
             await self.setActiveFrameRateBoost(false)
         }
@@ -898,7 +767,6 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         let fid = stateLock.withLock { () -> UInt64 in
             let id = nextFrameID
             nextFrameID += 1
-            if state == .idle { state = .runningFixture }
             return id
         }
         let frame = CapturedFrame(
@@ -948,7 +816,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
 
 /// Holds one persistent `SCStream` for a single display with app-level exclusion of our own windows,
 /// zero-copy `CVPixelBuffer` retention, host-clock PTS freshness tracking (including `.idle` confirmations),
-/// instant continuation wakeup, and lazy JPEG + `CGImage` + Accelerate luma materialization.
+/// instant continuation wakeup, and JPEG encoding only when a screenshot is asked for.
 private final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private struct FrameWaiter {
         let minFrameNS: UInt64
@@ -959,7 +827,7 @@ private final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegat
         let sequence: UInt64
         let maxSide: Int
         let quality: Double
-        let snapshot: DisplaySnapshot
+        let snapshot: ScreenCapturePipeline.Screenshot
     }
 
     private let lock = NSLock()
@@ -1107,13 +975,7 @@ private final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegat
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        let toWake: [CheckedContinuation<Void, Never>] = lock.withLock {
-            stopped = true
-            let list = waiters.values.map(\.continuation)
-            waiters.removeAll()
-            return list
-        }
-        for cont in toWake { cont.resume() }
+        _ = finish()
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -1133,45 +995,34 @@ private final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegat
         switch status {
         case .complete:
             guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-            let toWake: [CheckedContinuation<Void, Never>] = lock.withLock {
-                guard !stopped else { return [] }
+            wakeWaiters {
                 latestBuffer = pb
                 cachedROI = nil
                 cachedEncoded = nil
                 freshness.recordComplete(ptsNS: ptsNS)
-                return popSatisfiedWaitersLocked()
             }
-            for cont in toWake { cont.resume() }
 
         case .idle:
-            let toWake: [CheckedContinuation<Void, Never>] = lock.withLock {
-                guard !stopped else { return [] }
-                freshness.recordIdle(ptsNS: ptsNS)
-                return popSatisfiedWaitersLocked()
-            }
-            for cont in toWake { cont.resume() }
+            wakeWaiters { freshness.recordIdle(ptsNS: ptsNS) }
 
         case .stopped:
-            let toWake: [CheckedContinuation<Void, Never>] = lock.withLock {
-                stopped = true
-                let list = waiters.values.map(\.continuation)
-                waiters.removeAll()
-                return list
-            }
-            for cont in toWake { cont.resume() }
+            _ = finish()
 
         default:
             break
         }
     }
 
-    private func popSatisfiedWaitersLocked() -> [CheckedContinuation<Void, Never>] {
-        guard !waiters.isEmpty else { return [] }
-        var readyIDs: [UInt64] = []
-        for (id, waiter) in waiters where freshness.isSatisfied(minFrameNS: waiter.minFrameNS) {
-            readyIDs.append(id)
+    /// Notes a frame under the lock, then wakes whoever was waiting for one that fresh.
+    private func wakeWaiters(after note: () -> Void) {
+        let ready: [FrameWaiter] = lock.withLock {
+            guard !stopped else { return [] }
+            note()
+            let ready = waiters.filter { freshness.isSatisfied(minFrameNS: $0.value.minFrameNS) }
+            ready.keys.forEach { waiters[$0] = nil }
+            return Array(ready.values)
         }
-        return readyIDs.compactMap { waiters.removeValue(forKey: $0)?.continuation }
+        for waiter in ready { waiter.continuation.resume() }
     }
 
     private func waitForFreshness(minFrameNS: UInt64, waitMS: Int) async {
@@ -1210,15 +1061,6 @@ private final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegat
         }
     }
 
-    func latestLumaGrid(columns: Int, rows: Int) -> (grid: [UInt8], monotonicNS: UInt64, sequence: UInt64)? {
-        let state = lock.withLock { (latestBuffer, freshness.latestConfirmedNS, freshness.frameSequence) }
-        guard let pb = state.0,
-              let grid = FrameChangeDetector.lumaGrid(from: pb, columns: columns, rows: rows) else {
-            return nil
-        }
-        return (grid, state.1, state.2)
-    }
-
     func latestROILumaGrid(normalizedRect: CGRect, columns: Int, rows: Int) -> (grid: [UInt8], monotonicNS: UInt64)? {
         // Idle confirmations advance the timestamp without replacing the pixels.
         let (buffer, sequence, confirmedNS, cached) = lock.withLock {
@@ -1240,11 +1082,11 @@ private final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegat
         return (grid, confirmedNS)
     }
 
-    func latestSnapshot(minFrameNS: UInt64, waitMS: Int, maxSide: Int, quality: Double) async -> DisplaySnapshot? {
+    func latestSnapshot(minFrameNS: UInt64, waitMS: Int, maxSide: Int, quality: Double) async -> ScreenCapturePipeline.Screenshot? {
         await waitForFreshness(minFrameNS: minFrameNS, waitMS: waitMS)
 
-        let (pb, seq, confirmedNS, cached) = lock.withLock {
-            (latestBuffer, freshness.frameSequence, freshness.latestConfirmedNS, cachedEncoded)
+        let (pb, seq, cached) = lock.withLock {
+            (latestBuffer, freshness.frameSequence, cachedEncoded)
         }
         guard let pb else { return nil }
 
@@ -1252,20 +1094,10 @@ private final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegat
            cached.sequence == seq,
            cached.maxSide == maxSide,
            abs(cached.quality - quality) < 0.0001 {
-            let s = cached.snapshot
-            return DisplaySnapshot(
-                jpegData: s.jpegData,
-                cgImage: s.cgImage,
-                width: s.width,
-                height: s.height,
-                boundsCG: s.boundsCG,
-                captureMonotonicNS: confirmedNS,
-                lumaGrid32x18: s.lumaGrid32x18,
-                lumaGrid16x16: s.lumaGrid16x16
-            )
+            return cached.snapshot
         }
 
-        guard let encoded = encode(pb, captureNS: confirmedNS, maxSide: maxSide, quality: quality) else {
+        guard let encoded = encode(pb, maxSide: maxSide, quality: quality) else {
             return nil
         }
         lock.withLock {
@@ -1276,39 +1108,29 @@ private final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegat
         return encoded
     }
 
-    private func encode(_ pb: CVPixelBuffer, captureNS: UInt64, maxSide: Int, quality: Double) -> DisplaySnapshot? {
+    private func encode(_ pb: CVPixelBuffer, maxSide: Int, quality: Double) -> ScreenCapturePipeline.Screenshot? {
         guard let cgImage = FrameChangeDetector.copyOwnedCGImage(from: pb),
               let jpeg = FrameChangeDetector.encodeJPEG(cgImage: cgImage, maxSide: maxSide, quality: quality)
         else { return nil }
-        let luma32x18 = FrameChangeDetector.lumaGrid(from: pb, columns: 32, rows: 18) ?? []
-        let luma16x16 = FrameChangeDetector.lumaGrid(from: pb, columns: 16, rows: 16) ?? []
-        return DisplaySnapshot(
-            jpegData: jpeg,
-            cgImage: cgImage,
-            width: cgImage.width,
-            height: cgImage.height,
-            boundsCG: boundsCG,
-            captureMonotonicNS: captureNS,
-            lumaGrid32x18: luma32x18,
-            lumaGrid16x16: luma16x16
-        )
+        return (jpeg, cgImage.width, cgImage.height, boundsCG)
     }
 
     func stop() async {
-        let (targetStream, toWake) = lock.withLock { () -> (SCStream?, [CheckedContinuation<Void, Never>]) in
-            if stopped { return (nil, []) }
+        try? await finish()?.stopCapture()
+    }
+
+    /// Lets go of the stream, its last picture and everyone waiting for one, whether we stopped it or the system did.
+    private func finish() -> SCStream? {
+        let (ended, toWake) = lock.withLock { () -> (SCStream?, [CheckedContinuation<Void, Never>]) in
+            defer { stream = nil; waiters.removeAll() }
             stopped = true
             latestBuffer = nil
             cachedROI = nil
             cachedEncoded = nil
-            let s = stream
-            stream = nil
-            let list = waiters.values.map(\.continuation)
-            waiters.removeAll()
-            return (s, list)
+            return (stream, waiters.values.map(\.continuation))
         }
         for cont in toWake { cont.resume() }
-        try? await targetStream?.stopCapture()
+        return ended
     }
 
     func stopDetached() {
@@ -1338,7 +1160,7 @@ public final class VoiceActivityMeter: @unchecked Sendable {
     public static let fastEndSilenceMS = 440
     public static let moderateEndSilenceMS = 540
     /// Minimum sustained voiced duration before raising speech onset (rejects 20–80 ms keyboard/mouse clicks).
-    public static let defaultMinOnsetMS = 140
+    static let minOnsetMS = 140
     /// High-pass cutoff (Hz) suppressing DC offset, desk thumps, 50/60 Hz hum, and HVAC rumble.
     public static let highPassCutoffHz: Float = 85.0
 
@@ -1351,7 +1173,8 @@ public final class VoiceActivityMeter: @unchecked Sendable {
     /// Clearly voiced time inside the onset run: real speech has some, clicks and fans have none.
     private var onsetVoicedMS: Double = 0
     private var silentMS: Double = 0
-    public private(set) var isSpeaking: Bool = false
+    private var speaking = false
+    public var isSpeaking: Bool { lock.withLock { speaking } }
 
     // Causal 2nd-order Butterworth 85 Hz high-pass filter state.
     private var hpRate: Double = 0
@@ -1378,7 +1201,8 @@ public final class VoiceActivityMeter: @unchecked Sendable {
     private var utteranceF0History: [Float] = []
     private var recentVoicedF0: [Float] = []
     /// Turn-completion probability (0...1) computed at the last turn-end check.
-    public private(set) var lastTurnEndProbability: Float = 0
+    public var lastTurnEndProbability: Float { lock.withLock { turnEndProbability } }
+    private var turnEndProbability: Float = 0
 
     public var endSilenceMS: Int {
         get { lock.withLock { _endSilenceMS } }
@@ -1388,20 +1212,16 @@ public final class VoiceActivityMeter: @unchecked Sendable {
         get { lock.withLock { _holdSilenceMS } }
         set { lock.withLock { _holdSilenceMS = max(60, newValue) } }
     }
-    public var minOnsetMS: Int {
-        get { lock.withLock { _minOnsetMS } }
-        set { lock.withLock { _minOnsetMS = max(20, newValue) } }
-    }
     /// Set from live transcript partials: the words so far stop mid-phrase, so wait for the hold.
     public var transcriptLooksUnfinished: Bool {
         get { lock.withLock { _unfinished } }
         set { lock.withLock { _unfinished = newValue } }
     }
     /// The silence that ended the last turn.
-    public private(set) var lastEndSilenceMS: Int = 0
+    public var lastEndSilenceMS: Int { lock.withLock { endedAfterMS } }
+    private var endedAfterMS = 0
     private var _endSilenceMS: Int
     private var _holdSilenceMS: Int
-    private var _minOnsetMS: Int
     private var _unfinished = false
 
     private let attackCoeff: Float = 0.42
@@ -1412,12 +1232,10 @@ public final class VoiceActivityMeter: @unchecked Sendable {
 
     public init(
         endSilenceMS: Int = VoiceActivityMeter.defaultEndSilenceMS,
-        holdSilenceMS: Int = VoiceActivityMeter.defaultHoldSilenceMS,
-        minOnsetMS: Int = VoiceActivityMeter.defaultMinOnsetMS
+        holdSilenceMS: Int = VoiceActivityMeter.defaultHoldSilenceMS
     ) {
         _endSilenceMS = max(60, endSilenceMS)
         _holdSilenceMS = max(60, holdSilenceMS)
-        _minOnsetMS = max(20, minOnsetMS)
     }
 
     private func ensureFilterLocked(sampleRate rate: Double) {
@@ -1531,12 +1349,12 @@ public final class VoiceActivityMeter: @unchecked Sendable {
     }
 
     /// Quiet since the last sound of an utterance that hasn't ended yet.
-    var pauseMS: Double { lock.withLock { isSpeaking ? silentMS : .infinity } }
+    var pauseMS: Double { lock.withLock { speaking ? silentMS : .infinity } }
 
     /// The microphone closed: nobody is mid-sentence any more.
     func stopSpeaking() {
         lock.withLock {
-            isSpeaking = false
+            speaking = false
             silentMS = 0
             consecutiveSpeechMS = 0
             onsetVoicedMS = 0
@@ -1691,11 +1509,11 @@ public final class VoiceActivityMeter: @unchecked Sendable {
             && (peakBand >= 0.08 || (zcr > 0.18 && rms >= max(0.024, noiseFloor * 2.4)))
             && (spectralFlatness <= 0.35 || periodicity >= 0.45)
 
-        let frameIsSpeech = isSpeaking ? frameSupportsHold : frameSupportsOnset
+        let frameIsSpeech = speaking ? frameSupportsHold : frameSupportsOnset
 
-        let wasSpeaking = isSpeaking
+        let wasSpeaking = speaking
         if frameIsSpeech {
-            if isSpeaking, silentMS > 0 {
+            if speaking, silentMS > 0 {
                 longestInternalPauseMS = max(longestInternalPauseMS, silentMS)
             }
             consecutiveSpeechMS += chunkMS
@@ -1710,24 +1528,20 @@ public final class VoiceActivityMeter: @unchecked Sendable {
             if periodicity >= 0.52 && f0Hz >= 75 && f0Hz <= 500 {
                 recentVoicedF0.append(f0Hz)
                 if recentVoicedF0.count > 6 { recentVoicedF0.removeFirst() }
-                if utteranceF0History.count < 120 {
-                    utteranceF0History.append(f0Hz)
-                } else {
-                    utteranceF0History.removeFirst()
-                    utteranceF0History.append(f0Hz)
-                }
+                utteranceF0History.append(f0Hz)
+                if utteranceF0History.count > 120 { utteranceF0History.removeFirst() }
             }
 
-            if consecutiveSpeechMS >= Double(_minOnsetMS) && (isSpeaking || onsetVoicedMS >= Double(_minOnsetMS) * 0.4) {
+            if consecutiveSpeechMS >= Double(Self.minOnsetMS) && (speaking || onsetVoicedMS >= Double(Self.minOnsetMS) * 0.4) {
                 // A new utterance starts with no hold left over from the last transcript.
-                if !isSpeaking { _unfinished = false }
-                isSpeaking = true
+                if !speaking { _unfinished = false }
+                speaking = true
             }
         } else {
             silentMS += chunkMS
             consecutiveSpeechMS = 0
             onsetVoicedMS = 0
-            if !isSpeaking {
+            if !speaking {
                 resetUtteranceProsodyLocked()
                 // Adapt faster downward, steadily upward so continuous fans/hum settle into the floor.
                 // Upward only by a bounded step, so a loud word that missed onset can't lift the floor over the voice.
@@ -1740,13 +1554,13 @@ public final class VoiceActivityMeter: @unchecked Sendable {
                 let needed: Int
                 if _unfinished {
                     needed = max(_endSilenceMS, _holdSilenceMS)
-                    lastTurnEndProbability = 0
+                    turnEndProbability = 0
                 } else if _endSilenceMS <= Self.fastEndSilenceMS {
                     needed = _endSilenceMS
-                    lastTurnEndProbability = 1
+                    turnEndProbability = 1
                 } else {
                     let pComplete = evaluateTurnEndProbabilityLocked()
-                    lastTurnEndProbability = pComplete
+                    turnEndProbability = pComplete
                     if pComplete >= 0.60 {
                         let baseFast = pComplete >= 0.75 ? Self.fastEndSilenceMS : Self.moderateEndSilenceMS
                         let cadenceFloor = longestInternalPauseMS > 0 ? Int(longestInternalPauseMS.rounded()) + 200 : 0
@@ -1756,8 +1570,8 @@ public final class VoiceActivityMeter: @unchecked Sendable {
                     }
                 }
                 if silentMS >= Double(needed) {
-                    isSpeaking = false
-                    lastEndSilenceMS = needed
+                    speaking = false
+                    endedAfterMS = needed
                     _unfinished = false
                     resetUtteranceProsodyLocked()
                 }
@@ -1765,7 +1579,7 @@ public final class VoiceActivityMeter: @unchecked Sendable {
         }
 
         let normalizedMeter = min(1.0, smoothedLevel * 5.2)
-        return (rms, normalizedMeter, bands, isSpeaking, !wasSpeaking && isSpeaking, wasSpeaking && !isSpeaking)
+        return (rms, normalizedMeter, bands, speaking, !wasSpeaking && speaking, wasSpeaking && !speaking)
     }
 }
 
@@ -1824,7 +1638,8 @@ public final class AudioVoicePipeline: @unchecked Sendable {
     private let cueSynth = VoiceCueSynthesizer()
     private let lock = NSLock()
 
-    public private(set) var voiceState: VoiceState = .off
+    public var voiceState: VoiceState { lock.withLock { state } }
+    private var state = VoiceState.off
     private var source: AudioSource?
     /// Tests bring their own microphone.
     var makeSource: () -> AudioSource = { Microphone() }
@@ -1843,10 +1658,10 @@ public final class AudioVoicePipeline: @unchecked Sendable {
 
     public func startMicrophone(playCue: Bool = true) throws {
         guard mayListen() else {
-            lock.withLock { voiceState = .unavailable }
+            lock.withLock { state = .unavailable }
             return
         }
-        lock.withLock { voiceState = .starting }
+        lock.withLock { state = .starting }
         let mic = makeSource()
         mic.onSamples = { [weak self] samples in
             // macOS delivers 100 ms or longer buffers; 20 ms slices keep the end-of-speech timer fine-grained.
@@ -1856,12 +1671,12 @@ public final class AudioVoicePipeline: @unchecked Sendable {
         }
         mic.onConfigurationChange = { [weak self, weak mic] in mic.map { self?.restart($0, attempt: 0) } }
         do { try mic.start() } catch {
-            lock.withLock { voiceState = .unavailable }
+            lock.withLock { state = .unavailable }
             throw error
         }
         lock.withLock {
             source = mic
-            voiceState = .listening
+            state = .listening
         }
         if playCue { cueSynth.playCue(isStart: true) }
     }
@@ -1888,21 +1703,22 @@ public final class AudioVoicePipeline: @unchecked Sendable {
         }
     }
 
-    /// Muted, the microphone keeps running but only silence goes out, so nothing can interrupt the model.
+    /// While a reply is spoken aloud the microphone hears nothing, so the reply never answers itself.
     private var playingReply = false
     func setPlayingReply(_ value: Bool) { lock.withLock { playingReply = value } }
 
+    /// Muted, the microphone keeps running but only silence goes out, so nothing can interrupt the model.
     public func setMuted(_ muted: Bool) {
         lock.withLock {
-            if muted, voiceState == .listening { voiceState = .muted }
-            if !muted, voiceState == .muted { voiceState = .listening }
+            if muted, state == .listening { state = .muted }
+            if !muted, state == .muted { state = .listening }
         }
     }
 
     public func stopMicrophone(playCue: Bool = true) {
         let active = lock.withLock { () -> AudioSource? in
             defer { source = nil }
-            voiceState = .off
+            state = .off
             return source
         }
         if let active {
@@ -1934,7 +1750,7 @@ public final class AudioVoicePipeline: @unchecked Sendable {
     /// Feeds PCM float samples (either from live AVAudioEngine tap or synthetic offline rehearsal tests).
     @discardableResult
     public func ingestFloatSamples(_ samples: [Float], sampleRate: Double = 24_000.0) -> AudioChunk {
-        let isMuted = lock.withLock { voiceState == .muted || playingReply }
+        let isMuted = lock.withLock { state == .muted || playingReply }
         let effective = isMuted ? Array(repeating: Float(0), count: samples.count) : samples
         let analysis = meter.analyze(samples: effective, sampleRate: sampleRate)
 
@@ -1963,14 +1779,6 @@ public final class AudioVoicePipeline: @unchecked Sendable {
             onSpeechEnd?(chunk.captureMonotonicNS)
         }
         return chunk
-    }
-}
-
-private extension NSLock {
-    func withLock<T>(_ body: () -> T) -> T {
-        lock()
-        defer { unlock() }
-        return body()
     }
 }
 

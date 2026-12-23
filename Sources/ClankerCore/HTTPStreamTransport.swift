@@ -1,16 +1,8 @@
-import CoreGraphics
 import Foundation
 
 public struct HTTPStreamResponse: Sendable {
     public let statusCode: Int
-    public let contentType: String?
     public let lines: AsyncThrowingStream<String, Error>
-
-    public init(statusCode: Int, contentType: String?, lines: AsyncThrowingStream<String, Error>) {
-        self.statusCode = statusCode
-        self.contentType = contentType
-        self.lines = lines
-    }
 }
 
 public protocol LiveHTTPStreamTransport: AnyObject, Sendable {
@@ -67,7 +59,6 @@ public final class URLSessionLiveHTTPStreamTransport: LiveHTTPStreamTransport, @
         guard let http = response as? HTTPURLResponse else {
             throw LiveHTTPStreamTransportError.invalidResponse
         }
-        let contentType = http.value(forHTTPHeaderField: "Content-Type")
         let lineStream = AsyncThrowingStream<String, Error> { continuation in
             let task = Task {
                 do {
@@ -93,6 +84,6 @@ public final class URLSessionLiveHTTPStreamTransport: LiveHTTPStreamTransport, @
             }
             continuation.onTermination = { _ in task.cancel() }
         }
-        return HTTPStreamResponse(statusCode: http.statusCode, contentType: contentType, lines: lineStream)
+        return HTTPStreamResponse(statusCode: http.statusCode, lines: lineStream)
     }
 }

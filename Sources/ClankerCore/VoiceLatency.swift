@@ -19,21 +19,22 @@ public struct TurnTimeline: Equatable, Sendable {
 
     public init() {}
 
-    private static func ms(_ a: UInt64?, _ b: UInt64?) -> String {
-        guard let a, let b, b >= a else { return "-" }
-        return String(format: "%.0f", Double(b - a) / 1e6)
-    }
-
     /// One log line, or nil until the first action is done.
     public var logLine: String? {
         guard firstActionDoneNS != nil else { return nil }
         let start = speechEndNS ?? submitNS
         return "turn mode=\(mode) preload=\(preload) vad=\(endpointMS.map(String.init) ?? "-")ms"
-            + " speech_end→final=\(Self.ms(speechEndNS, finalTranscriptNS))ms"
-            + " final→first_tool=\(Self.ms(finalTranscriptNS ?? submitNS, firstToolCallNS))ms"
-            + " first_tool→action_done=\(Self.ms(firstToolCallNS, firstActionDoneNS))ms"
-            + " total=\(Self.ms(start, firstActionDoneNS))ms"
+            + " speech_end→final=\(elapsedMS(speechEndNS, finalTranscriptNS))ms"
+            + " final→first_tool=\(elapsedMS(finalTranscriptNS ?? submitNS, firstToolCallNS))ms"
+            + " first_tool→action_done=\(elapsedMS(firstToolCallNS, firstActionDoneNS))ms"
+            + " total=\(elapsedMS(start, firstActionDoneNS))ms"
     }
+}
+
+/// Milliseconds from `a` to `b` for a log line, or a dash when either never happened.
+private func elapsedMS(_ a: UInt64?, _ b: UInt64?) -> String {
+    guard let a, let b, b >= a else { return "-" }
+    return String(format: "%.0f", Double(b - a) / 1e6)
 }
 
 /// One agent step: action done → screenshot captured → tool outputs sent → the model's next tool call is complete.
@@ -53,17 +54,12 @@ public struct StepTiming: Equatable, Sendable {
         self.doneNS = doneNS
     }
 
-    private static func ms(_ a: UInt64?, _ b: UInt64?) -> String {
-        guard let a, let b, b >= a else { return "-" }
-        return String(format: "%.0f", Double(b - a) / 1e6)
-    }
-
     /// `next` is the tool the model called next, or "done".
     public func logLine(nextNS: UInt64, next: String) -> String {
-        let capture = capturedNS == nil ? "skipped" : "\(Self.ms(doneNS, capturedNS))ms jpeg=\((jpegBytes ?? 0) / 1024)KB"
+        let capture = capturedNS == nil ? "skipped" : "\(elapsedMS(doneNS, capturedNS))ms jpeg=\((jpegBytes ?? 0) / 1024)KB"
         return String(format: "step %@ actions=%d action=%.0fms", kind, actions, actionMS)
-            + " capture=\(capture) sent=+\(Self.ms(capturedNS ?? doneNS, sentNS))ms model=\(Self.ms(sentNS, nextNS))ms"
-            + " total=\(Self.ms(doneNS, nextNS))ms next=\(next)"
+            + " capture=\(capture) sent=+\(elapsedMS(capturedNS ?? doneNS, sentNS))ms model=\(elapsedMS(sentNS, nextNS))ms"
+            + " total=\(elapsedMS(doneNS, nextNS))ms next=\(next)"
     }
 }
 
@@ -93,17 +89,10 @@ public enum SpeechEndpointer {
 // MARK: - Screen Change
 
 public enum ScreenChange {
-    /// 16×16 mean-luma grid of a JPEG.
-    public static func lumaGrid(_ jpeg: Data?) -> [UInt8]? {
-        guard let jpeg, let src = CGImageSourceCreateWithData(jpeg as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(src, 0, nil),
-              let ctx = CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 16,
-                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
-        else { return nil }
-        ctx.interpolationQuality = .medium
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: 16, height: 16))
-        guard let data = ctx.data else { return nil }
-        return Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: 256))
+    private static func lumaGrid(_ jpeg: Data?) -> [UInt8]? {
+        guard let jpeg, let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        return FrameChangeDetector.lumaGrid(from: image, columns: 16, rows: 16)
     }
 
     /// Whether two screens differ enough to re-send: a different display or desk map, or any 1/256 of the

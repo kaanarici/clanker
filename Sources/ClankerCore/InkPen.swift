@@ -5,8 +5,6 @@ public struct InkRibbonSample: Equatable, Sendable {
     public let point: CGPoint
     public let width: CGFloat
     public let opacity: CGFloat
-    public let pressure: CGFloat
-    public let distanceTravelled: CGFloat
 }
 
 public struct RenderedInkStroke: Equatable, Identifiable, Sendable {
@@ -14,7 +12,6 @@ public struct RenderedInkStroke: Equatable, Identifiable, Sendable {
     public var kind: InkPrimitiveKind
     public var style: InkStyle
     public var rawControlPoints: [CGPoint]
-    public var resampledPoints: [CGPoint]
     public var samples: [InkRibbonSample]
     public var revealedCount: Int
     public var isFinalized: Bool
@@ -296,14 +293,10 @@ public enum InkPenPhysics {
         var samples: [InkRibbonSample] = []
         samples.reserveCapacity(count)
 
-        var totalDist: CGFloat = 0
         for i in 0..<count {
             let pt = resampled[i]
             let prev = i > 0 ? resampled[i - 1] : pt
             let next = i + 1 < count ? resampled[i + 1] : pt
-            let stepDist = hypot(pt.x - prev.x, pt.y - prev.y)
-            totalDist += stepDist
-
             // Approximate local curvature to slow down & deepen ink slightly at tight corners
             let v1 = CGPoint(x: pt.x - prev.x, y: pt.y - prev.y)
             let v2 = CGPoint(x: next.x - pt.x, y: next.y - pt.y)
@@ -327,15 +320,7 @@ public enum InkPenPhysics {
             let width = max(1.1, baseWidth * pressure)
             let opacity = baseOpacity * (liftOff ? (0.45 + 0.55 * exitTaper) : 1.0)
 
-            samples.append(
-                InkRibbonSample(
-                    point: pt,
-                    width: width,
-                    opacity: opacity,
-                    pressure: pressure,
-                    distanceTravelled: totalDist
-                )
-            )
+            samples.append(InkRibbonSample(point: pt, width: width, opacity: opacity))
         }
         return samples
     }

@@ -140,26 +140,6 @@ public enum AppLaunch {
         }
     }
 
-    /// Picks the best running app for a generic role query (preferring the default browser or a
-    /// third-party browser like Aside/Arc/Chrome over fallback Safari when both are running).
-    public static func pickRunningApp(
-        for role: AppRole,
-        from apps: [NSRunningApplication],
-        defaultBrowserID: String?
-    ) -> NSRunningApplication? {
-        let matching = apps.filter { self.role(for: $0) == role }
-        guard !matching.isEmpty else { return nil }
-        if role == .browser {
-            if let defID = defaultBrowserID, let def = matching.first(where: { $0.bundleIdentifier == defID }) {
-                return def
-            }
-            if let nonSafari = matching.first(where: { $0.bundleIdentifier?.lowercased() != "com.apple.safari" }) {
-                return nonSafari
-            }
-        }
-        return matching.first
-    }
-
     /// Lightweight snapshot of a running or installed app used for deterministic name/alias/role resolution.
     struct AppCandidate: Equatable, Sendable {
         let pid: UInt32?

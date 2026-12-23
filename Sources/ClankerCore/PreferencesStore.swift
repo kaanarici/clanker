@@ -17,6 +17,7 @@ public enum PreferencesStore {
             if decode(next) != nil { good = next }
         } }
         guard var prefs = decode(merged) ?? decode(readable()) else { return nil }
+        prefs.migrateVoiceBackend()
         // Read-only is a per-launch choice (--read-only), never carried over.
         prefs.readOnlyGuidanceOnly = false
         prefs.excludedApplicationIDs = []

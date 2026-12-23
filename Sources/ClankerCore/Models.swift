@@ -83,16 +83,6 @@ public struct CoordinateTransform: Equatable, Codable, Sendable {
         CGPoint(x: appKitPoint.x, y: primaryDisplayHeight - appKitPoint.y)
     }
 
-    /// Convert a CoreGraphics desktop point into local coordinates (y-up) inside a display overlay panel
-    /// whose frame in AppKit global coordinates is `overlayAppKitFrame`.
-    public func cgDesktopToOverlayLocal(_ cgPoint: CGPoint, overlayAppKitFrame: CGRect) -> CGPoint {
-        let appKit = cgDesktopToAppKitDesktop(cgPoint)
-        return CGPoint(
-            x: appKit.x - overlayAppKitFrame.origin.x,
-            y: appKit.y - overlayAppKitFrame.origin.y
-        )
-    }
-
     /// Map a normalized rect (top-left origin) into CoreGraphics desktop rect.
     public func normalizedRectToCGDesktop(_ normalizedRect: CGRect) -> CGRect {
         let tl = normalizedToCGDesktop(normalizedRect.origin)
@@ -707,14 +697,9 @@ public enum ModelProviderKind: String, Codable, Sendable, CaseIterable, Identifi
         }
     }
 
-    public var usesPersistentWebSocket: Bool {
-        self == .openAIResponses
-    }
-
     public var supportsNativeAudio: Bool {
         self == .openAIResponses
     }
-
 
     public static func isLocalEndpoint(_ urlString: String) -> Bool {
         guard let url = URL(string: urlString), let scheme = url.scheme?.lowercased(),
@@ -786,10 +771,7 @@ public struct ModelConfiguration: Equatable, Codable, Sendable {
         reasoningEffort: .none,
         speedTier: .fast,
         endpointURL: "wss://api.openai.com/v1/responses",
-        streamID: "main",
-        promptCacheKey: "computah-live-terra-v1",
-        imageMaxSide: 1024,
-        allowNetworkTransmission: false
+        promptCacheKey: "computah-live-terra-v1"
     )
 
     /// The native-audio model over a Realtime WebSocket. It hears the mic and calls the same tools.
@@ -799,63 +781,25 @@ public struct ModelConfiguration: Equatable, Codable, Sendable {
         reasoningEffort: .low,
         speedTier: .default,
         endpointURL: "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1",
-        streamID: "main",
-        promptCacheKey: "computah-live-realtime-v1",
-        imageMaxSide: 1024,
-        allowNetworkTransmission: false
+        promptCacheKey: "computah-live-realtime-v1"
     )
 
     public var isRealtime: Bool { provider == .openAIResponses && endpointURL.contains("/v1/realtime") }
     public var isLocalEndpoint: Bool { ModelProviderKind.isLocalEndpoint(endpointURL) }
     public var requiresAPIKey: Bool { provider.requiresAPIKey }
 
-    public static let defaultAnthropic = ModelConfiguration(
-        provider: .anthropic,
-        modelID: ModelProviderKind.anthropic.defaultModelID,
-        reasoningEffort: .none,
-        speedTier: .default,
-        endpointURL: ModelProviderKind.anthropic.defaultEndpointURL,
-        streamID: "main",
-        promptCacheKey: "computah-live-anthropic-v1",
-        imageMaxSide: 1024,
-        allowNetworkTransmission: false
-    )
+    public static let defaultAnthropic = httpDefault(.anthropic, cacheKey: "computah-live-anthropic-v1")
+    public static let defaultGemini = httpDefault(.gemini, cacheKey: "computah-live-gemini-v1")
+    public static let defaultOpenRouter = httpDefault(.openRouter, cacheKey: "computah-live-openrouter-v1")
+    public static let defaultLocalCompatible = httpDefault(.customCompatible, cacheKey: "computah-live-local-v1")
+    public static let defaultOfflineRehearsal = ModelConfiguration(modelID: ModelProviderKind.offlineRehearsal.defaultModelID,
+                                                                   endpointURL: ModelProviderKind.offlineRehearsal.defaultEndpointURL,
+                                                                   promptCacheKey: "computah-live-rehearsal")
 
-    public static let defaultGemini = ModelConfiguration(
-        provider: .gemini,
-        modelID: ModelProviderKind.gemini.defaultModelID,
-        reasoningEffort: .none,
-        speedTier: .default,
-        endpointURL: ModelProviderKind.gemini.defaultEndpointURL,
-        streamID: "main",
-        promptCacheKey: "computah-live-gemini-v1",
-        imageMaxSide: 1024,
-        allowNetworkTransmission: false
-    )
-
-    public static let defaultOpenRouter = ModelConfiguration(
-        provider: .openRouter,
-        modelID: ModelProviderKind.openRouter.defaultModelID,
-        reasoningEffort: .none,
-        speedTier: .default,
-        endpointURL: ModelProviderKind.openRouter.defaultEndpointURL,
-        streamID: "main",
-        promptCacheKey: "computah-live-openrouter-v1",
-        imageMaxSide: 1024,
-        allowNetworkTransmission: false
-    )
-
-    public static let defaultLocalCompatible = ModelConfiguration(
-        provider: .customCompatible,
-        modelID: ModelProviderKind.customCompatible.defaultModelID,
-        reasoningEffort: .none,
-        speedTier: .default,
-        endpointURL: ModelProviderKind.customCompatible.defaultEndpointURL,
-        streamID: "main",
-        promptCacheKey: "computah-live-local-v1",
-        imageMaxSide: 1024,
-        allowNetworkTransmission: false
-    )
+    private static func httpDefault(_ provider: ModelProviderKind, cacheKey: String) -> ModelConfiguration {
+        ModelConfiguration(provider: provider, modelID: provider.defaultModelID, reasoningEffort: .none, speedTier: .default,
+                           endpointURL: provider.defaultEndpointURL, promptCacheKey: cacheKey)
+    }
 
     public static func defaultConfiguration(for provider: ModelProviderKind) -> ModelConfiguration {
         switch provider {
@@ -867,18 +811,6 @@ public struct ModelConfiguration: Equatable, Codable, Sendable {
         case .customCompatible: return .defaultLocalCompatible
         }
     }
-
-    public static let defaultOfflineRehearsal = ModelConfiguration(
-        provider: .offlineRehearsal,
-        modelID: "gpt-6.1-terra (rehearsal)",
-        reasoningEffort: .low,
-        speedTier: .fast,
-        endpointURL: "local://rehearsal",
-        streamID: "main",
-        promptCacheKey: "computah-live-rehearsal",
-        imageMaxSide: 1024,
-        allowNetworkTransmission: false
-    )
 }
 
 public struct CompanionPreferences: Equatable, Codable, Sendable {
@@ -924,8 +856,6 @@ public struct CompanionPreferences: Equatable, Codable, Sendable {
     }
     /// When enabled, the main task can request foreground control for actions.
     public var preferForegroundControl: Bool = true
-    /// Let screen recordings show our overlays. Terra's screenshots leave them out either way.
-    public var showOverlaysInRecordings: Bool = false
     /// `.transcribe`: GPT-Live-Transcribe turns speech into words for Terra. `.native`: the realtime
     /// model hears the mic itself and acts with the same tools.
     public var voiceMode: VoiceMode = .transcribe
@@ -946,67 +876,13 @@ public struct CompanionPreferences: Equatable, Codable, Sendable {
 
     public init() {}
 
-    private enum CodingKeys: String, CodingKey {
-        case model, transcriptionBackend, voiceBackendMigrationVersion
-        case cursorSpeed, cursorTreatment, showLatencyHUD, reduceMotionOverride
-        case pointerQuietPeriodMS, keyboardQuietPeriodMS, clickQuietPeriodMS
-        case rasterSmoothing, rasterSpeedMultiplier, voiceCuesEnabled
-        case readOnlyGuidanceOnly, sharedApplicationID, sharingBundleID
-        case preferredExcludedApplicationIDs, excludedApplicationIDs
-        case speakReplies, speechLocaleIdentifier, guideOnlyEnabled
-        case useOfflinePractice, compatibleServerIsKeyless
-        case preferForegroundControl, showOverlaysInRecordings, voiceMode
-        case spendCapUSD, endOfSpeechSilenceMS, endOfSpeechHoldMS
-        case enableHelpers, wakeWordEnabled, wakeWords, wakeWordSensitivity
-        case appNotesEnabled
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let d = CompanionPreferences()
-        model = try c.decodeIfPresent(ModelConfiguration.self, forKey: .model) ?? d.model
-        transcriptionBackend = try c.decodeIfPresent(TranscriptionBackendKind.self, forKey: .transcriptionBackend) ?? d.transcriptionBackend
-        voiceBackendMigrationVersion = try c.decodeIfPresent(Int.self, forKey: .voiceBackendMigrationVersion) ?? 0
-        cursorSpeed = try c.decodeIfPresent(CursorSpeedPreset.self, forKey: .cursorSpeed) ?? d.cursorSpeed
-        cursorTreatment = try c.decodeIfPresent(CursorTreatment.self, forKey: .cursorTreatment) ?? d.cursorTreatment
-        showLatencyHUD = try c.decodeIfPresent(Bool.self, forKey: .showLatencyHUD) ?? d.showLatencyHUD
-        reduceMotionOverride = try c.decodeIfPresent(Bool.self, forKey: .reduceMotionOverride) ?? d.reduceMotionOverride
-        pointerQuietPeriodMS = try c.decodeIfPresent(Int.self, forKey: .pointerQuietPeriodMS) ?? d.pointerQuietPeriodMS
-        keyboardQuietPeriodMS = try c.decodeIfPresent(Int.self, forKey: .keyboardQuietPeriodMS) ?? d.keyboardQuietPeriodMS
-        clickQuietPeriodMS = try c.decodeIfPresent(Int.self, forKey: .clickQuietPeriodMS) ?? d.clickQuietPeriodMS
-        rasterSmoothing = try c.decodeIfPresent(CGFloat.self, forKey: .rasterSmoothing) ?? d.rasterSmoothing
-        rasterSpeedMultiplier = try c.decodeIfPresent(CGFloat.self, forKey: .rasterSpeedMultiplier) ?? d.rasterSpeedMultiplier
-        voiceCuesEnabled = try c.decodeIfPresent(Bool.self, forKey: .voiceCuesEnabled) ?? d.voiceCuesEnabled
-        readOnlyGuidanceOnly = try c.decodeIfPresent(Bool.self, forKey: .readOnlyGuidanceOnly) ?? d.readOnlyGuidanceOnly
-        sharedApplicationID = try c.decodeIfPresent(String.self, forKey: .sharedApplicationID)
-        sharingBundleID = try c.decodeIfPresent(String.self, forKey: .sharingBundleID) ?? ""
-        preferredExcludedApplicationIDs = try c.decodeIfPresent([String].self, forKey: .preferredExcludedApplicationIDs) ?? d.preferredExcludedApplicationIDs
-        excludedApplicationIDs = try c.decodeIfPresent([String].self, forKey: .excludedApplicationIDs) ?? d.excludedApplicationIDs
-        speakReplies = try c.decodeIfPresent(Bool.self, forKey: .speakReplies) ?? d.speakReplies
-        speechLocaleIdentifier = try c.decodeIfPresent(String.self, forKey: .speechLocaleIdentifier) ?? d.speechLocaleIdentifier
-        guideOnlyEnabled = try c.decodeIfPresent(Bool.self, forKey: .guideOnlyEnabled) ?? d.guideOnlyEnabled
-        useOfflinePractice = try c.decodeIfPresent(Bool.self, forKey: .useOfflinePractice) ?? d.useOfflinePractice
-        compatibleServerIsKeyless = try c.decodeIfPresent(Bool.self, forKey: .compatibleServerIsKeyless) ?? d.compatibleServerIsKeyless
-        preferForegroundControl = try c.decodeIfPresent(Bool.self, forKey: .preferForegroundControl) ?? d.preferForegroundControl
-        showOverlaysInRecordings = try c.decodeIfPresent(Bool.self, forKey: .showOverlaysInRecordings) ?? d.showOverlaysInRecordings
-        voiceMode = try c.decodeIfPresent(VoiceMode.self, forKey: .voiceMode) ?? d.voiceMode
-        spendCapUSD = try c.decodeIfPresent(Double.self, forKey: .spendCapUSD) ?? d.spendCapUSD
-        endOfSpeechSilenceMS = try c.decodeIfPresent(Int.self, forKey: .endOfSpeechSilenceMS) ?? d.endOfSpeechSilenceMS
-        endOfSpeechHoldMS = try c.decodeIfPresent(Int.self, forKey: .endOfSpeechHoldMS) ?? d.endOfSpeechHoldMS
-        enableHelpers = try c.decodeIfPresent(Bool.self, forKey: .enableHelpers) ?? d.enableHelpers
-        wakeWordEnabled = try c.decodeIfPresent(Bool.self, forKey: .wakeWordEnabled) ?? d.wakeWordEnabled
-        wakeWords = try c.decodeIfPresent([String].self, forKey: .wakeWords) ?? d.wakeWords
-        wakeWordSensitivity = try c.decodeIfPresent(WakeWordSensitivity.self, forKey: .wakeWordSensitivity) ?? d.wakeWordSensitivity
-        appNotesEnabled = try c.decodeIfPresent(Bool.self, forKey: .appNotesEnabled) ?? d.appNotesEnabled
-
-        if voiceBackendMigrationVersion < Self.currentVoiceBackendMigrationVersion {
-            if model.provider == .openAIResponses,
-               !useOfflinePractice,
-               transcriptionBackend == .appleOnDevice {
-                transcriptionBackend = .gptLiveTranscribe
-            }
-            voiceBackendMigrationVersion = Self.currentVoiceBackendMigrationVersion
+    /// Once, for files saved before live transcription was the default.
+    mutating func migrateVoiceBackend() {
+        guard voiceBackendMigrationVersion < Self.currentVoiceBackendMigrationVersion else { return }
+        if model.provider == .openAIResponses, !useOfflinePractice, transcriptionBackend == .appleOnDevice {
+            transcriptionBackend = .gptLiveTranscribe
         }
+        voiceBackendMigrationVersion = Self.currentVoiceBackendMigrationVersion
     }
 }
 
@@ -1043,7 +919,6 @@ public enum InterruptionReason: String, Codable, Sendable {
     case displayChanged = "display_changed"
     case screenLocked = "screen_locked"
     case secureInputActive = "secure_input"
-    case windowLost = "window_lost"
     case permissionRevoked = "permission_revoked"
     case disconnected = "disconnected"
 }
@@ -1062,7 +937,6 @@ public enum SessionRejectionReason: String, Codable, Sendable, Error {
     case secureInputOrLocked = "secure_input_or_locked"
     case cancelled = "cancelled"
     case unacknowledgedReconnectReplayBlocked = "unacknowledged_reconnect_replay_blocked"
-    case previewCannotInjectInput = "preview_cannot_inject_input"
 }
 
 public struct ActionReviewRequest: Equatable, Identifiable, Codable, Sendable {
@@ -1100,7 +974,6 @@ public enum ReviewDecision: String, Codable, Sendable {
     case approved
     case approvedWithVoice
     case denied
-    case cancelledByTakeover
 }
 
 // MARK: - Telemetry & Latency Qualification
@@ -1112,22 +985,6 @@ public struct CommandTimingSample: Equatable, Codable, Sendable {
     public let readyToStartMS: Double
     public let executionMS: Double
     public let pictureAgeAtResponseMS: Double
-
-    public init(
-        commandID: String,
-        kind: CommandKind,
-        captureToReadyMS: Double,
-        readyToStartMS: Double,
-        executionMS: Double,
-        pictureAgeAtResponseMS: Double
-    ) {
-        self.commandID = commandID
-        self.kind = kind
-        self.captureToReadyMS = captureToReadyMS
-        self.readyToStartMS = readyToStartMS
-        self.executionMS = executionMS
-        self.pictureAgeAtResponseMS = pictureAgeAtResponseMS
-    }
 }
 
 public struct LiveTelemetrySnapshot: Equatable, Codable, Sendable {

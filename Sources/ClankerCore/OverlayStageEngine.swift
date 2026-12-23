@@ -248,7 +248,6 @@ public final class OverlayStageEngine: @unchecked Sendable {
             strokes[idx].kind = kind
             strokes[idx].style = style
             strokes[idx].rawControlPoints = pointsCG
-            strokes[idx].resampledPoints = smoothed
             strokes[idx].samples = samples
             strokes[idx].isFinalized = isFinalized
             strokes[idx].fillHex = fillHex
@@ -269,7 +268,6 @@ public final class OverlayStageEngine: @unchecked Sendable {
                     kind: kind,
                     style: style,
                     rawControlPoints: pointsCG,
-                    resampledPoints: smoothed,
                     samples: samples,
                     revealedCount: initialReveal,
                     isFinalized: isFinalized,

@@ -157,12 +157,6 @@ public struct WakeWordGate: Sendable {
 
 // MARK: - Phrase matcher
 
-public struct WakeWordMatch: Equatable, Sendable {
-    public let phrase: String
-    /// Words said after the wake phrase in the same breath ("computer, open Safari" → "open safari").
-    public let command: String
-}
-
 /// Whole-word match of any wake phrase in a transcript, with a cooldown so repeated partial results
 /// for one utterance fire once.
 public struct WakeWordMatcher: Sendable {
@@ -201,19 +195,19 @@ public struct WakeWordMatcher: Sendable {
         return list.isEmpty ? defaultPhrases : list
     }
 
-    public func match(_ transcript: String) -> WakeWordMatch? {
+    /// The wake phrase in `transcript`, if there is one.
+    public func match(_ transcript: String) -> String? {
         let words = Self.tokens(transcript)
         for phrase in tokenized where phrase.count <= words.count {
             for i in 0...(words.count - phrase.count) where Array(words[i..<i + phrase.count]) == phrase {
-                return WakeWordMatch(phrase: phrase.joined(separator: " "),
-                                     command: words[(i + phrase.count)...].joined(separator: " "))
+                return phrase.joined(separator: " ")
             }
         }
         return nil
     }
 
-    /// A match, unless one already fired within the cooldown.
-    public mutating func consider(_ transcript: String, at now: Date) -> WakeWordMatch? {
+    /// The phrase heard, unless one already fired within the cooldown.
+    public mutating func consider(_ transcript: String, at now: Date) -> String? {
         if let last = lastFiredAt, now.timeIntervalSince(last) < cooldown { return nil }
         guard let found = match(transcript) else { return nil }
         lastFiredAt = now
@@ -406,8 +400,6 @@ final class WakeWordListenPath: @unchecked Sendable {
 @MainActor
 public final class WakeWordEngine: ObservableObject {
     @Published public private(set) var state: WakeWordState = .off
-    @Published public private(set) var armedSince: Date?
-    @Published public private(set) var lastTriggeredPhrase: String?
 
     public var onWakeTriggered: ((String) -> Void)?
     /// A reason the engine can't listen (permissions, no on-device speech), or nil.
@@ -494,10 +486,9 @@ public final class WakeWordEngine: ObservableObject {
 
     func heard(_ transcript: String) {
         guard state == .armed, let found = matcher.consider(transcript, at: now()) else { return }
-        lastTriggeredPhrase = found.phrase
         voiceActive = true
         reconcile()
-        onWakeTriggered?(found.phrase)
+        onWakeTriggered?(found)
     }
 
     private func reconcile(attempt: Int = 0) {
@@ -532,9 +523,7 @@ public final class WakeWordEngine: ObservableObject {
     }
 
     private func setState(_ next: WakeWordState) {
-        guard next != state else { return }
-        state = next
-        armedSince = next == .armed ? now() : nil
+        if next != state { state = next }
     }
 
     private func stopListening() {

@@ -18,7 +18,7 @@ final class HelperSessionRunnerCancellationTests: XCTestCase {
                 continuation.onTermination = { [closed] _ in closed.fulfill() }
             }
             started.fulfill()
-            return HTTPStreamResponse(statusCode: 200, contentType: "text/event-stream", lines: lines)
+            return HTTPStreamResponse(statusCode: 200, lines: lines)
         }
     }
 

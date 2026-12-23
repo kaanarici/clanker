@@ -1,4 +1,4 @@
-import ClankerCore
+@testable import ClankerCore
 import Foundation
 
 /// Deterministic offline HTTP stream transport for unit tests (zero network traffic).
@@ -17,13 +17,11 @@ final class MockLiveHTTPStreamTransport: LiveHTTPStreamTransport, @unchecked Sen
 
     struct ScriptedResponse: Sendable {
         let statusCode: Int
-        let contentType: String?
         let lines: [String]
         let delayPerLineNS: UInt64
 
-        init(statusCode: Int = 200, contentType: String? = "text/event-stream", lines: [String], delayPerLineNS: UInt64 = 0) {
+        init(statusCode: Int = 200, lines: [String], delayPerLineNS: UInt64 = 0) {
             self.statusCode = statusCode
-            self.contentType = contentType
             self.lines = lines
             self.delayPerLineNS = delayPerLineNS
         }
@@ -49,7 +47,7 @@ final class MockLiveHTTPStreamTransport: LiveHTTPStreamTransport, @unchecked Sen
                 lines.append("")
             }
         }
-        enqueue(ScriptedResponse(statusCode: statusCode, contentType: "text/event-stream", lines: lines, delayPerLineNS: delayPerLineNS))
+        enqueue(ScriptedResponse(statusCode: statusCode, lines: lines, delayPerLineNS: delayPerLineNS))
     }
 
     func enqueueAnthropicSSE(_ events: [(event: String, data: [String: Any])], statusCode: Int = 200, delayPerLineNS: UInt64 = 0) {
@@ -62,7 +60,7 @@ final class MockLiveHTTPStreamTransport: LiveHTTPStreamTransport, @unchecked Sen
                 lines.append("")
             }
         }
-        enqueue(ScriptedResponse(statusCode: statusCode, contentType: "text/event-stream", lines: lines, delayPerLineNS: delayPerLineNS))
+        enqueue(ScriptedResponse(statusCode: statusCode, lines: lines, delayPerLineNS: delayPerLineNS))
     }
 
     func enqueueJSON(_ obj: [String: Any], statusCode: Int = 200) {
@@ -73,7 +71,7 @@ final class MockLiveHTTPStreamTransport: LiveHTTPStreamTransport, @unchecked Sen
         } else {
             line = "{}"
         }
-        enqueue(ScriptedResponse(statusCode: statusCode, contentType: "application/json", lines: [line]))
+        enqueue(ScriptedResponse(statusCode: statusCode, lines: [line]))
     }
 
     func stream(request: URLRequest) async throws -> HTTPStreamResponse {
@@ -102,6 +100,6 @@ final class MockLiveHTTPStreamTransport: LiveHTTPStreamTransport, @unchecked Sen
             }
             continuation.onTermination = { _ in task.cancel() }
         }
-        return HTTPStreamResponse(statusCode: scripted.statusCode, contentType: scripted.contentType, lines: stream)
+        return HTTPStreamResponse(statusCode: scripted.statusCode, lines: stream)
     }
 }
