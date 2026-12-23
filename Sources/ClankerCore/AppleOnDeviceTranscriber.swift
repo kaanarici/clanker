@@ -1,0 +1,182 @@
+import AVFoundation
+import Foundation
+import Speech
+
+/// Streams microphone audio through Apple's on-device `SFSpeechRecognizer` when authorized
+/// (read-only permission check; never triggers unexpected system prompts).
+/// Converts native `SFTranscriptionSegment` timestamps directly into `TimedWord`s.
+public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Sendable {
+    enum StartError: Error { case permission, language }
+    private let lock = NSLock()
+    public let backend: TranscriptionBackendKind = .appleOnDevice
+    let localeIdentifier: String
+
+    private var onDelta: (@Sendable (TranscriptUtterance) -> Void)?
+    private var onFinal: (@Sendable (TranscriptUtterance) -> Void)?
+    private var recognizer: SFSpeechRecognizer?
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    // VAD requires sustained voicing. Keep the beginning of words between recognition requests.
+    private var preRoll: [AudioChunk] = []
+    private var turnCounter: UInt64 = 0
+
+    public init(localeIdentifier: String = "en-US") {
+        self.localeIdentifier = localeIdentifier
+    }
+
+    public func setHandlers(
+        onDelta: (@Sendable (TranscriptUtterance) -> Void)?,
+        onFinal: (@Sendable (TranscriptUtterance) -> Void)?
+    ) {
+        lock.withLock {
+            self.onDelta = onDelta
+            self.onFinal = onFinal
+        }
+    }
+
+    public func start() async throws {
+        // Read-only permission check: never prompt unexpectedly in headless or unauthorized sessions.
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
+            throw StartError.permission
+        }
+        guard let rec = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier)),
+              rec.supportsOnDeviceRecognition
+        else { throw StartError.language }
+        lock.withLock {
+            preRoll.removeAll()
+            self.recognizer = rec
+            beginRecognitionRequestLocked(anchorNS: LiveClock.monotonicNanoseconds())
+        }
+    }
+
+    public func appendAudioChunk(_ chunk: AudioChunk, speechOnset: Bool) async {
+        let req: SFSpeechAudioBufferRecognitionRequest? = lock.withLock {
+            if request == nil, recognizer != nil {
+                let cutoff = chunk.captureMonotonicNS > 400_000_000 ? chunk.captureMonotonicNS - 400_000_000 : 0
+                preRoll.removeAll { $0.captureMonotonicNS < cutoff }
+                guard speechOnset else {
+                    preRoll.append(chunk)
+                    if preRoll.count > 24 { preRoll.removeFirst() }
+                    return nil
+                }
+                beginRecognitionRequestLocked(anchorNS: preRoll.first?.captureMonotonicNS ?? chunk.captureMonotonicNS)
+                for prior in preRoll {
+                    if let pcm = Self.pcmBuffer(from: prior) { request?.append(pcm) }
+                }
+                preRoll.removeAll()
+            }
+            return request
+        }
+        guard let req, let pcmBuffer = Self.pcmBuffer(from: chunk) else { return }
+        req.append(pcmBuffer)
+    }
+
+    public func commitTurn(endedAtMonotonicNS: UInt64) async {
+        let req = lock.withLock { () -> SFSpeechAudioBufferRecognitionRequest? in
+            let current = request
+            request = nil
+            return current
+        }
+        req?.endAudio()
+    }
+
+    public func stop() async {
+        let (req, activeTask) = lock.withLock { () -> (SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?) in
+            let r = request
+            let t = task
+            request = nil
+            task = nil
+            recognizer = nil
+            preRoll.removeAll()
+            return (r, t)
+        }
+        req?.endAudio()
+        activeTask?.cancel()
+    }
+
+    /// Pure deterministic converter from Apple `SFTranscriptionSegment`-like tuples to `TimedWord`s.
+    public static func wordsFromSegments(
+        _ segments: [(substring: String, timestamp: TimeInterval, duration: TimeInterval)],
+        anchorMonotonicNS: UInt64
+    ) -> [TimedWord] {
+        segments.map { seg in
+            let startNS = anchorMonotonicNS + UInt64(max(0, seg.timestamp) * 1_000_000_000.0)
+            let durNS = UInt64(max(0, seg.duration) * 1_000_000_000.0)
+            return TimedWord(
+                word: seg.substring,
+                startMonotonicNS: startNS,
+                endMonotonicNS: startNS + durNS
+            )
+        }
+    }
+
+    // On-device recognition can fuse a control name with the start of the next clause.
+    // Hint the boundary, leaving both the requested action and the next clause to the speaker.
+    private static let navigationContext: [String] = {
+        // Favor items people step through, not app names or general dictation.
+        let objects = ["tab", "window", "page", "document", "message", "link", "field",
+                       "button", "item", "result", "section", "paragraph", "line", "word"]
+        let transitions = ["next", "previous"].flatMap { direction in
+            objects.map { "\(direction) \($0) and then" }
+        }
+        return transitions + ["and then", "after that", "no wait", "instead",
+                              "go back", "go forward", "scroll down", "scroll up"]
+    }()
+
+    static func recognitionRequest(for locale: Locale) -> SFSpeechAudioBufferRecognitionRequest {
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.requiresOnDeviceRecognition = true
+        req.shouldReportPartialResults = true
+        if locale.language.languageCode == .english {
+            req.contextualStrings = Self.navigationContext
+        }
+        return req
+    }
+
+    private func beginRecognitionRequestLocked(anchorNS: UInt64) {
+        guard let rec = recognizer else { return }
+        let req = Self.recognitionRequest(for: rec.locale)
+        turnCounter += 1
+        let itemID = "apple-stt-\(turnCounter)"
+        request = req
+
+        task = rec.recognitionTask(with: req) { [weak self, weak rec] result, _ in
+            guard let self, let result else { return }
+            let tuples = result.bestTranscription.segments.map {
+                ($0.substring, $0.timestamp, $0.duration)
+            }
+            // Its own start: an earlier request may finish after the following one has begun.
+            let words = Self.wordsFromSegments(tuples, anchorMonotonicNS: anchorNS)
+            let endNS = words.last?.endMonotonicNS ?? LiveClock.monotonicNanoseconds()
+            let utterance = TranscriptUtterance(
+                itemID: itemID,
+                text: result.bestTranscription.formattedString,
+                words: words,
+                isFinal: result.isFinal,
+                speechOnsetNS: anchorNS,
+                completedNS: endNS
+            )
+            let handler = self.lock.withLock {
+                guard let rec, self.recognizer === rec else { return nil as (@Sendable (TranscriptUtterance) -> Void)? }
+                return result.isFinal ? self.onFinal : self.onDelta
+            }
+            handler?(utterance)
+        }
+    }
+
+    private static func pcmBuffer(from chunk: AudioChunk) -> AVAudioPCMBuffer? {
+        let frameCount = chunk.pcm16Data.count / 2
+        guard frameCount > 0,
+              let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: chunk.sampleRate, channels: 1, interleaved: true),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frameCount))
+        else { return nil }
+        buffer.frameLength = AVAudioFrameCount(frameCount)
+        guard let dst = buffer.int16ChannelData?[0] else { return nil }
+        chunk.pcm16Data.withUnsafeBytes { raw in
+            if let src = raw.bindMemory(to: Int16.self).baseAddress {
+                dst.update(from: src, count: frameCount)
+            }
+        }
+        return buffer
+    }
+}

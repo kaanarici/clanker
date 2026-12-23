@@ -1,67 +1,61 @@
 import CoreGraphics
 import Foundation
 
-// MARK: - Live Typing & Period Substitution Guard
-
-public struct LiveTypingTracker: Equatable, Codable, Sendable {
-    public let commandID: String
-    public let plannedText: String
-    public private(set) var sentBytes: Int = 0
-    public private(set) var sentCharacters: Int = 0
-    public private(set) var interrupted: Bool = false
-    public private(set) var interruptionReason: InterruptionReason?
-
-    public init(commandID: String, plannedText: String) {
-        self.commandID = commandID
-        self.plannedText = plannedText
-    }
-
-    public mutating func recordChunkSent(_ chunk: String) {
-        guard !interrupted else { return }
-        sentBytes += chunk.utf8.count
-        sentCharacters += chunk.count
-    }
-
-    public mutating func interrupt(reason: InterruptionReason) {
-        interrupted = true
-        interruptionReason = reason
-    }
-
-    public var isComplete: Bool {
-        !interrupted && sentBytes >= plannedText.utf8.count
-    }
+public enum AgentPhase: Equatable, Sendable {
+    case idle, thinking, acting
 }
 
-/// Prevents macOS automatic double-space-to-period substitution when typing across word boundaries.
-public struct PeriodSubstitutionGuard: Sendable {
-    private var trailingSpaces: Int = 0
-
-    public init() {}
-
-    public mutating func sanitizeChunk(_ chunk: String) -> String {
-        var result = ""
-        result.reserveCapacity(chunk.count)
-        for ch in chunk {
-            if ch == " " {
-                trailingSpaces += 1
-                // Collapse accidental consecutive spaces when typing synthetic streams
-                if trailingSpaces <= 1 {
-                    result.append(ch)
-                }
-            } else {
-                trailingSpaces = 0
-                result.append(ch)
-            }
-        }
-        return result
-    }
-
-    public mutating func reset() {
-        trailingSpaces = 0
-    }
+public enum VoiceState: String, Codable, Sendable {
+    case off
+    case starting
+    case listening
+    case muted
+    case paused
+    case unavailable
 }
 
-// MARK: - In-Flight Command State
+public enum InterruptionReason: String, Codable, Sendable {
+    case physicalPointerMoved = "pointer_interrupted"
+    case physicalClick = "click_interrupted"
+    case physicalKeystroke = "direct_key"
+    case escapeKey = "escape"
+    case stopButton = "stop_composer"
+    case stopShortcut = "stop_shortcut"
+    case userSteering = "steering"
+    case displayChanged = "display_changed"
+    case screenLocked = "screen_locked"
+    case secureInputActive = "secure_input"
+    case permissionRevoked = "permission_revoked"
+    case disconnected = "disconnected"
+}
+
+public enum SessionRejectionReason: String, Codable, Sendable, Error {
+    case staleConnectionNamespace = "stale_connection_namespace"
+    case staleEpoch = "stale_epoch"
+    case staleSteeringRevision = "stale_steering_revision"
+    case staleDisplayGeneration = "stale_display_generation"
+    case duplicateOrOutOfOrderSequence = "duplicate_or_out_of_order_sequence"
+    case unknownSourceObservation = "unknown_source_observation"
+    case targetMovedOrContentChanged = "target_moved_or_content_changed"
+    case pendingReviewBlocksExecution = "pending_review"
+    case quietPeriodActive = "quiet_period_active"
+    case readOnlyModeActive = "read_only_mode"
+    case secureInputOrLocked = "secure_input_or_locked"
+    case cancelled = "cancelled"
+    case unacknowledgedReconnectReplayBlocked = "unacknowledged_reconnect_replay_blocked"
+}
+
+public enum CommandIngestionOutcome: Equatable, Sendable {
+    case previewUpdated(ActivePreviewCommand)
+    case annotationCommitted(ActivePreviewCommand)
+    case annotationsCleared(CommandPayload)
+    case taskStatusUpdated(String)
+    case actionReady(ValidatedActionProposal)
+    case reviewRequired(ActionReviewRequest)
+    case reviewCancelled(String)
+    case cancelled(commandID: String)
+    case rejected(commandID: String, reason: SessionRejectionReason)
+}
 
 public struct ActivePreviewCommand: Equatable, Sendable {
     public let commandID: String
@@ -141,28 +135,103 @@ public struct ValidatedActionProposal: Equatable, Sendable {
     }
 }
 
-public enum CommandIngestionOutcome: Equatable, Sendable {
-    case previewUpdated(ActivePreviewCommand)
-    case annotationCommitted(ActivePreviewCommand)
-    case annotationsCleared(CommandPayload)
-    case taskStatusUpdated(String)
-    case actionReady(ValidatedActionProposal)
-    case reviewRequired(ActionReviewRequest)
-    case reviewCancelled(String)
-    case cancelled(commandID: String)
-    case rejected(commandID: String, reason: SessionRejectionReason)
+public struct ActionReviewRequest: Equatable, Identifiable, Codable, Sendable {
+    public let id: String
+    public let commandID: String
+    public let kind: CommandKind
+    public let title: String
+    public let summary: String
+    public let targetDescription: String
+    public let sourceObservation: Observation
+    public let requestedAtMonotonicNS: UInt64
+
+    public init(
+        id: String = UUID().uuidString,
+        commandID: String,
+        kind: CommandKind,
+        title: String,
+        summary: String,
+        targetDescription: String,
+        sourceObservation: Observation,
+        requestedAtMonotonicNS: UInt64 = LiveClock.monotonicNanoseconds()
+    ) {
+        self.id = id
+        self.commandID = commandID
+        self.kind = kind
+        self.title = title
+        self.summary = summary
+        self.targetDescription = targetDescription
+        self.sourceObservation = sourceObservation
+        self.requestedAtMonotonicNS = requestedAtMonotonicNS
+    }
 }
 
-public struct SessionEventRecord: Equatable, Identifiable, Sendable {
-    public let id: UUID
-    public let timestampNS: UInt64
-    public let category: String
-    public let summary: String
+public enum ReviewDecision: String, Codable, Sendable {
+    case approved
+    case approvedWithVoice
+    case denied
+}
 
-    public init(category: String, summary: String, timestampNS: UInt64 = LiveClock.monotonicNanoseconds()) {
-        self.id = UUID()
-        self.timestampNS = timestampNS
-        self.category = category
-        self.summary = summary
+public enum ConfirmToolOutcome: String, Codable, Equatable, Sendable {
+    case approved
+    case cancelled
+    case timeout
+}
+
+public struct LiveTypingTracker: Equatable, Codable, Sendable {
+    public let commandID: String
+    public let plannedText: String
+    public private(set) var sentBytes: Int = 0
+    public private(set) var sentCharacters: Int = 0
+    public private(set) var interrupted: Bool = false
+    public private(set) var interruptionReason: InterruptionReason?
+
+    public init(commandID: String, plannedText: String) {
+        self.commandID = commandID
+        self.plannedText = plannedText
+    }
+
+    public mutating func recordChunkSent(_ chunk: String) {
+        guard !interrupted else { return }
+        sentBytes += chunk.utf8.count
+        sentCharacters += chunk.count
+    }
+
+    public mutating func interrupt(reason: InterruptionReason) {
+        interrupted = true
+        interruptionReason = reason
+    }
+
+    public var isComplete: Bool {
+        !interrupted && sentBytes >= plannedText.utf8.count
+    }
+}
+
+/// Prevents macOS automatic double-space-to-period substitution when typing across word boundaries.
+public struct PeriodSubstitutionGuard: Sendable {
+    private var trailingSpaces: Int = 0
+
+    public init() {}
+
+    public mutating func sanitizeChunk(_ chunk: String) -> String {
+        var result = ""
+        result.reserveCapacity(chunk.count)
+        for ch in chunk {
+            if ch == " " {
+                trailingSpaces += 1
+                // Collapse accidental consecutive spaces when typing synthetic streams
+                if trailingSpaces <= 1 {
+                    result.append(ch)
+                }
+            } else {
+                trailingSpaces = 0
+                result.append(ch)
+            }
+        }
+        return result
+    }
+
+    public mutating func reset() {
+        trailingSpaces = 0
     }
 }
