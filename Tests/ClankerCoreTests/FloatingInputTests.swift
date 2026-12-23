@@ -47,5 +47,9 @@ final class FloatingInputTests: XCTestCase {
         c.keyboardTarget = nil
         c.systemFocusedPID = { 45 }
         XCTAssertEqual(resolve([work, other]), work.windowID)
+        // A dictation app keeps an invisible window over the screen, and the request was just typed into our pill.
+        c.systemFocusedPID = { UInt32(ProcessInfo.processInfo.processIdentifier) }
+        XCTAssertEqual(resolve([work]), work.windowID)
+        XCTAssertNil(resolve([other, work]))
     }
 }

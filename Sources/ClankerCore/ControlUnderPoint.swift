@@ -82,7 +82,11 @@ public struct ControlUnderPoint: Equatable, Sendable {
         guard let v = value(app, kAXFocusedUIElementAttribute), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
         let field = v as! AXUIElement, role = value(field, kAXRoleAttribute) as? String ?? ""
         guard ["AXTextArea", "AXTextField", "AXComboBox"].contains(role) else { return nil }
-        let name = [kAXTitleAttribute, kAXDescriptionAttribute, "AXPlaceholderValue", kAXHelpAttribute].compactMap { value(field, $0) as? String }.joined(separator: " ")
+        var names: [String] = []
+        for n in [kAXTitleAttribute, kAXDescriptionAttribute, "AXPlaceholderValue", kAXHelpAttribute] {
+            if let s = value(field, n) as? String, !s.isEmpty, !names.contains(s) { names.append(s) }
+        }
+        let name = names.joined(separator: " ")
         return ControlUnderPoint(role: role, name: name, frame: .zero, isControl: true, value: value(field, kAXValueAttribute) as? String ?? "")
     }
 
