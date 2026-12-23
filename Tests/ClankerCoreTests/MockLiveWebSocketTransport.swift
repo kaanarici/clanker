@@ -4,13 +4,18 @@ import Foundation
 /// Deterministic in-memory WebSocket transport for offline unit tests (zero network traffic).
 final class MockLiveWebSocketTransport: LiveWebSocketTransport, @unchecked Sendable {
     private let lock = NSLock()
-    private(set) var connectedURL: URL?
-    private(set) var connectedHeaders: [String: String] = [:]
-    private(set) var connectCount: Int = 0
-    private(set) var isClosed: Bool = false
-    private(set) var sentMessages: [String] = []
+    private var state = (url: URL?.none, headers: [String: String](), connects: 0, closed: false, sent: [String]())
+    var connectedURL: URL? { lock.withLock { state.url } }
+    var connectedHeaders: [String: String] { lock.withLock { state.headers } }
+    var connectCount: Int { lock.withLock { state.connects } }
+    var isClosed: Bool { lock.withLock { state.closed } }
+    var sentMessages: [String] { lock.withLock { state.sent } }
     /// Set by tests to play a refused handshake.
     var handshakeStatus: Int?
+    /// How many of the next connections fail, as with no network.
+    var refusedConnections = 0
+    /// Runs while a connection is opening.
+    var whileConnecting: (() async -> Void)?
 
     private var incomingQueue: [String] = []
     private var waitingContinuations: [CheckedContinuation<String, Error>] = []
@@ -18,18 +23,19 @@ final class MockLiveWebSocketTransport: LiveWebSocketTransport, @unchecked Senda
     init() {}
 
     func connect(url: URL, headers: [String: String]) async throws {
+        await whileConnecting?()
+        if lock.withLock({ () -> Bool in defer { refusedConnections = max(0, refusedConnections - 1) }; return refusedConnections > 0 }) {
+            throw URLError(.notConnectedToInternet)
+        }
         lock.withLock {
-            connectedURL = url
-            connectedHeaders = headers
-            connectCount += 1
-            isClosed = false
+            state = (url, headers, state.connects + 1, false, state.sent)
         }
     }
 
     func send(text: String) async throws {
         let closed = lock.withLock { () -> Bool in
-            if isClosed { return true }
-            sentMessages.append(text)
+            if state.closed { return true }
+            state.sent.append(text)
             return false
         }
         if closed {
@@ -43,7 +49,7 @@ final class MockLiveWebSocketTransport: LiveWebSocketTransport, @unchecked Senda
                 if !incomingQueue.isEmpty {
                     return .success(incomingQueue.removeFirst())
                 }
-                if isClosed {
+                if state.closed {
                     return .failure(LiveWebSocketTransportError.closed)
                 }
                 waitingContinuations.append(cont)
@@ -75,7 +81,7 @@ final class MockLiveWebSocketTransport: LiveWebSocketTransport, @unchecked Senda
 
     func close() {
         let waiters: [CheckedContinuation<String, Error>] = lock.withLock {
-            isClosed = true
+            state.closed = true
             let w = waitingContinuations
             waitingContinuations.removeAll()
             return w
@@ -86,8 +92,7 @@ final class MockLiveWebSocketTransport: LiveWebSocketTransport, @unchecked Senda
     }
 
     func sentJSONObjects() -> [[String: Any]] {
-        let msgs = lock.withLock { sentMessages }
-        return msgs.compactMap { msg in
+        sentMessages.compactMap { msg in
             guard let data = msg.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             else { return nil }

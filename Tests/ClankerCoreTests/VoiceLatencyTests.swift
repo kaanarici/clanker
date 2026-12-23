@@ -5,7 +5,7 @@ import XCTest
 @testable import ClankerCore
 
 /// Waits up to `timeout` for `condition`, polling every 5 ms.
-func waitUntil(_ timeout: TimeInterval = 2, _ condition: () -> Bool) async -> Bool {
+func waitUntil(_ timeout: TimeInterval = 2, isolation: isolated (any Actor)? = #isolation, _ condition: () -> Bool) async -> Bool {
     let deadline = Date().addingTimeInterval(timeout)
     while !condition() {
         if Date() > deadline { return false }
