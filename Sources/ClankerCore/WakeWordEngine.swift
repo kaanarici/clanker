@@ -233,7 +233,7 @@ public protocol WakeWordSpeechBackend: AnyObject {
 }
 
 /// Microphone audio as mono floats at `sampleRate`. Callbacks may arrive on any thread.
-public protocol WakeWordAudioSource: AnyObject {
+public protocol AudioSource: AnyObject {
     var sampleRate: Double { get }
     var onSamples: (([Float]) -> Void)? { get set }
     var onConfigurationChange: (() -> Void)? { get set }
@@ -308,7 +308,7 @@ public final class AppleOnDeviceWakeRecognizer: WakeWordSpeechBackend, @unchecke
 }
 
 /// The default microphone tap, resampled to 24 kHz mono. Restarts are left to the engine.
-public final class MicrophoneWakeSource: WakeWordAudioSource, @unchecked Sendable {
+public final class Microphone: AudioSource, @unchecked Sendable {
     struct NoInput: Error {}
 
     private let lock = NSLock()
@@ -418,7 +418,7 @@ public final class WakeWordEngine: ObservableObject {
         get { path.backend }
         set { path.backend = newValue; wireBackend() }
     }
-    public var source: WakeWordAudioSource {
+    public var source: AudioSource {
         didSet { oldValue.stop(); wireSource(); reconcile() }
     }
 
@@ -432,7 +432,7 @@ public final class WakeWordEngine: ObservableObject {
     private var observing = false
 
     public init(backend: WakeWordSpeechBackend = AppleOnDeviceWakeRecognizer(),
-                source: WakeWordAudioSource = MicrophoneWakeSource()) {
+                source: AudioSource = Microphone()) {
         self.path = WakeWordListenPath(backend: backend)
         self.source = source
         wireBackend()

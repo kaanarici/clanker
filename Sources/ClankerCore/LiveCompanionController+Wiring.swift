@@ -239,7 +239,7 @@ extension LiveCompanionController {
             await previous.stop()
             guard let self, self.transcriber === newTranscriber, self.nativeAdapter == nil,
                   self.micIsOn else { return }
-            await self.startTranscriber(newTranscriber)
+            self.openEar()
         }
     }
 
@@ -315,6 +315,17 @@ extension LiveCompanionController {
         audioPipeline.onSpeechEnd = { endNS in
             Self.log("voice: speech ended")
             inOrder { $0.handleSpeechEnd(endNS) }
+        }
+        audioPipeline.onLost = {
+            inOrder { this in
+                guard this.micIsOn else { return }
+                this.stopListening(playCue: false)
+                this.voiceState = .unavailable
+                this.isCompactVoiceMode = false
+                this.issue = LiveIssue(kind: .speechUnavailable, title: "Microphone disconnected",
+                                       detail: "Connect one, then turn voice on again.", dismissible: true)
+                this.refreshUIState()
+            }
         }
         fixtureDriver.onDocumentChanged = { [weak self] text in
             Task { @MainActor [weak self] in self?.practiceDocumentText = text }

@@ -238,9 +238,9 @@ enum QualificationRunner {
             passed["render_engine_120hz_budget"] = (metrics["overlay_tick_p95_ms"] ?? 99) < 1.0
         }
 
-        // 6. Audio VAD & independent bounded stream benchmark
+        // 6. Voice detection
         do {
-            let audio = AudioVoicePipeline(audioWindowSeconds: 4.0)
+            let audio = AudioVoicePipeline()
             // Voiced speech (180 Hz fundamental + harmonics) with continuous phase across 20 ms chunks.
             // An 80 ms transient must stay quiet; continuing the same signal must start a turn.
             let silent = [Float](repeating: 0.001, count: 480)
@@ -261,10 +261,8 @@ enum QualificationRunner {
             let rejectedTransient = !audio.meter.isSpeaking
             for k in 4..<8 { _ = audio.ingestFloatSamples(speechChunk(k)) }
             let detectedSpeech = audio.meter.isSpeaking
-            // 210 chunks of 20 ms in a four-second queue must retire exactly ten chunks.
-            for _ in 12..<210 { _ = audio.ingestFloatSamples(silent) }
-            passed["audio_vad_and_bounded_queue"] = wasSilent && rejectedTransient && detectedSpeech
-                && !audio.meter.isSpeaking && audio.queue.count() == 200 && audio.queue.droppedChunks == 10
+            for _ in 0..<200 { _ = audio.ingestFloatSamples(silent) }
+            passed["voice_detection"] = wasSilent && rejectedTransient && detectedSpeech && !audio.meter.isSpeaking
         }
 
         // 7. Visual qualification gallery (renders real native @2x PNG frames via SwiftUI/AppKit)

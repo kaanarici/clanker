@@ -75,8 +75,6 @@ enum VoiceProbe {
         }
 
         let transcriber = GPTLiveTranscribeClient(allowNetworkTransmission: true, runtimeAPIKey: key)
-        // "gated" sends audio only around speech; every other mode streams all of it.
-        transcriber.sendsOnlySpeech = mode == "gated"
         let pipeline = AudioVoicePipeline()
         pipeline.meter.endSilenceMS = mode == "before" ? 800 : VoiceActivityMeter.defaultEndSilenceMS
         if !native {

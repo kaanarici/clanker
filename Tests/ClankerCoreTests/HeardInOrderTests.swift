@@ -19,8 +19,7 @@ final class HeardInOrderTests: XCTestCase {
                     for _ in 0..<5 {
                         said += 1
                         let chunk = AudioChunk(sequence: UInt64(said), captureMonotonicNS: LiveClock.monotonicNanoseconds(), sampleRate: 24_000,
-                                               pcm16Data: withUnsafeBytes(of: Int32(said).littleEndian) { Data($0) }, rmsLevel: 0.1,
-                                               spectrum8Bands: Array(repeating: 0.1, count: 8), isSpeech: true)
+                                               pcm16Data: withUnsafeBytes(of: Int32(said).littleEndian) { Data($0) }, isSpeech: true)
                         c.audioPipeline.onAudioChunk?(chunk, false)
                     }
                     usleep(500)
@@ -44,8 +43,7 @@ final class HeardInOrderTests: XCTestCase {
     }
 
     private func piece(_ n: Int, speech: Bool = true) -> AudioChunk {
-        AudioChunk(sequence: UInt64(n), captureMonotonicNS: UInt64(n) * 20_000_000, sampleRate: 24_000, pcm16Data: Data(repeating: UInt8(n), count: 960),
-                   rmsLevel: 0.1, spectrum8Bands: Array(repeating: 0.1, count: 8), isSpeech: speech)
+        AudioChunk(sequence: UInt64(n), captureMonotonicNS: UInt64(n) * 20_000_000, sampleRate: 24_000, pcm16Data: Data(repeating: UInt8(n), count: 960), isSpeech: speech)
     }
 
     /// The voice connection lasts an hour at most, and networks blink. A sentence cut in half by it is said again on the next one.

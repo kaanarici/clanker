@@ -75,7 +75,14 @@ extension LiveCompanionController {
         // Counts only: the log never holds what was said.
         Self.log("voice: final \(trimmed.split(whereSeparator: \.isWhitespace).count) words")
         gotAnswer()
+        wordsComing = false
+        guard utterance.speechOnsetNS >= speechWithdrawnNS else {
+            liveTranscript = ""
+            return
+        }
         guard !trimmed.isEmpty else {
+            // The sentence they went on with had no more words: what they said before stands.
+            if pendingVoiceContinuation != nil { return submitHeldSpeech() }
             // A word or more was said and none came back. Say so, rather than leave them waiting.
             let saidMS = Double(utterance.completedNS - min(utterance.completedNS, utterance.speechOnsetNS)) / 1e6 - Double(audioPipeline.meter.lastEndSilenceMS)
             if saidMS > 500, pendingVoiceContinuation == nil, !isUserSpeaking {
@@ -115,8 +122,22 @@ extension LiveCompanionController {
             return
         }
         pendingVoiceContinuation = nil
-        lastVoiceSubmit = (text: combined, submittedAtNS: LiveClock.monotonicNanoseconds(), crop: effectiveCrop, hasVisibleAction: false)
-        submitOrSteerPrompt(combined, deicticCrop: effectiveCrop, preserveVoiceContinuationState: true)
+        submitSpeech(combined, crop: effectiveCrop)
+    }
+
+    /// Sends what was held for the rest of a sentence, once it is clear no more is coming.
+    func submitHeldSpeech() {
+        guard let held = pendingVoiceContinuation, !isUserSpeaking, !audioPipeline.meter.isSpeaking else { return }
+        pendingVoiceContinuation = nil
+        submitSpeech(held.text, crop: held.crop)
+    }
+
+    private func submitSpeech(_ words: String, crop: DeicticCropAttachment?) {
+        // Only the start of a task can still be taken back and joined to what follows. A detail added to running work
+        // stands: taking it back would take the work with it.
+        let adds = (modelAdapter as? LiveModelLifecycle)?.isBusy == true
+        lastVoiceSubmit = adds ? nil : (text: words, submittedAtNS: LiveClock.monotonicNanoseconds(), crop: crop, hasVisibleAction: false)
+        submitOrSteerPrompt(words, deicticCrop: crop, preserveVoiceContinuationState: true)
     }
 
     public func warmUpModelConnection() {
@@ -377,6 +398,7 @@ extension LiveCompanionController {
             keysFollowFocus = false
             focusBeforeChord = nil
             resetRecovery()
+            withdrawSpeech()
             if case .reconnecting? = issue?.kind { issue = nil }
         }
         stoppedByUser = true
@@ -411,11 +433,36 @@ extension LiveCompanionController {
     /// Listening or muted: the mic session is open.
     var micIsOn: Bool { voiceState == .listening || voiceState == .muted }
 
-    /// Closes the mic and the transcriber.
-    func stopListening(playCue: Bool) {
+    /// What is being said, or was said and is still on its way as words, no longer counts.
+    func withdrawSpeech() {
+        speechWithdrawnNS = LiveClock.monotonicNanoseconds()
+        lastVoiceSubmit = nil
+        pendingVoiceContinuation = nil
+        continuationFlushTask = nil
+    }
+
+    /// Closes the mic and the transcriber. `finishing` lets the last sentence come back as words first.
+    func stopListening(playCue: Bool, finishing: Bool = false) {
         audioPipeline.stopMicrophone(playCue: playCue)
-        let activeTranscriber = transcriber
-        Task { await activeTranscriber.stop() }
+        let ear = transcriber
+        if finishing, nativeAdapter == nil, isUserSpeaking || wordsComing {
+            wordsComing = true
+            // Behind the last audio, which is on the main queue already.
+            if isUserSpeaking { DispatchQueue.main.async { MainActor.assumeIsolated { self.handleSpeechEnd(LiveClock.monotonicNanoseconds()) } } }
+            closingEar = Task { @MainActor [weak self] in
+                for _ in 0..<60 where self?.wordsComing == true && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
+                guard !Task.isCancelled else { return }
+                self?.closingEar = nil
+                self?.earStopped = Task { await ear.stop() }
+            }
+        } else {
+            closingEar?.cancel()
+            closingEar = nil
+            wordsComing = false
+            earStopped = Task { await ear.stop() }
+        }
+        audioPipeline.meter.stopSpeaking()
+        isUserSpeaking = false
         voiceState = .off
         // With the mic off nobody can say "go on".
         releaseSpeechHold()
@@ -424,7 +471,7 @@ extension LiveCompanionController {
     public func toggleVoice() {
         stopReply()
         if micIsOn {
-            stopListening(playCue: preferences.voiceCuesEnabled)
+            stopListening(playCue: preferences.voiceCuesEnabled, finishing: true)
             isCompactVoiceMode = false
             return
         }
@@ -438,11 +485,25 @@ extension LiveCompanionController {
         if issue?.kind == .speechUnavailable || issue?.kind == .microphoneOff { issue = nil }
         voiceState = audioPipeline.voiceState
         isCompactVoiceMode = true
-        let activeTranscriber = transcriber
         if nativeAdapter == nil {
-            Task { await self.startTranscriber(activeTranscriber) }
+            openEar()
         } else {
             warmUpModelConnection()
+        }
+    }
+
+    /// Opens the transcriber ahead of the audio already coming in: the first words wait for the connection.
+    func openEar() {
+        // Still open for the last sentence.
+        if let closingEar {
+            closingEar.cancel()
+            self.closingEar = nil
+            return
+        }
+        let ear = transcriber, stopped = earStopped
+        audioLine.add { [weak self] in
+            await stopped?.value
+            await self?.startTranscriber(ear)
         }
     }
 
@@ -604,6 +665,8 @@ extension LiveCompanionController {
         audioPipeline.setMuted(mute)
         voiceState = mute ? .muted : .listening
         if mute {
+            // In the middle of a word it was not for us. After a pause they had finished, and only the end of the turn was due.
+            if audioPipeline.meter.pauseMS < 300 { withdrawSpeech() }
             isUserSpeaking = false
             liveTranscript = ""
         }

@@ -300,8 +300,7 @@ final class VoiceLatencyTests: XCTestCase {
         XCTAssertTrue(preloaded, "the screenshot item is acknowledged locally")
 
         func chunk(_ seq: UInt64) -> AudioChunk {
-            AudioChunk(sequence: seq, captureMonotonicNS: seq, sampleRate: 24_000, pcm16Data: Data([UInt8(seq), 0]),
-                       rmsLevel: 0, spectrum8Bands: [], isSpeech: false)
+            AudioChunk(sequence: seq, captureMonotonicNS: seq, sampleRate: 24_000, pcm16Data: Data([UInt8(seq), 0]), isSpeech: false)
         }
         adapter.streamAudio(chunk(1), speechOnset: false)  // pre-roll, held until onset
         XCTAssertEqual(ws.sentJSONObjects().count, 2)
@@ -378,29 +377,6 @@ final class VoiceLatencyTests: XCTestCase {
         let before = ws.sentJSONObjects().count
         await adapter.submitAudioTurn(observation: s.observation, steeringRevision: 1, displayGeneration: 1, connectionNamespace: 1)
         XCTAssertEqual(ws.sentJSONObjects().dropFirst(before).compactMap { $0["type"] as? String }, ["input_audio_buffer.commit"])
-    }
-
-    func testTheSpeechGateSendsPreRollThenTheUtteranceAndNothingAfter() async throws {
-        let ws = MockLiveWebSocketTransport()
-        let client = GPTLiveTranscribeClient(allowNetworkTransmission: true, runtimeAPIKey: "sk-test", transport: ws)
-        client.sendsOnlySpeech = true
-        client.prerollMS = 60
-        try await client.start()
-        func chunk(_ n: UInt8) -> AudioChunk {   // 20 ms at 24 kHz
-            AudioChunk(sequence: UInt64(n), captureMonotonicNS: UInt64(n), sampleRate: 24_000,
-                       pcm16Data: Data(repeating: n, count: 960), rmsLevel: 0, spectrum8Bands: [], isSpeech: false)
-        }
-        let appends = { ws.sentJSONObjects().filter { ($0["type"] as? String) == "input_audio_buffer.append" }.compactMap { $0["audio"] as? String } }
-        for n: UInt8 in 1...5 { await client.appendAudioChunk(chunk(n), speechOnset: false) }
-        XCTAssertTrue(appends().isEmpty, "silence stays on the Mac")
-        await client.appendAudioChunk(chunk(6), speechOnset: true)
-        await client.appendAudioChunk(chunk(7), speechOnset: false)
-        XCTAssertEqual(appends(), ([3, 4, 5, 6, 7] as [UInt8]).map { Data(repeating: $0, count: 960).base64EncodedString() },
-                       "60 ms of pre-roll, then the utterance")
-        await client.commitTurn(endedAtMonotonicNS: 8)
-        await client.appendAudioChunk(chunk(9), speechOnset: false)
-        XCTAssertEqual(appends().count, 5, "nothing after the commit until the next onset")
-        await client.stop()
     }
 
     // MARK: - Timing and cost
