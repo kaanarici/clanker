@@ -35,6 +35,8 @@ FAULTS = [
     ("a conditional yes approves", CORE + "SpokenAnswer.swift", "reading == .yes && (said", "false && (said", "SpokenAnswerTests"),
     ("an old yes approves a new card", CORE + "SpokenAnswer.swift", "if let card, sawCard { settle(card.id, approved: true) }", "if let card { settle(card.id, approved: true) }", "SpokenAnswerTests"),
     ("an answer is acted on mid-sentence", CORE + "SpokenAnswer.swift", "{ said = earlier.said.joined(with: utterance) }", "{ _ = earlier }", "SpokenAnswerTests"),
+    ("a wait ignores a loading page", CORE + "LiveCompanionController+Actions.swift", "{ read?()?.busy != true }", "{ true }", "LiveBehaviorTests/testAWaitEnds"),
+    ("Tab approves mid-typing", UI + "PhysicalInputMonitor.swift", "setActive(cardWaits && left <= .zero)", "setActive(cardWaits)", "TabWhileTypingTests"),
     ("approval card leaves early", CORE + "LiveCompanionController.swift", "defaultConfirmDurationMS: Int = 30_000", "defaultConfirmDurationMS: Int = 5_000", "ReviewReadingTimeTests/testACard"),
     ("quit ignores an open review", CORE + "NamedAppQuit.swift", "              coordinator.allowsNamedAppQuit,\n", "", "NamedAppQuitTests"),
     ("takeover keeps the lease", CORE + "LiveCompanionController+Turns.swift", "for id in leaseIDs {", "for id in leaseIDs where reason == .stopButton {", "LiveBehaviorTests/testStopAndTakeover"),

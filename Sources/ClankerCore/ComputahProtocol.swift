@@ -336,7 +336,6 @@ public struct ComputahObserveRequest: Equatable, Sendable {
     public let disableDiffing: Bool
     public let skipDiffBaseline: Bool
     public let includeScreenshot: Bool
-    public let includeOCR: Bool
     public let maxChars: Int?
 
     public init(
@@ -350,13 +349,12 @@ public struct ComputahObserveRequest: Equatable, Sendable {
         disableDiffing: Bool = true,
         skipDiffBaseline: Bool = false,
         includeScreenshot: Bool = true,
-        includeOCR: Bool = false,
         maxChars: Int? = nil
     ) {
         self.leaseID = leaseID; self.generation = generation; self.permissionFingerprint = permissionFingerprint
         self.windowID = windowID; self.surface = surface; self.query = query; self.whole = whole
         self.disableDiffing = disableDiffing; self.skipDiffBaseline = skipDiffBaseline
-        self.includeScreenshot = includeScreenshot; self.includeOCR = includeOCR; self.maxChars = maxChars
+        self.includeScreenshot = includeScreenshot; self.maxChars = maxChars
     }
 }
 

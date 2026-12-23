@@ -1797,6 +1797,29 @@ final class LiveBehaviorTests: XCTestCase {
         await ctrl.stopLiveSession()
     }
 
+    /// "Wait 3 seconds" for a page that is there after half a second costs half a second, but never cuts a load, a
+    /// still screen or a wait the person asked for short.
+    @MainActor
+    func testAWaitEndsWhenWhatItWaitedForHasLoaded() async throws {
+        typealias Load = (task: String, seconds: Double, paints: Double?, busyUntil: Double, took: ClosedRange<Double>)
+        for load in [("Open the report", 3, 0.2, 0, 0.5...1.6), ("Open the report", 3, 0.2, 0.9, 0.9...2.2),
+                     ("Open the report", 1, nil, 0, 1.0...1.8), ("Wait a second, then look", 1, 0.1, 0, 1.0...1.8)] as [Load] {
+            let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+            let (ctrl, adapter, ws) = try await live(d)
+            await startTask(ctrl, load.task, on: ws)
+            ctrl.keyboardTarget = Self.notes.info
+            let start = LiveClock.monotonicSeconds()
+            let since = { @Sendable in LiveClock.monotonicSeconds() - start }
+            ctrl.regionLuma = { _, _ in Array(repeating: load.paints.map { since() > $0 } == true ? 200 : 20, count: 64 * 48) }
+            ctrl.pageState = { _ in PageState(busy: since() < load.busyUntil, title: "A", url: "a") }
+            adapter.playReply("resp_load", [("load", "wait", ["seconds": load.seconds])])
+            let replied = await waitUntil(5) { self.outputItem(ws, "load") != nil }
+            XCTAssertTrue(replied)
+            XCTAssertTrue(load.took.contains(since()), "\(load): took \(since())")
+            await ctrl.stopLiveSession()
+        }
+    }
+
     @MainActor
     func testAdditionPreservesRequestedWait() async throws {
         let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])

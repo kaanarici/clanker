@@ -16,6 +16,11 @@ public final class PhysicalInputMonitor {
     private let moveThresholdPoints: CGFloat = 12.0
     private var confirmKey: ConfirmTabKey?
     private var confirmWatch: AnyCancellable?
+    private var cardWaits = false
+    private var lastTyped: ContinuousClock.Instant?
+    private var rearm: Task<Void, Never>?
+    /// Tab means yes to a card, but not from someone in the middle of typing: there it moves to the next field.
+    static let typingPause = Duration.seconds(1.5)
 
     public init(controller: LiveCompanionController) {
         self.controller = controller
@@ -32,7 +37,7 @@ public final class PhysicalInputMonitor {
         confirmWatch = controller.frame.$snapshot
             .map { $0.confirms.contains { $0.outcome == .waiting } }
             .removeDuplicates()
-            .sink { [weak key] waiting in MainActor.assumeIsolated { key?.setActive(waiting) } }
+            .sink { [weak self] waiting in MainActor.assumeIsolated { self?.cardWaits = waiting; self?.armTab() } }
 
         // Always monitor Escape & ⌘. locally inside our companion windows
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
@@ -62,6 +67,24 @@ public final class PhysicalInputMonitor {
             }
         }
     }
+
+    private func armTab() {
+        rearm?.cancel()
+        let left = lastTyped.map { Self.typingPause - $0.duration(to: .now) } ?? .zero
+        confirmKey?.setActive(cardWaits && left <= .zero)
+        guard cardWaits, left > .zero else { return }
+        rearm = Task { [weak self] in
+            try? await Task.sleep(for: left)
+            if !Task.isCancelled { self?.armTab() }
+        }
+    }
+
+    func personTyped() {
+        lastTyped = .now
+        if cardWaits { armTab() }
+    }
+
+    var tabAnswersCard: Bool { confirmKey?.isActive == true }
 
     /// The driver stamps every event it posts with this marker (and posts from its own process);
     /// those are the agent's own clicks and keystrokes, never the user taking over.
@@ -93,6 +116,7 @@ public final class PhysicalInputMonitor {
             lastPointerLocation = NSEvent.mouseLocation
             return
         }
+        if event.type == .keyDown { personTyped() }
         if event.type == .keyDown, Self.isStopShortcut(keyCode: event.keyCode, flags: event.modifierFlags, global: true) {
             controller.triggerPhysicalTakeover(reason: .stopShortcut)
             return
@@ -150,6 +174,7 @@ public final class PhysicalInputMonitor {
 
     public func stop() {
         confirmWatch = nil
+        rearm?.cancel()
         confirmKey?.setActive(false)
         confirmKey = nil
         if let local = localKeyMonitor {

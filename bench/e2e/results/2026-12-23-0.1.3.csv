@@ -1,0 +1,31 @@
+label,task,rep,spoken,passed,finished,replies,actions,multi_replies,receipts,receipts_ok,seconds,spent,heard
+rc2,te-type,1,False,True,True,2,1,0,2,2,8.05,0.0145,
+rc2,te-replace,1,True,True,True,2,1,0,4,4,4.42,0.0232, Replace all the text in the TextEdit document with goodbye.
+rc2,te-list,1,False,True,True,2,1,0,2,2,4.08,0.0145,
+rc2,te-save,1,False,True,True,2,1,0,5,5,4.44,0.0146,
+rc2,te-caps,1,False,True,True,2,1,0,4,4,3.23,0.0145,
+rc2,sf-url,1,False,True,True,2,1,0,3,3,3.91,0.0145,
+rc2,sf-link,1,True,True,True,2,1,0,1,1,3.0,0.0231," On the practice page in Safari, click the second chapter link."
+rc2,sf-plus,1,True,True,True,2,1,0,5,5,3.64,0.0235," On the practice page in Safari, click the plus button five times."
+rc2,sf-checks,1,False,True,True,2,1,0,4,4,2.97,0.0146,
+rc2,sf-form,1,False,False,True,4,3,0,2,2,13.05,0.0176,
+rc2,sf-grid,1,False,True,True,2,1,0,2,2,2.98,0.0146,
+rc2,sf-tab,1,False,True,True,3,2,0,5,5,7.61,0.0184,
+rc2,fd-folder,1,True,True,True,3,2,0,8,8,5.19,0.0249," In the Finder window, make a new folder named Reports."
+rc2,fd-rename,1,False,True,True,2,1,0,4,4,2.38,0.0145,
+rc2,fd-move,1,False,True,True,3,2,0,2,2,4.79,0.0161,
+rc2,te-type,2,False,True,True,2,1,0,2,2,3.03,0.0145,
+rc2,te-replace,2,True,True,True,2,1,0,3,3,3.39,0.0231, Replace all the text in the TextEdit document with goodbye.
+rc2,te-list,2,False,True,True,2,1,0,2,2,3.23,0.0145,
+rc2,te-save,2,False,True,True,3,2,0,6,6,4.5,0.0161,
+rc2,te-caps,2,False,True,True,2,1,0,4,4,2.48,0.0145,
+rc2,sf-url,2,False,True,True,2,1,0,4,4,3.5,0.0145,
+rc2,sf-link,2,True,True,True,2,1,0,1,1,3.28,0.0231," On the practice page in Safari, click the second chapter link."
+rc2,sf-plus,2,True,True,True,2,1,0,5,5,4.67,0.0235," On the practice page in Safari, click the plus button five times."
+rc2,sf-checks,2,False,True,True,2,1,0,4,4,3.28,0.0146,
+rc2,sf-form,2,False,False,True,3,2,0,2,2,9.39,0.0159,
+rc2,sf-grid,2,False,True,True,2,1,0,2,2,2.52,0.0146,
+rc2,sf-tab,2,False,True,True,3,2,0,5,5,7.77,0.0184,
+rc2,fd-folder,2,True,True,True,3,2,0,8,8,4.58,0.025," In the Finder window, make a new folder named Reports."
+rc2,fd-rename,2,False,True,True,2,1,0,4,4,3.23,0.0145,
+rc2,fd-move,2,False,True,True,3,2,0,2,2,4.14,0.0161,

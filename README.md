@@ -87,7 +87,7 @@ On first launch choose a model and grant **Screen Recording** to see your displa
 
 No API key handy? Skip the key step to run in **practice mode**, which plays a scripted local demo and makes zero network requests.
 
-[Run the offline benchmarks](BENCHMARKS.md) to replay action reviews and check interruptions, display mapping, audio and rendering without an account.
+[How accurate and fast it is, and where it falls short](BENCHMARKS.md). The same page has offline benchmarks that replay action reviews and check interruptions, display mapping, audio and rendering without an account.
 
 ## Privacy and cost
 

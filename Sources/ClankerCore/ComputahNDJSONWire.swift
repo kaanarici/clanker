@@ -63,8 +63,7 @@ public enum ComputahNDJSONWire {
             "whole": request.whole,
             "disable_diffing": request.disableDiffing,
             "skip_diff_baseline": request.skipDiffBaseline,
-            "include_screenshot": request.includeScreenshot,
-            "include_ocr": request.includeOCR
+            "include_screenshot": request.includeScreenshot
         ]
         if let gen = request.generation { params["generation"] = NSNumber(value: gen) }
         if let fp = request.permissionFingerprint { params["permission_fingerprint"] = fp }
