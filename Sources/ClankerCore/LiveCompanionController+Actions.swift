@@ -631,7 +631,7 @@ extension LiveCompanionController {
         let callID = cmd.payload.toolCallID ?? cmd.commandID
         let start = LiveClock.monotonicNanoseconds()
         let seconds = Double(max(0, cmd.payload.durationMS ?? 1_000)) / 1_000
-        let delay = Task<Void, Never> { try? await Task.sleep(for: .seconds(seconds)) }
+        let delay = Task { @MainActor [weak self] () -> Void in await self?.waitForScreen(upTo: seconds) }
         requestedDelay = delay
         await withTaskCancellationHandler { await delay.value } onCancel: { delay.cancel() }
         if requestedDelay == delay { requestedDelay = nil }
@@ -644,9 +644,36 @@ extension LiveCompanionController {
         }
         guard isCurrent(epoch) else { return }
         let elapsed = LiveClock.elapsedMilliseconds(since: start)
+        Self.log(String(format: "wait asked=%.0fms took=%.0fms", seconds * 1_000, elapsed))
         let receipt = ComputahActionReceipt(ok: true, commandID: cmd.commandID, toolCallID: callID, method: "wait", elapsedMS: elapsed)
         await replyWithScreen(receipt, callID: callID, epoch: epoch)
     }
+
+    /// A short wait is for something to load, so it is over once that has shown: the window changed, its page is no
+    /// longer busy, and it has held still for a moment. If nothing moves it lasts as long as asked. So does a long one,
+    /// and any in a task that speaks of waiting or seconds: there the time itself was asked for.
+    private func waitForScreen(upTo seconds: Double) async {
+        let start = LiveClock.monotonicNanoseconds()
+        let waited = { LiveClock.elapsedMilliseconds(since: start) / 1_000 }
+        let timed = ["wait", "second", "timer"].contains { taskText?.localizedCaseInsensitiveContains($0) == true }
+        let screen = seconds <= Self.longestLoadingWaitSec && !timed ? await waitBaseline() : nil
+        var last = screen?.grid, changedAt: Double?
+        while !Task.isCancelled, waited() < seconds {
+            guard let screen else {
+                try? await Task.sleep(for: .seconds(seconds - waited()))
+                return
+            }
+            await pollPause(.milliseconds(min(50, max(1, Int((seconds - waited()) * 1_000)))))
+            let now = await regionGrid(screen.displayID, screen.region)
+            if Self.differs(now, last) { last = now; changedAt = waited() }
+            guard let since = changedAt, waited() - since >= Self.loadedStillSec else { continue }
+            let read = screen.readPage
+            if await Task.detached(operation: { read?()?.busy != true }).value { return }
+        }
+    }
+
+    static let longestLoadingWaitSec = 5.0
+    static var loadedStillSec = 0.4
 
     /// Runs `body` after every earlier action, confirm, look and wait. If a confirm queued ahead of it
     /// is not approved, `body` is refused instead: Terra issued it before it could see the outcome.

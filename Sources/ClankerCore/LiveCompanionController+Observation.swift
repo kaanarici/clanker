@@ -635,8 +635,16 @@ extension LiveCompanionController {
         return ActionBaseline(displayID: displayID, region: region, grid: grid, readPage: read, page: page)
     }
 
+    /// The window being worked in, or without one the display below its menu bar, whose clock moves by itself.
+    func waitBaseline() async -> ActionBaseline? {
+        if let window = keyboardTarget { return await actionBaseline(for: window) }
+        guard isLive, let displayID = shownDisplayID else { return nil }
+        let region = CGRect(x: 0, y: 0.05, width: 1, height: 0.95)
+        return await regionGrid(displayID, region).map { ActionBaseline(displayID: displayID, region: region, grid: $0, readPage: nil, page: nil) }
+    }
+
     /// Mean luma of a 64×48 grid over `region` of the display, from the warm stream's latest frame.
-    private func regionGrid(_ displayID: UInt32, _ region: CGRect) async -> [UInt8]? {
+    func regionGrid(_ displayID: UInt32, _ region: CGRect) async -> [UInt8]? {
         if let regionLuma { return await regionLuma(displayID, region) }
         return capturePipeline.latestWarmROILumaGrid(displayID: displayID, normalizedRect: region, columns: 64, rows: 48)?.grid
     }

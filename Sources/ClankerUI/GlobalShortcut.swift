@@ -159,6 +159,8 @@ final class ConfirmTabKey {
         HotKeyCenter.on(id: 2) { [weak self] in self?.approve() }
     }
 
+    var isActive: Bool { ref != nil }
+
     func setActive(_ active: Bool) {
         if active, ref == nil {
             let id = EventHotKeyID(signature: OSType(0x434D_5054), id: 2)
