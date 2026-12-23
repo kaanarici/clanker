@@ -575,7 +575,7 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
         }
         // Audio waits its turn behind this, so what is left here belongs to an earlier session.
         lock.withLock { wanted = true; turns.removeAll(); pendingCommittedItemQueue.removeAll() }
-        try await open(url, headers)
+        guard try await open(url, headers) else { return }
         let reader = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
@@ -590,24 +590,28 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
         lock.withLock { receiveTask = reader }
     }
 
-    private func open(_ url: URL, _ headers: [String: String]) async throws {
+    /// False when voice was turned off while this was opening.
+    private func open(_ url: URL, _ headers: [String: String]) async throws -> Bool {
         try await transport.connect(url: url, headers: headers)
         try await send(buildSessionUpdatePayload())
-        lock.withLock { isConnected = true }
+        let connected = lock.withLock { isConnected = wanted; return wanted }
+        if !connected { transport.close() }
+        return connected
     }
 
     private func send(_ payload: [String: Any]) async throws {
         try await transport.send(text: String(decoding: JSONSerialization.data(withJSONObject: payload), as: UTF8.self))
     }
 
-    /// The socket closed under us (they last an hour at most). Opens another and says again whatever has no words yet.
+    /// The socket closed under us (they last an hour at most). Opens another, however long the network is away,
+    /// and says again whatever has no words yet.
     private func reopen(_ url: URL, _ headers: [String: String]) async -> Bool {
         lock.withLock { isConnected = false }
-        for attempt in 0..<8 {
-            guard lock.withLock({ wanted }), !Task.isCancelled else { return false }
-            if transport.handshakeStatus == 401 { break }
+        var attempt = 0
+        while lock.withLock({ wanted }), !Task.isCancelled, transport.handshakeStatus != 401 {
             try? await Task.sleep(nanoseconds: reconnectDelayNS << UInt64(min(attempt, 4)))
-            guard lock.withLock({ wanted }), !Task.isCancelled else { return false }
+            guard lock.withLock({ wanted }), !Task.isCancelled else { break }
+            attempt += 1
             do {
                 try await transport.connect(url: url, headers: headers)
                 try await send(buildSessionUpdatePayload())
@@ -618,11 +622,17 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
                 // Someone may go on talking meanwhile: it is connected only once nothing is left to say again.
                 var turn = 0, piece = 0
                 while let next = lock.withLock({ nextUnsaidLocked(&turn, &piece) }) { try await send(next) }
-                LiveCompanionController.log("voice: reconnected after \(attempt + 1)")
+                guard lock.withLock({ isConnected }) else { break }
+                LiveCompanionController.log("voice: reconnected after \(attempt)")
                 return true
-            } catch { continue }
+            } catch {
+                // About 20 seconds by now: acting on what was said before that would come out of nowhere.
+                if attempt >= 8 { lock.withLock { turns.removeAll { $0.window != nil } } }
+            }
         }
-        LiveCompanionController.log("voice: connection lost")
+        // Opened just as voice was turned off. If it is on again already, the connection is the new one's.
+        if !lock.withLock({ wanted }) { transport.close() }
+        LiveCompanionController.log("voice: connection closed")
         return false
     }
 
@@ -635,7 +645,7 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
             (turn, piece) = (turn + 1, 0)
             return buildAudioCommitPayload()
         }
-        isConnected = true
+        isConnected = wanted
         return nil
     }
 

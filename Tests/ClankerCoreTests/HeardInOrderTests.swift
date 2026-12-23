@@ -89,6 +89,43 @@ final class HeardInOrderTests: XCTestCase {
         XCTAssertEqual(ws.connectCount, 4)
     }
 
+    /// Offline for longer than the first tries take, as after sleep or on a train: voice is back once the network is.
+    /// What was said long before is let go. Acting on it now would come out of nowhere.
+    func testVoiceComesBackHoweverLongTheNetworkWasGone() async throws {
+        let ws = MockLiveWebSocketTransport()
+        let client = GPTLiveTranscribeClient(allowNetworkTransmission: true, runtimeAPIKey: "sk-test", transport: ws)
+        client.reconnectDelayNS = 1_000
+        try await client.start()
+        await client.appendAudioChunk(piece(1), speechOnset: true)
+        await client.commitTurn(endedAtMonotonicNS: 40_000_000)
+        let before = ws.sentJSONObjects().count
+        ws.refusedConnections = 30
+        ws.close()
+        let back = await waitUntil(3) { ws.connectCount == 2 && ws.sentJSONObjects().count > before }
+        XCTAssertTrue(back, "deaf until voice is turned off and on")
+        await client.appendAudioChunk(piece(2), speechOnset: true)
+        let heard = ws.sentJSONObjects().dropFirst(before).compactMap { ($0["audio"] as? String).flatMap { Data(base64Encoded: $0)?.first } }
+        XCTAssertEqual(heard, [2])
+        await client.stop()
+    }
+
+    /// Voice turned off while a connection is still opening must not leave one behind.
+    func testTurningVoiceOffWhileItConnectsLeavesNothingOpen() async throws {
+        for again in [false, true] {
+            let ws = MockLiveWebSocketTransport()
+            let client = GPTLiveTranscribeClient(allowNetworkTransmission: true, runtimeAPIKey: "sk-test", transport: ws)
+            client.reconnectDelayNS = 1_000
+            if again { try await client.start() }
+            let stopped = TestBox(false)
+            ws.whileConnecting = { await client.stop(); stopped.set(true) }
+            if again { ws.close() } else { try? await client.start() }
+            let off = await waitUntil { stopped.get() }
+            XCTAssertTrue(off)
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertTrue(ws.isClosed, again ? "while reconnecting" : "while starting")
+        }
+    }
+
     /// Words that already came through are never lost to an empty or failed ending.
     func testAnEmptyOrFailedEndingKeepsTheWordsThatCameThrough() {
         let client = GPTLiveTranscribeClient(transport: MockLiveWebSocketTransport())
