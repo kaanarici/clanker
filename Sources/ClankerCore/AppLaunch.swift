@@ -845,6 +845,7 @@ public enum AppLaunch {
         ctrl.systemWindowAt = { [weak ctrl] p in
             LiveCompanionController.windowServerTopmost(at: p, ownVisible: Set(ctrl?.agentVisibleOwnWindowNumbers?() ?? []))
         }
+        ctrl.systemPrompts = LiveCompanionController.windowServerPrompts
         ctrl.systemFocusedPID = LiveCompanionController.accessibilityFocusedPID
         ctrl.systemFrontWindow = LiveCompanionController.windowServerFrontWindow
         ctrl.launchApp = { name in await AppLaunch.openOrFindApp(named: name) }

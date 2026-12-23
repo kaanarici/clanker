@@ -90,6 +90,7 @@ extension LiveCompanionController {
         switch code ?? "" {
         case "foreground_disabled": return "Turn on Take focus for actions to use this shortcut."
         case "covered_target": return "That window is covered by another window."
+        case "system_prompt": return "macOS is asking you something. That answer is yours."
         case "no_window_at_point": return "There's no app window at that spot."
         case "no_focused_window": return "There's no window to type into yet."
         case "focus_unchanged": return "The shortcut didn't move the focus."
@@ -246,6 +247,7 @@ extension LiveCompanionController {
                 throw ComputahClientError.driverError(ComputahProtocolError(
                     code: "screen_moved_on", message: "An earlier action in this reply changed what is at this point, so nothing was sent. Aim again from the new screenshot."))
             }
+            if usesPointer, let refusal = refusalOverPrompt(at: pointsCG) { throw ComputahClientError.driverError(refusal) }
             let windows = try await client.listWindows()
             let tList = LiveClock.elapsedMilliseconds(since: startNS)
             let anchor = proposal.kind == .drag ? pointsCG.first : proposal.targetPointCG
@@ -769,6 +771,7 @@ extension LiveCompanionController {
             return await activeDriver.execute(proposal: proposal, liveObservation: liveObs, coordinator: coordinator)
         }
         do {
+            if proposal.usesPointer, let refusal = refusalOverPrompt(at: pointsCG) { return refused(refusal.code, refusal.message) }
             let windows = try await client.listWindows()
             let usesPointer = proposal.usesPointer
             let anchor = proposal.kind == .drag ? pointsCG.first : proposal.targetPointCG
@@ -841,9 +844,7 @@ private extension CommandPayload {
 /// launcher panels above layer 0) that are not leasable standard windows.
 enum SystemOverlayKeyboard {
     private static let syntheticEventMarker: Int64 = 0x434D_5054_4148_5359
-    private static let blockedBundleTokens: [String] = [
-        "loginwindow", "securityagent", "coreservicesuiagent", "keychain", "password"
-    ]
+    private static let blockedBundleTokens = ["loginwindow", "keychain", "password"] + LiveCompanionController.promptOwners.map { $0.lowercased() }
 
     /// Test hook so unit tests verify overlay routing without posting real OS keystrokes.
     @MainActor static var testOverride: ((_ proposal: ValidatedActionProposal, _ pid: UInt32) -> ComputahActionReceipt)?

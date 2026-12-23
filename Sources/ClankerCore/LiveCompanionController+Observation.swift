@@ -91,6 +91,28 @@ extension LiveCompanionController {
         "NotificationCenter", "ControlCenter", "WindowManager", "screencaptureui", "Screenshot",
     ]
 
+    /// The processes macOS asks through: permissions, passwords, Touch ID, an app it doesn't trust yet.
+    nonisolated static let promptOwners: Set<String> = [
+        "UserNotificationCenter", "SecurityAgent", "universalAccessAuthWarn", "CoreServicesUIAgent", "coreautha",
+    ]
+
+    /// Every prompt of that kind on screen.
+    public static func windowServerPrompts() -> [CGRect] {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.compactMap { w in
+            guard promptOwners.contains(w[kCGWindowOwnerName as String] as? String ?? ""), (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.01,
+                  let b = w[kCGWindowBounds as String] as? NSDictionary else { return nil }
+            return CGRect(dictionaryRepresentation: b)
+        }
+    }
+
+    /// The answer to such a prompt is the person's: an agent that could click Allow could grant itself anything.
+    func refusalOverPrompt(at points: [CGPoint]) -> ComputahProtocolError? {
+        guard let prompts = systemPrompts?(), points.contains(where: { p in prompts.contains { $0.contains(p) } }) else { return nil }
+        return ComputahProtocolError(code: "system_prompt", message: "macOS is asking the user something there, and only they may answer. Nothing was sent. "
+            + "Carry on with what isn't covered, or tell them with a label that it waits for them.")
+    }
+
     /// The app that currently has keyboard focus, which can be a panel that never becomes frontmost.
     /// Uses the focused UI element (what keystrokes actually reach), falling back to the focused app.
     public static func accessibilityFocusedPID() -> UInt32? {
@@ -369,6 +391,9 @@ extension LiveCompanionController {
         }
         if preferences.guideOnly {
             lines.append("Guide-only mode is active: explain, point, circle, spotlight, label, or show widgets only; never open apps, click, drag, scroll, type, or press keys.")
+        }
+        if systemPrompts?().isEmpty == false {
+            lines.append("macOS is asking the user for a permission or password. Only they may answer: never click it. Do the task around it as if it weren't there.")
         }
         if let drawings = drawingsSummary() { lines.append(drawings) }
         return lines.joined(separator: "\n")

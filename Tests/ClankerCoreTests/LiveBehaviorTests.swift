@@ -560,6 +560,23 @@ final class LiveBehaviorTests: XCTestCase {
         await ctrl.stopLiveSession()
     }
 
+    /// macOS asks the person for a permission: clicking Allow would let the agent grant itself anything.
+    @MainActor
+    func testAPermissionPromptIsLeftToThePerson() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes])
+        let (ctrl, adapter, ws) = try await live(d)
+        let prompt = CGRect(x: 300, y: 300, width: 200, height: 200)
+        ctrl.systemPrompts = { [prompt] }
+        await startTask(ctrl, "Write a note", on: ws)
+        XCTAssertTrue(ctrl.coordinator.latestObservation?.desktopContext?.contains("Only they may answer") ?? false)
+        let allow = try await receipt(ctrl, adapter, "allow", "click", Self.norm(400, 400, in: Self.main))
+        XCTAssertEqual(allow.refusalCode, "system_prompt")
+        XCTAssertTrue(acts(d).isEmpty)
+        let beside = try await receipt(ctrl, adapter, "beside", "click", Self.norm(150, 150, in: Self.main))
+        XCTAssertTrue(beside.ok, "the rest of the screen is still there to work with")
+        await ctrl.stopLiveSession()
+    }
+
     @MainActor
     func testBackgroundControlDoesNotMovePointerOrRetryInForeground() async throws {
         let left = CGRect(x: -1440, y: -300, width: 1440, height: 900)
