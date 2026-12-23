@@ -33,11 +33,13 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 
-use crate::driver::{DriverError, clamp_screenshot_region};
+use crate::driver::DriverError;
 use crate::lease::WINDOW_MOVED_TOLERANCE_PT;
-use crate::platform::planner::{WindowOverlayRecord, collect_composited_window_ids, compute_downscale_dimensions};
+use crate::platform::planner::{WindowOverlayRecord, collect_composited_window_ids, compute_downscale_dimensions, compute_scale_factors};
 use crate::policy::plain_label;
-use crate::protocol::{CapturedImage, DisplayInfo, OcrBox, Rect, WindowInfo};
+use crate::protocol::{
+    CapturedImage, DisplayInfo, MAX_OBSERVE_SCREENSHOT_SIDE, OBSERVE_JPEG_QUALITY, Rect, WindowInfo,
+};
 use crate::receipt::RefusalCode;
 
 use super::cf_helpers::{
@@ -49,7 +51,7 @@ use super::ffi::{
     CFDataGetLength, CFDictionaryCreate, CFGetTypeID, CFTypeRef, CGBitmapContextCreate, CGBitmapContextCreateImage,
     CGColorSpaceCreateDeviceRGB, CGColorSpaceCreateWithName, CGContextDrawImage, CGContextSetInterpolationQuality,
     CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayModeGetPixelWidth, CGDisplayModeGetWidth,
-    CGGetActiveDisplayList, CGGetDisplaysWithPoint, CGImageCreateWithImageInRect, CGImageDestinationAddImage,
+    CGGetActiveDisplayList, CGGetDisplaysWithPoint, CGImageDestinationAddImage,
     CGImageDestinationCreateWithData, CGImageDestinationFinalize, CGImageGetHeight, CGImageGetTypeID, CGImageGetWidth,
     CGImageRef,
     CGImageSourceCreateImageAtIndex, CGImageSourceCreateWithData, CGMainDisplayID, CGPoint, CGRect, CGSize,
@@ -101,15 +103,6 @@ impl CaptureLock {
             std::thread::sleep(Self::POLL_SLICE);
         }
     }
-}
-
-/// Backend selection for `capture_window_with_backend` (default `Auto`: SkyLight -> SCK -> CG).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CaptureBackendPreference {
-    Auto,
-    SkyLightOnly,
-    ScreenCaptureKitOnly,
-    CgWindowListOnly,
 }
 
 fn is_selectable_cg_window(title: &str, on_screen: bool, alpha: f64, bounds: Rect) -> bool {
@@ -695,72 +688,8 @@ fn classify_display_sized_system_backdrop(
     process_path(pid).as_deref().and_then(classify_system_backdrop_path)
 }
 
-/// Capture an occlusion-proof window screenshot using the primary SkyLight -> SCK -> CG order.
-pub(super) fn capture_window(
-    pid: u32,
-    window_id: u64,
-    max_side: u32,
-    jpeg_quality: f64,
-) -> Result<CapturedImage, DriverError> {
-    capture_window_with_backend(pid, window_id, max_side, jpeg_quality, CaptureBackendPreference::Auto)
-}
-
-/// Capture an occlusion-proof window screenshot with optional full-resolution Retina crop and
-/// on-device Apple Vision OCR (run on the full-resolution `CGImage` before downscale).
-pub(super) fn capture_window_with_options(
-    pid: u32,
-    window_id: u64,
-    max_side: u32,
-    jpeg_quality: f64,
-    include_ocr: bool,
-    region: Option<Rect>,
-    ocr_timeout: Duration,
-) -> Result<(CapturedImage, Vec<OcrBox>, Option<Rect>), DriverError> {
-    capture_window_impl(
-        pid,
-        window_id,
-        max_side,
-        jpeg_quality,
-        CaptureBackendPreference::Auto,
-        include_ocr,
-        region,
-        ocr_timeout,
-    )
-}
-
-/// Capture a window screenshot with an explicit backend preference (used by production `Auto`
-/// and by live macOS SkyLight vs SCK latency benchmarks).
-pub fn capture_window_with_backend(
-    pid: u32,
-    window_id: u64,
-    max_side: u32,
-    jpeg_quality: f64,
-    preference: CaptureBackendPreference,
-) -> Result<CapturedImage, DriverError> {
-    let (img, _, _) = capture_window_impl(
-        pid,
-        window_id,
-        max_side,
-        jpeg_quality,
-        preference,
-        false,
-        None,
-        super::ocr::DEFAULT_OCR_TIMEOUT,
-    )?;
-    Ok(img)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn capture_window_impl(
-    pid: u32,
-    window_id: u64,
-    max_side: u32,
-    jpeg_quality: f64,
-    preference: CaptureBackendPreference,
-    include_ocr: bool,
-    region: Option<Rect>,
-    ocr_timeout: Duration,
-) -> Result<(CapturedImage, Vec<OcrBox>, Option<Rect>), DriverError> {
+/// Screenshot one window whole, whatever covers it: SkyLight first, then ScreenCaptureKit, then the older window API.
+pub(super) fn capture_window(pid: u32, window_id: u64) -> Result<CapturedImage, DriverError> {
     let before = find_nonnegative_layer_window_by_id(pid, window_id)?.ok_or_else(|| {
         DriverError::refused(RefusalCode::WindowMoved, "target window not found or ownership changed")
     })?;
@@ -777,22 +706,12 @@ fn capture_window_impl(
         }
     };
     let skylight = || capture_via_skylight(pid, wid_u32, bounds_before);
-    let sck = || capture_via_screencapturekit(pid, wid_u32, before.on_screen, bounds_before, max_side);
+    let sck = || capture_via_screencapturekit(pid, wid_u32, before.on_screen, bounds_before, MAX_OBSERVE_SCREENSHOT_SIDE);
     let cg = || capture_via_cg_window_list(wid_u32);
 
     let (cg_image, backend_name) = {
         let _capture_lock = CaptureLock::acquire();
-        match preference {
-            CaptureBackendPreference::SkyLightOnly => skylight()
-                .map(|img| (img, "skylight"))
-                .ok_or_else(|| fail("SkyLight hardware window capture unavailable"))?,
-            CaptureBackendPreference::ScreenCaptureKitOnly => sck()
-                .map(|img| (img, "screencapturekit"))
-                .ok_or_else(|| fail("ScreenCaptureKit window capture failed"))?,
-            CaptureBackendPreference::CgWindowListOnly => cg()
-                .map(|img| (img, "cg_window_list"))
-                .ok_or_else(|| fail("CGWindowListCreateImage capture unavailable or blank"))?,
-            CaptureBackendPreference::Auto => capture_auto_with(
+        capture_auto_with(
                 running_inside_app_bundle(),
                 || verify_window_unchanged(pid, window_id, bounds_before),
                 skylight,
@@ -803,104 +722,26 @@ fn capture_window_impl(
             )?
             .ok_or_else(|| {
                 fail("window capture failed (grant Screen Recording permission or verify window backing store)")
-            })?,
-        }
+            })?
     };
 
     // Verify window did not disappear, change owner, or move/resize during capture!
     verify_window_unchanged(pid, window_id, bounds_before)?;
 
-    // SAFETY: `cg_image` is a valid live CGImageRef.
-    let (src_w, src_h) = unsafe {
-        (
-            u32::try_from(CGImageGetWidth(cg_image.as_mut_ptr())).unwrap_or(0),
-            u32::try_from(CGImageGetHeight(cg_image.as_mut_ptr())).unwrap_or(0),
-        )
-    };
-    if src_w == 0 || src_h == 0 {
-        return Err(DriverError::new("captured image has zero dimensions"));
-    }
-    let (full_out_w, full_out_h) = compute_downscale_dimensions(src_w, src_h, max_side);
-    let full_scale_x = bounds_before.width / f64::from(full_out_w.max(1));
-    let full_scale_y = bounds_before.height / f64::from(full_out_h.max(1));
-
-    let (encode_source, applied_region) = if let Some(req_region) = region {
-        let clamped = clamp_screenshot_region(req_region, full_out_w, full_out_h).map_err(|err| {
-            DriverError::refused(
-                RefusalCode::InvalidCoordinate,
-                format!(
-                    "{} (observed window {window_id}; call screenshot() or listWindows() if a dialog opened)",
-                    err.message
-                ),
-            )
-        })?;
-        let rx = f64::from(src_w) / f64::from(full_out_w.max(1));
-        let ry = f64::from(src_h) / f64::from(full_out_h.max(1));
-        let crop_rect = CGRect {
-            origin: CGPoint { x: (clamped.x * rx).floor(), y: (clamped.y * ry).floor() },
-            size: CGSize { width: (clamped.width * rx).ceil().max(1.0), height: (clamped.height * ry).ceil().max(1.0) },
-        };
-        // SAFETY: `cg_image` is a valid live CGImageRef; `CGImageCreateWithImageInRect` returns an owned (+1) CGImageRef.
-        let cropped = CfRef::from_owned(unsafe { CGImageCreateWithImageInRect(cg_image.as_mut_ptr(), crop_rect).cast_const() })
-            .ok_or_else(|| DriverError::new("failed to crop full-resolution window image"))?;
-        // On 1x displays, narrow column/icon zoom crops (e.g. 40x140) are too small for both
-        // vision models and Apple Vision OCR; upscale cleanly (2x-3x, clamped to `max_side`) while
-        // preserving full-window calibrated coordinates.
-        let crop_w = crop_rect.size.width.round() as u32;
-        let crop_h = crop_rect.size.height.round() as u32;
-        let crop_max = crop_w.max(crop_h).max(1);
-        let zoom_img = if (crop_w < 320 || crop_h < 240) && crop_max < max_side {
-            let factor = if crop_w.min(crop_h) < 120 { 3u32 } else { 2u32 };
-            let (up_w, up_h) = compute_downscale_dimensions(crop_w.saturating_mul(factor), crop_h.saturating_mul(factor), max_side);
-            resize_cg_image(cropped.as_mut_ptr(), up_w, up_h).unwrap_or(cropped)
-        } else {
-            cropped
-        };
-        (zoom_img, Some(clamped))
-    } else {
-        (cg_image, None)
-    };
-    let ocr_boxes = if include_ocr {
-        let area = applied_region.unwrap_or(Rect {
-            x: 0.0, y: 0.0, width: f64::from(full_out_w), height: f64::from(full_out_h),
-        });
-        let single_scale = f64::from(src_w) == bounds_before.width && f64::from(src_h) == bounds_before.height;
-        let enlarged = if applied_region.is_none() && single_scale && src_w.max(src_h) <= max_side / 2 {
-            resize_cg_image(encode_source.as_mut_ptr(), src_w * 2, src_h * 2)
-        } else {
-            None
-        };
-        super::ocr::recognize_text_in_cg_image_region_with_timeout(
-            enlarged.as_ref().unwrap_or(&encode_source).as_mut_ptr(),
-            area.width,
-            area.height,
-            area.x,
-            area.y,
-            ocr_timeout,
-        )
-    } else {
-        Vec::new()
-    };
-
-    let (jpeg_bytes, out_w, out_h) = downscale_and_encode_jpeg(&encode_source, max_side, jpeg_quality)?;
+    let (jpeg_bytes, width, height) = downscale_and_encode_jpeg(&cg_image, MAX_OBSERVE_SCREENSHOT_SIDE, OBSERVE_JPEG_QUALITY)?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg_bytes);
+    let (scale_x, scale_y) = compute_scale_factors(bounds_before, width, height);
 
-    Ok((
-        CapturedImage {
-            data_url: format!("data:image/jpeg;base64,{b64}"),
-            width: out_w,
-            height: out_h,
-            scale_x: full_scale_x,
-            scale_y: full_scale_y,
-            window_id,
-            captured_bounds: bounds_before,
-            capture_backend: Some(backend_name.to_string()),
-            frame_hash: None,
-            unchanged: false,
-        },
-        ocr_boxes,
-        applied_region,
-    ))
+    Ok(CapturedImage {
+        data_url: format!("data:image/jpeg;base64,{b64}"),
+        width,
+        height,
+        scale_x,
+        scale_y,
+        window_id,
+        captured_bounds: bounds_before,
+        capture_backend: Some(backend_name.to_string()),
+    })
 }
 
 fn capture_auto_with<T>(
@@ -1576,15 +1417,6 @@ mod tests {
         assert!(!is_selectable_cg_window("VCL ImplGetDefaultWindow", true, 1.0, Rect { x: 0.0, y: 0.0, width: 100.0, height: 100.0 }));
         // Real visible window
         assert!(is_selectable_cg_window("DemoApp", true, 1.0, Rect { x: 120.0, y: 60.0, width: 1440.0, height: 900.0 }));
-    }
-
-    #[test]
-    fn clamp_screenshot_region_clamps_to_image_bounds_and_rejects_empty() {
-        use super::clamp_screenshot_region;
-        let r = clamp_screenshot_region(Rect { x: -20.0, y: 50.0, width: 400.0, height: 200.0 }, 1000, 800);
-        assert_eq!(r, Ok(Rect { x: 0.0, y: 50.0, width: 380.0, height: 200.0 }));
-        assert!(clamp_screenshot_region(Rect { x: 1200.0, y: 50.0, width: 100.0, height: 100.0 }, 1000, 800).is_err());
-        assert!(clamp_screenshot_region(Rect { x: 10.0, y: 10.0, width: 0.0, height: 100.0 }, 1000, 800).is_err());
     }
 
     #[test]

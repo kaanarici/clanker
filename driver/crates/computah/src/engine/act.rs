@@ -90,13 +90,7 @@ impl ComputerEngine {
         }
 
         let mut resolved = match self.inner.leases.lock() {
-            Ok(guard) => match validate_action_targets(
-                &guard,
-                &snapshot,
-                &req.kind,
-                mode,
-                !matches!(self.inner.driver.platform_name(), "windows" | "linux"),
-            ) {
+            Ok(guard) => match validate_action_targets(&guard, &snapshot, &req.kind, mode) {
                 Ok(res) => res,
                 Err(v) => return fail(v.code, v.reason),
             },

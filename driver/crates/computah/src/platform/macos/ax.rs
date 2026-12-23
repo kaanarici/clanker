@@ -16,10 +16,10 @@ use std::ptr;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::driver::DriverError;
+use crate::driver::{DriverError, TreeRequest};
 use crate::policy::{is_menu_role, is_password_node, is_sensitive_field_label, is_text_input_role, plain_label};
-use crate::protocol::{DeliveryMode, MAX_READ_TEXT_CHARS, ObserveSurface, Rect, RootKind, WindowInfo};
-use crate::receipt::{ActionEffect, RefusalCode};
+use crate::protocol::{DeliveryMode, ObserveSurface, Rect, RootKind, WindowInfo};
+use crate::receipt::RefusalCode;
 use crate::tree::{AxFlags, AxNode, AxTree, MAX_LABEL_CHARS};
 
 use super::surface::{SurfaceContext, resolve_surface_root};
@@ -42,7 +42,6 @@ use super::capture::{find_nonnegative_layer_window_by_id, list_windows as list_c
 use super::cf_helpers::{
     ax_create_range, ax_value_point, ax_value_range, ax_value_size, ax_window_id, bundle_root_from_exec,
     cf_array_from_refs, cf_number_from_i32, cf_string, cf_string_to_rust, process_path, process_start_time,
-    query_session_security,
 };
 use super::ffi::{
     AXUIElementCopyAttributeValue, AXUIElementCopyMultipleAttributeValues, AXUIElementCopyParameterizedAttributeValue,
@@ -483,15 +482,8 @@ pub(super) fn revert_chromium_ax(pid: u32, attrs: &[&'static str]) {
 }
 
 /// Walk the accessibility tree for a specific `ObserveSurface` of `(pid, window_id)`.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn walk_surface(
-    pid: u32,
-    requested_window_id: Option<u64>,
-    explicit_window: bool,
-    surface: ObserveSurface,
-    whole: bool,
-    max_chars: usize,
-    query: Option<&str>,
+    &TreeRequest { pid, window_id: requested_window_id, explicit_window, surface, whole, max_chars, query, .. }: &TreeRequest<'_>,
     check_open_menu: bool,
     is_live: &dyn Fn() -> bool,
     mut take_id_table: impl FnMut((u32, u64)) -> Result<WindowElementIdTable, DriverError>,
@@ -1789,170 +1781,6 @@ fn read_visible_text_range(el: AXUIElementRef) -> Option<String> {
     }
     let str_ref = CfRef::from_owned(str_out)?;
     cf_string_to_rust(str_ref.as_ptr())
-}
-
-const MAX_FALLBACK_FULL_VALUE_CHARS: usize = 262_144;
-const MAX_CONTAINER_TEXT_NODES: usize = 256;
-
-fn collect_container_text(root: AXUIElementRef, max_chars: usize) -> String {
-    let mut out = String::new();
-    let mut visited: HashSet<usize> = HashSet::new();
-    let mut stack: Vec<CfRef> = copy_ax_element_array_paged(root, "AXChildren", 64);
-    stack.reverse();
-    let mut scanned = 0usize;
-    while let Some(node) = stack.pop() {
-        if scanned >= MAX_CONTAINER_TEXT_NODES || out.chars().count() >= max_chars {
-            break;
-        }
-        // SAFETY: `node` is a live `AXUIElementRef`.
-        let h = unsafe { CFHash(node.as_ptr()) };
-        if !visited.insert(h) {
-            continue;
-        }
-        scanned += 1;
-        set_ax_timeout_secs(node.as_ptr(), PER_CALL_MAX_TIMEOUT_SECS);
-        if check_live_element(node.as_ptr(), DeliveryMode::Background).is_err() {
-            continue;
-        }
-        let role = copy_ax_string(node.as_ptr(), "AXRole").unwrap_or_default();
-        if matches!(role.as_str(), "AXStaticText" | "AXTextArea" | "AXTextField" | "AXSearchField" | "AXHeading") {
-            let piece = copy_ax_string(node.as_ptr(), "AXValue")
-                .filter(|s| !s.is_empty())
-                .or_else(|| copy_ax_string(node.as_ptr(), "AXDescription").filter(|s| !s.is_empty()))
-                .or_else(|| copy_ax_string(node.as_ptr(), "AXTitle").filter(|s| !s.is_empty()));
-            if let Some(txt) = piece {
-                if !out.is_empty() && !out.ends_with('\n') {
-                    out.push('\n');
-                }
-                out.push_str(&txt);
-                continue;
-            }
-        }
-        let mut kids = copy_ax_element_array_paged(node.as_ptr(), "AXChildren", 64);
-        kids.reverse();
-        stack.extend(kids);
-    }
-    out
-}
-
-fn read_text_range(el: AXUIElementRef, location: usize, length: usize) -> Option<String> {
-    if length == 0 {
-        return Some(String::new());
-    }
-    let loc = isize::try_from(location).ok()?;
-    let len = isize::try_from(length).ok()?;
-    let range_param = ax_create_range(CFRange { location: loc, length: len })?;
-    let str_attr = cf_string("AXStringForRange")?;
-    let mut str_out: CFTypeRef = ptr::null();
-    // SAFETY: `el`, `str_attr`, and `range_param` are valid live CF objects.
-    let rc = unsafe {
-        AXUIElementCopyParameterizedAttributeValue(el, str_attr.as_ptr(), range_param.as_ptr(), &mut str_out)
-    };
-    if rc != K_AX_ERROR_SUCCESS {
-        return None;
-    }
-    let str_ref = CfRef::from_owned(str_out)?;
-    cf_string_to_rust(str_ref.as_ptr())
-}
-
-/// Read lossless multiline text from a retained `AXUIElementRef`, preserving newlines up to
-/// `max_chars` (capped at `MAX_READ_TEXT_CHARS`) behind live session, PID, window, and password/sensitive checks.
-pub(super) fn read_element_text(
-    el: AXUIElementRef,
-    pid: u32,
-    expected_window_id: u64,
-    from: usize,
-    max_chars: usize,
-) -> Result<(String, Option<usize>, bool), DriverError> {
-    let (screen_locked, secure_input) = query_session_security();
-    if screen_locked {
-        return Err(DriverError::refused(
-            RefusalCode::ScreenLocked,
-            "screen is locked; cannot read element text",
-        ));
-    }
-    if secure_input {
-        return Err(DriverError::refused(
-            RefusalCode::SecureInput,
-            "OS Secure Event Input is active; cannot read element text",
-        ));
-    }
-    set_ax_timeout_secs(el, APP_MESSAGING_TIMEOUT_SECS);
-    if ax_element_pid_checked(el).ok() != Some(pid) {
-        return Err(DriverError::refused(
-            RefusalCode::StaleElement,
-            "element no longer belongs to the leased application",
-        ));
-    }
-    if let Some(actual_wid) = element_window_id(el)
-        && actual_wid != expected_window_id
-        && !attached_sheet_window_ids(pid, expected_window_id).contains(&actual_wid)
-    {
-        return Err(DriverError::refused(
-            RefusalCode::StaleElement,
-            format!("element moved to window {actual_wid} (expected {expected_window_id})"),
-        ));
-    }
-    if let Err(effect) = check_live_element(el, DeliveryMode::Background) {
-        return match effect {
-            ActionEffect::Refused { code, reason } => Err(DriverError::refused(code, reason)),
-            _ => Err(DriverError::refused(
-                RefusalCode::PasswordField,
-                "live element security check refused text read",
-            )),
-        };
-    }
-
-    let limit = max_chars.clamp(1, MAX_READ_TEXT_CHARS);
-    // Only use `AXNumberOfCharacters` + `AXStringForRange` when `total > 0` and `AXStringForRange`
-    // returns non-empty text; Chromium/Electron `AXStaticText` nodes frequently report
-    // `AXNumberOfCharacters == 0` or empty `AXStringForRange` while holding full text in `AXValue`.
-    if let Some(total_raw) = copy_ax_i64(el, "AXNumberOfCharacters")
-        && total_raw > 0
-    {
-        let total = usize::try_from(total_raw).unwrap_or(usize::MAX);
-        if from >= total {
-            return Ok((String::new(), Some(total), false));
-        }
-        let want = (total - from).min(limit);
-        if let Some(chunk) = read_text_range(el, from, want)
-            && !chunk.is_empty()
-        {
-            let normalized = if chunk.contains('\r') {
-                chunk.replace("\r\n", "\n").replace('\r', "\n")
-            } else {
-                chunk
-            };
-            let truncated = from.saturating_add(want) < total;
-            return Ok((normalized, Some(total), truncated));
-        }
-        if total > MAX_FALLBACK_FULL_VALUE_CHARS {
-            return Err(DriverError::new(format!(
-                "element exposes {total} characters without AXStringForRange support; refusing unbounded AXValue copy"
-            )));
-        }
-    }
-
-    let role = copy_ax_string(el, "AXRole").unwrap_or_default();
-    let is_container = matches!(
-        role.as_str(),
-        "AXGroup" | "AXScrollArea" | "AXWebArea" | "AXSection" | "AXDocument" | "AXList" | "AXTable"
-    );
-    let mut raw = copy_ax_string(el, "AXValue").filter(|s| !s.is_empty()).unwrap_or_default();
-    if raw.is_empty() && is_container {
-        raw = collect_container_text(el, from.saturating_add(limit).saturating_add(1));
-    }
-    if raw.is_empty() {
-        raw = copy_ax_string(el, "AXDescription")
-            .filter(|s| !s.is_empty())
-            .or_else(|| copy_ax_string(el, "AXTitle").filter(|s| !s.is_empty()))
-            .unwrap_or_default();
-    }
-    if raw.is_empty() && !is_container {
-        raw = collect_container_text(el, from.saturating_add(limit).saturating_add(1));
-    }
-    let (sliced, total, truncated) = crate::engine::slice_chars_window(&raw, from, limit);
-    Ok((sliced, Some(total), truncated))
 }
 
 fn build_batch_attr_array_uncached(include_menu_shortcuts: bool, include_geometry: bool) -> Option<CfRef> {

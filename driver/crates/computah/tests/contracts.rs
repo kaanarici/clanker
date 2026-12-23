@@ -21,8 +21,6 @@ fn start_req() -> StartRequest {
         permission_fingerprint: "fp-v2".to_string(),
         delivery_mode: DeliveryMode::Background,
         reset_user_stop: false,
-        launch_if_closed: false,
-        open_paths: Vec::new(),
     }
 }
 
@@ -184,14 +182,11 @@ fn lease_fencing_permission_change_and_user_stop_memory() -> Result<(), String> 
     let engine = ComputerEngine::new(Arc::clone(&driver) as Arc<dyn SurfaceDriver>);
     let (lease_id, gen1, snap_id, target) = start_and_observe(&engine)?;
 
-    let revoked = engine.update_permission_fingerprint(None, "fp-v2");
-    assert_eq!(revoked, vec![lease_id.clone()]);
-
     let r = engine.act(&ActRequest {
         lease_id,
         snapshot_id: snap_id,
         generation: Some(gen1),
-        permission_fingerprint: Some("fp-v1".to_string()),
+        permission_fingerprint: Some("fp-v2".to_string()),
         delivery_mode: None,
         tool_call_id: None,
         kind: ActionKind::SetValue { target, value: "Blocked".to_string() },
@@ -214,8 +209,7 @@ fn lease_fencing_permission_change_and_user_stop_memory() -> Result<(), String> 
     let retry = engine.start(&start_req());
     assert_eq!(retry.err().and_then(|e| e.refusal), Some(RefusalCode::LeaseRevoked));
 
-    engine.reset_user_stop_for_session("sess-1");
-    let st3 = engine.start(&start_req()).map_err(|e| e.message)?;
+    let st3 = engine.start(&StartRequest { reset_user_stop: true, ..start_req() }).map_err(|e| e.message)?;
     assert!(st3.generation > st2.generation);
     Ok(())
 }

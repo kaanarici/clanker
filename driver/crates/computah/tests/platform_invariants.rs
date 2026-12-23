@@ -97,7 +97,7 @@ fn os_sharing_stopped_callback_revokes_lease_and_emits_sharing_stopped_event() -
         driver.sharing_cb.lock().ok().and_then(|g| g.clone()).ok_or_else(|| "missing sharing callback".to_string())?;
     cb(lease_id.clone(), "sharing_stopped".to_string());
 
-    assert_eq!(engine.active_lease_count(), 0);
+    assert_eq!(engine.leases().0, 0);
     let events = events.take();
     assert!(events.iter().any(|ev| matches!(
         ev,
@@ -113,8 +113,6 @@ fn os_sharing_stopped_callback_revokes_lease_and_emits_sharing_stopped_event() -
         permission_fingerprint: "fp-v1".to_string(),
         delivery_mode: DeliveryMode::Background,
         reset_user_stop: false,
-        launch_if_closed: false,
-        open_paths: Vec::new(),
     });
     assert_eq!(restart.err().and_then(|e| e.refusal), Some(RefusalCode::LeaseRevoked));
     Ok(())

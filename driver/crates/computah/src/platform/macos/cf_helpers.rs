@@ -792,23 +792,6 @@ pub(super) fn query_session_security() -> (bool, bool) {
     (locked, secure_input)
 }
 
-#[must_use]
-pub(super) fn macos_product_version() -> (u32, String) {
-    let Ok(name) = CString::new("kern.osproductversion") else {
-        return (0, "unknown".to_string());
-    };
-    let mut buf = [0u8; 64];
-    let mut size = buf.len();
-    // SAFETY: `name` is NUL-terminated and `buf` is writable for `size` bytes.
-    let rc = unsafe { libc::sysctlbyname(name.as_ptr(), buf.as_mut_ptr().cast(), &mut size, ptr::null_mut(), 0) };
-    if rc != 0 {
-        return (0, "unknown".to_string());
-    }
-    let version = CStr::from_bytes_until_nul(&buf).ok().and_then(|s| s.to_str().ok()).unwrap_or("unknown").to_string();
-    let major = version.split('.').next().and_then(|m| m.parse::<u32>().ok()).unwrap_or(0);
-    (major, version)
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;

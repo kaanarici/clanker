@@ -5,27 +5,21 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use computah::{
     ActionContext, ActionEffect, ActionKind, AppInfo, AsyncEvent, AxFlags, AxNode, AxTree, CapturedImage, ComputerEngine,
-    DeliveryMode, DriverError, ElementTarget, ObserveRequest, PermissionStatus, PlatformCapabilities, ReadbackEvidence,
-    Rect, RefusalCode, RootKind, StartRequest, SurfaceDriver, WindowInfo,
+    DeliveryMode, DriverError, ElementTarget, ObserveRequest, ObserveSurface, PermissionStatus, ReadbackEvidence,
+    Rect, RefusalCode, RootKind, StartRequest, SurfaceDriver, TreeRequest, WindowInfo,
 };
 
 /// Inside an `impl SurfaceDriver`, forward the named required methods unchanged to `self.$inner`,
-/// so a test driver spells out only the methods it changes. `supported_os` is always `true`.
+/// so a test driver spells out only the methods it changes.
 #[macro_export]
 macro_rules! delegate {
     ($i:tt: $($m:ident),+ $(,)?) => {
-        fn supported_os(&self) -> bool {
-            true
-        }
         $( $crate::delegate!(@ $i $m); )+
     };
-    (@ $i:tt platform_name) => { fn platform_name(&self) -> &'static str { self.$i.platform_name() } };
-    (@ $i:tt minimum_os) => { fn minimum_os(&self) -> &'static str { self.$i.minimum_os() } };
-    (@ $i:tt capabilities) => { fn capabilities(&self) -> computah::PlatformCapabilities { self.$i.capabilities() } };
     (@ $i:tt permissions) => { fn permissions(&self) -> computah::PermissionStatus { self.$i.permissions() } };
     (@ $i:tt list_apps) => {
         fn list_apps(&self) -> Result<Vec<computah::AppInfo>, computah::DriverError> { self.$i.list_apps() }
@@ -49,15 +43,13 @@ macro_rules! delegate {
         fn human_interacted_since(&self, p: u32, w: u64, s: u64) -> bool { self.$i.human_interacted_since(p, w, s) }
     };
     (@ $i:tt observe_tree) => {
-        fn observe_tree(
-            &self, p: u32, w: Option<u64>, wh: bool, m: usize, slot: &str,
-        ) -> Result<computah::AxTree, computah::DriverError> {
-            self.$i.observe_tree(p, w, wh, m, slot)
+        fn observe_tree(&self, req: &computah::TreeRequest<'_>) -> Result<computah::AxTree, computah::DriverError> {
+            self.$i.observe_tree(req)
         }
     };
     (@ $i:tt capture_window) => {
-        fn capture_window(&self, p: u32, w: u64, s: u32) -> Result<computah::CapturedImage, computah::DriverError> {
-            self.$i.capture_window(p, w, s)
+        fn capture_window(&self, p: u32, w: u64) -> Result<computah::CapturedImage, computah::DriverError> {
+            self.$i.capture_window(p, w)
         }
     };
     (@ $i:tt perform_action) => {
@@ -104,10 +96,6 @@ pub struct HarnessDriver {
     pub activate_gate: Gate<Result<(), &'static str>>,
     /// Slow native foreground engage, in milliseconds.
     pub enter_delay_ms: AtomicU64,
-    /// Bundle IDs passed to `launch_app_background`.
-    pub launched: Mutex<Vec<String>>,
-    /// A closed app that starts running once launched and `list_apps` polled this many times.
-    pub closed_app: Mutex<Option<(AppInfo, usize)>>,
     pub escape_cb: Mutex<Option<EscapeHook>>,
     pub sharing_cb: Mutex<Option<SharingHook>>,
     /// Lease whose sharing the OS "stops" while a screenshot is being captured.
@@ -204,8 +192,6 @@ impl HarnessDriver {
             enter_gate: Mutex::new(None),
             activate_gate: Mutex::new(None),
             enter_delay_ms: AtomicU64::new(0),
-            launched: Mutex::new(Vec::new()),
-            closed_app: Mutex::new(None),
             escape_cb: Mutex::new(None),
             sharing_cb: Mutex::new(None),
             stop_sharing_during_capture: Mutex::new(None),
@@ -270,52 +256,11 @@ impl HarnessDriver {
 }
 
 impl SurfaceDriver for HarnessDriver {
-    fn platform_name(&self) -> &'static str {
-        "test-harness"
-    }
-    fn minimum_os(&self) -> &'static str {
-        "1.0"
-    }
-    fn supported_os(&self) -> bool {
-        true
-    }
-    fn capabilities(&self) -> PlatformCapabilities {
-        PlatformCapabilities {
-            platform: "test-harness".to_string(),
-            os_version: "1.0".to_string(),
-            background_semantic_ax: true,
-            background_input_routing: true,
-            foreground_input_lock: true,
-            occlusion_proof_capture: true,
-            human_activity_yield: true,
-            binary_signature_pinning: true,
-            self_disclaim_available: false,
-            optional_spi_focus_preserve: true,
-            optional_spi_window_location: true,
-        }
-    }
     fn permissions(&self) -> PermissionStatus {
         self.perms.lock().map(|g| g.clone()).unwrap_or_default()
     }
     fn list_apps(&self) -> Result<Vec<AppInfo>, DriverError> {
-        let launched = self.launched.lock().is_ok_and(|g| !g.is_empty());
-        if launched && let Ok(mut closed) = self.closed_app.lock() {
-            match closed.take() {
-                Some((app, 0)) => self.apps.lock().map_err(|_| DriverError::new("lock"))?.push(app),
-                Some((app, polls)) => *closed = Some((app, polls - 1)),
-                None => {}
-            }
-        }
         self.apps.lock().map(|g| g.clone()).map_err(|_| DriverError::new("lock"))
-    }
-    fn launch_app_background(
-        &self,
-        bundle_id: &str,
-        _deadline: Instant,
-        _shutting_down: &AtomicBool,
-    ) -> Result<(), DriverError> {
-        self.launched.lock().map_err(|_| DriverError::new("lock"))?.push(bundle_id.to_string());
-        Ok(())
     }
     fn list_windows(&self, pid: Option<u32>) -> Result<Vec<WindowInfo>, DriverError> {
         if pid.is_some_and(|p| p != 5001) {
@@ -347,21 +292,15 @@ impl SurfaceDriver for HarnessDriver {
     fn human_interacted_since(&self, _pid: u32, _window_id: u64, _since_epoch_ms: u64) -> bool {
         self.human_active.load(Ordering::SeqCst)
     }
-    fn observe_tree(
-        &self,
-        _pid: u32,
-        _window_id: Option<u64>,
-        _whole: bool,
-        _max_chars: usize,
-        _snapshot_slot: &str,
-    ) -> Result<AxTree, DriverError> {
+    fn observe_tree(&self, req: &TreeRequest<'_>) -> Result<AxTree, DriverError> {
+        assert_eq!(req.surface, ObserveSurface::Window, "this harness has windows only");
         let mut t = self.tree.lock().map(|g| g.clone()).map_err(|_| DriverError::new("lock"))?;
         if let Ok(b) = self.window_bounds.lock() {
             t.bounds = *b;
         }
         Ok(t)
     }
-    fn capture_window(&self, _pid: u32, window_id: u64, _max_side: u32) -> Result<CapturedImage, DriverError> {
+    fn capture_window(&self, _pid: u32, window_id: u64) -> Result<CapturedImage, DriverError> {
         if let Some(lease_id) = Self::take_opt(&self.stop_sharing_during_capture) {
             self.fire_sharing_stopped(lease_id);
         }
@@ -375,8 +314,6 @@ impl SurfaceDriver for HarnessDriver {
             window_id,
             captured_bounds: bounds,
             capture_backend: Some("harness".to_string()),
-            frame_hash: None,
-            unchanged: false,
         })
     }
     fn perform_action(&self, ctx: &ActionContext<'_>) -> ActionEffect {
@@ -483,8 +420,6 @@ pub fn start_req(session_id: &str, app_id: &str, window_id: Option<u64>, permiss
         permission_fingerprint: permission_fingerprint.to_string(),
         delivery_mode: DeliveryMode::Background,
         reset_user_stop: false,
-        launch_if_closed: false,
-        open_paths: Vec::new(),
     }
 }
 

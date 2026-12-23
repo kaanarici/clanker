@@ -7,12 +7,11 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use computah::{
-    ActRequest, ActionKind, ComputerEngine, DeliveryMode, ElementTarget, ForegroundRequest, HealthReport,
-    KeepaliveRequest, NdjsonServer, ObserveRequest, ObserveResponse, ObserveSurface, PROTOCOL_VERSION, PreviewRequest,
-    RefusalCode, ServerMessage, StartRequest, SurfaceDriver, TreeOutputMode, WindowsRequest,
+    ActRequest, ActionKind, ComputerEngine, DeliveryMode, ElementTarget, ForegroundRequest, NdjsonServer,
+    ObserveRequest, ObserveResponse, ObserveSurface, RefusalCode, ServerMessage, StartRequest, SurfaceDriver, TreeOutputMode, WindowsRequest,
 };
 
-use common::{HarnessDriver, start_and_observe};
+use common::{HarnessDriver, start_and_observe, start_req};
 
 #[test]
 fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() -> Result<(), String> {
@@ -29,8 +28,6 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
                 permission_fingerprint: "fp".to_string(),
                 delivery_mode: DeliveryMode::Background,
                 reset_user_stop: false,
-                launch_if_closed: false,
-                open_paths: Vec::new(),
             })
             .err();
         assert_eq!(err.and_then(|e| e.refusal), Some(RefusalCode::BlockedApp));
@@ -152,7 +149,7 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
     assert_eq!(r_id.effect.refusal_code(), Some(RefusalCode::AppIdentityChanged));
     assert_eq!(driver.dispatched(), 0);
 
-    // Exited/relaunched target process must also fail closed on windows/observe/preview/foreground
+    // Exited/relaunched target process must also fail closed on windows/observe/foreground
     // with AppIdentityChanged rather than returning an empty window list or surface_identity_unproven.
     let err_win = engine
         .list_windows(&WindowsRequest { lease_id: Some(lease_id.clone()), app_id: None, pid: None })
@@ -177,11 +174,6 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
         .err()
         .ok_or("expected observe refusal when target pid exited/changed")?;
     assert_eq!(err_obs.refusal, Some(RefusalCode::AppIdentityChanged));
-    let err_prev = engine
-        .preview(&PreviewRequest { lease_id: lease_id.clone(), window_id: None, max_side: None, if_changed_hash: None })
-        .err()
-        .ok_or("expected preview refusal when target pid exited/changed")?;
-    assert_eq!(err_prev.refusal, Some(RefusalCode::AppIdentityChanged));
     let err_fg = engine
         .foreground(&ForegroundRequest {
             lease_id: lease_id.clone(),
@@ -193,35 +185,6 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
     assert_eq!(err_fg.refusal, Some(RefusalCode::AppIdentityChanged));
     assert_eq!(driver.foreground_entries.load(Ordering::SeqCst), 0);
 
-    // Restore valid identity and verify preview frame-hash deduplication sends zero bytes on unchanged frames.
-    driver.identity_valid.store(true, Ordering::SeqCst);
-    let first = engine
-        .preview(&PreviewRequest { lease_id: lease_id.clone(), window_id: None, max_side: None, if_changed_hash: None })
-        .map_err(|e| e.message)?;
-    assert!(!first.unchanged);
-    assert!(!first.data_url.is_empty());
-    let first_hash = first.frame_hash.clone().ok_or("expected frame_hash on first preview")?;
-    let second = engine
-        .preview(&PreviewRequest {
-            lease_id: lease_id.clone(),
-            window_id: None,
-            max_side: None,
-            if_changed_hash: Some(first_hash.clone()),
-        })
-        .map_err(|e| e.message)?;
-    assert!(second.unchanged);
-    assert!(second.data_url.is_empty());
-    assert_eq!(second.frame_hash.as_deref(), Some(first_hash.as_str()));
-
-    let ka = engine
-        .keepalive(&KeepaliveRequest {
-            lease_id: lease_id.clone(),
-            generation: None,
-            permission_fingerprint: Some("fp-v1".to_string()),
-        })
-        .map_err(|e| e.message)?;
-    assert!(ka.alive);
-
     assert_eq!(driver.dispatched(), 0);
     Ok(())
 }
@@ -230,40 +193,24 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
 fn ndjson_stdio_protocol_round_trip_all_commands() -> Result<(), String> {
     let driver = HarnessDriver::new();
     let engine = ComputerEngine::new(Arc::clone(&driver) as Arc<dyn SurfaceDriver>);
+    let started = engine
+        .start(&StartRequest { app_id: Some("com.example.notes".to_string()), window_id: Some(42), ..start_req("s1", "", None, "fp") })
+        .map_err(|e| e.message)?;
     let server = NdjsonServer::new(engine);
-
-    let (health_msg, _) = server.handle_line(r#"{"request_id":"req-0","method":"health","params":{}}"#);
-    if let ServerMessage::Result { request_id, ok: true, result: Some(v), .. } = health_msg {
-        assert_eq!(request_id, "req-0");
-        let h: HealthReport = serde_json::from_value(v).map_err(|e| e.to_string())?;
-        assert!(h.ok && h.protocol_version == PROTOCOL_VERSION);
-    } else {
-        return Err("expected ok health result".to_string());
-    }
-
-    let (start_msg, _) = server.handle_line(
-        r#"{"request_id":"req-start","method":"start","params":{"session_id":"s1","app_id":"com.example.notes","window_id":42}}"#,
-    );
-    let lease_id = match start_msg {
-        ServerMessage::Result { ok: true, result: Some(v), .. } => {
-            v.get("lease_id").and_then(|x| x.as_str()).ok_or_else(|| "missing lease_id".to_string())?.to_string()
-        }
-        other => return Err(format!("unexpected start response: {other:?}")),
-    };
 
     let input = format!(
         concat!(
-            "{{\"request_id\":\"req-1\",\"method\":\"status\",\"params\":{{}}}}\n",
+            "{{\"request_id\":\"req-1\",\"method\":\"health\",\"params\":{{}}}}\n",
             "{{\"request_id\":\"req-2\",\"method\":\"apps\",\"params\":{{}}}}\n",
             "{{\"request_id\":\"req-3\",\"method\":\"windows\",\"params\":{{\"pid\":5001}}}}\n",
             "{{\"request_id\":\"req-4\",\"method\":\"observe\",\"params\":{{\"lease_id\":\"{lid}\"}}}}\n",
             "{{\"request_id\":\"req-5\",\"method\":\"observe\",\"params\":{{\"lease_id\":\"{lid}\"}}}}\n",
-            "{{\"request_id\":\"req-6\",\"method\":\"preview\",\"params\":{{\"lease_id\":\"{lid}\"}}}}\n",
-            "{{\"request_id\":\"req-7\",\"method\":\"keepalive\",\"params\":{{\"lease_id\":\"{lid}\"}}}}\n",
+            "{{\"request_id\":\"req-6\",\"method\":\"displays\",\"params\":{{}}}}\n",
+            "{{\"request_id\":\"req-7\",\"method\":\"end_foreground\",\"params\":{{\"lease_id\":\"{lid}\"}}}}\n",
             "{{\"request_id\":\"req-8\",\"method\":\"unknown_op\",\"params\":{{}}}}\n",
             "not-valid-json\n"
         ),
-        lid = lease_id
+        lid = started.lease_id
     );
 
     let out_buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));

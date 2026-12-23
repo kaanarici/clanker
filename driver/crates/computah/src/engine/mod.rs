@@ -3,7 +3,6 @@
 //! and action receipts.
 
 mod act;
-mod launch;
 mod state;
 mod validate;
 
@@ -13,55 +12,22 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use crate::diff::diff_trees;
-use crate::driver::{DriverError, SurfaceDriver};
+use crate::driver::{DriverError, SurfaceDriver, TreeRequest};
 use crate::lease::{
     ForegroundAcquisition, ForegroundCommit, LeaseManager, LeaseRecord, WINDOW_MOVED_TOLERANCE_PT,
 };
 use crate::policy::blocked_app_info_reason;
 use crate::protocol::{
-    AppInfo, AsyncEvent, CapturedImage, CreateDisplayRequest, CreateDisplayResponse, DEFAULT_FOREGROUND_DURATION_MS,
-    DisplayInfo, EndForegroundRequest, EndForegroundResponse, ForegroundRequest, ForegroundResponse, KeepaliveRequest,
-    KeepaliveResponse, MAX_FOREGROUND_DURATION_MS, MAX_OBSERVE_SCREENSHOT_SIDE, MAX_PREVIEW_SCREENSHOT_SIDE,
-    MAX_READ_TEXT_CHARS, OBSERVE_JPEG_QUALITY, ObserveRequest, ObserveResponse, ObserveSurface, OcrBox,
-    PREVIEW_JPEG_QUALITY, PROTOCOL_VERSION, PermissionStatus, PreviewRequest, ReadTextRequest, ReadTextResponse, Rect,
-    RemoveDisplayRequest, RemoveDisplayResponse, SelfTestReport, StartRequest, StartResponse, StatusResponse,
-    StopRequest, StopResponse, TreeOutputMode, WindowInfo, WindowsRequest,
+    AppInfo, AsyncEvent, CapturedImage, DEFAULT_FOREGROUND_DURATION_MS, DisplayInfo, EndForegroundRequest,
+    EndForegroundResponse, ForegroundRequest, ForegroundResponse, MAX_FOREGROUND_DURATION_MS, ObserveRequest,
+    ObserveResponse, ObserveSurface, PermissionStatus, StartRequest, StartResponse, StopRequest, StopResponse,
+    TreeOutputMode, WindowInfo, WindowsRequest,
 };
 use crate::receipt::RefusalCode;
 use crate::tree::{AxTree, NEEDS_RESTART_NOTICE, project_query, render_tree, resolve_char_budget, summarize_elements};
 
 use self::state::EngineInner;
 use self::validate::{elapsed_ms, resolve_app, violation_to_error};
-
-fn fnv1a_64_hex(bytes: &[u8]) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{hash:016x}")
-}
-
-/// Normalize CRLF/CR to `\n` and slice a character range `[from .. from + max_chars]` while
-/// preserving all newlines. Returns `(sliced, total_chars, truncated)`.
-pub(crate) fn slice_chars_window(raw: &str, from: usize, max_chars: usize) -> (String, usize, bool) {
-    let normalized: std::borrow::Cow<'_, str> = if raw.contains('\r') {
-        std::borrow::Cow::Owned(raw.replace("\r\n", "\n").replace('\r', "\n"))
-    } else {
-        std::borrow::Cow::Borrowed(raw)
-    };
-    let mut out = String::new();
-    let mut total = 0usize;
-    let end = from.saturating_add(max_chars);
-    for ch in normalized.chars() {
-        if total >= from && total < end {
-            out.push(ch);
-        }
-        total += 1;
-    }
-    let truncated = end < total;
-    (out, total, truncated)
-}
 
 pub struct ComputerEngine {
     inner: Arc<EngineInner>,
@@ -143,42 +109,6 @@ impl ComputerEngine {
         if let Some(fg) = foreground {
             self.inner.driver.leave_foreground(&fg.foreground_id);
         }
-        self.inner.driver.clear_virtual_displays();
-    }
-
-    #[must_use]
-    pub fn self_test(&self) -> SelfTestReport {
-        let started = Instant::now();
-        SelfTestReport {
-            ok: self.inner.driver.supported_os(),
-            platform: self.inner.driver.platform_name().to_string(),
-            protocol_version: PROTOCOL_VERSION,
-            capabilities: self.inner.driver.capabilities(),
-            permissions: self.inner.driver.permissions(),
-            elapsed_ms: elapsed_ms(started),
-        }
-    }
-
-    #[must_use]
-    pub fn status(&self) -> StatusResponse {
-        self.inner.touch_activity();
-        self.inner.check_expired_foreground_now();
-        let (active_leases, foreground_lease) = match self.inner.leases.lock() {
-            Ok(g) => (g.active_lease_count(), g.foreground_lease_id().map(ToString::to_string)),
-            Err(_) => (0, None),
-        };
-        StatusResponse {
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            ok: self.inner.driver.supported_os(),
-            platform: self.inner.driver.platform_name().to_string(),
-            protocol_version: PROTOCOL_VERSION,
-            supported_os: self.inner.driver.supported_os(),
-            minimum_os: self.inner.driver.minimum_os().to_string(),
-            capabilities: self.inner.driver.capabilities(),
-            permissions: self.inner.driver.permissions(),
-            active_leases,
-            foreground_lease,
-        }
     }
 
     #[must_use]
@@ -186,31 +116,20 @@ impl ComputerEngine {
         self.inner.driver.permissions()
     }
 
+    /// How many leases are live, and which one has the foreground (not while it is still taking it).
     #[must_use]
-    pub fn active_lease_count(&self) -> usize {
-        self.inner.leases.lock().map(|g| g.active_lease_count()).unwrap_or(0)
-    }
-
-    pub(crate) fn idle_state(&self) -> (usize, bool) {
-        self.inner.leases.lock().map(|g| (g.active_lease_count(), g.foreground_lock().is_some())).unwrap_or_default()
+    pub fn leases(&self) -> (usize, Option<String>) {
+        self.inner
+            .leases
+            .lock()
+            .map(|g| (g.active_lease_count(), g.foreground_lease_id().map(ToString::to_string)))
+            .unwrap_or_default()
     }
 
     /// List active displays with full and visible (work-area) bounds in global coordinates.
     pub fn list_displays(&self) -> Result<Vec<DisplayInfo>, DriverError> {
         self.inner.touch_activity();
         self.inner.driver.list_displays()
-    }
-
-    pub fn create_display(&self, req: &CreateDisplayRequest) -> Result<CreateDisplayResponse, DriverError> {
-        self.inner.touch_activity();
-        let display = self.inner.driver.create_virtual_display(req.width, req.height, req.hi_dpi, req.name.as_deref())?;
-        Ok(CreateDisplayResponse { display })
-    }
-
-    pub fn remove_display(&self, req: &RemoveDisplayRequest) -> Result<RemoveDisplayResponse, DriverError> {
-        self.inner.touch_activity();
-        let removed = self.inner.driver.remove_virtual_display(req.display_id)?;
-        Ok(RemoveDisplayResponse { removed })
     }
 
     /// List running apps, filtering out blocked security/password/system apps for privacy.
@@ -262,10 +181,7 @@ impl ComputerEngine {
     pub fn start(&self, req: &StartRequest) -> Result<StartResponse, DriverError> {
         self.inner.touch_activity();
         let apps = self.inner.driver.list_apps()?;
-        let (app, already_running) = match resolve_app(&apps, req.app_id.as_deref(), req.pid) {
-            Ok(app) => (app, true),
-            Err(not_running) => (self.launch_closed_app(req, not_running)?, false),
-        };
+        let app = resolve_app(&apps, req.app_id.as_deref(), req.pid)?;
         if let Some(reason) = blocked_app_info_reason(&app) {
             return Err(DriverError::refused(
                 RefusalCode::BlockedApp,
@@ -307,9 +223,6 @@ impl ComputerEngine {
             self.inner.reconcile_unleased_pid(pid);
         }
         let lease = started.lease;
-        if already_running && !req.open_paths.is_empty() {
-            self.open_paths_in_running_app(req, &lease.app)?;
-        }
         self.bind_indicator(&lease, lease.window_id);
         Ok(StartResponse {
             lease_id: lease.lease_id,
@@ -343,50 +256,6 @@ impl ComputerEngine {
             lease_id: req.lease_id.clone(),
             stop_generation: outcome.stop_generation,
         })
-    }
-
-    pub fn keepalive(&self, req: &KeepaliveRequest) -> Result<KeepaliveResponse, DriverError> {
-        self.inner.touch_activity();
-        self.inner.check_expired_foreground_now();
-        let mut guard = self.lock_leases()?;
-        let generation = guard
-            .keepalive(&req.lease_id, req.generation, req.permission_fingerprint.as_deref())
-            .map_err(violation_to_error)?;
-        Ok(KeepaliveResponse { alive: true, lease_id: req.lease_id.clone(), generation })
-    }
-
-    pub fn update_permission_fingerprint(&self, session_id: Option<&str>, new_fingerprint: &str) -> Vec<String> {
-        self.inner.touch_activity();
-        let outcome = match self.inner.leases.lock() {
-            Ok(mut guard) => guard.revoke_mismatched_permissions(session_id, new_fingerprint),
-            Err(_) => return Vec::new(),
-        };
-        if let Some(fg) = outcome.released_foreground {
-            self.inner.cancel_watchdog(Some(&fg.foreground_id));
-            self.inner.driver.leave_foreground(&fg.foreground_id);
-        }
-        for lease_id in &outcome.revoked_leases {
-            self.inner.driver.on_lease_stopped(lease_id);
-        }
-        for snap_id in outcome.evicted_snapshots {
-            self.inner.driver.release_snapshot(&snap_id);
-        }
-        for pid in outcome.unleased_pids {
-            self.inner.reconcile_unleased_pid(pid);
-        }
-        outcome.revoked_leases
-    }
-
-    pub fn reset_user_stop_for_session(&self, session_id: &str) {
-        if let Ok(mut guard) = self.inner.leases.lock() {
-            guard.reset_user_stop_for_session(session_id);
-        }
-    }
-
-    pub fn reset_all_user_stops(&self) {
-        if let Ok(mut guard) = self.inner.leases.lock() {
-            guard.reset_all_user_stops();
-        }
     }
 
     pub fn foreground(&self, req: &ForegroundRequest) -> Result<ForegroundResponse, DriverError> {
@@ -503,57 +372,6 @@ impl ComputerEngine {
         Ok(EndForegroundResponse { ended: false, lease_id: req.lease_id.clone() })
     }
 
-    pub fn preview(&self, req: &PreviewRequest) -> Result<CapturedImage, DriverError> {
-        self.inner.touch_activity();
-        let lease = {
-            let guard = self.lock_leases()?;
-            guard.validate_lease(&req.lease_id, None, None).map_err(violation_to_error)?.clone()
-        };
-        if self.inner.driver.session_security().0 {
-            return Err(DriverError::refused(
-                RefusalCode::ScreenLocked,
-                "screen is locked; cannot preview desktop window",
-            ));
-        }
-        self.verify_lease_app_identity(&lease.app)?;
-        let window_id = match req.window_id {
-            Some(id) => id,
-            None => match lease.window_id {
-                Some(id) if self.inner.driver.window_bounds(lease.app.pid, id).ok().flatten().is_some() => id,
-                _ => self
-                    .inner
-                    .driver
-                    .list_windows(Some(lease.app.pid))?
-                    .into_iter()
-                    .find(|w| w.selectable && !w.minimized)
-                    .map(|w| w.window_id)
-                    .ok_or_else(|| DriverError::new("no selectable window available for preview"))?,
-            },
-        };
-        let max_side = req.max_side.unwrap_or(MAX_PREVIEW_SCREENSHOT_SIDE).clamp(128, MAX_PREVIEW_SCREENSHOT_SIDE);
-        let mut img =
-            self.inner.driver.capture_window_with_quality(lease.app.pid, window_id, max_side, PREVIEW_JPEG_QUALITY)?;
-        // `-3817`, Escape, or a stop may have revoked the lease while pixels were captured: discard them.
-        let still_live = self
-            .inner
-            .leases
-            .lock()
-            .is_ok_and(|g| g.get_lease(&lease.lease_id).is_some_and(|live| live.generation == lease.generation));
-        if !still_live {
-            return Err(DriverError::refused(
-                RefusalCode::LeaseRevoked,
-                format!("lease {} was revoked during preview capture; pixels discarded", lease.lease_id),
-            ));
-        }
-        let hash = fnv1a_64_hex(img.data_url.as_bytes());
-        if req.if_changed_hash.as_deref() == Some(hash.as_str()) {
-            img.data_url.clear();
-            img.unchanged = true;
-        }
-        img.frame_hash = Some(hash);
-        Ok(img)
-    }
-
     pub fn observe(&self, req: &ObserveRequest) -> Result<ObserveResponse, DriverError> {
         self.inner.touch_activity();
         let started = Instant::now();
@@ -597,18 +415,10 @@ impl ComputerEngine {
         }
         let mut uncommitted_guard =
             UncommittedSnapshotGuard { driver: self.inner.driver.as_ref(), snapshot_id: snapshot_id.clone(), committed: false };
-        let (tree, captured, ocr, screenshot_region) =
-            self.observe_pinned(&lease, req, max_chars, &snapshot_id, speculative_wid)?;
-        let (scale_x, scale_y, image_dims) = match (&captured, screenshot_region) {
-            (Some(img), None) => (img.scale_x, img.scale_y, Some((img.width, img.height))),
-            (Some(img), Some(_)) => {
-                // Keep full-window calibration so coordinate actions after a zoomed crop still map
-                // cleanly into full-window calibrated screenshot pixel space.
-                let full_w = (tree.bounds.width / img.scale_x).round().max(1.0) as u32;
-                let full_h = (tree.bounds.height / img.scale_y).round().max(1.0) as u32;
-                (img.scale_x, img.scale_y, Some((full_w, full_h)))
-            }
-            (None, _) => self
+        let (tree, screenshot) = self.observe_pinned(&lease, req, max_chars, &snapshot_id, speculative_wid)?;
+        let (scale_x, scale_y, image_dims) = match &screenshot {
+            Some(img) => (img.scale_x, img.scale_y, Some((img.width, img.height))),
+            None => self
                 .inner
                 .leases
                 .lock()
@@ -632,12 +442,11 @@ impl ComputerEngine {
                 })
                 .unwrap_or((1.0, 1.0, None)),
         };
-        let screenshot = if req.include_screenshot { captured } else { None };
         let mut elements = summarize_elements(&tree);
         // On a same-window screenshot observe where the window did not move, preserve any prior
         // retained AX element refs/handles missing from this walk so `read() -> screenshot() -> click(ref)`
         // never breaks even if the screenshot walk was partial or truncated.
-        let inherited_from_snap = if req.include_screenshot || req.include_ocr {
+        let inherited_from_snap = if req.include_screenshot {
             self.inner.leases.lock().ok().and_then(|g| {
                 let prev = g.latest_snapshot_for_window(&lease.lease_id, tree.window_id, req.surface)?;
                 if prev.window_bounds.moved_beyond(&tree.bounds, WINDOW_MOVED_TOLERANCE_PT) {
@@ -739,82 +548,12 @@ impl ComputerEngine {
             shown_nodes,
             elements,
             screenshot,
-            ocr,
-            screenshot_region,
             elapsed_ms: elapsed_ms(started),
         })
     }
 
-    /// Read lossless multiline text from a pinned element in a retained snapshot (with live native
-    /// security checks and newline preservation on macOS, falling back to snapshot value elsewhere).
-    pub fn read_text(&self, req: &ReadTextRequest) -> Result<ReadTextResponse, DriverError> {
-        self.inner.touch_activity();
-        let started = Instant::now();
-        let (lease, snapshot, element) = {
-            let guard = self.lock_leases()?;
-            let (lease, snapshot) = guard
-                .validate_snapshot(
-                    &req.lease_id,
-                    &req.snapshot_id,
-                    req.generation,
-                    req.permission_fingerprint.as_deref(),
-                )
-                .map_err(violation_to_error)?;
-            let element = guard
-                .validate_element(&snapshot, req.target.element_id, &req.target.element_token)
-                .map_err(violation_to_error)?
-                .clone();
-            (lease.clone(), snapshot, element)
-        };
-        if element.secure || element.sensitive {
-            return Err(DriverError::refused(
-                RefusalCode::PasswordField,
-                "cannot read text from a password or sensitive field",
-            ));
-        }
-        if self.inner.driver.session_security().0 {
-            return Err(DriverError::refused(
-                RefusalCode::ScreenLocked,
-                "screen is locked; cannot read element text",
-            ));
-        }
-        self.verify_lease_app_identity(&lease.app)?;
-        let from = req.from.unwrap_or(0);
-        let max_chars = req.length.unwrap_or(MAX_READ_TEXT_CHARS).clamp(1, MAX_READ_TEXT_CHARS);
-        let (text, total_chars, truncated) = match self.inner.driver.read_element_text(
-            lease.app.pid,
-            snapshot.window_id,
-            &snapshot.snapshot_id,
-            element.element_id,
-            from,
-            max_chars,
-        )? {
-            Some(native) => native,
-            None => {
-                let raw = element.value.as_deref().unwrap_or("");
-                let (sliced, total, trunc) = slice_chars_window(raw, from, max_chars);
-                (sliced, Some(total), trunc)
-            }
-        };
-        // Re-check lease liveness so a concurrent stop/revoke discards text just like preview pixels.
-        let still_live = self
-            .inner
-            .leases
-            .lock()
-            .is_ok_and(|g| g.get_lease(&lease.lease_id).is_some_and(|live| live.generation == lease.generation));
-        if !still_live {
-            return Err(DriverError::refused(
-                RefusalCode::LeaseRevoked,
-                format!("lease {} was revoked during read_text; output discarded", lease.lease_id),
-            ));
-        }
-        let length = text.chars().count();
-        Ok(ReadTextResponse { text, from, length, total_chars, truncated, elapsed_ms: elapsed_ms(started) })
-    }
-
     /// Walk + capture with the AX window bounds pinned against the captured frame bounds, so a
     /// snapshot never mixes AX geometry from one window position with screenshot scales from another.
-    #[allow(clippy::type_complexity)]
     fn observe_pinned(
         &self,
         lease: &LeaseRecord,
@@ -822,87 +561,53 @@ impl ComputerEngine {
         max_chars: usize,
         snapshot_id: &str,
         speculative_wid: Option<u64>,
-    ) -> Result<(AxTree, Option<CapturedImage>, Vec<OcrBox>, Option<Rect>), DriverError> {
-        let mut moved = None;
-        let need_capture = req.include_screenshot || req.include_ocr;
+    ) -> Result<(AxTree, Option<CapturedImage>), DriverError> {
+        let driver = &self.inner.driver;
+        let pid = lease.app.pid;
+        let walk = || {
+            driver.observe_tree(&TreeRequest {
+                pid,
+                window_id: req.window_id.or(lease.window_id),
+                explicit_window: req.window_id.is_some(),
+                surface: req.surface,
+                whole: req.whole,
+                max_chars,
+                snapshot_id,
+                query: req.query.as_deref(),
+            })
+        };
+        if !req.include_screenshot {
+            let tree = walk()?;
+            if tree.incomplete_reason.as_deref() == Some(NEEDS_RESTART_NOTICE) {
+                return Err(DriverError::new(NEEDS_RESTART_NOTICE));
+            }
+            return Ok((tree, None));
+        }
+        let mut moved = String::new();
         for attempt in 0..2 {
-            let requested_wid = req.window_id.or(lease.window_id);
-            let parallel_wid = (attempt == 0 && need_capture).then_some(speculative_wid).flatten();
-            let (tree, (img, ocr, applied_region)) = if let Some(spec_wid) = parallel_wid {
-                let (tree_res, img_res) = std::thread::scope(|s| {
-                    let cap = s.spawn(|| {
-                        self.inner.driver.capture_window_with_options(
-                            lease.app.pid,
-                            spec_wid,
-                            MAX_OBSERVE_SCREENSHOT_SIDE,
-                            OBSERVE_JPEG_QUALITY,
-                            req.include_ocr,
-                            req.screenshot_region,
-                        )
-                    });
-                    let tree = self.inner.driver.observe_surface_tree_with_query(
-                        lease.app.pid,
-                        requested_wid,
-                        req.window_id.is_some(),
-                        req.surface,
-                        req.whole,
-                        max_chars,
-                        snapshot_id,
-                        req.query.as_deref(),
-                    );
-                    (tree, cap.join())
+            // The window is usually the one from last time: capture it while the walk runs.
+            let (tree, img) = if let Some(guess) = speculative_wid.filter(|_| attempt == 0) {
+                let (tree, img) = std::thread::scope(|s| {
+                    let capture = s.spawn(|| driver.capture_window(pid, guess));
+                    (walk(), capture.join())
                 });
-                let tree = tree_res?;
-                let out = match img_res {
-                    Err(panic) => std::panic::resume_unwind(panic),
-                    Ok(Ok(out)) if out.0.window_id == tree.window_id => out,
-                    Ok(Err(err)) if spec_wid == tree.window_id => return Err(err),
-                    Ok(_) => self.inner.driver.capture_window_with_options(
-                        lease.app.pid,
-                        tree.window_id,
-                        MAX_OBSERVE_SCREENSHOT_SIDE,
-                        OBSERVE_JPEG_QUALITY,
-                        req.include_ocr,
-                        req.screenshot_region,
-                    )?,
-                };
-                (tree, out)
+                let (tree, img) = (tree?, img.unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+                let img = if tree.window_id == guess { img? } else { driver.capture_window(pid, tree.window_id)? };
+                (tree, img)
             } else {
-                let tree = self.inner.driver.observe_surface_tree_with_query(
-                    lease.app.pid,
-                    requested_wid,
-                    req.window_id.is_some(),
-                    req.surface,
-                    req.whole,
-                    max_chars,
-                    snapshot_id,
-                    req.query.as_deref(),
-                )?;
-                if !need_capture {
-                    if tree.incomplete_reason.as_deref() == Some(NEEDS_RESTART_NOTICE) {
-                        return Err(DriverError::new(NEEDS_RESTART_NOTICE));
-                    }
-                    return Ok((tree, None, Vec::new(), None));
-                }
-                let out = self.inner.driver.capture_window_with_options(
-                    lease.app.pid,
-                    tree.window_id,
-                    MAX_OBSERVE_SCREENSHOT_SIDE,
-                    OBSERVE_JPEG_QUALITY,
-                    req.include_ocr,
-                    req.screenshot_region,
-                )?;
-                (tree, out)
+                let tree = walk()?;
+                let img = driver.capture_window(pid, tree.window_id)?;
+                (tree, img)
             };
             if !tree.bounds.moved_beyond(&img.captured_bounds, WINDOW_MOVED_TOLERANCE_PT) {
-                return Ok((tree, Some(img), ocr, applied_region));
+                return Ok((tree, Some(img)));
             }
-            moved = Some(format!(
+            moved = format!(
                 "window {} moved between AX walk ({:?}) and capture ({:?})",
                 tree.window_id, tree.bounds, img.captured_bounds
-            ));
+            );
         }
-        Err(DriverError::refused(RefusalCode::WindowMoved, moved.unwrap_or_default()))
+        Err(DriverError::refused(RefusalCode::WindowMoved, moved))
     }
 
     /// Start or rebind the OS sharing indicator, then re-check the lease so a stop that raced this

@@ -14,14 +14,14 @@ use computah::platform::planner::new_event_tap_grants;
 use computah::policy::{blocked_app_reason, refused_key_chord_in_mode};
 use computah::{
     ActRequest, ActionKind, ActionTarget, AppInfo, AsyncEvent, ComputerEngine, DeliveryMode, DriverError,
-    EndForegroundRequest, ForegroundRequest, MouseButton, PreviewRequest, Rect, RefusalCode, StartRequest,
+    EndForegroundRequest, ForegroundRequest, MouseButton, Rect, RefusalCode, StartRequest,
     SurfaceDriver,
 };
 
 use common::{Events, HarnessDriver, start_and_observe, start_req};
 
-fn start(session: &str, app_id: &str, launch_if_closed: bool) -> StartRequest {
-    StartRequest { launch_if_closed, ..start_req(session, app_id, Some(42), "fp") }
+fn start(session: &str, app_id: &str) -> StartRequest {
+    start_req(session, app_id, Some(42), "fp")
 }
 
 fn fg(lease_id: &str, max_duration_ms: Option<u64>) -> ForegroundRequest {
@@ -71,21 +71,21 @@ fn same_lease_reacquire_is_idempotent_same_session_hands_off_and_cross_session_i
     assert_eq!(d.foreground_entries.load(Ordering::SeqCst), 1, "no second native lock may be engaged");
     let calls = d.foreground_activations.lock().map_err(|err| err.to_string())?.clone();
     assert_eq!(calls, vec![(5001, Some(42)), (5001, Some(42))]);
-    assert_eq!(e.status().foreground_lease.as_deref(), Some(lease.as_str()));
+    assert_eq!(e.leases().1.as_deref(), Some(lease.as_str()));
 
     // A different session's lease is STILL refused with ForegroundBusy.
-    let foreign = e.start(&start("sess-2", "com.example.other", false)).map_err(|err| err.message)?;
+    let foreign = e.start(&start("sess-2", "com.example.other")).map_err(|err| err.message)?;
     let busy = e.foreground(&fg(&foreign.lease_id, None));
     assert_eq!(busy.err().and_then(|err| err.refusal), Some(RefusalCode::ForegroundBusy));
     assert_eq!(d.foreground_entries.load(Ordering::SeqCst), 1);
 
     // Another lease in the SAME session ("sess-1") cleanly hands off foreground without ForegroundBusy.
-    let peer = e.start(&start("sess-1", "com.example.peer", false)).map_err(|err| err.message)?;
+    let peer = e.start(&start("sess-1", "com.example.peer")).map_err(|err| err.message)?;
     let handed = e.foreground(&fg(&peer.lease_id, None)).map_err(|err| err.message)?;
     assert_ne!(handed.foreground_id, first.foreground_id);
     assert_eq!(d.foreground_exits.load(Ordering::SeqCst), 1, "previous lease lock must exit on handoff");
     assert_eq!(d.foreground_entries.load(Ordering::SeqCst), 2, "new lease acquires its own native lock");
-    assert_eq!(e.status().foreground_lease.as_deref(), Some(peer.lease_id.as_str()));
+    assert_eq!(e.leases().1.as_deref(), Some(peer.lease_id.as_str()));
     assert!(ended(&events.take(), &first.foreground_id, "handed_off"));
 
     e.end_foreground(&end(&peer.lease_id, None)).map_err(|err| err.message)?;
@@ -96,7 +96,7 @@ fn same_lease_reacquire_is_idempotent_same_session_hands_off_and_cross_session_i
     let second = e.foreground(&fg(&lease, None)).map_err(|err| err.message)?;
     let stale = e.end_foreground(&end(&lease, Some(first.foreground_id))).map_err(|err| err.message)?;
     assert!(!stale.ended);
-    assert_eq!(e.status().foreground_lease.as_deref(), Some(lease.as_str()));
+    assert_eq!(e.leases().1.as_deref(), Some(lease.as_str()));
     assert!(e.end_foreground(&end(&lease, Some(second.foreground_id))).map_err(|err| err.message)?.ended);
     Ok(())
 }
@@ -110,21 +110,21 @@ fn late_escape_stops_only_its_own_reservation_owner_and_spares_the_new_watchdog(
     }
     let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
     let events = Events::of(&e);
-    let a = e.start(&start("A", "com.example.notes", false)).map_err(|err| err.message)?;
-    let b = e.start(&start("B", "com.example.other", false)).map_err(|err| err.message)?;
+    let a = e.start(&start("A", "com.example.notes")).map_err(|err| err.message)?;
+    let b = e.start(&start("B", "com.example.other")).map_err(|err| err.message)?;
     let fg_a = e.foreground(&fg(&a.lease_id, None)).map_err(|err| err.message)?;
     e.end_foreground(&end(&a.lease_id, None)).map_err(|err| err.message)?;
     let fg_b = e.foreground(&fg(&b.lease_id, Some(120))).map_err(|err| err.message)?;
 
     // The Escape that A's (already torn down) lock latched is delivered only now.
     d.fire_escape(&fg_a.foreground_id);
-    assert_eq!(e.status().foreground_lease.as_deref(), Some(b.lease_id.as_str()), "B keeps its reservation");
-    assert_eq!(e.active_lease_count(), 1, "A (the lease Escape was aimed at) is stopped");
+    assert_eq!(e.leases().1.as_deref(), Some(b.lease_id.as_str()), "B keeps its reservation");
+    assert_eq!(e.leases().0, 1, "A (the lease Escape was aimed at) is stopped");
     assert_eq!(d.foreground_exits.load(Ordering::SeqCst), 1, "B's native lock was not torn down");
 
     // B's watchdog was not cancelled by A's Escape cleanup: it still fires on time.
     thread::sleep(Duration::from_millis(320));
-    assert_eq!(e.status().foreground_lease, None);
+    assert_eq!(e.leases().1, None);
     assert!(ended(&events.take(), &fg_b.foreground_id, "foreground_timeout"));
     Ok(())
 }
@@ -141,22 +141,8 @@ fn watchdog_fires_at_the_reservation_expiry_not_a_full_duration_after_engage() -
     thread::sleep(Duration::from_millis(400));
     // ~800 ms after acquisition: 200 ms past the 600 ms expiry, 200 ms before 400 + 600 = 1000 ms.
     assert!(ended(&events.take(), &res.foreground_id, "foreground_timeout"));
-    assert_eq!(e.status().foreground_lease, None);
+    assert_eq!(e.leases().1, None);
     assert_eq!(d.foreground_exits.load(Ordering::SeqCst), 1);
-    Ok(())
-}
-
-#[test]
-fn preview_discards_pixels_when_sharing_is_revoked_mid_capture() -> Result<(), String> {
-    let d = HarnessDriver::new();
-    let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
-    let (lease, _, _, _) = start_and_observe(&e)?;
-    if let Ok(mut g) = d.stop_sharing_during_capture.lock() {
-        *g = Some(lease.clone());
-    }
-    let res = e.preview(&PreviewRequest { lease_id: lease, window_id: None, max_side: None, if_changed_hash: None });
-    assert_eq!(res.err().and_then(|err| err.refusal), Some(RefusalCode::LeaseRevoked));
-    assert_eq!(e.active_lease_count(), 0);
     Ok(())
 }
 
@@ -223,58 +209,6 @@ fn paste_and_clipboard_chords_are_blocked_in_background_in_any_modifier_order() 
     assert!(blocked_app_reason("org.keepassxc.keepassxc").is_some());
 }
 
-#[test]
-fn launch_if_closed_refuses_blocked_apps_before_launching_anything() {
-    let d = HarnessDriver::new();
-    let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
-    for (id, code) in [("com.1password.1password", RefusalCode::BlockedApp), ("-n", RefusalCode::InvalidAction)] {
-        let res = e.start(&start("S", id, true));
-        assert_eq!(res.err().and_then(|err| err.refusal), Some(code), "{id}");
-    }
-    assert!(e.start(&start("S", "com.example.closed", false)).is_err(), "no launch unless asked");
-    assert!(d.launched.lock().is_ok_and(|g| g.is_empty()), "nothing may be launched");
-}
-
-#[test]
-fn launch_if_closed_launches_in_background_then_leases_once_running() -> Result<(), String> {
-    let d = HarnessDriver::new();
-    if let Ok(mut closed) = d.closed_app.lock() {
-        // Appears only after two more `list_apps` polls.
-        *closed = Some((app("com.example.closed", 6001), 2));
-    }
-    let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
-    let res = e.start(&start("S", "com.example.closed", true)).map_err(|err| err.message)?;
-    assert_eq!(d.launched.lock().map(|g| g.clone()).unwrap_or_default(), vec!["com.example.closed".to_string()]);
-    assert_eq!((res.app.app_id.as_str(), res.app.pid), ("com.example.closed", 6001));
-    assert_eq!(e.active_lease_count(), 1);
-
-    // Already running: the same session re-leases it without a second launch.
-    let again = e.start(&start("S", "com.example.closed", true)).map_err(|err| err.message)?;
-    assert_eq!(again.app.pid, 6001);
-    assert_eq!(d.launched.lock().map(|g| g.len()).unwrap_or_default(), 1);
-
-    // User-stopped app (once closed again) must be refused BEFORE launching anything.
-    e.stop(&computah::StopRequest {
-        lease_id: again.lease_id,
-        reason: Some("user_stop".to_string()),
-        user_initiated: true,
-    })
-    .map_err(|err| err.message)?;
-    if let Ok(mut apps) = d.apps.lock() {
-        apps.retain(|a| a.app_id != "com.example.closed");
-    }
-    let denied = e.start(&start("S", "com.example.closed", true));
-    assert_eq!(denied.err().and_then(|err| err.refusal), Some(RefusalCode::LeaseRevoked));
-    assert_eq!(d.launched.lock().map(|g| g.len()).unwrap_or_default(), 1, "user-stopped app must not relaunch");
-
-    // After shutdown, `start { launch_if_closed: true }` must also refuse BEFORE launching.
-    e.shutdown_all();
-    let after_shutdown = e.start(&start("S2", "com.example.other", true));
-    assert_eq!(after_shutdown.err().and_then(|err| err.refusal), Some(RefusalCode::LeaseRevoked));
-    assert_eq!(d.launched.lock().map(|g| g.len()).unwrap_or_default(), 1, "shutdown must block launch");
-    Ok(())
-}
-
 fn hover_req(lease_id: &str, generation: u64, snap: &str, delivery_mode: Option<DeliveryMode>) -> ActRequest {
     ActRequest {
         lease_id: lease_id.to_string(),
@@ -310,7 +244,7 @@ fn foreground_refuses_and_ends_the_reservation_when_the_os_keeps_another_window_
     d.activation_fails.store(true, Ordering::SeqCst);
     let refused = e.foreground(&fg(&lease, None)).err().ok_or("foreground reported active without the foreground")?;
     assert_eq!(refused.refusal, Some(RefusalCode::ForegroundBusy));
-    assert_eq!(e.status().foreground_lease, None, "a failed activation must not leave a reservation");
+    assert_eq!(e.leases().1, None, "a failed activation must not leave a reservation");
     assert_eq!(d.foreground_exits.load(Ordering::SeqCst), d.foreground_entries.load(Ordering::SeqCst));
     assert_eq!(hover().effect.refusal_code(), Some(RefusalCode::ForegroundBusy), "focus-only actions stay refused");
 
@@ -322,7 +256,7 @@ fn foreground_refuses_and_ends_the_reservation_when_the_os_keeps_another_window_
     let renewal = e.foreground(&fg(&lease, None)).err().ok_or("renewal reported active without the foreground")?;
     assert_eq!(renewal.refusal, Some(RefusalCode::ForegroundBusy));
     assert!(ended(&events.take(), &held.foreground_id, "not_activated"));
-    assert_eq!(e.status().foreground_lease, None);
+    assert_eq!(e.leases().1, None);
     assert_eq!(hover().effect.refusal_code(), Some(RefusalCode::ForegroundBusy));
     Ok(())
 }
@@ -342,7 +276,7 @@ fn racing_act_during_foreground_engage_never_routes_foreground_or_background() -
             assert_eq!(r.effect.refusal_code(), Some(RefusalCode::ForegroundBusy), "mode={mode:?} during {phase}");
         }
         assert_eq!(d.dispatched(), 0, "no action may dispatch while {phase}");
-        assert_eq!(e.status().foreground_lease, None, "must not publish foreground while {phase}");
+        assert_eq!(e.leases().1, None, "must not publish foreground while {phase}");
     };
 
     let (enter_seen, release_enter) = HarnessDriver::arm_gate(&d.enter_gate);
@@ -366,7 +300,7 @@ fn racing_act_during_foreground_engage_never_routes_foreground_or_background() -
     let renewed = renewal.join().map_err(|_| "panicked".to_string())?.map_err(|err| err.message)?;
     assert_eq!(renewed.foreground_id, fg_res.foreground_id);
     assert!(fg_res.active);
-    assert_eq!(e.status().foreground_lease.as_deref(), Some(lease.as_str()));
+    assert_eq!(e.leases().1.as_deref(), Some(lease.as_str()));
     assert_eq!(e.act(&hover_req(&lease, generation, &snap, None)).effect.refusal_code(), None);
     e.end_foreground(&end(&lease, Some(fg_res.foreground_id))).map_err(|err| err.message)?;
     assert_eq!(e.act(&hover_req(&lease, generation, &snap, None)).effect.refusal_code(), None);
@@ -379,7 +313,7 @@ fn racing_act_during_foreground_engage_never_routes_foreground_or_background() -
     release_enter.send(Err(DriverError::refused(RefusalCode::UserActive, "typing"))).map_err(|err| err.to_string())?;
     let err = failed.join().map_err(|_| "panicked".to_string())?.err().ok_or("expected UserActive")?;
     assert_eq!(err.refusal, Some(RefusalCode::UserActive));
-    assert_eq!(e.status().foreground_lease, None);
+    assert_eq!(e.leases().1, None);
     assert_eq!(e.act(&hover_req(&lease, generation, &snap, None)).effect.refusal_code(), None);
 
     let (enter_seen, release_enter) = HarnessDriver::arm_gate(&d.enter_gate);
@@ -389,8 +323,8 @@ fn racing_act_during_foreground_engage_never_routes_foreground_or_background() -
     release_enter.send(Ok(())).map_err(|err| err.to_string())?;
     let esc_err = escaped.join().map_err(|_| "panicked".to_string())?.err().ok_or("expected LeaseRevoked")?;
     assert_eq!(esc_err.refusal, Some(RefusalCode::LeaseRevoked));
-    assert_eq!(e.status().foreground_lease, None);
-    assert_eq!(e.active_lease_count(), 0);
+    assert_eq!(e.leases().1, None);
+    assert_eq!(e.leases().0, 0);
     assert!(HarnessDriver::list(&d.left_ids).contains(&fg_id));
     Ok(())
 }

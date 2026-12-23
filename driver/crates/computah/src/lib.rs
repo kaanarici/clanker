@@ -17,20 +17,16 @@ pub(crate) mod server;
 pub(crate) mod tree;
 
 pub use diff::{DIFF_CONTEXT_CHARS, NO_CHANGES_NOTICE, diff_trees, format_changed_line, format_id_ranges};
-pub use driver::{ActionContext, DriverError, RevocationFence, SurfaceDriver};
+pub use driver::{ActionContext, DriverError, RevocationFence, SurfaceDriver, TreeRequest};
 pub use engine::ComputerEngine;
 pub use lease::{ForegroundAcquisition, ForegroundCommit, ForegroundLock, LeaseManager, LeaseRecord, MAX_RETAINED_SNAPSHOTS_PER_WINDOW, SnapshotRecord};
 pub use platform::macos::MacOsDriver;
 pub use protocol::{
-    ActRequest, ActionKind, ActionTarget, AppInfo, AsyncEvent, CapturedImage, CommandEnvelope, CreateDisplayRequest,
-    CreateDisplayResponse, DEFAULT_FOREGROUND_DURATION_MS, DEFAULT_IDLE_EXIT_SECS, DeliveryMode, DisplayInfo,
-    ElementSummary, ElementTarget, EndForegroundRequest, ForegroundRequest, HEARTBEAT_TIMEOUT_SECS, HealthReport,
-    KeepaliveRequest, MAX_FOREGROUND_DURATION_MS, MAX_NDJSON_LINE_BYTES, MouseButton, NewlineMode,
-    OBSERVE_JPEG_QUALITY, ObserveRequest, ObserveResponse, ObserveSurface, PREVIEW_JPEG_QUALITY, PROTOCOL_VERSION,
-    PermissionStatus, PlatformCapabilities, PreviewRequest, ProtocolError, Rect, RemoveDisplayRequest,
-    RemoveDisplayResponse, RootKind, ScrollDirection, SelfTestReport, ServerMessage, ShutdownResponse, StartRequest,
-    StatusResponse, StopRequest, TextSelectionMode, TreeOutputMode, UpdatePermissionsRequest,
-    UpdatePermissionsResponse, WindowInfo, WindowOperation, WindowsRequest,
+    ActRequest, ActionKind, ActionTarget, AppInfo, AsyncEvent, CapturedImage, DeliveryMode, DisplayInfo,
+    ElementSummary, ElementTarget, EndForegroundRequest, ForegroundRequest, HealthReport, MouseButton, NewlineMode,
+    ObserveRequest, ObserveResponse, ObserveSurface, PROTOCOL_VERSION, PermissionStatus, ProtocolError, Rect, RootKind,
+    ScrollDirection, ServerMessage, StartRequest, StopRequest, TextSelectionMode, TreeOutputMode, WindowInfo,
+    WindowOperation, WindowsRequest,
 };
 pub use receipt::{
     ActionEffect, ActionReceipt, NonEmptyEvidence, ReadbackEvidence, ReceiptError, RefusalCode, TextWant, text_readback,

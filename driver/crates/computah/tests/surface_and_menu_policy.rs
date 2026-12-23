@@ -16,7 +16,7 @@ use computah::policy::{blocked_menu_item_reason, blocked_menu_item_reason_in_mod
 use computah::{
     ActRequest, ActionContext, ActionKind, ActionReceipt, ActionTarget, AxTree, CapturedImage, ComputerEngine,
     DeliveryMode, DriverError, ElementSummary, ElementTarget, ForegroundRequest, MouseButton, ObserveRequest,
-    ObserveSurface, Rect, RefusalCode, RootKind, StartRequest, SurfaceDriver,
+    ObserveSurface, Rect, RefusalCode, RootKind, StartRequest, SurfaceDriver, TreeRequest,
 };
 use computah::{AxFlags, AxNode, format_node_line, summarize_elements};
 
@@ -34,8 +34,6 @@ fn start(session: &str) -> StartRequest {
         permission_fingerprint: "fp-v1".to_string(),
         delivery_mode: DeliveryMode::Background,
         reset_user_stop: false,
-        launch_if_closed: false,
-        open_paths: Vec::new(),
     }
 }
 
@@ -110,14 +108,8 @@ impl MenuAndSurfaceDriver {
 
 impl SurfaceDriver for MenuAndSurfaceDriver {
     crate::delegate!(
-        inner: capabilities, permissions, list_apps, list_windows, verify_app_identity, observe_tree, perform_action, enter_foreground
+        inner: permissions, list_apps, list_windows, verify_app_identity, perform_action, enter_foreground
     );
-    fn platform_name(&self) -> &'static str {
-        "menu-surface-test"
-    }
-    fn minimum_os(&self) -> &'static str {
-        "1"
-    }
     fn window_bounds(&self, p: u32, w: u64) -> Result<Option<Rect>, DriverError> {
         if w == 99 {
             return Ok(Some(Rect { x: 40.0, y: 40.0, width: 400.0, height: 240.0 }));
@@ -127,21 +119,12 @@ impl SurfaceDriver for MenuAndSurfaceDriver {
     fn human_interacted_since(&self, _: u32, _: u64, _: u64) -> bool {
         self.human_active.load(Ordering::SeqCst)
     }
-    fn observe_surface_tree(
-        &self,
-        p: u32,
-        w: Option<u64>,
-        explicit_window: bool,
-        surface: ObserveSurface,
-        wh: bool,
-        m: usize,
-        s: &str,
-    ) -> Result<AxTree, DriverError> {
+    fn observe_tree(&self, req: &TreeRequest<'_>) -> Result<AxTree, DriverError> {
         if let Ok(mut g) = self.observed_windows.lock() {
-            g.push((surface, w, explicit_window));
+            g.push((req.surface, req.window_id, req.explicit_window));
         }
-        match surface {
-            ObserveSurface::Window => self.inner.observe_tree(p, w, wh, m, s),
+        match req.surface {
+            ObserveSurface::Window => self.inner.observe_tree(req),
             ObserveSurface::Sheet => Ok(AxTree {
                 root_kind: RootKind::Window,
                 window_id: 99,
@@ -177,8 +160,8 @@ impl SurfaceDriver for MenuAndSurfaceDriver {
             other => Err(DriverError::refused(RefusalCode::SurfaceIdentityUnproven, format!("unsupported {other:?}"))),
         }
     }
-    fn capture_window(&self, p: u32, w: u64, s: u32) -> Result<CapturedImage, DriverError> {
-        let mut img = self.inner.capture_window(p, w, s)?;
+    fn capture_window(&self, p: u32, w: u64) -> Result<CapturedImage, DriverError> {
+        let mut img = self.inner.capture_window(p, w)?;
         if self.mismatch_capture.lock().is_ok_and(|g| *g) {
             img.captured_bounds.x += 50.0;
         }
@@ -314,18 +297,6 @@ fn menu_items_enforce_blocked_policy_transient_surfaces_preserve_lease_window_an
     let driver = MenuAndSurfaceDriver::new(false);
     let engine = ComputerEngine::new(Arc::clone(&driver) as Arc<dyn SurfaceDriver>);
     let started = engine.start(&start("menu-policy")).map_err(|e| e.message)?;
-
-    // 1. Default driver implementation refuses non-Window surfaces fail-closed.
-    let raw_engine = ComputerEngine::new(HarnessDriver::new() as Arc<dyn SurfaceDriver>);
-    let raw_started = raw_engine.start(&start("default-surf")).map_err(|e| e.message)?;
-    let unsupported = raw_engine.observe(&ObserveRequest {
-        lease_id: raw_started.lease_id,
-        generation: Some(raw_started.generation),
-        permission_fingerprint: Some("fp-v1".to_string()),
-        surface: ObserveSurface::Menubar,
-        ..ObserveRequest::default()
-    });
-    assert_eq!(unsupported.err().and_then(|e| e.refusal), Some(RefusalCode::SurfaceIdentityUnproven));
 
     // 2. Menu screenshot succeeds when bounds match, and refuses as WindowMoved when capture drifts.
     let matched_menu = engine

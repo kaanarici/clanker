@@ -15,10 +15,10 @@ use computah::MAX_RETAINED_SNAPSHOTS_PER_WINDOW;
 use computah::diff_trees;
 use computah::{ActionContext, DriverError};
 use computah::{
-    ActionEffect, AppInfo, AxFlags, AxNode, AxTree, CapturedImage, ComputerEngine, NdjsonServer, ObserveSurface,
-    PermissionStatus, PlatformCapabilities, Rect, RefusalCode, RootKind, ServerMessage, SurfaceDriver, WindowInfo,
+    ActionEffect, AppInfo, AxFlags, AxNode, AxTree, CapturedImage, ComputerEngine, NdjsonServer,
+    PermissionStatus, Rect, RefusalCode, RootKind, ServerMessage, SurfaceDriver, TreeRequest, WindowInfo,
 };
-use computah::{AsyncEvent, ProtocolError, SelfTestReport};
+use computah::{AsyncEvent, ProtocolError};
 use computah::{MAX_LABEL_CHARS, MAX_VALUE_CHARS, project_query, render_tree, summarize_elements};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -131,30 +131,6 @@ impl Driver {
 }
 
 impl SurfaceDriver for Driver {
-    fn platform_name(&self) -> &'static str {
-        "chaos"
-    }
-    fn minimum_os(&self) -> &'static str {
-        "1"
-    }
-    fn supported_os(&self) -> bool {
-        true
-    }
-    fn capabilities(&self) -> PlatformCapabilities {
-        PlatformCapabilities {
-            platform: self.platform_name().into(),
-            os_version: "1".into(),
-            background_semantic_ax: true,
-            background_input_routing: true,
-            foreground_input_lock: true,
-            occlusion_proof_capture: true,
-            human_activity_yield: true,
-            binary_signature_pinning: true,
-            self_disclaim_available: false,
-            optional_spi_focus_preserve: false,
-            optional_spi_window_location: false,
-        }
-    }
     fn permissions(&self) -> PermissionStatus {
         PermissionStatus {
             accessibility_trusted: true,
@@ -200,7 +176,10 @@ impl SurfaceDriver for Driver {
     fn human_interacted_since(&self, _pid: u32, _window_id: u64, _since_epoch_ms: u64) -> bool {
         false
     }
-    fn observe_tree(&self, _: u32, _: Option<u64>, _: bool, _: usize, slot: &str) -> Result<AxTree, DriverError> {
+    fn observe_tree(&self, req: &TreeRequest<'_>) -> Result<AxTree, DriverError> {
+        self.fail_if_armed(Fault::Walk);
+        Pause::at(&self.walk_pause);
+        let slot = req.snapshot_id;
         assert!(check(self.retained.lock()).insert(slot.into()), "duplicate native slot {slot}");
         let mut editor = node(1, "AXTextField", "Editor");
         editor.flags.settable = true;
@@ -209,21 +188,7 @@ impl SurfaceDriver for Driver {
         nodes.extend((2..=12).map(|id| node(id, "AXStaticText", "Stable accessibility context")));
         Ok(tree(nodes))
     }
-    fn observe_surface_tree(
-        &self,
-        pid: u32,
-        window_id: Option<u64>,
-        _: bool,
-        _: ObserveSurface,
-        whole: bool,
-        max_chars: usize,
-        slot: &str,
-    ) -> Result<AxTree, DriverError> {
-        self.fail_if_armed(Fault::Walk);
-        Pause::at(&self.walk_pause);
-        self.observe_tree(pid, window_id, whole, max_chars, slot)
-    }
-    fn capture_window(&self, _: u32, window_id: u64, _: u32) -> Result<CapturedImage, DriverError> {
+    fn capture_window(&self, _: u32, window_id: u64) -> Result<CapturedImage, DriverError> {
         self.fail_if_armed(Fault::Capture);
         Ok(CapturedImage {
             data_url: PNG.into(),
@@ -234,8 +199,6 @@ impl SurfaceDriver for Driver {
             window_id,
             captured_bounds: BOUNDS,
             capture_backend: Some("fixture".into()),
-            frame_hash: None,
-            unchanged: false,
         })
     }
     fn perform_action(&self, ctx: &ActionContext<'_>) -> ActionEffect {
@@ -505,13 +468,7 @@ fn live_mixed_rpc_soak_bounds_snapshots_and_fds() {
             )["ended"],
             true
         );
-        assert_eq!(
-            live.call("update_permissions", json!({"permission_fingerprint": "default"}))["revoked_leases"],
-            json!([])
-        );
-        assert_eq!(live.call("keepalive", json!({"lease_id": lease["lease_id"]}))["generation"], lease["generation"]);
-        assert_eq!(live.call("status", Value::Null)["active_leases"], 1);
-        assert_eq!(live.call("health", Value::Null)["protocol_version"], 1);
+        assert_eq!(live.call("health", Value::Null)["active_leases"], 1);
 
         let steps_per_cycle = MAX_RETAINED_SNAPSHOTS_PER_WINDOW + 2;
         for step in 0..steps_per_cycle {
@@ -548,7 +505,7 @@ fn live_mixed_rpc_soak_bounds_snapshots_and_fds() {
     }
     let elapsed = begun.elapsed();
     let rpc_count = live.sequence;
-    let expected_rpcs = CYCLES * (8 + (MAX_RETAINED_SNAPSHOTS_PER_WINDOW + 2) + 6);
+    let expected_rpcs = CYCLES * (5 + (MAX_RETAINED_SNAPSHOTS_PER_WINDOW + 2) + 6);
     assert_eq!(rpc_count, expected_rpcs);
     assert_eq!(driver.actions.load(Relaxed), CYCLES * 6);
     assert_eq!(peak_slots, MAX_RETAINED_SNAPSHOTS_PER_WINDOW);
@@ -592,7 +549,6 @@ fn driver_panics_are_structured_and_do_not_zombify_live_server() {
             assert_eq!(error.message.contains("delivery uncertain"), matches!(fault, Fault::Act));
             assert_eq!(driver.fault.load(Relaxed), 0);
             assert_eq!(live.call("health", Value::Null)["active_leases"], 1);
-            assert_eq!(live.call("keepalive", json!({"lease_id": lease["lease_id"]}))["alive"], true);
 
             let recovered = live.call(method, params);
             match fault {
@@ -658,9 +614,7 @@ fn control_storm_stays_live_with_blocked_driver_and_stdout() {
         for id in health {
             assert_eq!(check(live.reply(&id))["protocol_version"], 1);
         }
-        let drained = live.call("status", Value::Null);
-        assert_eq!(drained["active_leases"], 0);
-        assert_eq!(drained["foreground_lease"], Value::Null);
+        assert_eq!(live.call("health", Value::Null)["active_leases"], 0);
         assert_eq!(live.events.len(), 2, "unexpected control events {:?}", live.events);
         assert!(live.events.iter().any(|event| matches!(
             event, AsyncEvent::ForegroundEnded { lease_id, foreground_id, .. }
@@ -713,8 +667,7 @@ fn fifty_releases_cannot_disable_a_released_and_reacquired_pid() {
         check(pressed.recv_timeout(DEADLINE));
         assert!(driver.native_enabled.load(Relaxed), "stale unlease disabled PID on cycle {cycle}");
         assert_eq!(driver.unleased.load(Relaxed), 0, "stale on_app_unleased on cycle {cycle}");
-        let keepalive = live.call("keepalive", json!({"lease_id": replacement["lease_id"]}));
-        assert_eq!(keepalive["generation"], replacement["generation"]);
+        live.call("observe", observe(&replacement, json!({})));
         assert!(matches!(
             live.events.as_slice(),
             [AsyncEvent::ForegroundEnded { foreground_id, .. }, AsyncEvent::LeaseStopped { lease_id, reason }]
@@ -1005,9 +958,7 @@ fn the_built_helper_answers_with_the_flags_the_app_passes_and_shuts_down() {
     let health = daemon.call("health");
     assert_eq!(health["protocol_version"], 1);
     assert_eq!(health["pid"], daemon.child.id());
-    let status = daemon.call("status");
-    assert_eq!(status["protocol_version"], 1);
-    assert_eq!(status["active_leases"], 0);
+    assert_eq!(health["active_leases"], 0);
     assert_eq!(daemon.call("shutdown"), json!({"ok": true, "shutdown": true}));
     assert!(daemon.finish(DEADLINE).success());
 }

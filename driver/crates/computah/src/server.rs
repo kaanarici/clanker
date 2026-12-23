@@ -1,11 +1,9 @@
-//! NDJSON stdio protocol dispatcher for `computah`.
-//!
-//! Speaks the locked canonical NDJSON wire protocol matching `supervisor.ts`:
-//! - Stdin: `{ "request_id": "req-1", "method": "<method>", "params": { ... } }`
-//! - Stdout success: `{ "type": "result", "request_id": "req-1", "ok": true, "result": <value> }`
-//! - Stdout error: `{ "type": "result", "request_id": "req-1", "ok": false, "error": { ... } }`
-//! - Stdout async event: `{ "type": "event", "event": "foreground_ended" | "lease_stopped" | "shutdown_ack", ... }`
-//! - Stdout protocol error: `{ "type": "protocol_error", "message": "..." }`
+//! Newline-delimited JSON over stdio:
+//! - request: `{ "request_id": "req-1", "method": "<method>", "params": { ... } }`
+//! - reply: `{ "type": "result", "request_id": "req-1", "ok": true, "result": <value> }`
+//! - refusal or failure: `{ "type": "result", "request_id": "req-1", "ok": false, "error": { ... } }`
+//! - event: `{ "type": "event", "event": "foreground_ended" | "lease_stopped" | "shutdown_ack", ... }`
+//! - unreadable line: `{ "type": "protocol_error", "message": "..." }`
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Read, Write};
@@ -16,16 +14,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::driver::DriverError;
 use crate::engine::ComputerEngine;
 use crate::protocol::{
-    ActRequest, AsyncEvent, CommandEnvelope, CreateDisplayRequest, DEFAULT_IDLE_EXIT_SECS, EndForegroundRequest,
-    ForegroundRequest, HEARTBEAT_TIMEOUT_SECS, HealthReport, KeepaliveRequest, MAX_NDJSON_LINE_BYTES, ObserveRequest,
-    PROTOCOL_VERSION, PreviewRequest, ProtocolError, ReadTextRequest, RemoveDisplayRequest, ServerMessage,
-    ShutdownResponse, StartRequest, StopRequest, UpdatePermissionsRequest, UpdatePermissionsResponse, WindowsRequest,
-    canonical_command_name,
+    AsyncEvent, CommandEnvelope, DEFAULT_IDLE_EXIT_SECS, HEARTBEAT_TIMEOUT_SECS, HealthReport, MAX_NDJSON_LINE_BYTES,
+    PROTOCOL_VERSION, ProtocolError, ServerMessage, ShutdownResponse,
 };
 use crate::receipt::RefusalCode;
 
@@ -41,7 +37,6 @@ pub struct NdjsonServer {
     engine: ComputerEngine,
     started_at: Instant,
     idle_exit_secs: u64,
-    heartbeat_timeout_secs: u64,
 }
 
 impl NdjsonServer {
@@ -51,7 +46,6 @@ impl NdjsonServer {
             engine,
             started_at: Instant::now(),
             idle_exit_secs: DEFAULT_IDLE_EXIT_SECS,
-            heartbeat_timeout_secs: HEARTBEAT_TIMEOUT_SECS,
         }
     }
 
@@ -61,112 +55,46 @@ impl NdjsonServer {
         self
     }
 
-    #[must_use]
-    pub fn with_heartbeat_timeout_secs(mut self, secs: u64) -> Self {
-        self.heartbeat_timeout_secs = secs;
-        self
-    }
-
-    #[must_use]
-    pub fn engine(&self) -> &ComputerEngine {
-        &self.engine
-    }
-
-    /// Handle a single raw JSON line, returning `(response_message, should_exit)`.
-    pub fn handle_line(&self, line: &str) -> (ServerMessage, bool) {
-        let envelope = match parse_envelope(line) {
-            Ok(env) => env,
-            Err(message) => return (ServerMessage::ProtocolError { message }, false),
-        };
-        self.dispatch_request(envelope.request_id, &envelope.method, envelope.params)
-    }
-
-    /// Execute one canonical RPC request (shared between NDJSON loop and one-shot CLI mode).
-    /// Returns `(ServerMessage, should_exit)`.
-    pub fn dispatch_request(&self, request_id: String, raw_method: &str, params: Value) -> (ServerMessage, bool) {
-        self.dispatch_with(&ValueSink(request_id), raw_method, params)
-    }
-
-    /// Execute one canonical RPC request and serialize its NDJSON response frame in a single pass
-    /// (avoiding an intermediate `serde_json::Value` tree allocation).
-    /// Returns `(encoded_ndjson_line_with_newline, should_exit)`.
-    fn dispatch_request_to_bytes(&self, request_id: &str, raw_method: &str, params: Value) -> (Vec<u8>, bool) {
-        self.dispatch_with(&BytesSink(request_id), raw_method, params)
-    }
-
-    fn dispatch_with<S: ReplySink>(&self, sink: &S, raw_method: &str, params: Value) -> (S::Out, bool) {
-        let method = canonical_command_name(raw_method);
-        match method {
+    /// Answer one request with its encoded reply line.
+    fn dispatch(&self, CommandEnvelope { request_id: id, method, params }: CommandEnvelope) -> Vec<u8> {
+        let engine = &self.engine;
+        match method.as_str() {
             "health" => {
-                self.engine.touch_activity();
-                (sink.ok(&self.build_health_report()), false)
+                engine.touch_activity();
+                reply(id, Ok(self.health()))
             }
-            "shutdown" => {
-                self.engine.shutdown_all();
-                (sink.ok(&ShutdownResponse { ok: true, shutdown: true }), true)
-            }
-            "status" => (sink.ok(&self.engine.status()), false),
-            "displays" => (sink.result(self.engine.list_displays()), false),
-            "create_display" => (
-                sink.result(
-                    parse_or_default::<CreateDisplayRequest>(params).and_then(|req| self.engine.create_display(&req)),
-                ),
-                false,
-            ),
-            "remove_display" => (
-                sink.result(
-                    parse_payload::<RemoveDisplayRequest>(params).and_then(|req| self.engine.remove_display(&req)),
-                ),
-                false,
-            ),
-            "apps" => (sink.result(self.engine.list_apps()), false),
-            "windows" => (sink.result(parse_or_default::<WindowsRequest>(params).and_then(|req| self.engine.list_windows(&req))), false),
-            "start" => (sink.result(parse_payload::<StartRequest>(params).and_then(|req| self.engine.start(&req))), false),
-            "stop" => (sink.result(parse_payload::<StopRequest>(params).and_then(|req| self.engine.stop(&req))), false),
-            "keepalive" => (sink.result(parse_payload::<KeepaliveRequest>(params).and_then(|req| self.engine.keepalive(&req))), false),
-            "observe" => (sink.result(parse_payload::<ObserveRequest>(params).and_then(|req| self.engine.observe(&req))), false),
-            "read_text" => (sink.result(parse_payload::<ReadTextRequest>(params).and_then(|req| self.engine.read_text(&req))), false),
-            "act" => (sink.result(parse_payload::<ActRequest>(params).map(|req| self.engine.act(&req))), false),
-            "preview" => (sink.result(parse_payload::<PreviewRequest>(params).and_then(|req| self.engine.preview(&req))), false),
-            "foreground" => (sink.result(parse_payload::<ForegroundRequest>(params).and_then(|req| self.engine.foreground(&req))), false),
-            "end_foreground" => (sink.result(parse_or_default::<EndForegroundRequest>(params).and_then(|req| self.engine.end_foreground(&req))), false),
-            "update_permissions" => (
-                sink.result(parse_payload::<UpdatePermissionsRequest>(params).map(|req| {
-                    let revoked_leases = self
-                        .engine
-                        .update_permission_fingerprint(req.session_id.as_deref(), &req.permission_fingerprint);
-                    if req.reset_user_stop {
-                        if let Some(session_id) = &req.session_id {
-                            self.engine.reset_user_stop_for_session(session_id);
-                        } else {
-                            self.engine.reset_all_user_stops();
-                        }
-                    }
-                    UpdatePermissionsResponse { revoked_leases }
-                })),
-                false,
-            ),
-            unknown => (
-                sink.protocol_err(ProtocolError {
+            "displays" => reply(id, engine.list_displays()),
+            "apps" => reply(id, engine.list_apps()),
+            "windows" => reply(id, parse_or_default(params).and_then(|req| engine.list_windows(&req))),
+            "start" => reply(id, parse(params).and_then(|req| engine.start(&req))),
+            "stop" => reply(id, parse(params).and_then(|req| engine.stop(&req))),
+            "observe" => reply(id, parse(params).and_then(|req| engine.observe(&req))),
+            "act" => reply(id, parse(params).map(|req| engine.act(&req))),
+            "foreground" => reply(id, parse(params).and_then(|req| engine.foreground(&req))),
+            "end_foreground" => reply(id, parse_or_default(params).and_then(|req| engine.end_foreground(&req))),
+            unknown => encode(&ServerMessage::<()>::Result {
+                request_id: id,
+                ok: false,
+                result: None,
+                error: Some(ProtocolError {
                     code: "unknown_method".to_string(),
                     message: format!("unknown RPC method \"{unknown}\""),
                     refusal: None,
                 }),
-                false,
-            ),
+            }),
         }
     }
 
+    /// `dispatch`, with a panic turned into an error reply. True when the panic left the leases unusable.
     fn dispatch_guarded(&self, env: CommandEnvelope) -> (Vec<u8>, bool) {
-        let is_act = canonical_command_name(&env.method) == "act";
-        match catch_driver_panic(|| self.dispatch_request_to_bytes(&env.request_id, &env.method, env.params)) {
-            Ok(response) => response,
+        let (id, is_act) = (env.request_id.clone(), env.method == "act");
+        match catch_driver_panic(|| self.dispatch(env)) {
+            Ok(line) => (line, false),
             Err(mut err) => {
                 if is_act {
                     err.message = format!("internal panic during act (delivery uncertain): {}", err.message);
                 }
-                let poisoned = self.engine.is_poisoned();
-                (encode_err_line(&env.request_id, err), poisoned)
+                (error_reply(id, err), self.engine.is_poisoned())
             }
         }
     }
@@ -231,7 +159,7 @@ impl NdjsonServer {
         })?;
 
         let sink_queue = Arc::clone(&output);
-        server.engine.set_event_sink(move |event| sink_queue.push_critical_event(encode_event_line(&event)));
+        server.engine.set_event_sink(move |event| sink_queue.push_critical_event(encode(&ServerMessage::<()>::Event(event))));
 
         let (data_tx, data_rx) = mpsc::sync_channel::<DataPlaneJob>(MAX_QUEUED_DATA_JOBS);
         let worker_server = Arc::clone(&server);
@@ -242,8 +170,8 @@ impl NdjsonServer {
             let _done = on_worker_exit;
             while let Ok(job) = data_rx.recv() {
                 if !worker_output.wait_for_data_slot(&job.in_flight.0.shutting_down) {
-                    worker_output.push_control(encode_err_line(
-                        &job.envelope.request_id,
+                    worker_output.push_control(error_reply(
+                        job.envelope.request_id,
                         DriverError::refused(RefusalCode::LeaseRevoked, "helper shutting down"),
                     ));
                     continue;
@@ -288,14 +216,13 @@ impl NdjsonServer {
                 };
                 let env = match env {
                     Ok(env) => env,
-                    Err(err) => {
-                        output.push_control(encode_protocol_error_line(&err));
+                    Err(message) => {
+                        output.push_control(encode(&ServerMessage::<()>::ProtocolError { message }));
                         continue;
                     }
                 };
 
-                let method = canonical_command_name(&env.method);
-                let data_plane = is_data_plane_method(method);
+                let data_plane = is_data_plane_method(&env.method);
                 // Admission and the idle predicate use the same mutex, including the count bump.
                 let state = control.lock();
                 if state.stop.is_some() {
@@ -313,14 +240,14 @@ impl NdjsonServer {
                             mpsc::TrySendError::Full(job) => (job, "data-plane worker queue full"),
                             mpsc::TrySendError::Disconnected(job) => (job, "data-plane worker channel closed"),
                         };
-                        output.push_control(encode_err_line(&job.envelope.request_id, DriverError::new(message)));
+                        output.push_control(error_reply(job.envelope.request_id, DriverError::new(message)));
                     }
-                } else if method == "shutdown" {
+                } else if env.method == "shutdown" {
                     return Ok(Some(env.request_id));
                 } else {
-                    let (encoded, should_exit) = server.dispatch_guarded(env);
+                    let (encoded, poisoned) = server.dispatch_guarded(env);
                     output.push_control(encoded);
-                    if should_exit {
+                    if poisoned {
                         break;
                     }
                 }
@@ -349,21 +276,21 @@ impl NdjsonServer {
         };
         match &input_result {
             Ok(Some(id)) => {
-                let reply = match (&cleanup, &worker_result) {
-                    (Err(err), _) => encode_err_line(id, err.clone()),
-                    (_, Err(err)) => encode_err_line(id, DriverError::new(err.to_string())),
-                    _ => encode_ok_line(id, &ShutdownResponse { ok: true, shutdown: true }),
+                let done = match (&cleanup, &worker_result) {
+                    (Err(err), _) => Err(err.clone()),
+                    (_, Err(err)) => Err(DriverError::new(err.to_string())),
+                    _ => Ok(ShutdownResponse { ok: true, shutdown: true }),
                 };
                 // Enqueue the shutdown reply in the data lane AFTER the worker has stopped so it
                 // is strictly emitted after every already-completed data-plane receipt.
-                output.push_data(reply);
+                output.push_data(reply(id.clone(), done));
             }
             Ok(None)
                 if matches!(stop, StopReason::Idle | StopReason::Signal)
                     && cleanup.is_ok()
                     && worker_result.is_ok() =>
             {
-                output.push_data(encode_event_line(&AsyncEvent::ShutdownAck));
+                output.push_data(encode(&ServerMessage::<()>::Event(AsyncEvent::ShutdownAck)));
             }
             _ => {}
         }
@@ -380,14 +307,14 @@ impl NdjsonServer {
     }
 
     fn monitor(&self, control: &LiveControl) {
-        let heartbeat = Duration::from_secs(self.heartbeat_timeout_secs.max(1));
+        let heartbeat = Duration::from_secs(HEARTBEAT_TIMEOUT_SECS);
         let idle_limit = (self.idle_exit_secs > 0).then(|| Duration::from_secs(self.idle_exit_secs));
         let mut state = control.lock();
         while state.stop.is_none() {
-            let (active_leases, foreground) = self.engine.idle_state();
+            let (active_leases, foreground) = self.engine.leases();
             let in_flight = control.in_flight_data_jobs.load(Ordering::Acquire);
             let elapsed = self.engine.last_activity().elapsed();
-            let mut wait = Duration::from_secs(if foreground { 1 } else { 10 });
+            let mut wait = Duration::from_secs(if foreground.is_some() { 1 } else { 10 });
             if let Some(limit) = idle_limit.filter(|_| active_leases == 0 && in_flight == 0) {
                 if elapsed >= limit {
                     control.set_stop(&mut state, StopReason::Idle);
@@ -404,8 +331,8 @@ impl NdjsonServer {
         }
     }
 
-    fn build_health_report(&self) -> HealthReport {
-        let active_leases = self.engine.active_lease_count();
+    fn health(&self) -> HealthReport {
+        let (active_leases, _) = self.engine.leases();
         let uptime_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         HealthReport {
             ok: true,
@@ -670,7 +597,7 @@ impl WriterQueue {
                 frame
             };
             let Some(frame) = frame else { return Ok(()) };
-            write_encoded_line(writer, &frame)?;
+            write_line(writer, &frame)?;
         }
     }
 }
@@ -686,11 +613,10 @@ fn catch_driver_panic<T>(dispatch: impl FnOnce() -> T) -> Result<T, DriverError>
     })
 }
 
-/// Returns `true` for blocking desktop I/O methods dispatched on the FIFO data-plane worker.
-/// Control-plane methods (`health`, `status`, `keepalive`, `stop`, `end_foreground`,
-/// `update_permissions`, `shutdown`) execute immediately on the stdin reader thread.
-fn is_data_plane_method(canonical_method: &str) -> bool {
-    matches!(canonical_method, "apps" | "windows" | "start" | "observe" | "act" | "preview" | "foreground")
+/// Requests that talk to the desktop wait their turn on one worker. The rest (`health`, `displays`, `stop`,
+/// `end_foreground`, `shutdown`) are answered at once, so a stop never queues behind a slow act.
+fn is_data_plane_method(method: &str) -> bool {
+    matches!(method, "apps" | "windows" | "start" | "observe" | "act" | "foreground")
 }
 
 fn parse_envelope(line: &str) -> Result<CommandEnvelope, String> {
@@ -703,175 +629,47 @@ fn parse_envelope(line: &str) -> Result<CommandEnvelope, String> {
     Ok(envelope)
 }
 
-#[derive(Serialize)]
-struct OkResultFrame<'a, T: Serialize> {
-    #[serde(rename = "type")]
-    frame_type: &'static str,
-    request_id: &'a str,
-    ok: bool,
-    result: &'a T,
+fn encode<T: Serialize>(message: &ServerMessage<T>) -> Vec<u8> {
+    let mut line = serde_json::to_vec(message)
+        .unwrap_or_else(|_| br#"{"type":"protocol_error","message":"serialize failed"}"#.to_vec());
+    line.push(b'\n');
+    line
 }
 
-#[derive(Serialize)]
-struct ErrResultFrame<'a> {
-    #[serde(rename = "type")]
-    frame_type: &'static str,
-    request_id: &'a str,
-    ok: bool,
-    error: ProtocolError,
-}
-
-#[derive(Serialize)]
-struct ProtocolErrorFrame<'a> {
-    #[serde(rename = "type")]
-    frame_type: &'static str,
-    message: &'a str,
-}
-
-#[derive(Serialize)]
-struct EventFrame<'a> {
-    #[serde(rename = "type")]
-    frame_type: &'static str,
-    #[serde(flatten)]
-    event: &'a AsyncEvent,
-}
-
-const FALLBACK_SERIALIZE_ERR_LINE: &[u8] = b"{\"type\":\"protocol_error\",\"message\":\"serialize failed\"}\n";
-
-fn encode_json_line<T: Serialize>(value: &T) -> Result<Vec<u8>, serde_json::Error> {
-    let mut buf = Vec::with_capacity(256);
-    serde_json::to_writer(&mut buf, value)?;
-    buf.push(b'\n');
-    Ok(buf)
-}
-
-fn encode_ok_line<T: Serialize>(request_id: &str, value: &T) -> Vec<u8> {
-    let frame = OkResultFrame { frame_type: "result", request_id, ok: true, result: value };
-    match encode_json_line(&frame) {
-        Ok(bytes) => bytes,
-        Err(err) => encode_err_frame(
-            request_id,
-            ProtocolError {
-                code: "encode_error".to_string(),
-                message: format!("failed to serialize response: {err}"),
-                refusal: None,
-            },
-        ),
-    }
-}
-
-fn encode_err_frame(request_id: &str, error: ProtocolError) -> Vec<u8> {
-    let frame = ErrResultFrame { frame_type: "result", request_id, ok: false, error };
-    encode_json_line(&frame).unwrap_or_else(|_| FALLBACK_SERIALIZE_ERR_LINE.to_vec())
-}
-
-trait ReplySink {
-    type Out;
-    fn ok<T: Serialize>(&self, value: &T) -> Self::Out;
-    fn err(&self, err: DriverError) -> Self::Out;
-    fn protocol_err(&self, error: ProtocolError) -> Self::Out;
-    fn result<T: Serialize>(&self, res: Result<T, DriverError>) -> Self::Out {
-        match res {
-            Ok(v) => self.ok(&v),
-            Err(err) => self.err(err),
+fn reply<T: Serialize>(request_id: String, result: Result<T, DriverError>) -> Vec<u8> {
+    let (result, error) = match result {
+        Ok(result) => (Some(result), None),
+        Err(DriverError { refusal, message }) => {
+            // A refusal's code is its wire name.
+            let code = refusal.and_then(|r| serde_json::to_value(r).ok()?.as_str().map(ToString::to_string));
+            (None, Some(ProtocolError { code: code.unwrap_or_else(|| "driver_error".to_string()), message, refusal }))
         }
-    }
+    };
+    encode(&ServerMessage::Result { request_id, ok: error.is_none(), result, error })
 }
 
-struct ValueSink(String);
-impl ReplySink for ValueSink {
-    type Out = ServerMessage;
-    fn ok<T: Serialize>(&self, value: &T) -> ServerMessage {
-        ok_result(self.0.clone(), value)
-    }
-    fn err(&self, err: DriverError) -> ServerMessage {
-        err_result(self.0.clone(), err)
-    }
-    fn protocol_err(&self, error: ProtocolError) -> ServerMessage {
-        ServerMessage::Result { request_id: self.0.clone(), ok: false, result: None, error: Some(error) }
-    }
+fn error_reply(request_id: String, err: DriverError) -> Vec<u8> {
+    reply::<()>(request_id, Err(err))
 }
 
-struct BytesSink<'a>(&'a str);
-impl ReplySink for BytesSink<'_> {
-    type Out = Vec<u8>;
-    fn ok<T: Serialize>(&self, value: &T) -> Vec<u8> {
-        encode_ok_line(self.0, value)
-    }
-    fn err(&self, err: DriverError) -> Vec<u8> {
-        encode_err_line(self.0, err)
-    }
-    fn protocol_err(&self, error: ProtocolError) -> Vec<u8> {
-        encode_err_frame(self.0, error)
-    }
-}
-
-fn encode_err_line(request_id: &str, err: DriverError) -> Vec<u8> {
-    encode_err_frame(request_id, driver_error_to_protocol(err))
-}
-
-fn encode_protocol_error_line(message: &str) -> Vec<u8> {
-    let frame = ProtocolErrorFrame { frame_type: "protocol_error", message };
-    encode_json_line(&frame).unwrap_or_else(|_| FALLBACK_SERIALIZE_ERR_LINE.to_vec())
-}
-
-fn encode_event_line(event: &AsyncEvent) -> Vec<u8> {
-    let frame = EventFrame { frame_type: "event", event };
-    encode_json_line(&frame).unwrap_or_else(|_| FALLBACK_SERIALIZE_ERR_LINE.to_vec())
-}
-
-fn write_encoded_line<W: Write>(writer: &mut W, bytes: &[u8]) -> io::Result<()> {
-    writer.write_all(bytes)?;
+fn write_line(writer: &mut impl Write, line: &[u8]) -> io::Result<()> {
+    writer.write_all(line)?;
     writer.flush()
 }
 
-fn parse_payload<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, DriverError> {
+fn parse<T: DeserializeOwned>(params: Value) -> Result<T, DriverError> {
     serde_json::from_value(params).map_err(|err| DriverError::new(format!("invalid command params: {err}")))
 }
 
-fn parse_or_default<T: serde::de::DeserializeOwned + Default>(params: Value) -> Result<T, DriverError> {
-    if params.is_null() {
-        return Ok(T::default());
-    }
-    parse_payload(params)
-}
-
-fn driver_error_to_protocol(err: DriverError) -> ProtocolError {
-    let code = match err.refusal {
-        Some(r) => serde_json::to_value(r)
-            .ok()
-            .and_then(|v| v.as_str().map(ToString::to_string))
-            .unwrap_or_else(|| "refused".to_string()),
-        None => "driver_error".to_string(),
-    };
-    ProtocolError { code, message: err.message, refusal: err.refusal }
-}
-
-fn ok_result<T: Serialize>(request_id: String, value: T) -> ServerMessage {
-    match serde_json::to_value(value) {
-        Ok(result) => ServerMessage::Result { request_id, ok: true, result: Some(result), error: None },
-        Err(err) => ServerMessage::Result {
-            request_id,
-            ok: false,
-            result: None,
-            error: Some(ProtocolError {
-                code: "encode_error".to_string(),
-                message: format!("failed to serialize response: {err}"),
-                refusal: None,
-            }),
-        },
-    }
-}
-
-fn err_result(request_id: String, err: DriverError) -> ServerMessage {
-    ServerMessage::Result { request_id, ok: false, result: None, error: Some(driver_error_to_protocol(err)) }
+fn parse_or_default<T: DeserializeOwned + Default>(params: Value) -> Result<T, DriverError> {
+    if params.is_null() { Ok(T::default()) } else { parse(params) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::{ActionContext, SurfaceDriver};
-    use crate::protocol::{AppInfo, CapturedImage, PermissionStatus, PlatformCapabilities, Rect, RootKind, WindowInfo};
+    use crate::driver::{ActionContext, SurfaceDriver, TreeRequest};
+    use crate::protocol::{AppInfo, CapturedImage, PermissionStatus, Rect, RootKind, WindowInfo};
     use crate::receipt::{ActionEffect, RefusalCode};
     use crate::tree::{AxFlags, AxNode, AxTree};
 
@@ -900,34 +698,6 @@ mod tests {
     }
 
     impl SurfaceDriver for BlockingActionDriver {
-        fn platform_name(&self) -> &'static str {
-            "mock"
-        }
-
-        fn minimum_os(&self) -> &'static str {
-            "1.0"
-        }
-
-        fn supported_os(&self) -> bool {
-            true
-        }
-
-        fn capabilities(&self) -> PlatformCapabilities {
-            PlatformCapabilities {
-                platform: "mock".to_string(),
-                os_version: "1.0".to_string(),
-                background_semantic_ax: true,
-                background_input_routing: true,
-                foreground_input_lock: true,
-                occlusion_proof_capture: true,
-                human_activity_yield: true,
-                binary_signature_pinning: true,
-                self_disclaim_available: false,
-                optional_spi_focus_preserve: true,
-                optional_spi_window_location: true,
-            }
-        }
-
         fn permissions(&self) -> PermissionStatus {
             assert!(!self.panic_in_permissions.swap(false, Ordering::AcqRel), "permission panic");
             PermissionStatus {
@@ -994,14 +764,7 @@ mod tests {
             false
         }
 
-        fn observe_tree(
-            &self,
-            _pid: u32,
-            _window_id: Option<u64>,
-            _whole: bool,
-            _max_chars: usize,
-            _snapshot_slot: &str,
-        ) -> Result<AxTree, DriverError> {
+        fn observe_tree(&self, _: &TreeRequest<'_>) -> Result<AxTree, DriverError> {
             Ok(AxTree {
                 root_kind: RootKind::Window,
                 window_id: 77,
@@ -1027,7 +790,7 @@ mod tests {
             })
         }
 
-        fn capture_window(&self, _pid: u32, _window_id: u64, _max_side: u32) -> Result<CapturedImage, DriverError> {
+        fn capture_window(&self, _pid: u32, _window_id: u64) -> Result<CapturedImage, DriverError> {
             if !self.large_capture {
                 return Err(DriverError::new("unused"));
             }
@@ -1040,8 +803,6 @@ mod tests {
                 window_id: 77,
                 captured_bounds: Rect { x: 0.0, y: 0.0, width: 800.0, height: 600.0 },
                 capture_backend: None,
-                frame_hash: None,
-                unchanged: false,
             })
         }
 
@@ -1177,7 +938,7 @@ mod tests {
     }
 
     fn start_mock_lease(engine: &ComputerEngine, app_id: &str) -> Result<String, String> {
-        let req = parse_payload(serde_json::json!({"app_id": app_id, "window_id": 77})).map_err(|e| e.message)?;
+        let req = parse(serde_json::json!({"app_id": app_id, "window_id": 77})).map_err(|e| e.message)?;
         engine.start(&req).map(|res| res.lease_id).map_err(|e| e.message)
     }
 
@@ -1201,7 +962,7 @@ mod tests {
         }
         engine
             .foreground(
-                &parse_payload(serde_json::json!({
+                &parse(serde_json::json!({
                     "lease_id": foreground_lease, "reason": "test"
                 }))
                 .map_err(|e| e.message)?,
@@ -1219,7 +980,7 @@ mod tests {
                 None,
             )
         });
-        send_request(&input, "preview", "preview", serde_json::json!({"lease_id": foreground_lease}))?;
+        send_request(&input, "screenshot", "observe", serde_json::json!({"lease_id": foreground_lease, "include_screenshot": true}))?;
         blocked.recv_timeout(Duration::from_secs(2)).map_err(|e| e.to_string())?;
 
         // The second apps call entering the worker proves the first is already queued for stdout.
@@ -1234,7 +995,7 @@ mod tests {
         assert_eq!(stopped_rx.recv_timeout(Duration::from_secs(2)).map_err(|e| e.to_string())?, shutdown_lease);
         unblock.send(()).map_err(|e| e.to_string())?;
 
-        assert_eq!(receive_response(&output)?["request_id"], "preview");
+        assert_eq!(receive_response(&output)?["request_id"], "screenshot");
         assert_eq!(receive_response(&output)?["event"], "foreground_ended");
         let stop = receive_response(&output)?;
         assert_eq!(stop["request_id"], "stop");
@@ -1273,7 +1034,7 @@ mod tests {
             );
             drop(finished.send(res));
         });
-        send_request(&input, "preview", "preview", serde_json::json!({"lease_id": lease}))?;
+        send_request(&input, "screenshot", "observe", serde_json::json!({"lease_id": lease, "include_screenshot": true}))?;
         blocked.recv_timeout(Duration::from_secs(2)).map_err(|e| e.to_string())?;
         send_request(&input, "shutdown", "shutdown", Value::Null)?;
         let err = result
@@ -1342,7 +1103,7 @@ mod tests {
             ..BlockingActionDriver::new()
         };
         let engine = ComputerEngine::new(Arc::new(driver));
-        assert_eq!(engine.active_lease_count(), 0);
+        assert_eq!(engine.leases().0, 0);
         let (input, rx) = mpsc::channel();
         let (tx, output) = mpsc::channel();
         let (finished, result) = mpsc::channel();
@@ -1373,44 +1134,32 @@ mod tests {
     }
 
     #[test]
-    fn single_pass_serialization_matches_server_message_schema() -> Result<(), String> {
-        let ok_bytes = encode_ok_line("req-1", &ShutdownResponse { ok: true, shutdown: true });
-        let ok_direct: Value = serde_json::from_slice(&ok_bytes).map_err(|e| e.to_string())?;
-        let ok_legacy =
-            serde_json::to_value(ok_result("req-1".to_string(), ShutdownResponse { ok: true, shutdown: true }))
-                .map_err(|e| e.to_string())?;
-        assert_eq!(ok_direct, ok_legacy);
-
-        let err_bytes = encode_err_line("req-2", DriverError::refused(RefusalCode::StaleElement, "gone"));
-        let err_direct: Value = serde_json::from_slice(&err_bytes).map_err(|e| e.to_string())?;
-        let err_legacy = serde_json::to_value(err_result(
-            "req-2".to_string(),
-            DriverError::refused(RefusalCode::StaleElement, "gone"),
-        ))
-        .map_err(|e| e.to_string())?;
-        assert_eq!(err_direct, err_legacy);
-
-        let proto_bytes = encode_protocol_error_line("bad frame");
-        let proto_direct: Value = serde_json::from_slice(&proto_bytes).map_err(|e| e.to_string())?;
-        let proto_legacy = serde_json::to_value(ServerMessage::ProtocolError { message: "bad frame".to_string() })
-            .map_err(|e| e.to_string())?;
-        assert_eq!(proto_direct, proto_legacy);
-
-        for ev in [
-            AsyncEvent::ShutdownAck,
-            AsyncEvent::LeaseStopped { lease_id: "l-1".to_string(), reason: "stop".to_string() },
-            AsyncEvent::ForegroundEnded {
-                lease_id: "l-1".to_string(),
-                foreground_id: "fg-1".to_string(),
-                reason: "released".to_string(),
-            },
+    fn every_line_has_the_shape_the_app_reads() {
+        let line = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap_or_default();
+        assert_eq!(
+            line(reply("r1".into(), Ok(ShutdownResponse { ok: true, shutdown: true }))),
+            "{\"type\":\"result\",\"request_id\":\"r1\",\"ok\":true,\"result\":{\"ok\":true,\"shutdown\":true}}\n"
+        );
+        assert_eq!(
+            line(error_reply("r2".into(), DriverError::refused(RefusalCode::StaleElement, "gone"))),
+            "{\"type\":\"result\",\"request_id\":\"r2\",\"ok\":false,\"error\":{\"code\":\"stale_element\",\"message\":\"gone\",\"refusal\":\"stale_element\"}}\n"
+        );
+        assert_eq!(
+            line(error_reply("r3".into(), DriverError::new("broke"))),
+            "{\"type\":\"result\",\"request_id\":\"r3\",\"ok\":false,\"error\":{\"code\":\"driver_error\",\"message\":\"broke\"}}\n"
+        );
+        assert_eq!(
+            line(encode(&ServerMessage::<()>::ProtocolError { message: "bad frame".into() })),
+            "{\"type\":\"protocol_error\",\"message\":\"bad frame\"}\n"
+        );
+        let ended = AsyncEvent::ForegroundEnded { lease_id: "l".into(), foreground_id: "fg".into(), reason: "released".into() };
+        for (event, want) in [
+            (AsyncEvent::ShutdownAck, "\"event\":\"shutdown_ack\"".to_string()),
+            (AsyncEvent::LeaseStopped { lease_id: "l".into(), reason: "stop".into() }, "\"event\":\"lease_stopped\",\"lease_id\":\"l\",\"reason\":\"stop\"".into()),
+            (ended, "\"event\":\"foreground_ended\",\"lease_id\":\"l\",\"foreground_id\":\"fg\",\"reason\":\"released\"".into()),
         ] {
-            let ev_bytes = encode_event_line(&ev);
-            let ev_direct: Value = serde_json::from_slice(&ev_bytes).map_err(|e| e.to_string())?;
-            let ev_legacy = serde_json::to_value(ServerMessage::Event(ev)).map_err(|e| e.to_string())?;
-            assert_eq!(ev_direct, ev_legacy);
+            assert_eq!(line(encode(&ServerMessage::<()>::Event(event))), format!("{{\"type\":\"event\",{want}}}\n"));
         }
-        Ok(())
     }
 
     #[test]
@@ -1449,23 +1198,23 @@ mod tests {
         use crate::protocol::{ObserveRequest, TreeOutputMode};
         let server = NdjsonServer::new(ComputerEngine::new(Arc::new(BlockingActionDriver::new())));
         let lease = server
-            .engine()
+            .engine
             .start(
-                &parse_payload(serde_json::json!({
+                &parse(serde_json::json!({
                     "app_id": "com.example.slow"
                 }))
                 .map_err(|e| e.message)?,
             )
             .map_err(|e| e.message)?;
         let mut req = ObserveRequest { lease_id: lease.lease_id, ..ObserveRequest::default() };
-        let full = server.engine().observe(&req).map_err(|e| e.message)?;
+        let full = server.engine.observe(&req).map_err(|e| e.message)?;
         assert_eq!(full.output_mode, TreeOutputMode::Full);
         req.query = Some("Go".to_string());
         for _ in 0..crate::lease::MAX_RETAINED_SNAPSHOTS_PER_WINDOW + 2 {
-            let projection = server.engine().observe(&req).map_err(|e| e.message)?;
+            let projection = server.engine.observe(&req).map_err(|e| e.message)?;
             assert_eq!(projection.output_mode, TreeOutputMode::QueryProjection);
         }
-        let receipt = server.engine().act(&serde_json::from_value(serde_json::json!({
+        let receipt = server.engine.act(&serde_json::from_value(serde_json::json!({
             "lease_id": req.lease_id, "snapshot_id": full.snapshot_id,
             "kind": {"action": "click", "target": {"kind": "element", "element_id": 1, "element_token": "wrong-token"}}
         })).map_err(|e| e.to_string())?);
@@ -1614,81 +1363,4 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn read_text_preserves_newlines_pages_and_refuses_secure_or_stale_targets() -> Result<(), String> {
-        let driver = Arc::new(BlockingActionDriver::new());
-        let server = NdjsonServer::new(ComputerEngine::new(driver));
-        let (start_msg, _) = server.dispatch_request(
-            "s1".into(),
-            "start",
-            serde_json::json!({ "session_id": "test", "app_id": "com.example.slow" }),
-        );
-        let lease_id = match start_msg {
-            ServerMessage::Result { ok: true, result: Some(v), .. } => {
-                v["lease_id"].as_str().ok_or("missing lease_id")?.to_string()
-            }
-            other => return Err(format!("start failed: {other:?}")),
-        };
-        let (obs_msg, _) = server.dispatch_request(
-            "o1".into(),
-            "observe",
-            serde_json::json!({ "lease_id": lease_id }),
-        );
-        let (snapshot_id, elem_id, elem_token) = match obs_msg {
-            ServerMessage::Result { ok: true, result: Some(v), .. } => {
-                let sid = v["snapshot_id"].as_str().ok_or("missing snapshot_id")?.to_string();
-                let el = &v["elements"][0];
-                (
-                    sid,
-                    el["element_id"].as_u64().ok_or("missing element_id")? as u32,
-                    el["element_token"].as_str().ok_or("missing element_token")?.to_string(),
-                )
-            }
-            other => return Err(format!("observe failed: {other:?}")),
-        };
-
-        // Valid read_text succeeds and returns paged text.
-        let (rt_msg, _) = server.dispatch_request(
-            "r1".into(),
-            "read_text",
-            serde_json::json!({
-                "lease_id": lease_id,
-                "snapshot_id": snapshot_id,
-                "target": { "element_id": elem_id, "element_token": elem_token },
-                "from": 0,
-                "length": 100
-            }),
-        );
-        match rt_msg {
-            ServerMessage::Result { ok: true, result: Some(v), .. } => {
-                assert_eq!(v["from"], 0);
-                assert_eq!(v["truncated"], false);
-            }
-            other => return Err(format!("read_text failed: {other:?}")),
-        }
-
-        // Stale element token fails closed with stale_element.
-        let (bad_msg, _) = server.dispatch_request(
-            "r2".into(),
-            "read_text",
-            serde_json::json!({
-                "lease_id": lease_id,
-                "snapshot_id": snapshot_id,
-                "target": { "element_id": elem_id, "element_token": "wrong-token" }
-            }),
-        );
-        match bad_msg {
-            ServerMessage::Result { ok: false, error: Some(err), .. } => {
-                assert_eq!(err.refusal, Some(RefusalCode::StaleElement));
-            }
-            other => return Err(format!("expected StaleElement, got: {other:?}")),
-        }
-
-        // Helper slices newlines losslessly and normalizes CRLF -> LF.
-        let (sliced, total, trunc) = crate::engine::slice_chars_window("line1\r\nline2\nline3", 6, 6);
-        assert_eq!(sliced, "line2\n");
-        assert_eq!(total, 17);
-        assert!(trunc);
-        Ok(())
-    }
 }

@@ -2,12 +2,11 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
 
 use crate::lease::{LeaseRecord, SnapshotRecord};
 use crate::protocol::{
-    ActionKind, AppInfo, CapturedImage, DeliveryMode, DisplayInfo, ElementSummary, ObserveSurface, OcrBox,
-    PermissionStatus, PlatformCapabilities, Rect, WindowInfo,
+    ActionKind, AppInfo, CapturedImage, DeliveryMode, DisplayInfo, ElementSummary, ObserveSurface, PermissionStatus,
+    Rect, WindowInfo,
 };
 use crate::receipt::{ActionEffect, RefusalCode};
 use crate::tree::AxTree;
@@ -29,26 +28,6 @@ impl DriverError {
     pub fn refused(code: RefusalCode, message: impl Into<String>) -> Self {
         Self { refusal: Some(code), message: message.into() }
     }
-}
-
-pub(crate) fn clamp_screenshot_region(region: Rect, full_w: u32, full_h: u32) -> Result<Rect, DriverError> {
-    if ![region.x, region.y, region.width, region.height].into_iter().all(f64::is_finite)
-        || region.width <= 0.0 || region.height <= 0.0
-    {
-        return Err(DriverError::refused(RefusalCode::InvalidCoordinate, "screenshot region requires finite positive width and height"));
-    }
-    let (width, height) = (f64::from(full_w), f64::from(full_h));
-    let left = region.x.clamp(0.0, width);
-    let top = region.y.clamp(0.0, height);
-    let width = ((region.x + region.width).clamp(0.0, width) - left).floor();
-    let height = ((region.y + region.height).clamp(0.0, height) - top).floor();
-    if width < 8.0 || height < 8.0 {
-        return Err(DriverError::refused(
-            RefusalCode::InvalidCoordinate,
-            format!("screenshot region does not intersect the {full_w}x{full_h} window screenshot"),
-        ));
-    }
-    Ok(Rect { x: left.floor(), y: top.floor(), width, height })
 }
 
 /// In-flight revocation fence armed under the lease lock for exactly one `act`.
@@ -122,60 +101,34 @@ pub struct ActionContext<'a> {
 
 pub(crate) const FOREGROUND_KEPT: &str = "another window kept the foreground and macOS would not hand it over";
 
+/// One accessibility walk.
+#[derive(Debug, Clone, Copy)]
+pub struct TreeRequest<'a> {
+    pub pid: u32,
+    pub window_id: Option<u64>,
+    /// The caller named `window_id` itself, rather than inheriting it from the lease.
+    pub explicit_window: bool,
+    pub surface: ObserveSurface,
+    pub whole: bool,
+    pub max_chars: usize,
+    /// Native element handles are kept under this id until `release_snapshot`.
+    pub snapshot_id: &'a str,
+    /// Look for this beyond what the walk's budget reaches.
+    pub query: Option<&'a str>,
+}
+
 /// What the engine needs from the desktop. `MacOsDriver` is the real one; tests bring their own.
 pub trait SurfaceDriver: Send + Sync {
-    fn platform_name(&self) -> &'static str;
-    fn minimum_os(&self) -> &'static str;
-    fn supported_os(&self) -> bool;
-    fn capabilities(&self) -> PlatformCapabilities;
     fn permissions(&self) -> PermissionStatus;
-    /// Lightweight session security precheck returning `(screen_locked, secure_input_active)`.
-    /// Platform drivers can override this to skip redundant TCC preflights on hot `act`/`observe` paths.
+    /// `(screen_locked, secure_input_active)`, asked for on every act and observe.
     fn session_security(&self) -> (bool, bool) {
         let perms = self.permissions();
         (perms.screen_locked, perms.secure_input_active)
     }
     fn list_apps(&self) -> Result<Vec<AppInfo>, DriverError>;
-    /// Launch the app with `bundle_id` strictly in the background (never activated, no focus steal),
-    /// bounded by `deadline` and cancelled promptly when `shutting_down` flips.
-    fn launch_app_background(
-        &self,
-        _bundle_id: &str,
-        _deadline: Instant,
-        _shutting_down: &AtomicBool,
-    ) -> Result<(), DriverError> {
-        Err(DriverError::refused(RefusalCode::UnsupportedPlatform, "background app launch is unsupported here"))
-    }
-    /// Open `paths` in the app with `bundle_id` strictly in the background (never activated, no
-    /// focus steal), bounded by `deadline` and cancelled promptly when `shutting_down` flips.
-    fn open_documents_background(
-        &self,
-        _bundle_id: &str,
-        _paths: &[String],
-        _deadline: Instant,
-        _shutting_down: &AtomicBool,
-    ) -> Result<(), DriverError> {
-        Err(DriverError::refused(RefusalCode::UnsupportedPlatform, "background document open is unsupported here"))
-    }
     fn list_displays(&self) -> Result<Vec<DisplayInfo>, DriverError> {
         Ok(Vec::new())
     }
-    /// Create an opt-in session-owned virtual display (macOS `CGVirtualDisplay`).
-    fn create_virtual_display(
-        &self,
-        _width: u32,
-        _height: u32,
-        _hi_dpi: bool,
-        _name: Option<&str>,
-    ) -> Result<DisplayInfo, DriverError> {
-        Err(DriverError::new("virtual displays are unsupported here"))
-    }
-    /// Tear down a session-owned virtual display created by `create_virtual_display`.
-    fn remove_virtual_display(&self, _display_id: u32) -> Result<bool, DriverError> {
-        Ok(false)
-    }
-    /// Tear down all session-owned virtual displays on helper shutdown.
-    fn clear_virtual_displays(&self) {}
     fn list_windows(&self, pid: Option<u32>) -> Result<Vec<WindowInfo>, DriverError>;
     /// Lightweight check that `(pid, window_id)` exists (default scans `list_windows`).
     fn has_window(&self, pid: u32, window_id: u64) -> Result<bool, DriverError> {
@@ -189,94 +142,8 @@ pub trait SurfaceDriver: Send + Sync {
     fn window_bounds(&self, pid: u32, window_id: u64) -> Result<Option<Rect>, DriverError>;
     fn verify_app_identity(&self, app: &AppInfo) -> Result<(), RefusalCode>;
     fn human_interacted_since(&self, pid: u32, window_id: u64, since_epoch_ms: u64) -> bool;
-    fn observe_tree(
-        &self,
-        pid: u32,
-        window_id: Option<u64>,
-        whole: bool,
-        max_chars: usize,
-        snapshot_slot: &str,
-    ) -> Result<AxTree, DriverError>;
-    /// Surface-aware observe: routes `Window` to `observe_tree` and refuses unsupported non-window
-    /// surfaces fail-closed unless overridden by a platform driver that implements them.
-    #[allow(clippy::too_many_arguments)]
-    fn observe_surface_tree(
-        &self,
-        pid: u32,
-        window_id: Option<u64>,
-        _explicit_window: bool,
-        surface: ObserveSurface,
-        whole: bool,
-        max_chars: usize,
-        snapshot_slot: &str,
-    ) -> Result<AxTree, DriverError> {
-        if surface != ObserveSurface::Window {
-            return Err(DriverError::refused(
-                RefusalCode::SurfaceIdentityUnproven,
-                format!("observe surface {surface:?} is not supported on {}", self.platform_name()),
-            ));
-        }
-        self.observe_tree(pid, window_id, whole, max_chars, snapshot_slot)
-    }
-    /// Query-aware surface observe: defaults to `observe_surface_tree`; platforms with native
-    /// whole-document search predicates (e.g. macOS `AXSearchText`) override this so `query` finds
-    /// off-screen matches beyond the default viewport/character walk budget.
-    #[allow(clippy::too_many_arguments)]
-    fn observe_surface_tree_with_query(
-        &self,
-        pid: u32,
-        window_id: Option<u64>,
-        explicit_window: bool,
-        surface: ObserveSurface,
-        whole: bool,
-        max_chars: usize,
-        snapshot_slot: &str,
-        _query: Option<&str>,
-    ) -> Result<AxTree, DriverError> {
-        self.observe_surface_tree(pid, window_id, explicit_window, surface, whole, max_chars, snapshot_slot)
-    }
-    /// Read lossless multiline text (up to `max_chars`, starting at character offset `from`)
-    /// directly from a retained native element, enforcing live password/sensitive security checks.
-    /// Returns `Ok(None)` when the platform does not implement direct text reads so the engine
-    /// falls back cleanly to the snapshot's `ElementSummary.value`.
-    #[allow(clippy::too_many_arguments)]
-    fn read_element_text(
-        &self,
-        _pid: u32,
-        _window_id: u64,
-        _snapshot_slot: &str,
-        _element_id: u32,
-        _from: usize,
-        _max_chars: usize,
-    ) -> Result<Option<(String, Option<usize>, bool)>, DriverError> {
-        Ok(None)
-    }
-    fn capture_window(&self, pid: u32, window_id: u64, max_side: u32) -> Result<CapturedImage, DriverError>;
-    /// Capture a window screenshot with an explicit JPEG quality factor (e.g. `0.65` preview, `0.80` observe).
-    fn capture_window_with_quality(
-        &self,
-        pid: u32,
-        window_id: u64,
-        max_side: u32,
-        _jpeg_quality: f64,
-    ) -> Result<CapturedImage, DriverError> {
-        self.capture_window(pid, window_id, max_side)
-    }
-    /// Capture a window screenshot with optional full-resolution on-device OCR and optional
-    /// calibrated-pixel crop region. Returns `(image, ocr_boxes, applied_region)`.
-    #[allow(clippy::too_many_arguments)]
-    fn capture_window_with_options(
-        &self,
-        pid: u32,
-        window_id: u64,
-        max_side: u32,
-        jpeg_quality: f64,
-        _include_ocr: bool,
-        _region: Option<Rect>,
-    ) -> Result<(CapturedImage, Vec<OcrBox>, Option<Rect>), DriverError> {
-        let img = self.capture_window_with_quality(pid, window_id, max_side, jpeg_quality)?;
-        Ok((img, Vec::new(), None))
-    }
+    fn observe_tree(&self, req: &TreeRequest<'_>) -> Result<AxTree, DriverError>;
+    fn capture_window(&self, pid: u32, window_id: u64) -> Result<CapturedImage, DriverError>;
     /// Optional pre-dispatch check allowing drivers to refuse unimplemented operations before
     /// persisting a `non_replayable` write-ahead marker.
     fn preflight_action(&self, _ctx: &ActionContext<'_>) -> Result<(), DriverError> {

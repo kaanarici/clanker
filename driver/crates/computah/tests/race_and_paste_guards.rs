@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use computah::platform::planner::clipboard_restore_allowed;
 use computah::{
     ActRequest, ActionKind, ActionTarget, AxTree, ComputerEngine, DeliveryMode, DriverError, ForegroundRequest,
-    ObserveRequest, ObserveSurface, RefusalCode, RootKind, StartRequest, SurfaceDriver, TreeOutputMode,
+    ObserveRequest, ObserveSurface, RefusalCode, RootKind, StartRequest, SurfaceDriver, TreeOutputMode, TreeRequest,
 };
 
 use common::{HarnessDriver, start_and_observe, start_req};
@@ -64,7 +64,7 @@ fn sharing_stopped_mid_action_trips_fence_and_never_returns_success() -> Result<
     assert!(d.fence_seen_revoked.load(Ordering::SeqCst), "driver must observe the fence trip mid-action");
     assert_eq!(receipt.effect.refusal_code(), Some(RefusalCode::LeaseRevoked));
     assert!(receipt.non_replayable_id.is_some(), "input may have been posted: the marker must stay attached");
-    assert_eq!(e.active_lease_count(), 0);
+    assert_eq!(e.leases().0, 0);
     Ok(())
 }
 
@@ -83,7 +83,7 @@ fn escape_mid_foreground_action_trips_fence_and_releases_lock() -> Result<(), St
     let receipt = e.act(&drag(&lease, generation, &snap, Some(DeliveryMode::Foreground)));
     assert!(d.fence_seen_revoked.load(Ordering::SeqCst));
     assert_eq!(receipt.effect.refusal_code(), Some(RefusalCode::LeaseRevoked));
-    assert_eq!(e.status().foreground_lease, None);
+    assert_eq!(e.leases().1, None);
     assert_eq!(HarnessDriver::list(&d.left_ids), vec![fg.foreground_id], "teardown is keyed by the foreground_id");
     Ok(())
 }
@@ -105,7 +105,7 @@ fn sharing_stopped_during_foreground_engage_never_leaks_native_lock() -> Result<
         HarnessDriver::list(&d.left_ids).contains(&entered[0]),
         "the native lock engaged for the revoked reservation must be torn down by its foreground_id"
     );
-    assert_eq!(e.status().foreground_lease, None);
+    assert_eq!(e.leases().1, None);
     Ok(())
 }
 
@@ -144,7 +144,7 @@ fn replacing_a_lease_stops_the_replaced_lease_indicator() -> Result<(), String> 
         vec![first.lease_id],
         "replaced lease must get on_lease_stopped"
     );
-    assert_eq!(e.active_lease_count(), 1);
+    assert_eq!(e.leases().0, 1);
     Ok(())
 }
 
@@ -162,25 +162,17 @@ struct SurfaceCaptureDriver {
 
 impl SurfaceDriver for SurfaceCaptureDriver {
     crate::delegate!(
-        inner: platform_name, minimum_os, capabilities, permissions, list_apps, list_windows, window_bounds, verify_app_identity, observe_tree, capture_window, perform_action, enter_foreground
+        inner: permissions, list_apps, list_windows, window_bounds, verify_app_identity, capture_window, perform_action, enter_foreground
     );
     fn human_interacted_since(&self, _: u32, _: u64, _: u64) -> bool {
         false
     }
-    fn observe_surface_tree(
-        &self,
-        p: u32,
-        w: Option<u64>,
-        _explicit_window: bool,
-        surface: ObserveSurface,
-        wh: bool,
-        m: usize,
-        s: &str,
-    ) -> Result<AxTree, DriverError> {
+    fn observe_tree(&self, req: &TreeRequest<'_>) -> Result<AxTree, DriverError> {
+        let surface = req.surface;
         if let Ok(mut guard) = self.surfaces.lock() {
             guard.push(surface);
         }
-        let mut tree = self.inner.observe_tree(p, w, wh, m, s)?;
+        let mut tree = self.inner.observe_tree(&TreeRequest { surface: ObserveSurface::Window, ..*req })?;
         if matches!(surface, ObserveSurface::Menubar | ObserveSurface::Menu) {
             tree.root_kind = RootKind::Menu;
             tree.title = "Menu Bar".to_string();

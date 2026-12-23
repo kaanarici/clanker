@@ -14,8 +14,8 @@ use computah::policy::{blocked_app_info_reason, blocked_app_reason};
 use computah::{
     ActRequest, ActionContext, ActionEffect, ActionKind, ActionTarget, AppInfo, AsyncEvent, AxFlags, AxNode, AxTree,
     CapturedImage, ComputerEngine, DeliveryMode, DriverError, ForegroundRequest,
-    NdjsonServer, ObserveRequest, PreviewRequest, Rect, RefusalCode, ServerMessage, StartRequest, StopRequest,
-    SurfaceDriver, TreeOutputMode, WindowOperation, WindowsRequest,
+    ObserveRequest, Rect, RefusalCode, StartRequest, StopRequest,
+    SurfaceDriver, TreeOutputMode, TreeRequest, WindowOperation, WindowsRequest,
 };
 
 use common::{Events, HarnessDriver, start_and_observe};
@@ -29,8 +29,6 @@ fn start(session: &str, app_id: &str, window_id: Option<u64>) -> StartRequest {
         permission_fingerprint: "fp".to_string(),
         delivery_mode: DeliveryMode::Background,
         reset_user_stop: false,
-        launch_if_closed: false,
-        open_paths: Vec::new(),
     }
 }
 
@@ -146,8 +144,7 @@ fn regression_escape_stops_actual_foreground_lease_not_unrelated_caller() -> Res
     });
 
     // Foreground lock MUST be released and lease A stopped!
-    let st = e.status();
-    assert_eq!(st.foreground_lease, None);
+    assert_eq!(e.leases().1, None);
     assert_eq!(d.foreground_exits.load(Ordering::SeqCst), 1);
 
     // Events MUST report A's foreground_ended and lease_stopped!
@@ -191,7 +188,7 @@ fn regression_heartbeat_watchdog_auto_releases_foreground() -> Result<(), String
         .map_err(|err| err.message)?;
     thread::sleep(Duration::from_millis(25));
     assert!(e.check_heartbeat_timeout(Duration::from_millis(10)));
-    assert_eq!(e.status().foreground_lease, None);
+    assert_eq!(e.leases().1, None);
     let events = events.take();
     assert!(events.iter().any(|ev| matches!(
         ev,
@@ -211,28 +208,22 @@ struct SnapshotSlotDriver {
 }
 
 impl SurfaceDriver for SnapshotSlotDriver {
-    crate::delegate!(inner: capabilities, permissions, list_apps, list_windows, window_bounds, verify_app_identity);
-    fn platform_name(&self) -> &'static str {
-        "slot"
-    }
-    fn minimum_os(&self) -> &'static str {
-        "1"
-    }
+    crate::delegate!(inner: permissions, list_apps, list_windows, window_bounds, verify_app_identity);
     fn human_interacted_since(&self, _: u32, _: u64, _: u64) -> bool {
         false
     }
-    fn observe_tree(&self, p: u32, w: Option<u64>, wh: bool, m: usize, slot: &str) -> Result<AxTree, DriverError> {
+    fn observe_tree(&self, req: &TreeRequest<'_>) -> Result<AxTree, DriverError> {
         let n = self.walk.fetch_add(1, Ordering::SeqCst) + 1;
         if let Ok(mut g) = self.slots.lock() {
-            g.insert(slot.to_string(), n);
+            g.insert(req.snapshot_id.to_string(), n);
         }
-        self.inner.observe_tree(p, w, wh, m, slot)
+        self.inner.observe_tree(req)
     }
-    fn capture_window(&self, p: u32, w: u64, s: u32) -> Result<CapturedImage, DriverError> {
+    fn capture_window(&self, p: u32, w: u64) -> Result<CapturedImage, DriverError> {
         if self.fail_capture.load(Ordering::SeqCst) {
             return Err(DriverError::refused(RefusalCode::PermissionDenied, "capture failed"));
         }
-        self.inner.capture_window(p, w, s)
+        self.inner.capture_window(p, w)
     }
     fn perform_action(&self, ctx: &ActionContext<'_>) -> ActionEffect {
         let walk_num = self.slots.lock().ok().and_then(|g| g.get(&ctx.snapshot.snapshot_id).copied()).unwrap_or(0);
@@ -292,7 +283,7 @@ fn regression_failed_observe_keeps_committed_snapshot_handles_and_evicts_cleanly
     Ok(())
 }
 
-/// (Repro #4 / P2) Blocklist catches non-.app security binaries, signing IDs, and filters apps/windows + checks preview lock.
+/// (Repro #4 / P2) Blocklist catches non-.app security binaries, signing IDs, and filters apps/windows.
 #[test]
 fn regression_blocklist_non_app_binaries_signing_ids_and_privacy_filters() -> Result<(), String> {
     for id in [
@@ -332,56 +323,6 @@ fn regression_blocklist_non_app_binaries_signing_ids_and_privacy_filters() -> Re
         e.list_windows(&WindowsRequest { pid: Some(5002), ..WindowsRequest::default() }).map_err(|err| err.message)?;
     assert!(blocked_wins.is_empty());
 
-    // `preview` refuses with ScreenLocked when screen is locked.
-    let (lease_id, _, _, _) = start_and_observe(&e)?;
-    if let Ok(mut perms) = d.perms.lock() {
-        perms.screen_locked = true;
-    }
-    let prev = e.preview(&PreviewRequest { lease_id, window_id: Some(42), max_side: None, if_changed_hash: None });
-    assert_eq!(prev.err().and_then(|err| err.refusal), Some(RefusalCode::ScreenLocked));
-    Ok(())
-}
-
-#[test]
-fn updating_app_permissions_fences_only_the_addressed_session() -> Result<(), String> {
-    let driver = HarnessDriver::new();
-    {
-        let mut apps = driver.apps.lock().map_err(|err| err.to_string())?;
-        apps.push(AppInfo {
-            app_id: "com.example.calendar".into(),
-            name: "Calendar".into(),
-            pid: 5004,
-            bundle_path: None,
-            code_identity: None,
-            active: false,
-            hidden: false,
-        });
-    }
-    let server = NdjsonServer::new(ComputerEngine::new(driver as Arc<dyn SurfaceDriver>));
-    let request = |method, params| -> Result<serde_json::Value, String> {
-        let (message, _) =
-            server.handle_line(&serde_json::json!({"request_id":"r","method":method,"params":params}).to_string());
-        match message {
-            ServerMessage::Result { ok: true, result: Some(value), .. } => Ok(value),
-            other => Err(format!("{method}: {other:?}")),
-        }
-    };
-    let notes = request(
-        "start",
-        serde_json::json!({"session_id":"notes","app_id":"com.example.notes","permission_fingerprint":"notes-v1"}),
-    )?;
-    let calendar = request(
-        "start",
-        serde_json::json!({"session_id":"calendar","app_id":"com.example.calendar","permission_fingerprint":"calendar-v1"}),
-    )?;
-    let result = request(
-        "update_permissions",
-        serde_json::json!({"session_id":"calendar","permission_fingerprint":"calendar-v2","reset_user_stop":true}),
-    )?;
-    assert_eq!(result["revoked_leases"], serde_json::json!([calendar["lease_id"]]));
-    request("keepalive", serde_json::json!({"lease_id":notes["lease_id"],"permission_fingerprint":"notes-v1"}))?;
-    let result = request("update_permissions", serde_json::json!({"permission_fingerprint":"global-v2"}))?;
-    assert_eq!(result["revoked_leases"], serde_json::json!([notes["lease_id"]]));
     Ok(())
 }
 
@@ -424,14 +365,8 @@ fn regression_scoped_yield_sanitization_and_preflight() -> Result<(), String> {
     struct PreflightRefuseDriver(Arc<HarnessDriver>);
     impl SurfaceDriver for PreflightRefuseDriver {
         crate::delegate!(
-            0: capabilities, permissions, list_apps, list_windows, window_bounds, verify_app_identity, observe_tree, capture_window, perform_action, enter_foreground, leave_foreground
+            0: permissions, list_apps, list_windows, window_bounds, verify_app_identity, observe_tree, capture_window, perform_action, enter_foreground, leave_foreground
         );
-        fn platform_name(&self) -> &'static str {
-            "preflight"
-        }
-        fn minimum_os(&self) -> &'static str {
-            "1"
-        }
         fn human_interacted_since(&self, _: u32, _: u64, _: u64) -> bool {
             false
         }

@@ -5,12 +5,9 @@ use crate::receipt::RefusalCode;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_OBSERVE_SCREENSHOT_SIDE: u32 = 1440;
-pub const MAX_PREVIEW_SCREENSHOT_SIDE: u32 = 960;
-pub const PREVIEW_JPEG_QUALITY: f64 = 0.65;
 pub const OBSERVE_JPEG_QUALITY: f64 = 0.80;
 pub const DEFAULT_TREE_CHAR_BUDGET: usize = 32_768;
 pub const WHOLE_TREE_CHAR_BUDGET: usize = 65_536;
-pub const MAX_READ_TEXT_CHARS: usize = 32_768;
 pub const DEFAULT_IDLE_EXIT_SECS: u64 = 300;
 pub const HEARTBEAT_TIMEOUT_SECS: u64 = 35;
 pub const DEFAULT_FOREGROUND_DURATION_MS: u64 = 60_000;
@@ -103,15 +100,15 @@ pub struct CommandEnvelope {
     pub params: Value,
 }
 
-/// Outgoing NDJSON message on helper stdout.
+/// Outgoing NDJSON message on helper stdout. The helper fills in `T`; a reader can leave it as any JSON.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum ServerMessage {
+pub enum ServerMessage<T = Value> {
     Result {
         request_id: String,
         ok: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
-        result: Option<Value>,
+        result: Option<T>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<ProtocolError>,
     },
@@ -137,21 +134,6 @@ pub enum AsyncEvent {
     ShutdownAck,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlatformCapabilities {
-    pub platform: String,
-    pub os_version: String,
-    pub background_semantic_ax: bool,
-    pub background_input_routing: bool,
-    pub foreground_input_lock: bool,
-    pub occlusion_proof_capture: bool,
-    pub human_activity_yield: bool,
-    pub binary_signature_pinning: bool,
-    pub self_disclaim_available: bool,
-    pub optional_spi_focus_preserve: bool,
-    pub optional_spi_window_location: bool,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionStatus {
     pub accessibility_trusted: bool,
@@ -160,31 +142,6 @@ pub struct PermissionStatus {
     pub screen_locked: bool,
     pub secure_input_active: bool,
     pub responsible_self: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SelfTestReport {
-    pub ok: bool,
-    pub platform: String,
-    pub protocol_version: u32,
-    pub capabilities: PlatformCapabilities,
-    pub permissions: PermissionStatus,
-    pub elapsed_ms: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StatusResponse {
-    #[serde(default)]
-    pub version: String,
-    pub ok: bool,
-    pub platform: String,
-    pub protocol_version: u32,
-    pub supported_os: bool,
-    pub minimum_os: String,
-    pub capabilities: PlatformCapabilities,
-    pub permissions: PermissionStatus,
-    pub active_leases: usize,
-    pub foreground_lease: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -260,56 +217,6 @@ pub struct DisplayInfo {
     pub is_main: bool,
 }
 
-fn default_virtual_width() -> u32 {
-    1920
-}
-
-fn default_virtual_height() -> u32 {
-    1080
-}
-
-fn default_true() -> bool {
-    true
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CreateDisplayRequest {
-    #[serde(default = "default_virtual_width")]
-    pub width: u32,
-    #[serde(default = "default_virtual_height")]
-    pub height: u32,
-    #[serde(default = "default_true")]
-    pub hi_dpi: bool,
-    #[serde(default)]
-    pub name: Option<String>,
-}
-
-impl Default for CreateDisplayRequest {
-    fn default() -> Self {
-        Self {
-            width: default_virtual_width(),
-            height: default_virtual_height(),
-            hi_dpi: default_true(),
-            name: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CreateDisplayResponse {
-    pub display: DisplayInfo,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RemoveDisplayRequest {
-    pub display_id: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RemoveDisplayResponse {
-    pub removed: bool,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowInfo {
     #[serde(with = "window_id_wire")]
@@ -343,20 +250,6 @@ pub struct ShutdownResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UpdatePermissionsRequest {
-    pub permission_fingerprint: String,
-    #[serde(default)]
-    pub session_id: Option<String>,
-    #[serde(default)]
-    pub reset_user_stop: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UpdatePermissionsResponse {
-    pub revoked_leases: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartRequest {
     #[serde(default = "default_session_id")]
     pub session_id: String,
@@ -376,12 +269,6 @@ pub struct StartRequest {
     pub delivery_mode: DeliveryMode,
     #[serde(default)]
     pub reset_user_stop: bool,
-    /// Launch a closed (non-blocked) app by bundle ID in the background, then lease it.
-    #[serde(default)]
-    pub launch_if_closed: bool,
-    /// Optional document/file paths to open in the app without activating it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub open_paths: Vec<String>,
 }
 
 fn default_session_id() -> String {
@@ -415,22 +302,6 @@ pub struct StopResponse {
     pub stopped: bool,
     pub lease_id: String,
     pub stop_generation: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KeepaliveRequest {
-    pub lease_id: String,
-    #[serde(default)]
-    pub generation: Option<u64>,
-    #[serde(default)]
-    pub permission_fingerprint: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KeepaliveResponse {
-    pub alive: bool,
-    pub lease_id: String,
-    pub generation: u64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -471,10 +342,6 @@ pub struct ObserveRequest {
     pub skip_diff_baseline: bool,
     #[serde(default)]
     pub include_screenshot: bool,
-    #[serde(default)]
-    pub include_ocr: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub screenshot_region: Option<Rect>,
     #[serde(default)]
     pub max_chars: Option<usize>,
 }
@@ -526,17 +393,6 @@ pub struct ElementSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct OcrBox {
-    pub text: String,
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-    pub cx: f64,
-    pub cy: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CapturedImage {
     pub data_url: String,
     pub width: u32,
@@ -548,10 +404,6 @@ pub struct CapturedImage {
     pub captured_bounds: Rect,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_backend: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frame_hash: Option<String>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub unchanged: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -579,52 +431,7 @@ pub struct ObserveResponse {
     pub elements: Vec<ElementSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screenshot: Option<CapturedImage>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ocr: Vec<OcrBox>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub screenshot_region: Option<Rect>,
     pub elapsed_ms: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReadTextRequest {
-    pub lease_id: String,
-    pub snapshot_id: String,
-    #[serde(default)]
-    pub generation: Option<u64>,
-    #[serde(default)]
-    pub permission_fingerprint: Option<String>,
-    pub target: ElementTarget,
-    #[serde(default)]
-    pub from: Option<usize>,
-    #[serde(default)]
-    pub length: Option<usize>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReadTextResponse {
-    pub text: String,
-    pub from: usize,
-    pub length: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub total_chars: Option<usize>,
-    pub truncated: bool,
-    pub elapsed_ms: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PreviewRequest {
-    pub lease_id: String,
-    #[serde(
-        default,
-        serialize_with = "window_id_wire::serialize_optional",
-        deserialize_with = "window_id_wire::optional"
-    )]
-    pub window_id: Option<u64>,
-    #[serde(default)]
-    pub max_side: Option<u32>,
-    #[serde(default)]
-    pub if_changed_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -830,18 +637,6 @@ pub struct ActRequest {
     #[serde(default)]
     pub tool_call_id: Option<String>,
     pub kind: ActionKind,
-}
-
-/// Normalize invoke command names (supports both bare `observe` and dotted `computerUse.observe`).
-#[must_use]
-pub fn canonical_command_name(raw: &str) -> &str {
-    let stripped = raw.strip_prefix("computerUse.").or_else(|| raw.strip_prefix("computer.")).unwrap_or(raw);
-    match stripped {
-        "endForeground" => "end_foreground",
-        "updatePermissions" => "update_permissions",
-        "readText" => "read_text",
-        other => other,
-    }
 }
 
 #[cfg(test)]

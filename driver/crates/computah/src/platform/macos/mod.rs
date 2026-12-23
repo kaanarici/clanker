@@ -21,7 +21,6 @@ pub mod keyboard;
 mod objc_rt;
 mod observer;
 mod off_space;
-pub mod ocr;
 pub mod paste;
 mod pointer;
 mod popup_host;
@@ -29,28 +28,22 @@ mod sck;
 mod surface;
 pub mod tap_list;
 mod verify;
-pub mod virtual_display;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use crate::driver::{ActionContext, DriverError, FOREGROUND_KEPT, SurfaceDriver};
+use crate::driver::{ActionContext, DriverError, FOREGROUND_KEPT, SurfaceDriver, TreeRequest};
 use crate::platform::foreground_lease::CrossAgentForegroundLease;
 use crate::protocol::{
-    ActionKind, AppInfo, CapturedImage, DeliveryMode, DisplayInfo, OBSERVE_JPEG_QUALITY, ObserveSurface, OcrBox,
-    PermissionStatus, PlatformCapabilities, Rect, WindowInfo,
+    ActionKind, AppInfo, CapturedImage, DeliveryMode, DisplayInfo, PermissionStatus, Rect, WindowInfo,
 };
 use crate::receipt::{ActionEffect, RefusalCode};
 use crate::tree::AxTree;
 
 use self::cf_helpers::{
-    bundle_identifier_for_path, bundle_root_from_exec, frontmost_application_pid, is_responsible_self,
-    macos_product_version, optional_spis, pid_code_identity, process_path, query_session_security,
+    bundle_identifier_for_path, bundle_root_from_exec, frontmost_application_pid, is_responsible_self, pid_code_identity, process_path, query_session_security,
     verify_pid_code_identity,
 };
 use self::fence::{FenceScope, OffSpaceScope, check_fence};
@@ -58,132 +51,11 @@ use self::ffi::{AXIsProcessTrusted, CGPreflightListenEventAccess, CGPreflightScr
 use self::focus::MakeKeyState;
 use self::foreground::{EscapeCallback, EscapeLatch, ForegroundGuard};
 use self::indicator::SharingIndicatorManager;
-use self::keyboard::background_key_focus_available;
 
 /// Return the frontmost macOS application's PID (used in live focus-preservation tests).
 #[must_use]
 pub fn frontmost_pid() -> Option<u32> {
     cf_helpers::frontmost_application_pid()
-}
-
-/// `open -g` does not stop an app from activating itself once it finishes launching (TextEdit
-/// does). For a few seconds, put the user's app back in front whenever the launched app takes it,
-/// unless the user touched input since the launch or an agent holds a foreground reservation.
-fn return_focus_after_launch(user_pid: u32, bundle_id: String, since_ms: u64) {
-    let watch = move || {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(50));
-            let Some(front) = frontmost_application_pid() else {
-                continue;
-            };
-            if front == user_pid {
-                continue;
-            }
-            let launched_is_front = process_path(front)
-                .as_deref()
-                .and_then(bundle_root_from_exec)
-                .and_then(|root| bundle_identifier_for_path(&root))
-                .is_some_and(|id| id.eq_ignore_ascii_case(&bundle_id));
-            if !launched_is_front
-                || FOREGROUND_HELD.load(Ordering::Acquire)
-                || foreground::hid_interacted_since(since_ms, None)
-            {
-                return;
-            }
-            focus::restore_user_z_order_if_jumped(user_pid, front, 0);
-        }
-    };
-    drop(thread::Builder::new().name("computah-launch-focus".to_string()).spawn(watch));
-}
-
-const MAX_KNOWN_BUNDLE_PATHS: usize = 256;
-
-fn record_known_bundle_paths(cache: &mut HashMap<String, String>, apps: &[AppInfo]) {
-    for app in apps {
-        let Some(path) = app.bundle_path.as_deref() else {
-            continue;
-        };
-        let key = app.app_id.trim().to_ascii_lowercase();
-        if key.is_empty() || path.trim().is_empty() {
-            continue;
-        }
-        if !cache.contains_key(&key)
-            && cache.len() >= MAX_KNOWN_BUNDLE_PATHS
-            && let Some(evict) = cache.keys().next().cloned()
-        {
-            cache.remove(&evict);
-        }
-        cache.insert(key, path.to_string());
-    }
-}
-
-fn lookup_known_bundle_path(cache: &HashMap<String, String>, bundle_id: &str) -> Option<String> {
-    let key = bundle_id.trim().to_ascii_lowercase();
-    let path = cache.get(&key)?;
-    Path::new(path).exists().then(|| path.clone())
-}
-
-/// Run `/usr/bin/open -g <flag> <target> [-- <canonical_paths>]` without a shell, bounded by
-/// `deadline` and cancelled promptly on shutdown, followed by post-launch focus restoration.
-fn run_open_background(
-    flag: &str,
-    target: &str,
-    focus_bundle_id: &str,
-    paths: &[String],
-    deadline: Instant,
-    shutting_down: &AtomicBool,
-) -> Result<(), DriverError> {
-    let user_pid = frontmost_application_pid().filter(|&p| p != std::process::id());
-    let since_ms = crate::lease::now_epoch_ms();
-    let mut cmd = Command::new("/usr/bin/open");
-    cmd.args(["-g", flag, target]);
-    if !paths.is_empty() {
-        cmd.arg("--").args(paths);
-    }
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|err| DriverError::new(format!("failed to run /usr/bin/open: {err}")))?;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => {
-                if let Some(user_pid) = user_pid {
-                    return_focus_after_launch(user_pid, focus_bundle_id.to_string(), since_ms);
-                }
-                return Ok(());
-            }
-            Ok(Some(status)) => {
-                return Err(DriverError::new(format!("/usr/bin/open -g {flag} {target} failed ({status})")));
-            }
-            Ok(None) => {
-                if shutting_down.load(Ordering::Acquire) {
-                    drop(child.kill());
-                    drop(child.wait());
-                    return Err(DriverError::refused(
-                        RefusalCode::LeaseRevoked,
-                        "helper is shutting down; cancelled background launch",
-                    ));
-                }
-                if Instant::now() >= deadline {
-                    drop(child.kill());
-                    drop(child.wait());
-                    return Err(DriverError::new(format!(
-                        "/usr/bin/open -g {flag} {target} timed out before the launch deadline"
-                    )));
-                }
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                thread::sleep(Duration::from_millis(25).min(remaining));
-            }
-            Err(err) => {
-                drop(child.kill());
-                drop(child.wait());
-                return Err(DriverError::new(format!("failed waiting for /usr/bin/open: {err}")));
-            }
-        }
-    }
 }
 
 fn action_is_navigation(kind: &ActionKind) -> bool {
@@ -226,10 +98,6 @@ fn is_helper_service_path(exec_path: &str) -> bool {
     exec_path.contains(".xpc/") || exec_path.contains(".appex/")
 }
 
-/// Set while any foreground reservation holds the native lock, so the post-launch focus watcher
-/// never fights an activation the agent asked for.
-static FOREGROUND_HELD: AtomicBool = AtomicBool::new(false);
-
 /// The app the user had frontmost when a foreground reservation began, and the app it activated.
 struct ReturnFocus {
     foreground_id: String,
@@ -271,7 +139,7 @@ struct RetainedSnapshot {
     elements: HashMap<u32, ax::RetainedElement>,
 }
 
-/// Atomic per-PID cleanup and lifecycle state shared between `observe_surface_tree`,
+/// Atomic per-PID cleanup and lifecycle state shared between `observe_tree`,
 /// `on_lease_started`, `on_lease_stopped`, and `on_app_unleased` so a late `observe` finishing
 /// after stop/revocation can never re-insert ID tables or leave Chromium AX attributes enabled.
 #[derive(Default)]
@@ -371,17 +239,13 @@ impl PidCleanupState {
 }
 
 pub struct MacOsDriver {
-    os_major: u32,
-    os_version: String,
     retained_snapshots: Mutex<HashMap<String, RetainedSnapshot>>,
-    known_bundle_paths: Mutex<HashMap<String, String>>,
     pid_state: Mutex<PidCleanupState>,
     last_self_input: Mutex<Option<Instant>>,
     make_key: MakeKeyState,
     observers: observer::AxObserverRegistry,
     foreground: Mutex<ForegroundSlot>,
     indicator: SharingIndicatorManager,
-    virtual_displays: virtual_display::VirtualDisplayRegistry,
     escaped: EscapeLatch,
     escape_callback: Mutex<Option<EscapeCallback>>,
 }
@@ -391,47 +255,16 @@ impl MacOsDriver {
     #[allow(clippy::new_without_default, reason = "it sets the process-wide accessibility timeout")]
     pub fn new() -> Self {
         let _ = ax::install_system_wide_ax_timeout();
-        let (os_major, os_version) = macos_product_version();
         Self {
-            os_major,
-            os_version,
             retained_snapshots: Mutex::new(HashMap::new()),
-            known_bundle_paths: Mutex::new(HashMap::new()),
             pid_state: Mutex::new(PidCleanupState::default()),
             last_self_input: Mutex::new(None),
             make_key: MakeKeyState::new(),
             observers: observer::AxObserverRegistry::default(),
             foreground: Mutex::new(ForegroundSlot::default()),
             indicator: SharingIndicatorManager::new(),
-            virtual_displays: virtual_display::VirtualDisplayRegistry::default(),
             escaped: Arc::default(),
             escape_callback: Mutex::new(None),
-        }
-    }
-
-    fn open_background_with_fallback(
-        &self,
-        bundle_id: &str,
-        paths: &[String],
-        deadline: Instant,
-        shutting_down: &AtomicBool,
-    ) -> Result<(), DriverError> {
-        match run_open_background("-b", bundle_id, bundle_id, paths, deadline, shutting_down) {
-            Ok(()) => Ok(()),
-            Err(err) => {
-                if err.refusal.is_some() || shutting_down.load(Ordering::Acquire) || Instant::now() >= deadline {
-                    return Err(err);
-                }
-                let Some(bundle_path) = self
-                    .known_bundle_paths
-                    .lock()
-                    .ok()
-                    .and_then(|cache| lookup_known_bundle_path(&cache, bundle_id))
-                else {
-                    return Err(err);
-                };
-                run_open_background("-a", &bundle_path, bundle_id, paths, deadline, shutting_down)
-            }
         }
     }
 }
@@ -440,7 +273,6 @@ impl Drop for MacOsDriver {
     fn drop(&mut self) {
         self.observers.stop_all();
         self.indicator.stop_all();
-        self.virtual_displays.remove_all();
         focus::stop_all_sessions();
         focus::reset_all_synthetic_focus();
     }
@@ -537,35 +369,6 @@ fn disambiguate_macos_apps(apps: &mut [AppInfo], title_by_pid: &HashMap<u32, Str
 }
 
 impl SurfaceDriver for MacOsDriver {
-    fn platform_name(&self) -> &'static str {
-        "macos"
-    }
-
-    fn minimum_os(&self) -> &'static str {
-        "15.0"
-    }
-
-    fn supported_os(&self) -> bool {
-        self.os_major >= 15
-    }
-
-    fn capabilities(&self) -> PlatformCapabilities {
-        let spis = optional_spis();
-        PlatformCapabilities {
-            platform: "macos".to_string(),
-            os_version: self.os_version.clone(),
-            background_semantic_ax: true,
-            background_input_routing: spis.cg_event_set_window_location.is_some(),
-            foreground_input_lock: true,
-            occlusion_proof_capture: self.os_major >= 15 || spis.sls_hw_capture_window_list.is_some(),
-            human_activity_yield: true,
-            binary_signature_pinning: true,
-            self_disclaim_available: false,
-            optional_spi_focus_preserve: background_key_focus_available(),
-            optional_spi_window_location: spis.cg_event_set_window_location.is_some(),
-        }
-    }
-
     fn permissions(&self) -> PermissionStatus {
         // SAFETY: Pure read-only TCC preflight queries taking no pointers.
         let (ax_ok, screen_ok, listen_ok) = unsafe {
@@ -631,9 +434,6 @@ impl SurfaceDriver for MacOsDriver {
             }
             apps.push(app);
         }
-        if let Ok(mut cache) = self.known_bundle_paths.lock() {
-            record_known_bundle_paths(&mut cache, &apps);
-        }
         disambiguate_macos_apps(&mut apps, &title_by_pid);
         apps.sort_by(|a, b| a.name.cmp(&b.name).then(a.pid.cmp(&b.pid)));
         Ok(apps)
@@ -641,24 +441,6 @@ impl SurfaceDriver for MacOsDriver {
 
     fn list_displays(&self) -> Result<Vec<DisplayInfo>, DriverError> {
         capture::list_displays()
-    }
-
-    fn create_virtual_display(
-        &self,
-        width: u32,
-        height: u32,
-        hi_dpi: bool,
-        name: Option<&str>,
-    ) -> Result<DisplayInfo, DriverError> {
-        self.virtual_displays.create(width, height, hi_dpi, name)
-    }
-
-    fn remove_virtual_display(&self, display_id: u32) -> Result<bool, DriverError> {
-        Ok(self.virtual_displays.remove(display_id))
-    }
-
-    fn clear_virtual_displays(&self) {
-        self.virtual_displays.remove_all();
     }
 
     fn list_windows(&self, pid: Option<u32>) -> Result<Vec<WindowInfo>, DriverError> {
@@ -681,30 +463,6 @@ impl SurfaceDriver for MacOsDriver {
                 .then(b.focused.cmp(&a.focused))
         });
         Ok(windows)
-    }
-
-    /// `/usr/bin/open -g -b <bundle_id>` (falling back to `-a <cached_bundle_path>` for unpacked
-    /// `.app` bundles): no shell, launched behind the frontmost app, bounded by `deadline`.
-    fn launch_app_background(
-        &self,
-        bundle_id: &str,
-        deadline: Instant,
-        shutting_down: &AtomicBool,
-    ) -> Result<(), DriverError> {
-        self.open_background_with_fallback(bundle_id, &[], deadline, shutting_down)
-    }
-
-    /// `/usr/bin/open -g -b <bundle_id> -- <canonical_paths>` (falling back to `-a <cached_bundle_path>`):
-    /// opens documents in the target app without activating it, bounded by `deadline`, followed by
-    /// post-launch focus restoration.
-    fn open_documents_background(
-        &self,
-        bundle_id: &str,
-        paths: &[String],
-        deadline: Instant,
-        shutting_down: &AtomicBool,
-    ) -> Result<(), DriverError> {
-        self.open_background_with_fallback(bundle_id, paths, deadline, shutting_down)
     }
 
     fn has_window(&self, pid: u32, window_id: u64) -> Result<bool, DriverError> {
@@ -744,58 +502,8 @@ impl SurfaceDriver for MacOsDriver {
         foreground::human_interacted_with_target(pid, window_id, since_epoch_ms, last_self, fg_non_self_hid_ms)
     }
 
-    fn observe_tree(
-        &self,
-        pid: u32,
-        window_id: Option<u64>,
-        whole: bool,
-        max_chars: usize,
-        snapshot_slot: &str,
-    ) -> Result<AxTree, DriverError> {
-        self.observe_surface_tree(
-            pid,
-            window_id,
-            window_id.is_some(),
-            ObserveSurface::Window,
-            whole,
-            max_chars,
-            snapshot_slot,
-        )
-    }
-
-    fn observe_surface_tree(
-        &self,
-        pid: u32,
-        window_id: Option<u64>,
-        explicit_window: bool,
-        surface: ObserveSurface,
-        whole: bool,
-        max_chars: usize,
-        snapshot_slot: &str,
-    ) -> Result<AxTree, DriverError> {
-        self.observe_surface_tree_with_query(
-            pid,
-            window_id,
-            explicit_window,
-            surface,
-            whole,
-            max_chars,
-            snapshot_slot,
-            None,
-        )
-    }
-
-    fn observe_surface_tree_with_query(
-        &self,
-        pid: u32,
-        window_id: Option<u64>,
-        explicit_window: bool,
-        surface: ObserveSurface,
-        whole: bool,
-        max_chars: usize,
-        snapshot_slot: &str,
-        query: Option<&str>,
-    ) -> Result<AxTree, DriverError> {
+    fn observe_tree(&self, req: &TreeRequest<'_>) -> Result<AxTree, DriverError> {
+        let pid = req.pid;
         let start_epoch = self
             .pid_state
             .lock()
@@ -812,13 +520,7 @@ impl SurfaceDriver for MacOsDriver {
 
         let outcome =
             ax::walk_surface(
-                pid,
-                window_id,
-                explicit_window,
-                surface,
-                whole,
-                max_chars,
-                query,
+                req,
                 check_open_menu,
                 &is_live,
                 |key| {
@@ -865,7 +567,7 @@ impl SurfaceDriver for MacOsDriver {
         }
         if let Ok(mut guard) = self.retained_snapshots.lock() {
             guard.insert(
-                snapshot_slot.to_string(),
+                req.snapshot_id.to_string(),
                 RetainedSnapshot { pid, window_id: outcome.tree.window_id, elements: outcome.elements },
             );
         }
@@ -898,64 +600,8 @@ impl SurfaceDriver for MacOsDriver {
         Ok(())
     }
 
-    fn read_element_text(
-        &self,
-        pid: u32,
-        window_id: u64,
-        snapshot_slot: &str,
-        element_id: u32,
-        from: usize,
-        max_chars: usize,
-    ) -> Result<Option<(String, Option<usize>, bool)>, DriverError> {
-        let el = self
-            .retained_snapshots
-            .lock()
-            .ok()
-            .and_then(|slots| {
-                let snap = slots.get(snapshot_slot)?;
-                (snap.pid == pid && snap.window_id == window_id).then(|| snap.elements.get(&element_id).cloned())?
-            })
-            .ok_or_else(|| {
-                DriverError::refused(
-                    RefusalCode::StaleElement,
-                    format!("element [{element_id}] handle is no longer retained; read the window again"),
-                )
-            })?;
-        ax::read_element_text(el.handle.as_ptr(), pid, window_id, from, max_chars).map(Some)
-    }
-
-    fn capture_window(&self, pid: u32, window_id: u64, max_side: u32) -> Result<CapturedImage, DriverError> {
-        capture::capture_window(pid, window_id, max_side, OBSERVE_JPEG_QUALITY)
-    }
-
-    fn capture_window_with_quality(
-        &self,
-        pid: u32,
-        window_id: u64,
-        max_side: u32,
-        jpeg_quality: f64,
-    ) -> Result<CapturedImage, DriverError> {
-        capture::capture_window(pid, window_id, max_side, jpeg_quality)
-    }
-
-    fn capture_window_with_options(
-        &self,
-        pid: u32,
-        window_id: u64,
-        max_side: u32,
-        jpeg_quality: f64,
-        include_ocr: bool,
-        region: Option<Rect>,
-    ) -> Result<(CapturedImage, Vec<OcrBox>, Option<Rect>), DriverError> {
-        capture::capture_window_with_options(
-            pid,
-            window_id,
-            max_side,
-            jpeg_quality,
-            include_ocr,
-            region,
-            Duration::from_millis(ocr::DEFAULT_OCR_TIMEOUT_MS),
-        )
+    fn capture_window(&self, pid: u32, window_id: u64) -> Result<CapturedImage, DriverError> {
+        capture::capture_window(pid, window_id)
     }
 
     fn perform_action(&self, ctx: &ActionContext<'_>) -> ActionEffect {
@@ -1021,7 +667,6 @@ impl SurfaceDriver for MacOsDriver {
                 if slot.retired.iter().any(|id| id == foreground_id) {
                     Err(guard)
                 } else {
-                    FOREGROUND_HELD.store(true, Ordering::Release);
                     if let Some(user_pid) = user_pid.filter(|_| !crate::policy::attended()) {
                         slot.return_focus =
                             Some(ReturnFocus { foreground_id: foreground_id.to_string(), user_pid, target_pid: None });
@@ -1078,9 +723,6 @@ impl SurfaceDriver for MacOsDriver {
     fn leave_foreground(&self, foreground_id: &str) {
         let (owned, return_focus) = self.foreground.lock().map_or((None, None), |mut slot| {
             let owned = slot.retire(foreground_id);
-            if slot.active.is_none() {
-                FOREGROUND_HELD.store(false, Ordering::Release);
-            }
             let ret = slot.return_focus.take_if(|r| r.foreground_id == foreground_id);
             (owned, ret)
         });
@@ -1122,7 +764,7 @@ impl SurfaceDriver for MacOsDriver {
     }
 
     fn on_app_unleased(&self, pid: u32) {
-        // Lock order: `pid_state` -> `retained_snapshots` (matches `observe_surface_tree`).
+        // Lock order: `pid_state` -> `retained_snapshots` (matches `observe_tree`).
         let attrs = if let Ok(mut state) = self.pid_state.lock() {
             let attrs = state.on_app_unleased(pid);
             if let Ok(mut snaps) = self.retained_snapshots.lock() {
@@ -1338,43 +980,5 @@ mod tests {
             },
         ];
         assert_eq!(representative_window_title(&wins, 400).as_deref(), Some("Floating Inspector"));
-    }
-
-    #[test]
-    fn known_bundle_path_cache_records_case_insensitively_bounds_size_and_checks_disk() {
-        use std::collections::HashMap;
-
-        use super::{MAX_KNOWN_BUNDLE_PATHS, lookup_known_bundle_path, record_known_bundle_paths};
-        use crate::protocol::AppInfo;
-
-        let existing = std::env::temp_dir().to_string_lossy().into_owned();
-        let make_app = |app_id: &str, bundle_path: Option<String>| AppInfo {
-            app_id: app_id.into(),
-            name: "App".into(),
-            pid: 1,
-            bundle_path,
-            code_identity: None,
-            active: false,
-            hidden: false,
-        };
-
-        let mut cache = HashMap::new();
-        record_known_bundle_paths(
-            &mut cache,
-            &[
-                make_app("com.Example.Unpacked", Some(existing.clone())),
-                make_app("com.example.missing", Some("/nonexistent/computah-missing.app".into())),
-                make_app("com.example.nobundle", None),
-            ],
-        );
-        assert_eq!(lookup_known_bundle_path(&cache, "COM.EXAMPLE.UNPACKED").as_deref(), Some(existing.as_str()));
-        assert_eq!(lookup_known_bundle_path(&cache, "com.example.missing"), None);
-        assert_eq!(lookup_known_bundle_path(&cache, "com.example.nobundle"), None);
-        assert_eq!(lookup_known_bundle_path(&cache, "com.example.unknown"), None);
-
-        let overflow: Vec<AppInfo> =
-            (0..300).map(|i| make_app(&format!("com.example.app{i}"), Some(existing.clone()))).collect();
-        record_known_bundle_paths(&mut cache, &overflow);
-        assert!(cache.len() <= MAX_KNOWN_BUNDLE_PATHS);
     }
 }

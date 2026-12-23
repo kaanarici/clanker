@@ -89,15 +89,6 @@ pub struct LeaseStart {
     pub released_foreground: Option<ForegroundLock>,
 }
 
-/// Summary returned when revoking leases after a permission fingerprint change.
-#[derive(Debug, Clone, Default)]
-pub struct RevokeOutcome {
-    pub revoked_leases: Vec<String>,
-    pub evicted_snapshots: Vec<String>,
-    pub unleased_pids: Vec<u32>,
-    pub released_foreground: Option<ForegroundLock>,
-}
-
 /// Pinned snapshot state cached per lease for deterministic `act` validation and diffing.
 #[derive(Debug, Clone)]
 pub struct SnapshotRecord {
@@ -349,20 +340,6 @@ impl LeaseManager {
         self.leases.values().any(|lease| lease.app.pid == pid)
     }
 
-    /// Touch keepalive timestamp after validating fencing parameters.
-    pub fn keepalive(
-        &mut self,
-        lease_id: &str,
-        expected_generation: Option<u64>,
-        expected_fingerprint: Option<&str>,
-    ) -> Result<u64, LeaseViolation> {
-        let generation = self.validate_lease(lease_id, expected_generation, expected_fingerprint)?.generation;
-        if let Some(lease) = self.leases.get_mut(lease_id) {
-            lease.last_keepalive_ms = now_epoch_ms();
-        }
-        Ok(generation)
-    }
-
     /// Revoke a single lease. When `user_initiated` is true, remembers the stop until next turn.
     pub fn stop_lease(&mut self, lease_id: &str, user_initiated: bool) -> StopOutcome {
         self.stop_generation = self.stop_generation.saturating_add(1);
@@ -388,54 +365,6 @@ impl LeaseManager {
             unleased_pid: None,
             released_foreground: None,
         }
-    }
-
-    /// Fence stale leases in the addressed session, or across all sessions for an unscoped update.
-    pub fn revoke_mismatched_permissions(&mut self, session_id: Option<&str>, new_fingerprint: &str) -> RevokeOutcome {
-        let stale: Vec<String> = self
-            .leases
-            .values()
-            .filter(|l| session_id.is_none_or(|id| l.session_id == id) && l.permission_fingerprint != new_fingerprint)
-            .map(|l| l.lease_id.clone())
-            .collect();
-        if !stale.is_empty() {
-            self.stop_generation = self.stop_generation.saturating_add(1);
-        }
-        let mut outcome = RevokeOutcome::default();
-        let mut candidate_pids = HashSet::new();
-        for id in &stale {
-            let (removed, evicted_snaps, fg) = self.remove_lease_internal(id);
-            if let Some(lease) = removed {
-                candidate_pids.insert(lease.app.pid);
-                outcome.revoked_leases.push(lease.lease_id);
-            }
-            outcome.evicted_snapshots.extend(evicted_snaps);
-            if fg.is_some() {
-                outcome.released_foreground = fg;
-            }
-        }
-        for pid in candidate_pids {
-            if !self.leases.values().any(|l| l.app.pid == pid) {
-                outcome.unleased_pids.push(pid);
-            }
-        }
-        outcome
-    }
-
-    /// True when the user stopped automated control of `app_id` in `session_id` during this turn.
-    #[must_use]
-    pub fn is_user_stopped(&self, session_id: &str, app_id: &str) -> bool {
-        self.user_stopped.contains(&(session_id.to_string(), app_id.to_ascii_lowercase()))
-    }
-
-    /// Clear user-stop flags for a session when the user initiates a new turn.
-    pub fn reset_user_stop_for_session(&mut self, session_id: &str) {
-        self.user_stopped.retain(|(sess, _)| sess != session_id);
-    }
-
-    /// Clear user-stop flags for every session (used on explicit permission re-grant).
-    pub fn reset_all_user_stops(&mut self) {
-        self.user_stopped.clear();
     }
 
     /// Reserve or renew exclusive control. Call activate_foreground only after native activation succeeds.
