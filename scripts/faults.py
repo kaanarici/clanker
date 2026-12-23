@@ -50,6 +50,8 @@ FAULTS = [
     ("a helper types where the person does", CORE + "LiveCompanionController+Actions.swift", ": windows.first { $0.windowID == window?.windowID }", ": focusedWindow(in: windows)", "LiveBehaviorTests/testAHelperSees"),
     ("silence is paid for", CORE + "TranscriptionAndDeixis.swift", "            if quietMS >= quietAfterMS {\n", "            if quietMS < 0 {\n", "LiveBehaviorTests/testEverythingThatCosts"),
     ("a follow-up has nowhere to go", UI + "ComposerDockView.swift", "if hasKeyboard || isEditingPrompt &&", "if isEditingPrompt &&", "ComposerKeyboardTests/testAFollowUp"),
+    ("the keyboard comes back to no field", UI + "ComposerDockView.swift", "guard note.object as? NSWindow === host.window, isOpen", "guard false, isOpen", "ComposerKeyboardTests/testTypingWorksAgain"),
+    ("the driver's pipe closes under its reader", CORE + "ComputahBridge.swift", "        if let proc, proc.isRunning { proc.terminate() }", "        try? (proc?.standardOutput as? Pipe)?.fileHandleForReading.close()\n        if let proc, proc.isRunning { proc.terminate() }", "DriverConnectionTests"),
     ("scrolling a page folds the composer", UI + "ComposerPanel.swift", ".contains(location), flight.catches(at) else", ".contains(location) else", "ComposerKeyboardTests/testOnlyTheComposer"),
     ("Esc dead until relaunch", UI + "PhysicalInputMonitor.swift", "        permissionWatch = controller.$permissions.sink { [weak self] _ in MainActor.assumeIsolated { self?.watchOtherApps() } }\n", "", "ComposerKeyboardTests/testEscWorks"),
     ("Return sends unasked", CORE + "LiveCompanionController+Actions.swift", "LiveSessionCoordinator.returnSends(from: field.name), ", "false, ", "LiveBehaviorTests/testReturnThatWouldSend"),
@@ -112,8 +114,9 @@ def failing(filters):
     wanted = [f"--filter={f.replace('/', '/.*')}" for f in filters.split(",")]
     out = sh("swift", "test", "--skip-build", *wanted)
     text = out.stdout + out.stderr
-    ran = re.findall(r"Test Case '-\[\S+ (\w+)\]' (passed|failed)", text)
-    return ran, [t for t, how in ran if how == "failed"]
+    # A test that started and never passed failed, or took the whole process down with it.
+    ran, passed = (re.findall(rf"Test Case '-\[\S+ (\w+)\]' {how}", text) for how in ("started", "passed"))
+    return ran, [t for t in ran if t not in passed]
 
 
 def main():

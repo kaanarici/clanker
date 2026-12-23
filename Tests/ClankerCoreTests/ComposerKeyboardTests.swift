@@ -44,6 +44,24 @@ final class ComposerKeyboardTests: XCTestCase {
         }
     }
 
+    /// Another app cuts in, while Clanker opens or later, and gives the keyboard back.
+    func testTypingWorksAgainWhenTheKeyboardComesBack() throws {
+        let c = LiveCompanionController(deltaIntervalMS: 0), (composer, panel) = try open(c, keyboard: true)
+        NotificationCenter.default.post(name: ComposerDockView.focusRequest, object: nil)
+        run { panel.firstResponder is NSTextView }
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: panel)
+        run(upTo: 2) { !(panel.firstResponder is NSTextView) }
+        XCTAssertFalse(panel.firstResponder is NSTextView)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: NSWindow())
+        run(upTo: 0.5) { false }
+        XCTAssertFalse(panel.firstResponder is NSTextView, "another window has the keyboard")
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: panel)
+        run { panel.firstResponder is NSTextView }
+        XCTAssertTrue(panel.firstResponder is NSTextView, "the next words had nowhere to go")
+        composer.hide()
+        run { !panel.isVisible }
+    }
+
     func testAnUnsentRequestNeverOverwritesANewDraft() throws {
         let c = LiveCompanionController(deltaIntervalMS: 0), (composer, panel) = try open(c, keyboard: false)
         c.promptText = "The next thing"

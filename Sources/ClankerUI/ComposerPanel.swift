@@ -165,6 +165,7 @@ public final class ComposerPanelController: NSObject {
     private var swipeMonitors: [Any] = []
     private var shortcut: GlobalShortcut?
     private var onboarding: OnboardingWindowController?
+    private var activeObserver: NSObjectProtocol?
     private var onboardingObserver: NSObjectProtocol?
     private var apiKeyObserver: NSObjectProtocol?
     private var keyWindow: KeyWindowController?
@@ -256,6 +257,15 @@ public final class ComposerPanelController: NSObject {
         }
         // Without a field there is nothing being typed in, however much the keyboard is ours.
         if panel.hasKeyboard, panel.firstResponder is NSTextView { hide() } else { focusField() }
+    }
+
+    /// With Clanker in front, typing goes to the open composer unless another of its windows has the keyboard.
+    /// AppKit leaves a panel like this one out when it hands the keyboard to an app.
+    private func takeKeyboardInFront() {
+        DispatchQueue.main.async { [weak self] in   // once AppKit has given it to a window of its own choice
+            guard let self, isOpen, NSApp.isActive, NSApp.keyWindow == nil else { return }
+            panel?.makeKey()
+        }
     }
 
     private func focusField() {
@@ -370,9 +380,7 @@ public final class ComposerPanelController: NSObject {
         let view = ComposerDockView(
             controller: controller,
             flight: flight,
-            onRequestFocus: { [weak p] wantsFocus in
-                if wantsFocus { p?.makeKey() }
-            },
+            onRequestFocus: { [weak p] in p?.makeKey() },
             onOpenPracticeStudio: { [weak self] in self?.onOpenPracticeStudio?() },
             onHide: { [weak self] in self?.hide() },
             onClose: { [weak self] in self?.close() }
@@ -390,6 +398,9 @@ public final class ComposerPanelController: NSObject {
         installSwipeMonitors()
         // The call shortcut flies the composer out of (or back into) the Dock from anywhere.
         shortcut = GlobalShortcut { [weak self] in self?.shortcutPressed() }
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.takeKeyboardInFront() } }
         onboardingObserver = NotificationCenter.default.addObserver(
             forName: OnboardingWindowController.openRequest, object: nil, queue: .main
         ) { [weak self] _ in MainActor.assumeIsolated { self?.showOnboarding() } }
@@ -434,6 +445,7 @@ public final class ComposerPanelController: NSObject {
         }
         isOpen = true
         panel.allowKeyFocus = true
+        takeKeyboardInFront()
         if !leaving { animate(to: 1) }
     }
 

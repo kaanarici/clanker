@@ -37,7 +37,7 @@ public struct ComposerDockView: View {
     @ObservedObject private var flight: ComposerFlight
     @Environment(\.renderingSnapshotPNG) private var renderingSnapshotPNG
     public var isStaticSnapshot: Bool
-    public var onRequestFocus: ((Bool) -> Void)?
+    public var onRequestFocus: (() -> Void)?
     public var onOpenPracticeStudio: (() -> Void)?
     public var onHide: (() -> Void)?
     private let onClose: (() -> Void)?
@@ -64,7 +64,7 @@ public struct ComposerDockView: View {
         initialEditing: Bool = false,
         isStaticSnapshot: Bool = false,
         flight: ComposerFlight = ComposerFlight(),
-        onRequestFocus: ((Bool) -> Void)? = nil,
+        onRequestFocus: (() -> Void)? = nil,
         onOpenPracticeStudio: (() -> Void)? = nil,
         onHide: (() -> Void)? = nil,
         onClose: (() -> Void)? = nil
@@ -256,7 +256,7 @@ public struct ComposerDockView: View {
         .animation(controller.effectiveReduceMotion ? nil : .easeOut(duration: 0.15), value: shownIssue)
         .onChange(of: showSettingsPopover) { _, open in
             modeWhileSettings = open ? mode : nil
-            if open { onRequestFocus?(true) }
+            if open { onRequestFocus?() }
         }
         .environment(\.liveStaticRender, isStaticSnapshot)
         .animation(motion, value: mode)
@@ -282,7 +282,7 @@ public struct ComposerDockView: View {
     private func expand() {
         controller.isCompactVoiceMode = false
         isEditingPrompt = true
-        onRequestFocus?(true)
+        onRequestFocus?()
         fieldFocused = true
     }
 
@@ -490,7 +490,7 @@ public struct ComposerDockView: View {
         let gen = editorGen
         let selection = HostWindow.barField(in: host.window)?.selectedRange()
         editorMounted = true
-        onRequestFocus?(true)
+        onRequestFocus?()
         if still || pasted { showsBarWords = false }
         if still {
             editing = true
@@ -666,8 +666,8 @@ public struct ComposerDockView: View {
                     // Clicking into Settings moves focus to the popover; that must not fold the composer.
                     // Nor may the expanded editor taking the keyboard: the composer is still being edited.
                     if !focused && (showSettingsPopover || editorMounted) { return }
+                    // The field follows the keyboard and never takes it: by now they may be typing in another app.
                     isEditingPrompt = focused
-                    onRequestFocus?(focused)
                 }
                 .onSubmit {
                     controller.submitOrSteerPrompt()
@@ -677,6 +677,11 @@ public struct ComposerDockView: View {
                 .onExitCommand {
                     fieldFocused = false
                     NSWorkspace.shared.frontmostApplication.map { if $0 != .current { $0.activate() } }
+                }
+                // The keyboard is back, as when another app cut in for a moment: the words go in the field again.
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+                    guard note.object as? NSWindow === host.window, isOpen, !editorMounted, !showSettingsPopover else { return }
+                    fieldFocused = true
                 }
                 // Clicking into another app takes the keyboard away; the ring goes with it.
                 .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in

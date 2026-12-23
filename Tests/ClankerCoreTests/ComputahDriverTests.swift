@@ -1279,3 +1279,18 @@ final class ComputahDriverTests: XCTestCase {
         await client.shutdown()
     }
 }
+
+/// The real pipe to a real process.
+final class DriverConnectionTests: XCTestCase {
+    /// Closing the connection while the driver is still talking, as at launch without a key, once ended the app.
+    func testClosingAConnectionThatIsStillTalkingIsSafe() throws {
+        for _ in 0..<40 {
+            let transport = ComputahStdioProcessTransport(binaryURL: URL(fileURLWithPath: "/usr/bin/yes")), heard = expectation(description: "heard")
+            heard.assertForOverFulfill = false
+            try transport.start(onLine: { _ in heard.fulfill() }, onClosed: { _ in XCTFail("closed on purpose") })
+            wait(for: [heard], timeout: 5)
+            transport.terminate()
+        }
+        Thread.sleep(forTimeInterval: 0.2)
+    }
+}

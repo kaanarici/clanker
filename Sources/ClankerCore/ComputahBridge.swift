@@ -245,7 +245,6 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
     public let binaryURL: URL
     private var process: Process?
     private var stdinPipe: Pipe?
-    private var stdoutPipe: Pipe?
     private var generation: UInt64 = 0
 
     public init(binaryURL: URL) { self.binaryURL = binaryURL }
@@ -277,17 +276,16 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
         proc.standardError = FileHandle.nullDevice
         try proc.run()
 
-        let (prevIn, prevOut, myGen) = lock.withLock { () -> (Pipe?, Pipe?, UInt64) in
-            let oldIn = stdinPipe, oldOut = stdoutPipe
+        let (prevIn, myGen) = lock.withLock { () -> (Pipe?, UInt64) in
+            let oldIn = stdinPipe
             generation += 1
             process = proc
             stdinPipe = inPipe
-            stdoutPipe = outPipe
-            return (oldIn, oldOut, generation)
+            return (oldIn, generation)
         }
         try? prevIn?.fileHandleForWriting.close()
-        try? prevOut?.fileHandleForReading.close()
 
+        // Only the reader closes its end, once the driver is gone: closed under it, `availableData` ends the app.
         let readHandle = outPipe.fileHandleForReading
         let thread = Thread { [weak self] in
             var buffer = Data()
@@ -323,14 +321,13 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
     }
 
     public func terminate() {
-        let (proc, inPipe, outPipe) = lock.withLock { () -> (Process?, Pipe?, Pipe?) in
-            let state = (process, stdinPipe, stdoutPipe)
+        let (proc, inPipe) = lock.withLock { () -> (Process?, Pipe?) in
+            let state = (process, stdinPipe)
             generation += 1
-            process = nil; stdinPipe = nil; stdoutPipe = nil
+            process = nil; stdinPipe = nil
             return state
         }
         try? inPipe?.fileHandleForWriting.close()
-        try? outPipe?.fileHandleForReading.close()
         if let proc, proc.isRunning { proc.terminate() }
     }
 }
