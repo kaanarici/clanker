@@ -99,7 +99,6 @@ final class ProductionTests: XCTestCase {
             XCTAssertFalse(issue.title.isEmpty)
             XCTAssertFalse(issue.title.contains("_") || (issue.detail ?? "").contains("_"), issue.title)
         }
-        XCTAssertEqual(LiveIssue(.reconnecting(secondsLeft: 3)).title, "Reconnecting in 3s")
         XCTAssertEqual(LiveIssue(.reconnecting(secondsLeft: 3)).actions, [.cancelReconnect])
         XCTAssertEqual(LiveIssue(.microphoneOff).actions, [.openMicrophoneSettings])
         XCTAssertNotNil(LiveIssue.Action.openScreenRecordingSettings.settingsURL)

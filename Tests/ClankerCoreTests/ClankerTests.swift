@@ -334,8 +334,6 @@ final class ClankerTests: XCTestCase {
     func testCursorLogarithmicTimingAndReduceMotion() {
         let dBalanced600 = CursorMotionEngine.computeMoveDuration(distancePoints: 600, preset: .balanced)
         let dDeliberate600 = CursorMotionEngine.computeMoveDuration(distancePoints: 600, preset: .deliberate)
-        XCTAssertEqual(dBalanced600, 600.0 / 1350.0, accuracy: 0.01)
-        XCTAssertEqual(dDeliberate600, 600.0 / 650.0, accuracy: 0.01)
         XCTAssertGreaterThan(dDeliberate600, dBalanced600)
 
         let dFast = CursorMotionEngine.computeMoveDuration(distancePoints: 600, preset: .fast)

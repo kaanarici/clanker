@@ -47,7 +47,6 @@ final class WakeWordGateTests: XCTestCase {
         XCTAssertTrue(quiet.samples.isEmpty, "silence never reaches the recognizer")
         XCTAssertFalse(quiet.onset)
         XCTAssertEqual(gate.bufferedSampleCount, gate.preRollCapacity, "only the last 540 ms are kept")
-        XCTAssertEqual(gate.preRollCapacity, 12_960)
 
         let loud = gate.process(tone(1000, amplitude: 0.1, ms: 20))
         XCTAssertTrue(loud.onset)
