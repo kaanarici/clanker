@@ -54,7 +54,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
 
     private static let scriptInstruction = "Use act for all ordinary input. Every call costs the user a second, so write every line you can already aim from the current screenshot: "
         + "filling each field of a visible form and pressing its button, clicking several visible targets, a shortcut and the text that follows it. "
-        + "End the script where the next target depends on what the screen will show (a page load, a menu, a dialog). Keys and type go only to a window you have clicked in this task, so begin with a click or fill there, in the same script. For an address bar: click it, then type, then key return. "
+        + "End the script where the next target depends on what the screen will show (a page load, a menu, a dialog). Keys and type go only to a window you have clicked in this task, so begin with a click or fill there, in the same script. For an address bar: click it, then type, then key return. This is a Mac: cmd+left and cmd+right go to the start and end of a line, cmd+up and cmd+down to the start and end of the text; home and end only scroll. "
         + "Use the click, type, key and drag tools only for an action that needs review, or a click with focus=true."
 
     /// Several predictable actions go in one reply; only the last result carries a screenshot.
@@ -440,7 +440,10 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
 
     private func openConnection() async throws {
         let (url, headers) = try validateConnectionPreconditions()
+        let started = LiveClock.monotonicNanoseconds()
         try await transport.connect(url: url, headers: headers)
+        let took = LiveClock.elapsedMilliseconds(since: started)
+        if took > 1_500 { LiveCompanionController.log(String(format: "slow connection: opened in %.0fms", took)) }
         try Task.checkCancellation()
         lock.withLock {
             isConnected = true

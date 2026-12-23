@@ -69,6 +69,7 @@ FAULTS = [
     ("a dropdown is opened, not chosen from", CORE + "ComputahNDJSONWire.swift", '["action": "choose_option"', '["action": "click"', "LiveBehaviorTests/testADropdown"),
     ("answering a question loses the document", CORE + "LiveCompanionController+Observation.swift", "{ kt = windowBefore }", "{}", "LiveBehaviorTests/testAfterAnswering"),
     ("the browser's first guess is believed", CORE + "ControlUnderPoint.swift", "guard seen?.answersLate == true", "guard false", "LiveBehaviorTests/testASendButton"),
+    ("a stuck capture holds the task", CORE + "MediaPipelines.swift", "            answer.give(.failure(NSError(", "            _ = answer; _ = (Result<T, Error>.failure(NSError(", "CaptureAndWindowCacheTests/testAStuckCapture"),
     ("a lost request waits forever", CORE + "LiveCompanionController+Recovery.swift", "            self.handleLostReply()\n", "", "LiveBehaviorTests/testARequestNobody"),
     ("low voices unheard", CORE + "MediaPipelines.swift", "_minOnsetMS) * 0.4)", "_minOnsetMS) * 4)", "VoiceEndpointAndMigrationTests"),
 ]

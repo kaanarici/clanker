@@ -649,27 +649,30 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         return (snap.jpegData, snap.width, snap.height, snap.boundsCG)
     }
 
-    /// Runs an async ScreenCaptureKit call with a hard deadline so a stalled WindowServer never
-    /// hangs a step for minutes.
-    private static func withCaptureTimeout<T: Sendable>(
+    /// Runs an async ScreenCaptureKit call with a hard deadline. macOS can leave one unanswered for half a minute and
+    /// ignores cancellation, so the caller moves on without it; `late` gets the result if it ever comes.
+    static func withCaptureTimeout<T: Sendable>(
         seconds: Double = 4.0,
         label: String,
+        late: @escaping @Sendable (T) -> Void = { _ in },
         _ work: @escaping @Sendable () async throws -> T
     ) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await work() }
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(max(0.25, seconds) * 1_000_000_000))
-                throw NSError(domain: "ScreenCapturePipeline", code: 5,
-                              userInfo: [NSLocalizedDescriptionKey: "\(label) timed out after \(seconds)s"])
-            }
-            defer { group.cancelAll() }
-            guard let first = try await group.next() else {
-                throw NSError(domain: "ScreenCapturePipeline", code: 5,
-                              userInfo: [NSLocalizedDescriptionKey: "\(label) cancelled"])
-            }
-            return first
+        let started = LiveClock.monotonicNanoseconds()
+        let answer = CaptureAnswer<T>()
+        let timer = Task {
+            try await Task.sleep(nanoseconds: UInt64(max(0.05, seconds) * 1_000_000_000))
+            answer.give(.failure(NSError(domain: "ScreenCapturePipeline", code: 5,
+                                         userInfo: [NSLocalizedDescriptionKey: "\(label) timed out after \(seconds)s"])))
         }
+        Task {
+            let result: Result<T, Error>
+            do { result = .success(try await work()) } catch { result = .failure(error) }
+            timer.cancel()
+            let took = LiveClock.elapsedMilliseconds(since: started)
+            if took > 1_000 { LiveCompanionController.log(String(format: "slow capture: %@ took %.0fms", label, took)) }
+            if !answer.give(result), case .success(let value) = result { late(value) }
+        }
+        return try await withCheckedThrowingContinuation { answer.wait($0) }
     }
 
     /// Captures a full `DisplaySnapshot` (JPEG, `CGImage`, 32×18 and 16×16 luma grids, host timestamp)
@@ -705,7 +708,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
 
         // Start (or switch) a warm SCStream for this display using application-level exclusion whenever possible.
         let isRestricted = restricted
-        let content = try await Self.withCaptureTimeout(seconds: 4.0, label: "SCShareableContent") {
+        let content = try await Self.withCaptureTimeout(seconds: 2.0, label: "SCShareableContent") {
             try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: isRestricted)
         }
         guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
@@ -714,7 +717,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         let filter: SCContentFilter
         var sharedWindowIDs = Set<CGWindowID>()
         var group = CGRect.null
-        var usesAppLevelExclusion = false
+        let usesAppLevelExclusion: Bool
         let effectiveKeptOwn = keepingOwnWindows.subtracting(excludedIDs)
 
         if restricted {
@@ -735,6 +738,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
             sharedWindowIDs = Set(included.map(\.windowID))
             filter = SCContentFilter(display: display, including: included)
             filter.includeMenuBar = false
+            usesAppLevelExclusion = false
         } else {
             let foreignExcluded = content.windows.filter {
                 excludedIDs.contains($0.windowID) && $0.owningApplication?.processID != ownPID
@@ -752,6 +756,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
                         || ($0.owningApplication?.processID == ownPID && !keepingOwnWindows.contains($0.windowID))
                 }
                 filter = SCContentFilter(display: display, excludingWindows: excluded)
+                usesAppLevelExclusion = false
             }
         }
         let bounds = display.frame
@@ -759,18 +764,20 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         let outW = max(64, Int(bounds.width * scale) & ~1)
         let outH = max(64, Int(bounds.height * scale) & ~1)
 
-        if !restricted, let started = try? await WarmDisplayStream.start(
-            displayID: display.displayID,
-            boundsCG: bounds,
-            width: outW,
-            height: outH,
-            maxSide: maxSide,
-            excludedIDs: excludedIDs,
-            keepingOwnWindows: keepingOwnWindows,
-            effectiveKeptOwn: effectiveKeptOwn,
-            usesAppLevelExclusion: usesAppLevelExclusion,
-            filter: filter
-        ) {
+        if !restricted, let started = try? await Self.withCaptureTimeout(seconds: 2.0, label: "SCStream", late: { $0.stopDetached() }, {
+            try await WarmDisplayStream.start(
+                displayID: display.displayID,
+                boundsCG: bounds,
+                width: outW,
+                height: outH,
+                maxSide: maxSide,
+                excludedIDs: excludedIDs,
+                keepingOwnWindows: keepingOwnWindows,
+                effectiveKeptOwn: effectiveKeptOwn,
+                usesAppLevelExclusion: usesAppLevelExclusion,
+                filter: filter
+            )
+        }) {
             let old = stateLock.withLock { () -> WarmDisplayStream? in
                 let prev = warmStream
                 warmStream = started
@@ -1986,5 +1993,31 @@ private extension NSLock {
         lock()
         defer { unlock() }
         return body()
+    }
+}
+
+/// The first answer wins: the work's own, or the deadline's.
+private final class CaptureAnswer<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: Result<T, Error>?
+    private var waiting: CheckedContinuation<T, Error>?
+
+    @discardableResult
+    func give(_ answer: Result<T, Error>) -> Bool {
+        lock.lock()
+        guard result == nil else { lock.unlock(); return false }
+        result = answer
+        let waiting = waiting
+        lock.unlock()
+        waiting?.resume(with: answer)
+        return true
+    }
+
+    func wait(_ continuation: CheckedContinuation<T, Error>) {
+        lock.lock()
+        let result = result
+        if result == nil { waiting = continuation }
+        lock.unlock()
+        if let result { continuation.resume(with: result) }
     }
 }
