@@ -1,19 +1,20 @@
 import AppKit
 import ClankerCore
+import ClankerUI
 import SwiftUI
 
 /// The composer's own window, clear as it is in use and under the desktop picture, taken through opening,
 /// the mic and the Dock. Says where a click would land and whether the orb is drawn and moving.
 @MainActor
-public enum PillCheck {
+enum PillCheck {
     /// The real controller, opened from the Dock and spoken to, with sound levels arriving as they do in use.
-    public static func run(in dir: URL) async throws -> [URL] {
+    static func run(in dir: URL) async throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         DockIcon.folder = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Resources/DockStates")
         let screen = NSScreen.screens[0].frame
-        ComposerPanelController.rehearsal = (LiveDesignShots.hiddenLevel, CGRect(x: screen.midX + 640.13, y: 5, width: 84.48, height: 100.48), .zero)
+        ComposerPanelController.rehearsal = (AppDisplay.hiddenLevel, CGRect(x: screen.midX + 640.13, y: 5, width: 84.48, height: 100.48), .zero)
         let c = LiveCompanionController(deltaIntervalMS: 0), composer = ComposerPanelController(controller: c)
-        var urls: [URL] = [], talking = false
+        var talking = false
         let meter = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
             MainActor.assumeIsolated {
                 guard c.voiceState == .listening else { return }
@@ -23,12 +24,8 @@ public enum PillCheck {
         defer { meter.invalidate() }
         func shot(_ name: String) throws {
             guard let panel = composer.panel else { return }
-            let url = dir.appendingPathComponent("\(name).png"), p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            p.arguments = ["-x", "-o", "-l\(panel.windowNumber)", url.path]
-            try p.run(); p.waitUntilExit()
+            try Shots.screencapture(panel, to: dir.appendingPathComponent("\(name).png")).waitUntilExit()
             print(name, "visible", panel.isVisible, "progress", composer.flight.progress, "orbVisible", CursorHome.shared.orbVisible, "home", CursorHome.shared.isHome, "voice", c.voiceState)
-            urls.append(url)
         }
         func wait(_ ms: Int) async throws { try await Task.sleep(for: .milliseconds(ms)) }
         func voice(_ on: Bool) { talking = false; c.voiceState = on ? .listening : .off; c.isCompactVoiceMode = on }
@@ -66,7 +63,6 @@ public enum PillCheck {
         OrbRenderer.broken = true
         voice(true); try await wait(3500); try shot("7_drawing_broken")
         OrbRenderer.broken = false; try await wait(3500); try shot("8_drawing_back")
-        return urls
     }
 
     /// Walks the pointer over the window: # where it would take a click, . where the click goes through.
@@ -81,13 +77,5 @@ public enum PillCheck {
                 return panel.ignoresMouseEvents ? "." : "#"
             }.joined()
         }.joined(separator: "\n")
-    }
-
-    /// Whether the window server would give the composer a click at a point, or nil without a window server.
-    static func serverGives(_ panel: NSWindow, clickAt point: CGPoint) -> Bool? {
-        let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-        let ids = all.compactMap { $0[kCGWindowNumber as String] as? Int }
-        guard let at = ids.firstIndex(of: panel.windowNumber) else { return nil }
-        return NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: at > 0 ? ids[at - 1] : 0) == panel.windowNumber
     }
 }

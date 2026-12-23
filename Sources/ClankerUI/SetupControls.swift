@@ -72,11 +72,16 @@ extension ButtonStyle where Self == SetupButtonStyle {
 }
 
 /// A group of rows. `raised` is the solid version that floats on onboarding's sky.
-struct SetupGroup<Content: View>: View {
+package struct SetupGroup<Content: View>: View {
     var raised = false
-    @ViewBuilder let content: Content
+    let content: Content
 
-    var body: some View {
+    package init(raised: Bool = false, @ViewBuilder content: () -> Content) {
+        self.raised = raised
+        self.content = content()
+    }
+
+    package var body: some View {
         let shape = RoundedRectangle(cornerRadius: raised ? 18 : 14, style: .continuous)
         VStack(spacing: 0) {
             // A hairline between rows, never above the first.
@@ -159,7 +164,7 @@ struct SetupSheet<Content: View, Actions: View>: View {
 
 /// A small window with only a close button that is always exactly as tall as what's in it.
 @MainActor
-enum SetupWindow {
+package enum SetupWindow {
     static func make(_ title: String, _ root: some View) -> NSWindow {
         let host = NSHostingController(rootView: root)
         host.sizingOptions = .preferredContentSize
@@ -178,10 +183,10 @@ enum SetupWindow {
     }
 
     /// `hidden` (design shots and tests) keeps the window under the desktop picture and never takes focus.
-    static func present(_ window: NSWindow, hidden: Bool) {
+    package static func present(_ window: NSWindow, hidden: Bool) {
         AppDisplay.place(window, fromTop: 110)
         if hidden {
-            window.level = LiveDesignShots.hiddenLevel
+            window.level = AppDisplay.hiddenLevel
             window.orderFrontRegardless()
         } else {
             window.makeKeyAndOrderFront(nil)

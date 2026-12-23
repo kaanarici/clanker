@@ -71,8 +71,6 @@ enum ConfirmPill {
     struct StripLayout {
         let rect: CGRect; let title: String; let titleRect: CGRect
         let tabKey: CGRect; let allowLabel: CGRect; let escKey: CGRect; let cancelLabel: CGRect
-        /// Size of the (possibly wrapped) action text.
-        var detailSize: CGSize { titleRect.size }
         func offsetBy(dx: CGFloat, dy: CGFloat) -> StripLayout {
             StripLayout(rect: rect.offsetBy(dx: dx, dy: dy), title: title, titleRect: titleRect.offsetBy(dx: dx, dy: dy),
                         tabKey: tabKey.offsetBy(dx: dx, dy: dy), allowLabel: allowLabel.offsetBy(dx: dx, dy: dy),

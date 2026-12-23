@@ -61,7 +61,7 @@ final class OrbPulse: @unchecked Sendable {
     var age: Double { lock.withLock { CACurrentMediaTime() - last } }
 }
 
-final class OrbRenderer: NSObject, MTKViewDelegate {
+package final class OrbRenderer: NSObject, MTKViewDelegate {
     static let shared: (MTLDevice, MTLRenderPipelineState)? = {
         guard let device = MTLCreateSystemDefaultDevice(),
               let library = try? device.makeLibrary(source: shaderSource, options: nil) else { return nil }
@@ -114,12 +114,12 @@ final class OrbRenderer: NSObject, MTKViewDelegate {
 
     func resetClock() { lastTime = CACurrentMediaTime() }
 
-    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+    package func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     /// Checks stop every orb from drawing, as a graphics fault would.
-    nonisolated(unsafe) static var broken = false
+    package nonisolated(unsafe) static var broken = false
 
-    func draw(in view: MTKView) {
+    package func draw(in view: MTKView) {
         if Self.broken { return }
         if let window = view.window, !window.isVisible { return }
         let now = CACurrentMediaTime()

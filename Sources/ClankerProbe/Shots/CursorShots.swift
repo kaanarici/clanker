@@ -1,11 +1,11 @@
 import AppKit
 import ClankerCore
+import ClankerUI
 import SwiftUI
 
 @MainActor
-extension LiveDesignShots {
-    static func generateCursorShots(in dir: URL) async throws -> [URL] {
-        var urls: [URL] = []
+extension Shots {
+    static func cursor(in dir: URL) throws {
         // A real 900 pt flight at actual size, sampled through it: it speeds up, stretches with a
         // short trail at its fastest, then settles onto the target.
         do {
@@ -13,7 +13,7 @@ extension LiveDesignShots {
             let strip = VStack(spacing: 0) {
                 ForEach(fractions, id: \.self) { f in
                     ZStack(alignment: .topLeading) {
-                        wallpaper
+                        night
                         Canvas { ctx, _ in
                             let st = cursorFlightState(at: f, place: nil)
                             AgentCursorRenderer.draw(in: &ctx, at: CGPoint(x: st.positionCG.x + 60, y: 30), state: st, time: 0)
@@ -23,9 +23,7 @@ extension LiveDesignShots {
                     .frame(width: 1040, height: 70).clipped()
                 }
             }
-            let url = dir.appendingPathComponent("cursor_motion.png")
-            try LiveSnapshotRenderer.renderPNG(strip, size: CGSize(width: 1040, height: 420), to: url)
-            urls.append(url)
+            try draw(strip, "cursor_motion", CGSize(width: 1040, height: 420), in: dir)
         }
         // Cursor filmstrips from the real engine at real size: consecutive actions, a cross-display
         // hop, scrolling, typing, and the end of a task.
@@ -45,11 +43,11 @@ extension LiveDesignShots {
                 }
                 return out
             }
-            func strip(_ name: String, _ frames: [Frame], size: CGSize, orb: CGPoint? = nil, screens: [CGRect] = []) async throws {
+            func strip(_ name: String, _ frames: [Frame], size: CGSize, orb: CGPoint? = nil, screens: [CGRect] = []) throws {
                 let row = VStack(spacing: 0) {
                     ForEach(Array(frames.enumerated()), id: \.offset) { _, f in
                         ZStack(alignment: .topLeading) {
-                            wallpaper
+                            night
                             Canvas { ctx, _ in
                                 for r in screens { ctx.stroke(Path(roundedRect: r, cornerRadius: 6), with: .color(.white.opacity(0.35)), style: StrokeStyle(lineWidth: 1, dash: [4, 4])) }
                                 if let orb {
@@ -67,9 +65,7 @@ extension LiveDesignShots {
                         .frame(width: size.width, height: size.height).clipped()
                     }
                 }
-                let url = dir.appendingPathComponent("cursor_\(name).png")
-                try LiveSnapshotRenderer.renderPNG(row, size: CGSize(width: size.width, height: size.height * CGFloat(frames.count)), to: url)
-                urls.append(url)
+                try draw(row, "cursor_\(name)", CGSize(width: size.width, height: size.height * CGFloat(frames.count)), in: dir)
             }
             let wide = CGRect(x: 0, y: 0, width: 900, height: 150)
             // 1. Three actions in a row on one display: it goes straight from target to target and rests
@@ -82,7 +78,7 @@ extension LiveDesignShots {
                 f += sample(e, at: [0.75, 0.9, 1.3], from: 0.6).map { (label: "→ action 2  " + $0.label, state: $0.state, time: $0.time, ripples: $0.ripples) }
                 _ = e.moveTo(CGPoint(x: 800, y: 50), preset: .balanced, nowSec: 1.4)
                 f += sample(e, at: [1.55, 2.2, 5.0], from: 1.4).map { (label: "→ action 3  " + $0.label, state: $0.state, time: $0.time, ripples: $0.ripples) }
-                try await strip("consecutive", f, size: wide.size, orb: CGPoint(x: 40, y: 30))
+                try strip("consecutive", f, size: wide.size, orb: CGPoint(x: 40, y: 30))
             }
             // 2. Across displays: it fades and shrinks out on one screen and grows in on the other.
             do {
@@ -92,7 +88,7 @@ extension LiveDesignShots {
                 _ = e.tick(nowSec: 1)
                 _ = e.moveTo(CGPoint(x: 700, y: 70), preset: .balanced, nowSec: 1)
                 let f = sample(e, at: [1.0, 1.04, 1.08, 1.11, 1.14, 1.18, 1.24], from: 1.0)
-                try await strip("hop", f, size: wide.size, screens: [left, right])
+                try strip("hop", f, size: wide.size, screens: [left, right])
             }
             // 3. Scrolling down, then up: the pointer stays put; chevrons drift the way the page moves.
             do {
@@ -103,7 +99,7 @@ extension LiveDesignShots {
                 var f = sample(e, at: [1.1, 1.3, 1.6], from: 1.0).map { (label: "scroll down " + $0.label, state: $0.state, time: $0.time, ripples: $0.ripples) }
                 e.emitGesture(.scroll(dx: 0, dy: -1), durationSec: 0.7, nowSec: 2)
                 f += sample(e, at: [2.1, 2.3, 2.6], from: 2.0).map { (label: "scroll up " + $0.label, state: $0.state, time: $0.time, ripples: $0.ripples) }
-                try await strip("scroll", f, size: CGSize(width: 900, height: 120))
+                try strip("scroll", f, size: CGSize(width: 900, height: 120))
             }
             // 4. Typing: the pointer stays at the field while a caret breathes beside it.
             do {
@@ -112,7 +108,7 @@ extension LiveDesignShots {
                 _ = e.tick(nowSec: 1)
                 e.emitGesture(.typing, durationSec: 1.6, nowSec: 1)
                 let f = sample(e, at: [1.1, 1.4, 1.75, 2.1, 2.5, 2.7], from: 1.0)
-                try await strip("typing", f, size: CGSize(width: 900, height: 120))
+                try strip("typing", f, size: CGSize(width: 900, height: 120))
             }
             // 5. The end of a task: it rests where it finished, then after the beat flies into the orb.
             do {
@@ -122,11 +118,11 @@ extension LiveDesignShots {
                 let off = AgentCursorRenderer.bodyCentreOffset
                 let d = e.moveTo(CGPoint(x: 40 - off.width, y: 30 - off.height), preset: .balanced, nowSec: 4.0)
                 f += sample(e, at: [4.0 + d * 0.3, 4.0 + d * 0.65, 4.0 + d + 0.05], from: 4.0).map { (label: "home " + $0.label, state: $0.state, time: $0.time, ripples: $0.ripples) }
-                try await strip("task_end", f, size: wide.size, orb: CGPoint(x: 40, y: 30))
+                try strip("task_end", f, size: wide.size, orb: CGPoint(x: 40, y: 30))
             }
             // 6. Pace: one click on its own flies calmly; eight clicks and keys in one second keep up,
             //    each landing (and its pulse fading) before the next fires.
-            func paceStrip(_ name: String, gap: Double, count: Int) async throws {
+            func paceStrip(_ name: String, gap: Double, count: Int) throws {
                 let marks = count == 1 ? [CGPoint(x: 820, y: 75)]
                     : (0..<count).map { CGPoint(x: 80 + Double($0) * 105, y: $0.isMultiple(of: 2) ? 45 : 105) }
                 let (e, _) = run({ _ in [] }, displays: [wide])
@@ -143,10 +139,10 @@ extension LiveDesignShots {
                     }
                 }
                 if count > 1 { f += sample(e, at: [2 + Double(count) * gap], from: 2).map { (label: "after 8  " + $0.label, state: $0.state, time: $0.time, ripples: $0.ripples) } }
-                try await strip(name, f, size: wide.size, screens: marks.map { CGRect(x: $0.x - 12, y: $0.y - 12, width: 24, height: 24) })
+                try strip(name, f, size: wide.size, screens: marks.map { CGRect(x: $0.x - 12, y: $0.y - 12, width: 24, height: 24) })
             }
-            try await paceStrip("pace_single", gap: 1, count: 1)
-            try await paceStrip("pace_burst", gap: 1.0 / 8, count: 8)
+            try paceStrip("pace_single", gap: 1, count: 1)
+            try paceStrip("pace_burst", gap: 1.0 / 8, count: 8)
         }
         // Agent cursor close-up: rest, moving, pressed with its click pulse, on light and dark.
         do {
@@ -160,7 +156,7 @@ extension LiveDesignShots {
                     HStack(spacing: 0) {
                         ForEach(Array(states.enumerated()), id: \.offset) { _, item in
                             ZStack {
-                                if light { lightWallpaper } else { wallpaper }
+                                if light { day } else { night }
                                 Canvas { ctx, _ in
                                     if let p = item.2 {
                                         AgentCursorRenderer.drawClickPulse(in: &ctx, at: item.1.positionCG, progress: p)
@@ -184,10 +180,21 @@ extension LiveDesignShots {
                     }
                 }
             }
-            let url = dir.appendingPathComponent("cursor.png")
-            try LiveSnapshotRenderer.renderPNG(board, size: CGSize(width: 900, height: 480), to: url)
-            urls.append(url)
+            try draw(board, "cursor", CGSize(width: 900, height: 480), in: dir)
         }
-        return urls
     }
+}
+/// The cursor engine's real state partway through a 900 pt flight, optionally moved to `place`.
+private func cursorFlightState(at fraction: Double, place: CGPoint?) -> CursorState {
+    let engine = CursorMotionEngine(initialPositionCG: .zero)
+    let t0 = 100.0
+    let duration = engine.moveTo(CGPoint(x: 900, y: 0), preset: .balanced, nowSec: t0)
+    var t = t0
+    var state = engine.tick(nowSec: t).cursor
+    while t < t0 + duration * fraction { t += 1.0 / 120; state = engine.tick(nowSec: t).cursor }
+    guard let place else { return state }
+    let d = CGPoint(x: place.x - state.positionCG.x, y: place.y - state.positionCG.y)
+    state.trail = state.trail.map { CGPoint(x: $0.x + d.x, y: $0.y + d.y) }
+    state.positionCG = place
+    return state
 }

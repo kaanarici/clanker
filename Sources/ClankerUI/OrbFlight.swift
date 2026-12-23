@@ -58,10 +58,10 @@ struct WideningOrb: InsettableShape {
 }
 
 /// The orb cut out of the icon the Dock is showing, at the size and pixels the Dock shows it.
-struct TileArt: Equatable {
-    let image: CGImage
+package struct TileArt: Equatable {
+    package let image: CGImage
     /// The icon's side in points.
-    let side: CGFloat
+    package let side: CGFloat
 }
 
 /// The orb's picture with its centre on the view's, at an exact fraction of a pixel: SwiftUI would round it to
@@ -113,7 +113,7 @@ struct DockHold {
 /// the full one as it lands. Every icon is the same outside the dimple, so however late the Dock is, and
 /// whichever icon is under the cover, nothing changes. It follows the tile and ignores the pointer.
 @MainActor
-final class DockCover {
+package final class DockCover {
     /// The dimple with its lit lip, as a fraction of the icon.
     static let fraction: CGFloat = 340.0 / 512
     private lazy var window: NSPanel = {
@@ -155,7 +155,7 @@ final class DockCover {
     }
 
     /// The dimple's circle of the icon, laid exactly where the icon has it.
-    static func place(_ layer: CALayer, over icon: CGRect, scale: CGFloat) {
+    package static func place(_ layer: CALayer, over icon: CGRect, scale: CGFloat) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let side = icon.width * fraction

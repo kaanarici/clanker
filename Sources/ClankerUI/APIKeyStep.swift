@@ -131,20 +131,20 @@ struct KeyPanel: View {
 
 /// The key on its own, from Settings, the composer's menu, or a refused key: only as big as it needs to be.
 @MainActor
-final class KeyWindowController: NSObject, NSWindowDelegate {
+package final class KeyWindowController: NSObject, NSWindowDelegate {
     let setup: KeySetup
     private let controller: LiveCompanionController
     private let onClose: () -> Void
-    private(set) var window: NSWindow?
+    package private(set) var window: NSWindow?
 
-    init(controller: LiveCompanionController, setup: KeySetup? = nil, onClose: @escaping () -> Void) {
+    package init(controller: LiveCompanionController, setup: KeySetup? = nil, onClose: @escaping () -> Void) {
         self.controller = controller
         self.setup = setup ?? KeySetup(controller: controller)
         self.onClose = onClose
         super.init()
     }
 
-    func show(hidden: Bool = false) {
+    package func show(hidden: Bool = false) {
         let win = window ?? SetupWindow.make("Model and Key", KeyWindowView(controller: controller, setup: setup) { [weak self] in
             self?.window?.close()
         })
@@ -153,7 +153,7 @@ final class KeyWindowController: NSObject, NSWindowDelegate {
         SetupWindow.present(win, hidden: hidden)
     }
 
-    func windowWillClose(_ notification: Notification) {
+    package func windowWillClose(_ notification: Notification) {
         setup.cancelCheck()
         window = nil
         onClose()

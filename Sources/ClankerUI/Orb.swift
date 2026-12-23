@@ -30,14 +30,13 @@ public struct LuminousVoiceOrbView: View {
         self.isVisible = isVisible
     }
 
-    @Environment(\.liveStaticRender) private var isStatic
     @State private var pulse = OrbPulse()
     @State private var drawn = false
     @State private var renderer = 0
 
     public var body: some View {
         Group {
-            if !isStatic && MetalOrbView.isAvailable {
+            if MetalOrbView.isAvailable {
                 // A still orb until the moving one has been drawn, so there is always an orb.
                 ZStack {
                     if !drawn { core(phase: phase).mask { RadialGradient(colors: [.white, .white, .clear], center: .center, startRadius: 0, endRadius: size / 2) } }
@@ -53,7 +52,7 @@ public struct LuminousVoiceOrbView: View {
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
-        .modifier(OrbMaterial(shaderDrawn: !isStatic && MetalOrbView.isAvailable, bare: bare))
+        .modifier(OrbMaterial(shaderDrawn: MetalOrbView.isAvailable, bare: bare))
         .accessibilityLabel(isListening ? "Listening" : "Clanker")
     }
 

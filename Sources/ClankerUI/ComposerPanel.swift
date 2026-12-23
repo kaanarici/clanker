@@ -74,19 +74,17 @@ public final class ComposerFlight: ObservableObject {
     public var velocity: CGFloat = 0
     /// The pointer is over the composer (polled, so it works even when the app isn't active).
     @Published public var hovering = false
-    /// Helper marble currently under the pointer (polled alongside `hovering` for background panels).
+    /// The helper marble under the pointer, polled alongside `hovering`.
     @Published public var hoveredHelperID: String? = nil
-    /// True when `ComposerPanelController` drives `hoveredHelperID` from pointer polling.
-    @Published public var pollsMarbleHover = false
     /// True while onboarding or the API key window is open (hides composer issue banners so they never overlap it).
     @Published public var onboardingVisible = false
     /// The orb's size at the Dock, as a fraction of its size on screen: it leaves the tile exactly
     /// as big as the orb drawn in the app icon.
     @Published public var startScale: CGFloat = 0.25
     /// The orb as the Dock draws it in our tile: what leaves and lands. Nil when the tile can't be found.
-    @Published var icon: TileArt?
+    @Published package var icon: TileArt?
     /// What the window's whole-point position leaves over, so the orb lands on the Dock's own pixels.
-    @Published var nudge = CGSize.zero
+    @Published package var nudge = CGSize.zero
     /// The Dock tile can't be found: open and close by fading where the composer is, never flying
     /// to a guessed spot.
     @Published public var inPlace = false
@@ -128,19 +126,19 @@ extension View {
 @MainActor
 public final class ComposerPanelController: NSObject {
     private let controller: LiveCompanionController
-    private(set) var panel: NonActivatingComposerPanel?
-    let flight: ComposerFlight = { let f = ComposerFlight(); f.isOpen = false; return f }()
+    package private(set) var panel: NonActivatingComposerPanel?
+    package let flight: ComposerFlight = { let f = ComposerFlight(); f.isOpen = false; return f }()
     public var onOpenPracticeStudio: (() -> Void)?
 
     /// Room for the orb, the composer opened up into the expanded editor, and a banner under it. Empty
     /// space is transparent and lets clicks through (`catchPointer`).
-    nonisolated static let panelSize = CGSize(width: 720, height: 600)
+    package nonisolated static let panelSize = CGSize(width: 720, height: 600)
     private let size = ComposerPanelController.panelSize
     /// Distance from the panel top to the orb's centre (dock view top padding + half the orb): the
     /// orb rides the flight path out of the Dock tile's centre.
     /// The orb that sits above the field and that the cursor rests in.
-    nonisolated static let orbSize: CGFloat = 46
-    nonisolated static let orbCenterFromTop: CGFloat = 18 + orbSize / 2
+    package nonisolated static let orbSize: CGFloat = 46
+    package nonisolated static let orbCenterFromTop: CGFloat = 18 + orbSize / 2
     private var openOrigin: CGPoint = .zero
     private var dockPoint: CGPoint?
     private var enterKeyObserver: NSObjectProtocol?
@@ -181,7 +179,7 @@ public final class ComposerPanelController: NSObject {
     private let pullTravel: CGFloat = 240
 
     /// Checks run the real thing under the desktop picture, with a spot of their own for the Dock's tile.
-    static var rehearsal: (level: NSWindow.Level, tile: CGRect, pointer: CGPoint)?
+    package static var rehearsal: (level: NSWindow.Level, tile: CGRect, pointer: CGPoint)?
 
     public init(controller: LiveCompanionController) {
         self.controller = controller
@@ -330,7 +328,7 @@ public final class ComposerPanelController: NSObject {
     /// The window is far bigger than what is drawn in it, and macOS doesn't reliably know which part that is
     /// while the glass changes shape: it left the whole window, or only the middle of the bar, taking clicks.
     /// So it takes the pointer only while the pointer is on something drawn. A press in progress is left alone.
-    func catchPointer() {
+    package func catchPointer() {
         guard let panel, NSEvent.pressedMouseButtons == 0 || Self.rehearsal != nil else { return }
         let f = panel.frame, at = CGPoint(x: pointer.x - f.minX, y: f.maxY - pointer.y)
         let ignores = !(isOpen && flight.progress > 0.9 && flight.catches(at))
@@ -344,10 +342,6 @@ public final class ComposerPanelController: NSObject {
         // Set the Dock icon from the bundled file so the running app always shows the current one.
         DockIcon.set(.home)
         _ = DockTileLocator.tileFrame()   // find the tile once up front, while the Dock is idle
-        // Every other Computah window opens on whichever display holds the composer.
-        // Hover is polled from the pointer position: tracking areas don't fire reliably in a
-        // non-activating panel while another app is active.
-        flight.pollsMarbleHover = true
         // Helper cursors launch from and land in the marbles where they are drawn, typed or voiced.
         controller.helperSlotOffset = VoiceOrb.marbleOffsets(controller: controller, flight: flight)
         // "Show in Screen Recordings" switches the composer (with its pill and orb) live.
@@ -609,7 +603,6 @@ public final class ComposerPanelController: NSObject {
         home.orbVisible = false
         home.orbCenterCG = nil
         home.fadeStart = -.infinity
-        home.homing = nil
         home.isHome = true
         controller.overlayEngine.cursorEngine.hide()
     }

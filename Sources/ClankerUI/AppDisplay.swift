@@ -4,7 +4,10 @@ import AppKit
 /// under the pointer when it was summoned), so onboarding, permissions, the key step and the
 /// practice studio never appear on a different monitor from the composer.
 @MainActor
-enum AppDisplay {
+package enum AppDisplay {
+    /// Under the desktop picture, where checks and pictures of the app put windows: drawn, but never seen.
+    package nonisolated static let hiddenLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 1)
+
     /// The composer's current frame while it is on screen, provided by the composer controller.
     static var composerFrame: () -> CGRect? = { nil }
 

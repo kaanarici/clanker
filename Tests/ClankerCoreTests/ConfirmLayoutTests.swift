@@ -60,7 +60,7 @@ final class ConfirmLayoutTests: XCTestCase {
         XCTAssertTrue(CGRect(origin: .zero, size: canvas).insetBy(dx: 8, dy: 8).contains(hint))
         XCTAssertFalse(hint.intersects(button.insetBy(dx: -9, dy: -9)))
         XCTAssertEqual(rects(p), [button.insetBy(dx: -9, dy: -9), hint])
-        XCTAssertGreaterThan(try XCTUnwrap(layout.hint).detailSize.height, ConfirmPill.lineHeight(ConfirmPill.detailFont) * 1.5)
+        XCTAssertGreaterThan(try XCTUnwrap(layout.hint).titleRect.size.height, ConfirmPill.lineHeight(ConfirmPill.detailFont) * 1.5)
     }
 
     func testPointOnlyTargetStillGetsAnchoredWell() throws {

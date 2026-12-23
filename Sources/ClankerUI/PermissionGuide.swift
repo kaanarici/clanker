@@ -1,9 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// A small floating guide that sits beside System Settings while a permission is being granted:
-/// what to switch on, an arrow toward the list, and the app as a tile to drag in if it's missing.
-/// It follows the Settings window and closes itself once the permission is granted.
 /// Borderless panels draw their own shadows. The window must be larger than its card by the shadow's
 /// full reach on every side, or the window edge cuts the shadow off in a straight line at the corners.
 enum ShadowSafe {
@@ -18,10 +15,10 @@ enum ShadowSafe {
 /// what to switch on, an arrow pointing at the window, and the app as a tile to drag in if it's
 /// missing. It follows the Settings window and closes itself once the permission is granted.
 @MainActor
-final class PermissionGuide {
+package final class PermissionGuide {
     static let shared = PermissionGuide()
 
-    enum Side: Equatable { case right, left, above, below }
+    package enum Side: Equatable { case right, left, above, below }
 
     private var panel: NSPanel?
     private var timer: Timer?
@@ -130,11 +127,18 @@ final class PermissionGuide {
     }
 }
 
-struct PermissionGuideView: View {
+package struct PermissionGuideView: View {
     let kind: PermissionKind
-    var side: PermissionGuide.Side = .right
-    var app = Bundle.main.bundleURL
+    let side: PermissionGuide.Side
+    let app: URL
     @State private var nudge = false
+
+    package init(kind: PermissionKind, side: PermissionGuide.Side = .right, app: URL = Bundle.main.bundleURL) {
+        self.kind = kind
+        self.side = side
+        self.app = app
+    }
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var appIsBundle: Bool { app.pathExtension == "app" }
@@ -156,7 +160,7 @@ struct PermissionGuideView: View {
             .accessibilityHidden(true)
     }
 
-    var body: some View {
+    package var body: some View {
         HStack(spacing: 14) {
             if side != .left { arrow }
             VStack(alignment: .leading, spacing: 8) {

@@ -596,7 +596,7 @@ final class ComputahDriverTests: XCTestCase {
         await ctrl.stopLiveSession()
     }
 
-    /// Kaan's bug: with the composer on one display and the target on another, every action must map
+    /// With the composer on one display and the target on another, every action must map
     /// through the screenshot Terra was looking at, never the composer's display.
     @MainActor
     func testLookSwitchesDisplayAndClicksMapThroughThatScreenshot() async throws {

@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import Foundation
 @testable import ClankerCore
 
@@ -38,4 +40,10 @@ final class SteppedClock {
             each()
         }
     }
+}
+
+/// How tall a view is at a width, laid out by AppKit as it is in the app.
+@MainActor
+func laidOutHeight(_ view: some View, width: CGFloat) -> CGFloat {
+    NSHostingView(rootView: view.frame(width: width).fixedSize(horizontal: false, vertical: true)).fittingSize.height
 }

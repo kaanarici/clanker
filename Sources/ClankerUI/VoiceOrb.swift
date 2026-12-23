@@ -4,16 +4,16 @@ import ClankerCore
 /// The orb is the voice: it is on screen only while the mic is on. Typing, the bar and the work pill
 /// stand on their own, centred on the orb's spot, so the Dock flight, the cursor's home and the hover
 /// zone keep one point. A typed composer still leaves the Dock tile as its orb, and widens into the bar.
-enum VoiceOrb {
+package enum VoiceOrb {
     /// The bar's one-line height (its minimum).
     static let barHeight: CGFloat = 40
     /// One width, empty or full: text wraps at a fixed measure, so the caret and the bar's edges never
     /// jump as words arrive.
-    static let barWidth: CGFloat = 290
+    package static let barWidth: CGFloat = 290
     /// How far the orb rests over the voice pill's top edge.
     static let pillOverlap: CGFloat = 5
 
-    static func shows(_ voice: VoiceState) -> Bool {
+    package static func shows(_ voice: VoiceState) -> Bool {
         voice == .starting || voice == .listening || voice == .muted
     }
 
@@ -92,7 +92,7 @@ enum VoiceOrb {
 
     /// Helper marbles: on the orb's shoulders with voice; typed, beside the bar's or pill's ends on its
     /// first line (the third under the first), clear of the glass and its corner ×.
-    static func marbleOffset(index: Int, count: Int, orb: Bool, contentWidth: CGFloat) -> CGVector {
+    package static func marbleOffset(index: Int, count: Int, orb: Bool, contentWidth: CGFloat) -> CGVector {
         if orb { return TeammateSlots.offset(index: index, count: count) }
         let d = TeammateSlots.marbleDiameter
         let x = contentWidth / 2 + 10 + d / 2

@@ -5,8 +5,10 @@ import SwiftUI
 /// The app icon's pearl-white tile drawn in SwiftUI (512 pt artwork, 412 pt tile).
 /// The shipped icons are made in Icon Composer (Resources/AppIcon*.icon); this
 /// is the fallback when the rendered empty icon isn't bundled.
-struct AppIconTile: View {
-    var body: some View {
+package struct AppIconTile: View {
+    package init() {}
+
+    package var body: some View {
         let tile = RoundedRectangle(cornerRadius: 93, style: .continuous)
         tile
             .fill(LinearGradient(colors: [Color(white: 0.995), Color(red: 0.90, green: 0.94, blue: 0.99),
@@ -24,16 +26,18 @@ struct AppIconTile: View {
 /// The icon while the orb is out (fallback when the rendered images aren't bundled): the same tile with
 /// a dimple where the orb sat, and a quiet chevron (the orb is out) or stop square (a task is running;
 /// clicking the tile stops it).
-struct EmptyDockIconArt: View {
+package struct EmptyDockIconArt: View {
     /// The sphere's width as a fraction of the icon (561 of 1024 px on the rendered AppIcon.icon).
     /// The flying orb leaves the tile at exactly this size.
     static let orbFraction: CGFloat = 561.0 / 1024.0
-    static let orbDiameter: CGFloat = 512 * orbFraction
+    package static let orbDiameter: CGFloat = 512 * orbFraction
     /// The well is about 3.5% wider than the orb: a thin, just-visible rim round it.
     static let wellDiameter: CGFloat = orbDiameter * 1.035
     var running = false
 
-    var body: some View {
+    package init(running: Bool = false) { self.running = running }
+
+    package var body: some View {
         let ink = Color(red: 0.36, green: 0.43, blue: 0.58)
         ZStack {
             AppIconTile()
@@ -94,18 +98,18 @@ enum IconStyle {
 /// in each icon style (Resources/DockStates, made by scripts/icons), so the tile matches the user's Dock,
 /// and every state has the same tile and dimple to the pixel.
 @MainActor
-enum DockIcon {
-    enum State: String { case home, out, stop }
+package enum DockIcon {
+    package enum State: String { case home, out, stop }
 
     private static var current: (state: State, style: String)?
     /// What the Dock was last told.
     static var told: State? { current?.state }
     private static var cache: [String: NSImage] = [:]
     /// Where the rendered states are, and the style to use instead of the person's (tests and the flight reel).
-    static var folder = Bundle.main.resourceURL?.appendingPathComponent("DockStates") {
+    package static var folder = Bundle.main.resourceURL?.appendingPathComponent("DockStates") {
         didSet { if folder != oldValue { cache = [:]; scaled = [:] } }
     }
-    static var forcedStyle: String?
+    package static var forcedStyle: String?
 
     private static func image(_ state: State, _ style: String) -> NSImage? {
         let key = "\(state.rawValue)-\(style)"
@@ -123,14 +127,14 @@ enum DockIcon {
     private static var scaled: [String: CGImage] = [:]
 
     /// A state's picture at the tile's exact pixel size, scaled as finely as the Dock scales it.
-    static func art(_ state: State, side: CGFloat, scale: CGFloat) -> TileArt? {
+    package static func art(_ state: State, side: CGFloat, scale: CGFloat) -> TileArt? {
         art(state.rawValue, side, scale) { px, style in
             image(state, style)?.cgImage(forProposedRect: nil, context: nil, hints: nil).flatMap { bitmap(px, drawing: $0)?.makeImage() }
         }
     }
 
     /// The orb cut out of the full icon at that same size: laid over the empty tile it gives the full one back.
-    static func orb(side: CGFloat, scale: CGFloat) -> TileArt? {
+    package static func orb(side: CGFloat, scale: CGFloat) -> TileArt? {
         guard folder.map({ FileManager.default.fileExists(atPath: $0.appendingPathComponent("home-Default.png").path) }) == true,
               let home = art(.home, side: side, scale: scale), let out = art(.out, side: side, scale: scale) else { return nil }
         return art("orb", side, scale) { px, _ in cutOut(home: home.image, out: out.image, px: px) }

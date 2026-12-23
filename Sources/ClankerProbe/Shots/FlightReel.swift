@@ -1,12 +1,13 @@
 import AppKit
 import ClankerCore
+import ClankerUI
 import ScreenCaptureKit
 import SwiftUI
 
 /// Design tool: the real composer over a stand-in Dock tile, stepped frame by frame with the flight's own
 /// curve and placement, under the desktop picture. The stand-in can be as late to redraw as a busy Dock.
 @MainActor
-public enum FlightReel {
+enum FlightReel {
     /// One composer, one tile and the cover, placed as `ComposerPanelController` places its windows.
     @MainActor
     private final class Stage: NSView {
@@ -81,10 +82,10 @@ public enum FlightReel {
     }
 
     private static func window(_ content: NSView) -> NSWindow {
-        let w = NSWindow(contentRect: CGRect(origin: LiveDesignShots.hiddenOrigin, size: content.frame.size),
+        let w = NSWindow(contentRect: CGRect(origin: Shots.origin, size: content.frame.size),
                          styleMask: [.borderless], backing: .buffered, defer: false)
         w.hasShadow = false
-        w.level = LiveDesignShots.hiddenLevel
+        w.level = AppDisplay.hiddenLevel
         w.contentView = content
         w.orderFrontRegardless()
         return w
@@ -129,10 +130,7 @@ public enum FlightReel {
     }
 
     private static func backdrop(light: Bool, size: CGSize) -> NSView {
-        let view = NSHostingView(rootView: Group {
-            if let image = LiveDesignShots.backdrop { Image(nsImage: image).resizable().scaledToFill() }
-            else if light { LiveDesignShots.lightWallpaper } else { LiveDesignShots.wallpaper }
-        }.frame(width: size.width, height: size.height).clipped())
+        let view = NSHostingView(rootView: Shots.backdrop(light: light).frame(width: size.width, height: size.height))
         view.frame = CGRect(origin: .zero, size: size)
         return view
     }
@@ -149,17 +147,15 @@ public enum FlightReel {
     }
 
     /// Every frame of a flight there and back, as <name>/0001.png…: 1/120 s each.
-    public static func record(in dir: URL) async throws -> [URL] {
+    static func record(in dir: URL) async throws {
         useRepositoryIcons()
         CursorHome.shared.orbVisible = true
         let size = CGSize(width: 740, height: 660)
-        let only = ProcessInfo.processInfo.environment["CLANKER_SHOT_ONLY"]
         let kinds: [(String, voice: Bool, light: Bool, still: Bool, reverse: Bool)] = [
             ("typed_light", false, true, false, false), ("typed_dark", false, false, false, false),
             ("voice_light", true, true, false, false), ("voice_dark", true, false, false, false),
             ("typed_reversal", false, true, false, true), ("typed_still", false, true, true, false),
-        ].filter { k in only.map { k.0.contains($0) } ?? true }
-        var urls: [URL] = []
+        ].filter { Shots.wanted($0.0) }
         for kind in kinds {
             DockIcon.forcedStyle = kind.light ? "Default" : "Dark"
             let root = NSView(frame: CGRect(origin: .zero, size: size))
@@ -177,7 +173,6 @@ public enum FlightReel {
                 n += 1
                 let url = out.appendingPathComponent(String(format: "%04d.png", n))
                 try await shoot(filter, size, to: url)
-                urls.append(url)
             }
             /// The Dock redraws this many frames after it is told.
             let late = 5
@@ -211,22 +206,19 @@ public enum FlightReel {
             window.orderOut(nil)
         }
         try await finishWriting()
-        return urls
     }
 
     /// For every icon style, tiles of several sizes at each moment of a landing and a departure. A sheet per
     /// moment, `tile` being the Dock's own full icon with nothing over it: every other sheet must equal it.
-    public static func landings(in dir: URL) async throws -> [URL] {
+    static func landings(in dir: URL) async throws {
         useRepositoryIcons()
         CursorHome.shared.orbVisible = true
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let sides: [CGFloat] = [32, 48, 64, 80.48, 100, 128]   // Dock icons from smallest to fully magnified
         let column: CGFloat = 170
         let size = CGSize(width: column * CGFloat(sides.count), height: 190)
-        var urls: [URL] = []
-        let only = ProcessInfo.processInfo.environment["CLANKER_SHOT_ONLY"]
         let styles = ["Default", "Dark", "ClearLight", "ClearDark"] + ["Light", "Dark"].flatMap { t in (0..<8).map { "Tinted\(t)-\($0)" } }
-        for style in styles where only.map(style.contains) ?? true {
+        for style in styles where Shots.wanted(style) {
             DockIcon.forcedStyle = style
             for voice in [false, true] {
                 let root = NSView(frame: CGRect(origin: .zero, size: size))
@@ -260,12 +252,10 @@ public enum FlightReel {
                     stages.forEach(set)
                     let url = dir.appendingPathComponent("\(style)_\(voice ? "voice" : "typed")_\(name).png")
                     try await shoot(filter, size, to: url)
-                    urls.append(url)
-                }
+                    }
                 window.orderOut(nil)
             }
         }
         try await finishWriting()
-        return urls
     }
 }

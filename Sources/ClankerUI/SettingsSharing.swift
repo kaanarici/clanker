@@ -21,7 +21,6 @@ struct SharingScope: Equatable {
     /// This launch was started with `--share-app`, which lasts one launch only.
     var startedWithFlag: Bool
 
-    var isLocked: Bool { current != nil }
     var conflictNow: SharedApp? { current.flatMap { Self.blocks(excludedNow, $0.id) ? $0 : nil } }
     var conflictNext: SharedApp? { next.flatMap { Self.blocks(excludedNext, $0.id) ? $0 : nil } }
     var changesOnRelaunch: Bool {

@@ -21,7 +21,7 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
     private let onFinish: () -> Void
     private var window: NSWindow?
     /// The real window, for design shots.
-    var shownWindow: NSWindow? { window }
+    package var shownWindow: NSWindow? { window }
 
     public init(controller: LiveCompanionController, shortcut: GlobalShortcut?, onFinish: @escaping () -> Void) {
         self.controller = controller
@@ -63,7 +63,7 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
         window = win
         win.sharingType = .readOnly
         if hidden {
-            win.level = LiveDesignShots.hiddenLevel
+            win.level = AppDisplay.hiddenLevel
             win.orderFrontRegardless()
             return
         }
@@ -88,7 +88,7 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
 
 // MARK: - Steps
 
-enum OnboardingStep: Int, CaseIterable {
+package enum OnboardingStep: Int, CaseIterable {
     case welcome, apiKey, permissions, shortcut, voice, practice, finish
 
     var previous: OnboardingStep? { OnboardingStep(rawValue: rawValue - 1) }
@@ -121,8 +121,8 @@ struct PracticeBaseline {
                  check: { c, _ in c.practiceDocumentText.localizedCaseInsensitiveContains("ship it friday") })
 ]
 
-struct OnboardingView: View {
-    static let size = CGSize(width: 680, height: 496)
+package struct OnboardingView: View {
+    package static let size = CGSize(width: 680, height: 496)
 
     @ObservedObject var controller: LiveCompanionController
     let shortcut: GlobalShortcut?
@@ -147,7 +147,7 @@ struct OnboardingView: View {
 
     private let poll = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
-    init(controller: LiveCompanionController, shortcut: GlobalShortcut?, startAt: OnboardingStep = .welcome,
+    package init(controller: LiveCompanionController, shortcut: GlobalShortcut?, startAt: OnboardingStep = .welcome,
          setup: KeySetup? = nil, recording: Bool = false, finish: @escaping () -> Void, dismiss: @escaping () -> Void = {}) {
         self.controller = controller
         self.shortcut = shortcut
@@ -159,7 +159,7 @@ struct OnboardingView: View {
         _allGranted = State(initialValue: Self.required.allSatisfy(\.isGranted))
     }
 
-    var body: some View {
+    package var body: some View {
         VStack(spacing: 0) {
             hero
                 .frame(height: 300)

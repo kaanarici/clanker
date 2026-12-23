@@ -9,11 +9,6 @@ import SwiftUI
 public struct OverlayCanvasView: View {
     public let snapshot: OverlayRenderSnapshot
     public let stageOriginCG: CGPoint
-    public let showHUD: Bool
-    public let telemetry: LiveTelemetrySnapshot?
-    public let epoch: UInt64
-    public let steeringRevision: UInt64
-    public let displayGeneration: UInt64
     /// 1 while the agent is working; fades to 0 after the task ends (see `CursorRetirement`).
     public let cursorOpacity: Double
     /// Leaving and coming home to the orb, the pointer grows a little about its body's centre.
@@ -28,11 +23,6 @@ public struct OverlayCanvasView: View {
     public init(
         snapshot: OverlayRenderSnapshot,
         stageOriginCG: CGPoint = .zero,
-        showHUD: Bool = false,
-        telemetry: LiveTelemetrySnapshot? = nil,
-        epoch: UInt64 = 0,
-        steeringRevision: UInt64 = 0,
-        displayGeneration: UInt64 = 0,
         cursorOpacity: Double = 1,
         cursorScale: CGFloat = 1,
         reduceMotion: Bool = false,
@@ -44,15 +34,10 @@ public struct OverlayCanvasView: View {
         self.reduceMotion = reduceMotion
         self.snapshot = snapshot
         self.stageOriginCG = stageOriginCG
-        self.showHUD = showHUD
-        self.telemetry = telemetry
-        self.epoch = epoch
-        self.steeringRevision = steeringRevision
-        self.displayGeneration = displayGeneration
     }
 
     public var body: some View {
-        ZStack(alignment: .bottomTrailing) {
+        ZStack {
             // Frost spotlights: real behind-window blur with crystal-clear cutouts over target controls.
             if !snapshot.frosts.isEmpty {
                 FrostSpotlightLayer(
@@ -104,19 +89,7 @@ public struct OverlayCanvasView: View {
                 drawCursor(in: &context)
             }
             .allowsHitTesting(false)
-
-            if showHUD, let telemetry {
-                OverlayTelemetryHUD(
-                    telemetry: telemetry,
-                    epoch: epoch,
-                    steeringRevision: steeringRevision,
-                    displayGeneration: displayGeneration
-                )
-                .padding(14)
-                .allowsHitTesting(false)
-            }
         }
-        .background(Color.clear)
     }
 
     private func localPoint(fromCG cg: CGPoint) -> CGPoint {
@@ -347,34 +320,5 @@ public struct OverlayCanvasView: View {
             AgentCursorRenderer.draw(in: &layer, at: localHotspot, state: cursor, time: snapshot.timestampSec,
                                      wave: idle.wave(cursor, now: snapshot.timestampSec, reduceMotion: reduceMotion))
         }
-    }
-}
-
-public struct OverlayTelemetryHUD: View {
-    public let telemetry: LiveTelemetrySnapshot
-    public let epoch: UInt64
-    public let steeringRevision: UInt64
-    public let displayGeneration: UInt64
-
-    public var body: some View {
-        HStack(spacing: 10) {
-            Label(String(format: "%.0f Hz", telemetry.renderFPS), systemImage: "waveform.path.ecg")
-            Divider().frame(height: 11).overlay(Color.white.opacity(0.25))
-            Text(String(format: "Age %.1fms", telemetry.lastPictureAgeMS))
-            Divider().frame(height: 11).overlay(Color.white.opacity(0.25))
-            Text(String(format: "Cancel %.2fms", telemetry.lastSteeringCancelMS))
-            Divider().frame(height: 11).overlay(Color.white.opacity(0.25))
-            Text("E\(epoch) · S\(steeringRevision) · D\(displayGeneration)")
-            if telemetry.droppedFrames > 0 {
-                Divider().frame(height: 11).overlay(Color.white.opacity(0.25))
-                Text("Drop \(telemetry.droppedFrames)")
-                    .foregroundColor(.orange)
-            }
-        }
-        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-        .foregroundColor(.white.opacity(0.92))
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(Capsule(style: .continuous).fill(.black.opacity(0.45)))
     }
 }

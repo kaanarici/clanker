@@ -105,12 +105,18 @@ enum StatusLine {
 /// One calm banner for whatever needs the user's attention: a title, an optional line of detail, up to
 /// two buttons, and a × when it can be dismissed. A slow connection is just a quiet line. No motion
 /// beyond a short fade.
-struct IssueBanner: View {
+package struct IssueBanner: View {
     let issue: LiveIssue
     let perform: (LiveIssue.Action) -> Void
     let dismiss: () -> Void
 
-    var body: some View {
+    package init(issue: LiveIssue, perform: @escaping (LiveIssue.Action) -> Void, dismiss: @escaping () -> Void) {
+        self.issue = issue
+        self.perform = perform
+        self.dismiss = dismiss
+    }
+
+    package var body: some View {
         if issue.kind == .slowConnection {
             HStack(spacing: 6) {
                 Image(systemName: "wifi.exclamationmark").font(.system(size: 11))

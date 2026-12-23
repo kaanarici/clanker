@@ -14,7 +14,7 @@ func rehearsedComposer(_ controller: LiveCompanionController? = nil) -> Composer
         old.close()
     }
     let screen = NSScreen.screens.first?.frame ?? .zero
-    ComposerPanelController.rehearsal = (LiveDesignShots.hiddenLevel, CGRect(x: screen.midX + 300, y: 5, width: 84, height: 100), .zero)
+    ComposerPanelController.rehearsal = (AppDisplay.hiddenLevel, CGRect(x: screen.midX + 300, y: 5, width: 84, height: 100), .zero)
     DockIcon.folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("Resources/DockStates")
     return ComposerPanelController(controller: controller ?? LiveCompanionController(deltaIntervalMS: 0))
@@ -25,6 +25,14 @@ final class PillWindowTests: XCTestCase {
     override func tearDown() async throws {
         OrbRenderer.broken = false
         ComposerPanelController.rehearsal = nil
+    }
+
+    /// Whether the window server would give the composer a click at a point, or nil without a window server.
+    private func serverGives(_ panel: NSWindow, clickAt point: CGPoint) -> Bool? {
+        let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        let ids = all.compactMap { $0[kCGWindowNumber as String] as? Int }
+        guard let at = ids.firstIndex(of: panel.windowNumber) else { return nil }
+        return NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: at > 0 ? ids[at - 1] : 0) == panel.windowNumber
     }
 
     /// Lets the real display link and timers run until something is so.
@@ -43,8 +51,8 @@ final class PillWindowTests: XCTestCase {
             composer.catchPointer()
             let own = !panel.ignoresMouseEvents
             // The window server hears a few milliseconds later.
-            run(upTo: 0.5) { PillCheck.serverGives(panel, clickAt: p) == own }
-            return (own, PillCheck.serverGives(panel, clickAt: p))
+            run(upTo: 0.5) { serverGives(panel, clickAt: p) == own }
+            return (own, serverGives(panel, clickAt: p))
         }
         func check(_ spots: [(CGFloat, CGFloat, Bool)], _ when: String) throws {
             for (dx, down, takes) in spots {
@@ -154,10 +162,10 @@ final class PillWindowTests: XCTestCase {
         orb.colourOnly = true
         let host = NSHostingView(rootView: orb)
         host.frame = CGRect(x: 0, y: 0, width: 46, height: 46)
-        let window = NSWindow(contentRect: CGRect(origin: LiveDesignShots.hiddenOrigin, size: host.frame.size), styleMask: [.borderless],
+        let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: 120, y: 160), size: host.frame.size), styleMask: [.borderless],
                               backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.level = LiveDesignShots.hiddenLevel
+        window.level = AppDisplay.hiddenLevel
         window.contentView = host
         window.orderFrontRegardless()
         defer { window.orderOut(nil) }

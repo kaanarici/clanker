@@ -1,11 +1,11 @@
 import AppKit
 import ClankerCore
+import ClankerUI
 import SwiftUI
 
 @MainActor
-extension LiveDesignShots {
-    static func generateLabelShots(in dir: URL) async throws -> [URL] {
-        var urls: [URL] = []
+extension Shots {
+    static func labels(in dir: URL) async throws {
         // Annotations: pen circle, a bare label, a glass platter with text, and the acting cursor.
         do {
             let ctrl = LiveCompanionController(deltaIntervalMS: 0)
@@ -31,17 +31,12 @@ extension LiveDesignShots {
             engine.cursorEngine.emitClickRipple(at: CGPoint(x: 290, y: 190), nowSec: LiveClock.monotonicSeconds())
             ctrl.stepRenderClock()
             let scene = ZStack {
-                wallpaper
+                night
                 OverlayCanvasView(snapshot: ctrl.renderSnapshot)
             }
-            let url = dir.appendingPathComponent("annotations.png")
-            try await capture(scene, size: CGSize(width: 760, height: 330), to: url)
-            urls.append(url)
+            try await capture(scene, "annotations", CGSize(width: 760, height: 330), in: dir)
             // Hovering the ring: its × at its top-left corner, as a label shows its own.
-            let hovered = dir.appendingPathComponent("annotations_close.png")
-            try await capture(ZStack { wallpaper; OverlayCanvasView(snapshot: ctrl.renderSnapshot, closeMarkFor: "ring") },
-                              size: CGSize(width: 760, height: 330), to: hovered)
-            urls.append(hovered)
+            try await capture(ZStack { night; OverlayCanvasView(snapshot: ctrl.renderSnapshot, closeMarkFor: "ring") }, "annotations_close", CGSize(width: 760, height: 330), in: dir)
         }
         // Label writing: the pill settles in, then the text appears in one soft sweep.
         do {
@@ -58,15 +53,13 @@ extension LiveDesignShots {
             let strip = VStack(spacing: 0) {
                 ForEach(Array(frames.enumerated()), id: \.offset) { i, snap in
                     ZStack {
-                        if i % 2 == 0 { lightWallpaper } else { wallpaper }
+                        if i % 2 == 0 { day } else { night }
                         OverlayCanvasView(snapshot: snap)
                     }
                     .frame(width: 460, height: 80)
                 }
             }
-            let url = dir.appendingPathComponent("label_writing.png")
-            try LiveSnapshotRenderer.renderPNG(strip, size: CGSize(width: 460, height: 800), to: url)
-            urls.append(url)
+            try draw(strip, "label_writing", CGSize(width: 460, height: 800), in: dir)
         }
         // Label edge cases, each frozen at a telling moment.
         do {
@@ -98,7 +91,7 @@ extension LiveDesignShots {
             let board = VStack(spacing: 0) {
                 ForEach(Array(frames.enumerated()), id: \.offset) { i, item in
                     ZStack(alignment: .topLeading) {
-                        if i % 2 == 0 { lightWallpaper } else { wallpaper }
+                        if i % 2 == 0 { day } else { night }
                         OverlayCanvasView(snapshot: item.1)
                         Text(item.0).font(.system(size: 10, weight: .medium)).foregroundStyle(.white.opacity(0.8))
                             .padding(4).background(.black.opacity(0.35)).padding(4)
@@ -107,32 +100,7 @@ extension LiveDesignShots {
                     .clipped()
                 }
             }
-            let url = dir.appendingPathComponent("label_cases.png")
-            try LiveSnapshotRenderer.renderPNG(board, size: CGSize(width: 600, height: 960), to: url)
-            urls.append(url)
-        }
-        // Every issue the banner can show, on light and dark backgrounds.
-        do {
-            let kinds: [LiveIssue.Kind] = [.offline, .slowConnection, .reconnecting(secondsLeft: 7), .connectionFailed, .serviceUnavailable,
-                                           .keyMissing, .keyRejected, .limitReached, .microphoneOff, .screenRecordingOff,
-                                           .accessibilityOff, .captureFailed, .displayChanged, .requestTooLong, .driverRestarting]
-            let board = HStack(spacing: 0) {
-                ForEach([true, false], id: \.self) { light in
-                    ZStack {
-                        if light { lightWallpaper } else { wallpaper }
-                        VStack(spacing: 10) {
-                            ForEach(Array(kinds.enumerated()), id: \.offset) { _, k in
-                                IssueBanner(issue: LiveIssue(k), perform: { _ in }, dismiss: {})
-                            }
-                        }
-                    }
-                    .environment(\.colorScheme, light ? .light : .dark)
-                    .frame(width: 420, height: 1060)
-                }
-            }
-            let url = dir.appendingPathComponent("issues.png")
-            try LiveSnapshotRenderer.renderPNG(board, size: CGSize(width: 840, height: 1060), to: url)
-            urls.append(url)
+            try draw(board, "label_cases", CGSize(width: 600, height: 960), in: dir)
         }
         // Label styles (light pill, dark pill, bare text) in a few colours, on light and dark backgrounds.
         do {
@@ -149,13 +117,11 @@ extension LiveDesignShots {
             let snap = ctrl.renderSnapshot
             let board = HStack(spacing: 0) {
                 ForEach([true, false], id: \.self) { light in
-                    ZStack { if light { lightWallpaper } else { wallpaper }; OverlayCanvasView(snapshot: snap) }
+                    ZStack { backdrop(light: light); OverlayCanvasView(snapshot: snap) }
                         .frame(width: 660, height: 210).clipped()
                 }
             }
-            let url = dir.appendingPathComponent("label_styles.png")
-            try LiveSnapshotRenderer.renderPNG(board, size: CGSize(width: 1320, height: 210), to: url)
-            urls.append(url)
+            try draw(board, "label_styles", CGSize(width: 1320, height: 210), in: dir)
         }
         // Editing a label in place eases from the old look to the new: "write that in red", "make it
         // bigger" (and move it), a new value, then dismissing it. Each row is one change, frame by frame.
@@ -186,14 +152,12 @@ extension LiveDesignShots {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     HStack(spacing: 0) {
                         ForEach(Array(row.enumerated()), id: \.offset) { _, snap in
-                            ZStack { lightWallpaper; OverlayCanvasView(snapshot: snap) }.frame(width: 340, height: 130).clipped()
+                            ZStack { day; OverlayCanvasView(snapshot: snap) }.frame(width: 340, height: 130).clipped()
                         }
                     }
                 }
             }
-            let url = dir.appendingPathComponent("label_restyle.png")
-            try LiveSnapshotRenderer.renderPNG(board, size: CGSize(width: 2040, height: 520), to: url)
-            urls.append(url)
+            try draw(board, "label_restyle", CGSize(width: 2040, height: 520), in: dir)
         }
         // The connector line: none for a label on its own point, none when the target is right
         // beside it, and a line only to a target away from the label. The last row is it drawing in.
@@ -208,7 +172,7 @@ extension LiveDesignShots {
             let target = CGPoint(x: 420, y: 120)
             func scene(_ s: OverlayRenderSnapshot) -> some View {
                 ZStack(alignment: .topLeading) {
-                    lightWallpaper
+                    day
                     RoundedRectangle(cornerRadius: 7).fill(.white).frame(width: 96, height: 30)
                         .overlay(Text("Export").font(.system(size: 13, weight: .medium)).foregroundStyle(.black.opacity(0.8)))
                         .position(target)
@@ -229,9 +193,7 @@ extension LiveDesignShots {
                 HStack(spacing: 0) { ForEach(Array(still.enumerated()), id: \.offset) { _, s in scene(s) } }
                 HStack(spacing: 0) { ForEach(Array(drawing.prefix(4).enumerated()), id: \.offset) { _, s in scene(s) } }
             }
-            let url = dir.appendingPathComponent("label_connector.png")
-            try LiveSnapshotRenderer.renderPNG(board, size: CGSize(width: 2240, height: 360), to: url)
-            urls.append(url)
+            try draw(board, "label_connector", CGSize(width: 2240, height: 360), in: dir)
         }
         // Everything the agent can set, side by side: label fill, text colour, font, weight, size,
         // opacity, corner radius; line colour, width, opacity, dash; highlight colour and opacity.
@@ -257,30 +219,11 @@ extension LiveDesignShots {
             let snap = ctrl.renderSnapshot
             let board = HStack(spacing: 0) {
                 ForEach([true, false], id: \.self) { light in
-                    ZStack { if light { lightWallpaper } else { wallpaper }; OverlayCanvasView(snapshot: snap) }
+                    ZStack { backdrop(light: light); OverlayCanvasView(snapshot: snap) }
                         .frame(width: 780, height: 270).clipped()
                 }
             }
-            let url = dir.appendingPathComponent("label_properties.png")
-            try LiveSnapshotRenderer.renderPNG(board, size: CGSize(width: 1560, height: 270), to: url)
-            urls.append(url)
+            try draw(board, "label_properties", CGSize(width: 1560, height: 270), in: dir)
         }
-        // Transition: composer folds into the orb and the pill emerges.
-        do {
-            let ctrl = LiveCompanionController(deltaIntervalMS: 0)
-            let frames = try await captureTransition(scene(ctrl, editing: false, top: 30), size: CGSize(width: 420, height: 200),
-                                                     delays: [0.0, 0.04, 0.08, 0.12, 0.16, 0.22, 0.3, 0.5], to: dir, name: "fold") {
-                ctrl.isCompactVoiceMode = true
-            }
-            urls.append(contentsOf: frames)
-            let back = LiveCompanionController(deltaIntervalMS: 0)
-            back.isCompactVoiceMode = true
-            let unfold = try await captureTransition(scene(back, editing: false, top: 30), size: CGSize(width: 420, height: 200),
-                                                     delays: [0.0, 0.04, 0.08, 0.12, 0.16, 0.22, 0.3, 0.5], to: dir, name: "unfold") {
-                back.isCompactVoiceMode = false
-            }
-            urls.append(contentsOf: unfold)
-        }
-        return urls
     }
 }

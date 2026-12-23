@@ -7,13 +7,15 @@ import SwiftUI
 /// Settings: a few plain rows. Debug details appear only when launched with --debug.
 public struct SettingsPopover: View {
     @ObservedObject public var controller: LiveCompanionController
+    private let maxHeight: CGFloat
     @State private var wakeWordsText = ""
     @State private var showAppNotes = false
     @State private var newNoteApp = ""
     @State private var newNoteText = ""
 
-    public init(controller: LiveCompanionController) {
+    public init(controller: LiveCompanionController, maxHeight: CGFloat = 540) {
         self.controller = controller
+        self.maxHeight = maxHeight
     }
 
     public var body: some View {
@@ -80,18 +82,12 @@ public struct SettingsPopover: View {
                 }
                 .controlSize(.small)
 
-                if controller.preferences.showLatencyHUD {
-                    Divider()
-                    Text("Epoch \(controller.coordinator.stateEpoch) · Steering \(controller.coordinator.steeringRevision) · Driver \(controller.driverHealth.ok ? "ok" : "unavailable")")
-                        .font(.system(size: 10.5).monospaced())
-                        .foregroundStyle(.secondary)
-                }
             }
             .font(.system(size: 13))
             .padding(16)
         }
         .frame(width: 376, alignment: .leading)
-        .frame(maxHeight: 540)
+        .frame(maxHeight: maxHeight)
     }
 
     private var modelSection: some View {

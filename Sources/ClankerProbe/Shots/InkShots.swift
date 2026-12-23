@@ -1,11 +1,11 @@
 import AppKit
 import ClankerCore
+import ClankerUI
 import SwiftUI
 
 @MainActor
-extension LiveDesignShots {
-    static func generateSetupShots(in dir: URL) async throws -> [URL] {
-        var urls: [URL] = []
+extension Shots {
+    static func ink(in dir: URL) async throws {
         // Orb at real sizes (menu bar, Dock flight at 64 and 128 pt tiles, composer), idle then
         // listening, and one large listening orb to judge the core inside the glass, on dark and light.
         do {
@@ -22,13 +22,11 @@ extension LiveDesignShots {
                         LuminousVoiceOrbView(voiceLevel: 0.3, isListening: true, phase: 0.8, size: 170, animated: false)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(light ? AnyView(lightWallpaper) : AnyView(LinearGradient(colors: LiveVisualTokens.heroSky, startPoint: .top, endPoint: .bottom)))
+                    .background(light ? AnyView(day) : AnyView(LinearGradient(colors: LiveVisualTokens.heroSky, startPoint: .top, endPoint: .bottom)))
                     .environment(\.colorScheme, light ? .light : .dark)
                 }
             }
-            let url = dir.appendingPathComponent("orb_board.png")
-            try await capture(board, size: CGSize(width: 900, height: 440), to: url)
-            urls.append(url)
+            try await capture(board, "orb_board", CGSize(width: 900, height: 440), in: dir)
         }
         // Solid shapes and heavy strokes: a grey panel, a solid red dot, thick bars, a filled square.
         do {
@@ -50,13 +48,11 @@ extension LiveDesignShots {
             let snap = ctrl.renderSnapshot
             let board = HStack(spacing: 0) {
                 ForEach([true, false], id: \.self) { light in
-                    ZStack { if light { lightWallpaper } else { wallpaper }; OverlayCanvasView(snapshot: snap) }
+                    ZStack { backdrop(light: light); OverlayCanvasView(snapshot: snap) }
                         .frame(width: 680, height: 200).clipped()
                 }
             }
-            let url = dir.appendingPathComponent("shapes_solid.png")
-            try LiveSnapshotRenderer.renderPNG(board, size: CGSize(width: 1360, height: 200), to: url)
-            urls.append(url)
+            try draw(board, "shapes_solid", CGSize(width: 1360, height: 200), in: dir)
         }
         // Drawing kit: highlighter, filled shapes, platter radius, label sizes, a custom font, erasing.
         do {
@@ -84,15 +80,12 @@ extension LiveDesignShots {
             ctrl.stepRenderClock(nowSec: LiveClock.monotonicSeconds() + 0.5)
             // Plain app text under the overlay, for the highlighter to mark.
             let scene = ZStack(alignment: .topLeading) {
-                lightWallpaper
+                day
                 Text("Quarterly totals are final").font(.system(size: 17, weight: .medium)).foregroundStyle(.black.opacity(0.85))
                     .position(x: 170, y: 50)
                 OverlayCanvasView(snapshot: ctrl.renderSnapshot)
             }
-            let url = dir.appendingPathComponent("drawing_kit.png")
-            try await capture(scene, size: CGSize(width: 600, height: 320), to: url)
-            urls.append(url)
+            try await capture(scene, "drawing_kit", CGSize(width: 600, height: 320), in: dir)
         }
-        return urls
     }
 }

@@ -4,8 +4,8 @@ import SwiftUI
 
 /// Which edge the Dock is on and where the composer flies to, for any display arrangement.
 /// All rects in AppKit global coordinates (origin bottom-left of the primary display).
-enum DockGeometry {
-    enum Edge: Equatable { case bottom, left, right }
+package enum DockGeometry {
+    package enum Edge: Equatable { case bottom, left, right }
 
     /// The Dock's side from its settings ("bottom", "left", "right").
     static func orientationSetting() -> Edge {
@@ -49,7 +49,7 @@ enum DockGeometry {
     /// Where the Dock draws the icon in the tile AX reports: AX adds 2 pt at each side along the Dock and
     /// 10 pt across it, magnified or not, and the Dock puts the icon's centre on a whole pixel, rounding up and
     /// to the left. Measured on the Dock's own pixels at two sizes (DockFlightTests).
-    static func iconRect(inTile tile: CGRect, scale: CGFloat = 2) -> CGRect {
+    package static func iconRect(inTile tile: CGRect, scale: CGFloat = 2) -> CGRect {
         let side = max(1, min(tile.width, tile.height) - 4)
         let centre = CGPoint(x: floor(tile.midX * scale) / scale, y: ceil(tile.midY * scale) / scale)
         return CGRect(x: centre.x - side / 2, y: centre.y - side / 2, width: side, height: side)
@@ -58,14 +58,14 @@ enum DockGeometry {
     /// How far the orb sits above the icon's centre, as a fraction of the icon (scripts/icons/make.py).
     static let orbRise: CGFloat = 8 * 824 / (1024 * 1024)
 
-    static func orbCenter(inTile tile: CGRect, scale: CGFloat = 2) -> CGPoint {
+    package static func orbCenter(inTile tile: CGRect, scale: CGFloat = 2) -> CGPoint {
         let icon = iconRect(inTile: tile, scale: scale)
         return CGPoint(x: icon.midX, y: icon.midY + icon.width * orbRise)
     }
 
     /// Scale factor that makes the Metal orb's visible glass sphere match the Dock icon's orb diameter 1:1.
     /// Accounts for the non-square AX tile and the 1.06 shader margin inside `OrbMetal.swift`.
-    static func orbStartScale(forTile tile: CGRect, orbSize: CGFloat) -> CGFloat {
+    package static func orbStartScale(forTile tile: CGRect, orbSize: CGFloat) -> CGFloat {
         return (iconRect(inTile: tile).width * EmptyDockIconArt.orbFraction * 1.06) / max(1, orbSize)
     }
 
@@ -79,7 +79,7 @@ enum DockGeometry {
     }
 
     /// The orb's centre along the bent path between the tile and its open spot.
-    static func point(at p: CGFloat, from start: CGPoint, to end: CGPoint, edge: Edge) -> CGPoint {
+    package static func point(at p: CGFloat, from start: CGPoint, to end: CGPoint, edge: Edge) -> CGPoint {
         let bend = control(from: start, to: end, edge: edge), u = 1 - p
         return CGPoint(x: u * u * start.x + 2 * u * p * bend.x + p * p * end.x,
                        y: u * u * start.y + 2 * u * p * bend.y + p * p * end.y)
@@ -87,7 +87,7 @@ enum DockGeometry {
 
     /// The panel's origin in whole points, and what is left over: windows sit on whole points, the Dock's
     /// icon doesn't, so the content makes up the difference.
-    static func snapped(_ origin: CGPoint) -> (origin: CGPoint, rest: CGSize) {
+    package static func snapped(_ origin: CGPoint) -> (origin: CGPoint, rest: CGSize) {
         let whole = CGPoint(x: origin.x.rounded(), y: origin.y.rounded())
         return (whole, CGSize(width: origin.x - whole.x, height: whole.y - origin.y))
     }
@@ -218,11 +218,11 @@ enum DockTileLocator {
 /// A single, time-based curve for both directions. Its derivative is
 /// (1-t)^2 * (slope + (12 - 4*slope)*t), nonnegative for slopes in 0...4.
 /// Carry a throw in the direction of travel and always arrive at rest.
-struct DockFlight {
-    let from, to, slope: CGFloat
+package struct DockFlight {
+    package let from, to, slope: CGFloat
     let duration: TimeInterval
 
-    init(from: CGFloat, to: CGFloat, velocity: CGFloat) {
+    package init(from: CGFloat, to: CGFloat, velocity: CGFloat) {
         self.from = from
         self.to = to
         let distance = abs(to - from)
@@ -230,7 +230,7 @@ struct DockFlight {
         slope = distance > 0 ? min(4, max(0, velocity * duration / (to - from))) : 0
     }
 
-    func sample(at elapsed: TimeInterval) -> (progress: CGFloat, velocity: CGFloat) {
+    package func sample(at elapsed: TimeInterval) -> (progress: CGFloat, velocity: CGFloat) {
         guard duration > 0, elapsed < duration else { return (to, 0) }
         let t = max(0, elapsed / duration)
         let u = 1 - t

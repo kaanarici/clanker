@@ -6,39 +6,25 @@ import SwiftUI
 /// orb's shoulders. They are an overlay on the orb, so the orb and its pill never shift. A helper's
 /// cursor launches out of its marble and shrinks back into it. Hovering a marble opens a small glass
 /// tag with its name and a quiet × that stops just that helper.
-struct TeammateMarbles: View {
+package struct TeammateMarbles: View {
     let helpers: [HelperSummary]
     var animated = true
-    var externalHover: String? = nil
-    var useExternalHover = false
+    /// The one under the pointer, as the panel polls it: tracking areas don't fire in a background panel.
+    var hoveredID: String?
     /// Where each marble rests from the orb's centre: its shoulders by default, beside the bar when typing.
     var offset: (Int, Int) -> CGVector = TeammateSlots.offset(index:count:)
     let onStop: (String) -> Void
-    @State private var localHoveredID: String?
 
-    init(
-        helpers: [HelperSummary],
-        animated: Bool = true,
-        externalHover: String? = nil,
-        useExternalHover: Bool = false,
-        initialHover: String? = nil,
-        offset: @escaping (Int, Int) -> CGVector = TeammateSlots.offset(index:count:),
-        onStop: @escaping (String) -> Void
-    ) {
-        self.offset = offset
+    package init(helpers: [HelperSummary], animated: Bool = true, hoveredID: String? = nil,
+                 offset: @escaping (Int, Int) -> CGVector = TeammateSlots.offset(index:count:), onStop: @escaping (String) -> Void) {
         self.helpers = helpers
         self.animated = animated
-        self.externalHover = externalHover
-        self.useExternalHover = useExternalHover
+        self.hoveredID = hoveredID
+        self.offset = offset
         self.onStop = onStop
-        _localHoveredID = State(initialValue: initialHover)
     }
 
-    private var hoveredID: String? {
-        useExternalHover ? externalHover : localHoveredID
-    }
-
-    var body: some View {
+    package var body: some View {
         ZStack {
             ForEach(Array(helpers.enumerated()), id: \.element.id) { index, helper in
                 let o = offset(index, helpers.count)
@@ -74,17 +60,6 @@ struct TeammateMarbles: View {
             if right && hover { tag(helper).offset(y: -lift) }
         }
         .fixedSize()
-        .onHover { inside in
-            guard !useExternalHover else { return }
-            let update = {
-                localHoveredID = inside ? helper.id : (localHoveredID == helper.id ? nil : localHoveredID)
-            }
-            if animated {
-                withAnimation(.spring(response: 0.26, dampingFraction: 0.84), update)
-            } else {
-                update()
-            }
-        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Helper \(helper.name)")
     }
@@ -173,7 +148,6 @@ public struct ActionReviewCardView: View {
     /// The person scrolled or paged the long list themselves; never layout, redraw or hover.
     public var onScroll: (() -> Void)?
     @State private var expanded: Bool
-    @Environment(\.liveStaticRender) private var isStatic
 
     /// How the row first appears. A reusable row starts compact; the composer, where this is the decision being
     /// asked right now, opens in full whenever the compact row would cut the action or leave out its destination.
@@ -321,9 +295,7 @@ public struct ActionReviewCardView: View {
                         // Whole lines only, so neither resting end shows a line sliced through its middle.
                         let cap = (room / Self.detailLineHeight).rounded(.down) * Self.detailLineHeight
                         VStack(alignment: .leading, spacing: 4) {
-                            // Image renders can't draw AppKit views.
-                            if isStatic { ScrollView { fullText(split.text) }.frame(height: cap) }
-                            else { ScrollingText(text: split.text, onScroll: onScroll).frame(height: cap) }
+                            ScrollingText(text: split.text, onScroll: onScroll).frame(height: cap)
                             if let pinned = split.pinned { fullText(pinned) }
                         }
                     }

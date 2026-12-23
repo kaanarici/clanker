@@ -11,7 +11,7 @@ final class PermissionFlowTests: XCTestCase {
         let panel = NonActivatingComposerPanel(contentRect: CGRect(x: -1800, y: 910, width: 720, height: 600),
             styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
         let host = NSHostingView(rootView: ComposerDockView(
-            controller: LiveCompanionController(), isStaticSnapshot: true, onHide: {}))
+            controller: LiveCompanionController(), onHide: {}))
         panel.contentView = host
         host.layoutSubtreeIfNeeded()
         func findAnchor(_ view: NSView) -> ComposerMenuView? {

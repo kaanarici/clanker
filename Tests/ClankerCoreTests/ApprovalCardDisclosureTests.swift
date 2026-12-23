@@ -35,35 +35,16 @@ final class ApprovalCardDisclosureTests: XCTestCase {
     /// At rest the row keeps its old bounds; opened, it grows to show every line (scrolling past its cap) and keeps its width.
     @MainActor func testOpenedCardFitsTheWholeDecisionWithinBounds() throws {
         _ = NSApplication.shared
-        let out = ProcessInfo.processInfo.environment["APPROVAL_RENDER_DIR"].map { URL(fileURLWithPath: $0) }
         for (name, c) in try Fixtures.cases() {
-            for scheme in [ColorScheme.light, .dark] {
-                func render(_ expanded: Bool) throws -> CGImage {
-                    let card = ActionReviewCardView(review: c.review, expanded: expanded, onApprove: {}, onCancel: {})
-                        .environment(\.liveStaticRender, true).environment(\.colorScheme, scheme)
-                    let r = ImageRenderer(content: card.fixedSize(horizontal: false, vertical: true).frame(width: 380))
-                    r.scale = 2
-                    return try XCTUnwrap(r.cgImage)
-                }
-                let rest = try render(false), open = try render(true)
-                XCTAssertEqual(rest.width, 760); XCTAssertEqual(open.width, 760, "\(name) widened when opened")
-                XCTAssertLessThanOrEqual(CGFloat(rest.height) / 2, 48, "\(name) grew at rest")
-                let card = ActionReviewCardView(review: c.review, onApprove: {}, onCancel: {})
-                let text = ConfirmPill.wrapped(card.hiddenLines.joined(separator: "\n"), font: ActionReviewCardView.detailFont, width: 380 - 14 - 6 - 8)
-                let openH = CGFloat(open.height) / 2
-                XCTAssertGreaterThanOrEqual(openH, 40 + 8 + min(text.height, ActionReviewCardView.fullMaxHeight) - 2,
-                                            "\(name) opened too short to show the decision")
-                XCTAssertLessThanOrEqual(openH, 40 + 8 + ActionReviewCardView.fullMaxHeight + 12 + 1, "\(name) opened past its bound")
-                if let out {
-                    let scene = ZStack(alignment: .top) {
-                        Color(white: scheme == .dark ? 0.12 : 0.93)
-                        ActionReviewCardView(review: c.review, expanded: true, onApprove: {}, onCancel: {}).padding(16)
-                    }
-                    .environment(\.liveStaticRender, true).environment(\.colorScheme, scheme)
-                    try LiveSnapshotRenderer.renderPNG(scene, size: CGSize(width: 412, height: openH + 32),
-                                                       to: out.appendingPathComponent("card-open-\(name)-\(scheme == .dark ? "dark" : "light").png"))
-                }
+            func height(_ expanded: Bool) -> CGFloat {
+                laidOutHeight(ActionReviewCardView(review: c.review, expanded: expanded, onApprove: {}, onCancel: {}), width: 380)
             }
+            let rest = height(false), open = height(true)
+            XCTAssertLessThanOrEqual(rest, 48, "\(name) grew at rest")
+            let card = ActionReviewCardView(review: c.review, onApprove: {}, onCancel: {})
+            let text = ConfirmPill.wrapped(card.hiddenLines.joined(separator: "\n"), font: ActionReviewCardView.detailFont, width: 380 - 14 - 6 - 8)
+            XCTAssertGreaterThanOrEqual(open, 40 + 8 + min(text.height, ActionReviewCardView.fullMaxHeight) - 2, "\(name) opened too short to show the decision")
+            XCTAssertLessThanOrEqual(open, 40 + 8 + ActionReviewCardView.fullMaxHeight + 12 + 1, "\(name) opened past its bound")
         }
     }
 }

@@ -36,7 +36,7 @@ final class DesignTests: XCTestCase {
         XCTAssertEqual(late.labels.first { $0.id == "p" }?.revealedCharacters, long.count)
     }
 
-    /// Laptop at the origin plus a rotated (portrait) monitor up and to the right, as on Kaan's desk.
+    /// Laptop at the origin plus a rotated (portrait) monitor up and to the right.
     /// A label anchored on the portrait display must draw there only, never on the laptop.
     func testLabelDrawsOnlyOnTheDisplayContainingItsAnchor() {
         let laptop = (originCG: CGPoint(x: 0, y: 0), size: CGSize(width: 1800, height: 1169))
@@ -936,23 +936,6 @@ final class DesignTests: XCTestCase {
         s.velocityCG = .zero
         t += 1.0 / 60
         XCTAssertLessThan(abs(idle.wave(s, now: t, reduceMotion: false)), 0.002, "and waits for stillness again")
-    }
-
-    @MainActor
-    func testANewTaskCallsOffTheLandingInTheOrb() {
-        let home = CursorHome.shared
-        defer { home.isHome = true; home.fadeStart = -.infinity }
-        home.isHome = false
-        home.flyHome(now: 0, flight: 0.02)
-        home.leave(now: 0.01)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-        XCTAssertFalse(home.isHome)
-        XCTAssertNil(home.fadeStart, "the pointer stays out, visible")
-        home.flyHome(now: 1, flight: 0.02)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-        XCTAssertTrue(home.isHome)
-        XCTAssertEqual(CursorRetirement.opacity(fadeStart: home.fadeStart, now: 2, duration: home.fadeDuration), 0,
-                       "and once landed the flying pointer is gone")
     }
 
     func testOverlayStageReportsIdleWhenNothingAnimates() {

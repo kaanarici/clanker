@@ -723,7 +723,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("app-notes.json")
 
-        var notes = AppNotesStore.addNote("Sign emails with 'Best, Kaan'", forApp: "Mail", in: [:])
+        var notes = AppNotesStore.addNote("Sign emails with 'Best, Sam'", forApp: "Mail", in: [:])
         notes = AppNotesStore.addNote("Keep replies under two sentences", forApp: "Slack", in: notes)
         AppNotesStore.save(notes, to: url)
         let perms = (try? FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int) ?? -1
@@ -732,7 +732,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
 
         // Matching section includes ONLY visible apps and includes non-overridable safety guardrail
         let mailOnly = try XCTUnwrap(AppNotesStore.promptSection(forActiveApps: ["Mail [mail]", "Finder"], notes: notes))
-        XCTAssertTrue(mailOnly.contains("Mail: Sign emails with 'Best, Kaan'"))
+        XCTAssertTrue(mailOnly.contains("Mail: Sign emails with 'Best, Sam'"))
         XCTAssertFalse(mailOnly.contains("Slack"), "Notes for non-visible apps must never be sent")
         XCTAssertTrue(mailOnly.contains("never skip confirmations"))
         XCTAssertNil(AppNotesStore.promptSection(forActiveApps: ["Safari [default browser]"], notes: notes))
@@ -748,7 +748,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         await ctrl.startLiveSession(driver: ComputahProcessClient(transport: d))
         let screen = try await ctrl.observeScreen()
         let ctx = try XCTUnwrap(screen.observation.desktopContext)
-        XCTAssertTrue(ctx.contains("Mail: Sign emails with 'Best, Kaan'"))
+        XCTAssertTrue(ctx.contains("Mail: Sign emails with 'Best, Sam'"))
         XCTAssertFalse(ctx.contains("Slack"))
         XCTAssertTrue(ctx.contains("Guide-only mode is active"))
 

@@ -46,14 +46,8 @@ public final class PracticeStudioWindowController {
 
 public struct PracticeStudioView: View {
     @ObservedObject public var controller: LiveCompanionController
-    public var embedComposerOverlay: Bool
-    public var isStaticSnapshot: Bool
 
-    public init(controller: LiveCompanionController, embedComposerOverlay: Bool = false, isStaticSnapshot: Bool = false) {
-        self.controller = controller
-        self.embedComposerOverlay = embedComposerOverlay
-        self.isStaticSnapshot = isStaticSnapshot
-    }
+    public init(controller: LiveCompanionController) { self.controller = controller }
 
     static let backdrop = LinearGradient(
         colors: [
@@ -68,11 +62,6 @@ public struct PracticeStudioView: View {
     public var body: some View {
         VStack(spacing: 0) {
             header
-            if embedComposerOverlay {
-                ComposerDockView(controller: controller, initialEditing: true, isStaticSnapshot: isStaticSnapshot)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.bottom, 6)
-            }
             GeometryReader { geo in
                 ZStack(alignment: .top) {
                     practiceSurface(size: geo.size)
@@ -84,22 +73,13 @@ public struct PracticeStudioView: View {
                             controller.targetWindowBoundsCG = CGRect(origin: .zero, size: newSize)
                             _ = controller.publishFreshFixtureObservation(signature: "studio-resize")
                         }
-                    PracticeOverlay(frame: controller.frame) { snapshot in OverlayCanvasView(
-                        snapshot: snapshot,
-                        stageOriginCG: .zero,
-                        showHUD: controller.preferences.showLatencyHUD,
-                        telemetry: controller.telemetry,
-                        epoch: controller.coordinator.stateEpoch,
-                        steeringRevision: controller.coordinator.steeringRevision,
-                        displayGeneration: controller.coordinator.displayGeneration
-                    ) }
+                    PracticeOverlay(frame: controller.frame)
                     .allowsHitTesting(false)
                 }
             }
             rehearsalStrip
         }
         .background(Self.backdrop)
-        .environment(\.liveStaticRender, isStaticSnapshot)
         .preferredColorScheme(.dark)
     }
 
@@ -196,7 +176,7 @@ public struct PracticeStudioView: View {
     // MARK: Rehearsals
 
     private var rehearsalStrip: some View {
-        LiveGlassGroup(spacing: 6) {
+        GlassEffectContainer(spacing: 6) {
             HStack(spacing: 6) {
                 chip("Steer mid-stroke") { controller.runMidStrokeSteeringDemo() }
                 chip("Edit in place") {
@@ -227,8 +207,7 @@ public struct PracticeStudioView: View {
 }
 
 /// Redraws the practice overlay every frame without making the whole studio do so.
-private struct PracticeOverlay<Content: View>: View {
+private struct PracticeOverlay: View {
     @ObservedObject var frame: OverlayFrame
-    @ViewBuilder let content: (OverlayRenderSnapshot) -> Content
-    var body: some View { content(frame.snapshot) }
+    var body: some View { OverlayCanvasView(snapshot: frame.snapshot) }
 }

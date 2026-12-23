@@ -15,14 +15,11 @@ final class ComposerApprovalInitialDetailTests: XCTestCase {
         return ActionReviewRequest(commandID: "c", kind: .hotkey, title: title, summary: summary, targetDescription: "", sourceObservation: o)
     }
 
-    @MainActor private func height(_ r: ActionReviewRequest, _ detail: ActionReviewCardView.InitialDetail) throws -> CGFloat {
-        let card = ActionReviewCardView(review: r, initialDetail: detail, onApprove: {}, onCancel: {})
-            .environment(\.liveStaticRender, true)
-        let renderer = ImageRenderer(content: card.fixedSize(horizontal: false, vertical: true).frame(width: 380))
-        return CGFloat(try XCTUnwrap(renderer.cgImage).height) / renderer.scale
+    @MainActor private func height(_ r: ActionReviewRequest, _ detail: ActionReviewCardView.InitialDetail) -> CGFloat {
+        laidOutHeight(ActionReviewCardView(review: r, initialDetail: detail, onApprove: {}, onCancel: {}), width: 380)
     }
 
-    @MainActor func testComposerOpensOnlyWhatWouldBeCut() throws {
+    @MainActor func testComposerOpensOnlyWhatWouldBeCut() {
         _ = NSApplication.shared
         let c = LiveCompanionController(deltaIntervalMS: 0)
         let long = review(title: "Send email",
@@ -30,9 +27,9 @@ final class ComposerApprovalInitialDetailTests: XCTestCase {
                           window: "Mail — Re: Q4 launch brief", in: c)
         let short = review(title: "Keyboard shortcut", summary: "Quit app (⌘Q)?", window: "Finder", in: c)
 
-        XCTAssertGreaterThan(try height(long, .fullWhenClipped), try height(long, .compact) + 30, "composer must open a clipped decision")
-        XCTAssertEqual(try height(short, .fullWhenClipped), try height(short, .compact), accuracy: 0.5, "a decision that fits stays compact")
-        XCTAssertLessThanOrEqual(try height(long, .compact), 48, "the reusable row stays one row by default")
+        XCTAssertGreaterThan(height(long, .fullWhenClipped), height(long, .compact) + 30, "composer must open a clipped decision")
+        XCTAssertEqual(height(short, .fullWhenClipped), height(short, .compact), accuracy: 0.5, "a decision that fits stays compact")
+        XCTAssertLessThanOrEqual(height(long, .compact), 48, "the reusable row stays one row by default")
 
         let card = ActionReviewCardView(review: long, onApprove: {}, onCancel: {})
         XCTAssertEqual(card.expandedHeading, "Send email")

@@ -30,8 +30,7 @@ final class OneReviewSurfaceTests: XCTestCase {
         let flight = ComposerFlight()
         // The composer is open and landed, as the panel reports it; the user has the expanded editor open.
         ConfirmPill.composerShowsCard = true
-        var view = ComposerDockView(controller: c, flight: flight)
-        view.previewEditorOpen = true
+        let view = ComposerDockView(controller: c, flight: flight)
         let window = NSWindow(contentRect: CGRect(x: -10_000, y: -10_000, width: 680, height: 420),
                               styleMask: .borderless, backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
@@ -43,6 +42,8 @@ final class OneReviewSurfaceTests: XCTestCase {
             repeat { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) } while !done() && Date() < deadline
         }
 
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        NotificationCenter.default.post(name: ComposerDockView.editorRequest, object: true)
         settle { strips() == 1 }
         XCTAssertEqual(strips(), 1, "expanded editor hides the card, so the strip must ask")
         NotificationCenter.default.post(name: ComposerDockView.editorRequest, object: false)
@@ -81,20 +82,5 @@ final class OneReviewSurfaceTests: XCTestCase {
         XCTAssertEqual(card.detail, Self.summary)
         let canvas = CGSize(width: 760, height: 220)
         XCTAssertEqual(ConfirmPill.stripLayout(Self.summary, canvas: canvas).title, Self.summary, "strip title cut")
-        guard let dir = ProcessInfo.processInfo.environment["CARD_RENDER_DIR"].map({ URL(fileURLWithPath: $0) }) else { return }
-        let prompt = policyPrompt("quit-1")
-        for scheme in [ColorScheme.light, .dark] {
-            let name = scheme == .dark ? "dark" : "light"
-            let bg = scheme == .dark ? Color(white: 0.12) : Color(white: 0.93)
-            try LiveSnapshotRenderer.renderPNG(ZStack { bg; card.environment(\.liveStaticRender, true).frame(width: 380) }
-                .environment(\.colorScheme, scheme), size: CGSize(width: 412, height: 80),
-                to: dir.appendingPathComponent("card-\(name).png"))
-            let strip = Canvas { ctx, size in
-                ConfirmPill.draw([prompt], now: 1, canvas: size, dark: scheme == .dark, reduceMotion: true,
-                                 composerShowsCard: false, toLocal: { _ in CGPoint(x: 380, y: 110) }, context: &ctx)
-            }
-            try LiveSnapshotRenderer.renderPNG(ZStack { bg; strip }.environment(\.colorScheme, scheme), size: canvas,
-                                               to: dir.appendingPathComponent("strip-\(name).png"))
-        }
     }
 }

@@ -8,7 +8,7 @@ import SwiftUI
 /// Shared by onboarding and the standalone permissions menu.
 @MainActor
 public final class PermissionsWindowController {
-    private(set) var window: NSWindow?
+    package private(set) var window: NSWindow?
     public init() {}
 
     public static let openRequest = Notification.Name("ComputahLive.openPermissions")
@@ -17,7 +17,7 @@ public final class PermissionsWindowController {
 
     public func show() { show(hidden: false) }
 
-    func show(hidden: Bool) {
+    package func show(hidden: Bool) {
         let win = window ?? SetupWindow.make("Permissions", PermissionsView { [weak self] in self?.window?.close() })
         window = win
         SetupWindow.present(win, hidden: hidden)
@@ -25,12 +25,12 @@ public final class PermissionsWindowController {
 }
 
 /// What macOS says about each permission. Design shots swap it, so every state can be drawn on any Mac.
-enum PermissionSource {
-    enum Status { case granted, unasked, off }
+package enum PermissionSource {
+    package enum Status { case granted, unasked, off }
 
-    nonisolated(unsafe) static var status: (PermissionKind) -> Status = system
+    package nonisolated(unsafe) static var status: (PermissionKind) -> Status = system
 
-    static let system: (PermissionKind) -> Status = { kind in
+    package static let system: (PermissionKind) -> Status = { kind in
         switch kind {
         case .screen: CGPreflightScreenCaptureAccess() ? .granted : .off
         case .accessibility: AXIsProcessTrusted() ? .granted : .off
@@ -50,9 +50,9 @@ enum PermissionSource {
     }
 }
 
-enum PermissionKind: CaseIterable, Identifiable {
+package enum PermissionKind: CaseIterable, Identifiable {
     case screen, accessibility, microphone, speech
-    var id: Self { self }
+    package var id: Self { self }
 
     var title: String {
         switch self {
@@ -83,7 +83,7 @@ enum PermissionKind: CaseIterable, Identifiable {
         }
     }
 
-    var usesGuide: Bool { self == .screen || self == .accessibility }
+    package var usesGuide: Bool { self == .screen || self == .accessibility }
 
     enum Route: Equatable {
         case settings(String), microphone, speech
@@ -122,7 +122,7 @@ enum PermissionKind: CaseIterable, Identifiable {
 }
 
 /// One row per permission: what it's for, and a button, waiting, or a checkmark. It keeps itself up to date.
-struct PermissionRows: View {
+package struct PermissionRows: View {
     let kinds: [PermissionKind]
     /// The first one still missing gets the solid button.
     var leads = false
@@ -131,14 +131,14 @@ struct PermissionRows: View {
     @State private var now = Date()
     private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
-    init(kinds: [PermissionKind], leads: Bool = false, askedAt: [PermissionKind: Date] = [:]) {
+    package init(kinds: [PermissionKind], leads: Bool = false, askedAt: [PermissionKind: Date] = [:]) {
         self.kinds = kinds
         self.leads = leads
         _granted = State(initialValue: Set(kinds.filter(\.isGranted)))
         _askedAt = State(initialValue: askedAt)
     }
 
-    var body: some View {
+    package var body: some View {
         ForEach(kinds) { row($0) }
             .onReceive(timer) { _ in
                 let current = Set(kinds.filter(\.isGranted))

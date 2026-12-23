@@ -5,21 +5,21 @@ import SwiftUI
 
 /// Where the UI reads saved keys. Design shots swap in a fake one so no real key is ever read or shown.
 @MainActor
-enum KeySource {
-    static var load: (ModelProviderKind) -> String? = { APIKeyStore.load(for: $0) }
+package enum KeySource {
+    package static var load: (ModelProviderKind) -> String? = { APIKeyStore.load(for: $0) }
 }
 
 /// Choosing a provider and giving it a key, for onboarding and the key window alike.
 /// Nothing the person has working changes until a new choice passes its check.
 @MainActor
-final class KeySetup: ObservableObject {
+package final class KeySetup: ObservableObject {
     /// Asks the provider about a key: provider, key, server address, model.
-    typealias Checker = (ModelProviderKind, String, String, String) async -> APIKeyValidator.ProviderCheckResult
+    package typealias Checker = (ModelProviderKind, String, String, String) async -> APIKeyValidator.ProviderCheckResult
 
     @Published private(set) var provider: ModelProviderKind
     @Published var modelID = ""
     @Published var endpointURL = ""
-    @Published var entry = ""
+    @Published package var entry = ""
     /// The saved key, masked.
     @Published private(set) var saved: String?
     @Published private(set) var replacing = false
@@ -28,7 +28,7 @@ final class KeySetup: ObservableObject {
     private let controller: LiveCompanionController
     private let checker: Checker
 
-    init(controller: LiveCompanionController, checker: @escaping Checker = {
+    package init(controller: LiveCompanionController, checker: @escaping Checker = {
         await APIKeyValidator().check(provider: $0, rawKey: $1, endpointURL: $2, modelID: $3)
     }) {
         self.controller = controller
@@ -140,7 +140,7 @@ final class KeySetup: ObservableObject {
         })
     }
 
-    func choose(_ next: ModelProviderKind) {
+    package func choose(_ next: ModelProviderKind) {
         guard next != provider else { return }
         cancelCheck(clearModels: true)
         provider = next
@@ -154,7 +154,7 @@ final class KeySetup: ObservableObject {
         entry = ""
     }
 
-    func startReplacing() {
+    package func startReplacing() {
         cancelCheck()
         replacing = true
     }
@@ -180,7 +180,7 @@ final class KeySetup: ObservableObject {
         replacing = keyRefused
     }
 
-    func submit() {
+    package func submit() {
         guard canCheck else { return }
         let selection = provider
         let typed = asksForKey || isLocal

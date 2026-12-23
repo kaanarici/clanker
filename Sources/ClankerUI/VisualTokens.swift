@@ -42,10 +42,6 @@ public enum LiveVisualTokens {
         Color(red: 0.38, green: 0.68, blue: 0.92)
     ]
 
-    public static func nsColor(fromHex hex: String, alpha: CGFloat = 1.0) -> NSColor {
-        NSColor(color(fromHex: hex, opacity: Double(alpha)))
-    }
-
     public static func color(fromHex hex: String, opacity: Double = 1.0) -> Color {
         guard let c = InkColor.rgba(hex) else { return accent.opacity(opacity) }
         return Color(red: c.r, green: c.g, blue: c.b).opacity(opacity * c.a)
@@ -54,13 +50,7 @@ public enum LiveVisualTokens {
 
 // MARK: - Liquid Glass
 
-extension EnvironmentValues {
-    /// True when rendering through `ImageRenderer`, which cannot draw system Liquid Glass.
-    @Entry public var liveStaticRender: Bool = false
-}
-
 private struct LiveGlassModifier<S: InsettableShape>: ViewModifier {
-    @Environment(\.liveStaticRender) private var isStatic
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Namespace private var fallbackNamespace
     let shape: S
@@ -76,7 +66,7 @@ private struct LiveGlassModifier<S: InsettableShape>: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        if reduceTransparency && !isStatic {
+        if reduceTransparency {
             // Reduce Transparency: a solid, opaque surface with a hairline edge, nothing see-through.
             content
                 .background {
@@ -87,47 +77,11 @@ private struct LiveGlassModifier<S: InsettableShape>: ViewModifier {
                 }
                 .overlay { shape.strokeBorder(Color.primary.opacity(0.15), lineWidth: 1) }
                 .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
-        } else if isStatic {
-            content
-                .background {
-                    ZStack {
-                        shape.fill(.white.opacity(0.13))
-                        if let tint { shape.fill(tint) }
-                        shape.fill(LinearGradient(
-                            colors: [.white.opacity(0.16), .white.opacity(0.02), .white.opacity(0.07)],
-                            startPoint: .top, endPoint: .bottom
-                        ))
-                    }
-                }
-                .overlay { LiveRimLight(shape: shape).opacity(0.6) }
-                .shadow(color: .black.opacity(0.22), radius: 16, y: 8)
         } else {
             content
                 .glassEffect(glass, in: shape)
                 .glassEffectID(id, in: namespace ?? fallbackNamespace)
         }
-    }
-}
-
-/// A luminous rim: bright where light hits the top edge, fading along the sides, a softer bounce below.
-public struct LiveRimLight<S: InsettableShape>: View {
-    let shape: S
-    public var body: some View {
-        shape
-            .strokeBorder(
-                LinearGradient(
-                    stops: [
-                        .init(color: .white.opacity(0.55), location: 0),
-                        .init(color: .white.opacity(0.06), location: 0.45),
-                        .init(color: .white.opacity(0.04), location: 0.7),
-                        .init(color: .white.opacity(0.34), location: 1)
-                    ],
-                    startPoint: .top, endPoint: .bottom
-                ),
-                lineWidth: 0.8
-            )
-            .blendMode(.plusLighter)
-            .allowsHitTesting(false)
     }
 }
 
@@ -140,22 +94,6 @@ extension View {
         in namespace: Namespace.ID? = nil
     ) -> some View {
         modifier(LiveGlassModifier(shape: shape, tint: tint, interactive: interactive, id: id, namespace: namespace))
-    }
-}
-
-/// Wraps content in a `GlassEffectContainer` so neighbouring glass shapes blend and morph.
-public struct LiveGlassGroup<Content: View>: View {
-    @Environment(\.liveStaticRender) private var isStatic
-    let spacing: CGFloat
-    let content: Content
-
-    public init(spacing: CGFloat = 12, @ViewBuilder content: () -> Content) {
-        self.spacing = spacing
-        self.content = content()
-    }
-
-    public var body: some View {
-        if isStatic { content } else { GlassEffectContainer(spacing: spacing) { content } }
     }
 }
 

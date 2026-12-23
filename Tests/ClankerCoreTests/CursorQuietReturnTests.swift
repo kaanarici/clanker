@@ -35,7 +35,7 @@ final class CursorQuietReturnTests: XCTestCase {
                 rows.append(Row(t: time.now - t0, x: snap.cursor.positionCG.x, y: snap.cursor.positionCG.y,
                                 alpha: home.opacity(now: time.now), home: home.isHome,
                                 mark: home.isHome ? home.markOpacity(age: time.now - home.landedAt) : 0,
-                                ticks: home.markTicks(animated: false)))
+                                ticks: home.markTicks))
             }
         }
         run(0.2)
@@ -55,7 +55,6 @@ final class CursorQuietReturnTests: XCTestCase {
         for (name, run) in [("grace", scenario(seconds: 1.4)), ("stop", scenario(stopped: true, seconds: 1.2))] {
             XCTAssertEqual(run.parks, 1, "\(name): parked once")
             XCTAssertTrue(run.home.isHome, name)
-            XCTAssertTrue(run.home.landedQuietly, name)
             let landed = run.rows.firstIndex { $0.home && $0.t > 0.3 }!
             XCTAssertLessThan(run.rows[landed].mark, 0.2, "\(name): the mark starts (nearly) unseen, no pop")
             let after = run.rows[landed...]
@@ -66,19 +65,12 @@ final class CursorQuietReturnTests: XCTestCase {
         }
     }
 
-    /// Reduce Motion pauses the landing bounce, but the quiet fade-in must still tick to full; before this
-    /// the mark's timeline was paused whenever `animated` was false and stayed at its first (invisible) frame.
-    func testMarkRedrawsUnderReduceMotion() {
+    /// The mark is redrawn until it is fully there, then never again.
+    func testTheMarkRedrawsOnlyWhileItFadesIn() {
         let run = scenario(seconds: 1.4)
         let landed = run.rows.firstIndex { $0.home && $0.t > 0.3 }!
-        XCTAssertTrue(run.rows[landed].ticks, "the reduced-motion mark keeps redrawing while it fades in")
-        XCTAssertFalse(run.rows.last!.ticks, "and stops redrawing once it rests (no idle CPU)")
-        let home = CursorHome()
-        home.orbVisible = true
-        home.landedQuietly = false
-        home.settling = true
-        XCTAssertFalse(home.markTicks(animated: false), "a flown-home landing under Reduce Motion has no bounce to tick")
-        XCTAssertEqual(home.markOpacity(age: 0), 1, "and its mark is drawn the frame it lands")
+        XCTAssertTrue(run.rows[landed].ticks, "keeps redrawing while it fades in")
+        XCTAssertFalse(run.rows.last!.ticks, "and stops once it rests")
     }
 
     /// Parked with the pointer unseen, nothing reappears later on its own (the live grace is 6.5 s).

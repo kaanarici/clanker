@@ -13,8 +13,7 @@ import WebKit
 /// - Optional `.html` blocks (or legacy top-level HTML) render inside a transparent, zero-network CSP `WKWebView`.
 public final class WidgetHoverState: ObservableObject {
     @Published public var hovering = false
-    public let polled: Bool
-    public init(polled: Bool = false) { self.polled = polled }
+    public init() {}
 }
 
 @MainActor
@@ -107,7 +106,7 @@ public final class WidgetPanelManager {
         for widget in widgets {
             let panelFrame = appKitFrame(for: widget, primaryHeight: primaryHeight)
             if let existing = panelsByID[widget.id] {
-                let hoverState = hoverStatesByID[widget.id] ?? WidgetHoverState(polled: true)
+                let hoverState = hoverStatesByID[widget.id] ?? WidgetHoverState()
                 hoverStatesByID[widget.id] = hoverState
                 if let host = existing.contentView as? NSHostingView<GlassWidgetCardView> {
                     host.rootView = makeRootView(for: widget, hoverState: hoverState)
@@ -122,7 +121,7 @@ public final class WidgetPanelManager {
                     existing.setFrame(resized, display: true, animate: !controller.effectiveReduceMotion)
                 }
             } else {
-                let hoverState = WidgetHoverState(polled: true)
+                let hoverState = WidgetHoverState()
                 hoverStatesByID[widget.id] = hoverState
                 let panel = makePanel(frame: panelFrame, widget: widget, hoverState: hoverState)
                 panelsByID[widget.id] = panel
@@ -204,10 +203,9 @@ public struct GlassWidgetCardView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var hoverState: WidgetHoverState
-    @State private var localHovering = false
     @State private var webLoaded = false
 
-    private var hovering: Bool { hoverState.polled ? hoverState.hovering : localHovering }
+    private var hovering: Bool { hoverState.hovering }
 
     public init(
         widget: OverlayWidgetState,
@@ -296,6 +294,5 @@ public struct GlassWidgetCardView: View {
         .background(shape.fill(Color(nsColor: .windowBackgroundColor).opacity(colorScheme == .dark ? 0.91 : 0.95)))
         .liveGlass(shape)
         .clipShape(shape)
-        .onHover { if !hoverState.polled { localHovering = $0 } }
     }
 }

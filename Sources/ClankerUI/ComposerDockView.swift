@@ -35,18 +35,10 @@ public struct ComposerDockView: View {
     @State private var barOverflow = HostWindow.Overflow()
     @Namespace private var glassNS
     @ObservedObject private var flight: ComposerFlight
-    @Environment(\.renderingSnapshotPNG) private var renderingSnapshotPNG
-    public var isStaticSnapshot: Bool
     public var onRequestFocus: (() -> Void)?
     public var onOpenPracticeStudio: (() -> Void)?
     public var onHide: (() -> Void)?
     private let onClose: (() -> Void)?
-    /// Design captures only: stand-in helpers (and one hovered) without running real helper sessions.
-    var previewHelpers: [HelperSummary]?
-    var previewHover: String?
-    /// Design captures only: open the expanded editor as the view appears.
-    var previewEditorOpen = false
-    private var helpers: [HelperSummary] { previewHelpers ?? controller.activeHelpers }
 
     /// Expanded: the glass capsule (plus a working pill while a task runs).
     /// Docked: the capsule folds into the lens orb over a pill with the task and Stop.
@@ -62,7 +54,6 @@ public struct ComposerDockView: View {
     public init(
         controller: LiveCompanionController,
         initialEditing: Bool = false,
-        isStaticSnapshot: Bool = false,
         flight: ComposerFlight = ComposerFlight(),
         onRequestFocus: (() -> Void)? = nil,
         onOpenPracticeStudio: (() -> Void)? = nil,
@@ -71,7 +62,6 @@ public struct ComposerDockView: View {
     ) {
         self.controller = controller
         self._isEditingPrompt = State(initialValue: initialEditing)
-        self.isStaticSnapshot = isStaticSnapshot
         self._flight = ObservedObject(wrappedValue: flight)
         self.onRequestFocus = onRequestFocus
         self.onOpenPracticeStudio = onOpenPracticeStudio
@@ -161,11 +151,9 @@ public struct ComposerDockView: View {
                     .frame(width: ComposerPanelController.orbSize, height: ComposerPanelController.orbSize)
                     .overlay {
                         TeammateMarbles(
-                            helpers: helpers,
-                            animated: !isStaticSnapshot && !still,
-                            externalHover: flight.hoveredHelperID,
-                            useExternalHover: flight.pollsMarbleHover && previewHover == nil,
-                            initialHover: previewHover,
+                            helpers: controller.activeHelpers,
+                            animated: !still,
+                            hoveredID: flight.hoveredHelperID,
                             offset: { [orb = showsOrb, width = flight.contentWidth] i, n in
                                 VoiceOrb.marbleOffset(index: i, count: n, orb: orb, contentWidth: width)
                             }
@@ -181,8 +169,7 @@ public struct ComposerDockView: View {
             .animation(orbMotion, value: showsOrb)
             // Only fade when no Dock position is available.
             .opacity(flight.inPlace ? Double(min(1, max(0, flight.progress))) : 1)
-            // The AppKit menu anchor has no pixels and cannot be rendered by ImageRenderer.
-            .background { if !renderingSnapshotPNG { menuAnchor; HostWindow(ref: host) } }
+            .background { menuAnchor; HostWindow(ref: host) }
 
             if let issue = shownIssue, flight.progress > 0.9, !flight.onboardingVisible {
                 IssueBanner(issue: issue, perform: { action in
@@ -230,10 +217,7 @@ public struct ComposerDockView: View {
                 }
         }
         // The orb never leaves the composer now, so the cursor always has its home to rest in.
-        .onAppear {
-            if !isStaticSnapshot { cursorHome.orbVisible = true }
-            if previewEditorOpen { openEditor() }
-        }
+        .onAppear { cursorHome.orbVisible = true }
         // A request that couldn't be sent comes back to the field, ready to edit and send again.
         .onChange(of: controller.unsentText) { _, text in
             // Never over a draft begun since, and never taking the keyboard from the app they are typing in.
@@ -260,7 +244,6 @@ public struct ComposerDockView: View {
             modeWhileSettings = open ? mode : nil
             if open { onRequestFocus?() }
         }
-        .environment(\.liveStaticRender, isStaticSnapshot)
         .animation(motion, value: mode)
         // At the top, so the pill's centring animates with its width: both ends move together around the orb.
         .animation(pillMotion, value: pillContent.motionKey)
@@ -269,8 +252,8 @@ public struct ComposerDockView: View {
         .animation(motion, value: controller.isSessionRunning)
         .animation(motion, value: controller.pendingReview?.id)
         // The overlay leaves out its strip exactly while this card is drawn, so one surface always shows.
-        .onChange(of: shownReview?.id, initial: true) { _, id in if !isStaticSnapshot { ConfirmPill.composerShowsCard = id != nil } }
-        .onDisappear { if !isStaticSnapshot { ConfirmPill.composerShowsCard = false } }
+        .onChange(of: shownReview?.id, initial: true) { _, id in ConfirmPill.composerShowsCard = id != nil }
+        .onDisappear { ConfirmPill.composerShowsCard = false }
     }
 
     /// The review shown as this composer's card: only once its confirmation is live, never over the editor,
@@ -383,7 +366,7 @@ public struct ComposerDockView: View {
         }
     }
 
-    private var showsHalo: Bool { isOpen && !editorMounted && (isStaticSnapshot ? isEditingPrompt : fieldFocused) }
+    private var showsHalo: Bool { isOpen && !editorMounted && fieldFocused }
 
     /// The field, as its own capsule of glass. One measure, empty or full: a longer request wraps onto
     /// whole new lines (the glass steps with the text, like a native field, so no line is ever half shown)
@@ -462,7 +445,7 @@ public struct ComposerDockView: View {
     }
 
     /// A hovered helper's tag lifts over the glass's top edge; the panel's × steps aside for it.
-    private var helperTagOpen: Bool { (flight.pollsMarbleHover ? flight.hoveredHelperID : previewHover) != nil }
+    private var helperTagOpen: Bool { flight.hoveredHelperID != nil }
 
     private var editorMotion: Animation { .spring(response: 0.3, dampingFraction: 1) }
     /// When the glass has (all but) reached its new size: words are only shown in glass that fits them.
@@ -549,10 +532,10 @@ public struct ComposerDockView: View {
             isListening: mode == .listening,
             phase: 0.8,
             size: ComposerPanelController.orbSize,
-            animated: !isStaticSnapshot && !controller.effectiveReduceMotion,
+            animated: !still,
             bare: true,
             // Hidden, the orb's light stops drawing.
-            isVisible: (isStaticSnapshot || cursorHome.orbVisible) && orbWeight > 0
+            isVisible: cursorHome.orbVisible && orbWeight > 0
         )
         // The orb is the same glass as the pill under it, holding our colour; only the colour is drawn.
         orb.colourOnly = true
@@ -561,7 +544,7 @@ public struct ComposerDockView: View {
         // The cursor rests on the orb like a sheet on glass, its shadow falling on the surface.
         .overlay {
             // The Dock artwork uses a larger mark (54 px vs 42 px on a 120 px sphere).
-            ResidentCursorMark(orbSize: ComposerPanelController.orbSize, animated: !isStaticSnapshot && !controller.effectiveReduceMotion)
+            ResidentCursorMark(orbSize: ComposerPanelController.orbSize)
                 .scaleEffect(flight.inPlace ? 1 : 1 + (54.0 / 42 - 1) * OrbFlight.picture(flight.progress, typed: false))
         }
         .keyframeAnimator(initialValue: 1.0, trigger: cursorHome.isHome) { [still = controller.effectiveReduceMotion] orb, scale in
@@ -622,84 +605,68 @@ public struct ComposerDockView: View {
         .padding(.vertical, 6)
     }
 
-    @ViewBuilder
     private var promptField: some View {
-        let placeholder = "Ask Clanker"
-        if isStaticSnapshot {
-            HStack(spacing: 1) {
-                if isEditingPrompt {
-                    Capsule().fill(LiveVisualTokens.accent).frame(width: 2, height: 17)
-                }
-                Text(controller.promptText.isEmpty ? placeholder : controller.promptText)
-                    .foregroundStyle(controller.promptText.isEmpty ? AnyShapeStyle(.primary.opacity(0.7)) : AnyShapeStyle(.primary))
-                Spacer(minLength: 0)
-            }
-            .font(.system(size: 14))
+        // Return still sends; Option-Return starts a new line.
+        TextField("", text: $controller.promptText, axis: .vertical)
             .lineLimit(1...4)
+            .textFieldStyle(.plain)
+            // Only whole lines show: where more of the draft runs on, that edge fades out, which also
+            // hides the sliver of the next line the field would otherwise cut through.
+            .mask { HostWindow.OverflowMask(overflow: barOverflow) }
+            .onChange(of: controller.promptText, initial: true) { refreshOverflow() }
+            .onReceive(NotificationCenter.default.publisher(for: NSView.boundsDidChangeNotification)) { note in
+                if let clip = note.object as? NSView, clip.window === host.window, clip.subviews.first === HostWindow.barField(in: host.window) {
+                    refreshOverflow()
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { note in
+                if let tv = note.object as? NSTextView, tv === HostWindow.barField(in: host.window) { refreshOverflow() }
+            }
             .padding(.vertical, 5.5)
-        } else {
-            // Return still sends; Option-Return starts a new line.
-            TextField("", text: $controller.promptText, axis: .vertical)
-                .lineLimit(1...4)
-                .textFieldStyle(.plain)
-                // Only whole lines show: where more of the draft runs on, that edge fades out, which also
-                // hides the sliver of the next line the field would otherwise cut through.
-                .mask { HostWindow.OverflowMask(overflow: barOverflow) }
-                .onChange(of: controller.promptText, initial: true) { refreshOverflow() }
-                .onReceive(NotificationCenter.default.publisher(for: NSView.boundsDidChangeNotification)) { note in
-                    if let clip = note.object as? NSView, clip.window === host.window, clip.subviews.first === HostWindow.barField(in: host.window) {
-                        refreshOverflow()
-                    }
+            .background(alignment: .leading) {
+                if controller.promptText.isEmpty {
+                    Text("Ask Clanker").foregroundStyle(.primary.opacity(0.7)).allowsHitTesting(false)
                 }
-                .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { note in
-                    if let tv = note.object as? NSTextView, tv === HostWindow.barField(in: host.window) { refreshOverflow() }
-                }
-                .padding(.vertical, 5.5)
-                .background(alignment: .leading) {
-                    if controller.promptText.isEmpty {
-                        Text(placeholder).foregroundStyle(.primary.opacity(0.7)).allowsHitTesting(false)
-                    }
-                }
-                // The placeholder goes with the first keystroke, never lingering as a ghost.
-                .transaction { $0.animation = nil }
-                .font(.system(size: 14))
-                .foregroundStyle(.primary)
-                .tint(LiveVisualTokens.accent)
-                .focused($fieldFocused)
-                .accessibilityLabel("Ask Clanker")
-                .accessibilityHint("Type a request and press Return")
-                // Back from the running pill: if the keyboard is still ours, a follow-up can be typed right away.
-                .onAppear { if hasKeyboard || isEditingPrompt && controller.promptText.isEmpty { fieldFocused = true } }
-                .onChange(of: fieldFocused) { _, focused in
-                    // Clicking into Settings moves focus to the popover; that must not fold the composer.
-                    // Nor may the expanded editor taking the keyboard: the composer is still being edited.
-                    if !focused && (showSettingsPopover || editorMounted) { return }
-                    // The field follows the keyboard and never takes it: by now they may be typing in another app.
-                    isEditingPrompt = focused
-                }
-                .onSubmit {
-                    controller.submitOrSteerPrompt()
-                    // Nothing was sent: the field stays ready.
-                    guard controller.isSessionRunning else { return }
-                    fieldFocused = false
-                    // A quick task is over while the field is still on its way out, or before anything was drawn.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { if !controller.isSessionRunning { takeNextWords() } }
-                }
-                // Esc leaves the field and hands the keyboard back to the app you were in.
-                .onExitCommand {
-                    fieldFocused = false
-                    NSWorkspace.shared.frontmostApplication.map { if $0 != .current { $0.activate() } }
-                }
-                // The keyboard is back, as when another app cut in for a moment: the words go in the field again.
-                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
-                    if note.object as? NSWindow === host.window { takeNextWords() }
-                }
-                // Clicking into another app takes the keyboard away; the ring goes with it.
-                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
-                    guard note.object is NonActivatingComposerPanel, !showSettingsPopover else { return }
-                    fieldFocused = false
-                }
-        }
+            }
+            // The placeholder goes with the first keystroke, never lingering as a ghost.
+            .transaction { $0.animation = nil }
+            .font(.system(size: 14))
+            .foregroundStyle(.primary)
+            .tint(LiveVisualTokens.accent)
+            .focused($fieldFocused)
+            .accessibilityLabel("Ask Clanker")
+            .accessibilityHint("Type a request and press Return")
+            // Back from the running pill: if the keyboard is still ours, a follow-up can be typed right away.
+            .onAppear { if hasKeyboard || isEditingPrompt && controller.promptText.isEmpty { fieldFocused = true } }
+            .onChange(of: fieldFocused) { _, focused in
+                // Clicking into Settings moves focus to the popover; that must not fold the composer.
+                // Nor may the expanded editor taking the keyboard: the composer is still being edited.
+                if !focused && (showSettingsPopover || editorMounted) { return }
+                // The field follows the keyboard and never takes it: by now they may be typing in another app.
+                isEditingPrompt = focused
+            }
+            .onSubmit {
+                controller.submitOrSteerPrompt()
+                // Nothing was sent: the field stays ready.
+                guard controller.isSessionRunning else { return }
+                fieldFocused = false
+                // A quick task is over while the field is still on its way out, or before anything was drawn.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { if !controller.isSessionRunning { takeNextWords() } }
+            }
+            // Esc leaves the field and hands the keyboard back to the app you were in.
+            .onExitCommand {
+                fieldFocused = false
+                NSWorkspace.shared.frontmostApplication.map { if $0 != .current { $0.activate() } }
+            }
+            // The keyboard is back, as when another app cut in for a moment: the words go in the field again.
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+                if note.object as? NSWindow === host.window { takeNextWords() }
+            }
+            // Clicking into another app takes the keyboard away; the ring goes with it.
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+                guard note.object is NonActivatingComposerPanel, !showSettingsPopover else { return }
+                fieldFocused = false
+            }
     }
 
     /// The composer has the keyboard, whether or not a field is there to take it.
@@ -716,7 +683,7 @@ public struct ComposerDockView: View {
         Button { controller.toggleVoice() } label: {
             Group {
                 if controller.voiceState == .listening {
-                    VoiceBars(bands: controller.voiceBands, still: still || isStaticSnapshot).transition(.opacity)
+                    VoiceBars(bands: controller.voiceBands, still: still).transition(.opacity)
                 } else {
                     Image(systemName: controller.voiceState == .muted ? "mic.slash" : "mic")
                         .font(.system(size: 15, weight: .light))
@@ -759,7 +726,7 @@ public struct ComposerDockView: View {
             fontSize: fontSize,
             shimmer: controller.isSessionRunning && !muted,
             reduceMotion: controller.effectiveReduceMotion,
-            animated: !isStaticSnapshot && !controller.effectiveReduceMotion,
+            animated: !still,
             rewrites: controller.spokenRewrites
         )
         .animation(pillMotion, value: controller.spokenRewrites)

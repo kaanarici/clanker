@@ -81,36 +81,4 @@ final class ApprovalFullDecisionTests: XCTestCase {
             }
         }
     }
-
-    /// Before/after evidence: the composer card at rest and the overlay bar, light and dark, with the real reviews.
-    @MainActor func testRenderApprovalSurfaces() throws {
-        let dir = ProcessInfo.processInfo.environment["APPROVAL_RENDER_DIR"].map { URL(fileURLWithPath: $0) }
-            ?? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        _ = NSApplication.shared
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let canvas = CGSize(width: 800, height: 600)
-        for (name, c) in try Self.cases() {
-            for dark in [false, true] {
-                let scheme: ColorScheme = dark ? .dark : .light
-                let tag = "\(name)-\(dark ? "dark" : "light")"
-                let card = ActionReviewCardView(review: c.review, onApprove: {}, onCancel: {})
-                let cardScene = ZStack(alignment: .top) { Color(white: dark ? 0.12 : 0.93); card.padding(16) }
-                    .environment(\.liveStaticRender, true).environment(\.colorScheme, scheme)
-                try LiveSnapshotRenderer.renderPNG(cardScene, size: CGSize(width: 412, height: 80),
-                                                   to: dir.appendingPathComponent("card-\(tag).png"))
-                let p = Self.prompt(c)
-                let overlay = Canvas { ctx, size in
-                    ConfirmPill.draw([p], now: 2, canvas: size, dark: dark, reduceMotion: true, composerShowsCard: false,
-                                     toLocal: { $0 }, context: &ctx)
-                }
-                let overlayScene = ZStack { Color(white: dark ? 0.16 : 0.86); overlay }.environment(\.colorScheme, scheme)
-                try LiveSnapshotRenderer.renderPNG(overlayScene, size: canvas, scale: 1,
-                                                   to: dir.appendingPathComponent("overlay-\(tag).png"))
-                for surface in ["card", "overlay"] {
-                    let file = dir.appendingPathComponent("\(surface)-\(tag).png")
-                    XCTAssertNotNil(NSImage(contentsOf: file), "Missing or undecodable \(file.lastPathComponent)")
-                }
-            }
-        }
-    }
 }

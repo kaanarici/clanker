@@ -8,14 +8,12 @@ final class SettingsSharingTests: XCTestCase {
 
     func testWholeDisplayWithNoPendingChange() {
         let scope = SharingScope(current: nil, next: nil, startedWithFlag: false)
-        XCTAssertFalse(scope.isLocked)
         XCTAssertNil(scope.pending)
         XCTAssertTrue(scope.now.contains("whole display"))
     }
 
     func testPickingAnAppOnlyChangesTheNextLaunch() {
         let scope = SharingScope(current: nil, next: safari, startedWithFlag: false)
-        XCTAssertFalse(scope.isLocked)
         XCTAssertTrue(scope.now.contains("whole display"))
         XCTAssertEqual(scope.pending, "Next launch: only Safari. Quit and reopen Clanker to switch.")
         // This launch still sends the whole display; nothing may suggest otherwise before relaunch.
@@ -25,7 +23,6 @@ final class SettingsSharingTests: XCTestCase {
 
     func testFlagScopeStaysLockedAndNamesItsSource() {
         let scope = SharingScope(current: notes, next: nil, startedWithFlag: true)
-        XCTAssertTrue(scope.isLocked)
         XCTAssertTrue(scope.now.contains("only Notes. Locked until you quit."))
         XCTAssertTrue(scope.now.contains("--share-app"))
         XCTAssertEqual(scope.pending, "Next launch: whole display. Quit and reopen Clanker to switch.")

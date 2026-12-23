@@ -27,7 +27,6 @@ struct FrostSpotlightLayer: View {
     let stageOriginCG: CGPoint
     let timestampSec: Double
     let reduceMotion: Bool
-    @Environment(\.liveStaticRender) private var staticRender
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -63,7 +62,7 @@ struct FrostSpotlightLayer: View {
                 let dark = colorScheme == .dark
 
                 ZStack(alignment: .topLeading) {
-                    if !staticRender, !fogHoles.isEmpty {
+                    if !fogHoles.isEmpty {
                         BehindWindowFrostBackdrop(
                             holes: fogHoles.map { ($0.rect, $0.radius) },
                             opacity: maxE
@@ -75,8 +74,8 @@ struct FrostSpotlightLayer: View {
                     Canvas { ctx, canvasSize in
                         guard maxE > 0.01 else { return }
                         let veil = dark
-                            ? Color(red: 0.02, green: 0.03, blue: 0.06).opacity((staticRender ? 0.52 : 0.30) * maxE)
-                            : Color(red: 0.95, green: 0.96, blue: 0.99).opacity((staticRender ? 0.56 : 0.30) * maxE)
+                            ? Color(red: 0.02, green: 0.03, blue: 0.06).opacity(0.30 * maxE)
+                            : Color(red: 0.95, green: 0.96, blue: 0.99).opacity(0.30 * maxE)
                         ctx.drawLayer { layer in
                             layer.fill(Path(CGRect(origin: .zero, size: canvasSize)), with: .color(veil))
                             layer.blendMode = .destinationOut

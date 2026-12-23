@@ -246,7 +246,7 @@ struct CursorActivity: Equatable {
     func update(_ home: CursorHome, from previous: Self, now: Double) -> Bool {
         // Conversation alone must neither lift a parked cursor nor interrupt a landing.
         if revision != previous.revision { home.leave(now: now) }
-        guard retiring, !home.isHome, home.homing == nil,
+        guard retiring, !home.isHome,
               revision != previous.revision || !previous.retiring || (stopped && !previous.stopped) else { return false }
         home.homeGeneration &+= 1
         return true
@@ -451,11 +451,6 @@ private struct LiveDisplayOverlayHost: View {
         OverlayCanvasView(
             snapshot: controller.renderSnapshot,
             stageOriginCG: stageOriginCG,
-            showHUD: isPrimaryDisplay && controller.preferences.showLatencyHUD,
-            telemetry: controller.telemetry,
-            epoch: controller.coordinator.stateEpoch,
-            steeringRevision: controller.coordinator.steeringRevision,
-            displayGeneration: controller.coordinator.displayGeneration,
             cursorOpacity: home.opacity(now: controller.renderSnapshot.timestampSec),
             cursorScale: home.flightScale(now: controller.renderSnapshot.timestampSec),
             reduceMotion: controller.effectiveReduceMotion,

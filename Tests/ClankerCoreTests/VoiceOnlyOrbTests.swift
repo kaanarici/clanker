@@ -121,7 +121,7 @@ final class VoiceOnlyOrbTests: XCTestCase {
                 let c = LiveCompanionController(deltaIntervalMS: 0)
                 c.voiceState = voice
                 c.isSessionRunning = running
-                let host = FirstMouseHostingView(rootView: ComposerDockView(controller: c, isStaticSnapshot: true, onHide: {}))
+                let host = FirstMouseHostingView(rootView: ComposerDockView(controller: c, onHide: {}))
                 XCTAssertEqual(host.fittingSize.width, ComposerPanelController.panelSize.width)
             }
         }
