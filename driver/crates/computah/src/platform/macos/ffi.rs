@@ -71,6 +71,7 @@ pub const K_CG_ANNOTATED_SESSION_EVENT_TAP: u32 = 2;
 pub const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
 pub const K_CG_TAIL_APPEND_EVENT_TAP: u32 = 1;
 pub const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
+pub const K_CG_EVENT_TAP_OPTION_LISTEN_ONLY: u32 = 1;
 pub const K_CG_ANY_INPUT_EVENT_TYPE: u32 = u32::MAX;
 
 pub const K_CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
@@ -417,6 +418,7 @@ unsafe extern "C" {
     pub fn CGEventPost(tap: u32, event: CGEventRef);
     pub fn CGEventPostToPid(pid: i32, event: CGEventRef);
 
+    pub fn CGEventGetType(event: CGEventRef) -> u32;
     pub fn CGEventTapCreate(
         tap: u32,
         place: u32,

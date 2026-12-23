@@ -25,10 +25,12 @@ use super::cf_helpers::frontmost_application_pid;
 use super::ffi::{
     CFMachPortCreateRunLoopSource, CFMachPortInvalidate, CFRelease, CFRunLoopAddSource, CFRunLoopGetCurrent,
     CFRunLoopRemoveSource, CFRunLoopRunInMode, CFRunLoopStop, CGAssociateMouseAndMouseCursorPosition, CGEventCreate,
-    CGEventCreateKeyboardEvent, CGEventGetIntegerValueField, CGEventGetLocation, CGEventRef,
+    CGEventCreateKeyboardEvent, CGEventGetIntegerValueField, CGEventGetLocation, CGEventGetType, CGEventPost, CGEventRef,
     CGEventSetIntegerValueField, CGEventSourceButtonState, CGEventSourceCreate, CGEventSourceSecondsSinceLastEventType,
     CGEventTapCreate, CGEventTapEnable, CGPoint, CGWarpMouseCursorPosition, CfRef, K_CG_ANY_INPUT_EVENT_TYPE,
-    COMPUTAH_SYNTHETIC_EVENT_MAGIC, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP, K_CG_EVENT_LEFT_MOUSE_DOWN,
+    COMPUTAH_SYNTHETIC_EVENT_MAGIC, K_CG_ANNOTATED_SESSION_EVENT_TAP, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP,
+    K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_UP,
+    K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_UP, K_CG_EVENT_TAP_OPTION_LISTEN_ONLY, K_CG_TAIL_APPEND_EVENT_TAP,
     K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION, K_CG_EVENT_SOURCE_STATE_HID_SYSTEM,
     K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_TARGET_UNIX_PROCESS_ID,
     K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT,
@@ -81,24 +83,59 @@ pub(super) fn record_self_hid_key() {
     LAST_SELF_HID_KEY_EPOCH_MS.store(now_epoch_ms(), Ordering::Release);
 }
 
-/// Events posted as hardware input under this foreground lock that its own tap has yet to let through. Posting returns
-/// at once; taking the tap down before an event has come by loses it.
+/// Keys and button presses this process posted as hardware input that have yet to come out at the far end.
 static HID_IN_FLIGHT: AtomicI64 = AtomicI64::new(0);
+/// Another program's event tap can hold our input this long between two events, or swallow one for good.
+const DELIVERY_PATIENCE: Duration = Duration::from_millis(300);
+const DELIVERY_LIMIT: Duration = Duration::from_secs(5);
+const DELIVERED_EVENTS_MASK: u64 = 1 << K_CG_EVENT_KEY_DOWN
+    | 1 << K_CG_EVENT_KEY_UP
+    | 1 << K_CG_EVENT_LEFT_MOUSE_DOWN
+    | 1 << K_CG_EVENT_LEFT_MOUSE_UP
+    | 1 << K_CG_EVENT_RIGHT_MOUSE_DOWN
+    | 1 << K_CG_EVENT_RIGHT_MOUSE_UP
+    | 1 << K_CG_EVENT_OTHER_MOUSE_DOWN
+    | 1 << K_CG_EVENT_OTHER_MOUSE_UP;
 
-/// Longest wait for our own events. They take a few milliseconds; another program's tap can swallow one for good.
-const HID_DRAIN_WAIT: Duration = Duration::from_millis(300);
-
-pub(super) fn record_hid_post() {
-    HID_IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
+/// Posts `event` as hardware input. It reaches whichever app is in front when it is delivered, not when it is posted.
+pub(super) fn post_hid(event: &CfRef) {
+    // SAFETY: `event` is an owned live CGEventRef.
+    unsafe {
+        if DELIVERED_EVENTS_MASK & 1 << CGEventGetType(event.as_mut_ptr()) != 0 {
+            HID_IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
+        }
+        CGEventPost(K_CG_HID_EVENT_TAP, event.as_mut_ptr());
+    }
 }
 
-fn wait_until(limit: Duration, done: impl Fn() -> bool) -> bool {
-    let deadline = Instant::now() + limit;
-    while !done() {
-        if Instant::now() >= deadline {
+/// Listens behind every other program's tap, where an event goes on to its app.
+extern "C" fn delivered_tap_cb(_: *mut c_void, event_type: u32, event: CGEventRef, _: *mut c_void) -> CGEventRef {
+    // SAFETY: Quartz passes a live event, or null when it disables the tap.
+    if !event.is_null()
+        && unsafe { CGEventGetIntegerValueField(event, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID) } == i64::from(std::process::id())
+    {
+        HID_IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
+        // The idle timers count a key from here, so this is when we last typed.
+        if event_type == K_CG_EVENT_KEY_DOWN || event_type == K_CG_EVENT_KEY_UP {
+            record_self_hid_key();
+        }
+    }
+    event
+}
+
+/// Waits until nothing of ours is on its way, for as long as it keeps moving. False if some never arrived.
+fn wait_for_delivery(patience: Duration, limit: Duration, stopped: impl Fn() -> bool, in_flight: impl Fn() -> i64) -> bool {
+    let limit = Instant::now() + limit;
+    let (mut left, mut moved) = (in_flight(), Instant::now());
+    while left > 0 {
+        if stopped() || moved.elapsed() >= patience || Instant::now() >= limit {
             return false;
         }
         thread::sleep(Duration::from_millis(1));
+        let now = in_flight();
+        if now != left {
+            (left, moved) = (now, Instant::now());
+        }
     }
     true
 }
@@ -191,9 +228,6 @@ extern "C" fn foreground_hid_tap_cb(
     // Allow our own process's stamped events, and pass through targeted background events from
     // sibling `computah` agents without mistaking them for human input or Escape.
     if source_pid == ctx.self_pid || (user_data == COMPUTAH_SYNTHETIC_EVENT_MAGIC && target_pid != 0) {
-        if source_pid == ctx.self_pid {
-            HID_IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
-        }
         return event;
     }
     ctx.last_non_self_hid_ms.store(now_epoch_ms(), Ordering::Release);
@@ -419,6 +453,21 @@ impl ForegroundGuard {
                     })));
                 }
                 tap_ctx.tap_port.store(tap as usize, Ordering::Release);
+                // Without this one, letting go waits `DELIVERY_PATIENCE` and hopes.
+                // SAFETY: The callback uses no context. Both handles are released after the run loop ends.
+                let (delivered, delivered_src) = unsafe {
+                    let tap = CGEventTapCreate(
+                        K_CG_ANNOTATED_SESSION_EVENT_TAP,
+                        K_CG_TAIL_APPEND_EVENT_TAP,
+                        K_CG_EVENT_TAP_OPTION_LISTEN_ONLY,
+                        DELIVERED_EVENTS_MASK,
+                        delivered_tap_cb,
+                        ptr::null_mut(),
+                    );
+                    let src =
+                        if tap.is_null() { ptr::null_mut() } else { CFMachPortCreateRunLoopSource(ptr::null(), tap, 0) };
+                    (tap, src)
+                };
 
                 // SAFETY: `tap`/`src` are live; the run loop is retained with `CfRef` before sharing
                 // across threads and released only after removal/invalidation.
@@ -431,6 +480,10 @@ impl ForegroundGuard {
                     }
                     CFRunLoopAddSource(rl, src, kCFRunLoopDefaultMode);
                     CGEventTapEnable(tap, 1);
+                    if !delivered_src.is_null() {
+                        CFRunLoopAddSource(rl, delivered_src, kCFRunLoopDefaultMode);
+                        CGEventTapEnable(delivered, 1);
+                    }
                     signal(Ok(()));
                     while !stop_clone.load(Ordering::Acquire) || tap_ctx.draining() {
                         CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, 0);
@@ -438,6 +491,13 @@ impl ForegroundGuard {
                     CGEventTapEnable(tap, 0);
                     CFRunLoopRemoveSource(rl, src, kCFRunLoopDefaultMode);
                     CFMachPortInvalidate(tap);
+                    if !delivered.is_null() {
+                        CFMachPortInvalidate(delivered);
+                        CFRelease(delivered.cast());
+                    }
+                    if !delivered_src.is_null() {
+                        CFRelease(delivered_src.cast());
+                    }
                     if let Ok(mut guard) = rl_clone.lock() {
                         *guard = None;
                     }
@@ -490,9 +550,9 @@ impl ForegroundGuard {
     }
 
     pub(super) fn release(&mut self) {
-        wait_until(HID_DRAIN_WAIT, || {
-            self.stop_flag.load(Ordering::Acquire) || HID_IN_FLIGHT.load(Ordering::Acquire) <= 0
-        });
+        // Keys still on their way would go to the next app that comes to the front.
+        let stopped = || self.stop_flag.load(Ordering::Acquire);
+        wait_for_delivery(DELIVERY_PATIENCE, DELIVERY_LIMIT, stopped, || HID_IN_FLIGHT.load(Ordering::Acquire));
         self.stop_flag.store(true, Ordering::Release);
         let retained_rl = self.run_loop.lock().ok().and_then(|mut guard| guard.take());
         if let Some(rl) = retained_rl {
@@ -640,12 +700,17 @@ mod tests {
     }
 
     #[test]
-    fn letting_go_waits_for_events_on_their_way_but_not_forever() {
+    fn letting_go_waits_while_our_keys_keep_arriving_but_not_for_one_that_never_does() {
+        use super::wait_for_delivery;
         use std::time::{Duration, Instant};
+        let (patience, limit) = (Duration::from_millis(60), Duration::from_secs(5));
+        // Six keys, one every 20 ms: longer than the patience in all, never between two.
         let started = Instant::now();
-        assert!(super::wait_until(Duration::from_secs(5), || started.elapsed() > Duration::from_millis(20)));
-        assert!(started.elapsed() < Duration::from_secs(2));
-        assert!(!super::wait_until(Duration::from_millis(20), || false));
+        let arriving = || 6 - i64::try_from(started.elapsed().as_millis() / 20).unwrap();
+        assert!(wait_for_delivery(patience, limit, || false, arriving));
+        assert!(started.elapsed() >= Duration::from_millis(120));
+        assert!(!wait_for_delivery(patience, limit, || false, || 1), "swallowed by another program");
+        assert!(!wait_for_delivery(limit, limit, || true, || 1), "Escape ends the wait");
     }
 
     #[test]
