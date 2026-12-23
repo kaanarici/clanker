@@ -235,7 +235,8 @@ extension LiveCompanionController {
             jpeg = shot.jpegData
         }
         guard let after = LumaGrid(jpeg: jpeg) else { return nil }
-        if !before.matches(after, inside: target.bounds.cgRect, on: source.windowBoundsCG) {
+        if !before.matches(after, inside: target.bounds.cgRect, on: source.windowBoundsCG),
+           try await !looksTheSameWithinABlink(since: source, before: before, after: after, target: target) {
             guard await onlyTheSurroundingsMoved(since: source, to: snapshot, before: before, after: after, target: target, at: point) else { return nil }
         }
         let windows = try await client.listWindows()
@@ -274,6 +275,21 @@ extension LiveCompanionController {
 
     /// A page with a moving ad never looks the same twice. The approval still stands when the control is the same one
     /// in the same place, nothing around it changed, the form says what it said, and most of the window kept still.
+    /// A text cursor blinks, and on a small screen that alone looks like a change. A changed letter is no bigger, so a
+    /// speck is never waved through: the window has to look exactly as it did, once, within about one blink.
+    private func looksTheSameWithinABlink(since source: Observation, before: LumaGrid, after: LumaGrid, target: ComputahWindowInfo) async throws -> Bool {
+        let window = target.bounds.cgRect, display = source.windowBoundsCG
+        guard !source.snapshotID.hasPrefix(Self.offSpacePrefix),
+              let changed = before.changedCells(after, inside: window, on: display), changed <= 8 else { return false }
+        let end = ContinuousClock.now + .milliseconds(1_200)
+        while ContinuousClock.now < end, isCurrent(source.epoch) {
+            try await Task.sleep(for: .milliseconds(80))
+            let shot = try await captureScreen(source.transform.displayID, minFrameNS: LiveClock.monotonicNanoseconds())
+            if let again = LumaGrid(jpeg: shot.jpegData), before.matches(again, inside: window, on: display) { return true }
+        }
+        return false
+    }
+
     private func onlyTheSurroundingsMoved(since source: Observation, to snapshot: Observation, before: LumaGrid, after: LumaGrid,
                                           target: ComputahWindowInfo, at point: CGPoint?) async -> Bool {
         guard let point, let seen = reviewedControl, seen.frameID == source.frameID,

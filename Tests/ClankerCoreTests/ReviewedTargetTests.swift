@@ -1,9 +1,10 @@
+import AppKit
 import XCTest
 @testable import ClankerCore
 
 @MainActor
 final class ReviewedTargetTests: XCTestCase {
-    enum Change: CaseIterable { case none, focus, otherEdit, sheet, sheetSamePixels, lateSheet, edit, noImage, pointerCovered }
+    enum Change: CaseIterable { case none, focus, otherEdit, sheet, sheetSamePixels, lateSheet, edit, noImage, pointerCovered, caretBlinks, oneLetter }
 
     func testReviewStaysWithTheObservedWindowAndContent() async throws {
         for change in Change.allCases {
@@ -28,10 +29,13 @@ final class ReviewedTargetTests: XCTestCase {
         c.fixtureDesktopContext = "Draft and Other"
         c.displayForNewTask = { 1 }
         c.systemFocusedPID = { ResilienceDesktop.pid(desktop.get().front) }
+        // What differs after the yes, and in how many screenshots: a cursor for two of them, a letter for good.
+        let speck = TestBox((size: CGSize.zero, shots: 0))
         c.displayScreenshotProvider = { _ in
             var screen = desktop.get()
             if change == .sheetSamePixels || change == .pointerCovered { screen.sheet = false }
-            return (try XCTUnwrap(screen.image()), 1000, 540, .zero)
+            let image = try XCTUnwrap(screen.image()), now = speck.mutate { s in defer { s.shots -= 1 }; return s }
+            return (now.shots > 0 ? try Self.with(now.size, on: image) : image, 1000, 540, .zero)
         }
         let client = ComputahProcessClient(transport: driver)
         await c.startLiveSession(driver: client)
@@ -55,12 +59,14 @@ final class ReviewedTargetTests: XCTestCase {
         case .focus: desktop.mutate { $0.front = 1 }
         case .otherEdit: desktop.mutate { $0.fields[1][0] = "A different document" }
         case .noImage: c.displayScreenshotProvider = { _ in (Data(), 1000, 540, .zero) }
+        case .caretBlinks: speck.mutate { $0 = (CGSize(width: 2, height: 16), 2) }
+        case .oneLetter: speck.mutate { $0 = (CGSize(width: 7, height: 11), .max) }
         case .none, .lateSheet: break
         }
         XCTAssertTrue(c.handleConfirmTabKey(), id)
-        for _ in 0..<300 where c.lastReceipt == nil { try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<600 where c.lastReceipt == nil { try await Task.sleep(for: .milliseconds(5)) }
         let actions = driver.sentRequests.filter { $0["method"] as? String == "act" }
-        if [.none, .focus, .otherEdit].contains(change) {
+        if [.none, .focus, .otherEdit, .caretBlinks].contains(change) {
             XCTAssertEqual(actions.count, 1, id)
             let params = try XCTUnwrap(actions.first?["params"] as? [String: Any])
             let lease = try XCTUnwrap(params["lease_id"] as? String)
@@ -71,5 +77,18 @@ final class ReviewedTargetTests: XCTestCase {
         }
         await c.stopLiveSession()
         await adapter.disconnect()
+    }
+
+    /// The screenshot with a mark of this size in the middle of the first window.
+    private static func with(_ size: CGSize, on jpeg: Data) throws -> Data {
+        let image = try XCTUnwrap(NSBitmapImageRep(data: jpeg)?.cgImage)
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        ctx.setBlendMode(.difference)
+        ctx.setFillColor(.white)
+        ctx.fill(CGRect(origin: CGPoint(x: 200, y: image.height - 162), size: size))
+        let marked = try XCTUnwrap(ctx.makeImage())
+        return try XCTUnwrap(NSBitmapImageRep(cgImage: marked).representation(using: .jpeg, properties: [.compressionFactor: 0.9]))
     }
 }

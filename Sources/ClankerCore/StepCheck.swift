@@ -24,20 +24,26 @@ public struct LumaGrid: Equatable, Sendable {
     /// Compare the visible part of the reviewed window. Activity in another app outside
     /// the window should not invalidate the decision. Round out to include edge cells.
     func matches(_ other: LumaGrid, inside window: CGRect, on display: CGRect) -> Bool {
+        changedCells(other, inside: window, on: display) == 0
+    }
+
+    /// How many cells of the window look different; nil when none of it is on this display.
+    func changedCells(_ other: LumaGrid, inside window: CGRect, on display: CGRect) -> Int? {
         let area = window.intersection(display)
-        guard !area.isEmpty else { return false }
+        guard !area.isEmpty else { return nil }
         let sx = CGFloat(Self.columns) / display.width, sy = CGFloat(Self.rows) / display.height
         let left = max(0, Int(floor((area.minX - display.minX) * sx)))
         let right = min(Self.columns, Int(ceil((area.maxX - display.minX) * sx)))
         let top = max(0, Int(floor((area.minY - display.minY) * sy)))
         let bottom = min(Self.rows, Int(ceil((area.maxY - display.minY) * sy)))
+        var changed = 0
         for row in top..<bottom {
             for column in left..<right {
                 let i = row * Self.columns + column
-                if abs(Int(cells[i]) - Int(other.cells[i])) > 12 { return false }
+                if abs(Int(cells[i]) - Int(other.cells[i])) > 12 { changed += 1 }
             }
         }
-        return true
+        return changed
     }
 
     /// How much of the window looks different, 0 to 1.
