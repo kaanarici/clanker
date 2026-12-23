@@ -99,6 +99,8 @@ FAULTS = [
     ("the browser's first guess is believed", CORE + "ControlUnderPoint.swift", "guard seen?.answersLate == true", "guard false", "LiveBehaviorTests/testASendButton"),
     ("a stuck capture holds the task", CORE + "MediaPipelines.swift", "            answer.give(.failure(NSError(", "            _ = answer; _ = (Result<T, Error>.failure(NSError(", "CaptureAndWindowCacheTests/testAStuckCapture"),
     ("a lost request waits forever", CORE + "LiveCompanionController+Recovery.swift", "            self.handleLostReply()\n", "", "LiveBehaviorTests/testARequestNobody"),
+    ("a blinking cursor costs a second yes", CORE + "LiveCompanionController+Observation.swift", "before.matches(again, inside: window, on: display) { return true }", "before.matches(again, inside: window, on: display) { return false }", "ReviewedTargetTests"),
+    ("a changed letter is waved through", CORE + "LiveCompanionController+Observation.swift", "if let again = LumaGrid(jpeg: shot.jpegData), before.matches(again, inside: window, on: display) { return true }", "_ = shot; return true", "ReviewedTargetTests"),
     ("low voices unheard", CORE + "MediaPipelines.swift", "_minOnsetMS) * 0.4)", "_minOnsetMS) * 4)", "VoiceEndpointAndMigrationTests"),
 ]
 

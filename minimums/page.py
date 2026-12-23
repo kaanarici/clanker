@@ -45,7 +45,11 @@ class Driver:
         self.lease = {"lease_id": lease["lease_id"], "generation": lease["generation"]}
 
     def act(self, **kind):
-        seen = self.call("observe", **self.lease, window_id=self.w["window_id"], disable_diffing=True, include_screenshot=False)["result"]
+        for _ in range(4):   # a refusal to look says why; the window may still be settling
+            seen = self.call("observe", **self.lease, window_id=self.w["window_id"], disable_diffing=True, include_screenshot=False)
+            if "result" in seen: break
+            print("could not look yet:", json.dumps(seen)[:300], flush=True); time.sleep(.5)
+        seen = seen["result"]
         return self.call("act", **self.lease, snapshot_id=seen["snapshot_id"], delivery_mode="background", kind=kind)
 
 

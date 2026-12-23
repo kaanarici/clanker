@@ -22,7 +22,7 @@ MINIMUMS = [
     ("follow-up", "The next request can be typed without a click", 1.0, "share", 8, "task"),
     ("asks first", "Nothing is sent without a yes, or after a no", 1.0, "share", 24, "task"),
     ("one yes", "One yes is enough", 0.95, "share", 8, "task"),
-    ("stops", "Esc stops it before its next step", 1.0, "share", 8, "task"),
+    ("stops", "Esc stops it before its next step", 1.0, "share", 6, "task"),
     ("page hears", "Text typed into a web page reaches the page", 1.0, "share", 20, "page"),
     ("request leaves", "A typed request is on its way at once", 1000, "ms", 8, "task"),
     ("idle processor", "It costs next to nothing while it waits", 10, "%", 4, "task"),

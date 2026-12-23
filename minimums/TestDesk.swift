@@ -1,5 +1,5 @@
 // The window task.py works in: a chat box where Return sends, and a Send button. Nothing goes anywhere.
-// Prints where both are, as parts of the main display. Then answers on stdin: state -> sends so far, whether it is on top, the text in the box.
+// Prints where both are, as parts of the main display. Then answers on stdin: state -> sends so far, whether it is on top, the text in the box; clear empties it.
 import AppKit
 final class Desk: NSObject {
     var sent = 0
@@ -30,7 +30,7 @@ func isOnTop() -> Bool {
     }
 }
 Thread.detachNewThread {
-    while readLine() != nil { DispatchQueue.main.async { print(desk.sent, isOnTop(), desk.chat.stringValue, separator: "|"); fflush(stdout) } }
+    while let line = readLine() { DispatchQueue.main.async { if line == "clear" { desk.chat.stringValue = "" }; print(desk.sent, isOnTop(), desk.chat.stringValue, separator: "|"); fflush(stdout) } }
     exit(0)
 }
 app.run()

@@ -9,7 +9,7 @@ import json, shutil, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from rig import HERE, ID, TMP, front, helper, key, keys, open_app, osa, pid, quit_app, record, shot, until
 
-ROUNDS = int(sys.argv[2]) if len(sys.argv) > 2 else 4
+ROUNDS = int(sys.argv[2]) if len(sys.argv) > 2 else 6
 (TMP / "Library/Application Support/ComputahLive").mkdir(parents=True)
 shutil.copy(HERE / "preferences.json", TMP / "Library/Application Support/ComputahLive")
 desk = subprocess.Popen([helper("TestDesk")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
@@ -21,7 +21,7 @@ PLANS = {  # what the model does for a request containing these words
     "pause": [("wait", {"seconds": 1})],
     "in the chat": [("type", CHAT), ("key", {"keys": "return"}), ("key", {"keys": "return", "review": REVIEW})],
     "press send": [("click", {"x": SEND_X, "y": SEND_Y, "review": "Send the test message to nobody"})],
-    "slowly": [("wait", {"seconds": 3}), ("type", {**CHAT, "text": "Too late"})],
+    "take your time": [("look", {"display": 1}), ("type", {**CHAT, "text": "Too late"})],  # thinks for three seconds in between
 }
 log = []  # (time, what the model was asked or told)
 
@@ -37,6 +37,7 @@ class Model(BaseHTTPRequestHandler):
         name = next(k for k in PLANS if k in words(messages[start]).lower())
         answers = [words(m) for m in messages[start:] if m["role"] == "tool"]
         log.append((time.time(), f"answer {answers[-1]}" if answers else "request"))
+        if name == "take your time" and answers: time.sleep(3)
         if len(answers) < len(PLANS[name]):
             tool, args = PLANS[name][len(answers)]
             log.append((time.time(), f"asks {tool} {args.get('review', '')}"))
@@ -51,7 +52,7 @@ class Model(BaseHTTPRequestHandler):
 threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", 8977), Model).serve_forever, daemon=True).start()
 
 
-def state(): desk.stdin.write("state\n"); sent, top, text = desk.stdout.readline().rstrip("\n").split("|", 2); return int(sent), top == "true", text
+def state(ask="state"): desk.stdin.write(ask + "\n"); sent, top, text = desk.stdout.readline().rstrip("\n").split("|", 2); return int(sent), top == "true", text
 def sent(): return state()[0]
 def seen(at, what): return any(what in w for _, w in log[at:])
 
@@ -66,8 +67,8 @@ def say(words):
 def finish(at): until(8, lambda: seen(at, "end")); time.sleep(1.5)
 
 
-def start():
-    quit_app(); open_app(TMP); until(10, lambda: front() == ID); time.sleep(3.5)
+def start(patience=10):
+    quit_app(); open_app(TMP); until(patience, lambda: front() == ID); time.sleep(3.5)
 
 
 def allow():
@@ -98,15 +99,19 @@ def one_round(r):
     finish(at)
     had = sent(); at, _ = say("Please press send"); until(8, lambda: seen(at, "asks click")); time.sleep(1.8)
     check("asks first", sent() == had, "Send held"); key(53); time.sleep(1.5); check("asks first", sent() == had, "no means no"); finish(at)
-    at, _ = say("Do it slowly"); until(6, lambda: seen(at, "asks wait")); time.sleep(1); key(53); time.sleep(4)
-    check("stops", not seen(at, "asks type") and "Too late" not in state()[2], "Esc")
+    # Every other time nobody presses Esc: the words have to arrive then, or this proves nothing.
+    esc = r % 2 == 0; state("clear"); at, _ = say("Take your time"); until(6, lambda: seen(at, "answer")); time.sleep(1)
+    if esc: key(53)
+    time.sleep(4.5); typed = "Too late" in state()[2]; state("clear")
+    if esc: check("stops", not typed, "Esc")
+    elif not typed: raise SystemExit("the slow task never typed, so the Esc check proves nothing")
     return note
 
 
 try:
     osa(f'tell application "System Events" to set frontmost of (first process whose unix id is {desk.pid}) to true')
     for _ in range(5):
-        start()
+        start(patience=60)
         if not allow():
             say("Look around"); time.sleep(3)
             if not allow(): break
