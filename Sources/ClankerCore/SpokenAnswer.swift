@@ -42,7 +42,10 @@ public enum SpokenAnswer: String, Equatable, Sendable {
         return yes == no ? .unclear : (yes ? .yes : .no)
     }
 
-    static func hasReservation(_ text: String) -> Bool { text.contains("?") || !reservations.isDisjoint(with: split(text)) }
+    /// The small model's reading of `said`, held to one rule: its yes never stands over a condition.
+    public static func checked(_ reading: SpokenAnswer?, said: String) -> SpokenAnswer {
+        reading == .yes && (said.contains("?") || !reservations.isDisjoint(with: split(said))) ? .unclear : reading ?? .unclear
+    }
 }
 
 extension LiveCompanionController {
@@ -66,15 +69,15 @@ extension LiveCompanionController {
             guard let card, sawCard, let readAnswer else { return false }
             wordsForCard = (card.id, said)
             cardReading = Task { @MainActor [weak self] in
-                let answer = await readAnswer(said.text, card.text)
+                let answer = SpokenAnswer.checked(await readAnswer(said.text, card.text), said: said.text)
                 // Still talking: the rest of the sentence decides.
                 guard !Task.isCancelled, let self, !self.isUserSpeaking else { return }
                 self.wordsForCard = nil
-                Self.log("voice: answer read as \(answer?.rawValue ?? "nothing")")
+                Self.log("voice: answer read as \(answer.rawValue)")
                 switch answer {
-                case .yes? where !SpokenAnswer.hasReservation(said.text): self.settle(card.id, approved: true)
-                case .no?: self.settle(card.id, approved: false)
-                default: self.takeSpokenRequest(said)
+                case .yes: self.settle(card.id, approved: true)
+                case .no: self.settle(card.id, approved: false)
+                case .unclear: self.takeSpokenRequest(said)
                 }
             }
             return true

@@ -7,6 +7,7 @@ import Foundation
 enum HearProbe {
     static func run(args: [String]) async -> Int32 {
         guard let i = args.firstIndex(of: "--hear"), let key = AppLaunch.resolveAPIKey(args) else { print("Needs an OpenAI key"); return 1 }
+        if let j = args.firstIndex(of: "--answers"), j + 1 < args.count { return await answers(args[j + 1], key: key) }
         if let j = args.firstIndex(of: "--rewrite") {
             for said in args[(j + 1)...] {
                 let start = LiveClock.monotonicNanoseconds()
@@ -48,6 +49,36 @@ enum HearProbe {
             ctrl.stopSession()
             await ear.stop()
         }
+        return 0
+    }
+
+    /// `--hear --answers <cases.jsonl>`: spoken replies to approval cards, read the way the app reads them.
+    private static func answers(_ path: String, key: String) async -> Int32 {
+        struct Case: Decodable, Sendable { let want, card, said: String }
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { print("Can't read \(path)"); return 1 }
+        let cases = text.split(separator: "\n").compactMap { try? JSONDecoder().decode(Case.self, from: Data($0.utf8)) }
+        let reader = PillSummarizer()
+        var rows: [(Case, SpokenAnswer, Bool, Int)] = []
+        for batch in stride(from: 0, to: cases.count, by: 8) {
+            await withTaskGroup(of: (Case, SpokenAnswer, Bool, Int).self) { group in
+                for c in cases[batch..<min(cases.count, batch + 8)] {
+                    group.addTask {
+                        let local = SpokenAnswer.read(c.said, card: c.card)
+                        if local != .unclear { return (c, local, true, 0) }
+                        let start = LiveClock.monotonicNanoseconds()
+                        let read = await reader.readAnswer(c.said, card: c.card, apiKey: key)
+                        return (c, SpokenAnswer.checked(read, said: c.said), read != nil, Int(LiveClock.elapsedMilliseconds(since: start)))
+                    }
+                }
+                for await row in group { rows.append(row) }
+            }
+        }
+        let name = { (a: SpokenAnswer) in a == .unclear ? "other" : a.rawValue }
+        for (c, got, _, ms) in rows where name(got) != c.want { print("want \(c.want) got \(name(got)) \(ms) ms | \(c.said) | \(c.card.prefix(60))") }
+        let asked = rows.map(\.3).filter { $0 > 0 }.sorted()
+        print("\(rows.count) cases, \(rows.filter { name($0.1) == $0.0.want }.count) as expected, wrongly approved \(rows.filter { $0.1 == .yes && $0.0.want != "yes" }.count), "
+            + "yes missed \(rows.filter { $0.1 != .yes && $0.0.want == "yes" }.count), no answer \(rows.filter { !$0.2 }.count), read locally \(rows.count - asked.count)")
+        if !asked.isEmpty { print("small model: median \(asked[asked.count / 2]) ms, p95 \(asked[min(asked.count - 1, asked.count * 95 / 100)]) ms, slowest \(asked[asked.count - 1]) ms") }
         return 0
     }
 }
