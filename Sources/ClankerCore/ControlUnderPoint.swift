@@ -11,8 +11,12 @@ public struct ControlUnderPoint: Equatable, Sendable {
     /// Clicking here does something the app knows about: a button, a field, a row, a link.
     public var isControl: Bool
 
-    public init(role: String, name: String, frame: CGRect, isControl: Bool, value: String = "") {
-        self.role = role; self.name = name; self.frame = frame; self.isControl = isControl; self.value = value
+    /// Chrome and apps built on it answer from memory, then look: right after a page moves, the first answer is what
+    /// used to be there, and one asked 10 to 30 ms later is right.
+    public var answersLate: Bool
+
+    public init(role: String, name: String, frame: CGRect, isControl: Bool, value: String = "", answersLate: Bool = false) {
+        self.role = role; self.name = name; self.frame = frame; self.isControl = isControl; self.value = value; self.answersLate = answersLate
     }
 
     private static let controls: Set<String> = ["AXButton", "AXMenuItem", "AXMenuBarItem", "AXMenuButton", "AXPopUpButton", "AXLink", "AXCheckBox",
@@ -44,6 +48,8 @@ public struct ControlUnderPoint: Equatable, Sendable {
             }
             return r
         }
+        var id: CFTypeRef?
+        let late = AXUIElementCopyAttributeValue(deepest, "ChromeAXNodeId" as CFString, &id) == .success
         // The words of a button are often a label inside it.
         var element = deepest
         let words = text(deepest, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute)
@@ -55,14 +61,14 @@ public struct ControlUnderPoint: Equatable, Sendable {
             if controls.contains(role) || (actions as? [String])?.contains(kAXPressAction) == true {
                 let name = text(element, kAXTitleAttribute, kAXDescriptionAttribute)
                 return ControlUnderPoint(role: role, name: name.isEmpty ? words : name, frame: frame(element), isControl: true,
-                                         value: oneLine.contains(role) ? text(element, kAXValueAttribute) : "")
+                                         value: oneLine.contains(role) ? text(element, kAXValueAttribute) : "", answersLate: late)
             }
             var parent: CFTypeRef?
             guard AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &parent) == .success,
                   let parent, CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
             element = parent as! AXUIElement
         }
-        return ControlUnderPoint(role: text(deepest, kAXRoleAttribute), name: words, frame: frame(deepest), isControl: false)
+        return ControlUnderPoint(role: text(deepest, kAXRoleAttribute), name: words, frame: frame(deepest), isControl: false, answersLate: late)
     }
 
     /// Pressing it sends, buys, posts or deletes.
@@ -70,12 +76,32 @@ public struct ControlUnderPoint: Equatable, Sendable {
         ["AXButton", "AXMenuItem", "AXLink", "AXMenuButton"].contains(role) && LiveSessionCoordinator.isConsequential(label: name)
     }
 
+    /// What is there now: asks again until the answer stops changing. Blocks for some 35 ms, and only with a browser that needs it.
+    static func settled(_ point: CGPoint, reading read: (CGPoint) -> ControlUnderPoint?) -> ControlUnderPoint? {
+        var seen = read(point)
+        for _ in 0..<4 {
+            guard seen?.answersLate == true else { break }
+            usleep(35_000)
+            let again = read(point)
+            if again == seen { break }
+            seen = again
+        }
+        return seen
+    }
+
+    /// Where a click meant for `point` should land, and on what.
+    static func aim(_ point: CGPoint, reading read: (CGPoint) -> ControlUnderPoint?) -> (nudged: CGPoint?, pressed: ControlUnderPoint?) {
+        let here = settled(point, reading: read)
+        guard here?.isControl == false, let near = nearMiss(point, reading: read),
+              let there = settled(near, reading: read), there.isControl else { return (nil, here) }
+        return (near, there)
+    }
+
     static let nearMissPoints: CGFloat = 8
 
     /// A click on nothing, a few points beside exactly one control, was meant for that control: the nearest point
-    /// inside it. Nil when it is on something already, or when two controls are as close.
+    /// inside it. Nil when two controls are as close.
     static func nearMiss(_ point: CGPoint, reading read: (CGPoint) -> ControlUnderPoint?) -> CGPoint? {
-        guard read(point)?.isControl == false else { return nil }
         let d = nearMissPoints
         var near: [CGRect] = []
         for (dx, dy) in [(-d, 0), (d, 0), (0, -d), (0, d), (-d, -d), (d, -d), (-d, d), (d, d)] {
