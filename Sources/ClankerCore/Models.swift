@@ -555,14 +555,6 @@ public enum CursorTreatment: String, Codable, Sendable, CaseIterable, Identifiab
     }
 }
 
-public enum CursorMotionState: String, Codable, Sendable {
-    case stationary
-    case approach
-    case flight
-    case tracking
-    case slow
-}
-
 public enum VoiceState: String, Codable, Sendable {
     case off
     case starting

@@ -23,7 +23,7 @@ final class OrbHandoffFrameTests: XCTestCase {
         _ = run(1.5)
         let flight = e.moveTo(rest, preset: .balanced, nowSec: t)
         let landing = run(flight + 1.0 / 120)
-        print("HANDOFF flight=\(flight) maxStep=\(maxStep) landingStretch=\(landing.stretch) lean=\(landing.leanRadians) pos=\(landing.positionCG)")
+        print("HANDOFF flight=\(flight) maxStep=\(maxStep) landingStretch=\(landing.stretch) pos=\(landing.positionCG)")
         XCTAssertEqual(landing.positionCG.x, rest.x, accuracy: 0.01)
         XCTAssertLessThan(abs(landing.stretch), 0.01, "the pointer must look like the resting mark when it swaps in")
         XCTAssertLessThan(maxStep, 40)

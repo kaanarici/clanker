@@ -122,4 +122,27 @@ final class CursorJumpTests: XCTestCase {
         XCTAssertEqual(cursor.state.positionCG, CGPoint(x: 700, y: 300))
         XCTAssertFalse(cursor.state.holding, "lets go at the end")
     }
+
+    /// Stop on the way to a drag's start, or in the middle of the drag: the pointer stays where it is.
+    func testStopEndsADragWhereverItIs() {
+        for stopAt in [0.05, 0.6] {
+            let cursor = stage().cursorEngine
+            _ = cursor.moveTo(CGPoint(x: 300, y: 300), preset: .balanced, nowSec: 0)
+            cursor.carry(to: CGPoint(x: 900, y: 300))
+            for t in stride(from: 0.0, through: stopAt, by: 1.0 / 120) { cursor.tick(nowSec: t) }
+            cursor.haltImmediately()
+            let there = cursor.state.positionCG
+            for t in stride(from: stopAt, through: 3, by: 1.0 / 120) { cursor.tick(nowSec: t) }
+            XCTAssertEqual(cursor.state.positionCG, there, "it went on dragging after Stop")
+            XCTAssertFalse(cursor.state.holding)
+        }
+    }
+
+    /// The pen lifts, and nothing is left to redraw.
+    func testThePointerRestsOnceADrawingIsDone() {
+        let s = stage()
+        s.upsertStroke(id: "line", kind: .line, pointsCG: [CGPoint(x: 200, y: 200), CGPoint(x: 700, y: 500)], style: InkStyle(), isFinalized: true, nowSec: 0)
+        for t in stride(from: 0.0, through: 6, by: 1.0 / 120) { _ = s.tick(nowSec: t) }
+        XCTAssertFalse(s.hasActiveAnimation(at: 6), "every frame is still drawn")
+    }
 }
