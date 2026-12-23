@@ -369,6 +369,18 @@ extension LiveCompanionController {
                 if !reviewed, let pressed, pressed.isConsequential {
                     throw Self.needsReview(pressed.name)
                 }
+                if !reviewed, proposal.kind == .hotkey && LiveSessionCoordinator.pressesReturn(payload.hotkeyChord)
+                    || proposal.kind == .text && payload.submitAfterTyping, let focusedField {
+                    let pid = target.pid
+                    let field = proposal.kind == .text && anchor != nil ? await control(of: target, at: anchor!)
+                        : await Task.detached { focusedField(pid) }.value
+                    guard isCurrent(epoch) else { return }
+                    // An empty box has nothing to send.
+                    if let field, LiveSessionCoordinator.returnSends(from: field.name), proposal.kind == .text || !field.value.isEmpty {
+                        throw ComputahClientError.driverError(ComputahProtocolError(code: "needs_review", message: "Return in “\(field.name.prefix(40))” may send it, "
+                            + "so \(proposal.kind == .text ? "nothing was typed" : "it was not pressed"). If the user asked to send, call the key tool with return and review naming the message and who gets it."))
+                    }
+                }
                 func run(on obs: Observation, _ payload: CommandPayload, background: Bool) async -> ComputahActionReceipt {
                     await client.execute(proposal: proposal.regrounded(on: obs, payload: payload, targetPointCG: point, stayInBackground: background),
                                          liveObservation: obs, coordinator: coordinator)
@@ -564,6 +576,8 @@ extension LiveCompanionController {
         if !receipt.ok {
             lastProblem = Self.plainProblem(receipt.refusalCode)
             if receipt.refusalCode == "permission_denied" { return pauseForPermission(.accessibilityOff) }
+        } else if !["look", "wait"].contains(receipt.method) {
+            lastProblem = nil
         }
         if callID == instantCallID {
             instantCallID = nil

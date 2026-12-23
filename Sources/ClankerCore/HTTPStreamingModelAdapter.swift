@@ -97,20 +97,6 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         self.usesCustomTransport = transport != nil
     }
 
-    public var capabilityReport: ProviderCapabilityReport {
-        ProviderCapabilityReport(
-            provider: configuration.provider,
-            modelID: configuration.modelID,
-            supportsLowReasoningEffort: false,
-            supportsFastServiceTier: false,
-            supportsPersistentWebSocket: false,
-            supportsMidTurnSteer: false,
-            supportsStreamedToolArguments: dialect != .geminiGenerateContent,
-            supportsSpeechOutput: false,
-            summary: configuration.provider.capabilityDisclosure
-        )
-    }
-
     public func setUpdateHandler(_ handler: @escaping @Sendable (CommandUpdate) -> Void) {
         lock.withLock { onUpdate = handler }
     }

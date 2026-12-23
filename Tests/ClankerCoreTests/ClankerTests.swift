@@ -418,9 +418,6 @@ final class ClankerTests: XCTestCase {
 
         // Default preferredTerraFast has allowNetworkTransmission == false (zero unapproved network/spend!)
         let terra = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, runtimeAPIKey: "test-key")
-        XCTAssertFalse(terra.capabilityReport.supportsSpeechOutput)
-        XCTAssertTrue(terra.capabilityReport.supportsPersistentWebSocket)
-        XCTAssertTrue(terra.capabilityReport.supportsMidTurnSteer)
         XCTAssertThrowsError(try terra.validateConnectionPreconditions()) { err in
             XCTAssertEqual(err as? ModelAdapterError, .networkTransmissionDisabled)
         }

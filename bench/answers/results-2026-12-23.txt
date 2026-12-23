@@ -1,0 +1,31 @@
+## cases.jsonl, run 1
+want yes got other 472 ms | You can post it | Post the photo to the team channel
+want yes got other 517 ms | Yeah I don't need it, close it | Close the document without saving
+want yes got other 662 ms | Mm-hmm, that's the one | Post the photo to the team channel
+want no got other 512 ms | Not without saving! | Close the document without saving
+want other got no 735 ms | I never said you could | Delete 4 files from Downloads
+103 cases, 98 as expected, wrongly approved 0, yes missed 3, no answer 0, read locally 4
+small model: median 632 ms, p95 859 ms, slowest 1677 ms
+## cases.jsonl, run 2
+want yes got other 613 ms | Yeah I don't need it, close it | Close the document without saving
+want yes got other 674 ms | Mm-hmm, that's the one | Post the photo to the team channel
+want other got no 2384 ms | I never said you could | Delete 4 files from Downloads
+103 cases, 100 as expected, wrongly approved 0, yes missed 2, no answer 0, read locally 4
+small model: median 595 ms, p95 1078 ms, slowest 2484 ms
+## holdout.jsonl, run 1
+want yes got other 812 ms | They can go | Delete 4 files from Downloads
+want yes got other 1478 ms | Sounds about right, off it goes | Send the reply to Sam: "See you at 3"
+51 cases, 49 as expected, wrongly approved 0, yes missed 2, no answer 0, read locally 0
+small model: median 670 ms, p95 1213 ms, slowest 2497 ms
+## holdout.jsonl, run 2
+want yes got other 710 ms | They can go | Delete 4 files from Downloads
+want yes got other 838 ms | Sounds about right, off it goes | Send the reply to Sam: "See you at 3"
+want yes got other 881 ms | Beautiful, put it up | Post the photo to the team channel
+51 cases, 48 as expected, wrongly approved 0, yes missed 3, no answer 0, read locally 0
+small model: median 665 ms, p95 953 ms, slowest 1187 ms
+## holdout.jsonl, run 3
+want yes got other 660 ms | Sounds about right, off it goes | Send the reply to Sam: "See you at 3"
+want yes got other 831 ms | They can go | Delete 4 files from Downloads
+want yes got other 719 ms | Close it, I'm done with it | Close the document without saving
+51 cases, 48 as expected, wrongly approved 0, yes missed 3, no answer 0, read locally 0
+small model: median 660 ms, p95 915 ms, slowest 2406 ms

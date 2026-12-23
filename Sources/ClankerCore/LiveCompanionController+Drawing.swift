@@ -48,7 +48,7 @@ extension LiveCompanionController {
     /// Drawings currently on screen, grouped by display, for the desk map.
     func drawingsSummary() -> String? {
         let items = overlayEngine.annotationSummaries()
-        let widgetLines = activeWidgets.filter { $0.phase != .dismissing }.map { w in
+        let widgetLines = activeWidgets.map { w in
             "  \(w.id) widget \"\(w.title.prefix(40))\""
         }
         guard !items.isEmpty || !widgetLines.isEmpty else { return nil }

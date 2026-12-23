@@ -4,7 +4,7 @@ An agent like this is two things: a **model** that decides, and a **harness** th
 
 ## How it does today
 
-One laptop (M5 Pro), GPT-6.1 Terra without reasoning, real TextEdit, Safari and Finder windows, 15 everyday tasks, four of them spoken (recorded speech). Seconds run from the end of the request to the model's last word.
+One laptop (M5 Pro), GPT-6.1 Terra without reasoning, real TextEdit, Safari and Finder windows, 15 everyday tasks, four of them spoken by a Mac voice, not a person. Seconds run from the end of the request to the model's last word.
 
 | | December 17, before the first release (3 runs each) | December 23, version 0.1.3 (2 runs each) |
 |---|---:|---:|
@@ -13,9 +13,9 @@ One laptop (M5 Pro), GPT-6.1 Terra without reasoning, real TextEdit, Safari and 
 | Median model replies | 6 | 2 |
 | Average cost | 3.0 cents | 1.8 cents |
 
-Both misses on December 23 are the same task: it submits a form, which waits for a yes that nobody was there to give. [Before](bench/e2e/results/runs.csv), [after](bench/e2e/results/2026-12-23-0.1.3.csv), [the tasks](bench/e2e/run.py). These are our own tasks, and we fixed bugs they found, so read them as progress, not as a comparison with other agents. We have not run a public benchmark such as OSWorld.
+Both misses on December 23 are the same task: it submits a form, which waits for a yes that nobody was there to give. [Before](bench/e2e/results/runs.csv), [after](bench/e2e/results/2026-12-23-0.1.3.csv) (labelled rc2: the release candidate, before two last driver fixes), [the tasks](bench/e2e/run.py). These are our own tasks, and we fixed bugs they found, so read them as progress, not as a comparison with other agents. We have not run a public benchmark such as OSWorld.
 
-**Where the time went**, over 1,268 steps of harder work on real apps and sites on December 23 (tasks and test launches together, on a busy laptop; the log is not published):
+**Where the time went**, over 1,268 steps of harder work on real apps and sites on December 23 (tasks and test launches together, on a busy laptop; [every step](bench/e2e/results/2026-12-23-step-timings.csv)):
 
 | | Median per step | Share of all the time |
 |---|---:|---:|
@@ -27,7 +27,7 @@ Fewer replies per task made it faster. The model's own time per step did not imp
 
 **Does the harness do what it is told?** With no model involved, 20 tries each on real apps on December 17: clicks, keys and dragging in Safari and clicks in Finder 20 of 20 each, moving a file in Finder 19 of 20 ([trials](bench/results-benchfix.md)). Typing 200 characters and scrolling, 20 of 20 each, and moving a file in the foreground, 17 of 20, were measured on a slightly older build ([trials](bench/results.md)).
 
-**Reading a spoken yes or no:** 154 sentences, 51 of them kept back until the wording was final. Read three times each, no reservation, question or refusal was ever taken for a yes. Two or three clear yeses per run were missed, so it asks again ([sentences](bench/answers)).
+**Reading a spoken yes or no:** 154 sentences, 51 of them kept back until the wording was final. Read two or three times each with the final wording, no reservation, question or refusal was ever taken for a yes. Two or three clear yeses per run were missed, so it asks again ([sentences and results](bench/answers)).
 
 ### Where it falls short
 
@@ -35,6 +35,7 @@ Fewer replies per task made it faster. The model's own time per step did not imp
 * Switching to an app on another desktop failed 5 of 40 times in one series.
 * Web pages are read from the picture. A page that moves while it is being aimed at costs an extra look.
 * Voice was measured on recorded and synthetic speech, not in a noisy room.
+* It takes the model's word that a task is done. If the last step failed it says so, but nothing checks the end result yet: in the December 17 runs, 17 of 45 failed and still ended as if finished.
 
 # Offline benchmarks
 

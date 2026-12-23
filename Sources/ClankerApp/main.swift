@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ClankerCore
 import ClankerUI
 import Foundation
@@ -14,6 +15,8 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
     private var studioController: PracticeStudioWindowController?
     private var inputMonitor: PhysicalInputMonitor?
     private var confirmLocalMonitor: Any?
+    private var composerShown = false
+    private var voiceWatch: AnyCancellable?
     private var cursorLogTimer: Timer?
     private let permissions = PermissionsWindowController()
     private let updates = UpdateFlow()
@@ -61,7 +64,8 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(forName: Updater.checkRequest, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.updates.check(userAsked: true) }
         }
-        updates.checkQuietly()
+        updates.isQuiet = { [weak self] in self.map { !$0.controller.isSessionRunning && $0.controller.userIdleSeconds() > 60 } ?? false }
+        updates.start()
         NotificationCenter.default.addObserver(forName: APIKeyStore.didChange, object: nil, queue: .main) { [weak self] note in
             let key = note.object as? String ?? ""
             let info = note.userInfo
@@ -144,28 +148,36 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
             return event
         }
 
-        // Record cursor trajectory at 30 Hz (no Accessibility permission needed) for "this one" deictic alignment
-        // and multi-monitor stale-mark cleanup.
-        cursorLogTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let loc = NSEvent.mouseLocation
-                let primaryHeight = NSScreen.screens.first?.frame.height ?? self.controller.primaryDisplayHeight
-                let screen = NSScreen.screens.first { $0.frame.contains(loc) } ?? NSScreen.main
-                let displayID = (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
-                let cgPoint = CGPoint(x: loc.x, y: primaryHeight - loc.y)
-                self.controller.recordUserCursor(cgPoint: cgPoint, displayID: displayID)
-            }
-        }
-        if let timer = cursorLogTimer {
-            RunLoop.main.add(timer, forMode: .common)
-        }
+        // Where the pointer is matters for "this one" and for marks left on another display: while the composer is on
+        // screen or the mic is on. In the Dock nothing wakes the processor.
+        composerController?.onScreen = { [weak self] shown in self?.composerShown = shown; self?.watchCursor() }
+        voiceWatch = controller.$voiceState.sink { [weak self] _ in DispatchQueue.main.async { self?.watchCursor() } }
 
         if !controller.preferences.model.allowNetworkTransmission {
             Task {
                 await controller.checkComputahHealth()
             }
         }
+    }
+
+    private func watchCursor() {
+        let on = composerShown || controller.voiceState == .listening || controller.voiceState == .muted
+        guard on != (cursorLogTimer != nil) else { return }
+        cursorLogTimer?.invalidate()
+        cursorLogTimer = nil
+        guard on else { return }
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let loc = NSEvent.mouseLocation
+                let primaryHeight = NSScreen.screens.first?.frame.height ?? self.controller.primaryDisplayHeight
+                let screen = NSScreen.screens.first { $0.frame.contains(loc) } ?? NSScreen.main
+                let displayID = (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
+                self.controller.recordUserCursor(cgPoint: CGPoint(x: loc.x, y: primaryHeight - loc.y), displayID: displayID)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        cursorLogTimer = timer
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -182,7 +194,8 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(item("Check for Updates…", #selector(checkForUpdates), ""))
         menu.addItem(.separator())
         menu.addItem(item("Show Composer", #selector(showComposer), "k"))
-        menu.addItem(item("Permissions…", #selector(showPermissions), ","))
+        menu.addItem(item("Settings…", #selector(showSettings), ","))
+        menu.addItem(item("Permissions…", #selector(showPermissions), ""))
         menu.addItem(item("Practice Studio", #selector(showPractice), ""))
         menu.addItem(.separator())
         menu.addItem(withTitle: "Hide Clanker", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
@@ -213,6 +226,11 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showComposer() { composerController?.show() }
+    @objc private func showSettings() {
+        composerController?.show()
+        // Settings hangs from the open composer.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { NotificationCenter.default.post(name: .openClankerSettings, object: nil) }
+    }
     @objc private func showPermissions() { permissions.show() }
     @objc private func showPractice() { studioController?.show() }
     @objc private func checkForUpdates() { updates.check(userAsked: true) }

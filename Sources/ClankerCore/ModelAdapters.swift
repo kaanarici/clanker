@@ -3,22 +3,10 @@ import Foundation
 
 // MARK: - Model Adapter Protocol & Capability Matrix
 
-public struct ProviderCapabilityReport: Equatable, Codable, Sendable {
-    public let provider: ModelProviderKind
-    public let modelID: String
-    public let supportsLowReasoningEffort: Bool
-    public let supportsFastServiceTier: Bool
-    public let supportsPersistentWebSocket: Bool
-    public let supportsMidTurnSteer: Bool
-    public let supportsStreamedToolArguments: Bool
-    public let supportsSpeechOutput: Bool
-    public let summary: String
-}
-
 public protocol LiveModelAdapter: AnyObject, Sendable {
     var configuration: ModelConfiguration { get }
     var connectionHealth: ConnectionHealth { get }
-    var capabilityReport: ProviderCapabilityReport { get }
+
 
     func setUpdateHandler(_ handler: @escaping @Sendable (CommandUpdate) -> Void)
     func warmUp() async

@@ -56,8 +56,15 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     // Labels of controls whose click is destructive or external and always requires Action Review.
     private static let guardedKeywords: [String] = [
         "send", "delete", "trash", "erase", "purchase", "buy",
-        "pay", "checkout", "publish", "post", "transfer", "wire"
+        "pay", "checkout", "publish", "post", "transfer", "wire",
+        "gönder", "sil", "öde", "yayınla", "paylaş",
+        "enviar", "borrar", "eliminar", "comprar", "pagar", "publicar", "excluir", "apagar",
+        "envoyer", "supprimer", "acheter", "payer", "publier",
+        "senden", "löschen", "kaufen", "bezahlen", "veröffentlichen",
+        "invia", "elimina", "acquista", "paga", "pubblica"
     ]
+    // Written without spaces, so any place in the name counts.
+    private static let guardedParts = ["发送", "刪除", "删除", "购买", "支付", "发布", "送信", "削除", "購入", "投稿", "보내기", "삭제", "구매", "결제"]
 
     var inputClock: @Sendable () -> UInt64
 
@@ -138,10 +145,6 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                 observationsByFrameID.removeValue(forKey: evicted)
             }
         }
-    }
-
-    public func observation(forFrameID frameID: UInt64) -> Observation? {
-        withLock { observationsByFrameID[frameID] }
     }
 
     // MARK: - Immediate Local Takeover, Steering & Cancellation
@@ -710,7 +713,29 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     /// or a message that happens to use the word, not the button that does it.
     static func isConsequential(label: String) -> Bool {
         let words = label.lowercased().split { !$0.isLetter }.map(String.init)
-        return words.count <= 5 && words.contains { guardedKeywords.contains($0) }
+        return words.count <= 5 && words.contains { guardedKeywords.contains($0) } || label.count <= 12 && guardedParts.contains(where: label.contains)
+    }
+
+    /// Whether the chord presses Return, alone or with ⌘ or ⌃, which is how most apps send.
+    static func pressesReturn(_ chordRun: String?) -> Bool {
+        (chordRun ?? "").lowercased().split(separator: ",").contains { step in
+            let keys = step.split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }
+            return ["return", "enter", "numpadenter", "kp_enter"].contains(keys.last ?? "")
+                && Set(keys.dropLast()).isSubset(of: ["cmd", "command", "meta", "ctrl", "control"])
+        }
+    }
+
+    private static let messageWords: Set<String> = [
+        "message", "messages", "imessage", "reply", "comment", "chat", "tweet", "mesaj", "yanıt", "yanıtla", "yorum", "sohbet",
+        "mensaje", "respuesta", "responder", "comentario", "mensagem", "resposta", "comentário", "répondre", "réponse", "commentaire",
+        "nachricht", "antwort", "antworten", "kommentar", "messaggio", "risposta", "rispondi", "commento"]
+
+    /// Whether Return in a field with this name sends what is in it: a chat, a reply, a comment. Not the body of a mail,
+    /// where it starts a new line, and not a search through messages.
+    static func returnSends(from field: String) -> Bool {
+        let words = Set(field.lowercased().split { !$0.isLetter }.map(String.init))
+        guard words.isDisjoint(with: ["body", "search", "find", "filter", "subject", "ara", "buscar", "suche", "rechercher", "cerca"]) else { return false }
+        return !words.isDisjoint(with: messageWords) || ["消息", "留言", "评论", "メッセージ", "コメント", "메시지", "댓글"].contains(where: field.contains)
     }
 
     func shouldRequireActionReview(kind: CommandKind, payload: CommandPayload) -> Bool {

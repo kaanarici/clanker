@@ -71,6 +71,21 @@ public struct ControlUnderPoint: Equatable, Sendable {
         return ControlUnderPoint(role: text(deepest, kAXRoleAttribute), name: words, frame: frame(deepest), isControl: false, answersLate: late)
     }
 
+    /// The field an app's keys go to, named by its title, description and hint. Nil for anything that isn't text.
+    public static func focused(pid: UInt32) -> ControlUnderPoint? {
+        let app = AXUIElementCreateApplication(pid_t(pid))
+        AXUIElementSetMessagingTimeout(app, 0.15)
+        func value(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
+            var v: CFTypeRef?
+            return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
+        }
+        guard let v = value(app, kAXFocusedUIElementAttribute), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+        let field = v as! AXUIElement, role = value(field, kAXRoleAttribute) as? String ?? ""
+        guard ["AXTextArea", "AXTextField", "AXComboBox"].contains(role) else { return nil }
+        let name = [kAXTitleAttribute, kAXDescriptionAttribute, "AXPlaceholderValue", kAXHelpAttribute].compactMap { value(field, $0) as? String }.joined(separator: " ")
+        return ControlUnderPoint(role: role, name: name, frame: .zero, isControl: true, value: value(field, kAXValueAttribute) as? String ?? "")
+    }
+
     /// Pressing it sends, buys, posts or deletes.
     var isConsequential: Bool {
         ["AXButton", "AXMenuItem", "AXLink", "AXMenuButton"].contains(role) && LiveSessionCoordinator.isConsequential(label: name)

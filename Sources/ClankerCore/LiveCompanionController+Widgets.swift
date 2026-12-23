@@ -9,7 +9,7 @@ extension LiveCompanionController {
         size: CGSize,
         excludingID: String
     ) -> CGPoint {
-        let others = activeWidgets.filter { $0.id != excludingID && $0.phase != .dismissing }
+        let others = activeWidgets.filter { $0.id != excludingID }
         guard others.contains(where: { hypot($0.anchorCG.x - desired.x, $0.anchorCG.y - desired.y) < 100 }) else {
             return desired
         }

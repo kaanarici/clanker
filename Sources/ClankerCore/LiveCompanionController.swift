@@ -574,6 +574,8 @@ public final class LiveCompanionController: ObservableObject {
 
     /// The control an app has at a point, asked of the app itself.
     public var controlAt: (@Sendable (UInt32, CGPoint) -> ControlUnderPoint?)?
+    /// The text field an app's keys go to.
+    public var focusedField: (@Sendable (UInt32) -> ControlUnderPoint?)?
     public var systemFocusedPID: (() -> UInt32?)?
     public var systemFrontWindow: ((UInt32) -> ComputahWindowInfo?)?
 

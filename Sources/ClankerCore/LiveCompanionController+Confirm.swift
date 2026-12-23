@@ -167,6 +167,7 @@ extension LiveCompanionController {
         _ = coordinator.resolvePendingReview(decision: .denied)
         pendingReview = nil
         taskLabel = outcome == .timeout ? "Timed out" : "Review cancelled"
+        if outcome == .timeout { lastProblem = "Nobody answered the approval, so that step didn’t run." }
         replyToDecision(callID, outcome, "{\"approved\":false,\"ok\":false,\"outcome\":\"\(outcome.rawValue)\"}")
         refreshUIState()
     }

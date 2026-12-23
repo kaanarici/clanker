@@ -298,20 +298,6 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         self.usesCustomTransport = transport != nil
     }
 
-    public var capabilityReport: ProviderCapabilityReport {
-        ProviderCapabilityReport(
-            provider: configuration.provider,
-            modelID: configuration.modelID,
-            supportsLowReasoningEffort: true,
-            supportsFastServiceTier: true,
-            supportsPersistentWebSocket: true,
-            supportsMidTurnSteer: true,
-            supportsStreamedToolArguments: true,
-            supportsSpeechOutput: false,
-            summary: configuration.provider.capabilityDisclosure
-        )
-    }
-
     public func setUpdateHandler(_ handler: @escaping @Sendable (CommandUpdate) -> Void) {
         lock.withLock { onUpdate = handler }
     }
