@@ -14,8 +14,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::platform::planner::clipboard_restore_allowed;
-use crate::protocol::{DeliveryMode, ElementSummary, Rect};
-use crate::receipt::{ActionEffect, ReadbackEvidence, RefusalCode, TextWant, text_readback};
+use crate::protocol::{DeliveryMode, ElementSummary};
+use crate::receipt::{ActionEffect, ReadbackEvidence, RefusalCode, Typed};
 
 use super::ax::copy_ax_string;
 use super::cf_helpers::{cf_string, cf_string_to_rust};
@@ -23,9 +23,8 @@ use super::fence::check_fence;
 use super::ffi::{
     CFDataGetBytePtr, CFDataGetLength, CFRunLoopRunInMode, CfRef, K_CG_EVENT_FLAG_MASK_COMMAND, kCFRunLoopDefaultMode,
 };
-use super::focus::MakeKeyState;
 use super::keyboard::{
-    acquire_keyboard_target, check_secure_event_input, kept_chars, post_key_pair, reverify_keyboard_target,
+    check_secure_event_input, kept_chars, post_key_pair, reverify_keyboard_target,
 };
 use super::objc_rt::{
     AutoreleasePool, add_protocol, class_addMethod, ensure_appkit_loaded, objc_allocateClassPair, objc_class,
@@ -547,48 +546,6 @@ unsafe fn general_pasteboard() -> Option<*mut c_void> {
     }
 }
 
-/// Dispatch lazy clipboard paste with snapshot/restore, provider pull confirmation, and optional
-/// `AXValue` read-back. Works in both background and foreground modes, and supports both pinned
-/// element targets and authorized target-less focused inputs (always re-verifying focus & security
-/// right before Cmd+V is posted).
-#[allow(clippy::too_many_arguments)]
-pub(super) fn perform_lazy_paste(
-    pid: u32,
-    window_id: u64,
-    win_bounds: Rect,
-    text: &str,
-    mode: DeliveryMode,
-    last_self_input: &Mutex<Option<Instant>>,
-    make_key: &MakeKeyState,
-    readback_target: Option<(&CfRef, &ElementSummary)>,
-) -> ActionEffect {
-    if mode == DeliveryMode::Background {
-        return ActionEffect::refused(
-            RefusalCode::BackgroundUnavailable,
-            "background paste is refused so the user's clipboard is never touched; use type_text or call foreground() first",
-        );
-    }
-    if text.is_empty() {
-        return ActionEffect::suspected_noop("paste received empty text payload");
-    }
-    let target_el = readback_target.map(|(el, _)| el);
-    let _target = match acquire_keyboard_target(
-        pid,
-        window_id,
-        win_bounds,
-        mode,
-        last_self_input,
-        make_key,
-        target_el,
-        "paste",
-    ) {
-        Ok(t) => t,
-        Err(eff) => return eff,
-    };
-
-    perform_lazy_paste_acquired(pid, window_id, text, mode, last_self_input, readback_target)
-}
-
 /// Dispatch lazy clipboard paste onto an already-acquired and verified Foreground keyboard target.
 /// Refuses Background mode so the user's clipboard is never touched in background automation.
 pub(super) fn perform_lazy_paste_acquired(
@@ -705,20 +662,20 @@ pub(super) fn perform_lazy_paste_acquired(
 
     // The pasted text must land among what the field kept (all but its selection). Text with \r may be normalised,
     // so it only has to change the field and appear in it.
-    let want = kept.filter(|_| !text.contains('\r')).map(|kept| TextWant::Inserted { kept, text });
+    let want = kept.filter(|_| !text.contains('\r')).map(|kept| Typed { kept, text });
     let rb_deadline = Instant::now() + PASTE_READBACK_TIMEOUT;
     let mut last = None;
     loop {
         let after = copy_ax_string(el.as_ptr(), "AXValue");
         let landed = after.as_deref().is_some_and(|a| match &want {
-            Some(want) => want.holds(a),
+            Some(want) => want.landed_in(a),
             None => before_val.as_deref() != Some(a) && a.contains(text),
         });
         if landed {
             restore.hold_until = None;
             return match &want {
-                Some(want) => text_readback(summary.element_id, want, None, after),
-                None => ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
+                Some(want) => want.judge(summary.element_id, None, after),
+                None => ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
                     element_id: summary.element_id,
                     observed_value: after.unwrap_or_default(),
                     expected_value: Some(text.to_string()),
@@ -749,7 +706,7 @@ pub(super) fn perform_lazy_paste_acquired(
         }
     }
     match (want, last) {
-        (Some(want), Some(last)) => text_readback(summary.element_id, &want, before_val.as_deref(), Some(last)),
+        (Some(want), Some(last)) => want.judge(summary.element_id, before_val.as_deref(), Some(last)),
         _ => ActionEffect::unverifiable(
             "target app pulled lazy pasteboard payload, but AXValue read-back did not confirm within 3.0s",
         ),

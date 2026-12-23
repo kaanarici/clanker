@@ -496,10 +496,13 @@ impl ComputerEngine {
         };
 
         let rebind_window = req.surface == ObserveSurface::Window;
+        let updates_baseline = !(is_query_projection
+            || req.skip_diff_baseline
+            || (rebind_window && tree.root_kind == crate::protocol::RootKind::Menu));
         let (snapshot, evicted_snapshots) = {
             let mut guard = self.lock_leases()?;
             guard
-                .record_snapshot_with_projection(
+                .record_snapshot(
                     &lease.lease_id,
                     snapshot_id.clone(),
                     req.surface,
@@ -510,12 +513,7 @@ impl ComputerEngine {
                     scale_y,
                     image_dims,
                     &elements,
-                    rendered.clone(),
-                    &options_key,
-                    !(is_query_projection
-                        || req.skip_diff_baseline
-                        || (req.surface == ObserveSurface::Window
-                            && tree.root_kind == crate::protocol::RootKind::Menu)),
+                    updates_baseline.then(|| (options_key, rendered.clone())),
                     is_query_projection,
                 )
                 .map_err(violation_to_error)?

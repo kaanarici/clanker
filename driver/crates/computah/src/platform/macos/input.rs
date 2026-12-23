@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use crate::driver::ActionContext;
 use crate::policy::normalize_key_chord;
 use crate::protocol::{ActionKind, DeliveryMode, ElementSummary, MouseButton, Rect, ScrollDirection};
-use crate::receipt::{ActionEffect, ReadbackEvidence, RefusalCode, TextWant, text_readback};
+use crate::receipt::{ActionEffect, ReadbackEvidence, RefusalCode};
 
 use super::ax::{
     check_live_element, check_live_point_target_hit, copy_ax_bool_or_int, copy_ax_string,
@@ -23,10 +23,9 @@ use super::ax::{
 };
 use super::ax_actions::{
     action_definitely_unrun, check_element_not_occluded_by_modal, classify_scroll_readback,
-    is_background_popup_trigger_role, is_element_in_modal, perform_ax_action_with_readback, perform_ax_set_value,
-    perform_foreground_menu_press, perform_select_option, perform_select_text, perform_set_checked,
-    perform_set_expanded, poll_toggle_or_selected_change, read_scroll_metric, try_select_via_parent_selected_children,
-    try_selection_click, try_semantic_click,
+    is_background_popup_trigger_role, is_element_in_modal, perform_foreground_menu_press, perform_select_option,
+    poll_toggle_or_selected_change, read_scroll_metric, try_select_via_parent_selected_children, try_selection_click,
+    try_semantic_click,
 };
 use super::ax_filters::CheckedState;
 use super::cf_helpers::{cf_string, frontmost_application_pid, optional_spis};
@@ -34,7 +33,7 @@ use super::fence::{check_fence, check_pointer_on_space};
 use super::ffi::{
     AXUIElementPerformAction, CGEventCreateCopy, CGEventCreateMouseEvent, CGEventGetIntegerValueField,
     CGEventPostToPid, CGEventRef, CGEventSetFlags, CGEventSetIntegerValueField, CGEventSetLocation,
-    CGEventSourceCreate, CGPoint, CfRef, K_AX_ERROR_SUCCESS, K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_LEFT_MOUSE_DOWN,
+    CGEventSourceCreate, CGPoint, CfRef, K_AX_ERROR_SUCCESS, K_CG_EVENT_LEFT_MOUSE_DOWN,
     K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_EVENT_MOUSE_ENTERED, K_CG_EVENT_MOUSE_MOVED,
     K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_UP, K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_UP,
     K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA,
@@ -45,16 +44,10 @@ use super::ffi::{
     K_CG_MOUSE_EVENT_WINDOW_UNDER_POINTER_CAN_HANDLE, K_CG_MOUSE_SUBTYPE_TOUCH,
 };
 use super::focus::{BackgroundFocusScope, MakeKeyState, restore_user_z_order_if_jumped};
-use super::keyboard::{
-    acquire_keyboard_target, modifiers_to_cg_flags, post_key_chord, post_key_pair, post_unicode_text,
-    post_unicode_text_acquired,
-};
+use super::keyboard::{post_key_chord, post_unicode_text};
 use super::objc_rt::{AutoreleasePool, ensure_appkit_loaded, objc_class, objc_msgSend, objc_sel};
-use super::paste::perform_lazy_paste;
 use super::pointer::{perform_drag, post_scroll_event};
-use super::verify::{
-    ensure_foreground_mouse_target, focused_is_virtual_table_container, perform_window_op, recheck_keyboard_recipient,
-};
+use super::verify::ensure_foreground_mouse_target;
 
 static NEXT_MOUSE_EVENT_NUMBER: AtomicI64 = AtomicI64::new(1);
 
@@ -156,7 +149,6 @@ pub fn benchmark_foreground_click_release_for_test(
         K_CG_MOUSE_BUTTON_LEFT,
         pt,
         0,
-        0,
         None,
         None,
         DeliveryMode::Foreground,
@@ -170,7 +162,6 @@ pub fn benchmark_foreground_click_release_for_test(
         K_CG_MOUSE_BUTTON_LEFT,
         pt,
         1,
-        0,
         Some(ev_num),
         None,
         DeliveryMode::Foreground,
@@ -187,7 +178,6 @@ pub fn benchmark_foreground_click_release_for_test(
         K_CG_MOUSE_BUTTON_LEFT,
         pt,
         1,
-        0,
         Some(ev_num),
         None,
         DeliveryMode::Foreground,
@@ -240,7 +230,7 @@ pub fn inspect_mouse_event_fields_for_test(
     event_number: Option<i64>,
     mode: DeliveryMode,
 ) -> Option<MouseEventFieldSnapshot> {
-    let ev = build_mouse_event(window_id, win_bounds, event_type, button, pt, 1, 0, event_number, None, mode).ok()?;
+    let ev = build_mouse_event(window_id, win_bounds, event_type, button, pt, 1, event_number, None, mode).ok()?;
     let field = |f: u32| {
         // SAFETY: `ev` is an owned live CGEventRef.
         unsafe { CGEventGetIntegerValueField(ev.as_mut_ptr(), f) }
@@ -291,8 +281,7 @@ fn dispatch_ax_scroll_pages(amount: f64, mut perform: impl FnMut() -> i32) -> Re
             return if delivered == 0 {
                 Err(eff)
             } else {
-                Err(ActionEffect::partial(delivered, "scroll interrupted after page delivery")
-                    .unwrap_or_else(|err| ActionEffect::unverifiable(err.to_string())))
+                Err(ActionEffect::partial(delivered, "scroll interrupted after page delivery"))
             };
         }
         let rc = perform();
@@ -307,8 +296,7 @@ fn dispatch_ax_scroll_pages(amount: f64, mut perform: impl FnMut() -> i32) -> Re
         if delivered == 0 {
             return Ok(false);
         }
-        return Err(ActionEffect::partial(delivered, "remaining AX scroll pages were not sent")
-            .unwrap_or_else(|err| ActionEffect::unverifiable(err.to_string())));
+        return Err(ActionEffect::partial(delivered, "remaining AX scroll pages were not sent"));
     }
     Ok(true)
 }
@@ -391,7 +379,6 @@ pub(super) fn dispatch_action(
     // timeout before dispatch-time live security checks, and capture the verified live primary role.
     // If a dynamic web/Electron/GTK/AppKit UI invalidated either handle (`StaleElement` / `-25202`),
     // safely rebind once (verifying PID, window, security policy, role, label, bounds) before failing closed.
-    let text_stamp = primary.and_then(|item| item.text_stamp);
     let resolve = |item: &super::ax::RetainedElement, point, summary| {
         let (live, role) = resolve_live_or_rebind(pid, window_id, win_bounds, &item.handle, point, summary, mode)?;
         if let Some(expected) = item.table_stamp {
@@ -423,19 +410,8 @@ pub(super) fn dispatch_action(
     // Protect ALL element-targeted mutations (not only AXButton) from silently acting behind an
     // attached modal sheet, covering same-app panel, or in-window modal dialog/overlay.
     let mut live_primary_bounds = None;
-    if matches!(
-        ctx.kind,
-        ActionKind::SetValue { .. }
-            | ActionKind::SelectOption { .. }
-            | ActionKind::SetChecked { .. }
-            | ActionKind::SetExpanded { .. }
-            | ActionKind::SelectText { .. }
-            | ActionKind::TypeText { .. }
-            | ActionKind::PressKey { .. }
-            | ActionKind::Paste { .. }
-            | ActionKind::Click { .. }
-            | ActionKind::SecondaryAction { .. }
-    ) && let (Some(el), Some(summary)) = (ax_element, ctx.resolved_element)
+    if matches!(ctx.kind, ActionKind::TypeText { .. } | ActionKind::PressKey { .. } | ActionKind::Click { .. })
+        && let (Some(el), Some(summary)) = (ax_element, ctx.resolved_element)
     {
         let role_str = live_primary_role.unwrap_or(summary.role.as_str());
         match check_element_not_occluded_by_modal(el, summary.element_id, role_str, ctx) {
@@ -452,58 +428,8 @@ pub(super) fn dispatch_action(
     };
 
     let point = |p, el| resolve_point_or_live_bounds(p, el, win_bounds);
-    let stale = |id: u32| ActionEffect::refused(RefusalCode::StaleElement, format!("element [{id}] handle is no longer retained"));
 
     match ctx.kind {
-        ActionKind::SetValue { target, value } => {
-            let Some(el) = ax_element else { return stale(target.element_id); };
-            let mut active_el = el.clone();
-            let set = |element: &CfRef| perform_ax_set_value(element.as_ptr(), target.element_id, value, mode, text_stamp);
-            let embedded = primary.and_then(|item| item.editor.as_ref());
-            if let Some(editor) = embedded {
-                set_ax_timeout_secs(editor.as_ptr(), 0.25);
-                let parent = super::ax_filters::copy_ax_ui_element(editor.as_ptr(), "AXParent");
-                if live_primary_role != Some("AXComboBox") || super::ax::element_window_id(editor.as_ptr()) != Some(window_id)
-                    || !parent.is_some_and(|parent| super::verify::same_element(&parent, el))
-                    || copy_ax_string(editor.as_ptr(), "AXRole").as_deref() != Some("AXTextArea")
-                    || copy_ax_string(el.as_ptr(), "AXValue").as_deref().map(super::ax::text_stamp) != text_stamp
-                {
-                    return ActionEffect::refused(RefusalCode::StaleSnapshot, "Combo editor changed since the read. Read it again.");
-                }
-                active_el = editor.clone();
-            }
-            let mut ax_effect = set(&active_el);
-            if embedded.is_none() && ax_effect.refusal_code() == Some(RefusalCode::StaleElement) {
-                match rebind_primary_once() {
-                    Ok(Some((fresh, _))) => {
-                        active_el = fresh;
-                        ax_effect = set(&active_el);
-                    }
-                    Ok(None) => {}
-                    Err(sec_eff) => return sec_eff,
-                }
-            }
-            if matches!(ax_effect, ActionEffect::SuspectedNoop { .. })
-                && let Some(summary) = ctx.resolved_element
-            {
-                return fallback_set_value_via_keys(
-                    pid, window_id, win_bounds, &active_el, summary, value,
-                    point(ctx.resolved_point.filter(|_| embedded.is_none()), Some(&active_el)), mode, last_self_input, make_key, ax_effect,
-                );
-            }
-            ax_effect
-        }
-        ActionKind::SelectOption { target, value } => {
-            let Some(el) = ax_element else { return stale(target.element_id); };
-            let select = |item: &CfRef| perform_select_option(item.as_ptr(), target.element_id, value, mode, pid, window_id, text_stamp);
-            let eff = select(el);
-            if eff.refusal_code() != Some(RefusalCode::StaleElement) { return eff; }
-            match rebind_primary_once() {
-                Ok(Some((fresh, _))) => select(&fresh),
-                Ok(None) => eff,
-                Err(refusal) => refusal,
-            }
-        }
         ActionKind::ChooseOption { value, .. } => {
             let Some(pt) = ctx.resolved_point else {
                 return ActionEffect::refused(RefusalCode::InvalidAction, "choosing an option needs a point");
@@ -516,113 +442,13 @@ pub(super) fn dispatch_action(
             for _ in 0..4 {
                 let Some(el) = at else { break };
                 if copy_ax_string(el.as_ptr(), "AXRole").as_deref() == Some("AXPopUpButton") {
-                    return perform_select_option(el.as_ptr(), 0, value, mode, pid, window_id, None);
+                    return perform_select_option(el.as_ptr(), 0, value, mode, pid, window_id);
                 }
                 at = super::ax_filters::copy_ax_ui_element(el.as_ptr(), "AXParent");
             }
             ActionEffect::refused(RefusalCode::InvalidAction, "there is no dropdown at that point; click it and look at what opens")
         }
-        ActionKind::SecondaryAction { target, action_name } => {
-            let Some(el) = ax_element else { return stale(target.element_id); };
-            if mode == DeliveryMode::Background && action_name == "AXShowMenu" {
-                return ActionEffect::refused(
-                    RefusalCode::BackgroundUnavailable,
-                    "secondary_action(AXShowMenu) opens a modal menu that steals user focus in background mode; \
-                     use select(ref, value) for pop-up menus or call foreground() first",
-                );
-            }
-            let _scope = match background_scope(mode, pid, window_id, false) {
-                Ok(scope) => scope,
-                Err(eff) => return eff,
-            };
-            let eff = perform_ax_action_with_readback(el.as_ptr(), target.element_id, action_name);
-            if eff.refusal_code() == Some(RefusalCode::StaleElement) {
-                match rebind_primary_once() {
-                    Ok(Some((fresh, _))) => {
-                        return perform_ax_action_with_readback(fresh.as_ptr(), target.element_id, action_name);
-                    }
-                    Ok(None) => {}
-                    Err(sec_eff) => return sec_eff,
-                }
-            }
-            eff
-        }
-        ActionKind::SetChecked { target, checked } => {
-            let Some(el) = ax_element else { return stale(target.element_id); };
-            let mut active_el = el.clone();
-            let mut eff = perform_set_checked(active_el.as_ptr(), target.element_id, *checked);
-            if eff.refusal_code() == Some(RefusalCode::StaleElement) {
-                match rebind_primary_once() {
-                    Ok(Some((fresh, _))) => {
-                        active_el = fresh;
-                        eff = perform_set_checked(active_el.as_ptr(), target.element_id, *checked);
-                    }
-                    Ok(None) => {}
-                    Err(sec_eff) => return sec_eff,
-                }
-            }
-            if matches!(eff, ActionEffect::SuspectedNoop { .. })
-                && let (Some(pt), Some(summary)) = (point(ctx.resolved_point, Some(&active_el)), ctx.resolved_element)
-                && matches!(read_checked_state(active_el.as_ptr()), Some(CheckedState::Checked | CheckedState::Unchecked))
-            {
-                let target_mouse = MouseTarget { pid, window_id, win_bounds, mode };
-                return perform_pointer_click(
-                    &target_mouse,
-                    pt,
-                    MouseButton::Left,
-                    1,
-                    0,
-                    last_self_input,
-                    make_key,
-                    Some((&active_el, summary)),
-                );
-            }
-            eff
-        }
-        ActionKind::SetExpanded { target, expanded } => {
-            let Some((el, role)) = &primary_owned else { return stale(target.element_id); };
-            let expand = |item: &CfRef, role: &str| perform_set_expanded(item.as_ptr(), target.element_id, *expanded, mode, role);
-            let eff = expand(el, role);
-            if eff.refusal_code() == Some(RefusalCode::StaleElement) {
-                match rebind_primary_once() {
-                    Ok(Some((fresh, role))) => return expand(&fresh, &role),
-                    Ok(None) => {}
-                    Err(sec_eff) => return sec_eff,
-                }
-            }
-            eff
-        }
-        ActionKind::SelectText { target, text, prefix, suffix, mode: selection_mode } => {
-            let Some(el) = ax_element else { return stale(target.element_id); };
-            let eff = perform_select_text(
-                el.as_ptr(),
-                target.element_id,
-                text,
-                prefix.as_deref(),
-                suffix.as_deref(),
-                *selection_mode,
-                mode,
-            );
-            if eff.refusal_code() == Some(RefusalCode::StaleElement) {
-                match rebind_primary_once() {
-                    Ok(Some((fresh, _))) => {
-                        return perform_select_text(
-                            fresh.as_ptr(),
-                            target.element_id,
-                            text,
-                            prefix.as_deref(),
-                            suffix.as_deref(),
-                            *selection_mode,
-                            mode,
-                        );
-                    }
-                    Ok(None) => {}
-                    Err(sec_eff) => return sec_eff,
-                }
-            }
-            eff
-        }
-        ActionKind::Click { button, click_count, modifiers, .. } => {
+        ActionKind::Click { button, click_count, .. } => {
             if mode == DeliveryMode::Background
                 && let Some(summary) = ctx.resolved_element
                 && is_background_popup_trigger_role(&summary.role)
@@ -639,7 +465,6 @@ pub(super) fn dispatch_action(
             let mut active_el = ax_element.cloned();
             if *button == MouseButton::Left
                 && *click_count == 1
-                && modifiers.is_empty()
                 && let (Some(el), Some(summary)) = (active_el.as_ref(), ctx.resolved_element)
             {
                 if mode == DeliveryMode::Background {
@@ -751,13 +576,11 @@ pub(super) fn dispatch_action(
             };
             let pt = avoid_display_hot_corner(pt, win_bounds, mode, is_corner_menu_target(ctx));
             let target = MouseTarget { pid, window_id, win_bounds, mode };
-            let flags = modifiers_to_cg_flags(modifiers);
             perform_pointer_click(
                 &target,
                 pt,
                 *button,
                 *click_count,
-                flags,
                 last_self_input,
                 make_key,
                 active_el.as_ref().zip(ctx.resolved_element),
@@ -793,7 +616,6 @@ pub(super) fn dispatch_action(
                         K_CG_MOUSE_BUTTON_LEFT,
                         step_pt,
                         0,
-                        0,
                         None,
                         delta,
                         last_self_input,
@@ -813,7 +635,7 @@ pub(super) fn dispatch_action(
                     return eff;
                 }
                 if let Err(eff) =
-                    target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, 0, None, last_self_input)
+                    target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, None, last_self_input)
                 {
                     return eff;
                 }
@@ -870,7 +692,7 @@ pub(super) fn dispatch_action(
             post_scroll_event(&target, pt, *direction, *amount, last_self_input, ax_element.zip(ctx.resolved_element))
         }
         // Always the verified keyboard path: never a read-modify-write of `AXValue`.
-        ActionKind::TypeText { text, newline_mode, .. } => {
+        ActionKind::TypeText { text, .. } => {
             if let Some(el) = ax_element
                 && super::verify::element_inside_virtual_table(el)
                 && copy_ax_bool_or_int(el.as_ptr(), "AXSelected") == Some(false)
@@ -884,7 +706,6 @@ pub(super) fn dispatch_action(
                 window_id,
                 win_bounds,
                 text,
-                *newline_mode,
                 mode,
                 last_self_input,
                 make_key,
@@ -894,38 +715,6 @@ pub(super) fn dispatch_action(
                 match rebind_primary_once() {
                     Ok(Some((fresh, _))) => {
                         return post_unicode_text(
-                            pid,
-                            window_id,
-                            win_bounds,
-                            text,
-                            *newline_mode,
-                            mode,
-                            last_self_input,
-                            make_key,
-                            Some(&fresh).zip(ctx.resolved_element),
-                        );
-                    }
-                    Ok(None) => {}
-                    Err(sec_eff) => return sec_eff,
-                }
-            }
-            eff
-        }
-        ActionKind::Paste { text, .. } => {
-            let eff = perform_lazy_paste(
-                pid,
-                window_id,
-                win_bounds,
-                text,
-                mode,
-                last_self_input,
-                make_key,
-                ax_element.zip(ctx.resolved_element),
-            );
-            if eff.refusal_code() == Some(RefusalCode::StaleElement) && ax_element.is_some() {
-                match rebind_primary_once() {
-                    Ok(Some((fresh, _))) => {
-                        return perform_lazy_paste(
                             pid,
                             window_id,
                             win_bounds,
@@ -998,7 +787,6 @@ pub(super) fn dispatch_action(
                 ax_element.zip(ctx.resolved_element),
             )
         }
-        ActionKind::WindowOp { operation } => perform_window_op(pid, window_id, operation),
     }
 }
 
@@ -1019,11 +807,10 @@ impl MouseTarget {
         button: u32,
         pt: (f64, f64),
         click_state: i64,
-        flags: u64,
         event_number: Option<i64>,
         last_self_input: &Mutex<Option<Instant>>,
     ) -> Result<(), ActionEffect> {
-        self.post_with_delta(event_type, button, pt, click_state, flags, event_number, None, last_self_input)
+        self.post_with_delta(event_type, button, pt, click_state, event_number, None, last_self_input)
     }
 
     /// Post one mouse event with explicit `(delta_x, delta_y)` pixel deltas (`fields 4, 5`).
@@ -1034,7 +821,6 @@ impl MouseTarget {
         button: u32,
         pt: (f64, f64),
         click_state: i64,
-        flags: u64,
         event_number: Option<i64>,
         delta: Option<(i64, i64)>,
         last_self_input: &Mutex<Option<Instant>>,
@@ -1051,7 +837,6 @@ impl MouseTarget {
             button,
             pt,
             click_state,
-            flags,
             event_number,
             delta,
             self.mode,
@@ -1118,8 +903,7 @@ impl<'a> PressedButton<'a> {
     pub(super) fn release(
         &mut self,
         click_state: i64,
-        flags: u64,
-        last_self_input: &Mutex<Option<Instant>>,
+            last_self_input: &Mutex<Option<Instant>>,
     ) -> Result<(), ActionEffect> {
         // After revocation never re-verify/activate the target; `Drop` sends the raw release instead.
         check_fence()?;
@@ -1128,7 +912,6 @@ impl<'a> PressedButton<'a> {
             self.button,
             self.at,
             click_state,
-            flags,
             Some(self.event_number),
             last_self_input,
         );
@@ -1150,7 +933,6 @@ impl Drop for PressedButton<'_> {
             self.button,
             self.at,
             1,
-            0,
             Some(self.event_number),
             None,
             t.mode,
@@ -1171,9 +953,9 @@ pub(super) fn post_single_background_click(
     last_self_input: &Mutex<Option<Instant>>,
 ) -> Result<(), ActionEffect> {
     let target = MouseTarget { pid, window_id, win_bounds, mode: DeliveryMode::Background };
-    target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, 0, None, last_self_input)?;
+    target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, None, last_self_input)?;
     thread::sleep(Duration::from_millis(12));
-    click_sequence(&target, pt, button, click_count, 0, last_self_input)
+    click_sequence(&target, pt, button, click_count, last_self_input)
 }
 
 /// Click a verified non-secure target element once to move toolkit focus/cell selection when
@@ -1195,9 +977,9 @@ pub(super) fn post_single_focus_click(
         return Err(ActionEffect::refused(RefusalCode::CoveredTarget, "Selected element is no longer the focus-click target"));
     }
     let target = MouseTarget { pid, window_id, win_bounds, mode };
-    target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, 0, None, last_self_input)?;
+    target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, None, last_self_input)?;
     thread::sleep(Duration::from_millis(12));
-    click_sequence(&target, pt, MouseButton::Left, 1, 0, last_self_input)
+    click_sequence(&target, pt, MouseButton::Left, 1, last_self_input)
 }
 
 fn mouse_button_codes(button: MouseButton) -> (u32, u32, u32) {
@@ -1214,25 +996,23 @@ fn click_sequence(
     pt: (f64, f64),
     button: MouseButton,
     click_count: u8,
-    flags: u64,
     last_self_input: &Mutex<Option<Instant>>,
 ) -> Result<(), ActionEffect> {
     let (down_type, up_type, cg_btn) = mouse_button_codes(button);
     for idx in 1..=click_count.max(1) {
         let ev_num = next_mouse_event_number();
-        if let Err(eff) = target.post(down_type, cg_btn, pt, i64::from(idx), flags, Some(ev_num), last_self_input) {
+        if let Err(eff) = target.post(down_type, cg_btn, pt, i64::from(idx), Some(ev_num), last_self_input) {
             return if idx == 1 {
                 Err(eff)
             } else {
-                Err(ActionEffect::partial(u32::from(idx - 1), "remaining clicks were not sent")
-                    .unwrap_or_else(|err| ActionEffect::unverifiable(err.to_string())))
+                Err(ActionEffect::partial(u32::from(idx - 1), "remaining clicks were not sent"))
             };
         }
         let mut pressed = PressedButton::new(target, up_type, cg_btn, ev_num, pt);
-        if target.mode == DeliveryMode::Background || button != MouseButton::Left || click_count != 1 || flags != 0 {
+        if target.mode == DeliveryMode::Background || button != MouseButton::Left || click_count != 1 {
             thread::sleep(Duration::from_millis(10));
         }
-        if pressed.release(i64::from(idx), flags, last_self_input).is_err() {
+        if pressed.release(i64::from(idx), last_self_input).is_err() {
             return Err(ActionEffect::unverifiable("click interrupted after mouse-down; verify before retrying"));
         }
     }
@@ -1245,7 +1025,6 @@ fn perform_pointer_click(
     pt: (f64, f64),
     button: MouseButton,
     click_count: u8,
-    flags: u64,
     last_self_input: &Mutex<Option<Instant>>,
     make_key: &MakeKeyState,
     readback_target: Option<(&CfRef, &ElementSummary)>,
@@ -1274,7 +1053,6 @@ fn perform_pointer_click(
         && target.mode == DeliveryMode::Background
         && button == MouseButton::Left
         && click_count == 1
-        && flags == 0
     {
         verified_hit
             .as_ref()
@@ -1340,7 +1118,7 @@ fn perform_pointer_click(
     {
         return eff;
     }
-    if let Err(eff) = target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, 0, None, last_self_input) {
+    if let Err(eff) = target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, None, last_self_input) {
         return eff;
     }
     let move_settle = if target.mode == DeliveryMode::Foreground {
@@ -1349,7 +1127,7 @@ fn perform_pointer_click(
         Duration::from_millis(8)
     };
     thread::sleep(move_settle);
-    if let Err(eff) = click_sequence(target, pt, button, click_count, flags, last_self_input) {
+    if let Err(eff) = click_sequence(target, pt, button, click_count, last_self_input) {
         return eff;
     }
 
@@ -1366,19 +1144,18 @@ fn perform_pointer_click(
                 && after_selected == Some(false)
                 && button == MouseButton::Left
                 && click_count == 1
-                && flags == 0
                 && check_fence().is_ok()
             {
                 thread::sleep(Duration::from_millis(30));
                 if check_fence().is_ok()
-                    && click_sequence(target, pt, button, 1, 0, last_self_input).is_ok()
+                    && click_sequence(target, pt, button, 1, last_self_input).is_ok()
                 {
                     (after_checked, after_selected) =
                         poll_toggle_or_selected_change(el.as_ptr(), before_checked, before_selected);
                 }
             }
             if before_selected == Some(false) && after_selected == Some(true) {
-                return ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
+                return ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
                     element_id: summary.element_id,
                     observed_value: "selected".to_string(),
                     expected_value: Some("selected".to_string()),
@@ -1387,14 +1164,14 @@ fn perform_pointer_click(
             if let Some(prev_ck) = before_checked {
                 match after_checked {
                     Some(CheckedState::Checked) if !prev_ck => {
-                        return ActionEffect::confirmed_one(ReadbackEvidence::CheckedFlipped {
+                        return ActionEffect::confirmed(ReadbackEvidence::CheckedFlipped {
                             element_id: summary.element_id,
                             before: prev_ck,
                             after: true,
                         });
                     }
                     Some(CheckedState::Unchecked) if prev_ck => {
-                        return ActionEffect::confirmed_one(ReadbackEvidence::CheckedFlipped {
+                        return ActionEffect::confirmed(ReadbackEvidence::CheckedFlipped {
                             element_id: summary.element_id,
                             before: prev_ck,
                             after: false,
@@ -1404,7 +1181,7 @@ fn perform_pointer_click(
                 }
             }
             if before_selected == Some(true) && after_selected == Some(true) {
-                return ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
+                return ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
                     element_id: summary.element_id,
                     observed_value: "selected".to_string(),
                     expected_value: Some("selected".to_string()),
@@ -1420,7 +1197,7 @@ fn perform_pointer_click(
         if after_val != before_val
             && let Some(observed) = after_val
         {
-            return ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
+            return ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
                 element_id: summary.element_id,
                 observed_value: observed,
                 expected_value: None,
@@ -1428,7 +1205,7 @@ fn perform_pointer_click(
         }
         let after_focused = copy_ax_bool_or_int(el.as_ptr(), "AXFocused").unwrap_or(false);
         if !before_focused && after_focused {
-            return ActionEffect::confirmed_one(ReadbackEvidence::FocusChanged {
+            return ActionEffect::confirmed(ReadbackEvidence::FocusChanged {
                 element_id: Some(summary.element_id),
                 observed_role: Some(summary.role.clone()),
                 observed_label: Some(summary.label.clone()),
@@ -1436,7 +1213,7 @@ fn perform_pointer_click(
         }
         if !before_focused && !after_focused && crate::policy::is_text_input_role(&summary.role) {
             if super::ax_actions::try_focus_element_background(el.as_ptr()) {
-                return ActionEffect::confirmed_one(ReadbackEvidence::FocusChanged {
+                return ActionEffect::confirmed(ReadbackEvidence::FocusChanged {
                     element_id: Some(summary.element_id),
                     observed_role: Some(summary.role.clone()),
                     observed_label: Some(summary.label.clone()),
@@ -1451,7 +1228,7 @@ fn perform_pointer_click(
     } else if let (Some(false), Some((hit_el, hit_role))) = (hit_text_before_focused, verified_hit.as_ref()) {
         let after_focused = copy_ax_bool_or_int(hit_el.as_ptr(), "AXFocused").unwrap_or(false);
         if after_focused || super::ax_actions::try_focus_element_background(hit_el.as_ptr()) {
-            return ActionEffect::confirmed_one(ReadbackEvidence::FocusChanged {
+            return ActionEffect::confirmed(ReadbackEvidence::FocusChanged {
                 element_id: None,
                 observed_role: Some(hit_role.clone()),
                 observed_label: copy_ax_string(hit_el.as_ptr(), "AXTitle"),
@@ -1477,140 +1254,6 @@ fn foreground_hover_approach(win_bounds: Rect, pt: (f64, f64)) -> [(f64, f64); 3
     let p0 = ((pt.0 + sign * 12.0).clamp(min_x, max_x), pt.1.clamp(min_y, max_y));
     let p1 = ((pt.0 + sign * 4.0).clamp(min_x, max_x), pt.1.clamp(min_y, max_y));
     [p0, p1, pt]
-}
-
-/// Fallback when Electron/React controlled inputs ignore or revert `AXSetValue`:
-/// focus the element (falling back to a single pointer click if `AXFocused` alone didn't stick),
-/// select all (`Cmd+A`), clear or type the desired text via verified keyboard events, and poll
-/// `AXValue` readback.
-#[allow(clippy::too_many_arguments)]
-fn fallback_set_value_via_keys(
-    pid: u32,
-    window_id: u64,
-    win_bounds: Rect,
-    el: &CfRef,
-    summary: &ElementSummary,
-    value: &str,
-    fallback_pt: Option<(f64, f64)>,
-    mode: DeliveryMode,
-    last_self_input: &Mutex<Option<Instant>>,
-    make_key: &MakeKeyState,
-    original_noop: ActionEffect,
-) -> ActionEffect {
-    const KEYCODE_A: u16 = 0;
-    const KEYCODE_BACKSPACE: u16 = 51;
-
-    let before_val = copy_ax_string(el.as_ptr(), "AXValue");
-    let acquire = || acquire_keyboard_target(
-        pid, window_id, win_bounds, mode, last_self_input, make_key, Some(el), "set_value fallback",
-    );
-    let selected = || copy_ax_bool_or_int(el.as_ptr(), "AXSelected");
-    let cell = super::verify::element_inside_virtual_table(el) && selected().is_some();
-    if cell && value.contains(['\t', '\n', '\r']) {
-        return ActionEffect::refused(RefusalCode::InvalidAction, "a cell edit cannot navigate; set one value per cell");
-    }
-    if cell && selected() == Some(false)
-        && let Err(effect) = try_select_via_parent_selected_children(el.as_ptr(), Some(&["AXTable", "AXOutline", "AXGrid"]), 1)
-    {
-        return effect;
-    }
-    let scope = match acquire() {
-        Ok(scope) if !cell || selected() == Some(true) => scope,
-        Err(effect) if effect.refusal_code() != Some(RefusalCode::BackgroundUnavailable) => return effect,
-        retry => {
-            drop(retry);
-            let Some(pt) = fallback_pt else { return original_noop; };
-            let target = MouseTarget { pid, window_id, win_bounds, mode };
-            let click_res = perform_pointer_click(&target, pt, MouseButton::Left, 1, 0, last_self_input, make_key, Some((el, summary)));
-            if click_res.refusal_code().is_some() {
-                return click_res;
-            }
-            if cell {
-                if poll_toggle_or_selected_change(el.as_ptr(), None, Some(false)).1 != Some(true) {
-                    return ActionEffect::refused(RefusalCode::CoveredTarget, "could not verify the selected cell");
-                }
-            } else {
-                thread::sleep(Duration::from_millis(25));
-            }
-            match acquire() {
-                Ok(scope) => scope,
-                Err(effect) => return effect,
-            }
-        }
-    };
-    let background = mode == DeliveryMode::Background;
-    if let Err(effect) = recheck_keyboard_recipient(pid, window_id, background, Some(el)) {
-        return effect;
-    }
-    if cell && selected() != Some(true) {
-        return original_noop;
-    }
-    let in_virtual_table = cell || focused_is_virtual_table_container(pid, mode, el);
-    if !in_virtual_table {
-        if let Err(eff) = post_key_pair(pid, window_id, mode, KEYCODE_A, K_CG_EVENT_FLAG_MASK_COMMAND, None) {
-            return eff;
-        }
-        thread::sleep(Duration::from_millis(15));
-    }
-    if value.is_empty() {
-        if let Err(eff) = recheck_keyboard_recipient(pid, window_id, background, Some(el))
-            .and_then(|()| post_key_pair(pid, window_id, mode, KEYCODE_BACKSPACE, 0, None)) {
-            return eff;
-        }
-        if let Ok(mut guard) = last_self_input.lock() {
-            *guard = Some(Instant::now());
-        }
-        drop(scope);
-    } else {
-        // Reuse the already-acquired `BackgroundFocusScope` and verified target so we never
-        // spawn a second `MutationTap` or double-click `make_key` mid-fallback.
-        let commit_text;
-        let payload = if in_virtual_table && !value.ends_with('\n') && !value.ends_with('\r') {
-            commit_text = format!("{value}\n");
-            commit_text.as_str()
-        } else {
-            value
-        };
-        let typed = post_unicode_text_acquired(
-            pid, window_id, payload, crate::protocol::NewlineMode::Enter, mode, last_self_input, Some((el, summary)),
-        );
-        drop(scope);
-        // Typing confirms only that the text landed; whether it replaced the old value is judged below.
-        if typed.refusal_code().is_some() || matches!(typed, ActionEffect::Partial { .. }) {
-            return typed;
-        }
-    }
-
-    let want = TextWant::Exact(value);
-    let equiv = |o: &str| before_val.as_deref() != Some(o) && super::verify::values_format_equivalent(value, o);
-    let deadline = Instant::now() + Duration::from_millis(400);
-    loop {
-        if check_fence().is_err() {
-            return ActionEffect::unverifiable("set_value keyboard fallback dispatched before lease revocation");
-        }
-        let obs = copy_ax_string(el.as_ptr(), "AXValue");
-        if obs.as_deref().is_none_or(|o| want.holds(o) || equiv(o)) || Instant::now() >= deadline {
-            if let Some(id) = super::ax::ax_focused_window_id(pid)
-                && id != window_id
-            {
-                return ActionEffect::Unverifiable {
-                    reason: format!("Focus moved to window {id} after editing window {window_id}; inspect both before retrying"),
-                    delivery_uncertain: true,
-                };
-            }
-            if let Some(ref observed) = obs
-                && equiv(observed)
-            {
-                return ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
-                    element_id: summary.element_id,
-                    observed_value: observed.clone(),
-                    expected_value: Some(value.to_string()),
-                });
-            }
-            return text_readback(summary.element_id, &want, before_val.as_deref(), obs);
-        }
-        thread::sleep(Duration::from_millis(15));
-    }
 }
 
 /// Build a background window-targeted `NSEventTypeMouseEntered` (`type = 8`) event stamped with
@@ -1714,7 +1357,6 @@ fn build_background_mouse_event_via_nsevent(
     event_type: u32,
     pt: (f64, f64),
     click_state: i64,
-    flags: u64,
     event_number: Option<i64>,
 ) -> Option<CfRef> {
     let _pool = AutoreleasePool::new();
@@ -1737,7 +1379,6 @@ fn build_background_mouse_event_via_nsevent(
     let win_num = isize::try_from(window_id).unwrap_or(0);
     let ev_num = isize::try_from(event_number.unwrap_or(0)).unwrap_or(0);
     let clicks = isize::try_from(click_state).unwrap_or(0);
-    let mod_flags = usize::try_from(flags).unwrap_or(0);
     // SAFETY: Invokes documented AppKit `+[NSEvent mouseEventWithType:...]` and copies its `CGEvent`
     // into an owned `CfRef` inside an active autorelease pool.
     unsafe {
@@ -1776,7 +1417,7 @@ fn build_background_mouse_event_via_nsevent(
             sel_mouse,
             usize::try_from(event_type).ok()?,
             CGPoint { x: local_x, y: local_y },
-            mod_flags,
+            0_usize,
             timestamp,
             win_num,
             ptr::null_mut(),
@@ -1805,7 +1446,6 @@ pub(super) fn build_mouse_event(
     button: u32,
     pt: (f64, f64),
     click_state: i64,
-    flags: u64,
     event_number: Option<i64>,
     delta: Option<(i64, i64)>,
     mode: DeliveryMode,
@@ -1822,7 +1462,6 @@ pub(super) fn build_mouse_event(
                 event_type,
                 pt,
                 click_state,
-                flags,
                 event_number,
             )
         } else {
@@ -1855,9 +1494,8 @@ pub(super) fn build_mouse_event(
         if button == K_CG_MOUSE_BUTTON_CENTER {
             CGEventSetIntegerValueField(ev.as_mut_ptr(), K_CG_MOUSE_EVENT_BUTTON_NUMBER, 2);
         }
-        // Always stamp flags unconditionally (including `0`) so physical modifiers held by the user
-        // cannot corrupt zero-modifier clicks, drags, or hovers.
-        CGEventSetFlags(ev.as_mut_ptr(), flags);
+        // Modifier keys the person is holding must not turn a click into a shift-click.
+        CGEventSetFlags(ev.as_mut_ptr(), 0);
         CGEventSetLocation(ev.as_mut_ptr(), loc);
 
         if mode == DeliveryMode::Background {
@@ -1978,11 +1616,11 @@ mod tests {
         {
             let _off = OffSpaceScope::install();
             for event in [K_CG_EVENT_MOUSE_MOVED, K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_UP] {
-                let res = target(DeliveryMode::Background).post(event, K_CG_MOUSE_BUTTON_LEFT, (10.0, 10.0), 1, 0, None, &last);
+                let res = target(DeliveryMode::Background).post(event, K_CG_MOUSE_BUTTON_LEFT, (10.0, 10.0), 1, None, &last);
                 assert_eq!(res.err().and_then(|e| e.refusal_code()), Some(RefusalCode::OffSpace), "event {event}");
             }
             let click = perform_pointer_click(
-                &target(DeliveryMode::Background), (10.0, 10.0), MouseButton::Left, 1, 0, &last, &MakeKeyState::new(), None,
+                &target(DeliveryMode::Background), (10.0, 10.0), MouseButton::Left, 1, &last, &MakeKeyState::new(), None,
             );
             assert_eq!(click.refusal_code(), Some(RefusalCode::OffSpace));
         }
@@ -2002,7 +1640,6 @@ mod tests {
             K_CG_EVENT_MOUSE_MOVED,
             K_CG_MOUSE_BUTTON_LEFT,
             (10.0, 10.0),
-            0,
             0,
             None,
             &last,
@@ -2027,7 +1664,6 @@ mod tests {
             K_CG_MOUSE_BUTTON_LEFT,
             (10.0, 10.0),
             0,
-            0,
             None,
             &last,
         );
@@ -2036,11 +1672,8 @@ mod tests {
     }
 
     #[test]
-    fn mouse_events_unconditionally_stamp_zero_and_explicit_modifier_flags() -> Result<(), String> {
-        use super::super::ffi::{
-            CGEventRef, K_CG_EVENT_FLAG_MASK_ALTERNATE, K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAG_MASK_CONTROL,
-            K_CG_EVENT_FLAG_MASK_SHIFT, K_CG_EVENT_LEFT_MOUSE_DOWN,
-        };
+    fn mouse_events_never_carry_the_keys_a_person_is_holding() -> Result<(), String> {
+        use super::super::ffi::{CGEventRef, K_CG_EVENT_LEFT_MOUSE_DOWN};
         use super::build_mouse_event;
 
         #[link(name = "CoreGraphics", kind = "framework")]
@@ -2048,47 +1681,21 @@ mod tests {
             fn CGEventGetFlags(event: CGEventRef) -> u64;
         }
 
-        let mod_mask = K_CG_EVENT_FLAG_MASK_SHIFT
-            | K_CG_EVENT_FLAG_MASK_CONTROL
-            | K_CG_EVENT_FLAG_MASK_ALTERNATE
-            | K_CG_EVENT_FLAG_MASK_COMMAND;
-
         for mode in [DeliveryMode::Background, DeliveryMode::Foreground] {
-            let zero_ev = build_mouse_event(
+            let ev = build_mouse_event(
                 1,
                 BOUNDS,
                 K_CG_EVENT_LEFT_MOUSE_DOWN,
                 K_CG_MOUSE_BUTTON_LEFT,
                 (20.0, 30.0),
                 1,
-                0,
                 Some(1),
                 None,
                 mode,
             )
             .map_err(|e| format!("{e:?}"))?;
-            // SAFETY: `zero_ev` is a live owned CGEventRef.
-            let zero_flags = unsafe { CGEventGetFlags(zero_ev.as_mut_ptr()) };
-            assert_eq!(zero_flags & mod_mask, 0, "{mode:?} click with flags=0 must carry zero modifier flags");
-            assert_eq!(zero_flags, 0, "{mode:?} click must explicitly set flags=0");
-
-            let explicit = K_CG_EVENT_FLAG_MASK_SHIFT | K_CG_EVENT_FLAG_MASK_COMMAND;
-            let mod_ev = build_mouse_event(
-                1,
-                BOUNDS,
-                K_CG_EVENT_LEFT_MOUSE_DOWN,
-                K_CG_MOUSE_BUTTON_LEFT,
-                (20.0, 30.0),
-                1,
-                explicit,
-                Some(2),
-                None,
-                mode,
-            )
-            .map_err(|e| format!("{e:?}"))?;
-            // SAFETY: `mod_ev` is a live owned CGEventRef.
-            let got = unsafe { CGEventGetFlags(mod_ev.as_mut_ptr()) };
-            assert_eq!(got & mod_mask, explicit, "{mode:?} click must preserve explicit modifier flags");
+            // SAFETY: `ev` is a live owned CGEventRef.
+            assert_eq!(unsafe { CGEventGetFlags(ev.as_mut_ptr()) }, 0, "{mode:?}");
         }
         Ok(())
     }
@@ -2101,7 +1708,7 @@ mod tests {
         let before = posts();
         let mut pressed = PressedButton::new(&t, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_MOUSE_BUTTON_LEFT, 7, (5.0, 5.0));
         fence.revoke();
-        let res = pressed.release(1, 0, &Mutex::new(None));
+        let res = pressed.release(1, &Mutex::new(None));
         assert_eq!(res.err().and_then(|e| e.refusal_code()), Some(RefusalCode::LeaseRevoked));
         drop(pressed);
         assert_eq!(posts(), before + 1, "the raw mouse-up for an issued press is never fenced");
@@ -2139,13 +1746,12 @@ mod tests {
             K_CG_MOUSE_BUTTON_LEFT,
             (20.0, 20.0),
             1,
-            0,
             Some(8),
             None,
             DeliveryMode::Foreground,
         ));
         let start = std::time::Instant::now();
-        let res = pressed.release(1, 0, &last);
+        let res = pressed.release(1, &last);
         let elapsed = start.elapsed();
         assert!(
             res.is_ok(),

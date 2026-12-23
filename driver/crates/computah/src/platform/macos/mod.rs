@@ -37,7 +37,7 @@ use std::time::Instant;
 use crate::driver::{ActionContext, DriverError, FOREGROUND_KEPT, SurfaceDriver, TreeRequest};
 use crate::platform::foreground_lease::CrossAgentForegroundLease;
 use crate::protocol::{
-    ActionKind, AppInfo, CapturedImage, DeliveryMode, DisplayInfo, PermissionStatus, Rect, WindowInfo,
+    ActionKind, AppInfo, CapturedImage, DisplayInfo, PermissionStatus, Rect, WindowInfo,
 };
 use crate::receipt::{ActionEffect, RefusalCode};
 use crate::tree::AxTree;
@@ -51,12 +51,6 @@ use self::ffi::{AXIsProcessTrusted, CGPreflightListenEventAccess, CGPreflightScr
 use self::focus::MakeKeyState;
 use self::foreground::{EscapeCallback, EscapeLatch, ForegroundGuard};
 use self::indicator::SharingIndicatorManager;
-
-/// Return the frontmost macOS application's PID (used in live focus-preservation tests).
-#[must_use]
-pub fn frontmost_pid() -> Option<u32> {
-    cf_helpers::frontmost_application_pid()
-}
 
 fn action_is_navigation(kind: &ActionKind) -> bool {
     match kind {
@@ -89,7 +83,7 @@ fn action_is_navigation(kind: &ActionKind) -> bool {
                         | "space"
                 )
             }),
-        ActionKind::SelectOption { .. } | ActionKind::ChooseOption { .. } | ActionKind::SecondaryAction { .. } | ActionKind::WindowOp { .. } => true,
+        ActionKind::ChooseOption { .. } => true,
         _ => false,
     }
 }
@@ -576,18 +570,8 @@ impl SurfaceDriver for MacOsDriver {
     }
 
     fn preflight_action(&self, ctx: &ActionContext<'_>) -> Result<(), DriverError> {
-        // Never touch the shared system NSPasteboard in background mode (even snapshot+restore
-        // mutates changeCount and briefly replaces the user's clipboard); refuse before dispatch
-        // so callers use `type_text` or explicitly take `foreground()`.
-        if ctx.delivery_mode == DeliveryMode::Background && matches!(ctx.kind, ActionKind::Paste { .. }) {
-            return Err(DriverError::refused(
-                RefusalCode::BackgroundUnavailable,
-                "background paste is refused so the user's clipboard is never touched; use type_text or call foreground() first",
-            ));
-        }
-        // Targeted keyboard/paste actions whose retained AX handle is gone cannot be pinned:
-        // refuse before dispatch or touching the pasteboard.
-        if matches!(ctx.kind, ActionKind::TypeText { .. } | ActionKind::PressKey { .. } | ActionKind::Paste { .. })
+        // Keys aimed at an element whose retained AX handle is gone cannot be pinned: refuse before dispatch.
+        if matches!(ctx.kind, ActionKind::TypeText { .. } | ActionKind::PressKey { .. })
             && let Some(summary) = ctx.resolved_element
         {
             let retained = self.retained_snapshots.lock().ok().is_some_and(|slots| {
@@ -619,12 +603,6 @@ impl SurfaceDriver for MacOsDriver {
                 ctx.fence.revoke();
             }
         }
-        if ctx.delivery_mode == DeliveryMode::Background && matches!(ctx.kind, ActionKind::Paste { .. }) {
-            return ActionEffect::refused(
-                RefusalCode::BackgroundUnavailable,
-                "background paste is refused so the user's clipboard is never touched; use type_text or call foreground() first",
-            );
-        }
         let (retained_el, secondary_el) = {
             let slots = self.retained_snapshots.lock().ok();
             let snap = slots.as_ref().and_then(|items| items.get(&ctx.snapshot.snapshot_id));
@@ -632,8 +610,8 @@ impl SurfaceDriver for MacOsDriver {
             (ctx.resolved_element.and_then(|item| get(item.element_id)),
              ctx.secondary_element.and_then(|item| get(item.element_id)))
         };
-        // A targeted keystroke or paste whose retained AX handle is gone can no longer be pinned: refuse.
-        if matches!(ctx.kind, ActionKind::TypeText { .. } | ActionKind::PressKey { .. } | ActionKind::Paste { .. })
+        // A targeted keystroke whose retained AX handle is gone can no longer be pinned: refuse.
+        if matches!(ctx.kind, ActionKind::TypeText { .. } | ActionKind::PressKey { .. })
             && let Some(summary) = ctx.resolved_element
             && retained_el.is_none()
         {

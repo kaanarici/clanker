@@ -64,7 +64,6 @@ use super::ffi::{
 };
 use super::objc_rt::{AutoreleasePool, ensure_appkit_loaded, msg_send_rect, objc_class, objc_msgSend, objc_sel};
 use super::sck::capture_via_screencapturekit;
-pub use super::sck::sck_cache_contains;
 
 const SKYLIGHT_ASPECT_TOLERANCE: f64 = 0.02;
 const SKYLIGHT_MIN_WIDTH_RATIO: f64 = 0.95;

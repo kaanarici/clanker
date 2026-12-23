@@ -1,5 +1,5 @@
 //! Turn-2 regressions: in-flight revocation fence (stop / `-3817` / Escape mid-action), the
-//! foreground-acquisition `-3817` race, target-less Paste, replaced-lease indicator cleanup,
+//! foreground-acquisition `-3817` race, replaced-lease indicator cleanup,
 //! the clipboard change-count restore rule, and observe-surface wire names.
 
 mod common;
@@ -28,27 +28,6 @@ fn drag(lease: &str, generation: u64, snap: &str, mode: Option<DeliveryMode>) ->
             to: ActionTarget::Point { x: 300.0, y: 250.0 },
         },
     }
-}
-
-#[test]
-fn focus_notice_names_its_action_and_is_reported_once() -> Result<(), String> {
-    let d = HarnessDriver::new();
-    let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
-    let (lease, generation, snap, target) = start_and_observe(&e)?;
-    let set = |value: &str| ActRequest {
-        kind: ActionKind::SetValue { target: target.clone(), value: value.to_string() },
-        ..drag(&lease, generation, &snap, None)
-    };
-    let note = |action: &str, text: &str| {
-        d.focus_notices.lock().map(|mut g| g.push((action.to_string(), text.to_string()))).map_err(|e| e.to_string())
-    };
-    note("", "the app took the focus")?;
-    assert_eq!(e.act(&set("one")).summary.as_deref(), Some("focus: the app took the focus"), "its own action");
-    assert_eq!(e.act(&set("two")).summary, None, "a notice is reported once");
-    note("nr-earlier", "again")?;
-    let dragged = serde_json::to_string(&e.act(&drag(&lease, generation, &snap, None))).map_err(|e| e.to_string())?;
-    assert!(dragged.contains("dispatched (focus: after action nr-earlier, again)") && !dragged.contains("summary"), "{dragged}");
-    Ok(())
 }
 
 #[test]
@@ -106,27 +85,6 @@ fn sharing_stopped_during_foreground_engage_never_leaks_native_lock() -> Result<
         "the native lock engaged for the revoked reservation must be torn down by its foreground_id"
     );
     assert_eq!(e.leases().1, None);
-    Ok(())
-}
-
-#[test]
-fn paste_without_target_is_allowed() -> Result<(), String> {
-    let d = HarnessDriver::new();
-    let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
-    let (lease, generation, snap, _) = start_and_observe(&e)?;
-    // Authorized target-less paste dispatches to the currently focused non-secure element.
-    let receipt = e.act(&ActRequest {
-        lease_id: lease,
-        snapshot_id: snap,
-        generation: Some(generation),
-        permission_fingerprint: Some("fp-v1".to_string()),
-        delivery_mode: None,
-        tool_call_id: None,
-        kind: ActionKind::Paste { text: "payload".to_string(), target: None },
-    });
-    assert_eq!(receipt.effect.refusal_code(), None);
-    assert_eq!(d.dispatched(), 1);
-
     Ok(())
 }
 

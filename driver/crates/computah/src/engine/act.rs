@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use crate::driver::ActionContext;
-use crate::lease::LeaseManager;
+use crate::lease::{LeaseManager, WINDOW_MOVED_TOLERANCE_PT};
 use crate::policy::blocked_app_info_reason;
 use crate::protocol::{ActRequest, DeliveryMode, ObserveRequest, ObserveSurface};
 use crate::receipt::{ActionEffect, ActionReceipt, RefusalCode};
@@ -101,28 +101,19 @@ impl ComputerEngine {
             || (resolved.secondary_point.is_some() && resolved.secondary_element.is_none());
         if !(snapshot.surface == ObserveSurface::Menubar && snapshot.window_id == 0) {
             match self.inner.driver.window_bounds(lease.app.pid, snapshot.window_id) {
-                Ok(Some(live_bounds)) => {
-                    if !matches!(req.kind, crate::protocol::ActionKind::WindowOp { .. }) {
-                        if uses_point_target {
-                            if let Err(v) = LeaseManager::check_window_bounds(&snapshot, &live_bounds) {
-                                return fail(v.code, v.reason);
-                            }
-                        } else if LeaseManager::check_window_bounds(&snapshot, &live_bounds).is_err() {
-                            let same_size = (live_bounds.width - snapshot.window_bounds.width).abs() <= 2.5
-                                && (live_bounds.height - snapshot.window_bounds.height).abs() <= 2.5;
-                            let translate = |pt: (f64, f64)| {
-                                same_size.then(|| {
-                                    (
-                                        pt.0 + (live_bounds.x - snapshot.window_bounds.x),
-                                        pt.1 + (live_bounds.y - snapshot.window_bounds.y),
-                                    )
-                                })
-                            };
-                            resolved.point = resolved.point.and_then(translate);
-                            resolved.secondary_point = resolved.secondary_point.and_then(translate);
-                        }
+                Ok(Some(live_bounds)) => match LeaseManager::check_window_bounds(&snapshot, &live_bounds) {
+                    Ok(()) => {}
+                    Err(moved) if uses_point_target => return fail(moved.code, moved.reason),
+                    // An element is found again wherever its window went; its cached point moves along.
+                    Err(_) => {
+                        let old = snapshot.window_bounds;
+                        let same_size = (live_bounds.width - old.width).abs() <= WINDOW_MOVED_TOLERANCE_PT
+                            && (live_bounds.height - old.height).abs() <= WINDOW_MOVED_TOLERANCE_PT;
+                        let follow = |(x, y)| same_size.then(|| (x + live_bounds.x - old.x, y + live_bounds.y - old.y));
+                        resolved.point = resolved.point.and_then(follow);
+                        resolved.secondary_point = resolved.secondary_point.and_then(follow);
                     }
-                }
+                },
                 Ok(None) => {
                     return fail(RefusalCode::WindowMoved, format!("window {} is no longer present", snapshot.window_id));
                 }
@@ -181,7 +172,6 @@ impl ComputerEngine {
             secondary_element: resolved.secondary_element,
             secondary_point: resolved.secondary_point,
             fence: &fence,
-            action_id: &marker_id,
         };
         if let Err(err) = self.inner.driver.preflight_action(&ctx) {
             return fail(err.refusal.unwrap_or(RefusalCode::InvalidAction), err.message);
@@ -193,29 +183,7 @@ impl ComputerEngine {
                 RefusalCode::LeaseRevoked,
                 "lease or foreground lock was revoked during dispatch; input may be partially delivered, do not replay",
             );
-        } else if effect.refusal_code().is_none()
-            && matches!(
-                req.kind,
-                crate::protocol::ActionKind::WindowOp {
-                    operation: crate::protocol::WindowOperation::SetFrame { .. }
-                }
-            )
-            && let Ok(Some(new_bounds)) = self.inner.driver.window_bounds(lease.app.pid, snapshot.window_id)
-            && let Ok(mut guard) = self.inner.leases.lock()
-        {
-            guard.rebind_window_after_set_frame(&lease.lease_id, snapshot.window_id, new_bounds);
         }
-
-        // Focus notices of this session: this action's, and later ones about earlier actions, each named.
-        let notices: Vec<String> = self
-            .inner
-            .driver
-            .take_focus_notices(&lease.session_id)
-            .into_iter()
-            .map(|(action, text)| if action == marker_id { text } else { format!("after action {action}, {text}") })
-            .collect();
-        let note = (!notices.is_empty()).then(|| format!("focus: {}", notices.join("; ")));
-        let summary = note.filter(|n| !effect.append_reason(n));
 
         ActionReceipt {
             snapshot_id: snapshot.snapshot_id.clone(),
@@ -224,7 +192,6 @@ impl ComputerEngine {
             delivery_mode: mode,
             effect,
             non_replayable_id: Some(marker_id),
-            summary,
             elapsed_ms: elapsed_ms(started),
             fresh_observe: None,
         }

@@ -504,37 +504,6 @@ pub enum ScrollDirection {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-pub enum WindowOperation {
-    Raise,
-    Minimize,
-    Restore,
-    Hide,
-    Show,
-    SetFrame { bounds: Rect },
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TextSelectionMode {
-    #[default]
-    Select,
-    Before,
-    After,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NewlineMode {
-    /// A line break inside a multi-line text field (Shift+Enter, which chat apps and text areas treat as a new line),
-    /// Enter elsewhere. Platforms that cannot tell the field kind apart send Enter.
-    #[default]
-    Auto,
-    Enter,
-    ShiftEnter,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum ActionKind {
     Click {
@@ -543,19 +512,9 @@ pub enum ActionKind {
         button: MouseButton,
         #[serde(default = "default_click_count")]
         click_count: u8,
-        #[serde(default)]
-        modifiers: Vec<String>,
     },
     Hover {
         target: ActionTarget,
-    },
-    SetValue {
-        target: ElementTarget,
-        value: String,
-    },
-    SelectOption {
-        target: ElementTarget,
-        value: String,
     },
     /// Picks an option of the dropdown at a point, without opening its menu.
     ChooseOption {
@@ -563,13 +522,6 @@ pub enum ActionKind {
         value: String,
     },
     TypeText {
-        text: String,
-        #[serde(default)]
-        target: Option<ElementTarget>,
-        #[serde(default)]
-        newline_mode: NewlineMode,
-    },
-    Paste {
         text: String,
         #[serde(default)]
         target: Option<ElementTarget>,
@@ -588,31 +540,6 @@ pub enum ActionKind {
     Drag {
         from: ActionTarget,
         to: ActionTarget,
-    },
-    SecondaryAction {
-        target: ElementTarget,
-        action_name: String,
-    },
-    SetChecked {
-        target: ElementTarget,
-        checked: bool,
-    },
-    SetExpanded {
-        target: ElementTarget,
-        expanded: bool,
-    },
-    SelectText {
-        target: ElementTarget,
-        text: String,
-        #[serde(default)]
-        prefix: Option<String>,
-        #[serde(default)]
-        suffix: Option<String>,
-        #[serde(default)]
-        mode: TextSelectionMode,
-    },
-    WindowOp {
-        operation: WindowOperation,
     },
 }
 

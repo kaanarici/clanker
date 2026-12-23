@@ -82,12 +82,12 @@ pub(super) fn classify_drag_outcome(rb: DragReadback) -> ActionEffect {
     }
     if let Some(observed_value) = rb.value_changed {
         return match rb.element_id {
-            Some(element_id) => ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
+            Some(element_id) => ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
                 element_id,
                 observed_value,
                 expected_value: None,
             }),
-            None => ActionEffect::confirmed_one(ReadbackEvidence::TreeMutated {
+            None => ActionEffect::confirmed(ReadbackEvidence::TreeMutated {
                 changed_nodes: 1,
                 added_nodes: 0,
                 removed_nodes: 0,
@@ -95,14 +95,14 @@ pub(super) fn classify_drag_outcome(rb: DragReadback) -> ActionEffect {
         };
     }
     if rb.element_removed {
-        return ActionEffect::confirmed_one(ReadbackEvidence::TreeMutated {
+        return ActionEffect::confirmed(ReadbackEvidence::TreeMutated {
             changed_nodes: 0,
             added_nodes: 0,
             removed_nodes: 1,
         });
     }
     if rb.element_moved {
-        return ActionEffect::confirmed_one(ReadbackEvidence::TreeMutated {
+        return ActionEffect::confirmed(ReadbackEvidence::TreeMutated {
             changed_nodes: 1,
             added_nodes: 0,
             removed_nodes: 0,
@@ -270,7 +270,7 @@ pub(super) fn post_scroll_event(
     let before_scroll = readback_target.and_then(|(el, _)| read_scroll_metric(el.as_ptr(), direction));
 
     // Prime pointer to scroll point + 4 ms settle so background scroll views target the point accurately.
-    if let Err(eff) = target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, 0, None, last_self_input) {
+    if let Err(eff) = target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, None, last_self_input) {
         return eff;
     }
     thread::sleep(Duration::from_millis(4));
@@ -403,13 +403,13 @@ pub(super) fn perform_drag(
         return eff;
     }
     let left = K_CG_MOUSE_BUTTON_LEFT;
-    if let Err(eff) = target.post(K_CG_EVENT_MOUSE_MOVED, left, from, 0, 0, None, last_self_input) {
+    if let Err(eff) = target.post(K_CG_EVENT_MOUSE_MOVED, left, from, 0, None, last_self_input) {
         return eff;
     }
     thread::sleep(Duration::from_millis(12));
 
     let ev_num = next_mouse_event_number();
-    if let Err(eff) = target.post(K_CG_EVENT_LEFT_MOUSE_DOWN, left, from, 1, 0, Some(ev_num), last_self_input) {
+    if let Err(eff) = target.post(K_CG_EVENT_LEFT_MOUSE_DOWN, left, from, 1, Some(ev_num), last_self_input) {
         return eff;
     }
     let mut pressed = PressedButton::new(target, K_CG_EVENT_LEFT_MOUSE_UP, left, ev_num, from);
@@ -424,7 +424,7 @@ pub(super) fn perform_drag(
     let saw_native_drag = motion.as_ref().is_ok_and(|m| m.saw_native_drag) || target_has_drag_image(target);
     let motion_err = motion.as_ref().err().map(|e| format!("{e:?}"));
     // A revoked or failed motion still releases the button, without reactivating the window.
-    let release_err = pressed.release(1, 0, last_self_input).err().map(|e| format!("{e:?}"));
+    let release_err = pressed.release(1, last_self_input).err().map(|e| format!("{e:?}"));
     if let Some(interrupted) = motion_err.or(release_err) {
         return classify_drag_outcome(DragReadback {
             mode: target.mode,
@@ -541,7 +541,6 @@ fn move_drag(
         K_CG_EVENT_LEFT_MOUSE_DRAGGED,
         K_CG_MOUSE_BUTTON_LEFT,
         point,
-        0,
         0,
         Some(event_number),
         Some(delta),

@@ -111,10 +111,6 @@ pub struct HarnessDriver {
     pub entered_ids: Mutex<Vec<String>>,
     pub left_ids: Mutex<Vec<String>>,
     pub stopped_leases: Mutex<Vec<String>>,
-    /// Returned, once, by `take_focus_notices`.
-    /// `(action_id, notice)`; an empty action id stands for the action being dispatched.
-    pub focus_notices: Mutex<Vec<(String, String)>>,
-    pub last_action_id: Mutex<String>,
 }
 
 impl HarnessDriver {
@@ -202,8 +198,6 @@ impl HarnessDriver {
             entered_ids: Mutex::new(Vec::new()),
             left_ids: Mutex::new(Vec::new()),
             stopped_leases: Mutex::new(Vec::new()),
-            focus_notices: Mutex::new(Vec::new()),
-            last_action_id: Mutex::new(String::new()),
         })
     }
 
@@ -325,18 +319,15 @@ impl SurfaceDriver for HarnessDriver {
             self.fire_escape(&fg_id);
         }
         self.fence_seen_revoked.store(ctx.fence.is_revoked(), Ordering::SeqCst);
-        if let Ok(mut id) = self.last_action_id.lock() {
-            *id = ctx.action_id.to_string();
-        }
         self.dispatched_actions.fetch_add(1, Ordering::SeqCst);
         Self::push(&self.dispatched_points, (ctx.resolved_point, ctx.secondary_point));
         Self::push(&self.dispatched_fence_fgs, ctx.fence.foreground_id().map(ToString::to_string));
         Self::push(&self.dispatched_modes, ctx.delivery_mode);
         match ctx.kind {
-            ActionKind::SetValue { target, value } => ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
+            ActionKind::TypeText { target: Some(target), text } => ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
                 element_id: target.element_id,
-                observed_value: value.clone(),
-                expected_value: Some(value.clone()),
+                observed_value: text.clone(),
+                expected_value: Some(text.clone()),
             }),
             _ => ActionEffect::unverifiable("dispatched"),
         }
@@ -381,11 +372,6 @@ impl SurfaceDriver for HarnessDriver {
     }
     fn set_sharing_stopped_callback(&self, callback: SharingHook) {
         Self::set_opt(&self.sharing_cb, callback);
-    }
-    fn take_focus_notices(&self, _session_id: &str) -> Vec<(String, String)> {
-        let last = self.last_action_id.lock().map(|g| g.clone()).unwrap_or_default();
-        let taken = self.focus_notices.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default();
-        taken.into_iter().map(|(a, n)| (if a.is_empty() { last.clone() } else { a }, n)).collect()
     }
     fn take_escape_triggered(&self) -> Option<String> {
         if !self.escape_pressed.swap(false, Ordering::SeqCst) {

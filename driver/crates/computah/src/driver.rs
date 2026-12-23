@@ -95,8 +95,6 @@ pub struct ActionContext<'a> {
     pub secondary_element: Option<&'a ElementSummary>,
     pub secondary_point: Option<(f64, f64)>,
     pub fence: &'a RevocationFence,
-    /// This action's `non_replayable_id`, which names it in later focus notices.
-    pub action_id: &'a str,
 }
 
 pub(crate) const FOREGROUND_KEPT: &str = "another window kept the foreground and macOS would not hand it over";
@@ -172,11 +170,6 @@ pub trait SurfaceDriver: Send + Sync {
     fn on_lease_stopped(&self, _lease_id: &str) {}
     /// Optional hook invoked when all leases for `pid` have stopped (e.g. to revert AX flags).
     fn on_app_unleased(&self, _pid: u32) {}
-    /// `(action_id, notice)`, oldest first, for each time an app moved the user's keyboard focus during or after a
-    /// background action in `session_id`, and what computah did about it. Each is returned once.
-    fn take_focus_notices(&self, _session_id: &str) -> Vec<(String, String)> {
-        Vec::new()
-    }
     /// Consume a latched Escape, returning the `foreground_id` of the lock that saw it.
     fn take_escape_triggered(&self) -> Option<String> {
         None

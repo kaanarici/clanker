@@ -47,9 +47,9 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
         permission_fingerprint: None,
         delivery_mode: None,
         tool_call_id: None,
-        kind: ActionKind::SetValue {
-            target: ElementTarget { element_id: pw.element_id, element_token: pw.element_token.clone() },
-            value: "secret".to_string(),
+        kind: ActionKind::TypeText {
+            target: Some(ElementTarget { element_id: pw.element_id, element_token: pw.element_token.clone() }),
+            text: "secret".to_string(),
         },
     });
     assert_eq!(r_pw.effect.refusal_code(), Some(RefusalCode::PasswordField));
@@ -61,26 +61,12 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
         permission_fingerprint: None,
         delivery_mode: None,
         tool_call_id: None,
-        kind: ActionKind::SetValue {
-            target: ElementTarget { element_id: cvv.element_id, element_token: cvv.element_token.clone() },
-            value: "999".to_string(),
+        kind: ActionKind::TypeText {
+            target: Some(ElementTarget { element_id: cvv.element_id, element_token: cvv.element_token.clone() }),
+            text: "999".to_string(),
         },
     });
     assert_eq!(r_cvv.effect.refusal_code(), Some(RefusalCode::SensitiveField));
-
-    let r_pw_paste = engine.act(&ActRequest {
-        lease_id: lease_id.clone(),
-        snapshot_id: obs.snapshot_id.clone(),
-        generation: None,
-        permission_fingerprint: None,
-        delivery_mode: None,
-        tool_call_id: None,
-        kind: ActionKind::Paste {
-            text: "secret".to_string(),
-            target: Some(ElementTarget { element_id: pw.element_id, element_token: pw.element_token.clone() }),
-        },
-    });
-    assert_eq!(r_pw_paste.effect.refusal_code(), Some(RefusalCode::PasswordField), "paste into a password field");
 
     let r_chord = engine.act(&ActRequest {
         lease_id: lease_id.clone(),
@@ -100,7 +86,7 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
         permission_fingerprint: None,
         delivery_mode: Some(DeliveryMode::Foreground),
         tool_call_id: None,
-        kind: ActionKind::SetValue { target: target.clone(), value: "fg".to_string() },
+        kind: ActionKind::TypeText { target: Some(target.clone()), text: "fg".to_string() },
     });
     assert_eq!(r_fg.effect.refusal_code(), Some(RefusalCode::ForegroundBusy));
 
@@ -114,7 +100,7 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
         permission_fingerprint: None,
         delivery_mode: None,
         tool_call_id: None,
-        kind: ActionKind::SetValue { target: target.clone(), value: "x".to_string() },
+        kind: ActionKind::TypeText { target: Some(target.clone()), text: "x".to_string() },
     });
     assert_eq!(r_sec.effect.refusal_code(), Some(RefusalCode::SecureInput));
 
@@ -129,7 +115,7 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
         permission_fingerprint: None,
         delivery_mode: None,
         tool_call_id: None,
-        kind: ActionKind::SetValue { target: target.clone(), value: "x".to_string() },
+        kind: ActionKind::TypeText { target: Some(target.clone()), text: "x".to_string() },
     });
     assert_eq!(r_lock.effect.refusal_code(), Some(RefusalCode::ScreenLocked));
 
@@ -144,7 +130,7 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
         permission_fingerprint: None,
         delivery_mode: None,
         tool_call_id: None,
-        kind: ActionKind::SetValue { target, value: "x".to_string() },
+        kind: ActionKind::TypeText { target: Some(target), text: "x".to_string() },
     });
     assert_eq!(r_id.effect.refusal_code(), Some(RefusalCode::AppIdentityChanged));
     assert_eq!(driver.dispatched(), 0);

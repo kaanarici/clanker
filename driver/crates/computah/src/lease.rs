@@ -28,10 +28,7 @@ pub struct LeaseRecord {
     pub app: AppInfo,
     pub window_id: Option<u64>,
     pub permission_fingerprint: String,
-    pub stop_generation: u64,
     pub delivery_mode: DeliveryMode,
-    pub created_at_ms: u64,
-    pub last_keepalive_ms: u64,
 }
 
 /// Machine-wide foreground reservation, including the interval before native activation.
@@ -40,7 +37,6 @@ pub struct ForegroundLock {
     pub foreground_id: String,
     pub lease_id: String,
     pub reason: String,
-    pub acquired_at_ms: u64,
     pub max_duration_ms: u64,
     pub expires_at: Instant,
 }
@@ -93,8 +89,6 @@ pub struct LeaseStart {
 #[derive(Debug, Clone)]
 pub struct SnapshotRecord {
     pub snapshot_id: String,
-    pub lease_id: String,
-    pub generation: u64,
     pub surface: ObserveSurface,
     pub root_kind: RootKind,
     pub window_id: u64,
@@ -103,10 +97,8 @@ pub struct SnapshotRecord {
     pub scale_y: f64,
     pub image_width: Option<u32>,
     pub image_height: Option<u32>,
-    pub resized_after_capture: bool,
     pub observed_at_ms: u64,
     pub elements: HashMap<u32, ElementSummary>,
-    pub rendered: RenderedTree,
 }
 
 struct RetainedSnapshot {
@@ -283,7 +275,6 @@ impl LeaseManager {
 
         let seq = self.next_lease_seq.fetch_add(1, Ordering::Relaxed);
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
-        let now = now_epoch_ms();
         let lease = LeaseRecord {
             lease_id: format!("lease-{}-{seq}", self.boot_id),
             generation,
@@ -291,10 +282,7 @@ impl LeaseManager {
             app,
             window_id,
             permission_fingerprint,
-            stop_generation: self.stop_generation,
             delivery_mode,
-            created_at_ms: now,
-            last_keepalive_ms: now,
         };
         self.leases.insert(lease.lease_id.clone(), lease.clone());
         let unleased_pids =
@@ -412,7 +400,6 @@ impl LeaseManager {
             foreground_id: format!("fg-{}-{seq}", self.boot_id),
             lease_id: lease_id.to_string(),
             reason,
-            acquired_at_ms: now_epoch_ms(),
             max_duration_ms,
             expires_at: Instant::now() + Duration::from_millis(max_duration_ms),
         };
@@ -549,8 +536,6 @@ impl LeaseManager {
         format!("snap-{lease_id}-g{generation}-{seq}")
     }
 
-    /// Record a freshly observed snapshot, pinning its window bounds, scale, and elements inside
-    /// a bounded ring per lease/window. Returns `(new_snapshot, evicted_snapshot_ids)`.
     #[allow(clippy::too_many_arguments)]
     pub fn record_snapshot(
         &mut self,
@@ -564,58 +549,18 @@ impl LeaseManager {
         scale_y: f64,
         image_dims: Option<(u32, u32)>,
         elements: &[ElementSummary],
-        rendered: RenderedTree,
-        options_key: &str,
-        update_diff_baseline: bool,
-    ) -> Result<(Arc<SnapshotRecord>, Vec<String>), LeaseViolation> {
-        self.record_snapshot_with_projection(
-            lease_id,
-            snapshot_id,
-            surface,
-            root_kind,
-            window_id,
-            window_bounds,
-            scale_x,
-            scale_y,
-            image_dims,
-            elements,
-            rendered,
-            options_key,
-            update_diff_baseline,
-            false,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn record_snapshot_with_projection(
-        &mut self,
-        lease_id: &str,
-        snapshot_id: String,
-        surface: ObserveSurface,
-        root_kind: RootKind,
-        window_id: u64,
-        window_bounds: Rect,
-        scale_x: f64,
-        scale_y: f64,
-        image_dims: Option<(u32, u32)>,
-        elements: &[ElementSummary],
-        rendered: RenderedTree,
-        options_key: &str,
-        update_diff_baseline: bool,
+        // The options and rendering the next diff compares against.
+        diff_baseline: Option<(String, RenderedTree)>,
         is_query_projection: bool,
     ) -> Result<(Arc<SnapshotRecord>, Vec<String>), LeaseViolation> {
-        let generation = self.validate_lease(lease_id, None, None)?.generation;
+        self.validate_lease(lease_id, None, None)?;
         let mut element_map = HashMap::with_capacity(elements.len());
         for el in elements {
             element_map.insert(el.element_id, el.clone());
         }
         let rebind_window = surface == ObserveSurface::Window;
-        let (record_rendered, baseline_rendered) =
-            if update_diff_baseline { (rendered.clone(), Some(rendered)) } else { (rendered, None) };
         let record = Arc::new(SnapshotRecord {
             snapshot_id,
-            lease_id: lease_id.to_string(),
-            generation,
             surface,
             root_kind,
             window_id,
@@ -624,16 +569,14 @@ impl LeaseManager {
             scale_y,
             image_width: image_dims.map(|(w, _)| w),
             image_height: image_dims.map(|(_, h)| h),
-            resized_after_capture: false,
             observed_at_ms: now_epoch_ms(),
             elements: element_map,
-            rendered: record_rendered,
         });
         if rebind_window && let Some(lease) = self.leases.get_mut(lease_id) {
             lease.window_id = Some(window_id);
         }
-        if let Some(baseline) = baseline_rendered {
-            self.diff_baselines.insert((lease_id.to_string(), window_id, options_key.to_string()), baseline);
+        if let Some((options_key, rendered)) = diff_baseline {
+            self.diff_baselines.insert((lease_id.to_string(), window_id, options_key), rendered);
         }
         let ring = self.snapshots.entry(lease_id.to_string()).or_default();
         ring.push_back(RetainedSnapshot { record: Arc::clone(&record), is_query_projection });
@@ -777,57 +720,8 @@ impl LeaseManager {
         Ok(())
     }
 
-    /// Update pinned `window_bounds` for retained snapshots of `(lease_id, window_id)` after the
-    /// driver itself explicitly moved or resized the window via `WindowOperation::SetFrame`.
-    /// Pure translations shift cached element bounds by `(dx, dy)` and preserve screenshot
-    /// calibration; resizes clear cached element bounds and mark `resized_after_capture = true`
-    /// so raw pixel coordinates fail closed until a fresh screenshot is taken, while AX element
-    /// refs and keyboard actions remain valid without spurious `WindowMoved` errors.
-    pub fn rebind_window_after_set_frame(&mut self, lease_id: &str, window_id: u64, new_bounds: Rect) {
-        let Some(ring) = self.snapshots.get_mut(lease_id) else {
-            return;
-        };
-        for retained in ring.iter_mut() {
-            if retained.window_id != window_id || retained.surface != ObserveSurface::Window {
-                continue;
-            }
-            let old = retained.window_bounds;
-            let resized = (new_bounds.width - old.width).abs() > WINDOW_MOVED_TOLERANCE_PT
-                || (new_bounds.height - old.height).abs() > WINDOW_MOVED_TOLERANCE_PT;
-            let dx = new_bounds.x - old.x;
-            let dy = new_bounds.y - old.y;
-            let mut updated = (*retained.record).clone();
-            updated.window_bounds = new_bounds;
-            if resized {
-                updated.image_width = None;
-                updated.image_height = None;
-                updated.resized_after_capture = true;
-                for el in updated.elements.values_mut() {
-                    el.bounds = None;
-                }
-            } else if dx.abs() > f64::EPSILON || dy.abs() > f64::EPSILON {
-                for el in updated.elements.values_mut() {
-                    if let Some(b) = &mut el.bounds {
-                        b.x += dx;
-                        b.y += dy;
-                    }
-                }
-            }
-            retained.record = Arc::new(updated);
-        }
-    }
-
     /// Map screenshot-space pixel coordinates back to logical window/screen points.
     pub fn map_screenshot_point(snapshot: &SnapshotRecord, x: f64, y: f64) -> Result<(f64, f64), LeaseViolation> {
-        if snapshot.resized_after_capture {
-            return Err(LeaseViolation::new(
-                RefusalCode::WindowMoved,
-                format!(
-                    "window {} was resized since snapshot {}; take a fresh screenshot before using pixel coordinates",
-                    snapshot.window_id, snapshot.snapshot_id
-                ),
-            ));
-        }
         if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
             return Err(LeaseViolation::new(
                 RefusalCode::InvalidCoordinate,
@@ -894,92 +788,6 @@ mod tests {
 
     fn test_app(app_id: &str, name: &str, pid: u32) -> AppInfo {
         AppInfo { app_id: app_id.into(), name: name.into(), pid, bundle_path: None, code_identity: None, active: false, hidden: false }
-    }
-
-    #[test]
-    fn rebind_window_after_set_frame_handles_translation_and_resize_safely() -> Result<(), String> {
-        let mut mgr = LeaseManager::new();
-        let app = test_app("com.example.app", "Example", 4242);
-        let started = mgr
-            .start_lease("s1".to_string(), app, None, "fp".to_string(), DeliveryMode::Background, false)
-            .map_err(|v| v.reason)?;
-        let lease_id = started.lease.lease_id.clone();
-        let snap_id = mgr.allocate_snapshot_id(&lease_id, started.lease.generation);
-        let initial_bounds = Rect { x: 100.0, y: 100.0, width: 800.0, height: 600.0 };
-        let el = ElementSummary {
-            element_id: 7,
-            element_token: "tok-7".to_string(),
-            role: "AXButton".to_string(),
-            label: "Save".to_string(),
-            depth: 1,
-            value: None,
-            bounds: Some(Rect { x: 120.0, y: 140.0, width: 80.0, height: 30.0 }),
-            secure: false,
-            sensitive: false,
-            shortcut: None,
-            flags: Vec::new(),
-            verbs: Vec::new(),
-            secondary_actions: Vec::new(),
-        };
-        let empty_tree = RenderedTree {
-            markdown: String::new(),
-            lines: Vec::new(),
-            line_by_id: HashMap::new(),
-            root_children: Vec::new(),
-            focused_id: None,
-            total_nodes: 1,
-            shown_nodes: 1,
-            truncated: false,
-            traversal_complete: true,
-        };
-        let _ = mgr
-            .record_snapshot(
-                &lease_id,
-                snap_id.clone(),
-                ObserveSurface::Window,
-                RootKind::Window,
-                99,
-                initial_bounds,
-                1.0,
-                1.0,
-                Some((800, 600)),
-                &[el],
-                empty_tree,
-                "k",
-                true,
-            )
-            .map_err(|v| v.reason)?;
-
-        // 1. Pure translation (e.g. moving to another monitor): bounds and cached element bounds shift,
-        //    and window-relative screenshot coordinates stay valid.
-        let moved = Rect { x: -1600.0, y: -1300.0, width: 800.0, height: 600.0 };
-        mgr.rebind_window_after_set_frame(&lease_id, 99, moved);
-        let snap = mgr.latest_snapshot(&lease_id).ok_or("snapshot missing")?;
-        LeaseManager::check_window_bounds(snap, &moved).map_err(|v| v.reason)?;
-        let shifted_el = snap.elements.get(&7).and_then(|e| e.bounds).ok_or("element bounds missing")?;
-        assert_eq!(shifted_el, Rect { x: -1580.0, y: -1260.0, width: 80.0, height: 30.0 });
-        let pt = LeaseManager::map_screenshot_point(snap, 50.0, 60.0).map_err(|v| v.reason)?;
-        assert_eq!(pt, (-1550.0, -1240.0));
-
-        // 2. Resize: bounds update so AX element refs keep working, cached element bounds clear,
-        //    and raw pixel coordinates fail closed with WindowMoved until a fresh screenshot is taken.
-        let resized = Rect { x: -1600.0, y: -1300.0, width: 1000.0, height: 700.0 };
-        mgr.rebind_window_after_set_frame(&lease_id, 99, resized);
-        let snap = mgr.latest_snapshot(&lease_id).ok_or("snapshot missing")?;
-        LeaseManager::check_window_bounds(snap, &resized).map_err(|v| v.reason)?;
-        assert!(snap.elements.get(&7).and_then(|e| e.bounds).is_none(), "cached bounds must clear on resize");
-        let Err(err) = LeaseManager::map_screenshot_point(snap, 50.0, 60.0) else {
-            return Err("pixel click after resize must fail".to_string());
-        };
-        assert_eq!(err.code, RefusalCode::WindowMoved);
-
-        // 3. External move without SetFrame still fails closed with WindowMoved.
-        let external = Rect { x: 500.0, y: 500.0, width: 1000.0, height: 700.0 };
-        let Err(ext_err) = LeaseManager::check_window_bounds(snap, &external) else {
-            return Err("external move must fail".to_string());
-        };
-        assert_eq!(ext_err.code, RefusalCode::WindowMoved);
-        Ok(())
     }
 
     #[test]

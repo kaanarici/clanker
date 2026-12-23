@@ -15,7 +15,7 @@ use computah::{
     ActRequest, ActionContext, ActionEffect, ActionKind, ActionTarget, AppInfo, AsyncEvent, AxFlags, AxNode, AxTree,
     CapturedImage, ComputerEngine, DeliveryMode, DriverError, ForegroundRequest,
     ObserveRequest, Rect, RefusalCode, StartRequest, StopRequest,
-    SurfaceDriver, TreeOutputMode, TreeRequest, WindowOperation, WindowsRequest,
+    SurfaceDriver, TreeOutputMode, TreeRequest, WindowsRequest,
 };
 
 use common::{Events, HarnessDriver, start_and_observe};
@@ -272,7 +272,7 @@ fn regression_failed_observe_keeps_committed_snapshot_handles_and_evicts_cleanly
         permission_fingerprint: None,
         delivery_mode: None,
         tool_call_id: None,
-        kind: ActionKind::SetValue { target: el, value: "x".to_string() },
+        kind: ActionKind::TypeText { target: Some(el), text: "x".to_string() },
     });
     assert_eq!(d.acted_on_walk.load(Ordering::SeqCst), 1);
 
@@ -327,7 +327,7 @@ fn regression_blocklist_non_app_binaries_signing_ids_and_privacy_filters() -> Re
 }
 
 /// Target-scoped yield, role/action sanitization,
-/// and pre-dispatch refusal for unimplemented ops.
+/// and pre-dispatch refusal.
 #[test]
 fn regression_scoped_yield_sanitization_and_preflight() -> Result<(), String> {
     let win_bounds = Rect { x: 100.0, y: 100.0, width: 600.0, height: 400.0 };
@@ -361,7 +361,7 @@ fn regression_scoped_yield_sanitization_and_preflight() -> Result<(), String> {
     assert!(!line.contains('\n'), "role/action newlines must be stripped");
     assert!(!line.contains('\u{202E}'), "BiDi RLO must be stripped");
 
-    // Pre-dispatch refusal: preflight_action refusing an unsupported WindowOp allocates no marker.
+    // Pre-dispatch refusal: an action `preflight_action` refuses allocates no marker.
     struct PreflightRefuseDriver(Arc<HarnessDriver>);
     impl SurfaceDriver for PreflightRefuseDriver {
         crate::delegate!(
@@ -371,8 +371,8 @@ fn regression_scoped_yield_sanitization_and_preflight() -> Result<(), String> {
             false
         }
         fn preflight_action(&self, ctx: &ActionContext<'_>) -> Result<(), DriverError> {
-            if matches!(ctx.kind, ActionKind::WindowOp { .. }) {
-                return Err(DriverError::refused(RefusalCode::UnsupportedPlatform, "unimplemented"));
+            if matches!(ctx.kind, ActionKind::Hover { .. }) {
+                return Err(DriverError::refused(RefusalCode::StaleElement, "gone"));
             }
             Ok(())
         }
@@ -387,9 +387,9 @@ fn regression_scoped_yield_sanitization_and_preflight() -> Result<(), String> {
         permission_fingerprint: None,
         delivery_mode: None,
         tool_call_id: None,
-        kind: ActionKind::WindowOp { operation: WindowOperation::Raise },
+        kind: ActionKind::Hover { target: ActionTarget::Point { x: 200.0, y: 200.0 } },
     });
-    assert_eq!(r.effect.refusal_code(), Some(RefusalCode::UnsupportedPlatform));
-    assert!(r.non_replayable_id.is_none(), "must not allocate a marker for a refused unimplemented WindowOp");
+    assert_eq!(r.effect.refusal_code(), Some(RefusalCode::StaleElement));
+    assert!(r.non_replayable_id.is_none(), "must not allocate a marker for an action refused before dispatch");
     Ok(())
 }

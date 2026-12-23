@@ -465,18 +465,6 @@ pub(super) fn ax_create_range(range: CFRange) -> Option<CfRef> {
     CfRef::from_owned(unsafe { AXValueCreate(K_AX_VALUE_CFRANGE_TYPE, (&raw const range).cast()) })
 }
 
-#[must_use]
-pub(super) fn ax_create_point(pt: CGPoint) -> Option<CfRef> {
-    // SAFETY: `pt` is a valid stack CGPoint matching K_AX_VALUE_CGPOINT_TYPE.
-    CfRef::from_owned(unsafe { AXValueCreate(K_AX_VALUE_CGPOINT_TYPE, (&raw const pt).cast()) })
-}
-
-#[must_use]
-pub(super) fn ax_create_size(sz: CGSize) -> Option<CfRef> {
-    // SAFETY: `sz` is a valid stack CGSize matching K_AX_VALUE_CGSIZE_TYPE.
-    CfRef::from_owned(unsafe { AXValueCreate(K_AX_VALUE_CGSIZE_TYPE, (&raw const sz).cast()) })
-}
-
 pub(super) fn workspace_pids(front_only: bool) -> Option<Vec<u32>> {
     let _pool = AutoreleasePool::new();
     if !ensure_appkit_loaded() {

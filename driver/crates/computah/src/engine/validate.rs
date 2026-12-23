@@ -5,7 +5,7 @@ use std::time::Instant;
 use crate::driver::DriverError;
 use crate::lease::{LeaseManager, LeaseViolation, SnapshotRecord};
 use crate::policy::{
-    blocked_menu_item_reason_in_mode, is_password_node, is_sensitive_input_field, normalize_key_chord,
+    blocked_menu_item_reason_in_mode, is_password_node, is_sensitive_input_field,
     refused_key_chord_in_mode,
 };
 use crate::protocol::{
@@ -29,83 +29,14 @@ pub(super) fn validate_action_targets<'a>(
 ) -> Result<ResolvedTargets<'a>, LeaseViolation> {
     let mut out = ResolvedTargets::default();
     match kind {
-        ActionKind::Click { target, click_count, modifiers, .. } => {
+        ActionKind::Click { target, click_count, .. } => {
             if *click_count == 0 || *click_count > 3 {
                 return Err(LeaseViolation::new(RefusalCode::InvalidAction, "click_count must be between 1 and 3"));
-            }
-            for m in modifiers {
-                if let Err(err) = normalize_key_chord(&format!("{m}+a")) {
-                    return Err(LeaseViolation::new(RefusalCode::InvalidAction, err));
-                }
             }
             resolve_target(guard, snapshot, target, mode, &mut out)?;
         }
         ActionKind::Hover { target } | ActionKind::Scroll { target, .. } | ActionKind::ChooseOption { target, .. } => {
             resolve_target(guard, snapshot, target, mode, &mut out)?;
-        }
-        ActionKind::SetValue { target, .. } => {
-            let el = guard.validate_element(snapshot, target.element_id, &target.element_token)?;
-            check_element_security(el, mode)?;
-            out.element = Some(el);
-        }
-        ActionKind::SelectOption { target, .. } => {
-            let el = guard.validate_element(snapshot, target.element_id, &target.element_token)?;
-            check_element_security(el, mode)?;
-            out.element = Some(el);
-        }
-        ActionKind::SecondaryAction { target, action_name } => {
-            let el = guard.validate_element(snapshot, target.element_id, &target.element_token)?;
-            check_element_security(el, mode)?;
-            if !el.secondary_actions.iter().any(|advertised| advertised == action_name) {
-                return Err(LeaseViolation::new(
-                    RefusalCode::InvalidAction,
-                    format!("secondary action \"{action_name}\" is not advertised on element [{}]", el.element_id),
-                ));
-            }
-            out.element = Some(el);
-        }
-        ActionKind::SetChecked { target, .. } => {
-            let el = guard.validate_element(snapshot, target.element_id, &target.element_token)?;
-            check_element_security(el, mode)?;
-            if !el.verbs.iter().any(|v| v == "check") {
-                return Err(LeaseViolation::new(
-                    RefusalCode::InvalidAction,
-                    format!("element [{}] does not advertise check verb", el.element_id),
-                ));
-            }
-            out.element = Some(el);
-        }
-        ActionKind::SetExpanded { target, expanded } => {
-            let el = guard.validate_element(snapshot, target.element_id, &target.element_token)?;
-            check_element_security(el, mode)?;
-            let verb = if *expanded { "expand" } else { "collapse" };
-            if !el.verbs.iter().any(|v| v == verb) {
-                return Err(LeaseViolation::new(
-                    RefusalCode::InvalidAction,
-                    format!("element [{}] does not advertise {verb} verb", el.element_id),
-                ));
-            }
-            out.element = Some(el);
-        }
-        ActionKind::SelectText { target, text, prefix, suffix, .. } => {
-            if text.is_empty() {
-                return Err(LeaseViolation::new(
-                    RefusalCode::InvalidAction,
-                    "select_text requires non-empty text",
-                ));
-            }
-            let total_len = text.len()
-                + prefix.as_deref().map_or(0, str::len)
-                + suffix.as_deref().map_or(0, str::len);
-            if total_len > 4096 {
-                return Err(LeaseViolation::new(
-                    RefusalCode::InvalidAction,
-                    "select_text query exceeds 4096-byte limit",
-                ));
-            }
-            let el = guard.validate_element(snapshot, target.element_id, &target.element_token)?;
-            check_element_security(el, mode)?;
-            out.element = Some(el);
         }
         ActionKind::TypeText { text, target, .. } => {
             if text.len() > 4096 {
@@ -113,16 +44,6 @@ pub(super) fn validate_action_targets<'a>(
                     RefusalCode::InvalidAction,
                     "type_text payload exceeds 4096-byte limit",
                 ));
-            }
-            if let Some(t) = target {
-                let el = guard.validate_element(snapshot, t.element_id, &t.element_token)?;
-                check_element_security(el, mode)?;
-                out.element = Some(el);
-            }
-        }
-        ActionKind::Paste { text, target } => {
-            if text.len() > 262_144 {
-                return Err(LeaseViolation::new(RefusalCode::InvalidAction, "paste payload exceeds 262144-byte limit"));
             }
             if let Some(t) = target {
                 let el = guard.validate_element(snapshot, t.element_id, &t.element_token)?;
@@ -147,7 +68,6 @@ pub(super) fn validate_action_targets<'a>(
             out.secondary_element = dest.element;
             out.secondary_point = dest.point;
         }
-        ActionKind::WindowOp { .. } => {}
     }
     Ok(out)
 }
@@ -299,7 +219,6 @@ pub(super) fn refuse(
         delivery_mode,
         effect: ActionEffect::refused(code, reason),
         non_replayable_id: None,
-        summary: None,
         elapsed_ms: elapsed_ms(started),
         fresh_observe,
     }

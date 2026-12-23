@@ -22,7 +22,7 @@ mod macos_harness {
 
     use computah::platform::macos::input::benchmark_foreground_click_release_for_test;
     use computah::platform::macos::keyboard::deliver_text_events_for_test;
-    use computah::{DeliveryMode, NewlineMode, Rect};
+    use computah::{DeliveryMode, Rect};
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -373,7 +373,7 @@ mod macos_harness {
             let _ = msg1_ptr_ptr(win, sel_make_fr, tf);
         }
         let t_native = Instant::now();
-        let native_pairs = deliver_text_events_for_test(&payload, NewlineMode::Auto, DeliveryMode::Foreground, |down, up| {
+        let native_pairs = deliver_text_events_for_test(&payload, DeliveryMode::Foreground, |down, up| {
             assert!(dispatch_cg_event_to_window(win, down).is_ok());
             assert!(dispatch_cg_event_to_window(win, up).is_ok());
         })
@@ -442,7 +442,7 @@ document.title = "READY";
             let _ = msg1_ptr_ptr(win, sel_make_fr, wv);
         }
         let t_web = Instant::now();
-        let web_pairs = deliver_text_events_for_test(&payload, NewlineMode::Auto, DeliveryMode::Foreground, |down, up| {
+        let web_pairs = deliver_text_events_for_test(&payload, DeliveryMode::Foreground, |down, up| {
             assert!(dispatch_cg_event_to_window(win, down).is_ok());
             assert!(dispatch_cg_event_to_window(win, up).is_ok());
         })

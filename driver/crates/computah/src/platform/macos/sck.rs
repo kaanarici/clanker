@@ -30,16 +30,6 @@ fn sc_window_cache() -> &'static ScWindowCache {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Inspect whether `window_id` currently has a fresh entry in the 2.0 s `SCWindow` cache.
-#[must_use]
-pub fn sck_cache_contains(window_id: u32) -> bool {
-    sc_window_cache()
-        .lock()
-        .ok()
-        .map(|guard| guard.iter().any(|((wid, _), (_, ts))| *wid == window_id && ts.elapsed() < SCK_WINDOW_CACHE_TTL))
-        .unwrap_or(false)
-}
-
 /// Resolve an `SCWindow` matching `(pid, target_wid)` using the `2.0 s` TTL cache first. The same
 /// on-screen filter (`onScreenWindowsOnly == live_on_screen`) is used for enumeration, cache key,
 /// and the `isOnScreen` verification, so the two paths can never disagree.

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use crate::driver::{DriverError, TreeRequest};
 use crate::policy::{is_menu_role, is_password_node, is_sensitive_field_label, is_text_input_role, plain_label};
-use crate::protocol::{DeliveryMode, ObserveSurface, Rect, RootKind, WindowInfo};
+use crate::protocol::{ObserveSurface, Rect, RootKind, WindowInfo};
 use crate::receipt::RefusalCode;
 use crate::tree::{AxFlags, AxNode, AxTree, MAX_LABEL_CHARS};
 
@@ -31,7 +31,7 @@ use super::ax_filters::{
     is_hidden_spinner, is_sharing_indicator, read_secondary_actions, should_read_secondary_actions,
 };
 pub(super) use super::ax_filters::{
-    copy_ax_bool_or_int, copy_ax_checked_state as read_checked_state, copy_ax_element, copy_ax_f64, copy_ax_i64,
+    copy_ax_bool_or_int, copy_ax_checked_state as read_checked_state, copy_ax_element, copy_ax_f64,
     copy_ax_string, is_attr_settable, read_element_bounds, set_ax_timeout_secs,
 };
 pub(super) use super::ax_security::{
@@ -45,27 +45,13 @@ use super::cf_helpers::{
 };
 use super::ffi::{
     AXUIElementCopyAttributeValue, AXUIElementCopyMultipleAttributeValues, AXUIElementCopyParameterizedAttributeValue,
-    AXUIElementCreateApplication, AXUIElementCreateSystemWide, AXUIElementGetAttributeValueCount, AXUIElementRef,
+    AXUIElementCreateApplication, AXUIElementCreateSystemWide, AXUIElementRef,
     AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, CFDictionaryCreate, CFEqual, CFHash, CFRange,
     CFTypeRef, CfRef, K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_SUCCESS, kCFBooleanFalse, kCFBooleanTrue,
     kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks,
 };
 
 pub const APP_MESSAGING_TIMEOUT_SECS: f32 = 0.25;
-pub const AX_HUNG_THRESHOLD: Duration = Duration::from_millis(200);
-pub const PER_CALL_MIN_TIMEOUT_SECS: f32 = 0.01;
-pub const PER_CALL_MAX_TIMEOUT_SECS: f32 = 0.25;
-
-/// Classification of a failed AX IPC call by error code and elapsed duration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AxFailureKind {
-    /// Target app's main thread stopped answering (`kAXErrorCannotComplete` after waiting out the timeout).
-    HungApp,
-    /// Launching app or process without an AX server (`kAXErrorCannotComplete` failing fast).
-    LaunchingOrNoAx,
-    /// Any other AX error code.
-    Other(i32),
-}
 
 /// Set `APP_MESSAGING_TIMEOUT_SECS` (0.25 s) as the process-wide default AX messaging timeout on
 /// the system-wide AX element so every element created by this process — including child elements
@@ -82,62 +68,14 @@ pub fn install_system_wide_ax_timeout() -> i32 {
     })
 }
 
-/// True when `error` is `kAXErrorCannotComplete` and waited out at least `AX_HUNG_THRESHOLD`
-/// (200 ms for the 250 ms default timeout), distinguishing a hung main thread from a launching app
-/// or non-AX process that fails immediately.
-#[must_use]
-pub fn waited_out_timeout(error: i32, waited: Duration) -> bool {
-    error == K_AX_ERROR_CANNOT_COMPLETE && waited >= AX_HUNG_THRESHOLD
-}
-
-/// Timeout-parameterized variant of [`waited_out_timeout`] for calls using an adaptive per-call
-/// timeout (e.g. `apply_deadline_timeout`'s 0.15 s clamp -> 120 ms threshold, floor 50 ms).
-#[must_use]
-pub fn waited_out_timeout_for(error: i32, waited: Duration, timeout_secs: f32) -> bool {
+/// True when an AX call failed by waiting out most of its timeout (at least 50 ms): the app's main thread has hung.
+/// An app that is still launching, or has no accessibility, fails at once instead.
+pub(super) fn waited_out_timeout(error: i32, waited: Duration, timeout_secs: f32) -> bool {
     if error != K_AX_ERROR_CANNOT_COMPLETE || !timeout_secs.is_finite() || timeout_secs <= 0.0 {
         return false;
     }
     let threshold = Duration::from_secs_f32((timeout_secs * 0.8).max(0.05));
     waited >= threshold
-}
-
-/// Classify an AX failure using the process-wide default timeout threshold.
-#[must_use]
-pub fn classify_ax_failure(error: i32, waited: Duration) -> AxFailureKind {
-    if waited_out_timeout(error, waited) {
-        AxFailureKind::HungApp
-    } else if error == K_AX_ERROR_CANNOT_COMPLETE {
-        AxFailureKind::LaunchingOrNoAx
-    } else {
-        AxFailureKind::Other(error)
-    }
-}
-
-/// Cheap single-IPC responsiveness probe (`AXUIElementGetAttributeValueCount("AXWindows")`) under
-/// the process-wide 0.25 s timeout. Returns `Err(AxFailureKind::HungApp)` when the app's main
-/// thread stops answering accessibility IPC.
-pub fn probe_app_responsiveness(pid: u32) -> Result<(), AxFailureKind> {
-    let _ = install_system_wide_ax_timeout();
-    let Ok(pid_i32) = i32::try_from(pid) else {
-        return Err(AxFailureKind::Other(K_AX_ERROR_CANNOT_COMPLETE));
-    };
-    // SAFETY: Creates an owned AX application handle for `pid`.
-    let Some(app_el) = CfRef::from_owned(unsafe { AXUIElementCreateApplication(pid_i32) }) else {
-        return Err(AxFailureKind::Other(K_AX_ERROR_CANNOT_COMPLETE));
-    };
-    let Some(attr) = cf_string("AXWindows") else {
-        return Err(AxFailureKind::Other(K_AX_ERROR_CANNOT_COMPLETE));
-    };
-    set_ax_timeout_secs(app_el.as_ptr(), APP_MESSAGING_TIMEOUT_SECS);
-    let mut count: isize = 0;
-    let started = Instant::now();
-    // SAFETY: `app_el` and `attr` are live CF objects and `count` is a writable stack `isize`.
-    let rc = unsafe { AXUIElementGetAttributeValueCount(app_el.as_ptr(), attr.as_ptr(), &mut count) };
-    if rc == K_AX_ERROR_SUCCESS {
-        Ok(())
-    } else {
-        Err(classify_ax_failure(rc, started.elapsed()))
-    }
 }
 
 /// Timed `AXUIElementRef` read on `app_el` that distinguishes a hung application (which waited out
@@ -165,7 +103,7 @@ fn copy_app_ax_window_checked(
             }
         }
         Ok(None) => Ok(None),
-        Err(rc) if waited_out_timeout_for(rc, started.elapsed(), timeout) => Err(DriverError::new(format!(
+        Err(rc) if waited_out_timeout(rc, started.elapsed(), timeout) => Err(DriverError::new(format!(
             "app_unresponsive: pid {pid} stopped answering accessibility requests (timed out after {}ms)",
             started.elapsed().as_millis()
         ))),
@@ -349,8 +287,6 @@ pub const GEOMETRY_BATCH_ATTR_NAMES: &[&str] = &[
 #[derive(Clone)]
 pub(super) struct RetainedElement {
     pub handle: CfRef,
-    pub editor: Option<CfRef>,
-    pub text_stamp: Option<u64>,
     pub table_stamp: Option<u64>,
 }
 
@@ -1454,8 +1390,6 @@ impl AxWalker<'_> {
         let estimated = depth * 2 + role.len() + label.len() + value.as_ref().map_or(0, String::len) + 28;
         self.estimated_chars = self.estimated_chars.saturating_add(estimated);
 
-        let stamp = value.as_deref().filter(|_| (role == "AXPopUpButton" || (settable && is_text_input_role(&role)))
-            && num_chars.is_none_or(|total| total <= LONG_TEXT_THRESHOLD)).map(text_stamp);
         let table_stamp = match role.as_str() {
             "AXTable" | "AXGrid" => title.as_deref().filter(|name| !name.is_empty()).map(text_stamp),
             "AXTextField" => parent_id.and_then(|parent| self.elements.get(&parent)?.table_stamp),
@@ -1487,7 +1421,7 @@ impl AxWalker<'_> {
             secondary_actions,
             children: Vec::new(),
         });
-        self.elements.insert(id, RetainedElement { handle: el.clone(), editor: None, text_stamp: stamp, table_stamp });
+        self.elements.insert(id, RetainedElement { handle: el.clone(), table_stamp });
 
         let (mut child_elements, children_complete) = if role == "AXWebArea" {
             self.saw_web_area = true;
@@ -1571,20 +1505,12 @@ impl AxWalker<'_> {
 
         let child_is_menubar = role == "AXMenuBar";
         let child_in_web = in_web_area || role == "AXWebArea";
-        let combo = role == "AXComboBox" && stamp.is_some() && children_complete && child_elements.len() == 1;
         let mut child_ids = Vec::with_capacity(child_elements.len());
         for child in child_elements {
             self.visit_into(&child, Some(id), depth + 1, raw_depth + 1, child_is_menubar, child_in_web, &mut child_ids);
             if self.exhausted {
                 break;
             }
-        }
-        if combo && let [child] = child_ids.as_slice()
-            && self.nodes.get(node_idx + 1).is_some_and(|node| node.id == *child && node.role == "AXTextArea" && node.flags.enabled)
-            && let Some(editor) = self.elements.get(child).filter(|item| item.text_stamp == stamp).map(|item| item.handle.clone())
-            && let Some(parent) = self.elements.get_mut(&id)
-        {
-            parent.editor = Some(editor);
         }
         if let Some(node) = self.nodes.get_mut(node_idx) {
             node.children = child_ids;
@@ -2149,39 +2075,17 @@ mod tests {
     }
 
     #[test]
-    fn system_wide_ax_timeout_and_hung_app_classification() {
-        use super::super::ffi::{
-            K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_FAILURE, K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_SUCCESS,
-        };
-        use super::{
-            AxFailureKind, classify_ax_failure, install_system_wide_ax_timeout, waited_out_timeout,
-            waited_out_timeout_for,
-        };
+    fn only_a_call_that_waited_out_its_timeout_means_the_app_hung() {
+        use super::super::ffi::{K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_FAILURE, K_AX_ERROR_SUCCESS};
+        use super::{APP_MESSAGING_TIMEOUT_SECS, install_system_wide_ax_timeout, waited_out_timeout};
 
         assert_eq!(install_system_wide_ax_timeout(), K_AX_ERROR_SUCCESS);
-        // Hung app waits out the 250ms system-wide timeout (>= 200ms).
-        assert!(waited_out_timeout(K_AX_ERROR_CANNOT_COMPLETE, Duration::from_millis(240)));
-        assert!(waited_out_timeout(K_AX_ERROR_CANNOT_COMPLETE, Duration::from_millis(200)));
-        assert_eq!(
-            classify_ax_failure(K_AX_ERROR_CANNOT_COMPLETE, Duration::from_millis(250)),
-            AxFailureKind::HungApp
-        );
-        // Launching app or process without an AX server returns CannotComplete immediately (< 20ms).
-        assert!(!waited_out_timeout(K_AX_ERROR_CANNOT_COMPLETE, Duration::from_millis(3)));
-        assert!(!waited_out_timeout(K_AX_ERROR_CANNOT_COMPLETE, Duration::from_millis(19)));
-        assert_eq!(
-            classify_ax_failure(K_AX_ERROR_CANNOT_COMPLETE, Duration::from_millis(5)),
-            AxFailureKind::LaunchingOrNoAx
-        );
-        // Other AX errors are never misclassified as hung even if slow.
-        assert!(!waited_out_timeout(K_AX_ERROR_FAILURE, Duration::from_millis(500)));
-        assert!(!waited_out_timeout(K_AX_ERROR_INVALID_UI_ELEMENT, Duration::from_millis(500)));
-        assert_eq!(
-            classify_ax_failure(K_AX_ERROR_FAILURE, Duration::from_millis(500)),
-            AxFailureKind::Other(K_AX_ERROR_FAILURE)
-        );
-        // Adaptive per-call timeout (e.g. 0.15s -> 120ms threshold).
-        assert!(waited_out_timeout_for(K_AX_ERROR_CANNOT_COMPLETE, Duration::from_millis(130), 0.15));
-        assert!(!waited_out_timeout_for(K_AX_ERROR_CANNOT_COMPLETE, Duration::from_millis(10), 0.15));
+        let hung = |error, ms, timeout| waited_out_timeout(error, Duration::from_millis(ms), timeout);
+        assert!(hung(K_AX_ERROR_CANNOT_COMPLETE, 240, APP_MESSAGING_TIMEOUT_SECS));
+        assert!(hung(K_AX_ERROR_CANNOT_COMPLETE, 130, 0.15));
+        // An app still launching, or without accessibility, fails at once.
+        assert!(!hung(K_AX_ERROR_CANNOT_COMPLETE, 19, APP_MESSAGING_TIMEOUT_SECS));
+        assert!(!hung(K_AX_ERROR_CANNOT_COMPLETE, 10, 0.15));
+        assert!(!hung(K_AX_ERROR_FAILURE, 500, APP_MESSAGING_TIMEOUT_SECS), "another error is not a hang, however slow");
     }
 }

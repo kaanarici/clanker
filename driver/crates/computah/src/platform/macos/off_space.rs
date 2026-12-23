@@ -197,25 +197,14 @@ pub(super) fn action_refusal(kind: &ActionKind, mode: DeliveryMode) -> Option<Ac
         ActionKind::ChooseOption { .. } => refuse("choosing at a point"),
         ActionKind::Drag { .. } => refuse("drag"),
         ActionKind::Scroll { target: ActionTarget::Point { .. }, .. } => refuse("a scroll at a point"),
-        ActionKind::Paste { .. } => refuse("paste"),
-        ActionKind::WindowOp { .. } => refuse("a window operation"),
-        ActionKind::Click { .. }
-        | ActionKind::Scroll { .. }
-        | ActionKind::SetValue { .. }
-        | ActionKind::SelectOption { .. }
-        | ActionKind::TypeText { .. }
-        | ActionKind::PressKey { .. }
-        | ActionKind::SecondaryAction { .. }
-        | ActionKind::SetChecked { .. }
-        | ActionKind::SetExpanded { .. }
-        | ActionKind::SelectText { .. } => None,
+        ActionKind::Click { .. } | ActionKind::Scroll { .. } | ActionKind::TypeText { .. } | ActionKind::PressKey { .. } => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Evidence, action_refusal, identity_gap, remote_token};
-    use crate::protocol::{ActionKind, ActionTarget, DeliveryMode, ElementTarget, MouseButton, NewlineMode, Rect, WindowInfo};
+    use crate::protocol::{ActionKind, ActionTarget, DeliveryMode, ElementTarget, MouseButton, Rect, WindowInfo};
     use crate::receipt::RefusalCode;
 
     fn proven(pid: u32, wid: u64) -> Evidence {
@@ -278,14 +267,12 @@ mod tests {
     fn only_element_actions_run_off_space() {
         let el = || ElementTarget { element_id: 3, element_token: "el-3-x".into() };
         let pt = || ActionTarget::Point { x: 10.0, y: 10.0 };
-        let click = |target| ActionKind::Click { target, button: MouseButton::Left, click_count: 1, modifiers: vec![] };
+        let click = |target| ActionKind::Click { target, button: MouseButton::Left, click_count: 1 };
         let refused = [
             click(pt()),
             ActionKind::Hover { target: ActionTarget::Element(el()) },
             ActionKind::Drag { from: ActionTarget::Element(el()), to: pt() },
             ActionKind::Scroll { target: pt(), direction: crate::protocol::ScrollDirection::Down, amount: 3.0 },
-            ActionKind::Paste { text: "x".into(), target: Some(el()) },
-            ActionKind::WindowOp { operation: crate::protocol::WindowOperation::Raise },
         ];
         for kind in &refused {
             let eff = action_refusal(kind, DeliveryMode::Background);
@@ -293,11 +280,8 @@ mod tests {
         }
         let allowed = [
             click(ActionTarget::Element(el())),
-            ActionKind::SetValue { target: el(), value: "v".into() },
-            ActionKind::TypeText { text: "hi".into(), target: Some(el()), newline_mode: NewlineMode::Auto },
+            ActionKind::TypeText { text: "hi".into(), target: Some(el()) },
             ActionKind::PressKey { chord: "enter".into(), target: None },
-            ActionKind::SetChecked { target: el(), checked: true },
-            ActionKind::SecondaryAction { target: el(), action_name: "AXPress".into() },
         ];
         for kind in &allowed {
             assert!(action_refusal(kind, DeliveryMode::Background).is_none(), "{kind:?}");

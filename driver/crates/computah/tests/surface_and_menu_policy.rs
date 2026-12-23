@@ -1,11 +1,9 @@
-//! Regression proofs for Day-1 Track A P0/P1/P2 audit closures:
+//! What may be read and pressed on each surface:
 //! - Menu item policy (blocked chords, Apple menu, Copy/Cut/Paste, Quit/Hide/Trash/Lock Screen)
-//! - Honest macOS/Linux verb derivation (without bounds) & exact secondary_action validation
+//! - Honest verb derivation (without bounds)
 //! - Unclipped sensitive-label redaction past display length
 //! - Transient surfaces never overwriting `lease.window_id`
 //! - `RootKind::Menu` screenshot pinning (`WindowMoved` on mismatched capture bounds)
-//! - Default `SurfaceDriver::observe_surface_tree` fail-closed refusal on non-Window surfaces
-//! - End-to-end `engine.act` Background `Paste` refusal before any marker + unchanged pasteboard
 
 mod common;
 
@@ -14,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use computah::policy::{blocked_menu_item_reason, blocked_menu_item_reason_in_mode};
 use computah::{
-    ActRequest, ActionContext, ActionKind, ActionReceipt, ActionTarget, AxTree, CapturedImage, ComputerEngine,
+    ActRequest, ActionKind, ActionReceipt, ActionTarget, AxTree, CapturedImage, ComputerEngine,
     DeliveryMode, DriverError, ElementSummary, ElementTarget, ForegroundRequest, MouseButton, ObserveRequest,
     ObserveSurface, Rect, RefusalCode, RootKind, StartRequest, SurfaceDriver, TreeRequest,
 };
@@ -56,7 +54,7 @@ fn act(
 }
 
 fn click(target: ActionTarget) -> ActionKind {
-    ActionKind::Click { target, button: MouseButton::Left, click_count: 1, modifiers: Vec::new() }
+    ActionKind::Click { target, button: MouseButton::Left, click_count: 1 }
 }
 
 fn target(e: &ElementSummary) -> ElementTarget {
@@ -90,18 +88,16 @@ struct MenuAndSurfaceDriver {
     human_active: AtomicBool,
     observed_windows: Mutex<Vec<(ObserveSurface, Option<u64>, bool)>>,
     indicator_windows: Mutex<Vec<Option<u64>>>,
-    paste_preflight_macos: bool,
 }
 
 impl MenuAndSurfaceDriver {
-    fn new(paste_preflight_macos: bool) -> Arc<Self> {
+    fn new() -> Arc<Self> {
         Arc::new(Self {
             inner: HarnessDriver::new(),
             mismatch_capture: Mutex::new(false),
             human_active: AtomicBool::new(false),
             observed_windows: Mutex::new(Vec::new()),
             indicator_windows: Mutex::new(Vec::new()),
-            paste_preflight_macos,
         })
     }
 }
@@ -166,12 +162,6 @@ impl SurfaceDriver for MenuAndSurfaceDriver {
             img.captured_bounds.x += 50.0;
         }
         Ok(img)
-    }
-    fn preflight_action(&self, ctx: &ActionContext<'_>) -> Result<(), DriverError> {
-        if self.paste_preflight_macos {
-            return computah::MacOsDriver::new().preflight_action(ctx);
-        }
-        Ok(())
     }
     fn leave_foreground(&self, f: &str) {
         self.inner.leave_foreground(f);
@@ -294,7 +284,7 @@ fn menu_items_enforce_blocked_policy_transient_surfaces_preserve_lease_window_an
     );
     assert!(blocked_menu_item_reason("AXMenuItem", "Save As…", Some("Shift_L+Super_L+S")).is_none());
 
-    let driver = MenuAndSurfaceDriver::new(false);
+    let driver = MenuAndSurfaceDriver::new();
     let engine = ComputerEngine::new(Arc::clone(&driver) as Arc<dyn SurfaceDriver>);
     let started = engine.start(&start("menu-policy")).map_err(|e| e.message)?;
 
@@ -395,19 +385,7 @@ fn menu_items_enforce_blocked_policy_transient_surfaces_preserve_lease_window_an
     );
     assert!(fg_copy.effect.refusal_code().is_none(), "foreground Copy menu item must be allowed");
 
-    // 4. Unadvertised secondary action is refused with InvalidAction.
-    let benign = bar.elements.iter().find(|e| e.element_id == 7).ok_or("missing Save As")?;
-    assert!(benign.verbs.contains(&"click".to_string()));
-    let bad_sec = act(
-        &engine,
-        (&started.lease_id, started.generation),
-        &bar.snapshot_id,
-        DeliveryMode::Background,
-        ActionKind::SecondaryAction { target: target(benign), action_name: "AXShowMenu".to_string() },
-    );
-    assert_eq!(bad_sec.effect.refusal_code(), Some(RefusalCode::InvalidAction));
-
-    // 5. Transient Sheet returning window_id 99 must NOT overwrite lease.window_id (42) or indicator,
+    // 4. Transient Sheet returning window_id 99 must NOT overwrite lease.window_id (42) or indicator,
     // even when UserActive fires on the transient Sheet snapshot!
     let sheet = engine
         .observe(&ObserveRequest {
@@ -450,42 +428,6 @@ fn menu_items_enforce_blocked_policy_transient_surfaces_preserve_lease_window_an
 }
 
 #[test]
-fn background_paste_through_engine_act_refuses_before_marker_and_preserves_pasteboard() -> Result<(), String> {
-    use computah::platform::macos::paste::pasteboard_change_count;
-
-    let before = pasteboard_change_count().ok_or("macOS general pasteboard changeCount must be readable")?;
-    let driver = MenuAndSurfaceDriver::new(true);
-    let engine = ComputerEngine::new(Arc::clone(&driver) as Arc<dyn SurfaceDriver>);
-    let started = engine.start(&start("paste-journal")).map_err(|e| e.message)?;
-    let obs = engine
-        .observe(&ObserveRequest {
-            lease_id: started.lease_id.clone(),
-            generation: Some(started.generation),
-            permission_fingerprint: Some("fp-v1".to_string()),
-            ..ObserveRequest::default()
-        })
-        .map_err(|e| e.message)?;
-    let text_field = obs.elements.iter().find(|e| e.element_id == 2).ok_or("missing text field")?;
-    let snapshot_id = obs.snapshot_id;
-    let paste = ActionKind::Paste { text: "hello".to_string(), target: Some(target(text_field)) };
-    let receipt = act(&engine, (&started.lease_id, started.generation), &snapshot_id, DeliveryMode::Background, paste);
-    assert_eq!(receipt.effect.refusal_code(), Some(RefusalCode::BackgroundUnavailable));
-    assert!(receipt.non_replayable_id.is_none(), "preflight refusal must precede non-replayable marker");
-    assert_eq!(driver.inner.dispatched(), 0);
-    assert_eq!(pasteboard_change_count(), Some(before), "NSPasteboard.changeCount must never bump");
-
-    // A target-less background paste also refuses in native preflight before touching NSPasteboard.
-    let paste = ActionKind::Paste { text: "hello".to_string(), target: None };
-    let targetless =
-        act(&engine, (&started.lease_id, started.generation), &snapshot_id, DeliveryMode::Background, paste);
-    assert_eq!(targetless.effect.refusal_code(), Some(RefusalCode::BackgroundUnavailable));
-    assert!(targetless.non_replayable_id.is_none());
-    assert_eq!(driver.inner.dispatched(), 0);
-    assert_eq!(pasteboard_change_count(), Some(before), "target-less paste must never bump changeCount");
-    Ok(())
-}
-
-#[test]
 fn empty_trash_chords_blocked_while_editing_chords_allowed() {
     use computah::policy::refused_key_chord_in_mode;
 
@@ -514,37 +456,3 @@ fn empty_trash_chords_blocked_while_editing_chords_allowed() {
     }
 }
 
-#[test]
-fn unadvertised_expand_and_check_are_refused_before_dispatch() -> Result<(), String> {
-    // Verify engine rejects unadvertised SetExpanded / SetChecked with InvalidAction and 0 dispatches.
-    let driver = MenuAndSurfaceDriver::new(false);
-    let engine = ComputerEngine::new(Arc::clone(&driver) as Arc<dyn SurfaceDriver>);
-    let started = engine.start(&start("stateful-val")).map_err(|e| e.message)?;
-    let obs = engine
-        .observe(&ObserveRequest {
-            lease_id: started.lease_id.clone(),
-            generation: Some(started.generation),
-            permission_fingerprint: Some("fp-v1".to_string()),
-            ..ObserveRequest::default()
-        })
-        .map_err(|e| e.message)?;
-    let text_el = obs.elements.iter().find(|e| e.element_id == 2).ok_or("missing text field")?;
-    let bad_exp = act(
-        &engine,
-        (&started.lease_id, started.generation),
-        &obs.snapshot_id,
-        DeliveryMode::Background,
-        ActionKind::SetExpanded { target: target(text_el), expanded: true },
-    );
-    assert_eq!(bad_exp.effect.refusal_code(), Some(RefusalCode::InvalidAction));
-    let bad_chk = act(
-        &engine,
-        (&started.lease_id, started.generation),
-        &obs.snapshot_id,
-        DeliveryMode::Background,
-        ActionKind::SetChecked { target: target(text_el), checked: true },
-    );
-    assert_eq!(bad_chk.effect.refusal_code(), Some(RefusalCode::InvalidAction));
-    assert_eq!(driver.inner.dispatched(), 0, "unadvertised stateful verbs must never reach driver");
-    Ok(())
-}

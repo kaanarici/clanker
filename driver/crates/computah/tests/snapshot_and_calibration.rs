@@ -50,7 +50,6 @@ fn screenshot_then_read_preserves_calibration_and_resets_when_window_moves() -> 
             target: ActionTarget::Point { x: 100.0, y: 120.0 },
             button: MouseButton::Left,
             click_count: 1,
-            modifiers: Vec::new(),
         },
     };
     let click = engine.act(&click_req);
@@ -143,7 +142,7 @@ fn read_then_screenshot_preserves_ax_elements_and_inherits_native_handles() -> R
         permission_fingerprint: Some("fp-v1".to_string()),
         delivery_mode: None,
         tool_call_id: None,
-        kind: ActionKind::SetValue { target: target.clone(), value: "FromShot".to_string() },
+        kind: ActionKind::TypeText { target: Some(target.clone()), text: "FromShot".to_string() },
     });
     assert!(act_on_shot.effect.is_confirmed());
 
@@ -154,7 +153,7 @@ fn read_then_screenshot_preserves_ax_elements_and_inherits_native_handles() -> R
         permission_fingerprint: Some("fp-v1".to_string()),
         delivery_mode: None,
         tool_call_id: None,
-        kind: ActionKind::SetValue { target, value: "FromRead".to_string() },
+        kind: ActionKind::TypeText { target: Some(target), text: "FromRead".to_string() },
     });
     assert!(act_on_read.effect.is_confirmed());
     Ok(())
@@ -194,7 +193,7 @@ fn snapshot_ring_evicts_after_four_and_stop_releases_all_remaining_handles() -> 
         permission_fingerprint: Some("fp-v1".to_string()),
         delivery_mode: None,
         tool_call_id: None,
-        kind: ActionKind::SetValue { target: target.clone(), value: "stale".to_string() },
+        kind: ActionKind::TypeText { target: Some(target.clone()), text: "stale".to_string() },
     });
     assert_eq!(stale.effect.refusal_code(), Some(RefusalCode::StaleSnapshot));
 
@@ -205,7 +204,7 @@ fn snapshot_ring_evicts_after_four_and_stop_releases_all_remaining_handles() -> 
         permission_fingerprint: Some("fp-v1".to_string()),
         delivery_mode: None,
         tool_call_id: None,
-        kind: ActionKind::SetValue { target: target.clone(), value: "valid".to_string() },
+        kind: ActionKind::TypeText { target: Some(target.clone()), text: "valid".to_string() },
     });
     assert!(still_valid.effect.is_confirmed());
 
@@ -226,7 +225,7 @@ fn snapshot_ring_evicts_after_four_and_stop_releases_all_remaining_handles() -> 
         permission_fingerprint: Some("fp-v1".to_string()),
         delivery_mode: None,
         tool_call_id: None,
-        kind: ActionKind::SetValue { target: replay_target, value: "after stop".to_string() },
+        kind: ActionKind::TypeText { target: Some(replay_target), text: "after stop".to_string() },
     });
     assert!(replay.effect.refusal_code().is_some(), "acting on a snapshot after stop must refuse");
     assert_eq!(driver.dispatched(), dispatched);
@@ -251,7 +250,6 @@ fn foreground_allows_traffic_light_clicks_while_background_blocks_only_traffic_l
             target: ActionTarget::Point { x: 20.0, y: 6.0 },
             button: MouseButton::Left,
             click_count: 1,
-            modifiers: Vec::new(),
         },
     });
     assert_eq!(bg_traffic.effect.refusal_code(), Some(RefusalCode::TitleBarClick));
@@ -268,7 +266,6 @@ fn foreground_allows_traffic_light_clicks_while_background_blocks_only_traffic_l
             target: ActionTarget::Point { x: 60.0, y: 6.0 },
             button: MouseButton::Left,
             click_count: 1,
-            modifiers: Vec::new(),
         },
     });
     assert_eq!(bg_tab.effect.refusal_code(), None);
@@ -293,7 +290,6 @@ fn foreground_allows_traffic_light_clicks_while_background_blocks_only_traffic_l
             target: ActionTarget::Point { x: 20.0, y: 6.0 },
             button: MouseButton::Left,
             click_count: 1,
-            modifiers: Vec::new(),
         },
     });
     assert_eq!(fg_traffic.effect.refusal_code(), None);

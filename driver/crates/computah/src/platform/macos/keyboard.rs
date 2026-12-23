@@ -7,8 +7,8 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::protocol::{DeliveryMode, ElementSummary, NewlineMode, Rect};
-use crate::receipt::{ActionEffect, ReadbackEvidence, RefusalCode, TextWant, text_readback};
+use crate::protocol::{DeliveryMode, ElementSummary, Rect};
+use crate::receipt::{ActionEffect, ReadbackEvidence, RefusalCode, Typed};
 
 use super::ax::{copy_ax_bool_or_int, copy_ax_string, is_attr_settable, set_ax_timeout_secs};
 use super::ax_actions::{action_definitely_unrun, web_area};
@@ -241,7 +241,7 @@ enum TextSegment {
     AsciiChar(char),
     /// Batched printable UTF-16 chunk (1..=20 code units, never splitting a surrogate pair).
     UnicodeChunk(Vec<u16>),
-    ControlKey(u16, u64),
+    ControlKey(u16),
 }
 
 /// Map a printable ASCII character (`0x20..=0x7E`) to its US-ANSI macOS virtual keycode and
@@ -366,11 +366,10 @@ pub(super) fn post_text_char(pid: u32, window_id: u64, mode: DeliveryMode, ch: c
 /// instead of posting to the global HID tap. Returns the number of key event pairs emitted.
 pub fn deliver_text_events_for_test(
     text: &str,
-    newline_mode: NewlineMode,
     mode: DeliveryMode,
     mut on_pair: impl FnMut(CGEventRef, CGEventRef),
 ) -> Result<usize, ActionEffect> {
-    let segments = split_text_segments(text, newline_mode);
+    let segments = split_text_segments(text);
     let chunk_delay = if mode == DeliveryMode::Foreground { FG_CHUNK_DELAY } else { BG_CHUNK_DELAY };
     let mut pairs = 0usize;
     for (seg_idx, seg) in segments.iter().enumerate() {
@@ -384,7 +383,7 @@ pub fn deliver_text_events_for_test(
                 build_keyboard_event_pair(keycode, flags, Some(&[*ch as u16]))?
             }
             TextSegment::UnicodeChunk(units) => build_keyboard_event_pair(0, 0, Some(units))?,
-            TextSegment::ControlKey(keycode, flags) => build_keyboard_event_pair(*keycode, *flags, None)?,
+            TextSegment::ControlKey(keycode) => build_keyboard_event_pair(*keycode, 0, None)?,
         };
         on_pair(down.as_mut_ptr(), up.as_mut_ptr());
         pairs += 1;
@@ -399,7 +398,7 @@ pub fn deliver_text_events_for_test(
 /// real Tab (`48`) key event, single-character ASCII runs carry real US-ANSI virtual keycodes +
 /// shift flags, and multi-character printable runs batch up to `UNICODE_CHUNK_UNITS` (20) UTF-16
 /// code units per `CGEventKeyboardSetUnicodeString` event without splitting surrogate pairs.
-fn split_text_segments(text: &str, newline_mode: NewlineMode) -> Vec<TextSegment> {
+fn split_text_segments(text: &str) -> Vec<TextSegment> {
     let mut out = Vec::new();
     let mut run_buf: Vec<u16> = Vec::new();
     let mut single_ascii: Option<char> = None;
@@ -416,10 +415,6 @@ fn split_text_segments(text: &str, newline_mode: NewlineMode) -> Vec<TextSegment
             out.push(TextSegment::UnicodeChunk(std::mem::take(buf)));
         }
     };
-    let newline_flags = match newline_mode {
-        NewlineMode::Auto | NewlineMode::Enter => 0,
-        NewlineMode::ShiftEnter => K_CG_EVENT_FLAG_MASK_SHIFT,
-    };
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
         let control = match ch {
@@ -427,15 +422,15 @@ fn split_text_segments(text: &str, newline_mode: NewlineMode) -> Vec<TextSegment
                 if chars.peek() == Some(&'\n') {
                     chars.next();
                 }
-                Some((36u16, newline_flags))
+                Some(36)
             }
-            '\n' => Some((36u16, newline_flags)),
-            '\t' => Some((48u16, 0)),
+            '\n' => Some(36),
+            '\t' => Some(48),
             _ => None,
         };
-        if let Some((kc, flags)) = control {
+        if let Some(keycode) = control {
             flush(&mut out, &mut run_buf, &mut single_ascii);
-            out.push(TextSegment::ControlKey(kc, flags));
+            out.push(TextSegment::ControlKey(keycode));
             continue;
         }
         let unit_len = ch.len_utf16();
@@ -468,14 +463,14 @@ fn classify_ax_selected_text_readback(
     after: Option<&str>,
     element_id: Option<u32>,
 ) -> AxInsertOutcome {
-    let want = TextWant::Inserted { kept, text };
+    let want = Typed { kept, text };
     let equiv = |s: &str| s != before && values_format_equivalent(text, s);
     match after {
-        Some(obs) if want.holds(obs) || equiv(obs) => AxInsertOutcome::Confirmed(obs.to_string()),
+        Some(obs) if want.landed_in(obs) || equiv(obs) => AxInsertOutcome::Confirmed(obs.to_string()),
         Some(obs) if obs == before => AxInsertOutcome::FallbackToKeys,
         Some(obs) => {
             let eff = match element_id {
-                Some(id) => text_readback(id, &want, Some(before), Some(obs.to_string())),
+                Some(id) => want.judge(id, Some(before), Some(obs.to_string())),
                 None => ActionEffect::unverifiable(format!(
                     "AXSelectedText changed field value to \"{obs}\"; inspect before retrying"
                 )),
@@ -529,14 +524,12 @@ fn can_use_ax_value_tier(text: &str, kept: usize, ax_value_settable: bool) -> bo
 fn should_fallback_to_transient_paste(
     mode: DeliveryMode,
     text: &str,
-    newline_mode: NewlineMode,
     after_matches_before: bool,
 ) -> bool {
     mode == DeliveryMode::Foreground
         && after_matches_before
         && !text.is_empty()
         && !text.contains('\t')
-        && !(text.contains(['\r', '\n']) && newline_mode == NewlineMode::Enter)
         && (text.chars().count() > TRANSIENT_PASTE_MIN_CHARS || !text.is_ascii() || text.contains(['\r', '\n']))
 }
 
@@ -618,7 +611,7 @@ fn attempt_ax_attr_insert(
                 *guard = Some(Instant::now());
             }
             let eff = match element_id {
-                Some(id) => ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
+                Some(id) => ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
                     element_id: id,
                     observed_value: value,
                     expected_value: Some(text.to_string()),
@@ -735,12 +728,11 @@ pub(super) fn post_unicode_text_acquired(
     pid: u32,
     window_id: u64,
     text: &str,
-    newline_mode: NewlineMode,
     mode: DeliveryMode,
     last_self_input: &Mutex<Option<Instant>>,
     readback_target: Option<(&CfRef, &ElementSummary)>,
 ) -> ActionEffect {
-    let segments = split_text_segments(text, newline_mode);
+    let segments = split_text_segments(text);
     if segments.is_empty() {
         return ActionEffect::suspected_noop("type_text received empty string");
     }
@@ -836,12 +828,12 @@ pub(super) fn post_unicode_text_acquired(
                 used_batched_unicode = true;
                 Ok(())
             })(),
-            TextSegment::ControlKey(keycode, flags) => (|| {
+            TextSegment::ControlKey(keycode) => (|| {
                 check_mid_stream(true, &mut chunks_since_check)?;
                 if delivered > 0 {
                     thread::sleep(chunk_delay);
                 }
-                post_key_pair(pid, window_id, mode, *keycode, *flags, None)?;
+                post_key_pair(pid, window_id, mode, *keycode, 0, None)?;
                 delivered = delivered.saturating_add(1);
                 navigated = true;
                 if seg_idx + 1 < segments.len() {
@@ -865,20 +857,19 @@ pub(super) fn post_unicode_text_acquired(
         return ActionEffect::partial(
             delivered,
             format!("delivered {delivered} of {total_units} UTF-16 code units{why}"),
-        )
-        .unwrap_or_else(|_| ActionEffect::unverifiable("partial text delivery"));
+        );
     }
     if let Some(eff) = stopped {
         return eff;
     }
     if let (Some((el, summary)), Some(kept), false) = (readback_target, kept, navigated) {
-        let want = TextWant::Inserted { kept, text };
+        let want = Typed { kept, text };
         let equiv = |s: &str| before_val.as_deref() != Some(s) && values_format_equivalent(text, s);
         let poll_readback = |budget: Duration| {
             let deadline = Instant::now() + budget;
             loop {
                 let sample = read_ax_value_without_autocomplete(el);
-                if sample.as_deref().is_none_or(|s| want.holds(s) || equiv(s))
+                if sample.as_deref().is_none_or(|s| want.landed_in(s) || equiv(s))
                     || Instant::now() >= deadline
                     || check_fence().is_err()
                 {
@@ -913,7 +904,7 @@ pub(super) fn post_unicode_text_acquired(
         if let Some(ref observed) = after
             && equiv(observed)
         {
-            return ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
+            return ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
                 element_id: summary.element_id,
                 observed_value: observed.clone(),
                 expected_value: Some(text.to_string()),
@@ -923,7 +914,7 @@ pub(super) fn post_unicode_text_acquired(
         // characters landed (`after == before_val`) and the payload benefits from clipboard paste
         // (long, Unicode, or non-submit multiline). Never runs if `after != before_val` or in Background.
         if before_val.is_some()
-            && should_fallback_to_transient_paste(mode, text, newline_mode, after == before_val)
+            && should_fallback_to_transient_paste(mode, text, after == before_val)
             && check_fence().is_ok()
         {
             let pasted = super::paste::perform_lazy_paste_acquired(
@@ -938,7 +929,7 @@ pub(super) fn post_unicode_text_acquired(
                 return pasted;
             }
         }
-        return text_readback(summary.element_id, &want, before_val.as_deref(), after);
+        return want.judge(summary.element_id, before_val.as_deref(), after);
     }
     if let Some((el, summary)) = readback_target {
         // Bounded settle poll (<= 250 ms) so asynchronous Chromium/Electron text inputs finish
@@ -968,7 +959,7 @@ pub(super) fn post_unicode_text_acquired(
                 ActionEffect::suspected_noop("AXValue did not change after typing")
             }
             Some(after) if before_val.as_ref().map_or(after == text, |_| landed(&after)) || equiv(&after) => {
-                ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
+                ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
                     element_id: summary.element_id,
                     observed_value: after,
                     expected_value: Some(text.to_string()),
@@ -995,7 +986,6 @@ pub(super) fn post_unicode_text(
     window_id: u64,
     win_bounds: Rect,
     text: &str,
-    newline_mode: NewlineMode,
     mode: DeliveryMode,
     last_self_input: &Mutex<Option<Instant>>,
     make_key: &MakeKeyState,
@@ -1011,7 +1001,7 @@ pub(super) fn post_unicode_text(
             Ok(t) => t,
             Err(eff) => return eff,
         };
-    post_unicode_text_acquired(pid, window_id, text, newline_mode, mode, last_self_input, readback_target)
+    post_unicode_text_acquired(pid, window_id, text, mode, last_self_input, readback_target)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1239,8 +1229,7 @@ fn chord_unicode_unit(key: &str, flags: u64) -> Option<u16> {
     Some(ch as u16)
 }
 
-#[must_use]
-pub(super) fn modifiers_to_cg_flags(mods: &[String]) -> u64 {
+fn modifiers_to_cg_flags(mods: &[String]) -> u64 {
     let mut flags = 0u64;
     for m in mods {
         match m.to_ascii_lowercase().as_str() {
@@ -1460,35 +1449,26 @@ mod tests {
     fn text_segments_split_ascii_unicode_and_control_keys() {
         let prefix = "東".repeat(super::UNICODE_CHUNK_UNITS - 1);
         assert_eq!(
-            split_text_segments(&format!("{prefix}📦"), crate::protocol::NewlineMode::Enter),
+            split_text_segments(&format!("{prefix}📦")),
             [
                 TextSegment::UnicodeChunk(prefix.encode_utf16().collect()),
                 TextSegment::UnicodeChunk("📦".encode_utf16().collect())
             ]
         );
-        let segs = split_text_segments("a\nb\r\nc\td—é", crate::protocol::NewlineMode::Enter);
+        let segs = split_text_segments("a\nb\r\nc\td—é");
         assert_eq!(
             segs,
             vec![
                 TextSegment::AsciiChar('a'),
-                TextSegment::ControlKey(36, 0),
+                TextSegment::ControlKey(36),
                 TextSegment::AsciiChar('b'),
-                TextSegment::ControlKey(36, 0),
+                TextSegment::ControlKey(36),
                 TextSegment::AsciiChar('c'),
-                TextSegment::ControlKey(48, 0),
+                TextSegment::ControlKey(48),
                 TextSegment::UnicodeChunk("d—é".encode_utf16().collect()),
             ]
         );
-        let shift_segs = split_text_segments("x\ny", crate::protocol::NewlineMode::ShiftEnter);
-        assert_eq!(
-            shift_segs,
-            vec![
-                TextSegment::AsciiChar('x'),
-                TextSegment::ControlKey(36, super::K_CG_EVENT_FLAG_MASK_SHIFT),
-                TextSegment::AsciiChar('y'),
-            ]
-        );
-        let batched = split_text_segments(&"a".repeat(45), crate::protocol::NewlineMode::Auto);
+        let batched = split_text_segments(&"a".repeat(45));
         assert_eq!(batched.len(), 3);
         assert_eq!(batched[0], TextSegment::UnicodeChunk("a".repeat(20).encode_utf16().collect()));
         assert_eq!(batched[1], TextSegment::UnicodeChunk("a".repeat(20).encode_utf16().collect()));
@@ -1587,7 +1567,6 @@ mod tests {
         let start = std::time::Instant::now();
         let pairs = super::deliver_text_events_for_test(
             payload,
-            crate::protocol::NewlineMode::Auto,
             crate::protocol::DeliveryMode::Foreground,
             |_down, _up| {},
         )
@@ -1611,7 +1590,6 @@ mod tests {
         let _guard = super::SecureInputTestOverride::set(true);
         let err = super::deliver_text_events_for_test(
             "hello world",
-            crate::protocol::NewlineMode::Auto,
             crate::protocol::DeliveryMode::Foreground,
             |_down, _up| panic!("no key event may be emitted while Secure Input is active"),
         );
@@ -1630,7 +1608,7 @@ mod tests {
 
     #[test]
     fn typing_tiers_enforce_unchanged_guard_ax_value_empty_only_and_fg_paste_fallback() {
-        use crate::protocol::{DeliveryMode, NewlineMode};
+        use crate::protocol::DeliveryMode;
         use crate::receipt::RefusalCode;
 
         // Pre-write user-edit guard: unchanged passes, mutated refuses UserActive, unreadable refuses StaleElement.
@@ -1655,49 +1633,36 @@ mod tests {
         assert!(super::should_fallback_to_transient_paste(
             DeliveryMode::Foreground,
             "https://example.com/long-path",
-            NewlineMode::Auto,
             true
         ));
         assert!(super::should_fallback_to_transient_paste(
             DeliveryMode::Foreground,
             "café 🚀",
-            NewlineMode::Auto,
             true
         ));
         assert!(super::should_fallback_to_transient_paste(
             DeliveryMode::Foreground,
             "line 1\nline 2",
-            NewlineMode::ShiftEnter,
             true
         ));
         assert!(!super::should_fallback_to_transient_paste(
             DeliveryMode::Background,
             "https://example.com/long-path",
-            NewlineMode::Auto,
             true
         ), "background mode must never touch the user clipboard");
         assert!(!super::should_fallback_to_transient_paste(
             DeliveryMode::Foreground,
             "https://example.com/long-path",
-            NewlineMode::Auto,
             false
         ), "never fall back to paste when after != before");
         assert!(!super::should_fallback_to_transient_paste(
             DeliveryMode::Foreground,
             "short",
-            NewlineMode::Auto,
-            true
-        ));
-        assert!(!super::should_fallback_to_transient_paste(
-            DeliveryMode::Foreground,
-            "cell\n",
-            NewlineMode::Enter,
             true
         ));
         assert!(!super::should_fallback_to_transient_paste(
             DeliveryMode::Foreground,
             "col1\tcol2\tcol3\tcol4",
-            NewlineMode::Auto,
             true
         ));
     }

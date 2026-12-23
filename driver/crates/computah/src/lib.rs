@@ -23,14 +23,11 @@ pub use lease::{ForegroundAcquisition, ForegroundCommit, ForegroundLock, LeaseMa
 pub use platform::macos::MacOsDriver;
 pub use protocol::{
     ActRequest, ActionKind, ActionTarget, AppInfo, AsyncEvent, CapturedImage, DeliveryMode, DisplayInfo,
-    ElementSummary, ElementTarget, EndForegroundRequest, ForegroundRequest, HealthReport, MouseButton, NewlineMode,
-    ObserveRequest, ObserveResponse, ObserveSurface, PROTOCOL_VERSION, PermissionStatus, ProtocolError, Rect, RootKind,
-    ScrollDirection, ServerMessage, StartRequest, StopRequest, TextSelectionMode, TreeOutputMode, WindowInfo,
-    WindowOperation, WindowsRequest,
+    ElementSummary, ElementTarget, EndForegroundRequest, ForegroundRequest, HealthReport, MouseButton, ObserveRequest,
+    ObserveResponse, ObserveSurface, PROTOCOL_VERSION, PermissionStatus, ProtocolError, Rect, RootKind,
+    ScrollDirection, ServerMessage, StartRequest, StopRequest, TreeOutputMode, WindowInfo, WindowsRequest,
 };
-pub use receipt::{
-    ActionEffect, ActionReceipt, NonEmptyEvidence, ReadbackEvidence, ReceiptError, RefusalCode, TextWant, text_readback,
-};
+pub use receipt::{ActionEffect, ActionReceipt, ReadbackEvidence, RefusalCode, Typed};
 pub use server::NdjsonServer;
 pub use tree::{
     AxFlags, AxNode, AxTree, EMPTY_TREE_NOTICE, MAX_LABEL_CHARS, MAX_QUERY_DESCENDANTS, MAX_VALUE_CHARS,

@@ -12,11 +12,11 @@ use std::{ptr, thread};
 
 use crate::platform::foreground_lease::{ForegroundNow, foreground_held};
 use crate::platform::planner::is_same_pid_foreground_target;
-use crate::protocol::{DeliveryMode, Rect, WindowOperation};
-use crate::receipt::{ActionEffect, ReadbackEvidence, RefusalCode};
+use crate::protocol::{DeliveryMode, Rect};
+use crate::receipt::{ActionEffect, RefusalCode};
 
 use super::ax::{
-    APP_MESSAGING_TIMEOUT_SECS, attached_sheet_window_ids, check_live_element, copy_ax_bool_or_int, copy_ax_element,
+    APP_MESSAGING_TIMEOUT_SECS, attached_sheet_window_ids, check_live_element, copy_ax_element,
     copy_ax_string, element_window_id, find_ax_window, read_element_bounds,
 };
 use super::ax_actions::try_select_via_parent_selected_children;
@@ -25,14 +25,14 @@ use super::capture::{
     SystemBackdropKind, find_nonnegative_layer_window_by_id, foreground_window_hits, query_above_window_records,
 };
 use super::cf_helpers::{
-    ax_create_point, ax_create_size, ax_window_id, bundle_identifier_for_path, bundle_root_from_exec, cf_string,
+    ax_window_id, bundle_identifier_for_path, bundle_root_from_exec, cf_string,
     frontmost_application_pid, optional_spis, process_path, query_session_security,
 };
 use super::fence::check_fence;
 use super::ffi::{
     AXUIElementCopyElementAtPosition, AXUIElementCreateApplication, AXUIElementCreateSystemWide, AXUIElementGetPid,
-    AXUIElementPerformAction, AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, CFEqual, CGPoint, CGSize,
-    CfRef, GetProcessForPID, K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_SUCCESS, ProcessSerialNumber, kCFBooleanFalse,
+    AXUIElementPerformAction, AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, CFEqual,
+    CfRef, GetProcessForPID, K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_SUCCESS, ProcessSerialNumber,
     kCFBooleanTrue,
 };
 use super::input::post_single_focus_click;
@@ -802,25 +802,6 @@ fn focused_matches_target(focused: &CfRef, expected: &CfRef) -> bool {
     is_virtual_focus_container_role(&role) && element_matches_or_descends_from(expected, focused)
 }
 
-/// True when `expected` is a virtual table/grid cell (either focus stays on a parent `AXTable` /
-/// `AXOutline` / `AXGrid`, or `expected` itself is a cell child of one). Used by `set_value`
-/// keyboard fallback to avoid sending `Cmd+A` (which selects an entire grid instead of cell text)
-/// and to commit with Return.
-pub(super) fn focused_is_virtual_table_container(pid: u32, mode: DeliveryMode, expected: &CfRef) -> bool {
-    if element_inside_virtual_table(expected) {
-        return true;
-    }
-    let Some(focused) = keyboard_focus(pid, mode) else {
-        return false;
-    };
-    if element_matches_or_descends_from(&focused, expected) {
-        return false;
-    }
-    copy_ax_string(focused.as_ptr(), "AXRole")
-        .is_some_and(|role| matches!(role.as_str(), "AXTable" | "AXOutline" | "AXGrid"))
-        && element_matches_or_descends_from(expected, &focused)
-}
-
 pub(super) fn element_inside_virtual_table(expected: &CfRef) -> bool {
     if copy_ax_string(expected.as_ptr(), "AXRole").as_deref() == Some("AXTextArea") {
         return false;
@@ -896,209 +877,6 @@ fn system_focused_element() -> Option<CfRef> {
     // SAFETY: System-wide AX element handle owned (+1).
     let sys = CfRef::from_owned(unsafe { AXUIElementCreateSystemWide() })?;
     copy_ax_element(sys.as_ptr(), "AXFocusedUIElement")
-}
-
-/// Perform a macOS AX window operation with strict real before/after state transition verification.
-pub(super) fn perform_window_op(pid: u32, window_id: u64, op: &WindowOperation) -> ActionEffect {
-    let Ok(pid_i32) = i32::try_from(pid) else {
-        return ActionEffect::refused(RefusalCode::InvalidAction, "invalid pid");
-    };
-    // SAFETY: Creates owned AX application handle for `pid`.
-    let Some(app_el) = CfRef::from_owned(unsafe { AXUIElementCreateApplication(pid_i32) }) else {
-        return ActionEffect::refused(RefusalCode::InvalidAction, "failed to create AX app handle");
-    };
-    // SAFETY: `app_el` is a live AXUIElementRef.
-    unsafe {
-        let _ = AXUIElementSetMessagingTimeout(app_el.as_ptr(), APP_MESSAGING_TIMEOUT_SECS);
-    }
-
-    match op {
-        WindowOperation::Hide => toggle_bool_attr(app_el.as_ptr(), "AXHidden", true, window_id, "hidden"),
-        WindowOperation::Show => toggle_bool_attr(app_el.as_ptr(), "AXHidden", false, window_id, "shown"),
-        WindowOperation::Minimize => {
-            let Some(win_el) = find_ax_window(pid, window_id) else {
-                return ActionEffect::refused(RefusalCode::WindowMoved, format!("window {window_id} not found"));
-            };
-            toggle_bool_attr(win_el.as_ptr(), "AXMinimized", true, window_id, "minimized")
-        }
-        WindowOperation::Restore => {
-            let Some(win_el) = find_ax_window(pid, window_id) else {
-                return ActionEffect::refused(RefusalCode::WindowMoved, format!("window {window_id} not found"));
-            };
-            toggle_bool_attr(win_el.as_ptr(), "AXMinimized", false, window_id, "restored")
-        }
-        WindowOperation::Raise => {
-            let Some(win_el) = find_ax_window(pid, window_id) else {
-                return ActionEffect::refused(RefusalCode::WindowMoved, format!("window {window_id} not found"));
-            };
-            let before_main = copy_ax_bool_or_int(win_el.as_ptr(), "AXMain");
-            let Some(act) = cf_string("AXRaise") else {
-                return ActionEffect::refused(RefusalCode::InvalidAction, "failed to allocate AXRaise");
-            };
-            if let Err(eff) = check_fence() {
-                return eff;
-            }
-            // SAFETY: `win_el` and `act` are live CF objects.
-            let rc = unsafe { AXUIElementPerformAction(win_el.as_ptr(), act.as_ptr()) };
-            if rc != K_AX_ERROR_SUCCESS {
-                return ActionEffect::refused(
-                    RefusalCode::BackgroundUnavailable,
-                    format!("AXRaise failed with AXError {rc}"),
-                );
-            }
-            let after_main = copy_ax_bool_or_int(win_el.as_ptr(), "AXMain");
-            if before_main == Some(false) && after_main == Some(true) {
-                ActionEffect::confirmed_one(ReadbackEvidence::WindowStateChanged {
-                    window_id,
-                    state: "raised".to_string(),
-                })
-            } else {
-                ActionEffect::unverifiable(format!("AXRaise dispatched on window {window_id}"))
-            }
-        }
-        WindowOperation::SetFrame { bounds } => set_window_frame(pid, window_id, *bounds),
-    }
-}
-
-fn toggle_bool_attr(
-    el: *const std::ffi::c_void,
-    attr_name: &str,
-    target_val: bool,
-    window_id: u64,
-    state_label: &str,
-) -> ActionEffect {
-    let before = copy_ax_bool_or_int(el, attr_name);
-    let Some(attr) = cf_string(attr_name) else {
-        return ActionEffect::refused(RefusalCode::InvalidAction, "failed to allocate CFString");
-    };
-    let cf_val = if target_val {
-        // SAFETY: Process-lifetime CFBoolean constant.
-        unsafe { kCFBooleanTrue }
-    } else {
-        // SAFETY: Process-lifetime CFBoolean constant.
-        unsafe { kCFBooleanFalse }
-    };
-    if let Err(eff) = check_fence() {
-        return eff;
-    }
-    // SAFETY: `el`, `attr`, and `cf_val` are valid live CF objects.
-    let rc = unsafe { AXUIElementSetAttributeValue(el, attr.as_ptr(), cf_val) };
-    if rc != K_AX_ERROR_SUCCESS {
-        return ActionEffect::refused(
-            RefusalCode::BackgroundUnavailable,
-            format!("setting {attr_name}={target_val} failed with AXError {rc}"),
-        );
-    }
-    let after = copy_ax_bool_or_int(el, attr_name);
-    match (before, after) {
-        (Some(b), Some(a)) if b != target_val && a == target_val => {
-            ActionEffect::confirmed_one(ReadbackEvidence::WindowStateChanged {
-                window_id,
-                state: state_label.to_string(),
-            })
-        }
-        (Some(b), Some(_)) if b == target_val => {
-            ActionEffect::suspected_noop(format!("{attr_name} was already {target_val}"))
-        }
-        (_, Some(a)) => ActionEffect::suspected_noop(format!("{attr_name} read back as {a} instead of {target_val}")),
-        _ => {
-            ActionEffect::unverifiable(format!("set {attr_name}={target_val} but attribute read-back was unavailable"))
-        }
-    }
-}
-
-fn set_window_frame(pid: u32, window_id: u64, target: Rect) -> ActionEffect {
-    if !target.x.is_finite()
-        || !target.y.is_finite()
-        || !target.width.is_finite()
-        || !target.height.is_finite()
-        || target.width < 32.0
-        || target.height < 32.0
-    {
-        return ActionEffect::refused(RefusalCode::InvalidCoordinate, "invalid target window bounds");
-    }
-    let Some(win_el) = find_ax_window(pid, window_id) else {
-        return ActionEffect::refused(RefusalCode::WindowMoved, format!("window {window_id} not found"));
-    };
-    let before = read_element_bounds(win_el.as_ptr());
-    let (Some(pos_attr), Some(sz_attr), Some(pos_val), Some(sz_val)) = (
-        cf_string("AXPosition"),
-        cf_string("AXSize"),
-        ax_create_point(CGPoint { x: target.x, y: target.y }),
-        ax_create_size(CGSize { width: target.width, height: target.height }),
-    ) else {
-        return ActionEffect::refused(RefusalCode::InvalidAction, "failed to allocate AXPosition/AXSize values");
-    };
-    if let Err(eff) = check_fence() {
-        return eff;
-    }
-    // Cross-monitor macOS AX move/resize: shrink before moving when target is smaller so the
-    // destination monitor doesn't clamp the origin, then set position, then apply final size,
-    // and re-apply position once if resizing shifted the origin on the destination display.
-    let shrink_first = before.is_some_and(|b| target.width < b.width || target.height < b.height);
-    if shrink_first {
-        // SAFETY: All AX handles and values are live CF objects.
-        let _ = unsafe { AXUIElementSetAttributeValue(win_el.as_ptr(), sz_attr.as_ptr(), sz_val.as_ptr()) };
-        if let Err(eff) = check_fence() {
-            return eff;
-        }
-    }
-    // SAFETY: All AX handles and values are live CF objects.
-    let rc_pos = unsafe { AXUIElementSetAttributeValue(win_el.as_ptr(), pos_attr.as_ptr(), pos_val.as_ptr()) };
-    if let Err(eff) = check_fence() {
-        return eff;
-    }
-    // SAFETY: All AX handles and values are live CF objects.
-    let rc_sz = unsafe { AXUIElementSetAttributeValue(win_el.as_ptr(), sz_attr.as_ptr(), sz_val.as_ptr()) };
-    if rc_pos != K_AX_ERROR_SUCCESS && rc_sz != K_AX_ERROR_SUCCESS {
-        return ActionEffect::refused(
-            RefusalCode::BackgroundUnavailable,
-            format!("SetFrame failed (pos={rc_pos}, size={rc_sz})"),
-        );
-    }
-    let mid = read_element_bounds(win_el.as_ptr());
-    if mid.is_some_and(|m| (m.x - target.x).abs() > 2.0 || (m.y - target.y).abs() > 2.0) {
-        if let Err(eff) = check_fence() {
-            return eff;
-        }
-        // SAFETY: Second position pass after destination-display resize settles multi-monitor clamping.
-        let _ = unsafe { AXUIElementSetAttributeValue(win_el.as_ptr(), pos_attr.as_ptr(), pos_val.as_ptr()) };
-    }
-    let after = read_element_bounds(win_el.as_ptr());
-    if let Some(ax_after) = after {
-        // macOS WindowServer commits AXPosition/AXSize asynchronously (~15-40 ms); wait briefly
-        // until CGWindowList reflects the updated frame so immediate `windows()` / `screenshot()`
-        // calls never observe stale pre-move coordinates.
-        let settle_deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
-        while std::time::Instant::now() < settle_deadline {
-            if check_fence().is_err() {
-                break;
-            }
-            if let Ok(Some(cg)) = super::capture::find_window_by_id(pid, window_id)
-                && !cg.bounds.moved_beyond(&ax_after, 2.0)
-            {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    }
-    match (before, after) {
-        (Some(b), Some(a)) if !a.moved_beyond(&target, 2.0) && b.moved_beyond(&a, 0.5) => {
-            ActionEffect::confirmed_one(ReadbackEvidence::WindowStateChanged {
-                window_id,
-                state: format!("frame_updated ({:.0}, {:.0}, {:.0}x{:.0})", a.x, a.y, a.width, a.height),
-            })
-        }
-        (Some(b), Some(a)) if !b.moved_beyond(&a, 0.5) => ActionEffect::suspected_noop(format!(
-            "window bounds remained ({:.0}, {:.0}, {:.0}x{:.0}) after SetFrame",
-            a.x, a.y, a.width, a.height
-        )),
-        (_, Some(a)) => ActionEffect::unverifiable(format!(
-            "window bounds changed to ({:.0}, {:.0}, {:.0}x{:.0}) (requested {:.0}, {:.0}, {:.0}x{:.0})",
-            a.x, a.y, a.width, a.height, target.x, target.y, target.width, target.height
-        )),
-        _ => ActionEffect::unverifiable("SetFrame dispatched but window bounds read-back was unavailable"),
-    }
 }
 
 /// True when `observed` is a standard app-reformatted form of `expected` (whitespace, leading

@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::policy::plain_label;
-use crate::protocol::{ActionKind, DeliveryMode, ScrollDirection, TextSelectionMode};
+use crate::protocol::{ActionKind, DeliveryMode, ScrollDirection};
 use crate::receipt::{ActionEffect, ReadbackEvidence, RefusalCode};
 
 use super::ax::{
@@ -19,13 +19,13 @@ use super::ax::{
 };
 use super::capture::{find_nonnegative_layer_window_by_id, query_above_window_records};
 use super::ax_filters::{CheckedState, ax_element_pid, ax_element_pid_checked, copy_ax_element_array_paged, copy_ax_parent};
-use super::cf_helpers::{ax_create_range, ax_value_range, cf_array_from_refs, cf_string};
+use super::cf_helpers::{cf_array_from_refs, cf_string};
 use super::fence::check_fence;
 use super::ffi::{
-    AXUIElementCopyAttributeValue, AXUIElementCopyElementAtPosition, AXUIElementCreateApplication,
-    AXUIElementPerformAction, AXUIElementRef, AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, CFEqual,
-    CFRange, CfRef, K_AX_ERROR_ACTION_UNSUPPORTED, K_AX_ERROR_ATTRIBUTE_UNSUPPORTED, K_AX_ERROR_CANNOT_COMPLETE,
-    K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_NOT_IMPLEMENTED, K_AX_ERROR_SUCCESS, kCFBooleanFalse, kCFBooleanTrue,
+    AXUIElementCopyElementAtPosition, AXUIElementCreateApplication, AXUIElementPerformAction, AXUIElementRef,
+    AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, CFEqual, CfRef, K_AX_ERROR_ACTION_UNSUPPORTED,
+    K_AX_ERROR_ATTRIBUTE_UNSUPPORTED, K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_INVALID_UI_ELEMENT,
+    K_AX_ERROR_NOT_IMPLEMENTED, K_AX_ERROR_SUCCESS, kCFBooleanFalse, kCFBooleanTrue,
 };
 use super::input::background_scope;
 
@@ -81,7 +81,7 @@ pub(super) fn read_scroll_metric(el: AXUIElementRef, direction: ScrollDirection)
 
 pub(super) fn classify_scroll_readback(element_id: u32, before: Option<f64>, after: Option<f64>) -> ActionEffect {
     match (before, after) {
-        (Some(b), Some(a)) if (a - b).abs() > 1e-6 => ActionEffect::confirmed_one(ReadbackEvidence::ScrollChanged {
+        (Some(b), Some(a)) if (a - b).abs() > 1e-6 => ActionEffect::confirmed(ReadbackEvidence::ScrollChanged {
             element_id,
             before_scroll: Some(b),
             after_scroll: Some(a),
@@ -156,13 +156,6 @@ pub(super) fn poll_toggle_or_selected_change(
     (last_checked, last_selected)
 }
 
-/// Poll `read_checked_state` up to 120 ms so controls that toggle asynchronously on the app's
-/// main loop (e.g. Electron, Qt, and other cross-platform toolkits) are observed accurately
-/// without misreporting `suspected_noop`.
-pub(super) fn poll_checked_state_change(el: AXUIElementRef, prev_checked: bool) -> Option<CheckedState> {
-    poll_toggle_or_selected_change(el, Some(prev_checked), None).0
-}
-
 fn poll_expanded_state_change(el: AXUIElementRef, desired: bool, timeout_ms: u64) -> Option<bool> {
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let mut last = copy_ax_bool_or_int(el, "AXExpanded");
@@ -176,23 +169,6 @@ fn poll_expanded_state_change(el: AXUIElementRef, desired: bool, timeout_ms: u64
         }
         thread::sleep(remaining.min(Duration::from_millis(15)));
         last = copy_ax_bool_or_int(el, "AXExpanded");
-    }
-    last
-}
-
-fn poll_value_change(el: AXUIElementRef, before: Option<&str>) -> Option<String> {
-    let deadline = Instant::now() + Duration::from_millis(120);
-    let mut last = copy_ax_string(el, "AXValue");
-    while last.as_deref() == before {
-        if check_fence().is_err() {
-            break;
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        thread::sleep(remaining.min(Duration::from_millis(15)));
-        last = copy_ax_string(el, "AXValue");
     }
     last
 }
@@ -358,19 +334,10 @@ pub(super) fn check_element_not_occluded_by_modal(
         && let Ok(Some(cover)) = find_nonnegative_layer_window_by_id(pid, hit_wid)
         && super::capture::is_supported_cg_window(&cover)
     {
-        if matches!(ctx.kind, ActionKind::SelectText { .. })
-            && el_wid == window_id && !is_element_in_modal(hit.as_ptr())
-            && let Some(panel) = super::ax::find_ax_window(pid, hit_wid)
-            && element_window_id(panel.as_ptr()) == Some(hit_wid)
-            && copy_ax_bool_or_int(panel.as_ptr(), "AXModal") == Some(false)
-            && matches!(copy_ax_string(panel.as_ptr(), "AXSubrole").as_deref(), Some("AXFloatingWindow" | "AXStandardWindow"))
-        {
-            return Ok(Some(el_bounds));
-        }
         // An untitled, non-modal popup overlay (such as Chrome's omnibox autocomplete dropdown)
-        // spawned while editing a text field must not block typing or AXValue assignment into
-        // that text field. Real dialogs, sheets, and titled floating windows remain refused.
-        if matches!(ctx.kind, ActionKind::SetValue { .. } | ActionKind::TypeText { .. } | ActionKind::PressKey { .. })
+        // spawned while editing a text field must not
+        // block typing into that text field. Real dialogs, sheets, and titled floating windows remain refused.
+        if matches!(ctx.kind, ActionKind::TypeText { .. } | ActionKind::PressKey { .. })
             && matches!(role, "AXTextField" | "AXComboBox" | "AXSearchField")
             && el_wid == window_id
             && cover.title.is_empty()
@@ -480,7 +447,7 @@ pub(super) fn try_select_via_parent_selected_children(
 pub(super) fn try_selection_click(el: AXUIElementRef, element_id: u32, roles: &[&str], hops: usize) -> Option<ActionEffect> {
     match select_child(el, Some(roles), hops) {
         Ok(ChildSelection::Skipped) => None,
-        Ok(ChildSelection::Verified) => Some(ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
+        Ok(ChildSelection::Verified) => Some(ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
             element_id,
             observed_value: "selected".to_string(),
             expected_value: Some("selected".to_string()),
@@ -638,7 +605,7 @@ pub(super) fn try_semantic_click(el: AXUIElementRef, element_id: u32, role: &str
         }
         if !action_definitely_unrun(set_rc) && poll_toggle_or_selected_change(el, None, before_selected).1 == Some(true)
         {
-            return Some(ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
+            return Some(ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
                 element_id,
                 observed_value: "selected".to_string(),
                 expected_value: Some("selected".to_string()),
@@ -690,7 +657,7 @@ pub(super) fn try_semantic_click(el: AXUIElementRef, element_id: u32, role: &str
     if before_checked.is_some() || before_selected == Some(false) {
         let (after_checked, after_selected) = poll_toggle_or_selected_change(el, before_checked, before_selected);
         if before_selected == Some(false) && after_selected == Some(true) {
-            return Some(ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
+            return Some(ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
                 element_id,
                 observed_value: "selected".to_string(),
                 expected_value: Some("selected".to_string()),
@@ -699,14 +666,14 @@ pub(super) fn try_semantic_click(el: AXUIElementRef, element_id: u32, role: &str
         if let Some(prev_ck) = before_checked {
             match after_checked {
                 Some(CheckedState::Checked) if !prev_ck => {
-                    return Some(ActionEffect::confirmed_one(ReadbackEvidence::CheckedFlipped {
+                    return Some(ActionEffect::confirmed(ReadbackEvidence::CheckedFlipped {
                         element_id,
                         before: prev_ck,
                         after: true,
                     }));
                 }
                 Some(CheckedState::Unchecked) if prev_ck => {
-                    return Some(ActionEffect::confirmed_one(ReadbackEvidence::CheckedFlipped {
+                    return Some(ActionEffect::confirmed(ReadbackEvidence::CheckedFlipped {
                         element_id,
                         before: prev_ck,
                         after: false,
@@ -716,7 +683,7 @@ pub(super) fn try_semantic_click(el: AXUIElementRef, element_id: u32, role: &str
             }
         }
         if before_selected == Some(true) && after_selected == Some(true) {
-            return Some(ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
+            return Some(ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
                 element_id,
                 observed_value: "selected".to_string(),
                 expected_value: Some("selected".to_string()),
@@ -736,7 +703,7 @@ pub(super) fn try_semantic_click(el: AXUIElementRef, element_id: u32, role: &str
     if after_val != before_val
         && let Some(observed) = after_val
     {
-        return Some(ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
+        return Some(ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
             element_id,
             observed_value: observed,
             expected_value: None,
@@ -745,7 +712,7 @@ pub(super) fn try_semantic_click(el: AXUIElementRef, element_id: u32, role: &str
 
     let after_focused = copy_ax_bool_or_int(el, "AXFocused").unwrap_or(false);
     if !before_focused && after_focused {
-        return Some(ActionEffect::confirmed_one(ReadbackEvidence::FocusChanged {
+        return Some(ActionEffect::confirmed(ReadbackEvidence::FocusChanged {
             element_id: Some(element_id),
             observed_role: Some(role.to_string()),
             observed_label: copy_ax_string(el, "AXTitle"),
@@ -762,12 +729,11 @@ pub(super) fn try_semantic_click(el: AXUIElementRef, element_id: u32, role: &str
     ))
 }
 
-pub(super) fn perform_ax_set_value(
+fn perform_ax_set_value(
     el: AXUIElementRef,
     element_id: u32,
     value: &str,
     mode: DeliveryMode,
-    expected: Option<u64>,
 ) -> ActionEffect {
     if let Err(eff) = check_live_element(el, mode) {
         return eff;
@@ -778,20 +744,7 @@ pub(super) fn perform_ax_set_value(
             format!("element [{element_id}] AXValue attribute is not settable"),
         );
     }
-    let before_val = if let Some(stamp) = expected {
-        let too_long = super::ax::copy_ax_i64(el, "AXNumberOfCharacters")
-            .is_some_and(|total| total > super::ax::LONG_TEXT_THRESHOLD);
-        let cur = (!too_long).then(|| copy_ax_string(el, "AXValue")).flatten();
-        if too_long || cur.as_deref().map(super::ax::text_stamp) != Some(stamp) {
-            return ActionEffect::refused(
-                RefusalCode::StaleSnapshot,
-                "Field changed since the read or cannot be verified. Inspect the current text before replacing it.",
-            );
-        }
-        cur
-    } else {
-        copy_ax_string(el, "AXValue")
-    };
+    let before_val = copy_ax_string(el, "AXValue");
     let (Some(attr), Some(cf_val)) = (cf_string("AXValue"), cf_string(value)) else {
         return ActionEffect::refused(RefusalCode::InvalidAction, "failed to allocate CFString");
     };
@@ -863,7 +816,7 @@ pub(super) fn perform_ax_set_value(
                 // SAFETY: `el`, `focus_attr`, and `kCFBooleanTrue` are valid live CF objects.
                 let _ = unsafe { AXUIElementSetAttributeValue(el, focus_attr.as_ptr(), kCFBooleanTrue) };
             }
-            ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
+            ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
                 element_id,
                 observed_value: observed,
                 expected_value: Some(value.to_string()),
@@ -873,121 +826,6 @@ pub(super) fn perform_ax_set_value(
             ActionEffect::suspected_noop(format!("AXSetValue returned success, but read-back returned \"{observed}\""))
         }
         None => ActionEffect::unverifiable("AXSetValue dispatched but AXValue was not readable"),
-    }
-}
-
-pub(super) fn perform_ax_action_with_readback(el: AXUIElementRef, element_id: u32, action_name: &str) -> ActionEffect {
-    let Some(cf_act) = cf_string(action_name) else {
-        return ActionEffect::refused(RefusalCode::InvalidAction, "invalid action name");
-    };
-    let before = copy_ax_string(el, "AXValue");
-    if let Err(eff) = check_fence() {
-        return eff;
-    }
-    set_ax_timeout_secs(el, DISPATCH_MUTATE_TIMEOUT_SECS);
-    // SAFETY: `el` and `cf_act` are live CF objects.
-    let rc = unsafe { AXUIElementPerformAction(el, cf_act.as_ptr()) };
-    set_ax_timeout_secs(el, DISPATCH_READ_TIMEOUT_SECS);
-    if rc == K_AX_ERROR_INVALID_UI_ELEMENT {
-        return ActionEffect::refused(
-            RefusalCode::StaleElement,
-            format!(
-                "element [{element_id}] became invalid during AXPerformAction({action_name}) (kAXErrorInvalidUIElement / AXError {rc})"
-            ),
-        );
-    }
-    if rc != K_AX_ERROR_SUCCESS && rc != K_AX_ERROR_CANNOT_COMPLETE {
-        return ActionEffect::refused(
-            RefusalCode::BackgroundUnavailable,
-            format!("AXPerformAction({action_name}) failed with AXError {rc}"),
-        );
-    }
-    let after = poll_value_change(el, before.as_deref());
-    if after != before
-        && let Some(val) = after
-    {
-        return ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
-            element_id,
-            observed_value: val,
-            expected_value: None,
-        });
-    }
-    if rc == K_AX_ERROR_CANNOT_COMPLETE {
-        return ActionEffect::unverifiable(format!(
-            "AXPerformAction({action_name}) returned CannotComplete; action may have already executed"
-        ));
-    }
-    ActionEffect::unverifiable(format!("AXPerformAction({action_name}) dispatched"))
-}
-
-/// Idempotent stateful checkbox/switch/toggle transition using exact 3-state live `AXValue` read-back.
-pub(super) fn perform_set_checked(el: AXUIElementRef, element_id: u32, desired: bool) -> ActionEffect {
-    let expected = if desired { "checked" } else { "unchecked" };
-    let before = match read_checked_state(el) {
-        Some(CheckedState::Checked) => true,
-        Some(CheckedState::Unchecked) => false,
-        Some(CheckedState::Mixed) => {
-            return ActionEffect::refused(
-                RefusalCode::BackgroundUnavailable,
-                format!("element [{element_id}] is in mixed/indeterminate state; click directly and re-observe"),
-            );
-        }
-        None => {
-            if ax_element_pid_checked(el) == Err(K_AX_ERROR_INVALID_UI_ELEMENT) {
-                return ActionEffect::refused(
-                    RefusalCode::StaleElement,
-                    format!(
-                        "element [{element_id}] became invalid before set_checked read (kAXErrorInvalidUIElement / AXError {K_AX_ERROR_INVALID_UI_ELEMENT})"
-                    ),
-                );
-            }
-            return ActionEffect::refused(
-                RefusalCode::BackgroundUnavailable,
-                format!("element [{element_id}] exposes no live binary AXValue checked state"),
-            );
-        }
-    };
-    if before == desired {
-        return ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
-            element_id,
-            observed_value: expected.to_string(),
-            expected_value: Some(expected.to_string()),
-        });
-    }
-    let Some(act) = cf_string("AXPress") else {
-        return ActionEffect::refused(RefusalCode::InvalidAction, "failed to allocate AXPress action name");
-    };
-    if let Err(eff) = check_fence() {
-        return eff;
-    }
-    set_ax_timeout_secs(el, DISPATCH_MUTATE_TIMEOUT_SECS);
-    // SAFETY: `el` and `act` are valid live CF objects.
-    let rc = unsafe { AXUIElementPerformAction(el, act.as_ptr()) };
-    set_ax_timeout_secs(el, DISPATCH_READ_TIMEOUT_SECS);
-    if rc == K_AX_ERROR_INVALID_UI_ELEMENT {
-        return ActionEffect::refused(
-            RefusalCode::StaleElement,
-            format!(
-                "element [{element_id}] became invalid during set_checked AXPress (kAXErrorInvalidUIElement / AXError {rc})"
-            ),
-        );
-    }
-    if rc != K_AX_ERROR_SUCCESS && rc != K_AX_ERROR_CANNOT_COMPLETE {
-        return ActionEffect::refused(
-            RefusalCode::BackgroundUnavailable,
-            format!("AXPress for set_checked failed with AXError {rc}"),
-        );
-    }
-    let expected_state = if desired { CheckedState::Checked } else { CheckedState::Unchecked };
-    match poll_checked_state_change(el, before) {
-        Some(after) if after == expected_state => {
-            ActionEffect::confirmed_one(ReadbackEvidence::CheckedFlipped { element_id, before, after: desired })
-        }
-        Some(_) if rc == K_AX_ERROR_CANNOT_COMPLETE => {
-            ActionEffect::unverifiable("AXPress for set_checked returned CannotComplete; click may have fired")
-        }
-        Some(_) => ActionEffect::suspected_noop(format!("AXPress succeeded but element did not become {expected}")),
-        None => ActionEffect::unverifiable("AXPress dispatched but checked state could not be read back"),
     }
 }
 
@@ -1153,7 +991,7 @@ fn select_web_popup_background(
             }
             if let Some(obs) = copy_ax_string(el, "AXValue") {
                 if web_select_matches_want(&obs, want) && copy_ax_bool_or_int(el, "AXExpanded") != Some(true) {
-                    return ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
+                    return ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
                         element_id,
                         observed_value: obs,
                         expected_value: Some(raw_value.to_string()),
@@ -1187,8 +1025,7 @@ fn select_web_popup_background(
                 plain_label(&obs, 64),
                 plain_label(want, 64)
             ),
-        )
-        .unwrap_or_else(|_| ActionEffect::unverifiable("web dropdown changed to a different option"));
+        );
     }
     ActionEffect::refused(
         RefusalCode::InvalidAction,
@@ -1210,7 +1047,7 @@ pub(super) fn perform_set_expanded(el: AXUIElementRef, element_id: u32, desired:
         return ActionEffect::refused(code, format!("element [{element_id}] exposes no live AXExpanded state"));
     };
     if before == desired {
-        return ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
+        return ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
             element_id,
             observed_value: expected.to_string(),
             expected_value: Some(expected.to_string()),
@@ -1256,7 +1093,7 @@ pub(super) fn perform_set_expanded(el: AXUIElementRef, element_id: u32, desired:
         }
     }
     match poll_expanded_state_change(el, desired, 120) {
-        Some(after) if after == desired => ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
+        Some(after) if after == desired => ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
             element_id,
             observed_value: expected.to_string(),
             expected_value: Some(expected.to_string()),
@@ -1352,7 +1189,6 @@ pub(super) fn perform_select_option(
     mode: DeliveryMode,
     pid: u32,
     window_id: u64,
-    expected: Option<u64>,
 ) -> ActionEffect {
     let role = match check_live_element(el, mode) {
         Ok(role) => role,
@@ -1363,13 +1199,10 @@ pub(super) fn perform_select_option(
         if role == "AXPopUpButton" { None } else { copy_ax_string(el, "AXTitle") }
     });
     let before_val = read_value();
-    if expected.is_some_and(|stamp| before_val.as_deref().map(super::ax::text_stamp) != Some(stamp)) {
-        return ActionEffect::refused(RefusalCode::StaleSnapshot, "Selection changed since the read. Inspect it before replacing it.");
-    }
     if let Some(current) = &before_val && !want.is_empty() && current.trim().eq_ignore_ascii_case(want)
         && copy_ax_bool_or_int(el, "AXExpanded") != Some(true)
     {
-        return ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
+        return ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
             element_id, observed_value: current.clone(), expected_value: Some(value.to_string()),
         });
     }
@@ -1392,7 +1225,7 @@ pub(super) fn perform_select_option(
         Err(effect) => return effect,
     };
     if !want.is_empty() && host.is_none() && is_attr_settable(el, "AXValue") {
-        return perform_ax_set_value(el, element_id, value, mode, expected);
+        return perform_ax_set_value(el, element_id, value, mode);
     }
 
     let scope = match background_scope(mode, pid, window_id, false) {
@@ -1594,7 +1427,7 @@ pub(super) fn perform_select_option(
                 plain_label(chosen_label, 48), plain_label(&observed, 48)
             ));
         }
-        return ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
+        return ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
             element_id,
             observed_value: observed,
             expected_value: Some(value.to_string()),
@@ -1606,157 +1439,10 @@ pub(super) fn perform_select_option(
     ))
 }
 
-/// Compute the UTF-16 `(location, length)` `CFRange` for `text` (optionally disambiguated by
-/// `prefix` and `suffix`) inside `value`. `Before`/`After` collapse the range to a caret right
-/// before or after `text`.
-#[must_use]
-pub(super) fn compute_utf16_selection_range(
-    value: &str,
-    text: &str,
-    prefix: &str,
-    suffix: &str,
-    mode: TextSelectionMode,
-) -> Option<(usize, usize)> {
-    if text.is_empty() {
-        return None;
-    }
-    let needle = format!("{prefix}{text}{suffix}");
-    let byte_idx = value.find(&needle)?;
-    let start_byte = byte_idx + prefix.len();
-    let loc_utf16 = value[..start_byte].encode_utf16().count();
-    let len_utf16 = text.encode_utf16().count();
-    Some(match mode {
-        TextSelectionMode::Select => (loc_utf16, len_utf16),
-        TextSelectionMode::Before => (loc_utf16, 0),
-        TextSelectionMode::After => (loc_utf16 + len_utf16, 0),
-    })
-}
-
-/// Select a substring or place the caret before/after a substring inside a non-secure native text
-/// element via `AXSelectedTextRange`, with live read-back verification.
-pub(super) fn perform_select_text(
-    el: AXUIElementRef,
-    element_id: u32,
-    text: &str,
-    prefix: Option<&str>,
-    suffix: Option<&str>,
-    selection_mode: TextSelectionMode,
-    delivery_mode: DeliveryMode,
-) -> ActionEffect {
-    if let Err(eff) = check_live_element(el, delivery_mode) {
-        return eff;
-    }
-    let Some(value) = copy_ax_string(el, "AXValue") else {
-        if ax_element_pid_checked(el) == Err(K_AX_ERROR_INVALID_UI_ELEMENT) {
-            return ActionEffect::refused(
-                RefusalCode::StaleElement,
-                format!(
-                    "element [{element_id}] became invalid before select_text read (kAXErrorInvalidUIElement / AXError {K_AX_ERROR_INVALID_UI_ELEMENT})"
-                ),
-            );
-        }
-        return ActionEffect::refused(
-            RefusalCode::InvalidAction,
-            format!("element [{element_id}] exposes no readable AXValue for select_text"),
-        );
-    };
-    let Some((loc, len)) =
-        compute_utf16_selection_range(&value, text, prefix.unwrap_or(""), suffix.unwrap_or(""), selection_mode)
-    else {
-        return ActionEffect::refused(
-            RefusalCode::InvalidAction,
-            format!("text \"{}\" not found in element [{element_id}]", plain_label(text, 48)),
-        );
-    };
-    let (Ok(location), Ok(length)) = (isize::try_from(loc), isize::try_from(len)) else {
-        return ActionEffect::refused(RefusalCode::InvalidAction, "selection range overflows CFRange");
-    };
-    let Some(range_val) = ax_create_range(CFRange { location, length }) else {
-        return ActionEffect::refused(RefusalCode::InvalidAction, "failed to allocate AXValue CFRange");
-    };
-    let Some(attr) = cf_string("AXSelectedTextRange") else {
-        return ActionEffect::refused(RefusalCode::InvalidAction, "failed to allocate AXSelectedTextRange");
-    };
-    if let Err(eff) = check_fence() {
-        return eff;
-    }
-    set_ax_timeout_secs(el, DISPATCH_MUTATE_TIMEOUT_SECS);
-    // SAFETY: `el`, `attr`, and `range_val` are live owned/borrowed CF objects.
-    let rc = unsafe { AXUIElementSetAttributeValue(el, attr.as_ptr(), range_val.as_ptr()) };
-    set_ax_timeout_secs(el, DISPATCH_READ_TIMEOUT_SECS);
-    if rc == K_AX_ERROR_INVALID_UI_ELEMENT {
-        return ActionEffect::refused(
-            RefusalCode::StaleElement,
-            format!(
-                "element [{element_id}] became invalid during AXSelectedTextRange (kAXErrorInvalidUIElement / AXError {rc})"
-            ),
-        );
-    }
-    if action_definitely_unrun(rc) {
-        return ActionEffect::refused(
-            RefusalCode::InvalidAction,
-            format!("element [{element_id}] rejected AXSelectedTextRange (AXError {rc})"),
-        );
-    }
-    // Live read-back of `AXSelectedTextRange` with bounded settle (<= 250 ms) for async web/Electron
-    // contenteditable fields whose selection updates on the next renderer tick.
-    let settle_deadline = Instant::now() + Duration::from_millis(250);
-    let mut last_observed: Option<CFRange> = None;
-    loop {
-        let mut raw = ptr::null();
-        // SAFETY: Reads back `AXSelectedTextRange` on live `el`.
-        let read_rc = unsafe { AXUIElementCopyAttributeValue(el, attr.as_ptr(), &raw mut raw) };
-        if read_rc == K_AX_ERROR_SUCCESS
-            && let Some(cf) = CfRef::from_owned(raw)
-            && let Some(observed) = ax_value_range(cf.as_ptr())
-        {
-            if observed.location == location && observed.length == length {
-                return ActionEffect::confirmed_one(ReadbackEvidence::ValueReadback {
-                    element_id,
-                    observed_value: format!("range {location}..{}", location + length),
-                    expected_value: Some(format!("range {location}..{}", location + length)),
-                });
-            }
-            last_observed = Some(observed);
-        } else if last_observed.is_none() {
-            break;
-        }
-        if Instant::now() >= settle_deadline || check_fence().is_err() {
-            break;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    if let Some(observed) = last_observed {
-        // Chromium/Electron contenteditable fields can land the selection while reporting a stale
-        // collapsed range on `AXSelectedTextRange`; return unverifiable when `SetAttribute` returned
-        // success so follow-up `type` steps in a batch are not falsely aborted.
-        if rc == K_AX_ERROR_SUCCESS && matches!(web_area(el), Ok(Some(_))) {
-            return ActionEffect::unverifiable(format!(
-                "AXSelectedTextRange set to {location}..{} (web control reported {}..{})",
-                location + length,
-                observed.location,
-                observed.location + observed.length,
-            ));
-        }
-        return ActionEffect::suspected_noop(format!(
-            "AXSelectedTextRange read back {}..{} instead of {location}..{}",
-            observed.location,
-            observed.location + observed.length,
-            location + length
-        ));
-    }
-    ActionEffect::unverifiable(format!(
-        "AXSelectedTextRange set to {location}..{} on element [{element_id}]; read-back unavailable",
-        location + length
-    ))
-}
-
 #[cfg(test)]
 mod tests {
-    use crate::protocol::TextSelectionMode;
-
     use super::{
-        compute_utf16_selection_range, is_background_popup_trigger_role, is_semantic_press_role,
+        is_background_popup_trigger_role, is_semantic_press_role,
         web_select_matches_want, web_select_typeahead_prefix,
     };
 
@@ -1770,17 +1456,6 @@ mod tests {
         assert!(!web_select_matches_want("Release", "Research"));
         assert!(!web_select_matches_want("R", "RWC-184"));
         assert!(!web_select_matches_want("RWC", "RWC-184"));
-    }
-
-    #[test]
-    fn utf16_selection_range_handles_prefix_suffix_modes_and_emoji() {
-        let s = "Hello 👋 world, hello world!";
-        // "Hello 👋 " = 6 ASCII + 2 UTF-16 (surrogate pair) + 1 space = 9 UTF-16 units.
-        assert_eq!(compute_utf16_selection_range(s, "world", "👋 ", ",", TextSelectionMode::Select), Some((9, 5)));
-        assert_eq!(compute_utf16_selection_range(s, "world", "👋 ", ",", TextSelectionMode::Before), Some((9, 0)));
-        assert_eq!(compute_utf16_selection_range(s, "world", "👋 ", ",", TextSelectionMode::After), Some((14, 0)));
-        assert_eq!(compute_utf16_selection_range(s, "world", "hello ", "!", TextSelectionMode::Select), Some((22, 5)));
-        assert_eq!(compute_utf16_selection_range(s, "missing", "", "", TextSelectionMode::Select), None);
     }
 
     #[test]

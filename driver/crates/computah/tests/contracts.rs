@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 
 use computah::{
     ActRequest, ActionEffect, ActionKind, ActionTarget, ComputerEngine, DeliveryMode, ElementTarget, MouseButton,
-    ReadbackEvidence, ReceiptError, RefusalCode, StartRequest, StopRequest, SurfaceDriver, TextWant, text_readback,
+    ReadbackEvidence, RefusalCode, StartRequest, StopRequest, SurfaceDriver, Typed,
 };
 
 use common::{HarnessDriver, start_and_observe};
@@ -25,84 +25,57 @@ fn start_req() -> StartRequest {
 }
 
 #[test]
-fn receipt_contract_forbids_empty_confirmed_and_zero_partial() {
-    assert_eq!(ActionEffect::confirmed(vec![]), Err(ReceiptError::EmptyEvidence));
-    assert_eq!(ActionEffect::partial(0, "none delivered"), Err(ReceiptError::ZeroDeliveredCount));
-
-    let bad_confirmed = r#"{"effect":"confirmed","evidence":[]}"#;
-    assert!(serde_json::from_str::<ActionEffect>(bad_confirmed).is_err());
-
-    let bad_partial = r#"{"effect":"partial","delivered_count":0,"reason":"zero"}"#;
-    assert!(serde_json::from_str::<ActionEffect>(bad_partial).is_err());
-
-    let good_confirmed =
-        ActionEffect::confirmed_one(ReadbackEvidence::CheckedFlipped { element_id: 7, before: false, after: true });
-    let json = serde_json::to_string(&good_confirmed).unwrap_or_default();
-    let decoded: Result<ActionEffect, _> = serde_json::from_str(&json);
-    assert_eq!(decoded.ok(), Some(good_confirmed));
-
-    assert!(ActionEffect::partial(3, "interrupted after 3 chars").is_ok());
+fn a_receipt_cannot_claim_success_without_evidence_or_a_partial_that_delivered_nothing() {
+    for bad in [r#"{"effect":"confirmed","evidence":[]}"#, r#"{"effect":"partial","delivered_count":0,"reason":"zero"}"#] {
+        assert!(serde_json::from_str::<ActionEffect>(bad).is_err(), "{bad}");
+    }
+    let confirmed = ActionEffect::confirmed(ReadbackEvidence::CheckedFlipped { element_id: 7, before: false, after: true });
+    assert_eq!(
+        serde_json::to_string(&confirmed).unwrap_or_default(),
+        r#"{"effect":"confirmed","evidence":[{"kind":"checked_flipped","element_id":7,"before":false,"after":true}]}"#
+    );
+    assert!(matches!(ActionEffect::partial(3, "cut short"), ActionEffect::Partial { delivered_count, .. } if delivered_count.get() == 3));
+    assert!(matches!(ActionEffect::partial(0, "none"), ActionEffect::Unverifiable { .. }));
 }
 
 #[test]
-fn text_readback_confirms_only_the_wanted_text() {
-    let judge = |want: &TextWant<'_>, observed: Option<&str>| text_readback(1, want, Some("old draft"), observed.map(String::from));
+fn typing_is_confirmed_only_when_the_field_holds_the_old_text_and_the_new() {
+    let judge = |kept, text, held: Option<&str>| Typed { kept, text }.judge(1, Some("old draft"), held.map(String::from));
     let noop = |e: ActionEffect| matches!(e, ActionEffect::SuspectedNoop { .. });
     let partial = |e: ActionEffect, n: u32| matches!(e, ActionEffect::Partial { delivered_count, .. } if delivered_count.get() == n);
-    let reformat = |e: ActionEffect| matches!(e, ActionEffect::Unverifiable { .. });
-    let set = TextWant::Exact("new text");
-    assert!(judge(&set, Some("new text")).is_confirmed());
-    // Untouched, appended instead of replaced, or garbled keys: suspected_noop, which pauses a plan.
-    for held in ["old draft", "old draftnew text", "new txet", ""] {
-        assert!(noop(judge(&set, Some(held))), "{held}");
+    let reformat = |e: ActionEffect| matches!(e, ActionEffect::Unverifiable { delivery_uncertain: false, .. });
+    assert!(judge(9, " more", Some("old draft more")).is_confirmed());
+    assert!(judge(0, "x", Some("x")).is_confirmed());
+    // Untouched, garbled, or with the old text gone: suspected_noop, which pauses a plan.
+    for held in ["old draft", " more", "old draft mroe"] {
+        assert!(noop(judge(9, " more", Some(held))), "{held}");
     }
+    assert!(noop(judge(0, "Größe", Some("Görße"))), "garbled keys");
     // Cut short by maxlength: partial, which pauses a plan too.
-    assert!(partial(judge(&set, Some("new te")), 6));
-    // The app reformatted it (auto-capitalised, smart quotes, an input mask): unverifiable, never success, no pause.
-    assert!(reformat(judge(&set, Some("New text"))));
-    assert!(reformat(text_readback(1, &TextWant::Exact("it's"), Some(""), Some("it\u{2019}s".into()))));
-    assert!(reformat(text_readback(1, &TextWant::Exact("5551234567"), Some(""), Some("(555) 123-4567".into()))));
-    assert!(noop(text_readback(1, &TextWant::Exact("Größe"), Some(""), Some("Görße".into()))), "garbled keys");
-    assert!(reformat(judge(&set, None)));
-    // Typing keeps the old text (minus any selection it replaced) and adds exactly the typed text.
-    let typed = TextWant::Inserted { kept: 9, text: " more" };
-    assert!(judge(&typed, Some("old draft more")).is_confirmed());
-    assert!(noop(judge(&typed, Some("old draft"))));
-    assert!(partial(judge(&typed, Some("old draft mo")), 3));
-    assert!(reformat(judge(&typed, Some("old draft More"))));
-    assert!(noop(judge(&typed, Some(" more"))), "the old text is gone");
-    assert!(judge(&TextWant::Inserted { kept: 0, text: "x" }, Some("x")).is_confirmed());
+    assert!(partial(judge(9, " more", Some("old draft mo")), 3));
+    // The app reformatted it: unverifiable, never success, no pause.
+    assert!(reformat(judge(9, " more", Some("old draft More"))));
+    // A field that can no longer be read may hold the text or not.
+    assert!(matches!(judge(9, " more", None), ActionEffect::Unverifiable { delivery_uncertain: true, .. }));
 }
 
 #[test]
-fn text_readback_never_calls_a_changed_number_a_reformat() {
-    let judge = |want: &str, observed: &str| text_readback(1, &TextWant::Exact(want), Some(""), Some(observed.into()));
+fn a_changed_number_is_never_called_a_reformat() {
+    let judge = |want: &str, held: &str| Typed { kept: 2, text: want }.judge(1, Some("x "), Some(format!("x {held}")));
     let reformat = |e: ActionEffect| matches!(e, ActionEffect::Unverifiable { .. });
-    // Case, whitespace, quote and dash style, and phone or card masks keep the value.
     for (want, held) in [
         ("hello world", "Hello world"),
         ("\"quoted\" it's", "\u{201c}quoted\u{201d} it\u{2019}s"),
         ("well-known -- fact", "well\u{2013}known \u{2014} fact"),
-        ("5551234567", "(555) 123-4567"),
-        ("555-123-4567", "5551234567"),
-        ("4111111111111111", "4111 1111 1111 1111"),
         ("-500", "\u{2212}500"),
         ("5'10\"", "5\u{2032}10\u{2033}"),
-        ("12012026", "12/01/2026"),
     ] {
         assert!(reformat(judge(want, held)), "{want:?} -> {held:?}");
     }
-    // A lost decimal point, sign or grouping, or accounting parentheses, changes the value: pause, never reformat.
-    // "1,000" -> "1000" is a grouping change in en-US but 1.0 -> 1000 where the comma is the decimal mark.
-    for (want, held) in [("1.5", "15"), ("-500", "500"), ("1,000", "1000"), ("1000", "1,000"), ("$1.50", "$150"), ("+5", "5")] {
-        assert!(matches!(judge(want, held), ActionEffect::SuspectedNoop { .. }), "{want:?} -> {held:?}");
-    }
-    for (want, held) in [("-5551234567", "5551234567"), ("(5551234)", "5551234"), ("555.123.4567", "5551234567"), ("5'10\"", "510"), ("1/12/2026", "11/22/026"), ("555 123 4567", "5551 234 567")] {
+    // A lost decimal point, sign or grouping, or a digit run split elsewhere, changes the value.
+    for (want, held) in [("1.5", "15"), ("-500", "500"), ("1,000", "1000"), ("1000", "1,000"), ("$1.50", "$150"), ("+5", "5"), ("5'10\"", "510"), ("555 123 4567", "5551 234 567")] {
         assert!(!reformat(judge(want, held)), "{want:?} -> {held:?}");
     }
-    let typed = |text, held: &str| text_readback(1, &TextWant::Inserted { kept: 2, text }, Some("x "), Some(held.into()));
-    assert!(reformat(typed("it's", "x It\u{2019}s")));
-    assert!(matches!(typed("1.5", "x 15"), ActionEffect::SuspectedNoop { .. }));
 }
 
 #[test]
@@ -118,9 +91,9 @@ fn stale_snapshot_and_stale_element_refuse_without_dispatching() -> Result<(), S
         permission_fingerprint: None,
         delivery_mode: None,
         tool_call_id: None,
-        kind: ActionKind::SetValue {
-            target: ElementTarget { element_id: target.element_id, element_token: "el-2-forged".to_string() },
-            value: "Updated".to_string(),
+        kind: ActionKind::TypeText {
+            target: Some(ElementTarget { element_id: target.element_id, element_token: "el-2-forged".to_string() }),
+            text: "Updated".to_string(),
         },
     });
     assert_eq!(r.effect.refusal_code(), Some(RefusalCode::StaleElement));
@@ -150,7 +123,6 @@ fn moved_window_refuses_action_before_dispatch() -> Result<(), String> {
             target: ActionTarget::Element(target),
             button: MouseButton::Left,
             click_count: 1,
-            modifiers: Vec::new(),
         },
     });
     assert_eq!(semantic.effect.refusal_code(), None);
@@ -168,7 +140,6 @@ fn moved_window_refuses_action_before_dispatch() -> Result<(), String> {
             target: ActionTarget::Point { x: 40.0, y: 40.0 },
             button: MouseButton::Left,
             click_count: 1,
-            modifiers: Vec::new(),
         },
     });
     assert_eq!(receipt.effect.refusal_code(), Some(RefusalCode::WindowMoved));
@@ -189,7 +160,7 @@ fn lease_fencing_permission_change_and_user_stop_memory() -> Result<(), String> 
         permission_fingerprint: Some("fp-v2".to_string()),
         delivery_mode: None,
         tool_call_id: None,
-        kind: ActionKind::SetValue { target, value: "Blocked".to_string() },
+        kind: ActionKind::TypeText { target: Some(target), text: "Blocked".to_string() },
     });
     assert_eq!(r.effect.refusal_code(), Some(RefusalCode::LeaseRevoked));
     assert_eq!(driver.dispatched(), 0);
@@ -228,7 +199,7 @@ fn human_activity_yield_aborts_and_returns_fresh_observe() -> Result<(), String>
         permission_fingerprint: None,
         delivery_mode: None,
         tool_call_id: None,
-        kind: ActionKind::SetValue { target, value: "Do not fight user".to_string() },
+        kind: ActionKind::TypeText { target: Some(target), text: "Do not fight user".to_string() },
     });
     assert_eq!(receipt.effect.refusal_code(), Some(RefusalCode::UserActive));
     assert_eq!(driver.dispatched(), 0);

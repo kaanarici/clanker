@@ -403,9 +403,9 @@ fn act(lease: &Value, snap: &Value, tool_call_id: &str, mode: &str) -> Value {
     json!({
         "lease_id": lease["lease_id"], "generation": lease["generation"], "snapshot_id": snap["snapshot_id"],
         "delivery_mode": mode, "tool_call_id": tool_call_id,
-        "kind": {"action": "set_value", "target": {
+        "kind": {"action": "type_text", "target": {
             "element_id": element["element_id"], "element_token": element["element_token"]
-        }, "value": "edited"}
+        }, "text": "edited"}
     })
 }
 

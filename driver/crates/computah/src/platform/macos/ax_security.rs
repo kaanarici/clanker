@@ -176,7 +176,7 @@ fn timed_point_hit(scope: &CfRef, pt: (f64, f64), deadline: Instant) -> Result<O
         match AXUIElementCopyElementAtPosition(scope.as_ptr(), pt.0 as f32, pt.1 as f32, &mut raw) {
             K_AX_ERROR_SUCCESS => CfRef::from_owned(raw).map(Some).ok_or((K_AX_ERROR_CANNOT_COMPLETE, false)),
             K_AX_ERROR_NO_VALUE => Ok(None),
-            err => Err((err, super::ax::waited_out_timeout_for(err, started.elapsed(), timeout))),
+            err => Err((err, super::ax::waited_out_timeout(err, started.elapsed(), timeout))),
         }
     }
 }

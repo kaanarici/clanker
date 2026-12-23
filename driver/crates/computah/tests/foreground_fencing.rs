@@ -168,7 +168,6 @@ fn off_window_element_center_never_reaches_the_driver() -> Result<(), String> {
             target: ActionTarget::Element(el),
             button: MouseButton::Left,
             click_count: 1,
-            modifiers: Vec::new(),
         },
     });
     assert_eq!(receipt.effect.refusal_code(), None);
