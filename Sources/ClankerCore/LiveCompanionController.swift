@@ -576,7 +576,14 @@ public final class LiveCompanionController: ObservableObject {
     public var movePointer: ((CGPoint) -> Void)?
 
     /// Where typing goes in this task: the window last clicked or typed into.
-    var keyboardTarget: ComputahWindowInfo?
+    var keyboardTarget: ComputahWindowInfo? {
+        didSet {
+            guard keyboardTarget?.windowID != oldValue?.windowID else { return }
+            windowBefore = keyboardTarget?.pid == oldValue?.pid ? oldValue : nil
+        }
+    }
+    /// The window of the same app the agent worked in before this one, for when this one was a question it just answered.
+    var windowBefore: ComputahWindowInfo?
 
     var keysFollowFocus = false
     var focusBeforeChord: UInt32?

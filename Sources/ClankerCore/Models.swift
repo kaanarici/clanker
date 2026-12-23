@@ -364,6 +364,8 @@ public struct CommandPayload: Equatable, Codable, Sendable {
     public var targetLabel: String?
     /// For a click on a dropdown: the option to pick instead of opening it.
     public var option: String?
+    /// Typing at a point: the field has one line and already holds something, which the new text takes the place of.
+    public var replacesField = false
     public var targetDisplayID: UInt32?
     /// clear: drawing ids from the desk map, or every drawing when `clearAll`.
     public var clearIDs: [String]? = nil

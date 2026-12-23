@@ -528,6 +528,30 @@ pub(super) fn check_live_point_target_hit(
     }
 }
 
+/// Open and Save sheets are drawn by another process: their controls report a window of their own, or the document
+/// under them, never the sheet's window. The sheet they sit in has that window's exact frame.
+pub(super) fn on_remote_sheet(el: &CfRef, pid: u32, window_id: u64) -> bool {
+    if element_window_id(el.as_ptr()) == Some(window_id) {
+        return false;
+    }
+    let Some(window) = find_window_by_id(pid, window_id).ok().flatten().filter(|w| w.on_screen) else {
+        return false;
+    };
+    let mut cur = Some(el.clone());
+    for _ in 0..MAX_HIT_PARENT_HOPS {
+        let Some(node) = cur else { return false };
+        if copy_ax_string(node.as_ptr(), "AXRole").as_deref() == Some("AXSheet") {
+            return read_element_bounds(node.as_ptr()).is_some_and(|b| same_frame(b, window.bounds));
+        }
+        cur = super::ax_filters::copy_ax_ui_element(node.as_ptr(), "AXParent");
+    }
+    false
+}
+
+fn same_frame(a: Rect, b: Rect) -> bool {
+    !a.moved_beyond(&b, 3.0)
+}
+
 fn check_live_point_target_once(
     pid: u32,
     expected_window_id: u64,
@@ -630,8 +654,18 @@ fn check_live_point_target_once(
         {
             hit_wid = ancestor_wid;
         }
+        let remote_sheet = hit_wid != Some(expected_window_id) && on_remote_sheet(&hit, pid, expected_window_id);
+        if remote_sheet && mode == DeliveryMode::Background {
+            // Mouse events posted to the app never reach the process that draws the sheet, and nothing says so.
+            return Err(ActionEffect::refused(
+                RefusalCode::BackgroundUnavailable,
+                "this dialog is drawn by another process and only takes clicks in the foreground",
+            )
+            .into());
+        }
         if let (Some(hw), Some(aw)) = (hit_wid, ancestor_wid)
             && hw != aw
+            && !remote_sheet
             && !(saw_attached_overlay && aw == expected_window_id)
         {
             return Err(ActionEffect::refused(
@@ -645,7 +679,7 @@ fn check_live_point_target_once(
         } else {
             hit_wid.or(ancestor_wid)
         };
-        if resolved_wid != Some(expected_window_id) {
+        if resolved_wid != Some(expected_window_id) && !remote_sheet {
             let overlay_ok = match resolved_wid {
                 Some(wid) => {
                     let above = u32::try_from(expected_window_id).ok().map(query_above_window_records).unwrap_or_default();
@@ -1528,6 +1562,14 @@ pub(super) fn find_background_menu_shortcut_item(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sheet_is_recognized_only_by_its_exact_frame() {
+        let sheet = Rect { x: 351.0, y: 285.0, width: 390.0, height: 218.0 };
+        assert!(super::same_frame(sheet, Rect { width: 389.5, ..sheet }));
+        assert!(!super::same_frame(sheet, Rect { x: 253.0, y: 150.0, width: 586.0, height: 488.0 }));
+        assert!(!super::same_frame(sheet, Rect { height: 260.0, ..sheet }));
+    }
 
     #[test]
     fn transient_read_restarts_the_probe_once_under_one_deadline() {

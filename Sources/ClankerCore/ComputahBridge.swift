@@ -820,6 +820,16 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                 if case .refused = clickReceipt.effect {
                     return mapReceipt(clickReceipt, proposal: proposal, startNS: startNS, coordinator: coordinator)
                 }
+                if proposal.payload.replacesField {
+                    guard !Task.isCancelled, coordinator.stateEpoch == startEpoch else { return refused("cancelled", "Cancelled before typing.") }
+                    let selectAll = ValidatedActionProposal(
+                        commandID: "\(proposal.commandID)-all", toolCallID: "\(proposal.toolCallID)-all", kind: .hotkey,
+                        sourceObservation: proposal.sourceObservation, validatedAtMonotonicNS: proposal.validatedAtMonotonicNS,
+                        payload: CommandPayload(hotkeyChord: "cmd+a"), targetPointCG: nil,
+                        approvedByReview: proposal.approvedByReview, stayInBackground: proposal.stayInBackground)
+                    let selected = try await dispatchWithForegroundFallback(selectAll, startEpoch: startEpoch, coordinator: coordinator)
+                    if isRefused(selected) { return mapReceipt(selected, proposal: proposal, startNS: startNS, coordinator: coordinator) }
+                }
             }
 
             guard !Task.isCancelled, coordinator.stateEpoch == startEpoch else {

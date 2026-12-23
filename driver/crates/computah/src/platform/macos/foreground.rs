@@ -74,6 +74,19 @@ pub(super) fn record_self_input() {
     LAST_SELF_INPUT_EPOCH_MS.store(now_epoch_ms(), Ordering::Release);
 }
 
+/// When this helper last typed a key as hardware input, which the hardware idle timers count like a person's.
+static LAST_SELF_HID_KEY_EPOCH_MS: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn record_self_hid_key() {
+    LAST_SELF_HID_KEY_EPOCH_MS.store(now_epoch_ms(), Ordering::Release);
+}
+
+/// The newest key anywhere is one we typed. Taking the foreground to type it already required a quiet keyboard, and
+/// the tap held everyone else's keys back until then, so nobody is typing.
+fn last_key_is_ours(newest_key_idle_secs: f64, since_own_key_secs: Option<f64>) -> bool {
+    since_own_key_secs.is_some_and(|since_own| newest_key_idle_secs + 0.02 >= since_own)
+}
+
 /// Active HID foreground lock passing ONLY self-tagged events. Escape from any non-self source
 /// revokes immediately, then the tap drains just the paired Escape KEY_UP before tearing down.
 pub(super) struct ForegroundGuard {
@@ -286,15 +299,17 @@ fn hid_idle_secs(event_type: u32) -> f64 {
 }
 
 pub(super) fn require_quiet_keyboard() -> Result<(), DriverError> {
-    let posted = LAST_SELF_INPUT_EPOCH_MS.load(Ordering::Acquire);
-    let since_self = (posted > 0).then(|| now_epoch_ms().saturating_sub(posted) as f64 / 1000.0);
-    keyboard_handover_with_self(
-        session_idle_secs(K_CG_EVENT_KEY_DOWN),
-        session_idle_secs(K_CG_EVENT_KEY_UP),
-        hid_idle_secs(K_CG_EVENT_KEY_DOWN),
-        hid_idle_secs(K_CG_EVENT_KEY_UP),
-        since_self,
-    )
+    let since = |stamp: &AtomicU64| {
+        let posted = stamp.load(Ordering::Acquire);
+        (posted > 0).then(|| now_epoch_ms().saturating_sub(posted) as f64 / 1000.0)
+    };
+    let session = [session_idle_secs(K_CG_EVENT_KEY_DOWN), session_idle_secs(K_CG_EVENT_KEY_UP)];
+    let hid = [hid_idle_secs(K_CG_EVENT_KEY_DOWN), hid_idle_secs(K_CG_EVENT_KEY_UP)];
+    let newest = session.into_iter().chain(hid).fold(f64::INFINITY, f64::min);
+    if last_key_is_ours(newest, since(&LAST_SELF_HID_KEY_EPOCH_MS)) {
+        return Ok(());
+    }
+    keyboard_handover_with_self(session[0], session[1], hid[0], hid[1], since(&LAST_SELF_INPUT_EPOCH_MS))
 }
 
 impl ForegroundGuard {
@@ -593,6 +608,13 @@ mod tests {
             keyboard_handover_with_self(0.05, 0.05, 2.0, 2.0, Some(0.45)).err().and_then(|e| e.refusal),
             Some(RefusalCode::UserActive)
         );
+    }
+
+    #[test]
+    fn our_own_hardware_typing_is_not_a_person_but_a_key_after_it_is() {
+        assert!(super::last_key_is_ours(0.110, Some(0.108)));
+        assert!(!super::last_key_is_ours(0.050, Some(0.108)));
+        assert!(!super::last_key_is_ours(0.050, None));
     }
 
     #[test]

@@ -1482,6 +1482,34 @@ final class LiveBehaviorTests: XCTestCase {
     }
 
     @MainActor
+    func testFillingAOneLineFieldReplacesWhatItHeldAndAPageOfTextIsAddedTo() async throws {
+        for (role, value, keys) in [("AXTextField", "Untitled 26", ["click", "press_key", "type_text"]), ("AXTextField", "", ["click", "type_text"]),
+                                    ("AXTextArea", "Dear Mira,", ["click", "type_text"])] {
+            let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
+            ctrl.controlAt = { _, _ in ControlUnderPoint(role: role, name: "Name", frame: Self.page, isControl: true, value: role == "AXTextArea" ? "" : value) }
+            adapter.playReply("r", [("s1", "act", ["script": "fill 640 315 clanker plan"])])
+            let answered = await waitUntil(3) { self.outputItem(ws, "s1") != nil }
+            XCTAssertTrue(answered)
+            XCTAssertEqual(acts(d).map(\.action), keys, "\(role) \(value)")
+            XCTAssertEqual(acts(d).first { $0.action == "press_key" }?.chord, keys.contains("press_key") ? "cmd+a" : nil)
+            await ctrl.stopLiveSession()
+        }
+    }
+
+    @MainActor
+    func testADropdownOptionIsPickedByItsWordsWithoutOpeningTheList() async throws {
+        let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
+        ctrl.controlAt = { _, _ in ControlUnderPoint(role: "AXPopUpButton", name: "Country", frame: Self.page, isControl: true) }
+        adapter.playReply("r", [("s1", "act", ["script": "choose 640 315 New Zealand\nchoose 640 415 Large"])])
+        let answered = await waitUntil(3) { self.outputItem(ws, "s1") != nil }
+        XCTAssertTrue(answered)
+        let kinds = d.sentRequests.filter { ($0["method"] as? String) == "act" }.compactMap { ($0["params"] as? [String: Any])?["kind"] as? [String: Any] }
+        XCTAssertEqual(kinds.map { $0["action"] as? String }, ["choose_option", "choose_option"], "no menu opened, so the script goes on")
+        XCTAssertEqual(kinds.map { $0["value"] as? String }, ["New Zealand", "Large"])
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
     func testAClickJustBesideTheOnlyControlLandsOnIt() async throws {
         let (ctrl, adapter, _, d) = try await scripted(screen: TestBox(Self.screen([])))
         ctrl.controlAt = Self.controls([("AXButton", "CSV", CGRect(x: 600, y: 300, width: 80, height: 30))])
@@ -2767,6 +2795,27 @@ final class LiveBehaviorTests: XCTestCase {
 
 
 extension LiveBehaviorTests {
+    @MainActor
+    func testAfterAnsweringAQuestionKeysGoBackToTheDocumentClickedBefore() async throws {
+        let question = Win(id: 11, pid: 101, title: "", rect: CGRect(x: 200, y: 150, width: 400, height: 250))
+        for (clicksDocument, reached) in [(true, ["lease-10", "lease-11", "lease-10"]), (false, ["lease-11"])] {
+            let closed = TestBox<Set<Int>>([])
+            let d = driver(displays: [display(1, Self.main, main: true)], windows: [question, Self.notes], closed: closed) { lease, _ in
+                if lease == "lease-11" { closed.set([question.id]) }
+                return nil
+            }
+            let (ctrl, adapter, ws) = try await recovering(d)
+            ctrl.systemWindowAt = { p in closed.get().isEmpty && question.rect.contains(p) ? question.info : Self.notes.info }
+            await startTask(ctrl, "Save this document", on: ws)
+            if clicksDocument { try await receipt(ctrl, adapter, "doc", "click", Self.norm(650, 550, in: Self.main)) }
+            try await receipt(ctrl, adapter, "ok", "click", Self.norm(400, 300, in: Self.main))
+            let key = try await receipt(ctrl, adapter, "save", "key", ["keys": "cmd+s"])
+            XCTAssertEqual(key.refusalCode, clicksDocument ? nil : "no_focused_window")
+            XCTAssertEqual(acts(d).map(\.lease), reached)
+            await ctrl.stopLiveSession()
+        }
+    }
+
     @MainActor
     func testBackgroundShortcutFollowsNewSheetAndWaitsOnRefusal() async throws {
         let sheet = Win(id: 11, pid: 101, title: "Save", rect: CGRect(x: 200, y: 150, width: 400, height: 250))

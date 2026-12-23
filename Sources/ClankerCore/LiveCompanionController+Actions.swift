@@ -348,7 +348,11 @@ extension LiveCompanionController {
                     opensMenu = proposal.payload.option == nil && ["AXPopUpButton", "AXMenuButton"].contains(pressed?.role)
                 }
                 if nudged != nil { Self.log("click nudged onto the control beside it") }
-                let payload = proposal.payload.mapped(to: nudged.map { [$0] } ?? pointsCG)
+                var payload = proposal.payload.mapped(to: nudged.map { [$0] } ?? pointsCG)
+                if proposal.kind == .text, let anchor, let controlAt {
+                    payload.replacesField = await Task.detached { [pid = target.pid] in controlAt(pid, anchor) }.value?.isFilledOneLineField == true
+                    guard isCurrent(epoch) else { return }
+                }
                 let point = usesPointer ? nudged ?? proposal.targetPointCG : nil
                 let background = offSpace || !preferences.preferForegroundControl
                 if !reviewed, let pressed, pressed.isConsequential {
@@ -365,8 +369,9 @@ extension LiveCompanionController {
                 // Helpers such as Siri's writing panel or an address bar's suggestions sit in front of the window without
                 // being what is under the point or has the keyboard. The app says which window is. Nothing was sent, so
                 // do it again without that one, until the next screenshot.
-                if !receipt.ok, !reviewed, receipt.refusalCode == "covered_target", target.title.isEmpty, isCurrent(epoch),
-                   let real = Self.coveringWindowID(receipt.message), windows.contains(where: { $0.windowID == real && $0.pid == target.pid }),
+                let isHelper = receipt.refusalCode == "window_moved" ? !usesPointer
+                    : receipt.refusalCode == "covered_target" && Self.coveringWindowID(receipt.message) != nil
+                if !receipt.ok, !reviewed, isHelper, target.title.isEmpty, isCurrent(epoch),
                    !isPassedOver(target.windowID) {
                     passedOver = (source.frameID, (passedOver.frameID == source.frameID ? passedOver.windows : []).union([target.windowID]))
                     return await executeLiveAction(proposal)

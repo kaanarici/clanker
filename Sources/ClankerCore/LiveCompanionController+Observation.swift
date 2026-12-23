@@ -188,7 +188,9 @@ extension LiveCompanionController {
     }
 
     func workWindow(in windows: [ComputahWindowInfo]) -> ComputahWindowInfo? {
-        guard let kt = keyboardTarget, let i = windows.firstIndex(where: {
+        guard var kt = keyboardTarget else { return nil }
+        if let windowBefore, !windows.contains(where: { $0.windowID == kt.windowID }) { kt = windowBefore }
+        guard let i = windows.firstIndex(where: {
             $0.windowID == kt.windowID && $0.pid == kt.pid && (actionable($0) || reachableOffSpace($0))
         }) else { return nil }
         return windows[..<i].first { $0.pid == kt.pid && $0.layer == 0 && actionable($0) } ?? windows[i]

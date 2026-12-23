@@ -229,6 +229,9 @@ pub(super) fn post_key_pair(
             }
         }
     }
+    if mode != DeliveryMode::Background {
+        super::foreground::record_self_hid_key();
+    }
     Ok(())
 }
 
@@ -745,9 +748,21 @@ pub(super) fn post_unicode_text_acquired(
         Err(eff) => return eff,
     };
 
+    // Open and Save sheets show text set through accessibility but never learn of it: the file is saved under the old
+    // name, or Save does nothing. Only real keys count there, and those need the foreground.
+    let in_sheet = target_el
+        .or(verified_focused.as_ref())
+        .is_some_and(|el| super::ax_security::on_remote_sheet(el, pid, window_id));
+    if in_sheet && background {
+        return ActionEffect::refused(
+            RefusalCode::BackgroundUnavailable,
+            "this dialog is drawn by another process and only takes typing in the foreground",
+        );
+    }
+
     // Tier 1: Direct atomic `AXSelectedText` insertion on verified non-secure text inputs.
     // Falls through cleanly to batched CGEvents if unsupported, unreadable, or provably a no-op.
-    if let Some(ax_el) = target_el.or(verified_focused.as_ref()) {
+    if let Some(ax_el) = target_el.or(verified_focused.as_ref()).filter(|_| !in_sheet) {
         match try_ax_selected_text_insert(
             ax_el,
             text,

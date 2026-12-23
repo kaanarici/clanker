@@ -7,7 +7,7 @@ enum ActScript {
     click X Y
     double X Y
     right X Y
-    fill X Y TEXT  (click that field, then type)
+    fill X Y TEXT  (click that field, then type; in a one-line field it replaces what is there)
     type TEXT  (into the field that has focus)
     choose X Y OPTION  (a dropdown list: picks the option by its words, without opening it)
     key KEYS  (cmd+l, return, or a run: left,down,left)
