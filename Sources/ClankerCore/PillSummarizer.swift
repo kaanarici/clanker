@@ -65,14 +65,18 @@ public final class PillSummarizer: @unchecked Sendable {
             .map(String.init)
         let leadingFillers: Set<String> = [
             "hey", "hi", "hello", "um", "uh", "so", "okay", "ok", "well", "like",
-            "please", "can", "could", "would", "will", "you", "just", "maybe", "actually", "computah"
+            "please", "can", "could", "would", "will", "you", "just", "maybe", "actually", "clanker"
         ]
         while words.count > 1,
               let first = words.first?.lowercased().trimmingCharacters(in: .punctuationCharacters),
               leadingFillers.contains(first) {
             words.removeFirst()
         }
-        let joined = words.prefix(3).joined(separator: " ")
+        words = Array(words.prefix(3))
+        // Cut short, a label must not hang on a word that wants another: "Add bananas", not "Add bananas to".
+        let wantsMore: Set<String> = ["to", "the", "a", "an", "in", "on", "of", "for", "and", "or", "with", "into", "at", "from", "by", "as", "my"]
+        while words.count > 1, let last = words.last?.lowercased(), wantsMore.contains(last) { words.removeLast() }
+        let joined = words.joined(separator: " ")
         return sanitize(joined, maxWords: 3, maxChars: 26) ?? "Working"
     }
 

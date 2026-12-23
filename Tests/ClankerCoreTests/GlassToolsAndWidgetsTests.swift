@@ -289,6 +289,8 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         XCTAssertEqual(summary, "Checking ChatGPT")
         XCTAssertEqual(capturedModel.get(), "gpt-6-luna")
         XCTAssertEqual(PillSummarizer.localTaskLabel(for: "hey um can you open safari please"), "Open safari please")
+        XCTAssertEqual(PillSummarizer.localTaskLabel(for: "Clanker, add bananas to the list"), "Add bananas")
+        XCTAssertEqual(PillSummarizer.localTaskLabel(for: "Turn this into a numbered list"), "Turn this")
         XCTAssertEqual(PillSummarizer.sanitize("Status: finding_cheap_flights_now!", maxWords: 3, maxChars: 26), "Finding cheap flights")
     }
 

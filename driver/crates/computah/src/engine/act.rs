@@ -1,6 +1,6 @@
 //! `ComputerEngine::act`: snapshot-pinned validation, write-ahead marker, fenced dispatch, receipt.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::driver::ActionContext;
 use crate::lease::LeaseManager;
@@ -10,6 +10,21 @@ use crate::receipt::{ActionEffect, ActionReceipt, RefusalCode};
 
 use super::ComputerEngine;
 use super::validate::{elapsed_ms, refuse, validate_action_targets};
+
+/// Apps switch secure input on for under a second without a password field in sight (TextEdit does, for 0.8 s).
+const SECURE_INPUT_WAIT: Duration = Duration::from_millis(1_200);
+
+/// `(screen_locked, secure_input_active)` once a short spell of secure input has passed. Nothing is ever sent during one.
+fn settled_security(patience: Duration, read: impl Fn() -> (bool, bool)) -> (bool, bool) {
+    let deadline = Instant::now() + patience;
+    loop {
+        let (locked, secure) = read();
+        if locked || !secure || Instant::now() >= deadline {
+            return (locked, secure);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
 
 impl ComputerEngine {
     pub fn act(&self, req: &ActRequest) -> ActionReceipt {
@@ -62,7 +77,8 @@ impl ComputerEngine {
         if let Some(reason) = blocked_app_info_reason(&lease.app) {
             return fail(RefusalCode::BlockedApp, format!("application {} is blocked: {reason}", lease.app.app_id));
         }
-        let (screen_locked, secure_input_active) = self.inner.driver.session_security();
+        let (screen_locked, secure_input_active) =
+            settled_security(SECURE_INPUT_WAIT, || self.inner.driver.session_security());
         if screen_locked {
             return fail(RefusalCode::ScreenLocked, "screen is locked".to_string());
         }
@@ -218,5 +234,23 @@ impl ComputerEngine {
             elapsed_ms: elapsed_ms(started),
             fresh_observe: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Duration, settled_security};
+    use std::cell::Cell;
+
+    #[test]
+    fn a_short_spell_of_secure_input_is_waited_out_and_a_lasting_one_still_refuses() {
+        let reads = Cell::new(0);
+        let brief = || {
+            reads.set(reads.get() + 1);
+            (false, reads.get() < 4)
+        };
+        assert_eq!(settled_security(Duration::from_secs(5), brief), (false, false));
+        assert_eq!(settled_security(Duration::from_millis(50), || (false, true)), (false, true));
+        assert_eq!(settled_security(Duration::from_secs(5), || (true, true)), (true, true), "a locked screen is not waited for");
     }
 }
