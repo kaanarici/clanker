@@ -45,7 +45,7 @@ FAULTS = [
     ("Send pressed on another desktop", CORE + "LiveCompanionController+Actions.swift", "                throw Self.needsReview(el.label)\n", "", "LiveBehaviorTests/testSendOnAnother"),
     ("a script line vanishes", CORE + "ToolCallStream.swift", "                call.stopped = true\n", "                continue\n", "LiveBehaviorTests/testALineThatIsNoAction"),
     ("a line waits for the whole reply", CORE + "ToolCallStream.swift", "if b.finished || !all && !later.isEmpty { return later }", "if b.finished { return later }", "LiveBehaviorTests/testTheSecondLine"),
-    ("refused words are dropped", CORE + "OpenAIResponsesWebSocketAdapter+ServerEvents.swift", "                Task { await self.sayAgain(words) }\n", "", "LiveBehaviorTests/testWordsARunning"),
+    ("refused words are dropped", CORE + "OpenAIResponsesWebSocketAdapter+ServerEvents.swift", "                sayAgain(words)\n", "", "LiveBehaviorTests/testWordsARunning"),
     ("a busy model ends the task", CORE + "LiveCompanionController+Recovery.swift", "resumeTaskText != nil, outages < 2 {", "resumeTaskText != nil, outages < 0 {", "LiveBehaviorTests/testABusyModel"),
     ("a helper types where the person does", CORE + "LiveCompanionController+Actions.swift", ": windows.first { $0.windowID == window?.windowID }", ": focusedWindow(in: windows)", "LiveBehaviorTests/testAHelperSees"),
     ("silence is paid for", CORE + "TranscriptionAndDeixis.swift", "            if quietMS >= quietAfterMS {\n", "            if quietMS < 0 {\n", "LiveBehaviorTests/testEverythingThatCosts"),

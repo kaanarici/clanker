@@ -153,7 +153,7 @@ extension OpenAIResponsesWebSocketAdapter {
                 }
                 finishBatch(responseID: respID)
                 if finished, let more = lock.withLock({ queuedTurnLocked() }) {
-                    Task { await self.sendQueued(more) }
+                    Task { await self.sendTurn(more) }
                 } else if finished {
                     LiveCompanionController.log("turn ended: no more actions")
                     onTaskFinished?()
@@ -190,7 +190,7 @@ extension OpenAIResponsesWebSocketAdapter {
             LiveCompanionController.log("model steer failed: \(info.code)")
             // The server hands the words back and won't use them. Words it calls unusable would only fail again.
             if info.code != "invalid_input", let words = (obj["steer"] as? [String: Any])?["input"] as? [[String: Any]], !words.isEmpty {
-                Task { await self.sayAgain(words) }
+                sayAgain(words)
             }
 
         case "error":

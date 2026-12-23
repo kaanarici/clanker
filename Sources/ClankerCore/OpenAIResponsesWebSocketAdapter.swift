@@ -663,17 +663,18 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     }
 
     func steer(_ responseID: String, input: [[String: Any]]) async {
-        do { try await sendJSON(Self.buildSteerPayload(previousResponseID: responseID, input: input)) } catch { await sayAgain(input) }
+        do { try await sendJSON(Self.buildSteerPayload(previousResponseID: responseID, input: input)) } catch { sayAgain(input) }
     }
 
-    /// Words the running reply couldn't take in go with the next turn, or start one if nothing is running.
-    func sayAgain(_ input: [[String: Any]]) async {
+    /// Words the running reply couldn't take in go with the next turn, or start one if nothing is running. Queued at once:
+    /// the reply may end with the very next event.
+    func sayAgain(_ input: [[String: Any]]) {
         let payload: [String: Any]? = lock.withLock {
             guard !stoppedByUser else { return nil }
             queuedUserItems += input
             return activeResponseID == nil && batches.isEmpty && !awaitingResponse ? queuedTurnLocked() : nil
         }
-        if let payload { await sendTurn(payload) }
+        if let payload { Task { await sendTurn(payload) } }
     }
 
     /// The words still waiting, as a turn of their own.
@@ -685,8 +686,6 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         return buildTurnPayload(input: queuedUserItems, previousResponseID: previousResponseID)
     }
 
-    func sendQueued(_ payload: [String: Any]) async { await sendTurn(payload) }
-
     private func sendOutputs(_ payload: [String: Any]) async {
         guard await sendTurn(payload) else { return }
         onOutputsSent?()
@@ -695,7 +694,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     /// Sends a turn that asks for a reply. If it can't go out, it's kept for `resendUnsent()` and the
     /// adapter stops waiting for a reply that will never come.
     @discardableResult
-    private func sendTurn(_ payload: [String: Any]) async -> Bool {
+    func sendTurn(_ payload: [String: Any]) async -> Bool {
         lock.withLock { turnSentNS = LiveClock.monotonicNanoseconds() }
         do {
             try await sendJSON(payload)
