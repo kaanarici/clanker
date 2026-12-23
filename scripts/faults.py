@@ -54,6 +54,7 @@ FAULTS = [
     ("Esc dead until relaunch", UI + "PhysicalInputMonitor.swift", "        permissionWatch = controller.$permissions.sink { [weak self] _ in MainActor.assumeIsolated { self?.watchOtherApps() } }\n", "", "ComposerKeyboardTests/testEscWorks"),
     ("Return sends unasked", CORE + "LiveCompanionController+Actions.swift", "LiveSessionCoordinator.returnSends(from: field.name), ", "false, ", "LiveBehaviorTests/testReturnThatWouldSend"),
     ("a failed ending looks like success", CORE + "LiveCompanionController+Turns.swift", "        if let lastProblem { showBriefly(", "        if false, let lastProblem { showBriefly(", "LiveBehaviorTests/testATaskThatEnds"),
+    ("dead spot under a see-through window", CORE + "LiveCompanionController+Observation.swift", "[document.pid, UInt32(ProcessInfo.processInfo.processIdentifier)].contains(systemFocusedPID?())", "document.pid == systemFocusedPID?()", "FloatingInputTests"),
     ("approval card leaves early", CORE + "LiveCompanionController.swift", "defaultConfirmDurationMS: Int = 30_000", "defaultConfirmDurationMS: Int = 5_000", "ReviewReadingTimeTests/testACard"),
     ("quit ignores an open review", CORE + "NamedAppQuit.swift", "              coordinator.allowsNamedAppQuit,\n", "", "NamedAppQuitTests"),
     ("takeover keeps the lease", CORE + "LiveCompanionController+Turns.swift", "for id in leaseIDs {", "for id in leaseIDs where reason == .stopButton {", "LiveBehaviorTests/testStopAndTakeover"),

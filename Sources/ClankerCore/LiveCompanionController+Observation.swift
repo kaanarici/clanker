@@ -140,7 +140,8 @@ extension LiveCompanionController {
         guard let frame = hit.frame, frame.contains(point),
               let document = windows.first(where: { $0.layer == 0 && actionable($0) && $0.bounds.cgRect.contains(point) }),
               document.pid == hit.pid, document.bounds.cgRect == frame,
-              document.pid == systemFocusedPID?() || (document.pid == keyboardTarget?.pid && document.windowID == keyboardTarget?.windowID),
+              // Right after a request is typed the keyboard is in our own pill, which says nothing about the windows below.
+              [document.pid, UInt32(ProcessInfo.processInfo.processIdentifier)].contains(systemFocusedPID?()) || (document.pid == keyboardTarget?.pid && document.windowID == keyboardTarget?.windowID),
               !windows.contains(where: { $0.windowID != document.windowID && $0.pid == hit.pid && $0.layer == 0 &&
                                           actionable($0) && $0.bounds.cgRect == frame })
         else { return nil }
