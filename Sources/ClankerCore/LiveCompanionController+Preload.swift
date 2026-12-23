@@ -31,17 +31,14 @@ extension LiveCompanionController {
             finishNativeSpokenTurn()
         } else {
             let active = transcriber
+            wordsComing = true
             audioLine.add { await active.commitTurn(endedAtMonotonicNS: endNS) }
             if active.backend == .gptLiveTranscribe, !isSessionRunning { awaitAnswer() }
-            // If speech held a prior partial/continuation and the new tail produced no extra words, flush cleanly.
+            // The rest of a held sentence comes with its words, or with none. This is only for when nothing comes at all.
             if pendingVoiceContinuation != nil {
                 continuationFlushTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(nanoseconds: 450_000_000)
-                    guard let self, !Task.isCancelled, !self.isUserSpeaking, !self.audioPipeline.meter.isSpeaking,
-                          let pending = self.pendingVoiceContinuation else { return }
-                    self.pendingVoiceContinuation = nil
-                    self.lastVoiceSubmit = (text: pending.text, submittedAtNS: LiveClock.monotonicNanoseconds(), crop: pending.crop, hasVisibleAction: false)
-                    self.submitOrSteerPrompt(pending.text, deicticCrop: pending.crop, preserveVoiceContinuationState: true)
+                    try? await Task.sleep(for: .seconds(3))
+                    if !Task.isCancelled { self?.submitHeldSpeech() }
                 }
             }
         }
@@ -143,6 +140,8 @@ extension LiveCompanionController {
             stoppedByUser = false
             haltState = .active
             lastProblem = nil
+            // Its words were only heard by the model, so there is nothing to resume from later.
+            taskText = nil
             isSessionRunning = true
             taskLabel = "Working on it"
             if preloadTask == nil { shownDisplayID = nil }

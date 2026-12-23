@@ -924,7 +924,6 @@ public struct CompanionPreferences: Equatable, Codable, Sendable {
     public var rasterSmoothing: CGFloat = 0.42
     public var rasterSpeedMultiplier: CGFloat = 1.0
     public var voiceCuesEnabled: Bool = true
-    public var audioWindowSeconds: Double = 8.0
     /// The command-line override lasts one launch. Only the user's setting persists.
     public var readOnlyGuidanceOnly: Bool = false
     public internal(set) var sharedApplicationID: String?
@@ -973,7 +972,7 @@ public struct CompanionPreferences: Equatable, Codable, Sendable {
         case model, transcriptionBackend, voiceBackendMigrationVersion
         case cursorSpeed, cursorTreatment, showLatencyHUD, reduceMotionOverride
         case pointerQuietPeriodMS, keyboardQuietPeriodMS, clickQuietPeriodMS
-        case rasterSmoothing, rasterSpeedMultiplier, voiceCuesEnabled, audioWindowSeconds
+        case rasterSmoothing, rasterSpeedMultiplier, voiceCuesEnabled
         case readOnlyGuidanceOnly, sharedApplicationID, sharingBundleID
         case preferredExcludedApplicationIDs, excludedApplicationIDs
         case speakReplies, speechLocaleIdentifier, guideOnlyEnabled
@@ -1000,7 +999,6 @@ public struct CompanionPreferences: Equatable, Codable, Sendable {
         rasterSmoothing = try c.decodeIfPresent(CGFloat.self, forKey: .rasterSmoothing) ?? d.rasterSmoothing
         rasterSpeedMultiplier = try c.decodeIfPresent(CGFloat.self, forKey: .rasterSpeedMultiplier) ?? d.rasterSpeedMultiplier
         voiceCuesEnabled = try c.decodeIfPresent(Bool.self, forKey: .voiceCuesEnabled) ?? d.voiceCuesEnabled
-        audioWindowSeconds = try c.decodeIfPresent(Double.self, forKey: .audioWindowSeconds) ?? d.audioWindowSeconds
         readOnlyGuidanceOnly = try c.decodeIfPresent(Bool.self, forKey: .readOnlyGuidanceOnly) ?? d.readOnlyGuidanceOnly
         sharedApplicationID = try c.decodeIfPresent(String.self, forKey: .sharedApplicationID)
         sharingBundleID = try c.decodeIfPresent(String.self, forKey: .sharingBundleID) ?? ""

@@ -247,8 +247,6 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
                 captureMonotonicNS: seq * 20_000_000,
                 sampleRate: 24_000,
                 pcm16Data: Data(repeating: UInt8(seq), count: 960),
-                rmsLevel: 0,
-                spectrum8Bands: Array(repeating: 0, count: 8),
                 isSpeech: false
             )
             await client.appendAudioChunk(chunk, speechOnset: false)
@@ -258,8 +256,6 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
             captureMonotonicNS: 121 * 20_000_000,
             sampleRate: 24_000,
             pcm16Data: Data(repeating: 200, count: 960),
-            rmsLevel: 0.2,
-            spectrum8Bands: Array(repeating: 0.2, count: 8),
             isSpeech: true
         )
         await client.appendAudioChunk(speechChunk, speechOnset: true)

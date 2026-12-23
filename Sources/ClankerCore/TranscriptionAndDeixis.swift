@@ -477,7 +477,6 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
     // Active utterance timing state
     private var activeSpeechOnsetNS: UInt64 = 0
     private var activeSpeechEndNS: UInt64 = 0
-    private var activeItemID: String?
     private var accumulatedTextByItem: [String: String] = [:]
     private var timedWordsByItem: [String: [TimedWord]] = [:]
     private var pendingWordFragmentByItem: [String: (text: String, startNS: UInt64)] = [:]
@@ -574,7 +573,8 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
         if let key = runtimeAPIKey, !key.isEmpty {
             headers["Authorization"] = "Bearer \(key)"
         }
-        lock.withLock { wanted = true }
+        // Audio waits its turn behind this, so what is left here belongs to an earlier session.
+        lock.withLock { wanted = true; turns.removeAll(); pendingCommittedItemQueue.removeAll() }
         try await open(url, headers)
         let reader = Task { [weak self] in
             while !Task.isCancelled {
@@ -611,16 +611,13 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
             do {
                 try await transport.connect(url: url, headers: headers)
                 try await send(buildSessionUpdatePayload())
-                let again = lock.withLock { () -> [(audio: [Data], window: (onsetNS: UInt64, endNS: UInt64)?)] in
+                lock.withLock {
                     pendingCommittedItemQueue = turns.compactMap(\.window)
                     itemWindows.removeAll(); accumulatedTextByItem.removeAll(); timedWordsByItem.removeAll(); pendingWordFragmentByItem.removeAll()
-                    return turns
                 }
-                for turn in again {
-                    for audio in turn.audio { try await send(buildAudioAppendPayload(pcm16Data: audio)) }
-                    if turn.window != nil { try await send(buildAudioCommitPayload()) }
-                }
-                lock.withLock { isConnected = true }
+                // Someone may go on talking meanwhile: it is connected only once nothing is left to say again.
+                var turn = 0, piece = 0
+                while let next = lock.withLock({ nextUnsaidLocked(&turn, &piece) }) { try await send(next) }
                 LiveCompanionController.log("voice: reconnected after \(attempt + 1)")
                 return true
             } catch { continue }
@@ -629,11 +626,20 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
         return false
     }
 
-    /// Send audio only around speech: a short pre-roll from just before the voice starts, then the
-    /// utterance until it is committed. Silence in between never leaves the Mac.
-    /// Off: in the voice probe it made speech end → final transcript slower (median 1046 ms vs 977 ms,
-    /// worse tail) with the same accuracy.
-    public var sendsOnlySpeech = false
+    private func nextUnsaidLocked(_ turn: inout Int, _ piece: inout Int) -> [String: Any]? {
+        if turn < turns.count, piece < turns[turn].audio.count {
+            piece += 1
+            return buildAudioAppendPayload(pcm16Data: turns[turn].audio[piece - 1])
+        }
+        if turn < turns.count, turns[turn].window != nil {
+            (turn, piece) = (turn + 1, 0)
+            return buildAudioCommitPayload()
+        }
+        isConnected = true
+        return nil
+    }
+
+    /// Audio kept from just before someone starts to speak, so the first sound of a sentence is never missing.
     public var prerollMS: Double = 1_000
     /// Maximum idle non-speech audio kept in the server's input buffer before clearing stale silence.
     public var maxIdleBufferMS: Double = 2_000
@@ -657,26 +663,10 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
     }
 
     public func appendAudioChunk(_ chunk: AudioChunk, speechOnset: Bool) async {
-        let (shouldClear, toSend): (Bool, [AudioChunk]) = lock.withLock {
+        let (connected, shouldClear, toSend): (Bool, Bool, [AudioChunk]) = lock.withLock {
             if speechOnset || activeSpeechOnsetNS == 0 {
                 activeSpeechOnsetNS = chunk.captureMonotonicNS
             }
-            if sendsOnlySpeech {
-                guard !inUtterance else {
-                    appendedAudioBytes += chunk.pcm16Data.count
-                    return (false, [chunk])
-                }
-                if speechOnset {
-                    inUtterance = true
-                    let batch = preroll + [chunk]
-                    preroll.removeAll()
-                    appendedAudioBytes += batch.reduce(0) { $0 + $1.pcm16Data.count }
-                    return (false, batch)
-                }
-                appendPrerollLocked(chunk)
-                return (false, [])
-            }
-
             // Continuous streaming mode: bound idle silence in the server buffer so long pauses
             // never bloat post-VAD decode time or trigger empty hallucinations.
             if speechOnset {
@@ -686,7 +676,7 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
                 turns.append((preroll.map(\.pcm16Data) + [chunk.pcm16Data], nil))
                 preroll.removeAll()
                 appendedAudioBytes += chunk.pcm16Data.count
-                return (false, [chunk])
+                return (isConnected, false, [chunk])
             }
             if inUtterance || chunk.isSpeech {
                 bufferedIdleMS = 0
@@ -694,7 +684,7 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
                     turns[turns.count - 1].audio.append(chunk.pcm16Data)
                 }
                 appendedAudioBytes += chunk.pcm16Data.count
-                return (false, [chunk])
+                return (isConnected, false, [chunk])
             }
 
             let durMS = Self.chunkDurationMS(chunk)
@@ -704,14 +694,14 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
                 appendPrerollLocked(chunk)
                 bufferedIdleMS = batch.reduce(0.0) { $0 + Self.chunkDurationMS($1) }
                 appendedAudioBytes = batch.reduce(0) { $0 + $1.pcm16Data.count }
-                return (true, batch)
+                return (isConnected, true, batch)
             }
             appendPrerollLocked(chunk)
             bufferedIdleMS += durMS
             appendedAudioBytes += chunk.pcm16Data.count
-            return (false, [chunk])
+            return (isConnected, false, [chunk])
         }
-        guard lock.withLock({ isConnected }) else { return }
+        guard connected else { return }
         if shouldClear,
            let clearData = try? JSONSerialization.data(withJSONObject: buildAudioClearPayload()),
            let clearStr = String(data: clearData, encoding: .utf8) {
@@ -740,9 +730,9 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
             pendingCommittedItemQueue.append((onsetNS: onset, endNS: activeSpeechEndNS))
             if !turns.isEmpty, turns[turns.count - 1].window == nil { turns[turns.count - 1].window = (onset, activeSpeechEndNS) }
             activeSpeechOnsetNS = 0
-            return true
+            return isConnected
         }
-        guard shouldCommit, lock.withLock({ isConnected }) else { return }
+        guard shouldCommit else { return }
         if let data = try? JSONSerialization.data(withJSONObject: buildAudioCommitPayload()),
            let str = String(data: data, encoding: .utf8) {
             try? await transport.send(text: str)
@@ -781,7 +771,6 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
         case "input_audio_buffer.committed":
             if let itemID = obj["item_id"] as? String {
                 lock.withLock {
-                    activeItemID = itemID
                     if !pendingCommittedItemQueue.isEmpty {
                         itemWindows[itemID] = pendingCommittedItemQueue.removeFirst()
                     } else if activeSpeechOnsetNS > 0 {

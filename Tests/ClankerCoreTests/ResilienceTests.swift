@@ -184,7 +184,7 @@ final class ResilienceTests: XCTestCase {
                     XCTAssertNil(ctrl.agentWorkPID, "Stop must drop the old work window")
                     let turns = modelTurnCount(socket)
                     ctrl.handleFinalTranscript(.init(itemID: "new", text: prompts[1], words: [], isFinal: true,
-                                                     speechOnsetNS: 0, completedNS: LiveClock.monotonicNanoseconds()))
+                                                     speechOnsetNS: LiveClock.monotonicNanoseconds(), completedNS: LiveClock.monotonicNanoseconds()))
                     try await wait("new voice turn") { modelTurnCount(socket) > turns }
                     XCTAssertEqual(ctrl.taskText, prompts[1])
                     if fault == .stop {

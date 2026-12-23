@@ -1323,8 +1323,6 @@ public struct AudioChunk: Sendable {
     public let captureMonotonicNS: UInt64
     public let sampleRate: Double
     public let pcm16Data: Data
-    public let rmsLevel: Float
-    public let spectrum8Bands: [Float]
     public let isSpeech: Bool
 }
 
@@ -1530,6 +1528,20 @@ public final class VoiceActivityMeter: @unchecked Sendable {
         }
         let f0 = bestLag > 0 ? Float(decRate / Double(bestLag)) : 0
         return (max(0, min(1, bestR)), f0)
+    }
+
+    /// Quiet since the last sound of an utterance that hasn't ended yet.
+    var pauseMS: Double { lock.withLock { isSpeaking ? silentMS : .infinity } }
+
+    /// The microphone closed: nobody is mid-sentence any more.
+    func stopSpeaking() {
+        lock.withLock {
+            isSpeaking = false
+            silentMS = 0
+            consecutiveSpeechMS = 0
+            onsetVoicedMS = 0
+            resetUtteranceProsodyLocked()
+        }
     }
 
     private func resetUtteranceProsodyLocked() {
@@ -1757,40 +1769,6 @@ public final class VoiceActivityMeter: @unchecked Sendable {
     }
 }
 
-/// Bounded ordered audio ring buffer completely decoupled from screen video capture.
-public final class BoundedAudioQueue: @unchecked Sendable {
-    private let lock = NSLock()
-    private var chunks: [AudioChunk] = []
-    private let maxChunks: Int
-    public private(set) var droppedChunks: UInt64 = 0
-
-    public init(maxChunks: Int = 400) { // 400 * 20ms = 8.0 seconds window
-        self.maxChunks = max(16, maxChunks)
-    }
-
-    public func enqueue(_ chunk: AudioChunk) {
-        lock.lock()
-        if chunks.count >= maxChunks {
-            chunks.removeFirst()
-            droppedChunks += 1
-        }
-        chunks.append(chunk)
-        lock.unlock()
-    }
-
-    public func count() -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return chunks.count
-    }
-
-    public func clear() {
-        lock.lock()
-        chunks.removeAll()
-        lock.unlock()
-    }
-}
-
 /// Original synthesized UI voice chimes (zero external copyrighted audio assets).
 public final class VoiceCueSynthesizer: @unchecked Sendable {
     private var engine: AVAudioEngine?
@@ -1842,63 +1820,72 @@ public final class VoiceCueSynthesizer: @unchecked Sendable {
 
 /// Independent microphone capture & voice state pipeline.
 public final class AudioVoicePipeline: @unchecked Sendable {
-    public let queue: BoundedAudioQueue
     public let meter = VoiceActivityMeter()
     private let cueSynth = VoiceCueSynthesizer()
     private let lock = NSLock()
 
     public private(set) var voiceState: VoiceState = .off
-    public private(set) var currentLevel: Float = 0
-    public private(set) var currentBands: [Float] = Array(repeating: 0, count: 8)
-    private var engine: AVAudioEngine?
+    private var source: AudioSource?
+    /// Tests bring their own microphone.
+    var makeSource: () -> AudioSource = { Microphone() }
+    var mayListen: () -> Bool = { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
+    /// How long a new device gets to settle, try by try.
+    var restartDelays = [0.1, 0.4, 1, 2]
+    /// The microphone went away and none took its place.
+    public var onLost: (@Sendable () -> Void)?
     private var sequence: UInt64 = 0
 
     public var onAudioChunk: (@Sendable (AudioChunk, Bool) -> Void)?
     public var onSpeechEnd: (@Sendable (UInt64) -> Void)?
     public var onMeterUpdate: (@Sendable (Float, [Float], Bool) -> Void)?
 
-    public init(audioWindowSeconds: Double = 8.0) {
-        self.queue = BoundedAudioQueue(maxChunks: max(32, Int(audioWindowSeconds / 0.02)))
-    }
+    public init() {}
 
     public func startMicrophone(playCue: Bool = true) throws {
-        let auth = AVCaptureDevice.authorizationStatus(for: .audio)
-        guard auth == .authorized else {
+        guard mayListen() else {
             lock.withLock { voiceState = .unavailable }
             return
         }
-
-        let audioEngine = AVAudioEngine()
-        let inputNode = audioEngine.inputNode
-        let hwFormat = inputNode.outputFormat(forBus: 0)
-        guard hwFormat.sampleRate > 0 else {
-            lock.withLock { voiceState = .unavailable }
-            return
-        }
-
         lock.withLock { voiceState = .starting }
-        let bufferSize = AVAudioFrameCount(hwFormat.sampleRate * 0.02) // ~20ms packets
-        // Transcription expects 24 kHz mono; the microphone usually runs at 48 kHz.
-        guard let converter = AVAudioConverter(from: hwFormat, to: Self.speechFormat) else {
-            lock.withLock { voiceState = .unavailable }
-            return
-        }
-
-        inputNode.installTap(onBus: 0, bufferSize: bufferSize, format: hwFormat) { [weak self] buffer, _ in
-            guard let self else { return }
-            let samples = Self.convert(buffer, with: converter)
-            // macOS delivers taps in 100 ms or longer buffers; 20 ms slices keep the end-of-speech timer fine-grained.
+        let mic = makeSource()
+        mic.onSamples = { [weak self] samples in
+            // macOS delivers 100 ms or longer buffers; 20 ms slices keep the end-of-speech timer fine-grained.
             for start in stride(from: 0, to: samples.count, by: 480) {
-                self.ingestFloatSamples(Array(samples[start..<min(samples.count, start + 480)]), sampleRate: Self.speechFormat.sampleRate)
+                self?.ingestFloatSamples(Array(samples[start..<min(samples.count, start + 480)]), sampleRate: Self.speechFormat.sampleRate)
             }
         }
-
-        try audioEngine.start()
+        mic.onConfigurationChange = { [weak self, weak mic] in mic.map { self?.restart($0, attempt: 0) } }
+        do { try mic.start() } catch {
+            lock.withLock { voiceState = .unavailable }
+            throw error
+        }
         lock.withLock {
-            self.engine = audioEngine
-            self.voiceState = .listening
+            source = mic
+            voiceState = .listening
         }
         if playCue { cueSynth.playCue(isStart: true) }
+    }
+
+    private static let restarts = DispatchQueue(label: "clanker.microphone")
+
+    /// A headset came or went. The system has stopped the engine by then and says nothing more, so it is opened again
+    /// on what is there now. Never from inside the notification: tearing the engine down there deadlocks.
+    private func restart(_ mic: AudioSource, attempt: Int) {
+        guard attempt < restartDelays.count else {
+            LiveCompanionController.log("voice: microphone lost")
+            onLost?()
+            return
+        }
+        nonisolated(unsafe) let mic = mic
+        Self.restarts.asyncAfter(deadline: .now() + restartDelays[attempt]) { [weak self] in
+            guard let self, self.lock.withLock({ self.source === mic }) else { return }
+            do {
+                try mic.start()
+                LiveCompanionController.log("voice: microphone changed")
+                // Turned off while it was opening.
+                if self.lock.withLock({ self.source !== mic }) { mic.stop() }
+            } catch { self.restart(mic, attempt: attempt + 1) }
+        }
     }
 
     /// Muted, the microphone keeps running but only silence goes out, so nothing can interrupt the model.
@@ -1913,17 +1900,13 @@ public final class AudioVoicePipeline: @unchecked Sendable {
     }
 
     public func stopMicrophone(playCue: Bool = true) {
-        let activeEngine = lock.withLock { () -> AVAudioEngine? in
-            let e = engine
-            engine = nil
+        let active = lock.withLock { () -> AudioSource? in
+            defer { source = nil }
             voiceState = .off
-            currentLevel = 0
-            currentBands = Array(repeating: 0, count: 8)
-            return e
+            return source
         }
-        if let activeEngine {
-            activeEngine.inputNode.removeTap(onBus: 0)
-            activeEngine.stop()
+        if let active {
+            active.stop()
             if playCue { cueSynth.playCue(isStart: false) }
         }
     }
@@ -1964,8 +1947,6 @@ public final class AudioVoicePipeline: @unchecked Sendable {
 
         let seq = lock.withLock { () -> UInt64 in
             sequence += 1
-            currentLevel = analysis.smoothed
-            currentBands = analysis.bands
             return sequence
         }
 
@@ -1974,11 +1955,8 @@ public final class AudioVoicePipeline: @unchecked Sendable {
             captureMonotonicNS: LiveClock.monotonicNanoseconds(),
             sampleRate: sampleRate,
             pcm16Data: pcm16,
-            rmsLevel: analysis.rms,
-            spectrum8Bands: analysis.bands,
             isSpeech: analysis.isSpeech
         )
-        queue.enqueue(chunk)
         onMeterUpdate?(analysis.smoothed, analysis.bands, analysis.isSpeech)
         onAudioChunk?(chunk, analysis.speechOnset)
         if analysis.speechEnd {

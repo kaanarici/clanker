@@ -22,7 +22,7 @@ final class MockWakeBackend: WakeWordSpeechBackend {
     func cancel() { cancels += 1 }
 }
 
-final class MockWakeSource: WakeWordAudioSource {
+final class MockWakeSource: AudioSource {
     let sampleRate: Double = 24_000
     var onSamples: (([Float]) -> Void)?
     var onConfigurationChange: (() -> Void)?

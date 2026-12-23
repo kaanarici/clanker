@@ -395,7 +395,7 @@ final class ClankerTests: XCTestCase {
         XCTAssertEqual(stats.consumed, 1)
 
         // Independent audio stream + speech detection
-        let audio = AudioVoicePipeline(audioWindowSeconds: 2.0)
+        let audio = AudioVoicePipeline()
         let quiet = [Float](repeating: 0.001, count: 480)
         var speech = [Float](repeating: 0, count: 480)
         for i in 0..<480 {
@@ -410,7 +410,6 @@ final class ClankerTests: XCTestCase {
         // Sustained speech (>= 140 ms) reliably triggers speech onset.
         for _ in 0..<8 { _ = audio.ingestFloatSamples(speech) }
         XCTAssertTrue(audio.meter.isSpeaking)
-        XCTAssertEqual(audio.queue.count(), 14)
     }
 
     func testModelAdaptersEnforceNetworkOptInAndBuildTerraFastAndSolPayloads() throws {
@@ -843,8 +842,7 @@ final class ClankerTests: XCTestCase {
         XCTAssertTrue(reading)
         func speak(_ n: UInt8, onset: Bool) {
             adapter.streamAudio(AudioChunk(sequence: UInt64(n), captureMonotonicNS: UInt64(n),
-                                           sampleRate: 24_000, pcm16Data: Data([n, 0]), rmsLevel: 0,
-                                           spectrum8Bands: [], isSpeech: true), speechOnset: onset)
+                                           sampleRate: 24_000, pcm16Data: Data([n, 0]), isSpeech: true), speechOnset: onset)
         }
         func commit(_ rev: UInt64) async {
             await adapter.submitAudioTurn(observation: makeObservation(frameID: rev), steeringRevision: rev,
@@ -1099,8 +1097,6 @@ final class ClankerTests: XCTestCase {
             captureMonotonicNS: onsetNS,
             sampleRate: 24_000,
             pcm16Data: Data([0, 1, 2, 3]),
-            rmsLevel: 0.2,
-            spectrum8Bands: Array(repeating: 0.1, count: 8),
             isSpeech: true
         )
         await client.appendAudioChunk(chunk, speechOnset: true)

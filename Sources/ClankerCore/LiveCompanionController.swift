@@ -99,6 +99,13 @@ public final class LiveCompanionController: ObservableObject {
     public var spokenText: String { spoken.text }
     public var spokenRewrites: Int { spoken.rewrites }
     var speechRewrite: Task<Void, Never>? { didSet { oldValue?.cancel() } }
+    /// Speech that began before this was taken back, by Esc or by muting in the middle of it.
+    var speechWithdrawnNS: UInt64 = 0
+    /// A finished sentence whose words haven't come back yet.
+    var wordsComing = false
+    /// Closes the transcriber once the last sentence is in.
+    var closingEar: Task<Void, Never>?
+    var earStopped: Task<Void, Never>?
     /// Words the small model is reading as an answer to a card.
     var wordsForCard: (cardID: String, said: TranscriptUtterance)?
     var cardReading: Task<Void, Never>? { didSet { oldValue?.cancel() } }
@@ -447,7 +454,7 @@ public final class LiveCompanionController: ObservableObject {
         self.coordinator = LiveSessionCoordinator(preferences: preferences)
         self.overlayEngine = OverlayStageEngine()
         self.capturePipeline = ScreenCapturePipeline(sharedApplicationID: preferences.sharedApplicationID, excludedApplicationIDs: preferences.excludedApplicationIDs)
-        self.audioPipeline = AudioVoicePipeline(audioWindowSeconds: preferences.audioWindowSeconds)
+        self.audioPipeline = AudioVoicePipeline()
         self.fixtureDriver = FixtureComputahDriver()
         self.cursorLog = CursorTrajectoryLog()
         self.deicticResolver = DeicticPointerResolver()
