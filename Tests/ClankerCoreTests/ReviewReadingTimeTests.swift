@@ -3,9 +3,9 @@ import XCTest
 
 @MainActor
 final class ReviewReadingTimeTests: XCTestCase {
-    func testGuardedShortcutAllowsTimeForTheActualList() async throws {
-        var durations: [Double] = []
-        for count in [1, 20, 200] {
+    /// An unanswered card waits 30 seconds, however short its text. A yes just before the end still acts, one after it never does.
+    func testACardWaitsThirtySecondsForItsAnswer() async throws {
+        for (count, waited) in [(1, 29.0), (200, 29.0), (1, 30.1)] {
             let c = LiveCompanionController(deltaIntervalMS: 0)
             defer { c.stopSession() }
             c.isSessionRunning = true
@@ -24,13 +24,14 @@ final class ReviewReadingTimeTests: XCTestCase {
             let id = try XCTUnwrap(c.activeConfirm?.id)
             let prompt = try XCTUnwrap(c.overlayEngine.confirmState(id: id))
             XCTAssertTrue(prompt.text.contains(files))
-            durations.append(prompt.durationSec)
             XCTAssertEqual(c.fixtureDriver.totalActionsDispatched, 0)
+            let expected: ConfirmPromptState.Outcome = waited < 30 ? .approved : .elapsed
+            XCTAssertEqual(c.overlayEngine.resolveConfirm(id: id, approved: true, nowSec: prompt.createdAtSec + waited), expected)
+            let answered = await waitUntil { c.pendingReview == nil }
+            XCTAssertTrue(answered)
+            await c.actionTail?.value
+            XCTAssertEqual(c.fixtureDriver.totalActionsDispatched, waited < 30 ? 1 : 0)
         }
-        XCTAssertEqual(durations[0], 5)
-        XCTAssertGreaterThan(durations[1], 10)
-        XCTAssertGreaterThan(durations[2], durations[1])
-        XCTAssertLessThanOrEqual(durations[2], 30)
     }
 
     func testPagingRenewsOnlyTheWaitingReviewAndNeverPastThreeMinutes() {
