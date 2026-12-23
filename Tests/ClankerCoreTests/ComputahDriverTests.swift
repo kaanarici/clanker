@@ -1167,7 +1167,8 @@ final class ComputahDriverTests: XCTestCase {
         adapter.playReply("r3", [("c_voice_ok", "confirm", ["label": "Post message"])])
         _ = await waitUntil(3) { ctrl.hasWaitingConfirm }
         XCTAssertTrue(ctrl.hasWaitingConfirm)
-        ctrl.handleFinalTranscript(TranscriptUtterance(itemID: "utt-yes", text: "yes", words: [], isFinal: true, speechOnsetNS: 10, completedNS: 20))
+        ctrl.handleFinalTranscript(TranscriptUtterance(itemID: "utt-yes", text: "yes", words: [], isFinal: true,
+                                                       speechOnsetNS: LiveClock.monotonicNanoseconds(), completedNS: LiveClock.monotonicNanoseconds()))
         _ = await waitUntil(3) { ctrl.lastConfirmOutcome == .approved && latestToolOutput(forCallID: "c_voice_ok") != nil }
         XCTAssertEqual(ctrl.lastConfirmOutcome, .approved)
         XCTAssertTrue(try XCTUnwrap(latestToolOutput(forCallID: "c_voice_ok")).contains("\"approved\":true"))

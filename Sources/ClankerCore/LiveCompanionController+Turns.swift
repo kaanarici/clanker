@@ -88,10 +88,12 @@ extension LiveCompanionController {
         continuationFlushTask = nil
         if timeline.speechEndNS != nil, timeline.finalTranscriptNS == nil { timeline.finalTranscriptNS = LiveClock.monotonicNanoseconds() }
         // A spoken yes or no answers a waiting confirmation without steering the task.
-        if pendingVoiceContinuation == nil, handleConfirmVoiceTranscript(trimmed) {
-            liveTranscript = ""
-            return
-        }
+        if pendingVoiceContinuation == nil, answerCard(with: utterance) { return }
+        takeSpokenRequest(utterance)
+    }
+
+    func takeSpokenRequest(_ utterance: TranscriptUtterance) {
+        let trimmed = utterance.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if handleSpokenSteer(trimmed) { return }
         // Onset has already paused this turn. A complete stop still belongs locally.
         if pendingVoiceContinuation != nil, stopCurrentTaskIfRequested(trimmed) { return }
@@ -380,6 +382,8 @@ extension LiveCompanionController {
         stoppedByUser = true
         haltState = state
         gotAnswer()
+        wordsForCard = nil
+        cardReading = nil
         releaseSpeechHold()
         // Disarm the overlay and its Tab listener synchronously, before removing the card.
         if let activeConfirm { overlayEngine.resolveConfirm(id: activeConfirm.id, approved: false) }
