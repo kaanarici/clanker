@@ -43,3 +43,31 @@ jobs:
         with:
           name: logs-${{ matrix.part }}
           path: .build/check/*.log
+
+  # Opens the real app while another one takes the front, and types: the words must land where the person is.
+  launch:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - run: scripts/bundle.sh
+      - name: Permissions and settings, on this throwaway machine only
+        run: |
+          for db in "/Library/Application Support/com.apple.TCC/TCC.db" "$HOME/Library/Application Support/com.apple.TCC/TCC.db"; do
+            for s in Accessibility ScreenCapture Microphone SpeechRecognition; do
+              sudo sqlite3 "$db" "INSERT OR REPLACE INTO access VALUES('kTCCService$s','io.github.kaanarici.computah-live',0,2,4,1,NULL,NULL,NULL,'UNUSED',NULL,0,1700000000,NULL,NULL,'UNUSED',1700000000);"
+            done
+          done
+          defaults write io.github.kaanarici.computah-live ComputahLive.onboardingCompleted -bool true
+          defaults write io.github.kaanarici.computah-live ComputahLive.showInScreenRecordings -bool true
+          defaults write com.apple.CrashReporter DialogType none
+      - run: scripts/launch_check.py build/Clanker.app
+      - run: sleep 5; cp ~/Library/Logs/DiagnosticReports/*lanker* .build/check/ || true
+        if: failure()
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: failure()
+        with:
+          name: logs-launch
+          path: .build/check
+          include-hidden-files: true
