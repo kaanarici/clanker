@@ -9,8 +9,6 @@
 //! Tests that post events to other running apps or call key-focus SPIs are `#[ignore]`d; CI runs them after
 //! the TCC grant. Run them locally with `cargo test --test macos_live -- --ignored --nocapture`.
 
-#![cfg(target_os = "macos")]
-
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -40,7 +38,7 @@ fn bin_path() -> &'static str {
 
 #[test]
 fn live_macos_self_test_disclaim_and_nonzero_cli_exit() -> Result<(), String> {
-    // snake_case wire fields and protocol_version: chaos_soak::compiled_cli_runs_without_the_host… (all OSes).
+    // snake_case wire fields and protocol_version: chaos_soak::compiled_cli_runs_without_the_host….
     let out = Command::new(bin_path())
         .arg("--self-test")
         .output()

@@ -1,5 +1,4 @@
-//! Permanent regression tests for every Opus Audit #2 P0, P1, and P2 defect
-//! (including every repro from `/tmp/lc-repro`).
+//! Regression tests for leases, snapshots, foreground reservations and the watchdog.
 
 mod common;
 
@@ -10,14 +9,11 @@ use std::thread;
 use std::time::Duration;
 
 use computah::format_node_line;
-use computah::platform::planner::{
-    LinuxDispatchPlan, LinuxEnvSnapshot, LinuxSurfaceIdentity, WindowsDispatchPlan, WindowsTargetMeta,
-    classify_linux_backend, plan_linux_action, plan_windows_action, should_yield_to_human,
-};
+use computah::platform::planner::should_yield_to_human;
 use computah::policy::{blocked_app_info_reason, blocked_app_reason};
 use computah::{
     ActRequest, ActionContext, ActionEffect, ActionKind, ActionTarget, AppInfo, AsyncEvent, AxFlags, AxNode, AxTree,
-    CapturedImage, ComputerEngine, DeliveryMode, DriverError, ElementTarget, ForegroundRequest, MouseButton,
+    CapturedImage, ComputerEngine, DeliveryMode, DriverError, ForegroundRequest,
     NdjsonServer, ObserveRequest, PreviewRequest, Rect, RefusalCode, ServerMessage, StartRequest, StopRequest,
     SurfaceDriver, TreeOutputMode, WindowOperation, WindowsRequest,
 };
@@ -302,13 +298,13 @@ fn regression_blocklist_non_app_binaries_signing_ids_and_privacy_filters() -> Re
         "authorizationhost",
         "com.apple.coreautha",
         "com.apple.authorizationhost",
-        "1Password.exe",
-        "KeePassXC.exe",
-        "Bitwarden.exe",
+        "1Password",
+        "KeePassXC",
+        "Bitwarden",
     ] {
         assert!(blocked_app_reason(id).is_some(), "expected {id} to be blocked");
     }
-    for allowed in ["WindowsTerminal.exe", "com.google.Chrome", "com.apple.Terminal", "com.microsoft.VSCode"] {
+    for allowed in ["com.google.Chrome", "com.apple.Terminal", "com.microsoft.VSCode"] {
         assert!(blocked_app_reason(allowed).is_none(), "expected {allowed} to be allowed under computah safety floor");
     }
 
@@ -387,10 +383,10 @@ fn updating_app_permissions_fences_only_the_addressed_session() -> Result<(), St
     Ok(())
 }
 
-/// Target-scoped yield, click button/count/modifier preservation, role/action sanitization,
+/// Target-scoped yield, role/action sanitization,
 /// and pre-dispatch refusal for unimplemented ops.
 #[test]
-fn regression_scoped_yield_planner_click_metadata_sanitization_and_preflight() -> Result<(), String> {
+fn regression_scoped_yield_sanitization_and_preflight() -> Result<(), String> {
     let win_bounds = Rect { x: 100.0, y: 100.0, width: 600.0, height: 400.0 };
     // Typing in ANOTHER app while background window is unfocused MUST NOT yield!
     assert!(!should_yield_to_human(false, 5001, Some(9999), Some(win_bounds), Some((10.0, 10.0)), false, true));
@@ -402,66 +398,6 @@ fn regression_scoped_yield_planner_click_metadata_sanitization_and_preflight() -
     assert!(should_yield_to_human(false, 5001, Some(9999), Some(win_bounds), Some((200.0, 200.0)), true, true));
     // Foreground mode with HID active MUST yield!
     assert!(should_yield_to_human(true, 5001, Some(9999), Some(win_bounds), Some((10.0, 10.0)), false, true));
-
-    // Planner preserves right-click, double-click, and modifiers instead of degrading into UIA Invoke / DoAction(0).
-    let right_dbl_click = ActionKind::Click {
-        target: ActionTarget::Element(ElementTarget { element_id: 7, element_token: "tok".to_string() }),
-        button: MouseButton::Right,
-        click_count: 2,
-        modifiers: vec!["shift".to_string()],
-    };
-    let win_meta = WindowsTargetMeta {
-        pid: 100,
-        hwnd: 0x55,
-        window_bounds: win_bounds,
-        is_minimized: false,
-        is_occluded: false,
-        is_uwp_or_winui3: false,
-        local_drag_only: false,
-        is_password: false,
-        element_id: Some(7),
-        supports_invoke: true,
-        supports_value: false,
-        supports_toggle: false,
-        supports_scroll: false,
-    };
-    assert!(matches!(
-        plan_windows_action(&win_meta, DeliveryMode::Background, &right_dbl_click, Some((200.0, 200.0))),
-        WindowsDispatchPlan::Refuse { code: RefusalCode::BackgroundUnavailable, .. }
-    ));
-    assert_eq!(
-        plan_windows_action(&win_meta, DeliveryMode::Foreground, &right_dbl_click, Some((200.0, 200.0))),
-        WindowsDispatchPlan::ForegroundSendInput {
-            hwnd: 0x55,
-            button: Some(MouseButton::Right),
-            click_count: 2,
-            modifiers: vec!["shift".to_string()],
-        }
-    );
-
-    let linux_x11 = classify_linux_backend(&LinuxEnvSnapshot { display: Some(":0".to_string()), ..Default::default() });
-    let verified = LinuxSurfaceIdentity::Verified {
-        pid: 100,
-        window_id: 88,
-        atspi_bus_name: Some(":1.4".to_string()),
-        atspi_object_path: Some("/a/b".to_string()),
-    };
-    assert!(matches!(
-        plan_linux_action(&linux_x11, &verified, DeliveryMode::Background, &right_dbl_click, true, false, false),
-        LinuxDispatchPlan::Refuse { code: RefusalCode::BackgroundUnavailable, .. }
-    ));
-    let sec_action = ActionKind::SecondaryAction {
-        target: ElementTarget { element_id: 7, element_token: "tok".to_string() },
-        action_name: "show_context_menu".to_string(),
-    };
-    assert_eq!(
-        plan_linux_action(&linux_x11, &verified, DeliveryMode::Background, &sec_action, true, false, false),
-        LinuxDispatchPlan::BackgroundAtSpiAction {
-            bus_name: ":1.4".to_string(),
-            object_path: "/a/b".to_string(),
-            action_name: Some("show_context_menu".to_string()),
-        }
-    );
 
     // Role strings & secondary action names strip BiDi/newlines and bound length.
     let nasty_node = AxNode {

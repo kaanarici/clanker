@@ -7,8 +7,8 @@
 use std::collections::BTreeSet;
 
 use computah::policy::{
-    PlatformOs, blocked_app_reason, is_clipboard_key_chord_for_platform, normalize_key_chord, plain_label,
-    refused_key_chord_for_platform, refused_key_chord_in_mode_for_platform,
+    blocked_app_reason, is_clipboard_key_chord, normalize_key_chord, plain_label,
+    refused_key_chord, refused_key_chord_in_mode,
 };
 use computah::{AxFlags, AxNode, AxTree, render_tree};
 use computah::{DeliveryMode, Rect, RootKind, TreeOutputMode};
@@ -119,21 +119,14 @@ fn fuzz_key_chord_normalization_idempotence_and_bypass_resistance() {
     ];
 
     // 1. Blocked chords must NEVER be bypassed by modifier reordering, aliasing, casing, or whitespace.
-    let blocked_specs: &[(PlatformOs, &[usize], &[&str])] = &[
-        (PlatformOs::MacOs, &[3], &["tab", "Tab", "space", " "]),
-        (PlatformOs::MacOs, &[0, 3], &["q", "Q", "power"]),
-        (PlatformOs::MacOs, &[0, 1], &["delete", "Del", "DELETE"]),
-        (PlatformOs::MacOs, &[2, 3], &["backspace", "delete", "Del"]),
-        (PlatformOs::Windows, &[3], &["l", "L", "r", "d", "x"]),
-        (PlatformOs::Windows, &[1], &["tab", "Tab"]),
-        (PlatformOs::Windows, &[0, 2], &["escape", "Esc"]),
-        (PlatformOs::Windows, &[0, 1], &["delete", "Del"]),
-        (PlatformOs::Linux, &[3], &["l", "L"]),
-        (PlatformOs::Linux, &[1], &["tab", "Tab"]),
-        (PlatformOs::Linux, &[0, 1], &["delete", "backspace", "l"]),
+    let blocked_specs: &[(&[usize], &[&str])] = &[
+        (&[3], &["tab", "Tab", "space", " "]),
+        (&[0, 3], &["q", "Q", "power"]),
+        (&[0, 1], &["delete", "Del", "DELETE"]),
+        (&[2, 3], &["backspace", "delete", "Del"]),
     ];
     for _ in 0..2_000 {
-        let (platform, mod_idxs, keys) = blocked_specs[rng.usize(blocked_specs.len())];
+        let (mod_idxs, keys) = blocked_specs[rng.usize(blocked_specs.len())];
         let mut chosen: Vec<&str> = mod_idxs
             .iter()
             .map(|&mi| {
@@ -155,20 +148,20 @@ fn fuzz_key_chord_normalization_idempotence_and_bypass_resistance() {
         }
         let raw = format!("{}+{key}", chosen.join("+"));
         assert!(
-            refused_key_chord_for_platform(&raw, platform).is_some(),
-            "bypassed global blocked chord with alias permutation on {platform:?}: {raw:?}"
+            refused_key_chord(&raw).is_some(),
+            "bypassed global blocked chord with alias permutation: {raw:?}"
         );
         assert!(
-            refused_key_chord_in_mode_for_platform(&raw, DeliveryMode::Foreground, platform).is_some(),
-            "bypassed foreground blocked chord on {platform:?}: {raw:?}"
+            refused_key_chord_in_mode(&raw, DeliveryMode::Foreground).is_some(),
+            "bypassed foreground blocked chord: {raw:?}"
         );
         assert!(
-            refused_key_chord_in_mode_for_platform(&raw, DeliveryMode::Background, platform).is_some(),
-            "bypassed background blocked chord on {platform:?}: {raw:?}"
+            refused_key_chord_in_mode(&raw, DeliveryMode::Background).is_some(),
+            "bypassed background blocked chord: {raw:?}"
         );
     }
 
-    // 2. Clipboard chords must NEVER be bypassed by aliases on macOS (cmd) or Windows/Linux (cmd+ctrl).
+    // 2. Clipboard chords must NEVER be bypassed by aliases, and Control chords are not clipboard chords.
     for _ in 0..1_500 {
         let key = ["c", "C", "x", "X", "v", "V"][rng.usize(6)];
         let cmd_alias = mod_aliases[3].1[rng.usize(mod_aliases[3].1.len())];
@@ -179,14 +172,9 @@ fn fuzz_key_chord_normalization_idempotence_and_bypass_resistance() {
             String::new()
         };
         let cmd_chord = format!("{extra}{cmd_alias}+{key}");
-        assert!(is_clipboard_key_chord_for_platform(&cmd_chord, true), "macOS missed {cmd_chord:?}");
-        assert!(
-            !is_clipboard_key_chord_for_platform(&cmd_chord, false),
-            "win/linux should not treat {cmd_chord:?} as clipboard"
-        );
-
+        assert!(is_clipboard_key_chord(&cmd_chord), "missed {cmd_chord:?}");
         let ctrl_chord = format!("{extra}{ctrl_alias}+{key}");
-        assert!(is_clipboard_key_chord_for_platform(&ctrl_chord, false), "win/linux missed {ctrl_chord:?}");
+        assert!(!is_clipboard_key_chord(&ctrl_chord), "{ctrl_chord:?} is not a clipboard chord");
 
         // Idempotence of normalize_key_chord
         let Ok(norm1) = normalize_key_chord(&cmd_chord) else {
@@ -257,20 +245,12 @@ fn fuzz_blocked_apps_exe_and_case_bypass_resistance() {
         "keychainaccess",
         "com.apple.keychainaccess",
         "securityagent",
-        "consent",
-        "credentialuibroker",
-        "logonui",
-        "lockapp",
-        "gnome-keyring",
         "computah",
     ];
     for _ in 0..1_000 {
         let base = sensitive[rng.usize(sensitive.len())];
         let mut mutated: String =
             base.chars().map(|c| if rng.bool() { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }).collect();
-        if rng.bool() {
-            mutated.push_str(if rng.bool() { ".exe" } else { ".EXE" });
-        }
         if rng.bool() {
             let pid = 1 + rng.usize(65_000);
             mutated.push_str(&format!("#{pid}"));

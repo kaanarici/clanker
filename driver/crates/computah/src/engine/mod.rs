@@ -846,23 +846,8 @@ impl ComputerEngine {
     ) -> Result<(AxTree, Option<CapturedImage>, Vec<OcrBox>, Option<Rect>), DriverError> {
         let mut moved = None;
         let need_capture = req.include_screenshot || req.include_ocr;
-        // On Windows, multiple UWP/WinUI apps share `ApplicationFrameHost.exe`'s PID; scope
-        // default observations by matching the leased UWP app's window title so sibling UWP apps
-        // never bleed into each other.
-        let uwp_default_wid = if req.window_id.is_none()
-            && lease.window_id.is_none()
-            && lease.app.app_id.starts_with("uwp:")
-        {
-            self.inner.driver.list_windows(Some(lease.app.pid)).ok().and_then(|wins| {
-                wins.into_iter()
-                    .find(|w| w.selectable && w.title.eq_ignore_ascii_case(&lease.app.name))
-                    .map(|w| w.window_id)
-            })
-        } else {
-            None
-        };
         for attempt in 0..2 {
-            let requested_wid = req.window_id.or(lease.window_id).or(uwp_default_wid);
+            let requested_wid = req.window_id.or(lease.window_id);
             let parallel_wid = (attempt == 0 && need_capture).then_some(speculative_wid).flatten();
             let (tree, (img, ocr, applied_region)) = if let Some(spec_wid) = parallel_wid {
                 let (tree_res, img_res) = std::thread::scope(|s| {

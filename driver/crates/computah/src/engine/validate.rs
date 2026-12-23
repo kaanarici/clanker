@@ -329,19 +329,19 @@ mod tests {
     }
 
     #[test]
-    fn resolve_app_disambiguates_pid_suffixed_windows_runtimes() {
+    fn resolve_app_disambiguates_pid_suffixed_runtimes() {
         let apps = [
-            app("electron.exe#5001", "Alpha Reader", 5001),
-            app("electron.exe#5002", "Beta Notes", 5002),
-            app("pythonw.exe#5003", "pythonw.exe", 5003),
-            app("notepad.exe", "notepad", 6001),
+            app("electron#5001", "Alpha Reader", 5001),
+            app("electron#5002", "Beta Notes", 5002),
+            app("python3#5003", "python3", 5003),
+            app("notepad", "notepad", 6001),
         ];
         let pid = |q: &str| resolve_app(&apps, Some(q), None).ok().map(|a| a.pid);
-        assert_eq!(pid("electron.exe#5002"), Some(5002));
+        assert_eq!(pid("electron#5002"), Some(5002));
         assert_eq!(pid("Alpha Reader"), Some(5001));
-        assert_eq!(pid("pythonw.exe"), Some(5003));
-        assert_eq!(pid("notepad.exe"), Some(6001));
-        assert_eq!(pid("electron.exe"), None, "ambiguous across two running instances");
-        assert_eq!(pid("Electron.exe#5001"), Some(5001));
+        assert_eq!(pid("python3"), Some(5003));
+        assert_eq!(pid("notepad"), Some(6001));
+        assert_eq!(pid("electron"), None, "ambiguous across two running instances");
+        assert_eq!(pid("Electron#5001"), Some(5001));
     }
 }

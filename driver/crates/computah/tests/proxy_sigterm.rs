@@ -1,6 +1,5 @@
 //! Regression tests for shared-daemon proxy termination on `SIGTERM`.
 
-#[cfg(target_os = "macos")]
 mod macos_proxy_sigterm {
     use std::io::{BufRead, BufReader, Write};
     use std::path::PathBuf;

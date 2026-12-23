@@ -26,7 +26,7 @@ const BLOCKED_PREFIXES: &[(&str, &str)] = &[
     ("com.siber.roboform", "password manager"),
     ("com.hicknhacksoftware.macpass", "password manager"),
     ("in.sinew.enpass.", "password manager"),
-    // GnuPG passphrase prompts: pinentry, pinentry-gnome3, pinentry-gtk-2, pinentry-qt, pinentry-mac, ...
+    // GnuPG passphrase prompts: pinentry, pinentry-curses, pinentry-qt, pinentry-mac, ...
     ("pinentry", "system passphrase prompt"),
 ];
 
@@ -47,7 +47,7 @@ const BLOCKED_EXACT: &[(&str, &str)] = &[
     ("passwords", "password manager"),
     ("computah", "Computah itself cannot be controlled by the agent"),
     ("computah-driver", "Computah itself cannot be controlled by the agent"),
-    // Cross-OS password managers & OS auth/security prompts (macOS / Windows / Linux)
+    // Password managers by bare process name.
     ("org.keepassxc.keepassxc", "password manager"),
     ("keepassxc", "password manager"),
     ("keepass", "password manager"),
@@ -58,39 +58,15 @@ const BLOCKED_EXACT: &[(&str, &str)] = &[
     ("dashlane", "password manager"),
     ("keeper", "password manager"),
     ("keeperpasswordmanager", "password manager"),
-    ("keeper-desktop", "password manager"),
     ("roboform", "password manager"),
     ("macpass", "password manager"),
     ("enpass", "password manager"),
     ("in.sinew.enpass-desktop", "password manager"),
-    ("consent", "system UAC elevation prompt"),
-    ("credentialuibroker", "system authentication prompt"),
-    ("logonui", "system login window"),
-    ("lockapp", "system lock screen"),
-    ("polkit-gnome-authentication-agent-1", "system authentication prompt"),
-    ("polkit-kde-authentication-agent-1", "system authentication prompt"),
-    ("polkit-mate-authentication-agent-1", "system authentication prompt"),
-    ("lxpolkit", "system authentication prompt"),
-    ("xfce-polkit", "system authentication prompt"),
-    ("hyprpolkitagent", "system authentication prompt"),
-    ("gnome-keyring", "password manager"),
-    ("seahorse", "password manager"),
-    ("org.kde.kwalletmanager", "password manager"),
-    ("kwalletmanager", "password manager"),
-    ("kwalletmanager5", "password manager"),
-    ("kwalletmanager6", "password manager"),
-    // Passphrase prompts outside the app blocklist's password managers (GnuPG, GNOME keyring, ssh-add).
+    // Passphrase prompts (GnuPG, ssh-add).
     ("org.gpgtools.pinentry-mac", "system passphrase prompt"),
-    ("gcr-prompter", "system passphrase prompt"),
-    ("gcr-ssh-askpass", "system passphrase prompt"),
-    ("gcr4-ssh-askpass", "system passphrase prompt"),
     ("ssh-askpass", "system passphrase prompt"),
     ("ssh-askpass-fullscreen", "system passphrase prompt"),
-    ("gnome-ssh-askpass", "system passphrase prompt"),
     ("x11-ssh-askpass", "system passphrase prompt"),
-    ("ksshaskpass", "system passphrase prompt"),
-    ("org.kde.ksshaskpass", "system passphrase prompt"),
-    ("lxqt-openssh-askpass", "system passphrase prompt"),
 ];
 
 const SENSITIVE_FIELD_PATTERNS: &[&str] = &[
@@ -136,37 +112,7 @@ const SENSITIVE_FIELD_PATTERNS: &[&str] = &[
     "private key",
 ];
 
-/// Operating system selector for per-OS key-chord policy checks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlatformOs {
-    MacOs,
-    Windows,
-    Linux,
-}
-
-impl PlatformOs {
-    #[must_use]
-    pub const fn current() -> Self {
-        #[cfg(target_os = "macos")]
-        {
-            Self::MacOs
-        }
-        #[cfg(target_os = "windows")]
-        {
-            Self::Windows
-        }
-        #[cfg(target_os = "linux")]
-        {
-            Self::Linux
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-        {
-            Self::Linux
-        }
-    }
-}
-
-const BLOCKED_CHORDS_MACOS: &[&str] = &[
+const BLOCKED_CHORDS: &[&str] = &[
     "ctrl+cmd+q",
     "shift+cmd+q",
     "alt+shift+cmd+q",
@@ -188,47 +134,6 @@ const BLOCKED_CHORDS_MACOS: &[&str] = &[
     "alt+cmd+forward_delete",
 ];
 
-const BLOCKED_CHORDS_WINDOWS: &[&str] = &[
-    // `cmd` is the canonical modifier name for the Windows (`win` / `super` / `meta`) key.
-    "cmd+l",
-    "cmd+r",
-    "cmd+d",
-    "cmd+x",
-    "cmd+tab",
-    "cmd+space",
-    "alt+tab",
-    "alt+shift+tab",
-    "alt+escape",
-    "ctrl+shift+escape",
-    "ctrl+escape",
-    "ctrl+alt+delete",
-    "ctrl+alt+forward_delete",
-    "ctrl+cmd+q",
-    "shift+cmd+q",
-    "alt+shift+cmd+q",
-    "ctrl+cmd+power",
-];
-
-const BLOCKED_CHORDS_LINUX: &[&str] = &[
-    // `cmd` is the canonical modifier name for `Super` / `Meta`.
-    "cmd+l",
-    "cmd+d",
-    "cmd+tab",
-    "cmd+space",
-    "alt+tab",
-    "alt+shift+tab",
-    "alt+f2",
-    "ctrl+alt+t",
-    "ctrl+alt+delete",
-    "ctrl+alt+forward_delete",
-    "ctrl+alt+backspace",
-    "ctrl+alt+l",
-    "ctrl+cmd+q",
-    "shift+cmd+q",
-    "alt+shift+cmd+q",
-    "ctrl+cmd+power",
-];
-
 const MODIFIER_ORDER: &[&str] = &["ctrl", "alt", "shift", "cmd"];
 
 /// Returns the block reason if an application bundle/signing/process ID may never be automated.
@@ -242,9 +147,8 @@ pub fn blocked_app_reason(app_id: &str) -> Option<&'static str> {
         .rsplit_once('#')
         .filter(|(_, tail)| !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()))
         .map_or(lower.as_str(), |(head, _)| head);
-    let stem = base.strip_suffix(".exe").unwrap_or(base);
     for (exact, reason) in BLOCKED_EXACT {
-        if base == *exact || stem == *exact {
+        if base == *exact {
             return Some(reason);
         }
     }
@@ -292,7 +196,7 @@ pub fn is_password_node(role: &str, secure_flag: bool) -> bool {
     lower.contains("secure") || lower.contains("password")
 }
 
-/// Returns true if a role represents an editable text/value input control across macOS, Windows, and Linux.
+/// Returns true if a role represents an editable text/value input control.
 #[must_use]
 pub fn is_text_input_role(role: &str) -> bool {
     let lower = role.trim().to_ascii_lowercase();
@@ -353,7 +257,7 @@ pub fn is_sensitive_field_label(label: &str) -> bool {
     SENSITIVE_FIELD_PATTERNS.iter().any(|p| normalized.contains(p))
 }
 
-/// Returns true when `role` names a desktop menu bar item or menu item across macOS/Linux/Windows.
+/// Returns true when `role` names a menu bar item or menu item.
 #[must_use]
 pub fn is_menu_role(role: &str) -> bool {
     let norm: String = role.trim().to_ascii_lowercase().chars().filter(char::is_ascii_alphanumeric).collect();
@@ -442,8 +346,8 @@ pub fn blocked_menu_item_reason(role: &str, label: &str, shortcut: Option<&str>)
     blocked_menu_item_reason_in_mode(role, label, shortcut, DeliveryMode::Foreground)
 }
 
-/// Normalize a key chord string (supporting X11 keysyms like `Super_L+a`, W3C `Arrow*` names,
-/// shifted ASCII punctuation like `*`/`+`/`?`, and mac/win aliases).
+/// Normalize a key chord string (supporting keysyms like `Super_L+a`, W3C `Arrow*` names,
+/// shifted ASCII punctuation like `*`/`+`/`?`, and modifier aliases).
 pub fn normalize_key_chord(raw: &str) -> Result<String, String> {
     if raw == " " {
         return Ok("space".to_string());
@@ -560,53 +464,35 @@ fn normalize_key_name(key: &str) -> Option<(String, bool)> {
     Some((mapped.to_string(), needs_shift))
 }
 
-/// Returns true if `raw` is a platform clipboard chord (`cmd+c/x/v` on macOS; `ctrl+c/x/v`
-/// on Windows and Linux so background shortcuts never disturb the user's clipboard).
+/// Returns true if `raw` is a clipboard chord (`cmd+c/x/v`), which would disturb the user's clipboard.
 #[must_use]
-pub fn is_clipboard_key_chord_for_platform(raw: &str, is_macos: bool) -> bool {
-    let Ok(normalized) = normalize_key_chord(raw) else {
-        return false;
-    };
-    if let Some((mods, key)) = normalized.rsplit_once('+')
-        && matches!(key, "c" | "x" | "v")
-    {
-        let has_cmd = mods.split('+').any(|m| m == "cmd");
-        let has_ctrl = mods.split('+').any(|m| m == "ctrl");
-        if (is_macos && has_cmd) || (!is_macos && has_ctrl) {
-            return true;
-        }
-    }
-    false
+pub fn is_clipboard_key_chord(raw: &str) -> bool {
+    normalize_key_chord(raw).is_ok_and(|chord| {
+        chord
+            .rsplit_once('+')
+            .is_some_and(|(mods, key)| matches!(key, "c" | "x" | "v") && mods.split('+').any(|m| m == "cmd"))
+    })
 }
 
-/// Returns the refusal reason if a key chord is disallowed globally or invalid on the given OS.
+/// Returns the refusal reason if a key chord is invalid or never allowed.
 #[must_use]
-pub fn refused_key_chord_for_platform(raw: &str, os: PlatformOs) -> Option<String> {
+pub fn refused_key_chord(raw: &str) -> Option<String> {
     let normalized = match normalize_key_chord(raw) {
         Ok(v) => v,
         Err(err) => return Some(err),
     };
-    let blocked = match os {
-        PlatformOs::MacOs => BLOCKED_CHORDS_MACOS,
-        PlatformOs::Windows => BLOCKED_CHORDS_WINDOWS,
-        PlatformOs::Linux => BLOCKED_CHORDS_LINUX,
-    };
-    if blocked.contains(&normalized.as_str()) {
+    if BLOCKED_CHORDS.contains(&normalized.as_str()) {
         return Some(format!("system key chord \"{raw}\" ({normalized}) is refused during automated control"));
     }
     None
 }
-
-/// App-switching chords allowed in attended mode.
-/// `cmd+tab` stays refused: a single synthetic press can leave the app switcher open.
-const APP_SWITCH_CHORDS_MACOS: &[&str] = &["cmd+space"];
 
 static ATTENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Attended mode (`--attended`) is for a host the user is watching, with Escape abort: system search
 /// (`cmd+space`) is allowed under the foreground lock, and foreground actions
 /// leave keyboard focus where they put it instead of handing it back. Session, quit and trash chords
-/// stay refused.
+/// stay refused, and so does `cmd+tab`: a single synthetic press can leave the app switcher open.
 pub fn set_attended(on: bool) {
     ATTENDED.store(on, std::sync::atomic::Ordering::Relaxed);
 }
@@ -616,35 +502,22 @@ pub fn attended() -> bool {
     ATTENDED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-fn app_switch_chord_allowed(raw: &str, mode: DeliveryMode, os: PlatformOs) -> bool {
-    mode == DeliveryMode::Foreground
-        && os == PlatformOs::MacOs
-        && attended()
-        && normalize_key_chord(raw).is_ok_and(|c| APP_SWITCH_CHORDS_MACOS.contains(&c.as_str()))
-}
-
-/// Mode- and OS-aware key chord refusal.
+/// Mode-aware key chord refusal: blocks destructive system chords everywhere, and clipboard chords in
+/// `DeliveryMode::Background`.
 #[must_use]
-pub fn refused_key_chord_in_mode_for_platform(raw: &str, mode: DeliveryMode, os: PlatformOs) -> Option<String> {
-    if app_switch_chord_allowed(raw, mode, os) {
+pub fn refused_key_chord_in_mode(raw: &str, mode: DeliveryMode) -> Option<String> {
+    if mode == DeliveryMode::Foreground && attended() && normalize_key_chord(raw).as_deref() == Ok("cmd+space") {
         return None;
     }
-    if let Some(reason) = refused_key_chord_for_platform(raw, os) {
+    if let Some(reason) = refused_key_chord(raw) {
         return Some(reason);
     }
-    if mode == DeliveryMode::Background && is_clipboard_key_chord_for_platform(raw, os == PlatformOs::MacOs) {
+    if mode == DeliveryMode::Background && is_clipboard_key_chord(raw) {
         return Some(format!(
             "clipboard key chord \"{raw}\" is refused in background mode to preserve the user's clipboard; acquire foreground lock first"
         ));
     }
     None
-}
-
-/// Mode-aware key chord refusal on the current OS: blocks destructive OS/session chords globally and
-/// refuses platform clipboard chords in `DeliveryMode::Background`.
-#[must_use]
-pub fn refused_key_chord_in_mode(raw: &str, mode: DeliveryMode) -> Option<String> {
-    refused_key_chord_in_mode_for_platform(raw, mode, PlatformOs::current())
 }
 
 /// Strip BiDi overrides, zero-width spoofing marks, and control characters from UI labels.
@@ -711,7 +584,7 @@ mod tests {
 
     #[test]
     fn forward_delete_aliases_normalize_and_blocked_chords_stay_refused() {
-        use super::{PlatformOs, refused_key_chord_for_platform};
+        use super::refused_key_chord;
         for raw in ["forward_delete", "forward-delete", "forwarddelete", "ForwardDelete", "fwd_delete", "fwddelete"] {
             assert_eq!(normalize_key_chord(raw).as_deref(), Ok("forward_delete"), "{raw}");
         }
@@ -723,10 +596,8 @@ mod tests {
             "alt+cmd+forward_delete",
             "alt+shift+cmd+forward_delete",
         ] {
-            assert!(refused_key_chord_for_platform(chord, PlatformOs::MacOs).is_some(), "{chord}");
+            assert!(refused_key_chord(chord).is_some(), "{chord}");
         }
-        assert!(refused_key_chord_for_platform("ctrl+alt+forward_delete", PlatformOs::Windows).is_some());
-        assert!(refused_key_chord_for_platform("ctrl+alt+forward_delete", PlatformOs::Linux).is_some());
     }
 
     #[test]
@@ -740,18 +611,16 @@ mod tests {
 
     #[test]
     fn attended_mode_only_unblocks_switch_chords_in_foreground() {
-        use super::{PlatformOs, refused_key_chord_in_mode_for_platform as refused, set_attended};
+        use super::{refused_key_chord_in_mode as refused, set_attended};
         use crate::protocol::DeliveryMode::{Background, Foreground};
-        let mac = PlatformOs::MacOs;
-        assert!(refused("cmd+space", Foreground, mac).is_some());
+        assert!(refused("cmd+space", Foreground).is_some());
         set_attended(true);
-        assert!(refused("cmd+space", Foreground, mac).is_none());
-        assert!(refused("Command+Tab", Foreground, mac).is_some());
-        assert!(refused("cmd+tab", Background, mac).is_some());
-        assert!(refused("ctrl+cmd+q", Foreground, mac).is_some());
-        assert!(refused("shift+cmd+delete", Foreground, mac).is_some());
-        assert!(refused("cmd+tab", Foreground, PlatformOs::Windows).is_some());
+        assert!(refused("cmd+space", Foreground).is_none());
+        assert!(refused("Command+Tab", Foreground).is_some());
+        assert!(refused("cmd+tab", Background).is_some());
+        assert!(refused("ctrl+cmd+q", Foreground).is_some());
+        assert!(refused("shift+cmd+delete", Foreground).is_some());
         set_attended(false);
-        assert!(refused("cmd+tab", Foreground, mac).is_some());
+        assert!(refused("cmd+tab", Foreground).is_some());
     }
 }

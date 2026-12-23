@@ -1,7 +1,7 @@
 [package]
 name = "computah"
 version = "0.1.4"
-description = "The native computer use driver. Fast. Cross-platform. Built in Rust."
+description = "The macOS computer use driver."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -21,31 +21,9 @@ harness = false
 
 [dependencies]
 base64 = "0.22"
+libc = "0.2"
 serde.workspace = true
 serde_json.workspace = true
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-zbus = "5"
-
-[target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = [
-    "Win32_Foundation",
-    "Win32_Graphics_Gdi",
-    "Win32_Security",
-    "Win32_System_Com",
-    "Win32_System_DataExchange",
-    "Win32_System_Diagnostics_ToolHelp",
-    "Win32_System_Memory",
-    "Win32_System_Ole",
-    "Win32_System_Threading",
-    "Win32_System_Variant",
-    "Win32_UI_Accessibility",
-    "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_WindowsAndMessaging",
-] }
 
 [lints]
 workspace = true

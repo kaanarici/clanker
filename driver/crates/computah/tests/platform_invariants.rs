@@ -1,7 +1,6 @@
-//! Cross-OS unit & contract tests covering ground-truth drift fixes:
+//! Pure rules taken from how macOS behaves:
 //! - SkyLight layer > 0 child-window compositing filter (`collect_composited_window_ids`)
 //! - Occluded native spinner filter (`classify_spinner_occlusion`) & OS sharing pill detector
-//! - Windows/Linux planner background `Paste` refusal
 //! - OS sharing-stopped callback (`"sharing_stopped"`) immediate lease revocation
 
 mod common;
@@ -9,13 +8,9 @@ mod common;
 use std::sync::Arc;
 
 use computah::platform::planner::{
-    LinuxDispatchPlan, LinuxEnvSnapshot, LinuxSurfaceIdentity, WindowOverlayRecord, WindowsDispatchPlan,
-    WindowsTargetMeta, classify_linux_backend, classify_spinner_occlusion, collect_composited_window_ids,
-    is_sharing_indicator_children, plan_linux_action, plan_windows_action,
+    WindowOverlayRecord, classify_spinner_occlusion, collect_composited_window_ids, is_sharing_indicator_children,
 };
-use computah::{
-    ActionKind, AsyncEvent, ComputerEngine, DeliveryMode, ElementTarget, Rect, RefusalCode, StartRequest, SurfaceDriver,
-};
+use computah::{AsyncEvent, ComputerEngine, DeliveryMode, Rect, RefusalCode, StartRequest, SurfaceDriver};
 
 use common::{HarnessDriver, start_and_observe};
 
@@ -88,64 +83,6 @@ fn occluded_spinner_and_sharing_indicator_filters_match_ground_truth() {
     assert!(!is_sharing_indicator_children(&[Some("WindowSharingSessionButton"), Some("Other")]));
     assert!(!is_sharing_indicator_children(&[Some("Close")]));
     assert!(!is_sharing_indicator_children(&[]));
-}
-
-#[test]
-fn paste_planners_refuse_background_paste_and_keep_set_value_routing() {
-    // Windows planner: background Paste/TypeText never fall back to whole-field UIA SetValue.
-    let paste_act = ActionKind::Paste {
-        text: "payload".to_string(),
-        target: Some(ElementTarget { element_id: 9, element_token: "tok".to_string() }),
-    };
-    let set_act = ActionKind::SetValue {
-        target: ElementTarget { element_id: 9, element_token: "tok".to_string() },
-        value: "payload".to_string(),
-    };
-    let win_meta = WindowsTargetMeta {
-        pid: 100,
-        hwnd: 0x44,
-        window_bounds: Rect { x: 0.0, y: 0.0, width: 800.0, height: 600.0 },
-        is_minimized: false,
-        is_occluded: true,
-        is_uwp_or_winui3: true,
-        local_drag_only: false,
-        is_password: false,
-        element_id: Some(9),
-        supports_invoke: false,
-        supports_value: true,
-        supports_toggle: false,
-        supports_scroll: false,
-    };
-    assert!(matches!(
-        plan_windows_action(&win_meta, DeliveryMode::Background, &paste_act, None),
-        WindowsDispatchPlan::Refuse { code: RefusalCode::UnsupportedPlatform, .. }
-    ));
-    assert_eq!(
-        plan_windows_action(&win_meta, DeliveryMode::Background, &set_act, None),
-        WindowsDispatchPlan::BackgroundUiaValue { hwnd: 0x44, element_id: 9 }
-    );
-
-    // Linux planner: background Paste is refused; whole-field SetTextContents stays under SetValue.
-    let linux_x11 = classify_linux_backend(&LinuxEnvSnapshot { display: Some(":0".to_string()), ..Default::default() });
-    let verified = LinuxSurfaceIdentity::Verified {
-        pid: 200,
-        window_id: 77,
-        atspi_bus_name: Some(":1.5".to_string()),
-        atspi_object_path: Some("/el/9".to_string()),
-    };
-    assert!(matches!(
-        plan_linux_action(&linux_x11, &verified, DeliveryMode::Background, &paste_act, false, true, false),
-        LinuxDispatchPlan::Refuse { code: RefusalCode::UnsupportedPlatform, .. }
-    ));
-    assert_eq!(
-        plan_linux_action(&linux_x11, &verified, DeliveryMode::Background, &set_act, false, true, false),
-        LinuxDispatchPlan::BackgroundAtSpiSetValue { bus_name: ":1.5".to_string(), object_path: "/el/9".to_string() }
-    );
-    let unproven = LinuxSurfaceIdentity::Unproven { reason: "unverified".to_string() };
-    assert!(matches!(
-        plan_linux_action(&linux_x11, &unproven, DeliveryMode::Background, &paste_act, false, true, false),
-        LinuxDispatchPlan::Refuse { code: RefusalCode::SurfaceIdentityUnproven, .. }
-    ));
 }
 
 #[test]

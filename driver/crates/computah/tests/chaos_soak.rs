@@ -478,13 +478,8 @@ impl Drop for Scratch {
     }
 }
 
-#[cfg(unix)]
 fn fd_count() -> isize {
-    #[cfg(target_os = "macos")]
-    let path = "/dev/fd";
-    #[cfg(target_os = "linux")]
-    let path = "/proc/self/fd";
-    check(isize::try_from(check(fs::read_dir(path)).map(check).count()))
+    check(isize::try_from(check(fs::read_dir("/dev/fd")).map(check).count()))
 }
 
 #[test]
@@ -493,7 +488,6 @@ fn live_mixed_rpc_soak_bounds_snapshots_and_fds() {
     let driver = Arc::new(Driver::default());
     let engine = ComputerEngine::new(driver.clone());
     let padding = "x".repeat(4096);
-    #[cfg(unix)]
     let before = fd_count();
     let mut live = Live::new(engine);
     let begun = Instant::now();
@@ -558,23 +552,18 @@ fn live_mixed_rpc_soak_bounds_snapshots_and_fds() {
     assert_eq!(rpc_count, expected_rpcs);
     assert_eq!(driver.actions.load(Relaxed), CYCLES * 6);
     assert_eq!(peak_slots, MAX_RETAINED_SNAPSHOTS_PER_WINDOW);
-    #[cfg(unix)]
     let after = fd_count();
-    #[cfg(unix)]
     assert!(after - before <= 4, "open FD count grew from {before} to {after}");
 
     shutdown(&mut live);
     live.finish();
-    #[cfg(unix)]
     let closed = fd_count();
-    #[cfg(unix)]
     assert!(closed - before <= 4, "open FD count after shutdown grew from {before} to {closed}");
     eprintln!(
         "soak: {rpc_count} RPCs in {:.3}s ({:.0} RPC/s), peak {peak_slots} slots",
         elapsed.as_secs_f64(),
         rpc_count as f64 / elapsed.as_secs_f64()
     );
-    #[cfg(unix)]
     eprintln!("soak: open FDs {before} -> {after} -> {closed} (post-soak delta {:+})", after - before);
 }
 
@@ -1045,7 +1034,6 @@ fn compiled_cli_runs_without_the_host_or_a_javascript_runtime() {
     assert!(daemon.finish(DEADLINE).success());
 }
 
-#[cfg(unix)]
 #[test]
 #[allow(unsafe_code, reason = "send SIGTERM to this test's own standalone child")]
 fn sigterm_exits_idle_native_daemon_with_stdin_still_open() {

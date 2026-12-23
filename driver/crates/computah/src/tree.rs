@@ -35,7 +35,7 @@ pub struct AxFlags {
     pub busy: bool,
 }
 
-/// Single accessibility node normalized across macOS AX, Windows UIA, and Linux AT-SPI2.
+/// One accessibility node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AxNode {
     pub id: u32,
@@ -272,31 +272,9 @@ fn node_verbs(node: &AxNode, blocked_by_policy: bool, secondary_actions: &[Strin
     }
     // Wheel input is aimed at a point, which may be on a child of the actual scroller.
     // Compact reads omit coordinates; the native driver resolves and fences the point at dispatch.
-    if cfg!(target_os = "macos")
-        || node.flags.scrollable
-        || matches!(
-            role.as_str(),
-            "scrollarea"
-                | "scroll_area"
-                | "scrollbar"
-                | "scroll_bar"
-                | "scroll_pane"
-                | "table"
-                | "outline"
-                | "list"
-                | "webarea"
-                | "web_area"
-                | "document"
-                | "textarea"
-                | "text_area"
-        )
-    {
-        push(&mut verbs, "scroll");
-    }
-    if has_bounds || cfg!(target_os = "macos") || is_clickable {
-        push(&mut verbs, "hover");
-        push(&mut verbs, "drag");
-    }
+    push(&mut verbs, "scroll");
+    push(&mut verbs, "hover");
+    push(&mut verbs, "drag");
     if !secondary_actions.is_empty() {
         push(&mut verbs, "secondary_action");
     }

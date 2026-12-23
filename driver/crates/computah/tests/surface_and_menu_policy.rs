@@ -162,11 +162,11 @@ impl SurfaceDriver for MenuAndSurfaceDriver {
                     menu_item(
                         2,
                         "Lock Screen",
-                        Some(if cfg!(target_os = "macos") { "Control_L+Super_L+Q" } else { "Ctrl+Alt+Delete" }),
+                        Some("Control_L+Super_L+Q"),
                     ),
                     menu_item(3, "Copy", None),
                     menu_item(4, "Empty Trash", None),
-                    menu_item(5, "Custom Action", Some(if cfg!(target_os = "macos") { "Super_L+V" } else { "Ctrl+V" })),
+                    menu_item(5, "Custom Action", Some("Super_L+V")),
                     menu_item(6, "Lock Screen", None),
                     menu_item(7, "Save As…", Some("Shift_L+Super_L+S")),
                 ],
@@ -186,13 +186,8 @@ impl SurfaceDriver for MenuAndSurfaceDriver {
     }
     fn preflight_action(&self, ctx: &ActionContext<'_>) -> Result<(), DriverError> {
         if self.paste_preflight_macos {
-            #[cfg(target_os = "macos")]
-            {
-                let native = computah::create_native_driver(&computah::StartupEnv::capture());
-                return native.preflight_action(ctx);
-            }
+            return computah::create_native_driver(&computah::StartupEnv::capture()).preflight_action(ctx);
         }
-        let _ = ctx;
         Ok(())
     }
     fn leave_foreground(&self, f: &str) {
@@ -232,7 +227,7 @@ fn element_verbs_table() {
             },
             AxNode {
                 flags: AxFlags { enabled: true, settable: true, ..AxFlags::default() },
-                ..ax_node(6, None, 0, "control", "Win Edit")
+                ..ax_node(6, None, 0, "control", "Edit")
             },
             AxNode {
                 flags: AxFlags { enabled: false, ..AxFlags::default() },
@@ -256,12 +251,12 @@ fn element_verbs_table() {
     assert!(summaries[3].verbs.is_empty(), "sensitive fields must advertise zero verbs");
     assert!(!format_node_line(&tree.nodes[3]).contains("998877"));
     assert_eq!(summaries[4].secondary_actions, vec!["AXShowMenu".to_string()], "modified action names must be omitted");
-    assert!(summaries[5].verbs.contains(&"type".to_string()), "settable Windows control must advertise type");
+    assert!(summaries[5].verbs.contains(&"type".to_string()), "settable control must advertise type");
     assert!(summaries[6].secondary_actions.is_empty(), "disabled node must not advertise secondary actions");
     assert!(!format_node_line(&tree.nodes[6]).contains("Secondary Actions:"), "markdown must hide disabled actions");
 
     let on = || AxFlags { enabled: true, ..AxFlags::default() };
-    let mut rows: Vec<VerbRow> = vec![
+    let rows: Vec<VerbRow> = vec![
         ("AXDisclosureTriangle", AxFlags { expanded: Some(false), ..on() }, true, &["expand", "collapse"], &[]),
         ("AXDisclosureTriangle", on(), true, &[], &["expand", "collapse"]),
         ("AXWebArea", on(), true, &["scroll"], &[]),
@@ -269,13 +264,11 @@ fn element_verbs_table() {
         ("AXTextArea", on(), true, &["scroll"], &[]),
         ("document", AxFlags { settable: true, ..on() }, true, &["type", "press"], &[]),
         ("document", on(), true, &[], &["type"]),
-    ];
-    if cfg!(target_os = "macos") {
         // The wheel can target content, not only the scroll container.
-        rows.push(("AXStaticText", on(), false, &["scroll"], &[]));
-        rows.push(("AXStaticText", AxFlags::default(), false, &[], &["*"]));
-        rows.push(("AXSecureTextField", AxFlags { secure: true, ..on() }, false, &[], &["*"]));
-    }
+        ("AXStaticText", on(), false, &["scroll"], &[]),
+        ("AXStaticText", AxFlags::default(), false, &[], &["*"]),
+        ("AXSecureTextField", AxFlags { secure: true, ..on() }, false, &[], &["*"]),
+    ];
     let bounds = Rect { x: 0.0, y: 32.0, width: 800.0, height: 568.0 };
     let nodes = rows
         .iter()
@@ -485,7 +478,6 @@ fn menu_items_enforce_blocked_policy_transient_surfaces_preserve_lease_window_an
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn background_paste_through_engine_act_refuses_before_marker_and_preserves_pasteboard() -> Result<(), String> {
     use computah::platform::macos::paste::pasteboard_change_count;
@@ -524,7 +516,7 @@ fn background_paste_through_engine_act_refuses_before_marker_and_preserves_paste
 
 #[test]
 fn empty_trash_chords_blocked_while_editing_chords_allowed() {
-    use computah::policy::{PlatformOs, refused_key_chord_in_mode_for_platform};
+    use computah::policy::refused_key_chord_in_mode;
 
     for blocked in [
         "shift+cmd+backspace",
@@ -535,17 +527,17 @@ fn empty_trash_chords_blocked_while_editing_chords_allowed() {
         "alt+cmd+delete",
     ] {
         assert!(
-            refused_key_chord_in_mode_for_platform(blocked, DeliveryMode::Background, PlatformOs::MacOs).is_some(),
+            refused_key_chord_in_mode(blocked, DeliveryMode::Background).is_some(),
             "{blocked} must be refused in Background"
         );
         assert!(
-            refused_key_chord_in_mode_for_platform(blocked, DeliveryMode::Foreground, PlatformOs::MacOs).is_some(),
+            refused_key_chord_in_mode(blocked, DeliveryMode::Foreground).is_some(),
             "{blocked} must be refused in Foreground"
         );
     }
     for allowed in ["cmd+backspace", "cmd+delete", "cmd+l", "cmd+h"] {
         assert!(
-            refused_key_chord_in_mode_for_platform(allowed, DeliveryMode::Background, PlatformOs::MacOs).is_none(),
+            refused_key_chord_in_mode(allowed, DeliveryMode::Background).is_none(),
             "{allowed} must stay allowed"
         );
     }

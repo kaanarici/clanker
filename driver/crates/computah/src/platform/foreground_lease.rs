@@ -1,18 +1,13 @@
 //! Crash-proof OS-level cross-agent foreground lease.
 //!
 //! Background automation runs concurrently across independent agent processes without touching
-//! this lock. Only explicit `enter_foreground()` acquires it, serializing foreground screen
-//! control across multiple agents sharing one desktop without requiring a separate daemon:
-//! - Unix (macOS / Linux): `File::try_lock()` (`flock(LOCK_EX | LOCK_NB)`) on a user-private
-//!   lockfile (`0600`).
-//! - Windows: `File::try_lock()` (`LockFileEx(LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY)`)
-//!   bound to the file handle (safe to release from any thread, unlike Win32 mutexes).
-//!
-//! If the holding process dies (`SIGKILL` / `TerminateProcess` / crash), the OS kernel releases
-//! the lock immediately.
+//! this lock. Only explicit `enter_foreground()` acquires it: a `flock` on a user-private lockfile
+//! (`0600`) serializes foreground screen control across the agents sharing one desktop. If the
+//! holding process dies, the kernel releases the lock immediately.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -58,11 +53,7 @@ fn open_lockfile(path: &Path) -> Result<File, DriverError> {
     }
     let mut opts = OpenOptions::new();
     opts.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
+    opts.mode(0o600);
     opts.open(path).map_err(|err| {
         DriverError::new(format!("failed to open foreground lease lockfile {}: {err}", path.display()))
     })

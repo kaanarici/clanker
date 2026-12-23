@@ -1,9 +1,8 @@
-//! `computah`: the native computer use driver for macOS, Windows, and Linux.
+//! `computah`: the macOS computer use driver.
 //!
 //! Provides a closed Observe -> Diff -> Act -> Receipt protocol with compile-time enforced
-//! evidence-backed receipts, monotonic lease fencing, write-ahead `non_replayable` markers,
-//! id-keyed AX tree diffing & query projection, and native macOS 15+, Windows 11, and Linux
-//! (`zbus` D-Bus AT-SPI2 / Xvfb / Wayland) surface drivers.
+//! evidence-backed receipts, monotonic lease fencing, write-ahead `non_replayable` markers, and
+//! id-keyed AX tree diffing & query projection.
 
 pub(crate) mod diff;
 pub(crate) mod driver;
@@ -36,9 +35,7 @@ pub use protocol::{
 pub use receipt::{
     ActionEffect, ActionReceipt, NonEmptyEvidence, ReadbackEvidence, ReceiptError, RefusalCode, TextWant, text_readback,
 };
-pub use server::NdjsonServer;
-#[cfg(unix)]
-pub use server::proxy_stdio_to_unix_socket;
+pub use server::{NdjsonServer, proxy_stdio_to_unix_socket};
 pub use tree::{
     AxFlags, AxNode, AxTree, EMPTY_TREE_NOTICE, MAX_LABEL_CHARS, MAX_QUERY_DESCENDANTS, MAX_VALUE_CHARS,
     NEEDS_RESTART_NOTICE, QueryProjection, RenderedTree, TREE_INCOMPLETE_NOTICE, format_node_line, project_query,

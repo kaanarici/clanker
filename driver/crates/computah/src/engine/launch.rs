@@ -18,35 +18,19 @@ use super::validate::resolve_app;
 const LAUNCH_WAIT: Duration = Duration::from_secs(12);
 const LAUNCH_POLL: Duration = Duration::from_millis(150);
 
-/// Launchable cross-OS app identifier shape: reverse-DNS bundle ID (`com.apple.TextEdit`),
-/// Linux freedesktop `.desktop` stem (`org.mozilla.firefox`, `firefox`, `libreoffice-calc`),
-/// Windows executable name (`notepad.exe`), or Windows AUMID (`Microsoft.WindowsNotepad_8wekyb3d8bbwe!App`).
-/// Rejects leading flags (`-`), whitespace, path traversal, and shell metacharacters.
+/// A launchable bundle ID (`com.apple.TextEdit`): no leading flags (`-`), whitespace, path traversal, or shell
+/// metacharacters.
 fn is_launchable_bundle_id(id: &str) -> bool {
-    let dot_ok = !cfg!(target_os = "macos") || id.contains('.');
-    !id.is_empty()
-        && id.len() <= 255
-        && dot_ok
+    id.len() <= 255
+        && id.contains('.')
         && !id.contains("..")
         && id.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '!'))
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
 const BLOCKED_OPEN_EXTS: &[&str] = &[
-    "app", "command", "terminal", "workflow", "pkg", "mpkg", "dmg", "scpt", "applescript", "action", "sh", "bat",
-    "cmd", "exe", "msi", "ps1", "vbs", "desktop",
+    "app", "command", "terminal", "workflow", "pkg", "mpkg", "dmg", "scpt", "applescript", "action", "sh",
 ];
-
-/// Strip Windows `\\?\` verbatim prefixes from `Path::canonicalize` when standard Win32 paths fit.
-fn strip_windows_verbatim_prefix(path: &str) -> String {
-    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
-        return format!(r"\\{rest}");
-    }
-    match path.strip_prefix(r"\\?\") {
-        Some(rest) if rest.len() < 260 && matches!(rest.as_bytes(), [b'A'..=b'Z' | b'a'..=b'z', b':', ..]) => rest.into(),
-        _ => path.into(),
-    }
-}
 
 /// Validate every document path is absolute, non-executable, exists, and canonicalizes to UTF-8.
 fn canonicalize_open_paths(paths: &[String]) -> Result<Vec<String>, DriverError> {
@@ -73,7 +57,7 @@ fn canonicalize_open_paths(paths: &[String]) -> Result<Vec<String>, DriverError>
         let utf8 = canonical.into_os_string().into_string().map_err(|_| {
             DriverError::refused(RefusalCode::InvalidAction, format!("open_paths \"{raw}\" is not valid UTF-8"))
         })?;
-        out.push(strip_windows_verbatim_prefix(&utf8));
+        out.push(utf8);
     }
     Ok(out)
 }
@@ -127,14 +111,12 @@ impl ComputerEngine {
                 &self.inner.shutting_down,
             )?;
         }
-        let ids: Vec<String> =
-            std::iter::once(bundle_id.to_string()).chain(self.inner.driver.launched_app_aliases(bundle_id)).collect();
         loop {
             if self.inner.shutting_down.load(Ordering::Acquire) {
                 return Err(DriverError::refused(RefusalCode::LeaseRevoked, "helper is shutting down"));
             }
             if let Ok(apps) = self.inner.driver.list_apps()
-                && let Some(app) = ids.iter().find_map(|id| resolve_app(&apps, Some(id), None).ok())
+                && let Some(app) = resolve_app(&apps, Some(bundle_id), None).ok()
             {
                 if self.inner.shutting_down.load(Ordering::Acquire) {
                     return Err(DriverError::refused(RefusalCode::LeaseRevoked, "helper is shutting down"));
@@ -167,7 +149,7 @@ impl ComputerEngine {
 mod tests {
     use std::path::Path;
 
-    use super::{canonicalize_open_paths, is_launchable_bundle_id, strip_windows_verbatim_prefix};
+    use super::{canonicalize_open_paths, is_launchable_bundle_id};
     use crate::receipt::RefusalCode;
 
     #[test]
@@ -191,15 +173,10 @@ mod tests {
     }
 
     #[test]
-    fn strip_windows_verbatim_prefix_normalizes_drive_and_unc_paths() {
-        assert_eq!(strip_windows_verbatim_prefix(r"\\?\C:\Users\doc.ods"), r"C:\Users\doc.ods");
-        assert_eq!(strip_windows_verbatim_prefix(r"\\?\UNC\srv\share\doc.ods"), r"\\srv\share\doc.ods");
-        assert_eq!(strip_windows_verbatim_prefix("/tmp/doc.ods"), "/tmp/doc.ods");
-        let long = format!(r"\\?\C:\{}", "a".repeat(260));
-        assert_eq!(strip_windows_verbatim_prefix(&long), long);
+    fn only_bundle_ids_can_be_launched() {
         assert!(is_launchable_bundle_id("com.example.App"));
-        assert!(is_launchable_bundle_id("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"));
-        assert!(!is_launchable_bundle_id("-flag"));
-        assert!(!is_launchable_bundle_id("bad;cmd"));
+        for bad in ["", "notepad", "-flag.app", "com.bad;cmd", "com..example"] {
+            assert!(!is_launchable_bundle_id(bad), "{bad:?}");
+        }
     }
 }

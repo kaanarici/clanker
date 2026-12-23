@@ -5,10 +5,6 @@
 //! `(-10000, -10000)`, `orderBack(nil)`, and dispatches built `CGEvent`s directly to the hidden
 //! test window via `[NSWindow sendEvent:]` — never touching the user's screen, focus, or cursor.
 
-#[cfg(not(target_os = "macos"))]
-fn main() {}
-
-#[cfg(target_os = "macos")]
 #[allow(unsafe_code, reason = "isolated macOS AppKit/WebKit hidden test window harness")]
 fn main() {
     if let Err(err) = macos_harness::run() {
@@ -17,7 +13,6 @@ fn main() {
     }
 }
 
-#[cfg(target_os = "macos")]
 #[allow(unsafe_code, reason = "isolated macOS AppKit/WebKit hidden test window harness")]
 mod macos_harness {
     use std::ffi::{CString, c_char, c_void};

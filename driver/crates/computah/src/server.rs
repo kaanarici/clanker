@@ -31,7 +31,6 @@ use crate::receipt::RefusalCode;
 
 const WORKER_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITER_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
-#[cfg(unix)]
 const SOCKET_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_QUEUED_DATA_JOBS: usize = 16;
 const MAX_QUEUED_DATA_REPLIES: usize = 4;
@@ -444,7 +443,6 @@ impl NdjsonServer {
     /// `shutdown` or EOF from one client releases ONLY that client's leases without disturbing
     /// sibling clients. When zero clients and zero leases remain for `idle_exit_secs`, the daemon
     /// removes its socket file and exits cleanly.
-    #[cfg(unix)]
     pub fn run_unix_socket_daemon(
         self,
         socket_path: &std::path::Path,
@@ -790,43 +788,17 @@ impl NdjsonServer {
     }
 }
 
-#[cfg(unix)]
 #[allow(unsafe_code)]
 fn verify_peer_uid(stream: &std::os::unix::net::UnixStream) -> bool {
     use std::os::fd::AsRawFd;
     // SAFETY: `getuid()` is always safe and side-effect-free.
     let my_uid = unsafe { libc::getuid() };
-    #[cfg(target_os = "macos")]
-    {
-        let mut euid: libc::uid_t = 0;
-        let mut egid: libc::gid_t = 0;
-        // SAFETY: `stream` is a valid connected Unix domain socket fd and output pointers are valid.
-        unsafe { libc::getpeereid(stream.as_raw_fd(), &mut euid, &mut egid) == 0 && euid == my_uid }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
-        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-        // SAFETY: `stream` is a valid connected Unix socket fd and `cred`/`len` match `SO_PEERCRED`.
-        unsafe {
-            libc::getsockopt(
-                stream.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                (&raw mut cred).cast(),
-                &mut len,
-            ) == 0
-                && cred.uid == my_uid
-        }
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (stream, my_uid);
-        true
-    }
+    let mut euid: libc::uid_t = 0;
+    let mut egid: libc::gid_t = 0;
+    // SAFETY: `stream` is a valid connected Unix domain socket fd and output pointers are valid.
+    unsafe { libc::getpeereid(stream.as_raw_fd(), &mut euid, &mut egid) == 0 && euid == my_uid }
 }
 
-#[cfg(unix)]
 fn check_socket_lease_ownership(
     method: &str,
     params: &Value,
@@ -863,7 +835,6 @@ fn check_socket_lease_ownership(
     Ok(())
 }
 
-#[cfg(unix)]
 fn release_owned_leases(engine: &ComputerEngine, owned: &Mutex<std::collections::HashSet<String>>) {
     let ids: Vec<String> = owned.lock().ok().map(|mut g| g.drain().collect()).unwrap_or_default();
     for lease_id in ids {
@@ -875,7 +846,6 @@ fn release_owned_leases(engine: &ComputerEngine, owned: &Mutex<std::collections:
     }
 }
 
-#[cfg(unix)]
 fn release_owned_displays(engine: &ComputerEngine, owned: &Mutex<std::collections::HashSet<u32>>) {
     let ids: Vec<u32> = owned.lock().ok().map(|mut g| g.drain().collect()).unwrap_or_default();
     for display_id in ids {
@@ -888,7 +858,6 @@ fn release_owned_displays(engine: &ComputerEngine, owned: &Mutex<std::collection
 /// When `wait_for_signal` fires (e.g. `SIGTERM` or `SIGINT`), shuts down the socket connection so
 /// the proxy exits promptly even while `stdin` stays open, releasing only this client's leases on
 /// the shared daemon without disturbing sibling clients.
-#[cfg(unix)]
 pub fn proxy_stdio_to_unix_socket(
     stream: std::os::unix::net::UnixStream,
     wait_for_signal: Option<Box<dyn FnOnce() + Send>>,
@@ -896,7 +865,6 @@ pub fn proxy_stdio_to_unix_socket(
     proxy_stdio_to_unix_socket_with_io(stream, io::stdin(), io::stdout(), wait_for_signal)
 }
 
-#[cfg(unix)]
 fn proxy_stdio_to_unix_socket_with_io<R, W>(
     stream: std::os::unix::net::UnixStream,
     stdin: R,
@@ -2123,7 +2091,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
     #[test]
     fn unix_socket_daemon_isolates_concurrent_clients_and_releases_on_disconnect() -> Result<(), String> {
         use std::os::unix::net::UnixStream;
@@ -2369,7 +2336,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
     #[test]
     fn proxy_exits_promptly_on_signal_with_stdin_open_and_preserves_sibling_client() -> Result<(), String> {
         use std::os::unix::net::UnixStream;
@@ -2468,7 +2434,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
     #[test]
     fn unix_socket_daemon_refuses_to_remove_regular_file() -> Result<(), String> {
         let dir = std::env::temp_dir().join(format!("computah-nonsock-test-{}", std::process::id()));
@@ -2512,7 +2477,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
     #[test]
     fn unix_socket_daemon_control_lane_runs_during_blocked_data_job() -> Result<(), String> {
         use std::os::unix::net::UnixStream;

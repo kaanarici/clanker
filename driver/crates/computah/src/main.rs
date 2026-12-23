@@ -16,7 +16,6 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     // Optional macOS in-place self-disclaim re-exec (`POSIX_SPAWN_SETEXEC`, preserves PID!).
-    #[cfg(target_os = "macos")]
     if args.iter().any(|a| a == "--disclaim") {
         let forwarded: Vec<String> = args.into_iter().filter(|a| a != "--disclaim").collect();
         if let Err(err) = computah::platform::macos::disclaim::exec_self_disclaimed(&forwarded) {
@@ -27,7 +26,6 @@ fn main() -> ExitCode {
     }
 
     // Internal macOS opt-in (`COMPUTAH_AGENT_CURSOR=1`) per-agent colored virtual cursor overlay.
-    #[cfg(target_os = "macos")]
     if args.first().map(String::as_str) == Some("--cursor-overlay") {
         computah::platform::macos::cursor_overlay::run_overlay_process();
         return ExitCode::SUCCESS;
@@ -38,7 +36,7 @@ fn main() -> ExitCode {
     if matches!(filtered.first().copied(), Some("--help" | "-h")) {
         drop(writeln!(
             io::stdout(),
-            "computah {} — The native computer use driver.\n\nUsage:\n  computah                             Run NDJSON stdio driver daemon\n  computah --serve-socket <path>       Run shared multi-client Unix socket daemon\n  computah --no-shared-daemon          Disable macOS shared-daemon auto-bridge\n  computah --attended                  Attended host: allow cmd+space, keep focus where actions leave it\n  computah --self-test                 Print OS capabilities and permissions JSON\n  computah <method> [--json <obj>]     Run one RPC method and exit\n  computah --disclaim [args...]        macOS TCC self-disclaim re-exec\n  computah --process-ancestors <pid>   Windows: print the process and its parents as JSON\n\nMethods: health, status, displays, create_display, remove_display, apps, windows, start, observe, act, preview, foreground, end_foreground, keepalive, stop, update_permissions, shutdown",
+            "computah {} — The native computer use driver.\n\nUsage:\n  computah                             Run NDJSON stdio driver daemon\n  computah --serve-socket <path>       Run shared multi-client Unix socket daemon\n  computah --no-shared-daemon          Disable macOS shared-daemon auto-bridge\n  computah --attended                  Attended host: allow cmd+space, keep focus where actions leave it\n  computah --self-test                 Print OS capabilities and permissions JSON\n  computah <method> [--json <obj>]     Run one RPC method and exit\n  computah --disclaim [args...]        macOS TCC self-disclaim re-exec\n\nMethods: health, status, displays, create_display, remove_display, apps, windows, start, observe, act, preview, foreground, end_foreground, keepalive, stop, update_permissions, shutdown",
             env!("CARGO_PKG_VERSION")
         ));
         return ExitCode::SUCCESS;
@@ -47,17 +45,7 @@ fn main() -> ExitCode {
         drop(writeln!(io::stdout(), "computah {}", env!("CARGO_PKG_VERSION")));
         return ExitCode::SUCCESS;
     }
-    #[cfg(target_os = "windows")]
-    if filtered.first().copied() == Some("--process-ancestors") {
-        let Some(pid) = filtered.get(1).and_then(|p| p.parse().ok()) else {
-            drop(writeln!(io::stderr(), "usage: computah --process-ancestors <pid>"));
-            return ExitCode::FAILURE;
-        };
-        drop(writeln!(io::stdout(), "{}", computah::platform::windows::process_ancestors_json(pid)));
-        return ExitCode::SUCCESS;
-    }
 
-    #[cfg(unix)]
     let serve_socket_path: Option<String> = {
         let mut found = None;
         let mut iter = filtered.iter();
@@ -73,7 +61,6 @@ fn main() -> ExitCode {
         }
         found
     };
-    #[cfg(target_os = "macos")]
     let no_shared_daemon = filtered.contains(&"--no-shared-daemon");
     computah::policy::set_attended(filtered.contains(&"--attended"));
     let positional: Vec<&str> = {
@@ -98,7 +85,6 @@ fn main() -> ExitCode {
 
     let env = StartupEnv::capture();
 
-    #[cfg(unix)]
     let wait_for_signal =
         match unix_signals(positional.first().is_none_or(|arg| arg.starts_with('-') && *arg != "--self-test")) {
             Ok(waiter) => waiter,
@@ -107,14 +93,11 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-    #[cfg(not(unix))]
-    let wait_for_signal = None;
 
     // On macOS, transparently bridge multiple unbundled CLI helpers spawned under the same
     // responsible app onto one shared Unix-socket daemon so `ScreenCaptureKit` / `replayd` never
     // wedges concurrent clients. Forward `wait_for_signal` so SIGTERM/SIGINT shuts down the socket
     // cleanly with exit status 0 even while stdin remains open.
-    #[cfg(target_os = "macos")]
     if serve_socket_path.is_none()
         && positional.is_empty()
         && !no_shared_daemon
@@ -149,7 +132,6 @@ fn main() -> ExitCode {
     let idle_secs = env.idle_exit_secs.unwrap_or(DEFAULT_IDLE_EXIT_SECS);
     let server = NdjsonServer::new(engine).with_idle_exit_secs(idle_secs);
 
-    #[cfg(unix)]
     if let Some(ref sock_path) = serve_socket_path {
         if let Err(err) = server.run_unix_socket_daemon(std::path::Path::new(sock_path), wait_for_signal) {
             drop(writeln!(io::stderr(), "computah socket daemon error: {err}"));
@@ -187,7 +169,6 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-#[cfg(target_os = "macos")]
 fn should_use_macos_shared_daemon(env: &StartupEnv) -> bool {
     !env.shared_daemon_disabled
         && env.foreground_lock_path.is_none()
@@ -195,7 +176,6 @@ fn should_use_macos_shared_daemon(env: &StartupEnv) -> bool {
         && !computah::platform::macos::is_self_responsible()
 }
 
-#[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 fn connect_or_spawn_macos_shared_daemon() -> Option<std::os::unix::net::UnixStream> {
     use std::fs::OpenOptions;
@@ -257,7 +237,6 @@ fn connect_or_spawn_macos_shared_daemon() -> Option<std::os::unix::net::UnixStre
     None
 }
 
-#[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 fn cleanup_stale_shared_daemon_files(temp_dir: &std::path::Path, uid: libc::uid_t, active_sock: &std::path::Path) {
     use std::fs::OpenOptions;
@@ -307,42 +286,23 @@ fn cleanup_stale_shared_daemon_files(temp_dir: &std::path::Path, uid: libc::uid_
 
 // A detached, blocked writer must not hold Rust's shared stdout lock when main returns.
 fn daemon_stdout() -> io::Result<std::fs::File> {
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsFd;
-        io::stdout().as_fd().try_clone_to_owned().map(std::fs::File::from)
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsHandle;
-        io::stdout().as_handle().try_clone_to_owned().map(std::fs::File::from)
-    }
+    use std::os::fd::AsFd;
+    io::stdout().as_fd().try_clone_to_owned().map(std::fs::File::from)
 }
 
-#[cfg(unix)]
 static SIGNAL_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
-#[cfg(unix)]
 #[allow(unsafe_code)]
 extern "C" fn handle_termination(_signal: libc::c_int) {
     use std::sync::atomic::Ordering;
 
     // SAFETY: Preserve thread-local errno across async signal delivery.
-    #[cfg(target_os = "macos")]
     unsafe extern "C" {
         fn __error() -> *mut libc::c_int;
     }
-    #[cfg(target_os = "linux")]
-    unsafe extern "C" {
-        fn __errno_location() -> *mut libc::c_int;
-    }
 
-    #[cfg(target_os = "macos")]
     // SAFETY: `__error()` returns a valid pointer to this thread's `errno`.
     let saved_errno = unsafe { *__error() };
-    #[cfg(target_os = "linux")]
-    // SAFETY: `__errno_location()` returns a valid pointer to this thread's `errno`.
-    let saved_errno = unsafe { *__errno_location() };
 
     let fd = SIGNAL_FD.swap(-1, Ordering::AcqRel);
     if fd >= 0 {
@@ -351,12 +311,7 @@ extern "C" fn handle_termination(_signal: libc::c_int) {
         unsafe {
             let byte = 1_u8;
             while libc::write(fd, (&raw const byte).cast(), 1) < 0 {
-                #[cfg(target_os = "macos")]
                 let err = *__error();
-                #[cfg(target_os = "linux")]
-                let err = *__errno_location();
-                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-                let err = 0;
                 if err != libc::EINTR {
                     break;
                 }
@@ -364,19 +319,12 @@ extern "C" fn handle_termination(_signal: libc::c_int) {
         }
     }
 
-    #[cfg(target_os = "macos")]
     // SAFETY: Restores this thread's saved `errno` before returning from the signal handler.
     unsafe {
         *__error() = saved_errno;
     }
-    #[cfg(target_os = "linux")]
-    // SAFETY: Restores this thread's saved `errno` before returning from the signal handler.
-    unsafe {
-        *__errno_location() = saved_errno;
-    }
 }
 
-#[cfg(unix)]
 #[allow(unsafe_code)]
 fn unix_signals(daemon: bool) -> io::Result<Option<Box<dyn FnOnce() + Send>>> {
     use std::io::Read;

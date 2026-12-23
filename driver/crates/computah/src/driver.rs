@@ -1,4 +1,4 @@
-//! Unified cross-OS `SurfaceDriver` trait and action context types.
+//! The `SurfaceDriver` trait and action context types.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -120,9 +120,9 @@ pub struct ActionContext<'a> {
     pub action_id: &'a str,
 }
 
-pub(crate) const FOREGROUND_KEPT: &str = "another window kept the foreground and the OS would not hand it over";
+pub(crate) const FOREGROUND_KEPT: &str = "another window kept the foreground and macOS would not hand it over";
 
-/// Unified cross-OS perception and action contract implemented by macOS, Windows, and Linux drivers.
+/// What the engine needs from the desktop. `MacOsDriver` is the real one; tests bring their own.
 pub trait SurfaceDriver: Send + Sync {
     fn platform_name(&self) -> &'static str;
     fn minimum_os(&self) -> &'static str;
@@ -157,10 +157,6 @@ pub trait SurfaceDriver: Send + Sync {
     ) -> Result<(), DriverError> {
         Err(DriverError::refused(RefusalCode::UnsupportedPlatform, "background document open is unsupported here"))
     }
-    /// Other ids the app launched for `bundle_id` may run under (Linux: `org.gnome.gedit` runs as `gedit`).
-    fn launched_app_aliases(&self, _bundle_id: &str) -> Vec<String> {
-        Vec::new()
-    }
     fn list_displays(&self) -> Result<Vec<DisplayInfo>, DriverError> {
         Ok(Vec::new())
     }
@@ -172,7 +168,7 @@ pub trait SurfaceDriver: Send + Sync {
         _hi_dpi: bool,
         _name: Option<&str>,
     ) -> Result<DisplayInfo, DriverError> {
-        Err(DriverError::new("virtual displays are supported on macOS only (use Xvfb on Linux)"))
+        Err(DriverError::new("virtual displays are unsupported here"))
     }
     /// Tear down a session-owned virtual display created by `create_virtual_display`.
     fn remove_virtual_display(&self, _display_id: u32) -> Result<bool, DriverError> {
