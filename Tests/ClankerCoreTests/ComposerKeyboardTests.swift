@@ -20,6 +20,8 @@ final class ComposerKeyboardTests: XCTestCase {
         run { composer.flight.progress == 1 }
         let panel = try XCTUnwrap(composer.panel)
         panel.keyboardOverride = keyboard
+        // The app has one composer; a test before this one must not leave a second listening.
+        addTeardownBlock { @MainActor in panel.contentView = nil }
         return (composer, panel)
     }
 
