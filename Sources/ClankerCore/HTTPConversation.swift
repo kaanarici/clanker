@@ -52,6 +52,7 @@ struct HTTPRequestBody {
     let configuration: ModelConfiguration
     let instructions: String
     let allowHelpers: Bool
+    private static let omitted = "[earlier screenshot omitted]"
 
     func encode(_ turns: [HistoryTurn]) -> [String: Any] {
         switch HTTPProviderDialect.dialect(for: configuration.provider) {
@@ -62,25 +63,15 @@ struct HTTPRequestBody {
     }
 
     private func buildAnthropicBody(turns: [HistoryTurn]) -> [String: Any] {
+        let picture = { (jpeg: Data) -> [String: Any] in
+            ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": jpeg.base64EncodedString()]]
+        }
         var messages: [[String: Any]] = []
         for turn in turns {
             switch turn {
             case .user(let text, let images, let omitted):
                 var blocks: [[String: Any]] = [["type": "text", "text": text]]
-                if !omitted {
-                    for jpeg in images {
-                        blocks.append([
-                            "type": "image",
-                            "source": [
-                                "type": "base64",
-                                "media_type": "image/jpeg",
-                                "data": jpeg.base64EncodedString()
-                            ]
-                        ])
-                    }
-                } else {
-                    blocks.append(["type": "text", "text": "[earlier screenshot omitted]"])
-                }
+                blocks += omitted ? [["type": "text", "text": Self.omitted]] : images.map(picture)
                 messages.append(["role": "user", "content": blocks])
 
             case .assistant(let text, let calls):
@@ -106,16 +97,9 @@ struct HTTPRequestBody {
                     let text = rec.outputJSON + (rec.desktopContext.map { "\n" + $0 } ?? "")
                     var content: [[String: Any]] = [["type": "text", "text": text]]
                     if let jpeg = rec.postActionJPEG {
-                        content.append([
-                            "type": "image",
-                            "source": [
-                                "type": "base64",
-                                "media_type": "image/jpeg",
-                                "data": jpeg.base64EncodedString()
-                            ]
-                        ])
+                        content.append(picture(jpeg))
                     } else if rec.omittedImage {
-                        content.append(["type": "text", "text": "[earlier screenshot omitted]"])
+                        content.append(["type": "text", "text": Self.omitted])
                     }
                     blocks.append([
                         "type": "tool_result",
@@ -139,23 +123,13 @@ struct HTTPRequestBody {
     }
 
     private func buildGeminiBody(turns: [HistoryTurn]) -> [String: Any] {
+        let picture = { (jpeg: Data) -> [String: Any] in ["inline_data": ["mime_type": "image/jpeg", "data": jpeg.base64EncodedString()]] }
         var contents: [[String: Any]] = []
         for turn in turns {
             switch turn {
             case .user(let text, let images, let omitted):
                 var parts: [[String: Any]] = [["text": text]]
-                if !omitted {
-                    for jpeg in images {
-                        parts.append([
-                            "inline_data": [
-                                "mime_type": "image/jpeg",
-                                "data": jpeg.base64EncodedString()
-                            ]
-                        ])
-                    }
-                } else {
-                    parts.append(["text": "[earlier screenshot omitted]"])
-                }
+                parts += omitted ? [["text": Self.omitted]] : images.map(picture)
                 contents.append(["role": "user", "parts": parts])
 
             case .assistant(let text, let calls):
@@ -198,18 +172,7 @@ struct HTTPRequestBody {
                 if let trailingContext {
                     parts.append(["text": trailingContext])
                 }
-                if !records.contains(where: \.omittedImage) {
-                    for jpeg in trailingImages {
-                        parts.append([
-                            "inline_data": [
-                                "mime_type": "image/jpeg",
-                                "data": jpeg.base64EncodedString()
-                            ]
-                        ])
-                    }
-                } else {
-                    parts.append(["text": "[earlier screenshot omitted]"])
-                }
+                parts += records.contains(where: \.omittedImage) ? [["text": Self.omitted]] : trailingImages.map(picture)
                 if !parts.isEmpty {
                     contents.append(["role": "user", "parts": parts])
                 }
@@ -224,6 +187,9 @@ struct HTTPRequestBody {
     }
 
     private func buildOpenAIChatBody(turns: [HistoryTurn]) -> [String: Any] {
+        let picture = { (jpeg: Data) -> [String: Any] in
+            ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64,\(jpeg.base64EncodedString())"]]
+        }
         var messages: [[String: Any]] = [
             ["role": "system", "content": instructions]
         ]
@@ -231,16 +197,7 @@ struct HTTPRequestBody {
             switch turn {
             case .user(let text, let images, let omitted):
                 var content: [[String: Any]] = [["type": "text", "text": text]]
-                if !omitted {
-                    for jpeg in images {
-                        content.append([
-                            "type": "image_url",
-                            "image_url": ["url": "data:image/jpeg;base64,\(jpeg.base64EncodedString())"]
-                        ])
-                    }
-                } else {
-                    content.append(["type": "text", "text": "[earlier screenshot omitted]"])
-                }
+                content += omitted ? [["type": "text", "text": Self.omitted]] : images.map(picture)
                 messages.append(["role": "user", "content": content])
 
             case .assistant(let text, let calls):
@@ -276,16 +233,7 @@ struct HTTPRequestBody {
                     var content: [[String: Any]] = [
                         ["type": "text", "text": "Updated screen after action. Check the result. If the request is complete, reply only OK. Otherwise continue with tools." + (trailingContext.map { "\n" + $0 } ?? "")]
                     ]
-                    if !records.contains(where: \.omittedImage) {
-                        for jpeg in trailingImages {
-                            content.append([
-                                "type": "image_url",
-                                "image_url": ["url": "data:image/jpeg;base64,\(jpeg.base64EncodedString())"]
-                            ])
-                        }
-                    } else {
-                        content.append(["type": "text", "text": "[earlier screenshot omitted]"])
-                    }
+                    content += records.contains(where: \.omittedImage) ? [["type": "text", "text": Self.omitted]] : trailingImages.map(picture)
                     messages.append(["role": "user", "content": content])
                 }
             }
