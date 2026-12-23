@@ -17,13 +17,13 @@ use super::cf_helpers::{cf_string, frontmost_application_pid, is_secure_event_in
 use super::fence::check_fence;
 use super::ffi::{
     AXUIElementCreateApplication, AXUIElementPerformAction, AXUIElementSetAttributeValue, CGEventCreateKeyboardEvent,
-    CGEventKeyboardSetUnicodeString, CGEventPost, CGEventPostToPid, CGEventRef, CGEventSetFlags,
+    CGEventKeyboardSetUnicodeString, CGEventPostToPid, CGEventRef, CGEventSetFlags,
     CGEventSetIntegerValueField, CfRef, COMPUTAH_SYNTHETIC_EVENT_MAGIC,
     K_AX_ERROR_ACTION_UNSUPPORTED, K_AX_ERROR_ATTRIBUTE_UNSUPPORTED, K_AX_ERROR_CANNOT_COMPLETE,
     K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_SUCCESS, K_CG_EVENT_FLAG_MASK_ALTERNATE,
     K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAG_MASK_CONTROL, K_CG_EVENT_FLAG_MASK_NUMERIC_PAD,
     K_CG_EVENT_FLAG_MASK_SECONDARY_FN, K_CG_EVENT_FLAG_MASK_SHIFT,
-    K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_WINDOW_ID, K_CG_HID_EVENT_TAP,
+    K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_WINDOW_ID,
 };
 use super::focus::{BackgroundFocusScope, MakeKeyState};
 use super::input::{create_synthetic_event_source, post_single_background_click};
@@ -225,8 +225,7 @@ pub(super) fn post_key_pair(
                 CGEventSetIntegerValueField(ev.as_mut_ptr(), K_CG_EVENT_WINDOW_ID, wid_i64);
                 CGEventPostToPid(pid_i32, ev.as_mut_ptr());
             } else {
-                CGEventPost(K_CG_HID_EVENT_TAP, ev.as_mut_ptr());
-                super::foreground::record_hid_post();
+                super::foreground::post_hid(ev);
             }
         }
     }
@@ -638,6 +637,12 @@ fn attempt_ax_attr_insert(
     }
 }
 
+/// Chromium shows text set through accessibility without telling the page: a rich text box looks filled while the editor
+/// behind it holds nothing, and replacing a selection does nothing at all. Pages hear keys, so there everything is typed.
+fn drawn_by_chromium(el: &CfRef) -> bool {
+    super::ax_filters::copy_ax_raw(el.as_ptr(), "ChromeAXNodeId").is_ok_and(|id| id.is_some())
+}
+
 /// Fast atomic insertion via Tier 1 (`AXSelectedText`) then Tier 2 (`AXValue` only when `kept == 0`,
 /// i.e. empty or all-selected) on verified non-secure text inputs when `text` has no navigation
 /// control keys (`\r`/`\n`/`\t`) and `AXValue` is readable so we prove either exact landing or a
@@ -654,7 +659,7 @@ fn try_ax_selected_text_insert(
     }
     check_secure_event_input()?;
     let role = check_live_element(el.as_ptr(), mode)?;
-    if !crate::policy::is_text_input_role(&role) {
+    if !crate::policy::is_text_input_role(&role) || drawn_by_chromium(el) {
         return Ok(None);
     }
     let selected_settable = is_attr_settable(el.as_ptr(), "AXSelectedText");

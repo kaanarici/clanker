@@ -96,7 +96,7 @@ fn activate_app_and_raise_window_inner(pid: u32, window_id: Option<u64>, fenced:
     let Ok(pid_i32) = i32::try_from(pid) else {
         return Ok(());
     };
-    let _activated = activate_running_application(pid_i32, NS_APP_ACTIVATE_ALL_AND_IGNORING_OTHERS);
+    activate_via_set_front_process(pid_i32);
     // SAFETY: Creates owned AX application handle and requests frontmost + window raise.
     if let Some(app_el) = CfRef::from_owned(unsafe { AXUIElementCreateApplication(pid_i32) }) {
         // SAFETY: `app_el` is a live AXUIElementRef.
@@ -125,14 +125,17 @@ fn activate_app_and_raise_window_inner(pid: u32, window_id: Option<u64>, fenced:
             let _ = AXUIElementPerformAction(win_el.as_ptr(), raise.as_ptr());
         }
     }
-    // On macOS 14+, NSRunningApplication.activateWithOptions: often returns YES even when
-    // Cooperative Activation ignores it; try in-process SetFrontProcessWithOptions immediately
-    // whenever the target is still not frontmost to avoid spawning `/usr/bin/open`.
-    if frontmost_application_pid() != Some(pid) {
+    // Off the main thread `activateWithOptions:` blocks for a second, so it is only for when the calls above did nothing.
+    let deadline = Instant::now() + Duration::from_millis(100);
+    while frontmost_application_pid() != Some(pid) {
         if fenced {
             check_fence()?;
         }
-        activate_via_set_front_process(pid_i32);
+        if Instant::now() >= deadline {
+            activate_running_application(pid_i32, NS_APP_ACTIVATE_ALL_AND_IGNORING_OTHERS);
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
     }
     Ok(())
 }
