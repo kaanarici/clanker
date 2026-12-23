@@ -698,7 +698,7 @@ extension LiveCompanionController {
     }
 
     static let longestLoadingWaitSec = 5.0
-    static var loadedStillSec = 0.4
+    static let loadedStillSec = 0.4
 
     /// Runs `body` after every earlier action, confirm, look and wait. If a confirm queued ahead of it
     /// is not approved, `body` is refused instead: Terra issued it before it could see the outcome.
