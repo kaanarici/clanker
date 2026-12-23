@@ -41,6 +41,9 @@ struct HTTPConversation {
         return turns
     }
 
+    /// Nothing yet but the request itself.
+    var isNew: Bool { turns.count < 2 }
+
     mutating func removeAll() { self = HTTPConversation() }
 }
 
@@ -293,7 +296,8 @@ struct HTTPRequestBody {
             "tools": HTTPProviderDialect.openAIChatTools(includeHelpers: allowHelpers),
             "messages": messages
         ]
-        if configuration.provider == .openRouter {
+        // Without this most servers never say what a reply cost, and the spending limit would never be reached.
+        if !configuration.isLocalEndpoint {
             body["stream_options"] = ["include_usage": true]
         }
         return body

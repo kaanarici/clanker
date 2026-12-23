@@ -410,6 +410,18 @@ extension LiveCompanionController {
             snapshotPrefix: "screen-\(target)", windows: windows, deskMapDisplayID: target)
     }
 
+    /// The display as it is now, for a helper: seen through the main agent's observation, which stays the current one,
+    /// so nothing the main agent has planned goes stale. Nil while it looks at a single window on another desktop.
+    func helperScreen() async -> (observation: Observation, frame: CapturedFrame)? {
+        guard isLive else { return nil }
+        if coordinator.latestObservation == nil { _ = try? await observeScreen() }
+        guard let obs = coordinator.latestObservation, !obs.snapshotID.hasPrefix(Self.offSpacePrefix),
+              let shot = try? await captureScreen(obs.transform.displayID) else { return nil }
+        return (obs, CapturedFrame(frameID: obs.frameID, width: shot.width, height: shot.height, windowID: obs.windowID,
+                                   windowBoundsCG: obs.windowBoundsCG, displayID: obs.transform.displayID,
+                                   displayScale: obs.transform.backingScaleFactor, lumaGrid16x16: [], targetCropHash: obs.frameID, jpegData: shot.jpegData))
+    }
+
     /// Publishes a screenshot and registers it as the observation the following tool calls are grounded on.
     private func registerScreenshot(_ jpeg: Data, size: CGSize, windowID: UInt64, title: String, boundsCG: CGRect,
                                     displayID: UInt32, scale: CGFloat, snapshotPrefix: String,

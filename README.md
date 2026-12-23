@@ -103,7 +103,7 @@ With **On this Mac** voice, choose a recognition language in Settings. Some lang
 
 The app saves provider keys in private files only your user can read, in `~/Library/Application Support/ComputahLive`, so rebuilding the app never triggers Keychain prompts. Environment variables apply to the current process. Local logs at `~/Library/Logs/ComputahLive/live.log` record timings and status codes only, never prompts, screenshots, or keys.
 
-You pay your model provider directly through your own API key (or `$0` with a local model). Short 1 to 2 step tasks typically cost $0.01 to $0.03 on OpenAI's default model, and the app stops new requests when its usage estimate reaches your limit ($30 by default). In-flight requests, missing usage data and custom pricing can put the final bill above that estimate.
+You pay your model provider directly through your own API key (or `$0` with a local model). Short 1 to 2 step tasks typically cost $0.01 to $0.03 on OpenAI's default model, and the app stops new requests when its usage estimate reaches your limit ($30 by default). Live transcription costs $0.017 a minute while you talk; after ten quiet seconds nothing is sent until you speak. Both that and the small model behind pill labels and approval answers count toward the limit. In-flight requests, missing usage data and custom pricing can put the final bill above that estimate.
 
 ## Troubleshooting
 

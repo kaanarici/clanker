@@ -266,8 +266,12 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         }
     }
 
-    public func laterActions(after callID: String, timeoutMS: Int = 2_000) async -> [String] {
-        await Batch.laterActions(after: callID, timeoutMS: timeoutMS) { id in
+    public func forgetConversation() -> Bool {
+        lock.withLock { defer { history.removeAll() }; return !history.isNew }
+    }
+
+    public func laterActions(after callID: String, all: Bool, timeoutMS: Int) async -> [String] {
+        await Batch.laterActions(after: callID, all: all, timeoutMS: timeoutMS) { id in
             lock.withLock { batches.first(where: { $0.batch.callIDs.contains(id) })?.batch }
         }
     }

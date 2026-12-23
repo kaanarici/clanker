@@ -28,6 +28,8 @@ final class EverySentenceCountsTests: XCTestCase {
             XCTAssertTrue(c.audioPipeline.meter.isSpeaking)
             let began = LiveClock.monotonicNanoseconds()
             if mute { c.toggleMicMute() } else { c.triggerPhysicalTakeover(reason: .escapeKey) }
+            c.isUserSpeaking = false
+            c.audioPipeline.meter.stopSpeaking()
             let turns = modelTurnCount(ws)
             finish("Send it to Bob", to: c, began: began)
             try await Task.sleep(for: .milliseconds(60))
@@ -35,7 +37,6 @@ final class EverySentenceCountsTests: XCTestCase {
             XCTAssertEqual(modelTurnCount(ws), turns)
             // What is said after it counts again.
             c.isUserSpeaking = false
-            c.audioPipeline.meter.stopSpeaking()
             finish("Open Notes", to: c)
             XCTAssertTrue(c.isSessionRunning)
         }

@@ -243,6 +243,13 @@ extension LiveCompanionController {
 
         cancelAllInFlightTasks()
         releaseSpeechHold()
+        // A new request instead of the one waiting for a busy model.
+        if outages > 0 || issue?.kind == .serviceUnavailable {
+            reconnectTask?.cancel()
+            reconnectTask = nil
+            resumeTaskText = nil
+            issue = nil
+        }
         activeWidgets.removeAll { $0.phase == .building && $0.ownerID == nil }
         stoppedByUser = false
         haltState = .active

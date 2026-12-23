@@ -26,14 +26,16 @@ struct ToolCallBatch<Output> {
             .filter { tools[$0].map(OpenAIResponsesWebSocketAdapter.screenshotTools.contains) ?? false }
     }
 
-    /// Polls `batch(callID)` until the reply holding `callID` has finished streaming, then returns its later
-    /// screenshot calls; empty for an unknown call or after `timeoutMS`.
-    static func laterActions(after callID: String, timeoutMS: Int, batch: (String) -> ToolCallBatch?) async -> [String] {
+    /// The screenshot calls after `callID` in its reply; empty for an unknown call or after `timeoutMS`. A step that
+    /// worked only needs to know that one follows, and goes on at once. One that failed needs `all` of them, to skip
+    /// them, so it waits until the model has finished writing: nothing could be sent back before then anyway.
+    static func laterActions(after callID: String, all: Bool, timeoutMS: Int, batch: (String) -> ToolCallBatch?) async -> [String] {
         let deadline = LiveClock.monotonicNanoseconds() + UInt64(timeoutMS) * 1_000_000
         while true {
             guard let b = batch(callID) else { return [] }
-            if b.finished { return b.screenshotCalls(after: callID) }
-            guard LiveClock.monotonicNanoseconds() < deadline else { return [] }
+            let later = b.screenshotCalls(after: callID)
+            if b.finished || !all && !later.isEmpty { return later }
+            guard LiveClock.monotonicNanoseconds() < deadline, !Task.isCancelled else { return later }
             try? await Task.sleep(nanoseconds: 3_000_000)
         }
     }
@@ -62,6 +64,15 @@ struct ToolCallStream {
         var emittedPoints = 0
         var emittedText = 0
         var emittedStrokes = 0
+        /// A line of its script that is no action. Nothing after it runs.
+        var stopped = false
+    }
+
+    /// One line of a script: an action, or the reason there is none.
+    struct ScriptStep {
+        let call: OpenCall
+        var args: [String: Any] = [:]
+        var problem: String?
     }
 
     mutating func reset() { openCalls.removeAll() }
@@ -192,7 +203,7 @@ struct ToolCallStream {
     }
 
     /// The lines of an `act` script completed since last asked, each as a call of its own.
-    mutating func newLines(itemID: String, delta: String) -> [(call: OpenCall, args: [String: Any])] {
+    mutating func newLines(itemID: String, delta: String) -> [ScriptStep] {
         guard var call = openCalls[itemID], call.tool == .act else { return [] }
         call.args += delta
         defer { openCalls[itemID] = call }
@@ -200,16 +211,29 @@ struct ToolCallStream {
         return Self.lines(&call, script.value, finished: script.isComplete)
     }
 
-    static func lines(_ call: inout OpenCall, _ script: String, finished: Bool) -> [(call: OpenCall, args: [String: Any])] {
+    static func lines(_ call: inout OpenCall, _ script: String, finished: Bool) -> [ScriptStep] {
         var all = script.components(separatedBy: "\n")
         if !finished { all.removeLast() }
-        guard all.count > call.emittedStrokes else { return [] }
-        defer { call.emittedStrokes = all.count }
-        return all[call.emittedStrokes...].enumerated().compactMap { offset, line in
-            guard let (tool, args) = ActScript.parse(line) else { return nil }
-            return (OpenCall(callID: "\(call.callID)/\(call.emittedStrokes + offset + 1)", tool: tool, responseID: call.responseID, ctx: call.ctx,
-                             kind: tool.commandKind), args)
+        guard !call.stopped, all.count > call.emittedStrokes else { return [] }
+        var steps: [ScriptStep] = []
+        for n in call.emittedStrokes..<all.count {
+            let line = all[n].trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("```") { continue }
+            let parsed = ActScript.parse(all[n])
+            let step = OpenCall(callID: "\(call.callID)/\(n + 1)", tool: parsed?.0 ?? .status, responseID: call.responseID, ctx: call.ctx,
+                                kind: (parsed?.0 ?? .status).commandKind)
+            if let parsed {
+                steps.append(ScriptStep(call: step, args: parsed.1))
+            } else {
+                // Usually the second line of a text. Running what follows could press Return on half a message.
+                call.stopped = true
+                steps.append(ScriptStep(call: step, problem: "“\(line.prefix(40))” is no action, so it and every line after it were not done. "
+                    + "Write a line break inside a text as \\n."))
+                break
+            }
         }
+        call.emittedStrokes = all.count
+        return steps
     }
 
     mutating func take(_ itemID: String) -> OpenCall? { openCalls.removeValue(forKey: itemID) }

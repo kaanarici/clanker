@@ -95,7 +95,7 @@ extension OpenAIResponsesWebSocketAdapter {
                     return batches.isEmpty ? queuedUserItems : []
                 }
                 if !late.isEmpty {
-                    Task { try? await self.sendJSON(Self.buildSteerPayload(previousResponseID: respID, input: late)) }
+                    Task { await self.steer(respID, input: late) }
                 }
             }
 
@@ -146,12 +146,15 @@ extension OpenAIResponsesWebSocketAdapter {
                     activeResponseID = nil
                     guard !awaitingResponse else { return false }
                     previousResponseID = respID
+                    repliesSoFar += 1
                     // Streamed calls can still be pending when completion omits the output array.
                     return type == "response.completed" && !stoppedByUser && batches.isEmpty
                         && !output.contains { ($0["type"] as? String) == "function_call" }
                 }
                 finishBatch(responseID: respID)
-                if finished {
+                if finished, let more = lock.withLock({ queuedTurnLocked() }) {
+                    Task { await self.sendQueued(more) }
+                } else if finished {
                     LiveCompanionController.log("turn ended: no more actions")
                     onTaskFinished?()
                 }
@@ -184,6 +187,11 @@ extension OpenAIResponsesWebSocketAdapter {
                 message: (err?["message"] as? String) ?? "Steering failed"
             )
             lock.withLock { lastSteerFailure = info }
+            LiveCompanionController.log("model steer failed: \(info.code)")
+            // The server hands the words back and won't use them. Words it calls unusable would only fail again.
+            if info.code != "invalid_input", let words = (obj["steer"] as? [String: Any])?["input"] as? [[String: Any]], !words.isEmpty {
+                Task { await self.sayAgain(words) }
+            }
 
         case "error":
             let code = ((obj["error"] as? [String: Any])?["code"] as? String) ?? "unknown_error"
@@ -191,6 +199,11 @@ extension OpenAIResponsesWebSocketAdapter {
             // A refused preload never gets a response; forget it so the next reply isn't taken for one.
             lock.withLock {
                 if !pendingPreloads.isEmpty && activeResponseID == nil && !awaitingResponse { pendingPreloads.removeFirst() }
+                // A refused turn never gets one either. Waiting on would queue everything said after it for good.
+                else if !configuration.isRealtime, awaitingResponse, activeResponseID == nil, pendingPreloads.isEmpty {
+                    awaitingResponse = false
+                    turnSentNS = nil
+                }
             }
             if code == "previous_response_not_found" || code == "websocket_connection_limit_reached" {
                 emitted += cancelOpenCalls(responseID: nil)
@@ -297,10 +310,15 @@ extension OpenAIResponsesWebSocketAdapter {
     }
 
     /// Starts one line the moment it is complete, while the model is still writing the next.
-    private func runLineLocked(_ step: (call: ToolCallStream.OpenCall, args: [String: Any])) -> [CommandUpdate] {
+    private func runLineLocked(_ step: ToolCallStream.ScriptStep) -> [CommandUpdate] {
         guard !stoppedByUser else { return [] }
         let outer = String(step.call.callID.prefix(upTo: step.call.callID.lastIndex(of: "/")!))
-        batches[register(step.call)].batch.lines[outer, default: []].append(step.call.callID)
+        let i = register(step.call)
+        batches[i].batch.lines[outer, default: []].append(step.call.callID)
+        if let problem = step.problem {
+            batches[i].batch.outputs[step.call.callID] = Self.output(step.call.callID, LiveCompanionController.json(ok: false, error: problem))
+            return []
+        }
         onToolCallReady?(step.call.tool.rawValue)
         return stream.finish(step.call, args: step.args)
     }

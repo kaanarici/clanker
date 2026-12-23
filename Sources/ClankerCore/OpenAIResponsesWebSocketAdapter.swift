@@ -222,6 +222,8 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     /// the next create. Never guess from arrival order or discard a new reply.
     private var replaceSocketBeforeSend = false
     private var contextLostAfterStop = false
+    /// Replies in the current conversation, beyond warming up and pictures sent ahead.
+    var repliesSoFar = 0
     private static let contextReset = "The previous request was stopped and earlier context is gone. Use the new request and current screen only. Ask if the target is unclear."
     var unattributedItems: Set<String> = []
 
@@ -645,7 +647,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         }
         switch route {
         case .steer(let responseID):
-            try? await sendJSON(Self.buildSteerPayload(previousResponseID: responseID, input: [message]))
+            await steer(responseID, input: [message])
         case .queued:
             break
         case .create(let outputs):
@@ -673,6 +675,31 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         }
         if let payload { await sendOutputs(payload) }
     }
+
+    func steer(_ responseID: String, input: [[String: Any]]) async {
+        do { try await sendJSON(Self.buildSteerPayload(previousResponseID: responseID, input: input)) } catch { await sayAgain(input) }
+    }
+
+    /// Words the running reply couldn't take in go with the next turn, or start one if nothing is running.
+    func sayAgain(_ input: [[String: Any]]) async {
+        let payload: [String: Any]? = lock.withLock {
+            guard !stoppedByUser else { return nil }
+            queuedUserItems += input
+            return activeResponseID == nil && batches.isEmpty && !awaitingResponse ? queuedTurnLocked() : nil
+        }
+        if let payload { await sendTurn(payload) }
+    }
+
+    /// The words still waiting, as a turn of their own.
+    func queuedTurnLocked() -> [String: Any]? {
+        guard !queuedUserItems.isEmpty else { return nil }
+        defer { queuedUserItems.removeAll() }
+        active = lastSent
+        awaitingResponse = true
+        return buildTurnPayload(input: queuedUserItems, previousResponseID: previousResponseID)
+    }
+
+    func sendQueued(_ payload: [String: Any]) async { await sendTurn(payload) }
 
     private func sendOutputs(_ payload: [String: Any]) async {
         guard await sendTurn(payload) else { return }
@@ -724,10 +751,20 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         return false
     }
 
-    /// Actions the model issued after `callID` in the same reply, once that reply has finished streaming.
-    /// Empty when `callID` is the last action, its reply is gone, or the reply doesn't finish within `timeoutMS`.
-    public func laterActions(after callID: String, timeoutMS: Int = 2_000) async -> [String] {
-        await Batch.laterActions(after: callID, timeoutMS: timeoutMS) { id in
+    public func forgetConversation() -> Bool {
+        lock.withLock {
+            defer { repliesSoFar = 0 }
+            previousResponseID = nil
+            preloadedFrameID = nil
+            unansweredCallIDs.removeAll()
+            batches.removeAll()
+            contextLostAfterStop = true
+            return repliesSoFar > 0
+        }
+    }
+
+    public func laterActions(after callID: String, all: Bool, timeoutMS: Int) async -> [String] {
+        await Batch.laterActions(after: callID, all: all, timeoutMS: timeoutMS) { id in
             lock.withLock { batches.first(where: { $0.batch.callIDs.contains(id) })?.batch }
         }
     }
@@ -828,6 +865,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             unattributedItems.removeAll()
             contextLostAfterStop = keepingAudio
             previousResponseID = nil
+            repliesSoFar = 0
             stream.reset()
             unansweredCallIDs.removeAll()
             batches.removeAll()

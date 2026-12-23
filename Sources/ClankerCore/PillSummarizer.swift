@@ -13,6 +13,8 @@ public final class PillSummarizer: @unchecked Sendable {
     public let modelID: String
     public let endpoint: URL
     private let fetch: FetchHandler
+    /// Where its own small costs are counted.
+    public var budget: LiveBudget?
 
     /// One session, so each label or rewrite reuses the open connection instead of shaking hands again.
     private static let session: URLSession = {
@@ -182,6 +184,9 @@ public final class PillSummarizer: @unchecked Sendable {
             let (data, response) = try await fetch(req)
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                 return nil
+            }
+            if let usage = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["usage"] as? [String: Any] {
+                budget?.record(usage: usage, model: modelID, tier: .default)
             }
             return Self.extractOutputText(from: data)
         } catch {

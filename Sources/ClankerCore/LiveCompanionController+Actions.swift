@@ -149,9 +149,21 @@ extension LiveCompanionController {
                                  obs: Observation) throws -> CommandPayload {
         guard offSpace else { return payload }
         switch offSpacePayload(payload, kind: proposal.kind, point: proposal.targetPointCG, obs: obs) {
-        case .success(let p): return p
+        case .success(let p):
+            // The app can't be asked what is under a point over there; the window's own snapshot names it.
+            if proposal.approvedByReview == nil, let el = obs.computahElements.first(where: { $0.elementToken == p.elementToken && p.elementToken != nil }),
+               [.click, .doubleClick, .rightClick].contains(proposal.kind),
+               ControlUnderPoint(role: el.role.hasPrefix("AX") ? el.role : "AX\(el.role)", name: el.label, frame: .zero, isControl: true).isConsequential {
+                throw Self.needsReview(el.label)
+            }
+            return p
         case .failure(let err): throw ComputahClientError.driverError(err)
         }
+    }
+
+    private static func needsReview(_ name: String) -> ComputahClientError {
+        .driverError(ComputahProtocolError(code: "needs_review", message: "This is “\(name)”, so nothing was clicked. "
+            + "If the user asked for it, call the click tool here again with review naming the effect and destination."))
     }
 
     /// Turns a point action grounded on the off-Space window's screenshot into an element action on its
@@ -355,8 +367,7 @@ extension LiveCompanionController {
                 let point = usesPointer ? nudged ?? proposal.targetPointCG : nil
                 let background = offSpace || !preferences.preferForegroundControl
                 if !reviewed, let pressed, pressed.isConsequential {
-                    throw ComputahClientError.driverError(ComputahProtocolError(code: "needs_review", message: "This is “\(pressed.name)”, so nothing was clicked. "
-                        + "If the user asked for it, call the click tool here again with review naming the effect and destination."))
+                    throw Self.needsReview(pressed.name)
                 }
                 func run(on obs: Observation, _ payload: CommandPayload, background: Bool) async -> ComputahActionReceipt {
                     await client.execute(proposal: proposal.regrounded(on: obs, payload: payload, targetPointCG: point, stayInBackground: background),
@@ -448,7 +459,7 @@ extension LiveCompanionController {
         // Wait for what the action set off to show before its screenshot. An action with more following in the
         // same reply gets no screenshot, and an off-Space window has no live baseline: those keep a short pause.
         var settleNS: UInt64 = 0
-        let later = screenshotLastActionOnly ? await (modelAdapter as? LiveModelLifecycle)?.laterActions(after: proposal.toolCallID) ?? [] : []
+        let later = screenshotLastActionOnly && receipt.ok ? await (modelAdapter as? LiveModelLifecycle)?.laterActions(after: proposal.toolCallID, all: false) ?? [] : []
         // What comes next was planned on this having worked: Return after text that isn't in the field, or typing
         // into an app that search has only started to open, or into a menu that isn't up yet. Look again first.
         let missed = proposal.kind == .text && receipt.readBackDiffers
@@ -571,7 +582,7 @@ extension LiveCompanionController {
         var step = StepTiming(kind: kind ?? receipt.method, actionMS: receipt.elapsedMS, doneNS: doneNS)
         step.actions = (pendingStep?.sentNS == nil ? pendingStep?.actions ?? 0 : 0) + 1
         // More actions follow in this reply: the screenshot waits for the last of them. A failure skips them.
-        let later = (screenshotLastActionOnly || receipt.refusalCode == "interrupted") ? await (modelAdapter as? LiveModelLifecycle)?.laterActions(after: callID) ?? [] : []
+        let later = (screenshotLastActionOnly || receipt.refusalCode == "interrupted") ? await (modelAdapter as? LiveModelLifecycle)?.laterActions(after: callID, all: !receipt.ok || endsReply) ?? [] : []
         guard isCurrent(epoch) else { return }
         if !later.isEmpty {
             if receipt.ok, !endsReply {
@@ -606,7 +617,7 @@ extension LiveCompanionController {
         refreshUIState()
     }
 
-    static func json(ok: Bool, error: String? = nil) -> String {
+    nonisolated static func json(ok: Bool, error: String? = nil) -> String {
         var obj: [String: Any] = ["ok": ok]
         if let error, !error.isEmpty { obj["error"] = error }
         return (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? "{\"ok\":\(ok)}"
@@ -715,8 +726,17 @@ extension LiveCompanionController {
     /// `missingLease` on display-only observations), or directly through the fixture driver in practice mode.
     internal func executeHelperAction(
         proposal: ValidatedActionProposal,
-        pointsCG: [CGPoint]
-    ) async -> ComputahActionReceipt {
+        pointsCG: [CGPoint],
+        workWindow: ComputahWindowInfo? = nil
+    ) async -> (receipt: ComputahActionReceipt, window: ComputahWindowInfo?) {
+        var window = workWindow
+        let receipt = await helperReceipt(proposal, pointsCG: pointsCG, window: &window)
+        return (receipt, window)
+    }
+
+    /// `window` is the one the helper last clicked. Its keys go there and nowhere else: what has the focus is usually
+    /// what the person is typing in.
+    private func helperReceipt(_ proposal: ValidatedActionProposal, pointsCG: [CGPoint], window: inout ComputahWindowInfo?) async -> ComputahActionReceipt {
         let epoch = coordinator.stateEpoch
         let startNS = LiveClock.monotonicNanoseconds()
         func refused(_ code: String, _ message: String) -> ComputahActionReceipt {
@@ -740,9 +760,10 @@ extension LiveCompanionController {
             let anchor = proposal.kind == .drag ? pointsCG.first : proposal.targetPointCG
             let target = usesPointer
                 ? anchor.flatMap { topmostWindow(at: $0, in: windows) }
-                : focusedWindow(in: windows)
+                : windows.first { $0.windowID == window?.windowID }
             guard let target else {
-                return refused("no_target_window", "No actionable window found at that location.")
+                return usesPointer ? refused("no_target_window", "No actionable window found at that location.")
+                    : refused("no_focused_window", "Click the field or window you want to type into first.")
             }
             var (windowObs, _) = try await windowObservation(target, epoch: epoch, client: client)
             guard isCurrent(epoch) else { return refused("stale_epoch", "Session state changed.") }
@@ -773,6 +794,7 @@ extension LiveCompanionController {
                     receipt = await client.execute(proposal: retry, liveObservation: windowObs, coordinator: coordinator)
                 }
             }
+            if receipt.ok { window = target }
             return receipt
         } catch {
             return refused("helper_action_failed", error.localizedDescription)
