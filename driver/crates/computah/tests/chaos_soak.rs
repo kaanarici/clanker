@@ -336,7 +336,7 @@ impl Live {
         let stdout = Stdout { frames, pause: Arc::clone(&writer_pause), pending: Vec::new() };
         let thread = thread::spawn(move || {
             let reader = BufReader::new(Stdin { chunks, cursor: Cursor::default() });
-            drop(exit.send(NdjsonServer::new(engine).run_stdio_live(reader, stdout)));
+            drop(exit.send(NdjsonServer::new(engine).run(|| reader, stdout, None)));
         });
         Self { input, output, done, thread, writer_pause, events: vec![], sequence: 0 }
     }
@@ -921,17 +921,11 @@ struct Standalone {
 
 impl Standalone {
     fn spawn(home: &Path, args: &[&str]) -> Self {
-        #[allow(clippy::disallowed_methods, reason = "optional cross-compiled test binary override")]
-        let bin = std::env::var("COMPUTAH_TEST_BIN")
-            .unwrap_or_else(|_| env!("CARGO_BIN_EXE_computah").to_string());
         let mut child = check(
-            Command::new(bin)
+            Command::new(env!("CARGO_BIN_EXE_computah"))
                 .args(args)
                 .env_clear()
                 .env("HOME", home)
-                .env("USERPROFILE", home)
-                .env("LOCALAPPDATA", home)
-                .env("COMPUTAH_IDLE_EXIT_SECS", "0")
                 .current_dir(home)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -1004,26 +998,10 @@ impl Drop for Standalone {
 }
 
 #[test]
-fn compiled_cli_runs_without_the_host_or_a_javascript_runtime() {
+fn the_built_helper_answers_with_the_flags_the_app_passes_and_shuts_down() {
     let _exclusive_fds = FD_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let scratch = Scratch::new();
-    let mut self_test = Standalone::spawn(&scratch.0, &["--self-test"]);
-    let json: Value = check(serde_json::from_slice(&self_test.line()));
-    assert!(json.get("protocolVersion").is_none());
-    let report: SelfTestReport = decode(json);
-    assert_eq!(report.protocol_version, 1);
-    assert_eq!(report.platform, std::env::consts::OS);
-    let status = self_test.finish(DEADLINE);
-    // Linux without a desktop may correctly report unsupported, while CLI control still works.
-    assert_eq!(status.code(), Some(i32::from(!report.ok)));
-
-    let mut health = Standalone::spawn(&scratch.0, &["health"]);
-    let reply = check(response(parse_line(&health.line()), "cli-1"));
-    assert_eq!(reply["protocol_version"], 1);
-    assert_eq!(reply["ok"], true);
-    assert!(health.finish(DEADLINE).success());
-
-    let mut daemon = Standalone::spawn(&scratch.0, &[]);
+    let mut daemon = Standalone::spawn(&scratch.0, &["--no-shared-daemon", "--attended"]);
     let health = daemon.call("health");
     assert_eq!(health["protocol_version"], 1);
     assert_eq!(health["pid"], daemon.child.id());

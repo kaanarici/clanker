@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use computah::{
-    ActionContext, ActionEffect, ActionKind, AppInfo, AxFlags, AxNode, AxTree, CapturedImage, ComputerEngine,
+    ActionContext, ActionEffect, ActionKind, AppInfo, AsyncEvent, AxFlags, AxNode, AxTree, CapturedImage, ComputerEngine,
     DeliveryMode, DriverError, ElementTarget, ObserveRequest, PermissionStatus, PlatformCapabilities, ReadbackEvidence,
     Rect, RefusalCode, RootKind, StartRequest, SurfaceDriver, WindowInfo,
 };
@@ -455,6 +455,22 @@ impl SurfaceDriver for HarnessDriver {
             return None;
         }
         Some(self.last_foreground.lock().ok().and_then(|g| g.clone()).unwrap_or_default())
+    }
+}
+
+/// Every event `engine` sends, in order.
+pub struct Events(Arc<Mutex<Vec<AsyncEvent>>>);
+
+impl Events {
+    pub fn of(engine: &ComputerEngine) -> Self {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        engine.set_event_sink(move |event| HarnessDriver::push(&sink, event));
+        Self(seen)
+    }
+
+    pub fn take(&self) -> Vec<AsyncEvent> {
+        self.0.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default()
     }
 }
 

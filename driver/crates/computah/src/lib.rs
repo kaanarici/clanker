@@ -20,7 +20,7 @@ pub use diff::{DIFF_CONTEXT_CHARS, NO_CHANGES_NOTICE, diff_trees, format_changed
 pub use driver::{ActionContext, DriverError, RevocationFence, SurfaceDriver};
 pub use engine::ComputerEngine;
 pub use lease::{ForegroundAcquisition, ForegroundCommit, ForegroundLock, LeaseManager, LeaseRecord, MAX_RETAINED_SNAPSHOTS_PER_WINDOW, SnapshotRecord};
-pub use platform::{StartupEnv, create_native_driver};
+pub use platform::macos::MacOsDriver;
 pub use protocol::{
     ActRequest, ActionKind, ActionTarget, AppInfo, AsyncEvent, CapturedImage, CommandEnvelope, CreateDisplayRequest,
     CreateDisplayResponse, DEFAULT_FOREGROUND_DURATION_MS, DEFAULT_IDLE_EXIT_SECS, DeliveryMode, DisplayInfo,
@@ -35,7 +35,7 @@ pub use protocol::{
 pub use receipt::{
     ActionEffect, ActionReceipt, NonEmptyEvidence, ReadbackEvidence, ReceiptError, RefusalCode, TextWant, text_readback,
 };
-pub use server::{NdjsonServer, proxy_stdio_to_unix_socket};
+pub use server::NdjsonServer;
 pub use tree::{
     AxFlags, AxNode, AxTree, EMPTY_TREE_NOTICE, MAX_LABEL_CHARS, MAX_QUERY_DESCENDANTS, MAX_VALUE_CHARS,
     NEEDS_RESTART_NOTICE, QueryProjection, RenderedTree, TREE_INCOMPLETE_NOTICE, format_node_line, project_query,

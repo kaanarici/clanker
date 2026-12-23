@@ -280,7 +280,7 @@ fn ndjson_stdio_protocol_round_trip_all_commands() -> Result<(), String> {
 
     server
         .with_idle_exit_secs(0)
-        .run_stdio_live(Cursor::new(input.as_bytes()), SharedVec(Arc::clone(&out_buf)))
+        .run(|| Cursor::new(input.into_bytes()), SharedVec(Arc::clone(&out_buf)), None)
         .map_err(|e| e.to_string())?;
     let out = out_buf.lock().map_err(|_| "poisoned".to_string())?.clone();
     let text = String::from_utf8(out).map_err(|e| e.to_string())?;

@@ -12,7 +12,7 @@ use computah::platform::planner::{
 };
 use computah::{AsyncEvent, ComputerEngine, DeliveryMode, Rect, RefusalCode, StartRequest, SurfaceDriver};
 
-use common::{HarnessDriver, start_and_observe};
+use common::{Events, HarnessDriver, start_and_observe};
 
 #[test]
 fn skylight_compositing_includes_only_same_pid_layer_gt_zero_intersecting_overlays() {
@@ -89,6 +89,7 @@ fn occluded_spinner_and_sharing_indicator_filters_match_ground_truth() {
 fn os_sharing_stopped_callback_revokes_lease_and_emits_sharing_stopped_event() -> Result<(), String> {
     let driver = HarnessDriver::new();
     let engine = ComputerEngine::new(Arc::clone(&driver) as Arc<dyn SurfaceDriver>);
+    let events = Events::of(&engine);
     let (lease_id, _, _, _) = start_and_observe(&engine)?;
 
     // Simulate SCStreamError.userStopped (-3817) firing from macOS's native Stop Sharing pill.
@@ -97,7 +98,7 @@ fn os_sharing_stopped_callback_revokes_lease_and_emits_sharing_stopped_event() -
     cb(lease_id.clone(), "sharing_stopped".to_string());
 
     assert_eq!(engine.active_lease_count(), 0);
-    let events = engine.drain_events();
+    let events = events.take();
     assert!(events.iter().any(|ev| matches!(
         ev,
         AsyncEvent::LeaseStopped { lease_id: id, reason } if id == &lease_id && reason == "sharing_stopped"

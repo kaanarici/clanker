@@ -8,39 +8,15 @@
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::driver::DriverError;
 use crate::receipt::RefusalCode;
 
-/// Default queue wait before refusing with `RefusalCode::ForegroundBusy` when another agent holds
-/// foreground screen control.
-pub const DEFAULT_FOREGROUND_LOCK_WAIT_MS: u64 = 2_000;
-
-/// Configuration captured once at helper startup.
-#[derive(Debug, Clone)]
-pub struct ForegroundLeaseConfig {
-    pub lock_path: PathBuf,
-    pub wait_ms: u64,
-}
-
-impl Default for ForegroundLeaseConfig {
-    fn default() -> Self {
-        Self {
-            lock_path: std::env::temp_dir().join("computah-foreground.lock"),
-            wait_ms: DEFAULT_FOREGROUND_LOCK_WAIT_MS,
-        }
-    }
-}
-
-impl ForegroundLeaseConfig {
-    #[must_use]
-    pub fn wait_duration(&self) -> Duration {
-        Duration::from_millis(self.wait_ms)
-    }
-}
+/// How long to queue before refusing with `RefusalCode::ForegroundBusy`.
+const WAIT: Duration = Duration::from_secs(2);
 
 /// Exclusive OS file lock held for the lifetime of an active foreground reservation.
 pub struct CrossAgentForegroundLease {
@@ -71,11 +47,13 @@ fn read_holder_hint(file: &mut File) -> String {
 }
 
 impl CrossAgentForegroundLease {
-    pub fn acquire_with_config(cfg: &ForegroundLeaseConfig, foreground_id: &str) -> Result<Self, DriverError> {
-        Self::acquire(&cfg.lock_path, cfg.wait_duration(), foreground_id)
+    /// Take the lock every agent of this user shares.
+    pub fn acquire_shared(foreground_id: &str) -> Result<Self, DriverError> {
+        let dir = std::env::home_dir().map_or_else(std::env::temp_dir, |home| home.join("Library/Application Support/Computah"));
+        Self::acquire(&dir.join("foreground.lock"), WAIT, foreground_id)
     }
 
-    pub fn acquire(lock_path: &Path, wait: Duration, foreground_id: &str) -> Result<Self, DriverError> {
+    fn acquire(lock_path: &Path, wait: Duration, foreground_id: &str) -> Result<Self, DriverError> {
         let mut file = open_lockfile(lock_path)?;
         let deadline = Instant::now() + wait;
         loop {
@@ -146,7 +124,7 @@ mod tests {
 
     use crate::receipt::RefusalCode;
 
-    use super::{CrossAgentForegroundLease, ForegroundLeaseConfig};
+    use super::CrossAgentForegroundLease;
 
     fn unique_lock_path(tag: &str) -> std::path::PathBuf {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
@@ -156,13 +134,12 @@ mod tests {
     #[test]
     fn foreground_lease_blocks_second_holder_then_grants_after_release() -> Result<(), String> {
         let path = unique_lock_path("contend");
-        let cfg_short = ForegroundLeaseConfig { lock_path: path.clone(), wait_ms: 40 };
-        let cfg_wait = ForegroundLeaseConfig { lock_path: path.clone(), wait_ms: 2_500 };
+        let acquire = |wait_ms, id| CrossAgentForegroundLease::acquire(&path, Duration::from_millis(wait_ms), id);
 
-        let first = CrossAgentForegroundLease::acquire_with_config(&cfg_short, "fg-1").map_err(|e| e.message)?;
+        let first = acquire(40, "fg-1").map_err(|e| e.message)?;
 
         // Immediate contender times out with ForegroundBusy.
-        let busy = CrossAgentForegroundLease::acquire_with_config(&cfg_short, "fg-2");
+        let busy = acquire(40, "fg-2");
         assert_eq!(busy.err().and_then(|e| e.refusal), Some(RefusalCode::ForegroundBusy));
 
         // Release first holder from another thread after 60 ms; queued contender must succeed.
@@ -170,7 +147,7 @@ mod tests {
             thread::sleep(Duration::from_millis(60));
             drop(first);
         });
-        let second = CrossAgentForegroundLease::acquire_with_config(&cfg_wait, "fg-3").map_err(|e| e.message)?;
+        let second = acquire(2_500, "fg-3").map_err(|e| e.message)?;
         drop(second);
         drop(releaser.join());
         drop(std::fs::remove_file(&path));

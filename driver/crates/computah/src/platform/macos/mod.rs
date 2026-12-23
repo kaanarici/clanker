@@ -1,6 +1,6 @@
 //! Native macOS 15+ `SurfaceDriver` implementation uniting fast batched AX perception,
 //! zero-focus-steal background input, explicit HID foreground lock, SkyLight-primary + SCK-fallback
-//! capture, native OS sharing indicator pill, fast PID-based SecCode pinning, and in-place TCC disclaim.
+//! capture, native OS sharing indicator pill, and fast PID-based SecCode pinning.
 
 #![allow(unsafe_code, reason = "delegates to isolated macOS FFI submodules")]
 
@@ -10,8 +10,6 @@ mod ax_filters;
 mod ax_security;
 pub mod capture;
 mod cf_helpers;
-pub mod cursor_overlay;
-pub mod disclaim;
 mod fence;
 mod ffi;
 pub mod focus;
@@ -42,8 +40,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::driver::{ActionContext, DriverError, FOREGROUND_KEPT, SurfaceDriver};
-use crate::platform::StartupEnv;
-use crate::platform::foreground_lease::{CrossAgentForegroundLease, ForegroundLeaseConfig};
+use crate::platform::foreground_lease::CrossAgentForegroundLease;
 use crate::protocol::{
     ActionKind, AppInfo, CapturedImage, DeliveryMode, DisplayInfo, OBSERVE_JPEG_QUALITY, ObserveSurface, OcrBox,
     PermissionStatus, PlatformCapabilities, Rect, WindowInfo,
@@ -67,18 +64,6 @@ use self::keyboard::background_key_focus_available;
 #[must_use]
 pub fn frontmost_pid() -> Option<u32> {
     cf_helpers::frontmost_application_pid()
-}
-
-/// Kernel-recorded responsible PID for the current process (or self PID if unavailable).
-#[must_use]
-pub fn current_responsible_pid() -> u32 {
-    cf_helpers::responsible_pid_for(std::process::id()).unwrap_or_else(std::process::id)
-}
-
-/// True when macOS attributes TCC grants directly to this process (e.g. `.app` bundle or `--disclaim`).
-#[must_use]
-pub fn is_self_responsible() -> bool {
-    cf_helpers::is_responsible_self()
 }
 
 /// `open -g` does not stop an app from activating itself once it finishes launching (TextEdit
@@ -388,8 +373,6 @@ impl PidCleanupState {
 pub struct MacOsDriver {
     os_major: u32,
     os_version: String,
-    foreground_lease_cfg: ForegroundLeaseConfig,
-    ocr_timeout: Duration,
     retained_snapshots: Mutex<HashMap<String, RetainedSnapshot>>,
     known_bundle_paths: Mutex<HashMap<String, String>>,
     pid_state: Mutex<PidCleanupState>,
@@ -398,7 +381,6 @@ pub struct MacOsDriver {
     observers: observer::AxObserverRegistry,
     foreground: Mutex<ForegroundSlot>,
     indicator: SharingIndicatorManager,
-    cursor_overlay: cursor_overlay::AgentCursorOverlay,
     virtual_displays: virtual_display::VirtualDisplayRegistry,
     escaped: EscapeLatch,
     escape_callback: Mutex<Option<EscapeCallback>>,
@@ -406,14 +388,13 @@ pub struct MacOsDriver {
 
 impl MacOsDriver {
     #[must_use]
-    pub fn new(env: &StartupEnv) -> Self {
+    #[allow(clippy::new_without_default, reason = "it sets the process-wide accessibility timeout")]
+    pub fn new() -> Self {
         let _ = ax::install_system_wide_ax_timeout();
         let (os_major, os_version) = macos_product_version();
         Self {
             os_major,
             os_version,
-            foreground_lease_cfg: env.foreground_lease_config(),
-            ocr_timeout: Duration::from_millis(env.ocr_timeout_ms.unwrap_or(ocr::DEFAULT_OCR_TIMEOUT_MS)),
             retained_snapshots: Mutex::new(HashMap::new()),
             known_bundle_paths: Mutex::new(HashMap::new()),
             pid_state: Mutex::new(PidCleanupState::default()),
@@ -422,7 +403,6 @@ impl MacOsDriver {
             observers: observer::AxObserverRegistry::default(),
             foreground: Mutex::new(ForegroundSlot::default()),
             indicator: SharingIndicatorManager::new(),
-            cursor_overlay: cursor_overlay::AgentCursorOverlay::new(env.agent_cursor),
             virtual_displays: virtual_display::VirtualDisplayRegistry::default(),
             escaped: Arc::default(),
             escape_callback: Mutex::new(None),
@@ -580,7 +560,7 @@ impl SurfaceDriver for MacOsDriver {
             occlusion_proof_capture: self.os_major >= 15 || spis.sls_hw_capture_window_list.is_some(),
             human_activity_yield: true,
             binary_signature_pinning: true,
-            self_disclaim_available: disclaim::self_disclaim_available(),
+            self_disclaim_available: false,
             optional_spi_focus_preserve: background_key_focus_available(),
             optional_spi_window_location: spis.cg_event_set_window_location.is_some(),
         }
@@ -974,7 +954,7 @@ impl SurfaceDriver for MacOsDriver {
             jpeg_quality,
             include_ocr,
             region,
-            self.ocr_timeout,
+            Duration::from_millis(ocr::DEFAULT_OCR_TIMEOUT_MS),
         )
     }
 
@@ -1023,50 +1003,17 @@ impl SurfaceDriver for MacOsDriver {
         } else {
             None
         };
-        if self.cursor_overlay.is_enabled() {
-            let cursor_pt = ctx
-                .resolved_point
-                .or_else(|| ctx.resolved_element.and_then(|e| e.bounds).map(|b| (b.x + b.width * 0.5, b.y + b.height * 0.5)))
-                .or_else(|| {
-                    retained_el
-                        .as_ref()
-                        .and_then(|el| ax_filters::read_element_bounds(el.handle.as_ptr()))
-                        .map(|b| (b.x + b.width * 0.5, b.y + b.height * 0.5))
-                })
-                .or_else(|| {
-                    let b = ctx.snapshot.window_bounds;
-                    (b.width > 0.0 && b.height > 0.0).then_some((b.x + b.width * 0.5, b.y + b.height * 0.5))
-                });
-            if let Some(pt) = cursor_pt {
-                let (kind, ripple) = match ctx.kind {
-                    ActionKind::Click { .. } => ("click", true),
-                    ActionKind::Drag { .. } => ("drag", true),
-                    ActionKind::TypeText { .. } | ActionKind::SetValue { .. } | ActionKind::Paste { .. } => {
-                        ("type", true)
-                    }
-                    ActionKind::Scroll { .. } => ("scroll", false),
-                    ActionKind::Hover { .. } => ("hover", false),
-                    _ => ("action", true),
-                };
-                self.cursor_overlay.emit_action(&ctx.lease.lease_id, kind, pt, ripple);
-            }
-        }
         let is_nav = action_is_navigation(ctx.kind);
         self.observers.note_input(ctx.lease.app.pid, is_nav);
         let effect = input::dispatch_action(ctx, retained_el.as_ref(), secondary_el.as_ref(), &self.last_self_input, &self.make_key);
         self.observers.note_input_finished(ctx.lease.app.pid, !matches!(effect, ActionEffect::Refused { .. }));
-        if matches!(ctx.kind, ActionKind::Drag { .. })
-            && let Some(end_pt) = ctx.secondary_point
-        {
-            self.cursor_overlay.emit_action(&ctx.lease.lease_id, "drag_end", end_pt, true);
-        }
         effect
     }
 
     fn enter_foreground(&self, foreground_id: &str, _reason: &str) -> Result<(), DriverError> {
         focus::stop_idle_sessions();
         let user_pid = frontmost_application_pid().filter(|&p| p != std::process::id());
-        let cross_agent = CrossAgentForegroundLease::acquire_with_config(&self.foreground_lease_cfg, foreground_id)?;
+        let cross_agent = CrossAgentForegroundLease::acquire_shared(foreground_id)?;
         let on_escape = self.escape_callback.lock().ok().and_then(|g| g.clone());
         let guard = ForegroundGuard::engage(foreground_id, Arc::clone(&self.escaped), on_escape, cross_agent)?;
         let outcome = match self.foreground.lock() {
@@ -1172,7 +1119,6 @@ impl SurfaceDriver for MacOsDriver {
             state.on_lease_stopped(lease_id);
         }
         self.indicator.stop_lease(lease_id);
-        self.cursor_overlay.hide(lease_id);
     }
 
     fn on_app_unleased(&self, pid: u32) {

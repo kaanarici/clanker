@@ -1,7 +1,7 @@
 //! Shared `EngineInner` state, foreground watchdog lifecycle, and Escape abort handler.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::Instant;
 
@@ -9,7 +9,7 @@ use crate::driver::SurfaceDriver;
 use crate::lease::{ForegroundLock, LeaseManager};
 use crate::protocol::AsyncEvent;
 
-pub(super) type EventSink = Arc<dyn Fn(AsyncEvent) + Send + Sync>;
+pub(super) type EventSink = Box<dyn Fn(AsyncEvent) + Send + Sync>;
 pub(super) type WatchdogCancel = Arc<(Mutex<bool>, Condvar)>;
 /// The armed watchdog and the `foreground_id` it guards.
 pub(super) type Watchdog = (String, WatchdogCancel);
@@ -20,10 +20,7 @@ pub(super) struct EngineInner {
     /// Serializes per-PID native lifecycle callbacks (`on_lease_started` / `on_app_unleased`) strictly
     /// outside `leases` so a stale unlease callback can never wipe a newly leased PID.
     pub(super) pid_lifecycle: Mutex<()>,
-    pub(super) event_sink: Mutex<Option<EventSink>>,
-    pub(super) extra_event_sinks: Mutex<Vec<(u64, EventSink)>>,
-    pub(super) next_event_sink_id: AtomicU64,
-    pub(super) pending_events: Mutex<Vec<AsyncEvent>>,
+    pub(super) event_sink: OnceLock<EventSink>,
     pub(super) last_activity: Mutex<Instant>,
     pub(super) foreground_transition: Mutex<()>,
     pub(super) fg_watchdog: Mutex<Option<Watchdog>>,
@@ -48,39 +45,9 @@ impl EngineInner {
         }
     }
 
-    pub(super) fn emit_event(&self, event: AsyncEvent) {
-        let primary = self.event_sink.lock().ok().and_then(|g| g.clone());
-        let extras: Vec<EventSink> = self
-            .extra_event_sinks
-            .lock()
-            .ok()
-            .map(|g| g.iter().map(|(_, cb)| Arc::clone(cb)).collect())
-            .unwrap_or_default();
-        if primary.is_none() && extras.is_empty() {
-            if let Ok(mut pending) = self.pending_events.lock() {
-                pending.push(event);
-            }
-            return;
-        }
-        if let Some(cb) = primary {
-            cb(event.clone());
-        }
-        for cb in extras {
-            cb(event.clone());
-        }
-    }
-
-    pub(super) fn add_event_sink(&self, sink: EventSink) -> u64 {
-        let id = self.next_event_sink_id.fetch_add(1, Ordering::Relaxed) + 1;
-        if let Ok(mut guard) = self.extra_event_sinks.lock() {
-            guard.push((id, sink));
-        }
-        id
-    }
-
-    pub(super) fn remove_event_sink(&self, id: u64) {
-        if let Ok(mut guard) = self.extra_event_sinks.lock() {
-            guard.retain(|(existing, _)| *existing != id);
+    fn emit_event(&self, event: AsyncEvent) {
+        if let Some(sink) = self.event_sink.get() {
+            sink(event);
         }
     }
 

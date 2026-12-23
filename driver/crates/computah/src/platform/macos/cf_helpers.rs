@@ -41,7 +41,6 @@ pub(super) struct OptionalSpis {
     pub sls_main_connection_id: Option<unsafe extern "C" fn() -> u32>,
     pub sls_hw_capture_window_list: Option<unsafe extern "C" fn(u32, *const u32, i32, u32, CGRect) -> CFArrayRef>,
     pub sls_copy_spaces_for_windows: Option<unsafe extern "C" fn(u32, i32, CFArrayRef) -> CFArrayRef>,
-    pub responsibility_setdisclaim: Option<unsafe extern "C" fn(*mut c_void, c_int) -> c_int>,
     pub responsibility_get_pid: Option<unsafe extern "C" fn(c_int) -> c_int>,
 }
 
@@ -75,7 +74,6 @@ pub(super) fn optional_spis() -> &'static OptionalSpis {
                 sls_main_connection_id: dlsym_fn(skylight, "SLSMainConnectionID"),
                 sls_hw_capture_window_list: dlsym_fn(skylight, "SLSHWCaptureWindowListInRect"),
                 sls_copy_spaces_for_windows: dlsym_fn(skylight, "SLSCopySpacesForWindows"),
-                responsibility_setdisclaim: dlsym_fn(libsys, "responsibility_spawnattrs_setdisclaim"),
                 responsibility_get_pid: dlsym_fn(libsys, "responsibility_get_pid_responsible_for_pid"),
             }
         }

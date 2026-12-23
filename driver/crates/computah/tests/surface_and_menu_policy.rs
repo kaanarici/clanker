@@ -186,7 +186,7 @@ impl SurfaceDriver for MenuAndSurfaceDriver {
     }
     fn preflight_action(&self, ctx: &ActionContext<'_>) -> Result<(), DriverError> {
         if self.paste_preflight_macos {
-            return computah::create_native_driver(&computah::StartupEnv::capture()).preflight_action(ctx);
+            return computah::MacOsDriver::new().preflight_action(ctx);
         }
         Ok(())
     }

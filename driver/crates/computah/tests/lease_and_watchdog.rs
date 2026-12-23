@@ -18,7 +18,7 @@ use computah::{
     SurfaceDriver, TreeOutputMode, WindowOperation, WindowsRequest,
 };
 
-use common::{HarnessDriver, start_and_observe};
+use common::{Events, HarnessDriver, start_and_observe};
 
 fn start(session: &str, app_id: &str, window_id: Option<u64>) -> StartRequest {
     StartRequest {
@@ -118,6 +118,7 @@ fn regression_escape_stops_actual_foreground_lease_not_unrelated_caller() -> Res
         });
     }
     let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
+    let events = Events::of(&e);
     let a = e.start(&start("A", "com.example.notes", Some(42))).map_err(|err| err.message)?;
     let b = e.start(&start("B", "com.example.other", Some(42))).map_err(|err| err.message)?;
 
@@ -150,7 +151,7 @@ fn regression_escape_stops_actual_foreground_lease_not_unrelated_caller() -> Res
     assert_eq!(d.foreground_exits.load(Ordering::SeqCst), 1);
 
     // Events MUST report A's foreground_ended and lease_stopped!
-    let events = e.drain_events();
+    let events = events.take();
     assert!(events.iter().any(|ev| matches!(
         ev,
         AsyncEvent::ForegroundEnded { lease_id, foreground_id, reason }
@@ -177,6 +178,7 @@ fn regression_escape_stops_actual_foreground_lease_not_unrelated_caller() -> Res
 fn regression_heartbeat_watchdog_auto_releases_foreground() -> Result<(), String> {
     let d = HarnessDriver::new();
     let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
+    let events = Events::of(&e);
     let (lease_id, _, _, _) = start_and_observe(&e)?;
 
     let fg = e
@@ -190,7 +192,7 @@ fn regression_heartbeat_watchdog_auto_releases_foreground() -> Result<(), String
     thread::sleep(Duration::from_millis(25));
     assert!(e.check_heartbeat_timeout(Duration::from_millis(10)));
     assert_eq!(e.status().foreground_lease, None);
-    let events = e.drain_events();
+    let events = events.take();
     assert!(events.iter().any(|ev| matches!(
         ev,
         AsyncEvent::ForegroundEnded { foreground_id, reason, .. }

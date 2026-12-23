@@ -9,7 +9,7 @@ mod validate;
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use crate::diff::diff_trees;
@@ -74,10 +74,7 @@ impl ComputerEngine {
             driver: Arc::clone(&driver),
             leases: Mutex::new(LeaseManager::new()),
             pid_lifecycle: Mutex::new(()),
-            event_sink: Mutex::new(None),
-            extra_event_sinks: Mutex::new(Vec::new()),
-            next_event_sink_id: std::sync::atomic::AtomicU64::new(0),
-            pending_events: Mutex::new(Vec::new()),
+            event_sink: OnceLock::new(),
             last_activity: Mutex::new(Instant::now()),
             fg_watchdog: Mutex::new(None),
             foreground_transition: Mutex::new(()),
@@ -103,27 +100,9 @@ impl ComputerEngine {
         Self { inner }
     }
 
-    /// Install a push-event callback invoked asynchronously on Escape or foreground watchdog expiry.
-    pub fn set_event_sink(&self, sink: Arc<dyn Fn(AsyncEvent) + Send + Sync>) {
-        if let Ok(mut guard) = self.inner.event_sink.lock() {
-            *guard = Some(sink);
-        }
-    }
-
-    /// Register an additional push-event subscriber (used by multi-client Unix socket daemons).
-    pub fn add_event_sink(&self, sink: Arc<dyn Fn(AsyncEvent) + Send + Sync>) -> u64 {
-        self.inner.add_event_sink(sink)
-    }
-
-    /// Unregister an additional push-event subscriber.
-    pub fn remove_event_sink(&self, id: u64) {
-        self.inner.remove_event_sink(id);
-    }
-
-    /// Drain queued async events when no live sink is attached.
-    #[must_use]
-    pub fn drain_events(&self) -> Vec<AsyncEvent> {
-        self.inner.pending_events.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default()
+    /// Install the callback for events nobody asked for: Escape, a watchdog expiry, a sharing stop. The first one stays.
+    pub fn set_event_sink(&self, sink: impl Fn(AsyncEvent) + Send + Sync + 'static) {
+        drop(self.inner.event_sink.set(Box::new(sink)));
     }
 
     #[must_use]

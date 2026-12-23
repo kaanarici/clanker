@@ -18,7 +18,7 @@ use computah::{
     SurfaceDriver,
 };
 
-use common::{HarnessDriver, start_and_observe, start_req};
+use common::{Events, HarnessDriver, start_and_observe, start_req};
 
 fn start(session: &str, app_id: &str, launch_if_closed: bool) -> StartRequest {
     StartRequest { launch_if_closed, ..start_req(session, app_id, Some(42), "fp") }
@@ -58,6 +58,7 @@ fn same_lease_reacquire_is_idempotent_same_session_hands_off_and_cross_session_i
         apps.push(app("com.example.peer", 5001));
     }
     let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
+    let events = Events::of(&e);
     let (lease, _, _, _) = start_and_observe(&e)?;
     let missing = e.foreground(&ForegroundRequest { window_id: Some(43), ..fg(&lease, None) });
     assert_eq!(missing.err().and_then(|err| err.refusal), Some(RefusalCode::WindowMoved));
@@ -85,7 +86,7 @@ fn same_lease_reacquire_is_idempotent_same_session_hands_off_and_cross_session_i
     assert_eq!(d.foreground_exits.load(Ordering::SeqCst), 1, "previous lease lock must exit on handoff");
     assert_eq!(d.foreground_entries.load(Ordering::SeqCst), 2, "new lease acquires its own native lock");
     assert_eq!(e.status().foreground_lease.as_deref(), Some(peer.lease_id.as_str()));
-    assert!(ended(&e.drain_events(), &first.foreground_id, "handed_off"));
+    assert!(ended(&events.take(), &first.foreground_id, "handed_off"));
 
     e.end_foreground(&end(&peer.lease_id, None)).map_err(|err| err.message)?;
     assert_eq!(d.last_foreground.lock().ok().and_then(|g| g.clone()), Some(handed.foreground_id.clone()));
@@ -108,6 +109,7 @@ fn late_escape_stops_only_its_own_reservation_owner_and_spares_the_new_watchdog(
         apps.push(app("com.example.peer", 5001));
     }
     let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
+    let events = Events::of(&e);
     let a = e.start(&start("A", "com.example.notes", false)).map_err(|err| err.message)?;
     let b = e.start(&start("B", "com.example.other", false)).map_err(|err| err.message)?;
     let fg_a = e.foreground(&fg(&a.lease_id, None)).map_err(|err| err.message)?;
@@ -123,7 +125,7 @@ fn late_escape_stops_only_its_own_reservation_owner_and_spares_the_new_watchdog(
     // B's watchdog was not cancelled by A's Escape cleanup: it still fires on time.
     thread::sleep(Duration::from_millis(320));
     assert_eq!(e.status().foreground_lease, None);
-    assert!(ended(&e.drain_events(), &fg_b.foreground_id, "foreground_timeout"));
+    assert!(ended(&events.take(), &fg_b.foreground_id, "foreground_timeout"));
     Ok(())
 }
 
@@ -132,12 +134,13 @@ fn watchdog_fires_at_the_reservation_expiry_not_a_full_duration_after_engage() -
     let d = HarnessDriver::new();
     d.enter_delay_ms.store(400, Ordering::SeqCst);
     let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
+    let events = Events::of(&e);
     let (lease, _, _, _) = start_and_observe(&e)?;
     // Reserved for 600 ms; the native lock takes 400 ms of that to engage.
     let res = e.foreground(&fg(&lease, Some(600))).map_err(|err| err.message)?;
     thread::sleep(Duration::from_millis(400));
     // ~800 ms after acquisition: 200 ms past the 600 ms expiry, 200 ms before 400 + 600 = 1000 ms.
-    assert!(ended(&e.drain_events(), &res.foreground_id, "foreground_timeout"));
+    assert!(ended(&events.take(), &res.foreground_id, "foreground_timeout"));
     assert_eq!(e.status().foreground_lease, None);
     assert_eq!(d.foreground_exits.load(Ordering::SeqCst), 1);
     Ok(())
@@ -301,6 +304,7 @@ fn background_override_on_foreground_owner_attaches_to_foreground_escape_fence()
 fn foreground_refuses_and_ends_the_reservation_when_the_os_keeps_another_window_in_front() -> Result<(), String> {
     let d = HarnessDriver::new();
     let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
+    let events = Events::of(&e);
     let (lease, generation, snap, _) = start_and_observe(&e)?;
     let hover = || e.act(&hover_req(&lease, generation, &snap, Some(DeliveryMode::Foreground)));
     d.activation_fails.store(true, Ordering::SeqCst);
@@ -317,7 +321,7 @@ fn foreground_refuses_and_ends_the_reservation_when_the_os_keeps_another_window_
     d.activation_fails.store(true, Ordering::SeqCst);
     let renewal = e.foreground(&fg(&lease, None)).err().ok_or("renewal reported active without the foreground")?;
     assert_eq!(renewal.refusal, Some(RefusalCode::ForegroundBusy));
-    assert!(ended(&e.drain_events(), &held.foreground_id, "not_activated"));
+    assert!(ended(&events.take(), &held.foreground_id, "not_activated"));
     assert_eq!(e.status().foreground_lease, None);
     assert_eq!(hover().effect.refusal_code(), Some(RefusalCode::ForegroundBusy));
     Ok(())
