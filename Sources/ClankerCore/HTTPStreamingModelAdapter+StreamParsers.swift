@@ -7,9 +7,11 @@ extension HTTPStreamingModelAdapter {
         var completedCalls: [CompletedToolCall] = []
         var blockCalls: [Int: (itemID: String, callID: String, tool: TerraToolName, args: String)] = [:]
         var inputTokens = 0, cachedRead = 0, cacheWrite = 0, outputTokens = 0
+        var truncated = false
+        let bill = { self.recordUsage(input: inputTokens + cachedRead + cacheWrite, output: outputTokens, cached: cachedRead, cacheWrite: cacheWrite) }
         let markFirstOutput = firstOutputMarker(sentNS: sentNS)
 
-        let end = try await readStream(lines, responseID: responseID) { obj in
+        let end = try await readStream(lines, responseID: responseID, unfinished: bill) { obj in
             guard let type = obj["type"] as? String else { return true }
             switch type {
             case "message_start":
@@ -57,6 +59,7 @@ extension HTTPStreamingModelAdapter {
                 if let completed { completedCalls.append(completed) }
 
             case "message_delta":
+                if (obj["delta"] as? [String: Any])?["stop_reason"] as? String == "max_tokens" { truncated = true }
                 if let usage = obj["usage"] as? [String: Any] {
                     outputTokens = (usage["output_tokens"] as? Int) ?? outputTokens
                 }
@@ -79,6 +82,7 @@ extension HTTPStreamingModelAdapter {
 
         if let data = plainBody, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             markFirstOutput()
+            truncated = obj["stop_reason"] as? String == "max_tokens"
             if let usage = obj["usage"] as? [String: Any] {
                 inputTokens = (usage["input_tokens"] as? Int) ?? 0
                 cachedRead = (usage["cache_read_input_tokens"] as? Int) ?? 0
@@ -102,7 +106,8 @@ extension HTTPStreamingModelAdapter {
             }
         }
 
-        recordUsage(input: inputTokens + cachedRead + cacheWrite, output: outputTokens, cached: cachedRead, cacheWrite: cacheWrite)
+        bill()
+        if truncated && completedCalls.isEmpty { return failTruncated(responseID) }
         await completeResponse(responseID: responseID, assistantText: assistantText, completedCalls: completedCalls)
     }
 
@@ -111,6 +116,8 @@ extension HTTPStreamingModelAdapter {
         var completedCalls: [CompletedToolCall] = []
         var promptTokens = 0, cachedTokens = 0, outputTokens = 0
         var callCounter = 0
+        var truncated = false
+        let bill = { self.recordUsage(input: promptTokens, output: outputTokens, cached: cachedTokens) }
         let markFirstOutput = firstOutputMarker(sentNS: sentNS)
 
         func ingestGeminiObject(_ obj: [String: Any]) {
@@ -120,8 +127,9 @@ extension HTTPStreamingModelAdapter {
                 // Thinking is billed as output and counted apart.
                 if let said = usage["candidatesTokenCount"] as? Int { outputTokens = said + (usage["thoughtsTokenCount"] as? Int ?? 0) }
             }
-            guard let candidates = obj["candidates"] as? [[String: Any]],
-                  let content = candidates.first?["content"] as? [String: Any],
+            let candidate = (obj["candidates"] as? [[String: Any]])?.first
+            if candidate?["finishReason"] as? String == "MAX_TOKENS" { truncated = true }
+            guard let content = candidate?["content"] as? [String: Any],
                   let parts = content["parts"] as? [[String: Any]]
             else { return }
             for part in parts {
@@ -146,7 +154,7 @@ extension HTTPStreamingModelAdapter {
             }
         }
 
-        let end = try await readStream(lines, responseID: responseID) { obj in
+        let end = try await readStream(lines, responseID: responseID, unfinished: bill) { obj in
             ingestGeminiObject(obj)
             return true
         }
@@ -160,7 +168,8 @@ extension HTTPStreamingModelAdapter {
             }
         }
 
-        recordUsage(input: promptTokens, output: outputTokens, cached: cachedTokens)
+        bill()
+        if truncated && completedCalls.isEmpty { return failTruncated(responseID) }
         await completeResponse(responseID: responseID, assistantText: assistantText, completedCalls: completedCalls)
     }
 
@@ -179,9 +188,10 @@ extension HTTPStreamingModelAdapter {
         var indexOrder: [Int] = []
         var promptTokens = 0, cachedTokens = 0, completionTokens = 0
         var truncated = false
+        let bill = { self.recordUsage(input: promptTokens, output: completionTokens, cached: cachedTokens) }
         let markFirstOutput = firstOutputMarker(sentNS: sentNS)
 
-        let end = try await readStream(lines, responseID: responseID) { obj in
+        let end = try await readStream(lines, responseID: responseID, unfinished: bill) { obj in
             if let err = obj["error"] as? [String: Any] {
                 let code = (err["code"] as? String) ?? "server_error"
                 let msg = SecretScrubber.scrub((err["message"] as? String) ?? "", knownSecrets: runtimeAPIKey.map { [$0] } ?? [])
@@ -276,12 +286,9 @@ extension HTTPStreamingModelAdapter {
             }
         }
 
-        recordUsage(input: promptTokens, output: completionTokens, cached: cachedTokens)
-        // Charge reported usage, but never promote a partial call to executable input.
-        if truncated {
-            if clearActiveResponse(responseID) { onServerError?("output_truncated", "The model reached its output limit.") }
-            return
-        }
+        bill()
+        // These servers don't mark where a call ends, so any call in a reply cut short may be half of one.
+        if truncated { return failTruncated(responseID) }
 
         var completedCalls: [CompletedToolCall] = []
         for idx in indexOrder {
@@ -302,9 +309,12 @@ extension HTTPStreamingModelAdapter {
 
     /// Feeds each server-sent `data:` object to `handle` until the stream ends, `[DONE]` arrives, or `handle`
     /// returns false. A server that ignored `stream: true` sends plain JSON instead: that body comes back whole.
-    /// `.stopped` means the turn was stopped or superseded, or `handle` ended it.
-    func readStream(_ lines: AsyncThrowingStream<String, Error>, responseID: String,
+    /// `.stopped` means the turn was stopped or superseded, or `handle` ended it. What was read by then still costs
+    /// money, so `unfinished` runs whenever the reply does not reach its end.
+    func readStream(_ lines: AsyncThrowingStream<String, Error>, responseID: String, unfinished: () -> Void,
                     handle: ([String: Any]) -> Bool) async throws -> StreamEnd {
+        var reachedEnd = false
+        defer { if !reachedEnd { unfinished() } }
         var plainLines: [String] = []
         var sawSSE = false
         for try await line in lines {
@@ -322,7 +332,13 @@ extension HTTPStreamingModelAdapter {
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
             if !handle(obj) { return .stopped }
         }
+        reachedEnd = true
         return .finished(plainBody: sawSSE || plainLines.isEmpty ? nil : plainLines.joined(separator: "\n").data(using: .utf8))
+    }
+
+    /// A reply cut at the provider's output limit is no answer, and half a call must never run.
+    func failTruncated(_ responseID: String) {
+        if clearActiveResponse(responseID) { onServerError?("output_truncated", "The model reached its output limit.") }
     }
 
     /// Reports the time to the first streamed output, once per reply.

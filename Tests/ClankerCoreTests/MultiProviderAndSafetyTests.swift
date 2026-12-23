@@ -44,6 +44,13 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         ctrl.stopSession()
     }
 
+    private func observation() -> Observation {
+        Observation(frameID: 1, epoch: 0, displayGeneration: 0, windowID: 1, windowBoundsCG: Self.mainBounds,
+                    transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 900, targetBoundsCG: Self.mainBounds,
+                                                   imagePixelSize: Self.mainBounds.size),
+                    snapshotID: "s", regionRevision: 1, targetRegionHash: 1)
+    }
+
     private func makeJPEG() throws -> Data {
         let img = try XCTUnwrap(FrameChangeDetector.makeSyntheticCGImage(width: 64, height: 40))
         return try XCTUnwrap(FrameChangeDetector.encodeJPEG(cgImage: img))
@@ -122,6 +129,49 @@ final class MultiProviderAndSafetyTests: XCTestCase {
             XCTAssertFalse(adapter.isBusy)
             ctrl.stopSession()
             await ctrl.stopLiveSession()
+        }
+    }
+
+    /// Each provider has its own word for a reply that hit the limit. None of them means the task is done.
+    func testAReplyCutShortIsNeverTakenForTheEnd() async throws {
+        for (config, end) in [(ModelConfiguration.defaultAnthropic, ["type": "message_delta", "delta": ["stop_reason": "max_tokens"]] as [String: Any]),
+                              (.defaultGemini, ["candidates": [["finishReason": "MAX_TOKENS"]]])] {
+            let http = MockLiveHTTPStreamTransport()
+            let text: [String: Any] = config.provider == .gemini
+                ? ["candidates": [["content": ["parts": [["text": "I will now open the"]]]]]]
+                : ["type": "content_block_delta", "index": 0, "delta": ["type": "text_delta", "text": "I will now open the"]]
+            http.enqueueSSE([text, end])
+            let adapter = HTTPStreamingModelAdapter(configuration: config, transport: http)
+            let ended = TestBox<[String]>([])
+            adapter.onServerError = { code, _ in ended.mutate { $0.append(code) } }
+            adapter.onTaskFinished = { ended.mutate { $0.append("finished") } }
+            await adapter.submitInstruction("Open the report", observation: observation(), frame: nil, deicticCrop: nil,
+                                            steeringRevision: 1, displayGeneration: 0, connectionNamespace: 1)
+            _ = await waitUntil { !ended.get().isEmpty }
+            XCTAssertEqual(ended.get(), ["output_truncated"], config.provider.shortName)
+        }
+    }
+
+    /// The provider charges for what it read, whether or not its answer was wanted to the end.
+    func testAStoppedReplyStillCounts() async throws {
+        for attempt in 0..<5 {
+            let http = MockLiveHTTPStreamTransport()
+            http.enqueueSSE([["type": "message_start", "message": ["usage": ["input_tokens": 200_000]]]]
+                            + (0..<40).map { ["type": "content_block_delta", "index": 0, "delta": ["type": "text_delta", "text": "\($0) "]] },
+                            delayPerLineNS: 1_000_000)
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("budget-stop-\(UUID().uuidString).json")
+            defer { try? FileManager.default.removeItem(at: file) }
+            let budget = LiveBudget(capUSD: 30, fileURL: file)
+            let adapter = HTTPStreamingModelAdapter(configuration: .defaultAnthropic, transport: http)
+            adapter.budget = budget
+            let began = TestBox(false)
+            adapter.onReplyLatency = { _ in began.set(true) }
+            await adapter.submitInstruction("Read this", observation: observation(), frame: nil, deicticCrop: nil,
+                                            steeringRevision: 1, displayGeneration: 0, connectionNamespace: 1)
+            _ = await waitUntil { began.get() }
+            adapter.silenceImmediately()
+            let counted = await waitUntil(1) { budget.spentUSD > 0 }
+            XCTAssertTrue(counted, "try \(attempt): the spending limit never hears of it")
         }
     }
 
