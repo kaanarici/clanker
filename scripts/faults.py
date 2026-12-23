@@ -64,10 +64,11 @@ FAULTS = [
     ("Send pressed without asking", CORE + "LiveCompanionController+Actions.swift", "if !reviewed, let pressed, pressed.isConsequential {", "if false, let pressed, pressed.isConsequential {", "LiveBehaviorTests/testAButtonThatSends"),
     ("a helper window takes the typing", CORE + "LiveCompanionController+Observation.swift", "passedOver.windows.contains(id)", "false", "LiveBehaviorTests/testAHelperWindow"),
     ("typing adds to the old name", CORE + "ControlUnderPoint.swift", "Self.oneLine.contains(role) && !value.isEmpty", "false", "LiveBehaviorTests/testFillingAOneLine"),
-    ("approval outlives a changed form", CORE + "LiveCompanionController+Observation.swift", "Self.form(snapshot) == seen.form else", "true else", "LiveBehaviorTests/testAnApprovedClickSurvives"),
-    ("an advert cancels an approval", CORE + "LiveCompanionController+Observation.swift", "on: display) < 0.35", "on: display) < 0", "LiveBehaviorTests/testAnApprovedClickSurvives"),
+    ("approval outlives a changed form", CORE + "LiveCompanionController+Observation.swift", "let sameForm = Self.form(snapshot) == seen.form", "let sameForm = true", "LiveBehaviorTests/testAnApprovedClickSurvives"),
+    ("an advert cancels an approval", CORE + "LiveCompanionController+Observation.swift", "changed < 0.35", "changed < 0", "LiveBehaviorTests/testAnApprovedClickSurvives"),
     ("a dropdown is opened, not chosen from", CORE + "ComputahNDJSONWire.swift", '["action": "choose_option"', '["action": "click"', "LiveBehaviorTests/testADropdown"),
     ("answering a question loses the document", CORE + "LiveCompanionController+Observation.swift", "{ kt = windowBefore }", "{}", "LiveBehaviorTests/testAfterAnswering"),
+    ("the browser's first guess is believed", CORE + "ControlUnderPoint.swift", "guard seen?.answersLate == true", "guard false", "LiveBehaviorTests/testASendButton"),
     ("a lost request waits forever", CORE + "LiveCompanionController+Recovery.swift", "            self.handleLostReply()\n", "", "LiveBehaviorTests/testARequestNobody"),
     ("low voices unheard", CORE + "MediaPipelines.swift", "_minOnsetMS) * 0.4)", "_minOnsetMS) * 4)", "VoiceEndpointAndMigrationTests"),
 ]

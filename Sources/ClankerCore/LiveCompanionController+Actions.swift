@@ -279,7 +279,7 @@ extension LiveCompanionController {
                 )
                 : nil
             let changedTarget = ComputahClientError.driverError(ComputahProtocolError(
-                code: "target_moved_or_content_changed", message: "The reviewed window or its contents changed. Check the new screenshot before asking again."))
+                code: "target_moved_or_content_changed", message: "The window changed while the user was deciding, so nothing was pressed or sent yet. If the new screenshot still shows what they approved, do it again now with the same review."))
             if let overlayPID {
                 guard proposal.approvedByReview == nil else { throw changedTarget }
                 actedOnSystemOverlay = true
@@ -341,16 +341,15 @@ extension LiveCompanionController {
                 if isClick, !offSpace, let anchor, let controlAt {
                     let pid = target.pid
                     (nudged, pressed) = await Task.detached {
-                        let moved = ControlUnderPoint.nearMiss(anchor) { controlAt(pid, $0) }
-                        return (moved, controlAt(pid, moved ?? anchor))
+                        ControlUnderPoint.aim(anchor) { controlAt(pid, $0) }
                     }.value
                     guard isCurrent(epoch) else { return }
                     opensMenu = proposal.payload.option == nil && ["AXPopUpButton", "AXMenuButton"].contains(pressed?.role)
                 }
                 if nudged != nil { Self.log("click nudged onto the control beside it") }
                 var payload = proposal.payload.mapped(to: nudged.map { [$0] } ?? pointsCG)
-                if proposal.kind == .text, let anchor, let controlAt {
-                    payload.replacesField = await Task.detached { [pid = target.pid] in controlAt(pid, anchor) }.value?.isFilledOneLineField == true
+                if proposal.kind == .text, let anchor {
+                    payload.replacesField = await control(of: target, at: anchor)?.isFilledOneLineField == true
                     guard isCurrent(epoch) else { return }
                 }
                 let point = usesPointer ? nudged ?? proposal.targetPointCG : nil
@@ -720,8 +719,8 @@ extension LiveCompanionController {
             }
             var (windowObs, _) = try await windowObservation(target, epoch: epoch, client: client)
             guard isCurrent(epoch) else { return refused("stale_epoch", "Session state changed.") }
-            if [.click, .doubleClick, .rightClick].contains(proposal.kind), let anchor, let controlAt,
-               await Task.detached(operation: { [pid = target.pid] in controlAt(pid, anchor) }).value?.isConsequential == true {
+            if [.click, .doubleClick, .rightClick].contains(proposal.kind), let anchor,
+               await control(of: target, at: anchor)?.isConsequential == true {
                 return refused("review_required", "Ask the main assistant to request approval for this action.")
             }
             let offSpace = reachableOffSpace(target)

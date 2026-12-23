@@ -1545,6 +1545,24 @@ final class LiveBehaviorTests: XCTestCase {
         await ctrl.stopLiveSession()
     }
 
+    /// A browser first repeats what was under the point before the page moved, here a heading, and only then looks.
+    @MainActor
+    func testASendButtonIsNoticedWhenTheBrowserFirstRepeatsWhatWasThereBefore() async throws {
+        let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
+        let asked = TestBox(0), button = CGRect(x: 600, y: 300, width: 80, height: 30)
+        ctrl.controlAt = { _, _ in
+            let first = asked.mutate { n -> Bool in n += 1; return n == 1 }
+            return first ? ControlUnderPoint(role: "AXHeading", name: "Your message", frame: button, isControl: false, answersLate: true)
+                : ControlUnderPoint(role: "AXButton", name: "Send", frame: button, isControl: true, answersLate: true)
+        }
+        adapter.playReply("r1", [("s1", "act", ["script": "click 640 315"])])
+        let refused = await waitUntil(3) { self.outputItem(ws, "s1") != nil }
+        XCTAssertTrue(refused)
+        XCTAssertTrue(acts(d).isEmpty)
+        XCTAssertTrue(outputItem(ws, "s1")?.text.contains("needs_review") == true)
+        await ctrl.stopLiveSession()
+    }
+
     /// An advert that moves while someone reads the card is not a different page. A different button, answer or page is.
     @MainActor
     func testAnApprovedClickSurvivesAMovingAdvertAndNothingElse() async throws {

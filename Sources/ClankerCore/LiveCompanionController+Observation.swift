@@ -233,15 +233,21 @@ extension LiveCompanionController {
             guard source.transform.imagePixelSize == CGSize(width: shot.width, height: shot.height) else { return nil }
             jpeg = shot.jpegData
         }
-        guard let after = LumaGrid(jpeg: jpeg),
-              before.matches(after, inside: target.bounds.cgRect, on: source.windowBoundsCG)
-                || onlyTheSurroundingsMoved(since: source, to: snapshot, before: before, after: after, target: target, at: point) else { return nil }
+        guard let after = LumaGrid(jpeg: jpeg) else { return nil }
+        if !before.matches(after, inside: target.bounds.cgRect, on: source.windowBoundsCG) {
+            guard await onlyTheSurroundingsMoved(since: source, to: snapshot, before: before, after: after, target: target, at: point) else { return nil }
+        }
         let windows = try await client.listWindows()
         let keyboard = keysFollowFocus ? focusedWindow(in: windows) : workWindow(in: windows)
         guard matches(recipient(windows, keyboard: keyboard)),
               let latest = coordinator.latestObservation, source.matchesLiveTarget(latest),
               isCurrent(source.epoch) else { return nil }
         return snapshot
+    }
+
+    func control(of window: ComputahWindowInfo, at point: CGPoint) async -> ControlUnderPoint? {
+        guard let controlAt else { return nil }
+        return await Task.detached { ControlUnderPoint.settled(point) { controlAt(window.pid, $0) } }.value
     }
 
     /// What a waiting approval is about: the control, and what the form around it says.
@@ -253,10 +259,9 @@ extension LiveCompanionController {
 
     func noteReviewedControl(_ review: ActionReviewRequest, at point: CGPoint) async {
         reviewedControl = nil
-        guard isLive, let client = computahClient, let controlAt, let windows = try? await client.listWindows(),
+        guard isLive, let client = computahClient, let windows = try? await client.listWindows(),
               let target = topmostWindow(at: point, in: windows), let snapshot = try? await observeWindow(target, client: client) else { return }
-        let pid = target.pid
-        guard let control = await Task.detached(operation: { controlAt(pid, point) }).value, control.isControl else { return }
+        guard let control = await control(of: target, at: point), control.isControl else { return }
         reviewedControl = ReviewedControl(frameID: review.sourceObservation.frameID, control: control, form: Self.form(snapshot))
     }
 
@@ -269,14 +274,17 @@ extension LiveCompanionController {
     /// A page with a moving ad never looks the same twice. The approval still stands when the control is the same one
     /// in the same place, nothing around it changed, the form says what it said, and most of the window kept still.
     private func onlyTheSurroundingsMoved(since source: Observation, to snapshot: Observation, before: LumaGrid, after: LumaGrid,
-                                          target: ComputahWindowInfo, at point: CGPoint?) -> Bool {
-        guard let point, let seen = reviewedControl, seen.frameID == source.frameID, let now = controlAt?(target.pid, point),
-              now.role == seen.control.role, now.name == seen.control.name,
-              abs(now.frame.midX - seen.control.frame.midX) < 3, abs(now.frame.midY - seen.control.frame.midY) < 3,
-              Self.form(snapshot) == seen.form else { return false }
+                                          target: ComputahWindowInfo, at point: CGPoint?) async -> Bool {
+        guard let point, let seen = reviewedControl, seen.frameID == source.frameID,
+              let now = await control(of: target, at: point) else { return false }
+        let sameControl = now.role == seen.control.role && now.name == seen.control.name
+            && abs(now.frame.midX - seen.control.frame.midX) < 3 && abs(now.frame.midY - seen.control.frame.midY) < 3
+        let sameForm = Self.form(snapshot) == seen.form
         let display = source.windowBoundsCG
         let spot = CGPoint(x: (point.x - display.minX) / display.width, y: (point.y - display.minY) / display.height)
-        return before.matches(after, around: spot) && before.changedShare(after, inside: target.bounds.cgRect, on: display) < 0.35
+        let sameSpot = before.matches(after, around: spot), changed = before.changedShare(after, inside: target.bounds.cgRect, on: display)
+        Self.log(String(format: "approved scene moved: control=%@ form=%@ spot=%@ changed=%.2f", "\(sameControl)", "\(sameForm)", "\(sameSpot)", changed))
+        return sameControl && sameForm && sameSpot && changed < 0.35
     }
 
     /// Display names by id, as the desk map shows them.

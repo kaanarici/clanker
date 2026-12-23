@@ -36,17 +36,17 @@ final class ActScriptTests: XCTestCase {
 
     func testOnlyANearMissOfOneControlIsMoved() {
         func miss(_ point: CGPoint, _ buttons: [CGRect]) -> CGPoint? {
-            ControlUnderPoint.nearMiss(point) { p in
+            ControlUnderPoint.aim(point) { p in
                 buttons.first { $0.contains(p) }.map { ControlUnderPoint(role: "AXButton", name: "", frame: $0, isControl: true) }
                     ?? ControlUnderPoint(role: "AXGroup", name: "", frame: .zero, isControl: false)
-            }
+            }.nudged
         }
         let box = CGRect(x: 100, y: 100, width: 40, height: 20)
         XCTAssertEqual(miss(CGPoint(x: 95, y: 110), [box]), CGPoint(x: 104, y: 110))
         XCTAssertNil(miss(CGPoint(x: 110, y: 110), [box]), "already on it")
         XCTAssertNil(miss(CGPoint(x: 90, y: 110), [box]), "too far to be sure")
         XCTAssertNil(miss(CGPoint(x: 145, y: 110), [box, box.offsetBy(dx: 50, dy: 0)]), "between two, it could be either")
-        XCTAssertNil(ControlUnderPoint.nearMiss(CGPoint(x: 95, y: 110)) { _ in nil }, "an app that says nothing")
+        XCTAssertNil(ControlUnderPoint.aim(CGPoint(x: 95, y: 110)) { _ in nil }.nudged, "an app that says nothing")
     }
 
     func testNamesThatSendBuyOrDelete() {
