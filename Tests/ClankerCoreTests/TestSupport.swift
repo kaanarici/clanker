@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 @testable import ClankerCore
 
@@ -38,37 +37,5 @@ final class SteppedClock {
             }
             each()
         }
-    }
-}
-
-extension FrameChangeDetector {
-    /// Creates a small solid/patterned CGImage in memory for offline crop & JPEG pipeline tests.
-    static func makeSyntheticCGImage(width: Int = 320, height: Int = 200, seed: UInt8 = 42) -> CGImage? {
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        for y in 0..<height {
-            for x in 0..<width {
-                let idx = (y * width + x) * 4
-                pixels[idx] = UInt8((x + Int(seed)) & 0xFF)
-                pixels[idx + 1] = UInt8((y + Int(seed)) & 0xFF)
-                pixels[idx + 2] = UInt8(((x ^ y) + Int(seed)) & 0xFF)
-                pixels[idx + 3] = 255
-            }
-        }
-        let data = Data(pixels)
-        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
-        return CGImage(
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bitsPerPixel: 32,
-            bytesPerRow: width * 4,
-            space: colorSpace,
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
-            provider: provider,
-            decode: nil,
-            shouldInterpolate: false,
-            intent: .defaultIntent
-        )
     }
 }
