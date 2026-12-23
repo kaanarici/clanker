@@ -239,6 +239,7 @@ public final class OverlayStageEngine: @unchecked Sendable {
             liftOff: isFinalized
         )
 
+        strokes.removeAll { $0.id == id && $0.isCancelled }   // Drawn again while the old one fades: a new drawing.
         if let idx = strokes.firstIndex(where: { $0.id == id }) {
             let prevRevealed = strokes[idx].revealedCount
             if strokes[idx].rawControlPoints != pointsCG || strokes[idx].kind != kind {
@@ -252,7 +253,6 @@ public final class OverlayStageEngine: @unchecked Sendable {
             strokes[idx].isFinalized = isFinalized
             strokes[idx].fillHex = fillHex
             strokes[idx].highlighter = highlighter
-            if strokes[idx].samples.count != samples.count { strokes[idx].erasedSamples = [] }
             if reduceMotion {
                 strokes[idx].revealedCount = samples.count
             } else {
@@ -464,6 +464,7 @@ public final class OverlayStageEngine: @unchecked Sendable {
     ) {
         lock.lock()
         defer { lock.unlock() }
+        labels.removeAll { $0.id == id && $0.isCancelled }
         if let idx = labels.firstIndex(where: { $0.id == id }) {
             let old = labels[idx].look
             var look = old

@@ -145,4 +145,24 @@ final class CursorJumpTests: XCTestCase {
         for t in stride(from: 0.0, through: 6, by: 1.0 / 120) { _ = s.tick(nowSec: t) }
         XCTAssertFalse(s.hasActiveAnimation(at: 6), "every frame is still drawn")
     }
+
+    /// Erased or dismissed a moment ago and drawn again under the same name: it is there, not fading away.
+    func testADrawingMadeAgainWhileTheOldOneFadesStays() {
+        let s = stage()
+        let points = [CGPoint(x: 200, y: 200), CGPoint(x: 400, y: 200)]
+        func draw(_ now: Double) {
+            s.upsertStroke(id: "named-a", kind: .line, pointsCG: points, style: InkStyle(), isFinalized: true, nowSec: now)
+            s.upsertLabel(id: "named-b", anchorCG: CGPoint(x: 900, y: 600), text: "Here", nowSec: now)
+        }
+        draw(0)
+        for t in stride(from: 0.0, through: 3, by: 1.0 / 60) { _ = s.tick(nowSec: t) }
+        s.erase(alongCG: points, radius: 20)
+        s.dismissLabel(id: "named-b")
+        _ = s.tick(nowSec: 3.02)
+        draw(3.03)
+        for t in stride(from: 3.03, through: 6, by: 1.0 / 60) { _ = s.tick(nowSec: t) }
+        let shown = s.tick(nowSec: 6.02)
+        XCTAssertEqual(shown.strokes.map(\.id), ["named-a"])
+        XCTAssertEqual(shown.labels.map(\.visibleText), ["Here"])
+    }
 }
