@@ -430,6 +430,9 @@ public final class WakeWordEngine: ObservableObject {
     private var screenLocked = false
     private var sleeping = false
     private var observing = false
+    /// A device that just changed, or a Mac that just woke, may refuse the microphone at first.
+    private static let retryDelays: [Duration] = [.milliseconds(100), .milliseconds(400), .seconds(1), .seconds(2), .seconds(5)]
+    private var retry: Task<Void, Never>?
 
     public init(backend: WakeWordSpeechBackend = AppleOnDeviceWakeRecognizer(),
                 source: AudioSource = Microphone()) {
@@ -497,7 +500,9 @@ public final class WakeWordEngine: ObservableObject {
         onWakeTriggered?(found.phrase)
     }
 
-    private func reconcile() {
+    private func reconcile(attempt: Int = 0) {
+        retry?.cancel()
+        retry = nil
         let next: WakeWordState
         if !enabled { next = .off }
         else if screenLocked || sleeping { next = .suspendedLocked }
@@ -514,6 +519,12 @@ public final class WakeWordEngine: ObservableObject {
             } catch {
                 stopListening()
                 setState(.unavailable("Microphone isn't available"))
+                guard attempt < Self.retryDelays.count else { return }
+                retry = Task { [weak self] in
+                    try? await Task.sleep(for: Self.retryDelays[attempt])
+                    guard !Task.isCancelled else { return }
+                    self?.reconcile(attempt: attempt + 1)
+                }
                 return
             }
         }

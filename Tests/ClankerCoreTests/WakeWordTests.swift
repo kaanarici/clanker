@@ -28,8 +28,14 @@ final class MockWakeSource: AudioSource {
     var onConfigurationChange: (() -> Void)?
     private(set) var isRunning = false
     var starts = 0
+    /// How many of the next starts fail, as while a new device settles.
+    var failures = 0
 
-    func start() throws { isRunning = true; starts += 1 }
+    func start() throws {
+        starts += 1
+        if failures > 0 { failures -= 1; throw Microphone.NoInput() }
+        isRunning = true
+    }
     func stop() { isRunning = false }
     func feed(_ samples: [Float]) { onSamples?(samples) }
 }
@@ -203,6 +209,25 @@ final class WakeWordEngineTests: XCTestCase {
         XCTAssertTrue(source.isRunning)
         XCTAssertEqual(engine.bufferedSampleCount, 0)
         XCTAssertEqual(engine.state, .armed)
+    }
+
+    /// Just after a headset change or waking from sleep the microphone often refuses the first try.
+    func testAMicrophoneThatIsNotReadyYetIsTriedAgain() async {
+        let (engine, _, source) = makeEngine()
+        engine.configure(enabled: true, wakeWords: ["computer"], sensitivity: .balanced)
+        source.failures = 2
+        source.onConfigurationChange?()
+        XCTAssertFalse(source.isRunning)
+        let back = await waitUntil(3) { engine.state == .armed }
+        XCTAssertTrue(back, "deaf to its name until something else wakes it")
+        XCTAssertTrue(source.isRunning)
+        // Turned off meanwhile, it stays off.
+        source.failures = 1
+        source.onConfigurationChange?()
+        engine.configure(enabled: false, wakeWords: ["computer"], sensitivity: .balanced)
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(source.isRunning)
+        XCTAssertEqual(engine.state, .off)
     }
 
     func testControllerSuspendsForVoiceAndRearmsAfter() {
