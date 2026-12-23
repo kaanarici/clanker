@@ -44,6 +44,28 @@ final class ComposerKeyboardTests: XCTestCase {
         }
     }
 
+    /// A task can be over before the field has left the screen; Return with nothing to send starts none.
+    func testTypingGoesOnAfterAQuickTaskAndAnEmptyReturn() throws {
+        let c = LiveCompanionController(deltaIntervalMS: 0), (composer, panel) = try open(c, keyboard: true)
+        NotificationCenter.default.post(name: ComposerDockView.focusRequest, object: nil)
+        run { panel.firstResponder is NSTextView }
+        for ms in [0, 20, 100, 300] {
+            c.promptText = "Look around"
+            run(upTo: 0.05) { false }
+            (panel.firstResponder as? NSTextView)?.insertNewline(nil)
+            XCTAssertTrue(c.isSessionRunning)
+            run(upTo: Double(ms) / 1000) { false }
+            c.isSessionRunning = false
+            run(upTo: 1) { false }
+            XCTAssertTrue(panel.firstResponder is NSTextView, "after a task of \(ms) ms the next words had nowhere to go")
+        }
+        (panel.firstResponder as? NSTextView)?.insertNewline(nil)
+        run(upTo: 0.2) { false }   // at once, not when it comes back later
+        XCTAssertTrue(panel.firstResponder is NSTextView, "Return on an empty field let go of it")
+        composer.hide()
+        run { !panel.isVisible }
+    }
+
     /// Another app cuts in, while Clanker opens or later, and gives the keyboard back.
     func testTypingWorksAgainWhenTheKeyboardComesBack() throws {
         let c = LiveCompanionController(deltaIntervalMS: 0), (composer, panel) = try open(c, keyboard: true)

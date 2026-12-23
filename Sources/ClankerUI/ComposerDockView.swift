@@ -246,7 +246,9 @@ public struct ComposerDockView: View {
         .onReceive(NotificationCenter.default.publisher(for: Self.editorRequest)) { note in
             (note.object as? Bool) == false ? closeEditor() : openEditor()
         }
-        .onChange(of: controller.isSessionRunning) { _, running in if running { taskStarted() } }
+        .onChange(of: controller.isSessionRunning) { _, running in
+            if running { taskStarted() } else { takeNextWords() }
+        }
         .onChange(of: controller.isUserSpeaking) { _, speaking in holdSpeaking(speaking) }
         // A big paste goes straight to the expanded editor, where there's room to read it.
         .onChange(of: controller.promptText) { old, new in
@@ -283,6 +285,12 @@ public struct ComposerDockView: View {
         controller.isCompactVoiceMode = false
         isEditingPrompt = true
         onRequestFocus?()
+        fieldFocused = true
+    }
+
+    /// While the keyboard is ours and the field is open, typing goes in it.
+    private func takeNextWords() {
+        guard hasKeyboard, isOpen, !editorMounted, !showSettingsPopover else { return }
         fieldFocused = true
     }
 
@@ -671,7 +679,11 @@ public struct ComposerDockView: View {
                 }
                 .onSubmit {
                     controller.submitOrSteerPrompt()
+                    // Nothing was sent: the field stays ready.
+                    guard controller.isSessionRunning else { return }
                     fieldFocused = false
+                    // A quick task is over while the field is still on its way out, or before anything was drawn.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { if !controller.isSessionRunning { takeNextWords() } }
                 }
                 // Esc leaves the field and hands the keyboard back to the app you were in.
                 .onExitCommand {
@@ -680,8 +692,7 @@ public struct ComposerDockView: View {
                 }
                 // The keyboard is back, as when another app cut in for a moment: the words go in the field again.
                 .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
-                    guard note.object as? NSWindow === host.window, isOpen, !editorMounted, !showSettingsPopover else { return }
-                    fieldFocused = true
+                    if note.object as? NSWindow === host.window { takeNextWords() }
                 }
                 // Clicking into another app takes the keyboard away; the ring goes with it.
                 .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
