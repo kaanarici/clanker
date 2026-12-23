@@ -713,7 +713,9 @@ fn verify_focused_element(
     if !is_remote_panel {
         match (focused_window, target_el) {
             (Some(fwid), Some(expected)) => verify_target_window(pid, window_id, fwid, expected)?,
-            (Some(fwid), None) if window_matches_or_overlays(pid, window_id, fwid) => {}
+            (Some(fwid), None)
+                if window_matches_or_overlays(pid, window_id, fwid)
+                    || super::ax_security::on_remote_sheet(focused, pid, window_id) => {}
             // Attended foreground keystrokes go wherever this app's focus is; the app (pid) already matched.
             (Some(_), None) if mode == DeliveryMode::Foreground && crate::policy::attended() => {}
             (Some(fwid), None) => {

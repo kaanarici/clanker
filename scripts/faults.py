@@ -63,6 +63,11 @@ FAULTS = [
     ("near misses hit nothing", CORE + "ControlUnderPoint.swift", "guard near.count == 1,", "guard near.count == 9,", "LiveBehaviorTests/testAClickJust"),
     ("Send pressed without asking", CORE + "LiveCompanionController+Actions.swift", "if !reviewed, let pressed, pressed.isConsequential {", "if false, let pressed, pressed.isConsequential {", "LiveBehaviorTests/testAButtonThatSends"),
     ("a helper window takes the typing", CORE + "LiveCompanionController+Observation.swift", "passedOver.windows.contains(id)", "false", "LiveBehaviorTests/testAHelperWindow"),
+    ("typing adds to the old name", CORE + "ControlUnderPoint.swift", "Self.oneLine.contains(role) && !value.isEmpty", "false", "LiveBehaviorTests/testFillingAOneLine"),
+    ("approval outlives a changed form", CORE + "LiveCompanionController+Observation.swift", "Self.form(snapshot) == seen.form else", "true else", "LiveBehaviorTests/testAnApprovedClickSurvives"),
+    ("an advert cancels an approval", CORE + "LiveCompanionController+Observation.swift", "on: display) < 0.35", "on: display) < 0", "LiveBehaviorTests/testAnApprovedClickSurvives"),
+    ("a dropdown is opened, not chosen from", CORE + "ComputahNDJSONWire.swift", '["action": "choose_option"', '["action": "click"', "LiveBehaviorTests/testADropdown"),
+    ("answering a question loses the document", CORE + "LiveCompanionController+Observation.swift", "{ kt = windowBefore }", "{}", "LiveBehaviorTests/testAfterAnswering"),
     ("a lost request waits forever", CORE + "LiveCompanionController+Recovery.swift", "            self.handleLostReply()\n", "", "LiveBehaviorTests/testARequestNobody"),
     ("low voices unheard", CORE + "MediaPipelines.swift", "_minOnsetMS) * 0.4)", "_minOnsetMS) * 4)", "VoiceEndpointAndMigrationTests"),
 ]

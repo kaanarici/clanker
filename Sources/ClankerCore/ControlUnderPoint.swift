@@ -6,16 +6,23 @@ public struct ControlUnderPoint: Equatable, Sendable {
     public var role: String
     public var name: String
     public var frame: CGRect
+    /// What a text field holds.
+    public var value: String
     /// Clicking here does something the app knows about: a button, a field, a row, a link.
     public var isControl: Bool
 
-    public init(role: String, name: String, frame: CGRect, isControl: Bool) {
-        self.role = role; self.name = name; self.frame = frame; self.isControl = isControl
+    public init(role: String, name: String, frame: CGRect, isControl: Bool, value: String = "") {
+        self.role = role; self.name = name; self.frame = frame; self.isControl = isControl; self.value = value
     }
 
     private static let controls: Set<String> = ["AXButton", "AXMenuItem", "AXMenuBarItem", "AXMenuButton", "AXPopUpButton", "AXLink", "AXCheckBox",
                                                 "AXRadioButton", "AXTextField", "AXTextArea", "AXComboBox", "AXSlider", "AXDisclosureTriangle",
                                                 "AXRow", "AXCell", "AXTab", "AXIncrementor", "AXColorWell", "AXImage", "AXCanvas"]
+
+    private static let oneLine: Set<String> = ["AXTextField", "AXComboBox", "AXSearchField"]
+
+    /// A name, a search, an address: typing into it means this instead of what is there. A page of text is added to.
+    var isFilledOneLineField: Bool { Self.oneLine.contains(role) && !value.isEmpty }
 
     /// Asks the app itself; a few milliseconds. Nil when it doesn't answer.
     public static func read(pid: UInt32, at point: CGPoint) -> ControlUnderPoint? {
@@ -47,7 +54,8 @@ public struct ControlUnderPoint: Equatable, Sendable {
             AXUIElementCopyActionNames(element, &actions)
             if controls.contains(role) || (actions as? [String])?.contains(kAXPressAction) == true {
                 let name = text(element, kAXTitleAttribute, kAXDescriptionAttribute)
-                return ControlUnderPoint(role: role, name: name.isEmpty ? words : name, frame: frame(element), isControl: true)
+                return ControlUnderPoint(role: role, name: name.isEmpty ? words : name, frame: frame(element), isControl: true,
+                                         value: oneLine.contains(role) ? text(element, kAXValueAttribute) : "")
             }
             var parent: CFTypeRef?
             guard AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &parent) == .success,
