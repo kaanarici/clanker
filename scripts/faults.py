@@ -92,7 +92,7 @@ def failing(filters):
 
 
 def main():
-    chosen = [f for f in FAULTS if not sys.argv[1:] or any(a.lower() in f[0] for a in sys.argv[1:])]
+    chosen = [f for f in FAULTS if not sys.argv[1:] or any(a.lower() in f[0].lower() for a in sys.argv[1:])]
     if sh("git", "diff", "--quiet", "HEAD", "--", "Sources").returncode:
         sys.exit("Commit or stash the changes in Sources first.")
     survived = 0
