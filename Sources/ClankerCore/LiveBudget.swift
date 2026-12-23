@@ -56,6 +56,9 @@ public final class LiveBudget: @unchecked Sendable {
             }
             return Rates(input: 2.0, cachedInput: 0.50, output: 12.0)
         }
+        if lower.contains("luna") {
+            return Rates(input: 0.10, cachedInput: 0.01, output: 0.50)
+        }
         let base: Rates = lower.contains("terra")
             ? Rates(input: 1.0, cachedInput: 0.05, output: 5.0)
             : Rates(input: 2.0, cachedInput: 0.10, output: 10.0)
@@ -78,6 +81,14 @@ public final class LiveBudget: @unchecked Sendable {
         let text = max(0, input - cached - writes - audio - image)
         let cost = (Double(text) * r.input + Double(writes) * r.input * 1.25 + Double(cached) * r.cachedInput
                     + Double(audio) * r.audioInput + Double(image) * r.imageInput + Double(output) * r.output) / 1_000_000
+        add(cost)
+        return cost
+    }
+
+    /// Live transcription is billed by the minute of audio sent, silence included.
+    public static let transcriptionUSDPerSecond = 0.017 / 60
+
+    public func add(_ cost: Double) {
         let total = lock.withLock { () -> Double in
             spent += cost
             try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -85,6 +96,5 @@ public final class LiveBudget: @unchecked Sendable {
             return spent
         }
         onChange?(total)
-        return cost
     }
 }

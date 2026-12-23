@@ -647,6 +647,12 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
     private var inUtterance = false
     private var appendedAudioBytes = 0
     private var bufferedIdleMS: Double = 0
+    /// Quiet this long and audio stops going out until someone speaks: silence is billed like speech. The moment before
+    /// they speak is kept, so nothing is cut off. Not sooner, because the words come a little later after a gap.
+    public var quietAfterMS: Double = 10_000
+    private var quietMS: Double = 0
+    public var budget: LiveBudget?
+    private var unbilledSeconds = 0.0
 
     private static func chunkDurationMS(_ chunk: AudioChunk) -> Double {
         guard chunk.sampleRate > 0 else { return 0 }
@@ -672,14 +678,17 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
             if speechOnset {
                 inUtterance = true
                 bufferedIdleMS = 0
+                let held = quietMS >= quietAfterMS ? preroll : []
+                quietMS = 0
                 turns.removeAll { $0.window == nil }
                 turns.append((preroll.map(\.pcm16Data) + [chunk.pcm16Data], nil))
                 preroll.removeAll()
                 appendedAudioBytes += chunk.pcm16Data.count
-                return (isConnected, false, [chunk])
+                return (isConnected, !held.isEmpty, held + [chunk])
             }
             if inUtterance || chunk.isSpeech {
                 bufferedIdleMS = 0
+                quietMS = 0
                 if !turns.isEmpty, turns[turns.count - 1].window == nil, turns[turns.count - 1].audio.count < Self.maxTurnChunks {
                     turns[turns.count - 1].audio.append(chunk.pcm16Data)
                 }
@@ -688,6 +697,11 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
             }
 
             let durMS = Self.chunkDurationMS(chunk)
+            quietMS += durMS
+            if quietMS >= quietAfterMS {
+                appendPrerollLocked(chunk)
+                return (isConnected, false, [])
+            }
             if bufferedIdleMS >= maxIdleBufferMS {
                 let batch = preroll + [chunk]
                 preroll.removeAll()
@@ -707,12 +721,24 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
            let clearStr = String(data: clearData, encoding: .utf8) {
             try? await transport.send(text: clearStr)
         }
+        bill(toSend.reduce(0.0) { $0 + Self.chunkDurationMS($1) } / 1_000)
         for c in toSend {
             if let data = try? JSONSerialization.data(withJSONObject: buildAudioAppendPayload(pcm16Data: c.pcm16Data)),
                let str = String(data: data, encoding: .utf8) {
                 try? await transport.send(text: str)
             }
         }
+    }
+
+    /// In steps of a few seconds: the total is saved to disk each time.
+    private func bill(_ seconds: Double, all: Bool = false) {
+        let due = lock.withLock { () -> Double in
+            unbilledSeconds += seconds
+            guard all || unbilledSeconds >= 5 else { return 0 }
+            defer { unbilledSeconds = 0 }
+            return unbilledSeconds
+        }
+        if due > 0 { budget?.add(due * LiveBudget.transcriptionUSDPerSecond) }
     }
 
     public func commitTurn(endedAtMonotonicNS: UInt64 = LiveClock.monotonicNanoseconds()) async {
@@ -740,9 +766,11 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
     }
 
     public func stop() async {
+        bill(0, all: true)
         let reader = lock.withLock { () -> Task<Void, Never>? in
             isConnected = false
             wanted = false
+            quietMS = 0
             turns.removeAll()
             inUtterance = false
             appendedAudioBytes = 0

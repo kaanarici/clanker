@@ -135,12 +135,13 @@ extension LiveCompanionController {
         return adapter
     }
 
-    static func makeTranscriber(for backend: TranscriptionBackendKind, locale: String, allowNetwork: Bool, key: String?) -> StreamingTranscriber {
+    static func makeTranscriber(for backend: TranscriptionBackendKind, locale: String, allowNetwork: Bool, key: String?, budget: LiveBudget? = nil) -> StreamingTranscriber {
         log("voice: \(backend.rawValue)")
         switch backend {
         case .appleOnDevice: return AppleOnDeviceTranscriber(localeIdentifier: locale)
         case .gptLiveTranscribe:
             let client = GPTLiveTranscribeClient(allowNetworkTransmission: allowNetwork, runtimeAPIKey: key)
+            client.budget = budget
             client.context = { SpeechContext.current(locale: locale) }
             return client
         case .offlineStub: return OfflineStubTranscriber()

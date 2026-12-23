@@ -66,7 +66,9 @@ public protocol LiveModelLifecycle: LiveModelAdapter {
     var onToolCallReady: (@Sendable (String) -> Void)? { get set }
     var onOutputsSent: (@Sendable () -> Void)? { get set }
 
-    func laterActions(after callID: String, timeoutMS: Int) async -> [String]
+    func laterActions(after callID: String, all: Bool, timeoutMS: Int) async -> [String]
+    /// Starts the conversation over: it grew too long for the model. False when there was nothing before this request.
+    func forgetConversation() -> Bool
     func answerPendingCalls(
         _ json: String,
         observation: Observation,
@@ -79,8 +81,8 @@ public protocol LiveModelLifecycle: LiveModelAdapter {
 }
 
 public extension LiveModelLifecycle {
-    func laterActions(after callID: String) async -> [String] {
-        await laterActions(after: callID, timeoutMS: 2_000)
+    func laterActions(after callID: String, all: Bool = true) async -> [String] {
+        await laterActions(after: callID, all: all, timeoutMS: 30_000)
     }
 
     func reconnect() async -> Bool {

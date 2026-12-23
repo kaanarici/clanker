@@ -76,7 +76,7 @@ public final class LiveCompanionController: ObservableObject {
             (credentialsChanged && next.transcriptionBackend == .gptLiveTranscribe) {
             let key = effectiveOpenAIAPIKey
             setTranscriber(Self.makeTranscriber(for: next.transcriptionBackend, locale: next.speechLocaleIdentifier,
-                allowNetwork: next.model.allowNetworkTransmission && key?.isEmpty == false, key: key))
+                allowNetwork: next.model.allowNetworkTransmission && key?.isEmpty == false, key: key, budget: budget))
         }
         if oldValue.wakeWordEnabled != preferences.wakeWordEnabled || oldValue.wakeWords != preferences.wakeWords
             || oldValue.wakeWordSensitivity != preferences.wakeWordSensitivity {
@@ -99,6 +99,10 @@ public final class LiveCompanionController: ObservableObject {
     public var spokenText: String { spoken.text }
     public var spokenRewrites: Int { spoken.rewrites }
     var speechRewrite: Task<Void, Never>? { didSet { oldValue?.cancel() } }
+    /// The request whose conversation was already started over for being too long.
+    var startedOverFor: String?
+    /// Times in a row the model was busy or down.
+    var outages = 0
     /// Speech that began before this was taken back, by Esc or by muting in the middle of it.
     var speechWithdrawnNS: UInt64 = 0
     /// A finished sentence whose words haven't come back yet.
@@ -450,6 +454,7 @@ public final class LiveCompanionController: ObservableObject {
         self.runtimeAPIKey = runtimeAPIKey
         self.openAIAPIKey = openAIAPIKey ?? (preferences.model.provider == .openAIResponses ? runtimeAPIKey : nil)
         self.budget = budget
+        pillSummarizer.budget = budget
         self.currentPreferences = preferences
         self.coordinator = LiveSessionCoordinator(preferences: preferences)
         self.overlayEngine = OverlayStageEngine()
@@ -461,7 +466,7 @@ public final class LiveCompanionController: ObservableObject {
         self.activeDriver = fixtureDriver
         self.modelAdapter = modelAdapter ?? Self.makeAdapter(preferences.model, voiceMode: preferences.voiceMode, allowHelpers: preferences.enableHelpers, key: runtimeAPIKey, budget: budget, deltaIntervalMS: deltaIntervalMS)
         let voiceKey = preferences.model.isLocalEndpoint ? nil : (preferences.model.provider == .openAIResponses ? runtimeAPIKey : self.openAIAPIKey)
-        self.transcriber = transcriber ?? Self.makeTranscriber(for: preferences.transcriptionBackend, locale: preferences.speechLocaleIdentifier, allowNetwork: preferences.model.allowNetworkTransmission && (voiceKey?.isEmpty == false), key: voiceKey)
+        self.transcriber = transcriber ?? Self.makeTranscriber(for: preferences.transcriptionBackend, locale: preferences.speechLocaleIdentifier, allowNetwork: preferences.model.allowNetworkTransmission && (voiceKey?.isEmpty == false), key: voiceKey, budget: budget)
         self.renderSnapshot = overlayEngine.tick()
         self.frame = OverlayFrame(renderSnapshot)
         spentUSD = budget?.spentUSD ?? 0

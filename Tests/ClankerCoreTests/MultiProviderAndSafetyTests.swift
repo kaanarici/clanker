@@ -604,7 +604,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
                 commandID: id, toolCallID: id, kind: kind, sourceObservation: obs,
                 validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(), payload: CommandPayload(),
                 targetPointCG: nil, approvedByReview: nil)
-            let result = await controller.executeHelperAction(proposal: proposal, pointsCG: [])
+            let result = await controller.executeHelperAction(proposal: proposal, pointsCG: []).receipt
             XCTAssertEqual(result.refusalCode, "guide_only")
         }
         controller.preferences.guideOnly = false
@@ -612,7 +612,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
             commandID: "quit", toolCallID: "quit", kind: .hotkey, sourceObservation: obs,
             validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
             payload: CommandPayload(hotkeyChord: "cmd+q"), targetPointCG: nil, approvedByReview: nil)
-        let result = await controller.executeHelperAction(proposal: hotkey, pointsCG: [])
+        let result = await controller.executeHelperAction(proposal: hotkey, pointsCG: []).receipt
         XCTAssertEqual(result.refusalCode, "review_required")
     }
 

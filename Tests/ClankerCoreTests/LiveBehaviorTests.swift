@@ -1407,7 +1407,7 @@ final class LiveBehaviorTests: XCTestCase {
         adapter.playReply("r", [("s1", "act", ["script": "I would click the button"])])
         let answered = await waitUntil(3) { self.outputItem(ws, "s1") != nil }
         XCTAssertTrue(answered)
-        XCTAssertTrue(outputItem(ws, "s1")?.text.contains("No line was an action") == true)
+        XCTAssertTrue(outputItem(ws, "s1")?.text.contains("is no action") == true)
         XCTAssertTrue(acts(d).isEmpty)
         await ctrl.stopLiveSession()
     }
@@ -2962,5 +2962,206 @@ extension LiveBehaviorTests {
         ctrl.triggerPhysicalTakeover(reason: .stopButton)
         XCTAssertNil(ctrl.priorDialogContext)
         await ctrl.stopLiveSession()
+    }
+}
+
+/// Found by reading the harness end to end: ways it did the wrong thing, or stopped doing anything.
+extension LiveBehaviorTests {
+    @MainActor
+    func testSendOnAnotherDesktopIsNotPressedWithoutAReview() async throws {
+        let away = TestBox<Set<Int>>([])
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes], offSpace: away,
+                       elements: [10: [Self.element(2, "AXButton", "Send", CGRect(x: 150, y: 150, width: 80, height: 30))]])
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.systemWindowAt = { p in away.get().isEmpty && Self.notes.rect.contains(p) ? Self.notes.info : nil }
+        await startTask(ctrl, "Write in Notes", on: ws)
+        await call(ctrl, adapter, "c_notes", "click", Self.norm(400, 350, in: Self.main))
+        away.set([10])
+        await call(ctrl, adapter, "k_esc", "key", ["keys": "escape"])
+        let n = acts(d).count
+        let send = try await receipt(ctrl, adapter, "c_send", "click", Self.norm(190, 165, in: Self.notes.rect))
+        XCTAssertEqual(send.refusalCode, "needs_review")
+        XCTAssertEqual(acts(d).count, n)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testALineThatIsNoActionStopsTheScriptInsteadOfVanishing() async throws {
+        let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
+        adapter.playReply("r", [("s1", "act", ["script": "fill 360 225 Hi Ann\nThanks for the notes\nkey return"])])
+        let answered = await waitUntil(3) { self.outputItem(ws, "s1") != nil }
+        XCTAssertTrue(answered)
+        XCTAssertEqual(acts(d).map(\.action), ["click", "type_text"], "Return would have sent half a message")
+        let out = try XCTUnwrap(outputItem(ws, "s1"))
+        XCTAssertTrue(out.text.contains("Thanks for the notes") && out.text.contains("not done"), out.text)
+        XCTAssertTrue(out.image)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testTheSecondLineRunsWhileALongThirdIsStillBeingWritten() async throws {
+        let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
+        adapter.handleServerEventJSON(#"{"type":"response.created","response":{"id":"r"}}"#)
+        adapter.handleServerEventJSON(#"{"type":"response.output_item.added","item":{"id":"i","type":"function_call","call_id":"s1","name":"act"}}"#)
+        adapter.handleServerEventJSON(#"{"type":"response.function_call_arguments.delta","item_id":"i","delta":"{\"script\":\"click 360 225\\nclick 500 400\\ntype Once upon"}"#)
+        let both = await waitUntil(1.5) { self.acts(d).count == 2 }
+        XCTAssertTrue(both, "ran \(acts(d).count)")
+        // Slower than the old limit of two seconds twice over: the last line must still count.
+        try await Task.sleep(for: .milliseconds(4_300))
+        let args = #"{"script":"click 360 225\nclick 500 400\ntype Once upon a time"}"#
+        adapter.handleServerEventJSON(String(data: try JSONSerialization.data(withJSONObject:
+            ["type": "response.function_call_arguments.done", "item_id": "i", "arguments": args]), encoding: .utf8)!)
+        adapter.handleServerEventJSON(#"{"type":"response.completed","response":{"id":"r"}}"#)
+        let answered = await waitUntil(4) { self.outputItem(ws, "s1") != nil }
+        XCTAssertTrue(answered)
+        XCTAssertEqual(acts(d).map(\.action), ["click", "click", "type_text"], outputItem(ws, "s1")?.text ?? "")
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testATooLongConversationStartsOverOnceAndThenAsksForAShorterRequest() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [])
+        let (ctrl, adapter, ws) = try await recovering(d)
+        await startTask(ctrl, "Sort the list", on: ws)
+        adapter.playReply("first", [("w", "wait", ["seconds": 0])])
+        let went = await waitUntil(3) { self.outputItem(ws, "w") != nil }
+        XCTAssertTrue(went)
+        adapter.playReply("old", [], complete: false)
+        let before = turns(ws).count
+        let tooLong: [String: Any] = ["type": "response.failed", "response": ["id": "old", "error": ["code": "context_length_exceeded", "message": "too long"]]]
+        ws.pushIncomingJSON(tooLong)
+        let again = await waitUntil(3) { self.turns(ws).count == before + 1 }
+        XCTAssertTrue(again)
+        let fresh = try XCTUnwrap(turns(ws).last)
+        XCTAssertNil(fresh["previous_response_id"], "a new conversation, not the long one")
+        XCTAssertTrue("\(fresh)".contains("Sort the list"))
+        XCTAssertNil(ctrl.issue)
+        ws.pushIncomingJSON(["type": "error", "error": ["code": "context_length_exceeded", "message": "too long"]])
+        let told = await waitUntil(3) { ctrl.issue?.kind == .requestTooLong }
+        XCTAssertTrue(told)
+        XCTAssertFalse(adapter.isBusy, "the next request must not queue behind one that was refused")
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testWordsARunningReplyCouldNotTakeAreSaidAgain() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [])
+        let (ctrl, adapter, ws) = try await live(d)
+        await startTask(ctrl, "Write a title", on: ws)
+        adapter.playReply("r1", [], complete: false)
+        ctrl.submitOrSteerPrompt("make it bold")
+        let steered = await waitUntil(3) { ws.sentJSONObjects().contains { $0["type"] as? String == "response.steer" } }
+        XCTAssertTrue(steered)
+        let steer = try XCTUnwrap(ws.sentJSONObjects().last { $0["type"] as? String == "response.steer" })
+        ws.pushIncomingJSON(["type": "response.steer.failed", "error": ["code": "too_many_pending_steers", "message": "x"],
+                             "steer": ["id": "s", "previous_response_id": "r1", "input": steer["input"] ?? []]])
+        ws.pushIncomingJSON(["type": "response.completed", "response": ["id": "r1", "output": []]])
+        let said = await waitUntil(3) { self.turns(ws).last.map { "\($0)".contains("make it bold") } == true }
+        XCTAssertTrue(said)
+        XCTAssertTrue(ctrl.isSessionRunning, "not done before the last words are")
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testABusyModelIsAskedAgainAndThenByTheButton() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [])
+        let (ctrl, _, ws) = try await recovering(d)
+        await startTask(ctrl, "Sort the list", on: ws)
+        let asked = { self.sentTexts(ws).filter { $0.contains("Sort the list") }.count }
+        for time in 1...2 {
+            ws.pushIncomingJSON(["type": "error", "error": ["code": "service_unavailable", "message": "busy"]])
+            let connects = ws.connectCount
+            let again = await waitUntil(3) {
+                if ws.connectCount > connects { ws.pushIncomingJSON(["type": "response.created", "response": ["id": "warm\(time)"]]) }
+                return asked() == time + 1
+            }
+            XCTAssertTrue(again, "\(time): \(asked())")
+        }
+        ws.pushIncomingJSON(["type": "error", "error": ["code": "service_unavailable", "message": "busy"]])
+        let told = await waitUntil(3) { ctrl.issue?.kind == .serviceUnavailable }
+        XCTAssertTrue(told)
+        let connects = ws.connectCount
+        ctrl.retryConnection()
+        let resumed = await waitUntil(3) {
+            if ws.connectCount > connects { ws.pushIncomingJSON(["type": "response.created", "response": ["id": "warm"]]) }
+            return asked() == 4
+        }
+        XCTAssertTrue(resumed, "Try again goes on with the task")
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testAHelperSeesTheScreenAndTypesOnlyWhereItClicked() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes, Self.mail])
+        let jpeg = try XCTUnwrap(FrameChangeDetector.encodeJPEG(cgImage: try XCTUnwrap(FrameChangeDetector.makeSyntheticCGImage(width: 64, height: 40))))
+        var prefs = CompanionPreferences()
+        prefs.model = .preferredTerraFast
+        let ctrl = LiveCompanionController(preferences: prefs, deltaIntervalMS: 0, modelAdapter: OpenAIResponsesWebSocketAdapter(
+            configuration: prefs.model, transport: MockLiveWebSocketTransport()), transcriber: OfflineStubTranscriber(), runtimeAPIKey: "test")
+        ctrl.userIdleSeconds = { 10 }
+        ctrl.displayForNewTask = { 1 }
+        ctrl.displayScreenshotProvider = { _ in (jpeg, 1440, 900, .zero) }
+        await ctrl.startLiveSession(driver: ComputahProcessClient(transport: d))
+        let helper = MockLiveWebSocketTransport()
+        ctrl.helperTransportFactory = { helper }
+        ctrl.systemWindowAt = { p in [Self.notes, Self.mail].first { $0.rect.contains(p) }?.info }
+        ctrl.systemFocusedPID = { 101 }
+        _ = try? await ctrl.observeScreen()
+        let shown = try XCTUnwrap(ctrl.coordinator.latestObservation).frameID
+        _ = ctrl.spawnHelper(name: "Notes", task: "Find the invoice")
+        let first = await waitUntil(3) { !self.turns(helper).isEmpty }
+        XCTAssertTrue(first)
+        XCTAssertTrue(turns(helper).first.map { "\($0)".contains("input_image") } == true, "a helper must not work blind")
+        for (id, name, args) in [("t", "type", ["text": "hello"]), ("c", "click", Self.norm(1100, 350, in: Self.main)), ("t2", "type", ["text": "hello"])] as [(String, String, [String: Any])] {
+            helper.pushIncomingJSON(["type": "response.created", "response": ["id": "r\(id)"]])
+            helper.pushIncomingJSON(["type": "response.output_item.added", "item": ["id": "i\(id)", "type": "function_call", "call_id": id, "name": name]])
+            helper.pushIncomingJSON(["type": "response.function_call_arguments.done", "item_id": "i\(id)", "arguments": String(decoding: try JSONSerialization.data(withJSONObject: args), as: UTF8.self)])
+            helper.pushIncomingJSON(["type": "response.completed", "response": ["id": "r\(id)"]])
+            let done = await waitUntil(3) { self.outputItem(helper, id) != nil }
+            XCTAssertTrue(done, id)
+        }
+        XCTAssertTrue(outputItem(helper, "t")?.text.contains("no_focused_window") == true, outputItem(helper, "t")?.text ?? "")
+        XCTAssertEqual(outputItem(helper, "c")?.image, true)
+        XCTAssertEqual(Set(acts(d).map(\.lease)), ["lease-20"], "nothing in Notes, where the person is typing")
+        XCTAssertEqual(acts(d).map(\.action), ["click", "type_text"])
+        XCTAssertEqual(ctrl.coordinator.latestObservation?.frameID, shown, "the main agent's view stays its own")
+        await ctrl.stopLiveSession()
+    }
+
+    func testEverythingThatCostsMoneyIsCounted() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("spend-\(UUID().uuidString).json")
+        let budget = LiveBudget(capUSD: 10, fileURL: file)
+        // A minute of talking, then a long silence with the mic left on.
+        let ws = MockLiveWebSocketTransport()
+        let ear = GPTLiveTranscribeClient(allowNetworkTransmission: true, runtimeAPIKey: "sk-test", transport: ws)
+        ear.budget = budget
+        try await ear.start()
+        func chunk(_ speech: Bool) -> AudioChunk {
+            AudioChunk(sequence: 1, captureMonotonicNS: 1, sampleRate: 24_000, pcm16Data: Data(count: 48_000), isSpeech: speech)
+        }
+        for n in 0..<60 { await ear.appendAudioChunk(chunk(true), speechOnset: n == 0) }
+        await ear.commitTurn(endedAtMonotonicNS: 2)
+        for _ in 0..<600 { await ear.appendAudioChunk(chunk(false), speechOnset: false) }
+        let sent = ws.sentJSONObjects().count
+        await ear.appendAudioChunk(chunk(true), speechOnset: true)
+        XCTAssertEqual(ws.sentJSONObjects().dropFirst(sent).compactMap { $0["type"] as? String },
+                       ["input_audio_buffer.clear", "input_audio_buffer.append", "input_audio_buffer.append"], "the moment before they spoke goes too")
+        await ear.stop()
+        XCTAssertEqual(budget.spentUSD, 0.017 * 1.3, accuracy: 0.017 * 0.1, "ten minutes of silence are not paid for")
+
+        let before = budget.spentUSD
+        let small = PillSummarizer(fetch: { req in
+            (Data(#"{"output_text":"yes","usage":{"input_tokens":1000000,"output_tokens":1000000}}"#.utf8), HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        })
+        small.budget = budget
+        _ = await small.readAnswer("sure", card: "Send", apiKey: "sk-test")
+        XCTAssertEqual(budget.spentUSD - before, 0.6, accuracy: 0.001)
+        // A server elsewhere is asked what each reply cost; one on this Mac costs nothing.
+        for (url, asks) in [("https://llm.example.com/v1", true), ("http://127.0.0.1:1234/v1", false)] {
+            var model = ModelConfiguration.defaultLocalCompatible
+            model.endpointURL = url
+            XCTAssertEqual(HTTPRequestBody(configuration: model, instructions: "", allowHelpers: false).encode([])["stream_options"] != nil, asks, url)
+        }
+        try? FileManager.default.removeItem(at: file)
     }
 }

@@ -190,6 +190,7 @@ extension LiveCompanionController {
     func noteReplyLatency(_ ms: Double) {
         guard !modelAdapter.configuration.isLocalEndpoint else { return }
         lostReplies = 0
+        outages = 0
         if ms > slowReplyMS {
             slowStreak += 1
             if slowStreak >= 2, issue == nil { issue = LiveIssue(.slowConnection) }
@@ -243,6 +244,13 @@ extension LiveCompanionController {
         let lower = (code + " " + message).lowercased()
         if ["context_length_exceeded", "string_above_max_length", "request_too_large"].contains(code)
             || lower.contains("too long") || lower.contains("maximum context") {
+            // Usually it is the conversation that got too long, not the request: carry on without it, once.
+            let hadMore = (modelAdapter as? LiveModelLifecycle)?.forgetConversation() == true
+            if hadMore, isSessionRunning, let text = taskText, startedOverFor != text {
+                startedOverFor = text
+                return resumeTask(text, note: "The conversation got too long, so earlier context is gone. "
+                    + "Actions you took before may already have taken effect: check this screenshot before repeating any.")
+            }
             unsentText = taskText
             issue = LiveIssue(.requestTooLong)
         } else if code == "turn_validation_error" {
@@ -257,6 +265,15 @@ extension LiveCompanionController {
             issue = LiveIssue.quotaExhausted(for: preferences.model.provider)
         } else if ["server_error", "service_unavailable", "overloaded", "rate_limit_exceeded"].contains(code)
                     || lower.contains("overloaded") || lower.contains("try again") {
+            // The task waits: a moment on its own, then for "Try again".
+            resumeTaskText = isSessionRunning ? taskText : nil
+            if autoRecover, isOnline, resumeTaskText != nil, outages < 2 {
+                outages += 1
+                releaseAndQuiet()
+                taskLabel = "Paused · Waiting for the model"
+                scheduleReconnect(countdown: 2 * outages)
+                return refreshUIState()
+            }
             issue = LiveIssue(.serviceUnavailable)
         } else if preferences.model.provider != .openAIResponses && preferences.model.provider != .offlineRehearsal {
             unsentText = taskText

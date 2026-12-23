@@ -13,6 +13,8 @@ internal final class HelperSessionRunner {
     private var adapter: LiveModelLifecycle?
     private let activeTasks = Mutex<[UUID: Task<Void, Never>]?>([:])
     private var cancelled = false
+    /// The window it last clicked.
+    private var workWindow: ComputahWindowInfo?
     private var lastSummaryNote: String?
 
     init(id: String, name: String, task: String, color: AgentColor, controller: LiveCompanionController) {
@@ -77,10 +79,20 @@ internal final class HelperSessionRunner {
         adapter.onTaskFinished = { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, !self.cancelled else { return }
-                let summary = self.lastSummaryNote ?? "Completed \(self.taskText.prefix(60))"
+                let summary = self.lastSummaryNote ?? "Stopped without saying what it did. Check the screen: \(self.taskText.prefix(60))"
                 self.controller?.helperDidFinish(id: self.id, name: self.name, summary: summary)
             }
         }
+        // Without these a lost helper would be shown working forever.
+        let lost: @Sendable (String) -> Void = { [weak self] why in
+            Task { @MainActor [weak self] in
+                guard let self, !self.cancelled else { return }
+                self.controller?.helperDidFinish(id: self.id, name: self.name, summary: "Not finished: \(why)")
+            }
+        }
+        adapter.onDisconnected = { lost("its connection dropped.") }
+        adapter.onConnectionReset = { _ in lost("its connection was reset.") }
+        adapter.onAuthRejected = { lost("the API key was refused.") }
         adapter.onServerError = { [weak self] _, message in
             Task { @MainActor [weak self] in
                 guard let self, !self.cancelled else { return }
@@ -109,11 +121,12 @@ internal final class HelperSessionRunner {
                 }
                 guard !runner.cancelled, !Task.isCancelled else { return }
                 controller.updateHelperState(id: runner.id, phase: .thinking)
-                let obs = controller.coordinator.latestObservation ?? controller.publishFreshFixtureObservation()
+                let screen = await controller.helperScreen()
+                let obs = screen?.observation ?? controller.coordinator.latestObservation ?? controller.publishFreshFixtureObservation()
                 await adapter.submitInstruction(
                     runner.taskText,
                     observation: obs,
-                    frame: nil,
+                    frame: screen?.frame,
                     deicticCrop: nil,
                     steeringRevision: controller.coordinator.steeringRevision,
                     displayGeneration: controller.coordinator.displayGeneration,
@@ -312,16 +325,21 @@ internal final class HelperSessionRunner {
                 targetPointCG: mappedCG.first,
                 approvedByReview: nil
             )
-            let receipt = await controller.executeHelperAction(proposal: proposal, pointsCG: mappedCG)
+            let (receipt, window) = await controller.executeHelperAction(proposal: proposal, pointsCG: mappedCG, workWindow: workWindow)
+            workWindow = window
             guard !cancelled, !Task.isCancelled else { return }
             if receipt.ok, let pt = mappedCG.first, [.click, .doubleClick, .rightClick].contains(update.kind) {
                 controller.overlayEngine.emitHelperClickRipple(id: id, at: pt, isRightClick: update.kind == .rightClick)
             }
             controller.updateHelperState(id: id, phase: .thinking)
-            let msg = (receipt.message ?? "").replacingOccurrences(of: "\"", with: "\\\"")
-            await acknowledge(adapter, callID: callID, json: "{\"ok\":\(receipt.ok),\"message\":\"\(msg)\"}")
+            let problem = [receipt.refusalCode, receipt.message].compactMap { $0 }.joined(separator: ": ")
+            await acknowledge(adapter, callID: callID, json: LiveCompanionController.json(ok: receipt.ok, error: receipt.ok ? nil : problem), withScreen: true)
 
-        case .move, .clearAnnotations, .wait:
+        case .wait:
+            try? await Task.sleep(for: .milliseconds(min(30_000, max(0, update.payload.durationMS ?? 1_000))))
+            await acknowledge(adapter, callID: callID, json: "{\"ok\":true}", withScreen: true)
+
+        case .move, .clearAnnotations:
             await acknowledge(adapter, callID: callID, json: "{\"ok\":true}")
 
         case .task:
@@ -342,13 +360,17 @@ internal final class HelperSessionRunner {
                              startedMonotonicNS: update.arrivedMonotonicNS, inkKind: inkKind, inkStyle: inkStyle, labelText: labelText)
     }
 
-    private func acknowledge(_ adapter: LiveModelLifecycle, callID: String, json: String) async {
+    private func acknowledge(_ adapter: LiveModelLifecycle, callID: String, json: String, withScreen: Bool = false) async {
         guard !cancelled, !Task.isCancelled, let controller else { return }
-        let obs = controller.coordinator.latestObservation ?? controller.publishFreshFixtureObservation()
+        // A moment for what it did to show.
+        if withScreen { try? await Task.sleep(for: .milliseconds(250)) }
+        let screen = withScreen ? await controller.helperScreen() : nil
+        guard !cancelled, !Task.isCancelled else { return }
+        let obs = screen?.observation ?? controller.coordinator.latestObservation ?? controller.publishFreshFixtureObservation()
         await adapter.submitToolOutput(
             callID: callID,
             outputJSON: json,
-            postActionFrame: nil,
+            postActionFrame: screen?.frame,
             observation: obs,
             steeringRevision: controller.coordinator.steeringRevision,
             displayGeneration: controller.coordinator.displayGeneration,

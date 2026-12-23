@@ -117,7 +117,8 @@ extension HTTPStreamingModelAdapter {
             if let usage = obj["usageMetadata"] as? [String: Any] {
                 promptTokens = (usage["promptTokenCount"] as? Int) ?? promptTokens
                 cachedTokens = (usage["cachedContentTokenCount"] as? Int) ?? cachedTokens
-                outputTokens = (usage["candidatesTokenCount"] as? Int) ?? outputTokens
+                // Thinking is billed as output and counted apart.
+                if let said = usage["candidatesTokenCount"] as? Int { outputTokens = said + (usage["thoughtsTokenCount"] as? Int ?? 0) }
             }
             guard let candidates = obj["candidates"] as? [[String: Any]],
                   let content = candidates.first?["content"] as? [String: Any],
