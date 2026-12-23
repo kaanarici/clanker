@@ -1,0 +1,62 @@
+import XCTest
+@testable import ClankerCore
+
+final class ActScriptTests: XCTestCase {
+    private func read(_ line: String) -> String {
+        guard let (tool, args) = ActScript.parse(line) else { return "nothing" }
+        return tool.rawValue + " " + args.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+    }
+
+    func testEveryLineTheModelIsTaught() {
+        for (line, expected) in [
+            ("click 415 148", "click x=415.0 y=148.0"),
+            ("  double 3 4 ", "click count=2 x=3.0 y=4.0"),
+            ("right 3 4", "click button=right x=3.0 y=4.0"),
+            ("fill 10 20 Ada  Moss", "type text=Ada  Moss x=10.0 y=20.0"),
+            ("fill 10 20 14 May", "type text=14 May x=10.0 y=20.0"),
+            ("type 42", "type text=42"),
+            ("type and then ", "type text=and then "),
+            ("type one\\ntwo", "type text=one\ntwo"),
+            ("key cmd+l", "key keys=cmd+l"),
+            ("key left,down,left", "key keys=left,down,left"),
+            ("scroll 700 400 down 6", "scroll amount=6.0 direction=down x=700.0 y=400.0"),
+            ("scroll 700 400 up", "scroll direction=up x=700.0 y=400.0"),
+            ("drag 1 2 3 4", "drag to_x=3.0 to_y=4.0 x=1.0 y=2.0"),
+            ("open Final Cut Pro", "open app=Final Cut Pro"),
+            ("wait 2", "wait seconds=2.0"),
+        ] { XCTAssertEqual(read(line), expected, line) }
+    }
+
+    func testAnythingElseIsNotAnAction() {
+        for line in ["", "   ", "click", "click 3", "click the button", "key", "scroll 3 4", "drag 1 2 3", "open", "Now I will click", "```"] {
+            XCTAssertEqual(read(line), "nothing", line)
+        }
+    }
+
+    func testOnlyANearMissOfOneControlIsMoved() {
+        func control(_ x: Double, verbs: [String] = ["click"]) -> ComputahElementSummary {
+            ComputahElementSummary(elementID: 1, elementToken: "t", role: "AXButton", label: "", bounds: ComputahRect(x: x, y: 100, width: 40, height: 20), verbs: verbs)
+        }
+        let miss = { LiveCompanionController.nearMiss($0, in: $1) }
+        XCTAssertEqual(miss(CGPoint(x: 95, y: 110), [control(100)]), CGPoint(x: 104, y: 110))
+        XCTAssertNil(miss(CGPoint(x: 110, y: 110), [control(100)]), "already on it")
+        XCTAssertNil(miss(CGPoint(x: 90, y: 110), [control(100)]), "too far to be sure")
+        XCTAssertNil(miss(CGPoint(x: 145, y: 110), [control(100), control(150)]), "between two, it could be either")
+        XCTAssertNil(miss(CGPoint(x: 95, y: 110), [control(100), control(60, verbs: [])].map { $0 } + [control(50)]), "on another control")
+        XCTAssertNil(miss(CGPoint(x: 95, y: 110), [control(100, verbs: [])]), "nothing to press there")
+    }
+
+    func testNamesThatSendBuyOrDelete() {
+        for name in ["Send", "Send now", "Delete…", "Move to Trash", "Buy", "Post", "Publish site"] { XCTAssertTrue(LiveSessionCoordinator.isConsequential(label: name), name) }
+        for name in ["", "Save", "Reply", "Sender", "Posters ready", "Paypal", "How to send a parcel abroad in five steps"] {
+            XCTAssertFalse(LiveSessionCoordinator.isConsequential(label: name), name)
+        }
+    }
+
+    func testOkayBeforeACorrectionIsStillACorrection() {
+        XCTAssertEqual(SpokenCue.read("okay stop it"), .correct)
+        XCTAssertEqual(SpokenCue.read("OK, no, the other one"), .correct)
+        XCTAssertEqual(SpokenCue.read("okay, go on"), .resume)
+        XCTAssertEqual(SpokenCue.read("okay"), .none)
+    }
+}

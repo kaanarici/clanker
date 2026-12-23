@@ -14,6 +14,8 @@ struct ToolCallBatch<Output> {
     var tools: [String: TerraToolName] = [:]
     var outputs: [String: Output] = [:]
     var finished = false
+    /// The lines of each `act` script, by its own ID.
+    var lines: [String: [String]] = [:]
 
     /// The reply finished streaming and every call has its output.
     var isReady: Bool { finished && callIDs.allSatisfy { outputs[$0] != nil } }
@@ -42,6 +44,13 @@ struct ToolCallBatch<Output> {
 struct ToolCallStream {
     private var nextSeq: UInt64 = 1
     private var openCalls: [String: OpenCall] = [:]
+
+    /// Whether the model gives positions in pixels of its screenshot instead of fractions of it.
+    var pixels = false
+    private func unit(_ ctx: TurnContext) -> CGSize {
+        guard pixels, let size = ctx.obs?.transform.imagePixelSize, size.width > 0, size.height > 0 else { return CGSize(width: 1, height: 1) }
+        return size
+    }
 
     struct OpenCall {
         let callID: String
@@ -87,7 +96,7 @@ struct ToolCallStream {
     }
 
     mutating func ingest(itemID: String, delta: String) -> [CommandUpdate] {
-        guard var call = openCalls[itemID] else { return [] }
+        guard var call = openCalls[itemID], call.tool != .act else { return [] }
         call.args += delta
         defer { openCalls[itemID] = call }
         switch call.tool {
@@ -99,7 +108,8 @@ struct ToolCallStream {
                   let y = PartialToolArgumentExtractor.extractNumber(named: "y", from: call.args)
             else { return [] }
             call.emittedPoints = 1
-            return [update(call, .delta, payload: CommandPayload(points: [CGPoint(x: x, y: y)]))]
+            let unit = self.unit(call.ctx)
+            return [update(call, .delta, payload: CommandPayload(points: [CGPoint(x: x / unit.width, y: y / unit.height)]))]
         case .type:
             guard let text = PartialToolArgumentExtractor.extractPartialString(named: "text", from: call.args),
                   text.value.count > call.emittedText
@@ -121,7 +131,8 @@ struct ToolCallStream {
             let y = PartialToolArgumentExtractor.extractNumber(named: "y", from: call.args)
             call.emittedPoints = 1
             call.emittedStrokes = parsedBlocks.count
-            var p = CommandPayload(points: (x != nil && y != nil) ? [CGPoint(x: x!, y: y!)] : [CGPoint(x: 0.5, y: 0.5)])
+            let unit = self.unit(call.ctx)
+            var p = CommandPayload(points: (x != nil && y != nil) ? [CGPoint(x: x! / unit.width, y: y! / unit.height)] : [CGPoint(x: 0.5, y: 0.5)])
             p.widgetTitle = title
             if !parsedBlocks.isEmpty { p.widgetBlocks = parsedBlocks }
             // A nested control id is never a panel identity.
@@ -144,8 +155,9 @@ struct ToolCallStream {
         guard strokes.count > call.emittedStrokes else { return [] }
         let fresh = strokes[call.emittedStrokes...].enumerated().map { offset, stroke -> CommandUpdate in
             let shape = (stroke["shape"] as? String)?.lowercased()
+            let unit = self.unit(call.ctx)
             let points = ((stroke["points"] as? [[NSNumber]]) ?? []).compactMap {
-                $0.count >= 2 ? CGPoint(x: $0[0].doubleValue, y: $0[1].doubleValue) : nil
+                $0.count >= 2 ? CGPoint(x: $0[0].doubleValue / unit.width, y: $0[1].doubleValue / unit.height) : nil
             }
             func num(_ key: String) -> CGFloat? { (stroke[key] as? NSNumber).map { CGFloat($0.doubleValue) } }
             let color = InkColor.normalize(stroke["color"] as? String)
@@ -179,6 +191,27 @@ struct ToolCallStream {
         return fresh
     }
 
+    /// The lines of an `act` script completed since last asked, each as a call of its own.
+    mutating func newLines(itemID: String, delta: String) -> [(call: OpenCall, args: [String: Any])] {
+        guard var call = openCalls[itemID], call.tool == .act else { return [] }
+        call.args += delta
+        defer { openCalls[itemID] = call }
+        guard let script = PartialToolArgumentExtractor.extractPartialString(named: "script", from: call.args) else { return [] }
+        return Self.lines(&call, script.value, finished: script.isComplete)
+    }
+
+    static func lines(_ call: inout OpenCall, _ script: String, finished: Bool) -> [(call: OpenCall, args: [String: Any])] {
+        var all = script.components(separatedBy: "\n")
+        if !finished { all.removeLast() }
+        guard all.count > call.emittedStrokes else { return [] }
+        defer { call.emittedStrokes = all.count }
+        return all[call.emittedStrokes...].enumerated().compactMap { offset, line in
+            guard let (tool, args) = ActScript.parse(line) else { return nil }
+            return (OpenCall(callID: "\(call.callID)/\(call.emittedStrokes + offset + 1)", tool: tool, responseID: call.responseID, ctx: call.ctx,
+                             kind: tool.commandKind), args)
+        }
+    }
+
     mutating func take(_ itemID: String) -> OpenCall? { openCalls.removeValue(forKey: itemID) }
 
     mutating func finish(_ input: OpenCall, args: [String: Any]) -> [CommandUpdate] {
@@ -190,7 +223,8 @@ struct ToolCallStream {
         }
         func point(_ xKey: String, _ yKey: String) -> CGPoint? {
             guard let x = num(xKey), let y = num(yKey) else { return nil }
-            return CGPoint(x: x, y: y)
+            let unit = self.unit(input.ctx)
+            return CGPoint(x: x / unit.width, y: y / unit.height)
         }
 
         var kind = call.kind
@@ -202,7 +236,8 @@ struct ToolCallStream {
             p.labelText = str("label")
         case .confirm:
             p.labelText = str("label")
-            if let w = num("width"), let h = num("height"), w > 0, h > 0, let center = points.first {
+            let unit = self.unit(call.ctx)
+            if let w = num("width").map({ $0 / unit.width }), let h = num("height").map({ $0 / unit.height }), w > 0, h > 0, let center = points.first {
                 p.targetRect = CGRect(x: center.x - w / 2, y: center.y - h / 2, width: w, height: h)
             }
         case .click:
@@ -258,6 +293,8 @@ struct ToolCallStream {
         case .steerHelper:
             p.helperName = str("name")
             p.helperTask = str("text")
+        case .act:
+            break
         }
         // Bind the decision to the final call; streamed deltas can only preview it.
         // A nullable tool field can be present even when no review was requested.

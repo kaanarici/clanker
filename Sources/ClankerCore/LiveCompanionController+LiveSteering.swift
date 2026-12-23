@@ -11,10 +11,9 @@ public enum SpokenCue: Equatable, Sendable {
     /// "Go on", "continue": pick the work back up.
     case resume
 
-    private static let fillers: Set<String> = ["um", "uh", "oh", "hey", "hmm", "er", "ah", "sorry", "please", "so", "well", "clanker"]
+    private static let fillers: Set<String> = ["um", "uh", "oh", "hey", "hmm", "er", "ah", "sorry", "please", "so", "well", "ok", "okay", "clanker"]
     private static let pauses = ["wait a second", "wait a minute", "wait a sec", "just a second", "one second", "hold on", "hang on", "hold up", "wait", "pause"]
-    private static let resumes: Set<String> = ["go on", "continue", "carry on", "keep going", "go ahead", "resume", "ok go on",
-                                               "okay go on", "ok continue", "okay continue", "ok go ahead", "okay go ahead"]
+    private static let resumes: Set<String> = ["go on", "continue", "carry on", "keep going", "go ahead", "resume"]
     private static let corrections = ["no", "nope", "stop", "cancel", "actually", "not that", "not this", "not there", "not the",
                                       "never mind", "nevermind", "scratch that", "undo that", "i meant", "i mean", "don't", "do not",
                                       "dont", "instead", "wrong", "correction"]

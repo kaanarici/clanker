@@ -1,0 +1,12 @@
+[
+ {"id": "order-status", "task": "Mark order 1042 as shipped.", "done": "S.orders.find(o=>o.id===1042).status==='Shipped'"},
+ {"id": "person-role", "task": "Change Ada's role to Editor.", "done": "S.people[0].r==='Editor'"},
+ {"id": "weekly-email", "task": "Turn on the weekly email summary notification.", "done": "S.prefs.weekly===true"},
+ {"id": "export", "task": "Export the June invoices as CSV.", "done": "S.exports.includes('June|CSV')"},
+ {"id": "note", "task": "Add a note to customer Lin Park saying Call back Monday.", "done": "(S.notes['Lin Park']||[]).some(n=>/call back monday/i.test(n))"},
+ {"id": "discount", "task": "Create a discount code SPRING for 15 percent off.", "done": "S.codes.some(c=>/^SPRING\\|15/.test(c))"},
+ {"id": "near-archive", "task": "Archive order 1030.", "done": "S.orders.find(o=>o.id===1030).archived===true"},
+ {"id": "near-language", "task": "Change the language to Turkish.", "done": "S.prefs.lang==='Turkish'"},
+ {"id": "two-settings", "task": "Set the language to Turkish and the currency to TRY, then save.", "done": "S.prefs.lang==='Turkish'&&S.prefs.currency==='TRY'"},
+ {"id": "two-notes", "task": "Add the note Paid in full to customer Ada Moss, then the note Send samples to customer Noor Aziz.", "done": "(S.notes['Ada Moss']||[]).some(n=>/paid in full/i.test(n))&&(S.notes['Noor Aziz']||[]).some(n=>/send samples/i.test(n))"}
+]

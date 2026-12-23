@@ -671,13 +671,13 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertEqual(acts(d).count, 2)
         XCTAssertNotEqual(acts(d).first?.snapshot, acts(d).last?.snapshot)
 
-        // Later actions reuse the snapshot; a refusal re-observes once and retries once.
+        // A click reads the window again after any earlier input; a refusal re-observes once more and retries once.
         for code in ["user_active", "stale_snapshot"] {
             queue.set([refusal(code)])
             let (o, n) = (observes(), acts(d).count)
             r = try await receipt(ctrl, adapter, "c_\(code)", "click", point)
             XCTAssertTrue(r.ok, code)
-            XCTAssertEqual(observes(), o + 1, "\(code) re-observes once")
+            XCTAssertEqual(observes(), o + 2, "\(code) re-observes once")
             let tail = acts(d).suffix(2)
             XCTAssertEqual(acts(d).count, n + 2, code)
             XCTAssertNotEqual(tail.first?.snapshot, tail.last?.snapshot, "\(code) retries on the fresh snapshot")
@@ -982,7 +982,7 @@ final class LiveBehaviorTests: XCTestCase {
         let away = TestBox<Set<Int>>([])
         let elements = [10: [
             Self.element(1, "AXGroup", "Body", notes.rect),
-            Self.element(2, "AXButton", "Send", CGRect(x: 150, y: 150, width: 80, height: 30)),
+            Self.element(2, "AXButton", "Reply", CGRect(x: 150, y: 150, width: 80, height: 30)),
             Self.element(3, "AXTextArea", "Note", CGRect(x: 150, y: 250, width: 400, height: 200), verbs: ["click", "type"]),
             Self.element(4, "AXScrollArea", "Scroller", CGRect(x: 120, y: 200, width: 560, height: 380), flags: ["scrollable"]),
         ]]
@@ -1016,7 +1016,7 @@ final class LiveBehaviorTests: XCTestCase {
         let shotObserve = d.sentRequests.last { ($0["method"] as? String) == "observe" }?["params"] as? [String: Any]
         XCTAssertEqual(shotObserve?["include_screenshot"] as? Bool, true)
 
-        // A click on Send presses that element in Notes, though Mail is at those coordinates now. The
+        // A click on Reply presses that element in Notes, though Mail is at those coordinates now. The
         // driver asks for focus; off-Space the app never takes the foreground (that would switch desktops).
         let send = try await receipt(ctrl, adapter, "c_send", "click", Self.norm(190, 165, in: notes.rect))
         XCTAssertFalse(send.ok)
@@ -1062,7 +1062,7 @@ final class LiveBehaviorTests: XCTestCase {
     func testOffSpaceClickOnNoControlIsRefused() async throws {
         let away = TestBox<Set<Int>>([])
         let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes], offSpace: away,
-                       elements: [10: [Self.element(2, "AXButton", "Send", CGRect(x: 150, y: 150, width: 80, height: 30))]])
+                       elements: [10: [Self.element(2, "AXButton", "Reply", CGRect(x: 150, y: 150, width: 80, height: 30))]])
         let (ctrl, adapter, _) = try await live(d)
         ctrl.systemWindowAt = { p in away.get().isEmpty && Self.notes.rect.contains(p) ? Self.notes.info : nil }
         await startTask(ctrl, "Work in Notes", on: self.socket!)
@@ -1329,6 +1329,152 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertEqual(outputItem(ws, "c1")?.image, true, "the failure carries the screenshot")
         XCTAssertTrue(outputItem(ws, "t1")?.text.contains("skipped") == true)
         XCTAssertTrue(outputItem(ws, "k1")?.text.contains("skipped") == true)
+        await ctrl.stopLiveSession()
+    }
+
+    // MARK: - Scripts
+
+    /// A screen with a dark box wherever `boxes` says, so a moved control changes the pixels under it.
+    private static func screen(_ boxes: [CGRect]) -> Data {
+        let ctx = CGContext(data: nil, width: 1440, height: 900, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        ctx.setFillColor(CGColor(gray: 0.95, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 1440, height: 900))
+        ctx.setFillColor(CGColor(gray: 0.1, alpha: 1))
+        for b in boxes { ctx.fill(CGRect(x: b.minX, y: 900 - b.maxY, width: b.width, height: b.height)) }
+        return FrameChangeDetector.encodeJPEG(cgImage: ctx.makeImage()!)!
+    }
+    private static let page = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    private static let window = Win(id: 10, pid: 101, title: "Shop", rect: page)
+
+    @MainActor
+    private func scripted(_ elements: [[String: Any]] = [], screen: TestBox<Data>,
+                          effect: (@Sendable (String, Int) -> [String: Any]?)? = nil) async throws
+        -> (LiveCompanionController, OpenAIResponsesWebSocketAdapter, MockLiveWebSocketTransport, MockComputahNDJSONTransport) {
+        let d = driver(displays: [display(1, Self.page, main: true)], windows: [Self.window], elements: [10: elements], effect: effect)
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.displayScreenshotProvider = { _ in (screen.get(), 1440, 900, Self.page) }
+        ctrl.systemWindowAt = { _ in Self.window.info }
+        await startTask(ctrl, "Fill in the form", on: ws)
+        return (ctrl, adapter, ws, d)
+    }
+
+    @MainActor
+    func testAScriptRunsLineByLineAsItIsWrittenAndIsAnsweredOnce() async throws {
+        let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
+        let told = self.turns(ws).last.map { "\($0)" } ?? ""
+        XCTAssertTrue(told.contains("Screenshot: 1440 x 900 pixels."), "pixels mean nothing without the size")
+        adapter.handleServerEventJSON(#"{"type":"response.created","response":{"id":"r"}}"#)
+        adapter.handleServerEventJSON(#"{"type":"response.output_item.added","item":{"id":"i","type":"function_call","call_id":"s1","name":"act"}}"#)
+        adapter.handleServerEventJSON(#"{"type":"response.function_call_arguments.delta","item_id":"i","delta":"{\"script\":\"fill 360 225 Ada\\nkey ta"}"#)
+        // The reply is still being written.
+        let early = await waitUntil(3) { self.acts(d).contains { $0.action == "type_text" } }
+        XCTAssertTrue(early, "the first line runs before the model has finished the second")
+        XCTAssertNil(outputItem(ws, "s1"))
+        let args = #"{"script":"fill 360 225 Ada\nkey tab\ntype ada@x.org"}"#
+        adapter.handleServerEventJSON(String(data: try JSONSerialization.data(withJSONObject:
+            ["type": "response.function_call_arguments.done", "item_id": "i", "arguments": args]), encoding: .utf8)!)
+        adapter.handleServerEventJSON(#"{"type":"response.completed","response":{"id":"r"}}"#)
+        let answered = await waitUntil(4) { self.outputItem(ws, "s1") != nil }
+        XCTAssertTrue(answered)
+        XCTAssertEqual(acts(d).map(\.action), ["click", "type_text", "press_key", "type_text"], "each line once, in order")
+        XCTAssertEqual((acts(d).first?.target?["x"] as? NSNumber)?.doubleValue ?? 0, 360, accuracy: 0.6, "pixels, not fractions")
+        XCTAssertEqual((acts(d).first?.target?["y"] as? NSNumber)?.doubleValue ?? 0, 225, accuracy: 0.6)
+        let out = try XCTUnwrap(outputItem(ws, "s1"))
+        XCTAssertTrue(out.image, "one answer, with the screen as it is now")
+        XCTAssertEqual(out.text.components(separatedBy: "\n").filter { $0.contains("\"ok\":true") }.count, 3)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testAScriptWithNothingToDoIsAnsweredInsteadOfLeftWaiting() async throws {
+        let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
+        adapter.playReply("r", [("s1", "act", ["script": "I would click the button"])])
+        let answered = await waitUntil(3) { self.outputItem(ws, "s1") != nil }
+        XCTAssertTrue(answered)
+        XCTAssertTrue(outputItem(ws, "s1")?.text.contains("No line was an action") == true)
+        XCTAssertTrue(acts(d).isEmpty)
+        await ctrl.stopLiveSession()
+    }
+
+    /// The first click moves the toolbar. The second was aimed at where its button used to be.
+    @MainActor
+    func testALaterClickIsNotSentOnceItsTargetHasMoved() async throws {
+        let first = CGRect(x: 200, y: 200, width: 90, height: 40), second = CGRect(x: 500, y: 200, width: 90, height: 40)
+        for moves in [true, false] {
+            let screen = TestBox(Self.screen([first, second]))
+            let (ctrl, adapter, ws, d) = try await scripted(screen: screen) { _, n in
+                if n == 1 { screen.set(Self.screen(moves ? [first, second.offsetBy(dx: 160, dy: 0)] : [first, second, CGRect(x: 900, y: 600, width: 90, height: 40)])) }
+                return nil
+            }
+            adapter.playReply("r", [("s1", "act", ["script": "click 245 220\nclick 545 220\ntype hello"])])
+            let answered = await waitUntil(4) { self.outputItem(ws, "s1") != nil }
+            XCTAssertTrue(answered)
+            let text = outputItem(ws, "s1")?.text ?? ""
+            if moves {
+                XCTAssertEqual(acts(d).map(\.action), ["click"], "nothing lands on whatever is there now")
+                XCTAssertTrue(text.contains("screen_moved_on") && text.contains("skipped"), text)
+                XCTAssertTrue(outputItem(ws, "s1")?.image == true)
+            } else {
+                XCTAssertEqual(acts(d).map(\.action), ["click", "click", "type_text"], "a change elsewhere doesn't stop it")
+            }
+            await ctrl.stopLiveSession()
+        }
+    }
+
+    @MainActor
+    func testAClickJustBesideTheOnlyControlLandsOnIt() async throws {
+        let button = Self.element(1, "AXButton", "CSV", CGRect(x: 600, y: 300, width: 80, height: 30))
+        let (ctrl, adapter, _, d) = try await scripted([button], screen: TestBox(Self.screen([])))
+        adapter.playReply("r", [("s1", "act", ["script": "click 596 315"])])
+        let clicked = await waitUntil(3) { !self.acts(d).isEmpty }
+        XCTAssertTrue(clicked)
+        XCTAssertEqual((acts(d).first?.target?["x"] as? NSNumber)?.doubleValue ?? 0, 604, accuracy: 0.6)
+        await ctrl.stopLiveSession()
+    }
+
+    /// The model pressed Send without asking. The app's own name for the button is what stops it.
+    @MainActor
+    func testAButtonThatSendsIsNotPressedWithoutAReviewEvenIfTheModelForgets() async throws {
+        let send = Self.element(1, "AXButton", "Send", CGRect(x: 600, y: 300, width: 80, height: 30))
+        let row = Self.element(2, "AXRow", "Send me the notes", CGRect(x: 100, y: 500, width: 400, height: 40))
+        let (ctrl, adapter, ws, d) = try await scripted([send, row], screen: TestBox(Self.screen([])))
+        adapter.playReply("r1", [("s1", "act", ["script": "click 640 315\nkey return"])])
+        let refused = await waitUntil(3) { self.outputItem(ws, "s1") != nil }
+        XCTAssertTrue(refused)
+        XCTAssertTrue(acts(d).isEmpty)
+        XCTAssertTrue(outputItem(ws, "s1")?.text.contains("needs_review") == true)
+        adapter.playReply("r2", [("s2", "act", ["script": "click 200 520"])])
+        let opened = await waitUntil(3) { self.acts(d).count == 1 }
+        XCTAssertTrue(opened, "a message that says send is only a message")
+        _ = await waitUntil(3) { self.outputItem(ws, "s2") != nil }
+        adapter.playReply("r3", [("s3", "click", ["x": 640.0 / 1440, "y": 315.0 / 900, "review": "Send the draft to Mira"])])
+        let asked = await waitUntil(3) { ctrl.pendingReview != nil && ctrl.activeConfirm != nil }
+        XCTAssertTrue(asked)
+        XCTAssertEqual(acts(d).count, 1)
+        ctrl.approvePendingReview()
+        let sent = await waitUntil(3) { self.acts(d).count == 2 }
+        XCTAssertTrue(sent, "asked and approved, it goes")
+        await ctrl.stopLiveSession()
+    }
+
+    /// The request went out and nothing ever came back.
+    @MainActor
+    func testARequestNobodyAnswersGoesOutAgainOnANewConnection() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [])
+        let (ctrl, _, ws) = try await recovering(d)
+        ctrl.lostReplyMS = 150
+        ctrl.submitOrSteerPrompt("Keep going")
+        _ = await waitUntil { !self.turns(ws).isEmpty }
+        let before = turns(ws).count, connections = ws.connectCount
+        ctrl.lostReplyMS = 60_000
+        let again = await waitUntil(4) {
+            if ws.connectCount > connections, self.turns(ws).count == before {
+                ws.pushIncomingJSON(["type": "response.created", "response": ["id": "resp_warm"]])
+            }
+            return self.turns(ws).count > before
+        }
+        XCTAssertTrue(again, "waiting longer would not have helped")
+        XCTAssertTrue("\(turns(ws).last ?? [:])".contains("Keep going"))
         await ctrl.stopLiveSession()
     }
 

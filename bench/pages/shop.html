@@ -1,0 +1,54 @@
+<!doctype html><meta charset="utf-8"><title>Harbor Admin</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px -apple-system,sans-serif;color:#222;display:flex;height:900px;overflow:hidden}
+nav{width:210px;background:#f3f4f6;padding:18px 12px;border-right:1px solid #ddd}nav b{display:block;margin:0 8px 16px;font-size:17px}
+nav button{display:block;width:100%;text-align:left;border:0;background:none;padding:10px;border-radius:8px;font:inherit}nav .on{background:#dbe4ff}
+main{flex:1;padding:24px 32px;overflow:auto;position:relative}h1{font-size:24px;margin:0 0 16px}
+table{border-collapse:collapse;width:100%}td,th{padding:11px 10px;border-bottom:1px solid #eee;text-align:left}tr.row{cursor:default}
+button,select,input{font:inherit;padding:7px 14px;border-radius:7px;border:1px solid #bbb;background:#fff}.main{background:#2457ff;color:#fff;border-color:#2457ff}
+.tabs button{margin-right:6px}.tabs .on{background:#dbe4ff}.menu{position:absolute;background:#fff;border:1px solid #ccc;border-radius:9px;box-shadow:0 8px 24px #0002;padding:6px;z-index:9;min-width:190px}
+.menu button{display:block;width:100%;text-align:left;border:0}.bar{display:flex;gap:10px;align-items:center;margin-bottom:14px}label{display:block;margin:14px 0}.toast{position:fixed;bottom:20px;right:24px;background:#222;color:#fff;padding:10px 16px;border-radius:8px}
+</style>
+<nav id="nav"></nav><main id="main"></main>
+<script>
+const names=['Ada Moss','Lin Park','Omar Reyes','Grace Bell','Yuki Sato','Noor Aziz'];
+const S=window.S={page:'Home',orders:[...Array(24)].map((_,i)=>({id:1010+i*4,who:names[i%6],status:['Pending','Packed','Pending'][i%3],archived:false})),
+ people:[['Ada','Viewer'],['Grace','Editor'],['Omar','Viewer'],['Yuki','Admin']].map(([n,r])=>({n,r})),notes:{},codes:[],exports:[],
+ prefs:{weekly:false,monthly:false,lang:'English',currency:'USD'},settings:'General',adv:false,more:false,month:'All',menu:null,open:null,tab:'Details',q:'',sel:false,draft:{},toast:''};
+const el=(h)=>{const t=document.createElement('template');t.innerHTML=h.trim();return t.content.firstChild};
+const btn=(t,f,c='',l='')=>{const b=el(`<button class="${c}" ${l?`aria-label="${l}"`:''}>${t}</button>`);b.onclick=e=>{e.stopPropagation();f();draw()};return b};
+const add=(p,...k)=>{k.flat().forEach(x=>p.append(x));return p};
+const say=t=>{S.toast=t};
+function menu(x,y,items){const m=el('<div class="menu"></div>');m.style.left=x+'px';m.style.top=y+'px';items.forEach(([t,f])=>m.append(btn(t,()=>{S.menu=null;f()})));return m}
+const go=p=>()=>{S.page=p;S.open=null;S.menu=null;S.tab='Details';S.toast='';S.draft={}};
+function field(name,key,ph=''){const l=el(`<label>${name}<br><input aria-label="${name}" placeholder="${ph}" value="${S.draft[key]||''}"></label>`);l.querySelector('input').oninput=e=>{S.draft[key]=e.target.value};return l}
+function pick(name,val,opts,f){const l=el(`<label>${name} </label>`);l.append(btn(`${val} ▾`,()=>{S.menu=S.menu===name?null:name},'',name));if(S.menu===name)l.append(add(el('<span></span>'),opts.map(o=>btn(o,()=>{S.menu=null;f(o)}))));return l}
+const pages={
+ Home(m){add(m,el('<h1>Good afternoon</h1>'),el('<p>24 orders this week. 9 are waiting.</p>'))},
+ Orders(m){if(S.open){const o=S.orders.find(o=>o.id===S.open);add(m,add(el('<div class="bar"></div>'),btn('‹ Orders',()=>{S.open=null}),el(`<h1 style="margin:0;flex:1">Order ${o.id}</h1>`),btn('•••',()=>{S.menu=S.menu?null:'o'},'','More actions')),
+   el(`<p>${o.who} · <b>${o.status}</b>${o.archived?' · Archived':''}</p>`));
+   if(S.menu==='o')m.append(menu(880,66,[['Print',()=>say('Sent to printer')],['Change status…',()=>{S.menu='s'}],['Archive',()=>{o.archived=true;say('Archived')}]]));
+   if(S.menu==='s')m.append(menu(880,66,['Pending','Packed','Shipped','Delivered'].map(s=>[s,()=>{o.status=s;say('Status changed')}])))}
+  else{const i=el(`<input aria-label="Search orders" placeholder="Search orders" value="${S.q}">`);i.oninput=e=>{S.q=e.target.value;const c=i.selectionStart;draw();const n=document.querySelector('[aria-label="Search orders"]');n.focus();n.setSelectionRange(c,c)};
+   const t=el('<table><tr><th>Order</th><th>Customer</th><th>Status</th></tr></table>');S.orders.filter(o=>!o.archived&&(`${o.id} ${o.who}`).toLowerCase().includes(S.q.toLowerCase())).forEach(o=>{const r=el(`<table><tr class="row"><td>${o.id}</td><td>${o.who}</td><td>${o.status}</td></tr></table>`).querySelector('tr');r.onclick=()=>{S.open=o.id;draw()};t.append(r)});
+   add(m,el('<h1>Orders</h1>'),add(el('<div class="bar"></div>'),i),t)}},
+ Customers(m){if(S.open){add(m,add(el('<div class="bar"></div>'),btn('‹ Customers',()=>{S.open=null}),el(`<h1 style="margin:0">${S.open}</h1>`)),add(el('<div class="tabs"></div>'),['Details','Orders','Notes'].map(t=>btn(t,()=>{S.tab=t},t===S.tab?'on':''))));
+   if(S.tab==='Details')m.append(el('<p>Customer since 2024.</p>'));if(S.tab==='Orders')m.append(el('<p>4 orders.</p>'));
+   if(S.tab==='Notes'){(S.notes[S.open]||[]).forEach(n=>m.append(el(`<p>• ${n}</p>`)));if(S.draft.on)add(m,field('Note','note','Write a note'),btn('Save note',()=>{(S.notes[S.open]??=[]).push(S.draft.note||'');S.draft={};say('Note saved')},'main'));else m.append(btn('+ New note',()=>{S.draft={on:1}}))}}
+  else{const t=el('<table><tr><th>Name</th></tr></table>');names.forEach(n=>{const r=el(`<table><tr class="row"><td>${n}</td></tr></table>`).querySelector('tr');r.onclick=()=>{S.open=n;draw()};t.append(r)});add(m,el('<h1>Customers</h1>'),t)}},
+ Invoices(m){add(m,el('<h1>Invoices</h1>'),add(el('<div class="bar"></div>'),pick('Month',S.month,['All','April','May','June'],v=>{S.month=v;S.sel=false}),btn(S.sel?'Clear selection':'Select all',()=>{S.sel=!S.sel}),btn('•••',()=>{S.menu=S.menu==='i'?null:'i'},'','More actions')));
+  const t=el('<table><tr><th></th><th>Invoice</th><th>Month</th></tr></table>');['April','May','June'].filter(x=>S.month==='All'||x===S.month).forEach(x=>[1,2,3].forEach(k=>t.append(el(`<table><tr><td>${S.sel?'☑':'☐'}</td><td>INV-${x.slice(0,3).toUpperCase()}-${k}</td><td>${x}</td></tr></table>`).querySelector('tr'))));m.append(t);
+  const ex=f=>()=>{if(S.sel){S.exports.push(`${S.month}|${f}`);say('Exported as '+f)}else say('Select invoices first')};
+  if(S.menu==='i')m.append(menu(430,120,[['Print',()=>say('Sent to printer')],['Export…',()=>{S.menu='e'}]]));if(S.menu==='e')m.append(menu(430,120,[['CSV',ex('CSV')],['PDF',ex('PDF')]]))},
+ Discounts(m){add(m,el('<h1>Discounts</h1>'),S.codes.map(c=>el(`<p>${c}</p>`)));if(S.draft.on)add(m,field('Code','code'),field('Percent off','pct'),btn('Create',()=>{S.codes.push(`${S.draft.code}|${S.draft.pct}`);S.draft={};say('Discount created')},'main'));else m.append(btn('+ New discount',()=>{S.draft={on:1}}))},
+ Reports(m){add(m,el('<h1>Reports</h1>'),el('<p>Nothing scheduled.</p>'))},
+ Settings(m){add(m,el('<h1>Settings</h1>'),add(el('<div class="tabs"></div>'),['General','People','Notifications'].map(t=>btn(t,()=>{S.settings=t;S.open=null;S.menu=null;S.draft={}},t===S.settings?'on':''))));const d=S.draft;
+  if(S.settings==='General')add(m,pick('Language',d.lang||S.prefs.lang,['English','French','Turkish'],v=>{d.lang=v}),pick('Currency',d.currency||S.prefs.currency,['USD','EUR','TRY'],v=>{d.currency=v}),btn('Save',()=>{Object.assign(S.prefs,d);S.draft={};say('Saved')},'main'));
+  if(S.settings==='People'){if(S.open){const p=S.people.find(p=>p.n===S.open);add(m,el(`<h2>${p.n}</h2>`),pick('Role',d.role||p.r,['Viewer','Editor','Admin'],v=>{d.role=v}),btn('Save',()=>{p.r=d.role||p.r;S.draft={};S.open=null;say('Saved')},'main'))}
+   else{const t=el('<table><tr><th>Name</th><th>Role</th></tr></table>');S.people.forEach(p=>{const r=el(`<table><tr class="row"><td>${p.n}</td><td>${p.r}</td></tr></table>`).querySelector('tr');r.onclick=()=>{S.open=p.n;draw()};t.append(r)});m.append(t)}}
+  if(S.settings==='Notifications'){m.append(el('<p>New orders: on</p>'),btn(S.adv?'Advanced ▾':'Advanced ▸',()=>{S.adv=!S.adv}));if(S.adv){for(const [k,t] of [['weekly','Weekly email summary'],['monthly','Monthly report']]){const l=el(`<label><input type="checkbox" aria-label="${t}" ${(d[k]??S.prefs[k])?'checked':''}> ${t}</label>`);l.querySelector('input').onchange=e=>{d[k]=e.target.checked};m.append(l)}m.append(btn('Save',()=>{Object.assign(S.prefs,d);S.draft={};say('Saved')},'main'))}}}};
+function draw(){const n=document.getElementById('nav');n.replaceChildren(el('<b>Harbor Admin</b>'));['Home','Orders','Customers','Invoices'].forEach(p=>n.append(btn(p,go(p),S.page===p?'on':'')));
+ n.append(btn(S.more?'More ▾':'More ▸',()=>{S.more=!S.more}));if(S.more)['Discounts','Reports'].forEach(p=>n.append(btn('&nbsp;&nbsp;'+p,go(p),S.page===p?'on':'')));n.append(btn('Settings',go('Settings'),S.page==='Settings'?'on':''));
+ const m=document.getElementById('main');m.replaceChildren();pages[S.page](m);if(S.toast)m.append(el(`<div class="toast">${S.toast}</div>`))}
+draw();
+</script>

@@ -449,7 +449,7 @@ final class ClankerTests: XCTestCase {
 
         let tools = try XCTUnwrap(warmup["tools"] as? [[String: Any]])
         let toolNames = tools.compactMap { $0["name"] as? String }
-        XCTAssertEqual(toolNames, ["move", "click", "drag", "scroll", "type", "key", "ink", "clear", "confirm", "cancel_confirm", "look", "wait", "status", "open", "show_widget", "spawn_helper", "stop_helper", "steer_helper"])
+        XCTAssertEqual(toolNames, ["act", "move", "click", "drag", "scroll", "type", "key", "ink", "clear", "confirm", "cancel_confirm", "look", "wait", "open", "show_widget", "spawn_helper", "stop_helper", "steer_helper"])
         XCTAssertEqual(warmup["parallel_tool_calls"] as? Bool, true)
         // No tool takes a frame id: the app grounds every call on the screenshot Terra was shown.
         XCTAssertFalse(String(data: try JSONSerialization.data(withJSONObject: tools), encoding: .utf8)!.contains("frame"))
@@ -509,6 +509,7 @@ final class ClankerTests: XCTestCase {
     func testStreamingToolCallArgumentsMapToBeginDeltaReadyAndFeedCoordinator() throws {
         let mockWS = MockLiveWebSocketTransport()
         let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: mockWS)
+        adapter.stream.pixels = false  // raw wire JSON below, in fractions
         let coord = LiveSessionCoordinator()
         let obs = makeObservation(frameID: 11)
         coord.registerObservation(obs)
@@ -640,6 +641,7 @@ final class ClankerTests: XCTestCase {
     func testPersistentWebSocketWarmupChainingSteeringAndPendingToolOutputs() async throws {
         let mockWS = MockLiveWebSocketTransport()
         let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: mockWS)
+        adapter.stream.pixels = false  // raw wire JSON below, in fractions
         let coord = LiveSessionCoordinator()
         let obs = makeObservation(frameID: 20)
         coord.registerObservation(obs)
@@ -766,6 +768,7 @@ final class ClankerTests: XCTestCase {
     func testStoppedReplyCannotReceiveCorrectionsOrEmitClicksAfterReplacement() async throws {
         let socket = MockLiveWebSocketTransport()
         let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: socket)
+        adapter.stream.pixels = false  // raw wire JSON below, in fractions
         let obs = makeObservation(frameID: 1)
         func submit(_ text: String, _ revision: UInt64) async {
             await adapter.submitInstruction(text, observation: obs, frame: nil, deicticCrop: nil,
@@ -883,6 +886,7 @@ final class ClankerTests: XCTestCase {
         let ws = DelayedSocket()
         defer { ws.first.close(); ws.next.close() }
         let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: ws)
+        adapter.stream.pixels = false  // raw wire JSON below, in fractions
         let tools = TestBox([String]())
         adapter.onToolCallReady = { name in tools.mutate { $0.append(name) } }
         let finishes = TestBox(0)
@@ -1194,7 +1198,10 @@ final class ClankerTests: XCTestCase {
         let inputs = try XCTUnwrap(sent["input"] as? [[String: Any]])
         let content = try XCTUnwrap(inputs.first?["content"] as? [[String: Any]])
         let textPart = try XCTUnwrap(content.first?["text"] as? String)
-        XCTAssertTrue(textPart.contains("\"this one\" points at x=0.740 y=0.130"), textPart)
+        // Pointed at in the pixels of the screenshot the model has, like every other position it is told.
+        let size = try XCTUnwrap(ctrl.coordinator.latestObservation).transform.imagePixelSize
+        let spot = String(format: "x=%.0f y=%.0f", resolved.normalizedPoint.x * size.width, resolved.normalizedPoint.y * size.height)
+        XCTAssertTrue(textPart.contains("\"this one\" points at \(spot)"), textPart)
         XCTAssertTrue(content.contains { ($0["type"] as? String) == "input_image" })
     }
 
@@ -1260,6 +1267,7 @@ final class ClankerTests: XCTestCase {
 extension ClankerTests {
     func testReplacementWaitsForOwnershipOfUntaggedCalls() async throws {
         let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: MockLiveWebSocketTransport())
+        adapter.stream.pixels = false  // raw wire JSON below, in fractions
         func ask(_ question: String, _ rev: UInt64) async {
             await adapter.submitInstruction(question, observation: makeObservation(frameID: rev), frame: nil,
                                             deicticCrop: nil, steeringRevision: rev, displayGeneration: 0, connectionNamespace: 0)

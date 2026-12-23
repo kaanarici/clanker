@@ -91,7 +91,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         self.instructions = custom ?? """
         You are Clanker, a macOS assistant. Use tools for actions. Never claim an action without a result.
         Answer questions briefly. After a successful action, if the request is fully satisfied, reply only OK.
-        \(OpenAIResponsesWebSocketAdapter.desktopInstructions)
+        \(OpenAIResponsesWebSocketAdapter.desktopInstructions(scripted: false))
         """
         self.transport = transport ?? URLSessionLiveHTTPStreamTransport()
         self.usesCustomTransport = transport != nil

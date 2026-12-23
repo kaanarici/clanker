@@ -42,11 +42,11 @@ extension LiveCompanionController {
     }
 
     /// Pauses the task for a lost connection: actions stop, held keys and buttons are released, voice stops.
-    func pauseForConnection() {
+    func pauseForConnection(keepingVoice: Bool = false) {
         stopReply()
         if isSessionRunning, !waitingForDialog, let text = taskText { resumeTaskText = text }
         releaseAndQuiet()
-        if micIsOn {
+        if micIsOn, !keepingVoice {
             Task { await self.capturePipeline.stopWarmStream() }
             stopListening(playCue: false)
             voiceStoppedForConnection = true
@@ -189,6 +189,7 @@ extension LiveCompanionController {
 
     func noteReplyLatency(_ ms: Double) {
         guard !modelAdapter.configuration.isLocalEndpoint else { return }
+        lostReplies = 0
         if ms > slowReplyMS {
             slowStreak += 1
             if slowStreak >= 2, issue == nil { issue = LiveIssue(.slowConnection) }
@@ -207,11 +208,34 @@ extension LiveCompanionController {
             guard let self, !Task.isCancelled, !self.stoppedByUser, self.issue == nil else { return }
             self.issue = LiveIssue(.slowConnection)
         }
+        guard modelAdapter is OpenAIResponsesWebSocketAdapter else { return }
+        lostReplyWatch = Task { @MainActor [weak self] in
+            guard let ms = self?.lostReplyMS else { return }
+            try? await Task.sleep(for: .milliseconds(ms))
+            guard let self, !Task.isCancelled else { return }
+            self.handleLostReply()
+        }
+    }
+
+    /// The request went out and nothing at all came back. Waiting longer doesn't help: ask again on a new connection.
+    private func handleLostReply() {
+        guard autoRecover, isOnline, reconnectTask == nil, isSessionRunning, !stoppedByUser,
+              (modelAdapter as? OpenAIResponsesWebSocketAdapter)?.isAwaitingFirstWord == true else { return }
+        lostReplies += 1
+        Self.log("model: no answer, asking again (\(lostReplies))")
+        pauseForConnection(keepingVoice: true)
+        if lostReplies >= maxReconnectAttempts {
+            lostReplies = 0
+            issue = LiveIssue(.connectionFailed)
+        } else {
+            scheduleReconnect(countdown: 0)
+        }
     }
 
     /// The answer came, or is no longer wanted. One slow answer is forgotten at once; a run of them keeps the notice up.
     func gotAnswer() {
         slowWatch = nil
+        lostReplyWatch = nil
         if slowStreak < 2, issue?.kind == .slowConnection { issue = nil }
     }
 

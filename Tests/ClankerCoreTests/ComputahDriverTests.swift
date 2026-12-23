@@ -79,10 +79,28 @@ extension OpenAIResponsesWebSocketAdapter {
         send(["type": "response.created", "response": ["id": responseID]])
         for call in calls {
             send(["type": "response.output_item.added", "item": ["id": "item_\(call.id)", "type": "function_call", "call_id": call.id, "name": call.name]])
-            let args = String(data: try! JSONSerialization.data(withJSONObject: call.args), encoding: .utf8)!
+            let args = String(data: try! JSONSerialization.data(withJSONObject: inScreenshotPixels(call.args)), encoding: .utf8)!
             send(["type": "response.function_call_arguments.done", "item_id": "item_\(call.id)", "arguments": args])
         }
         if complete { send(["type": "response.completed", "response": ["id": responseID]]) }
+    }
+
+    /// Tests give positions as fractions of the screen; the model gives pixels of the screenshot it was sent.
+    func inScreenshotPixels(_ args: [String: Any]) -> [String: Any] {
+        guard stream.pixels, let size = active.obs?.transform.imagePixelSize else { return args }
+        func scale(_ v: Any, _ by: CGFloat) -> Any { (v as? NSNumber).map { $0.doubleValue * Double(by) } ?? v }
+        var out = args
+        for (key, by) in [("x", size.width), ("to_x", size.width), ("y", size.height), ("to_y", size.height)] where out[key] != nil {
+            out[key] = scale(out[key]!, by)
+        }
+        if let strokes = args["strokes"] as? [[String: Any]] {
+            out["strokes"] = strokes.map { stroke in
+                var stroke = stroke
+                if let points = stroke["points"] as? [[Double]] { stroke["points"] = points.map { [$0[0] * size.width, $0[1] * size.height] } }
+                return stroke
+            }
+        }
+        return out
     }
 }
 
@@ -909,6 +927,7 @@ final class ComputahDriverTests: XCTestCase {
     func testStopButtonAndPointerTakeoverHaltAbsolutelyAndResumeCleanly() async throws {
         let mockWS = MockLiveWebSocketTransport()
         let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: mockWS)
+        adapter.stream.pixels = false  // raw wire JSON below, in fractions
         let ctrl = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: adapter)
         ctrl.fixtureDriver.perCharDelayMS = 10
 

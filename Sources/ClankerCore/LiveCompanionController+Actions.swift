@@ -104,6 +104,8 @@ extension LiveCompanionController {
         case "permission_denied": return "macOS permissions blocked that step."
         case "app_not_found": return "That app isn't installed."
         case "read_only_mode": return "Read-only mode is on, so nothing was clicked or typed."
+        case "needs_review": return "That step needs your OK first."
+        case "screen_moved_on": return "The screen changed before that step could run."
         case "repeat_loop": return "That step kept doing nothing, so it stopped repeating it."
         default: return "That step didn't work."
         }
@@ -133,9 +135,10 @@ extension LiveCompanionController {
     }
 
     /// The window's snapshot from `epoch`, or a fresh lease-and-observe of it; either way cached for the next action.
-    private func windowObservation(_ w: ComputahWindowInfo, epoch: UInt64,
+    /// `current`: read it again if anything was clicked or typed since.
+    private func windowObservation(_ w: ComputahWindowInfo, epoch: UInt64, current: Bool = false,
                                    client: ComputahProcessClient) async throws -> (Observation, cached: Bool) {
-        let cached = windowSnapshots[w.windowID].flatMap { $0.epoch == epoch ? $0 : nil }
+        let cached = windowSnapshots[w.windowID].flatMap { $0.epoch == epoch && (!current || windowReadNS[w.windowID] ?? 0 > lastInput?.doneNS ?? 0) ? $0 : nil }
         let obs: Observation
         if let cached { obs = cached } else { obs = try await observeWindow(w, client: client) }
         windowSnapshots[w.windowID] = obs
@@ -227,6 +230,10 @@ extension LiveCompanionController {
                 throw ComputahClientError.driverError(ComputahProtocolError(
                     code: "stale_input_context", message: "The screen changed after this action was issued; use the new screenshot."))
             }
+            if usesPointer, let spot = proposal.payload.points.first, await movedAway(from: spot, in: source) {
+                throw ComputahClientError.driverError(ComputahProtocolError(
+                    code: "screen_moved_on", message: "An earlier action in this reply changed what is at this point, so nothing was sent. Aim again from the new screenshot."))
+            }
             let windows = try await client.listWindows()
             let tList = LiveClock.elapsedMilliseconds(since: startNS)
             let anchor = proposal.kind == .drag ? pointsCG.first : proposal.targetPointCG
@@ -311,6 +318,7 @@ extension LiveCompanionController {
             }
             if let target {
                 let reviewed = proposal.approvedByReview != nil
+                let isClick = [.click, .doubleClick, .rightClick].contains(proposal.kind)
                 let offSpace = reachableOffSpace(target)
                 let checksWebPage = [.click, .doubleClick, .hotkey].contains(proposal.kind)
                     || (proposal.kind == .text && proposal.payload.submitAfterTyping)
@@ -325,13 +333,19 @@ extension LiveCompanionController {
                     windowSnapshots[target.windowID] = checked
                     cached = false
                 } else {
-                    (windowObs, cached) = try await windowObservation(target, epoch: epoch, client: client)
+                    (windowObs, cached) = try await windowObservation(target, epoch: epoch, current: isClick, client: client)
                 }
                 let tObserve = LiveClock.elapsedMilliseconds(since: startNS)
                 guard isCurrent(epoch) else { return }
-                let payload = proposal.payload.mapped(to: pointsCG)
-                let point = usesPointer ? proposal.targetPointCG : nil
+                let nudged = isClick && !offSpace ? anchor.flatMap { Self.nearMiss($0, in: windowObs.computahElements) } : nil
+                if nudged != nil { Self.log("click nudged onto the control beside it") }
+                let payload = proposal.payload.mapped(to: nudged.map { [$0] } ?? pointsCG)
+                let point = usesPointer ? nudged ?? proposal.targetPointCG : nil
                 let background = offSpace || !preferences.preferForegroundControl
+                if isClick, !reviewed, let at = nudged ?? anchor, let name = Self.consequentialControl(at: at, in: windowObs.computahElements) {
+                    throw ComputahClientError.driverError(ComputahProtocolError(code: "needs_review", message: "This is “\(name)”, so nothing was clicked. "
+                        + "If the user asked for it, call the click tool here again with review naming the effect and destination."))
+                }
                 func run(on obs: Observation, _ payload: CommandPayload, background: Bool) async -> ComputahActionReceipt {
                     await client.execute(proposal: proposal.regrounded(on: obs, payload: payload, targetPointCG: point, stayInBackground: background),
                                          liveObservation: obs, coordinator: coordinator)
@@ -405,6 +419,7 @@ extension LiveCompanionController {
         }
         guard isCurrent(epoch) else { return }
         let doneNS = LiveClock.monotonicNanoseconds()
+        if receipt.ok { lastInput = (source.frameID, doneNS) }
         // Wait for what the action set off to show before its screenshot. An action with more following in the
         // same reply gets no screenshot, and an off-Space window has no live baseline: those keep a short pause.
         var settleNS: UInt64 = 0
@@ -412,7 +427,7 @@ extension LiveCompanionController {
         let screenshotFollows = later.isEmpty
         var observedChange = false
         if let baseline, receipt.ok, screenshotFollows, isCurrent(epoch) {
-            observedChange = await awaitActionOutcome(baseline, doneNS: doneNS, epoch: epoch)
+            observedChange = await awaitActionOutcome(baseline, doneNS: doneNS, epoch: epoch, click: usesPointer && proposal.kind != .scroll)
             guard isCurrent(epoch) else { return }
         } else {
             settleNS = [.click, .doubleClick, .rightClick, .drag].contains(proposal.kind) ? 30_000_000 : 18_000_000
@@ -425,6 +440,41 @@ extension LiveCompanionController {
         await replyWithScreen(receipt, callID: proposal.toolCallID, epoch: epoch, followFocus: receipt.ok && movesFocus, doneNS: doneNS,
                               minFrameNS: settleNS == 0 ? 0 : doneNS + settleNS, before: before, step: step, kind: proposal.kind.rawValue,
                               observedChange: observedChange)
+    }
+
+    nonisolated static let nearMissPoints: CGFloat = 8
+
+    /// A click that lands on nothing, a few points beside exactly one control, was meant for that control:
+    /// the nearest point inside it. Nil when it is on something already, or when two controls are as close.
+    nonisolated static func nearMiss(_ point: CGPoint, in elements: [ComputahElementSummary]) -> CGPoint? {
+        let near = elements.filter { $0.verbs.contains("click") }.compactMap { $0.bounds?.cgRect }
+            .filter { $0.insetBy(dx: -nearMissPoints, dy: -nearMissPoints).contains(point) }
+        guard near.count == 1, let box = near.first, !box.contains(point) else { return nil }
+        let inside = box.insetBy(dx: min(4, box.width / 2), dy: min(4, box.height / 2))
+        return CGPoint(x: min(max(point.x, inside.minX), inside.maxX), y: min(max(point.y, inside.minY), inside.maxY))
+    }
+
+    /// The name of the control under `point` when pressing it sends, buys, posts or deletes. Read from the app itself,
+    /// so the person is asked even when the model didn't think to.
+    nonisolated static func consequentialControl(at point: CGPoint, in elements: [ComputahElementSummary]) -> String? {
+        guard let hit = offSpaceElement(at: point, kind: .click, in: elements) else { return nil }
+        let role = hit.role.lowercased()
+        guard ["button", "menuitem", "link"].contains(where: role.hasSuffix), LiveSessionCoordinator.isConsequential(label: hit.label) else { return nil }
+        return hit.label
+    }
+
+    /// How long an action gets to show its effect before the next one in the same reply aims.
+    static var settleBeforeAimNS: UInt64 = 100_000_000
+
+    /// Several actions can be aimed from one screenshot. Once the first has run, the next goes ahead only if its
+    /// target still looks the way it did: a menu that opened or a list that moved would take the click instead.
+    private func movedAway(from spot: CGPoint, in source: Observation) async -> Bool {
+        guard let last = lastInput, last.frameID == source.frameID,
+              let seen = reviewScenes.last(where: { $0.frameID == source.frameID })?.grid else { return false }
+        let ready = last.doneNS + Self.settleBeforeAimNS, now = LiveClock.monotonicNanoseconds()
+        if ready > now { try? await Task.sleep(nanoseconds: ready - now) }
+        guard let shot = try? await captureScreen(source.transform.displayID, minFrameNS: last.doneNS), let grid = LumaGrid(jpeg: shot.jpegData) else { return true }
+        return !seen.matches(grid, around: spot)
     }
 
     /// What an action does, coarse enough that the same click a few points off counts as the same step.
@@ -655,8 +705,11 @@ extension LiveCompanionController {
             guard let target else {
                 return refused("no_target_window", "No actionable window found at that location.")
             }
-            var (windowObs, _) = try await windowObservation(target, epoch: epoch, client: client)
+            var (windowObs, _) = try await windowObservation(target, epoch: epoch, current: proposal.kind == .click, client: client)
             guard isCurrent(epoch) else { return refused("stale_epoch", "Session state changed.") }
+            if [.click, .doubleClick, .rightClick].contains(proposal.kind), let anchor, Self.consequentialControl(at: anchor, in: windowObs.computahElements) != nil {
+                return refused("review_required", "Ask the main assistant to request approval for this action.")
+            }
             let offSpace = reachableOffSpace(target)
             let finalPayload: CommandPayload
             do {
