@@ -571,6 +571,10 @@ pub(super) fn focused_parent_owns_sheet(pid: u32, leased: u64) -> bool {
     owns_sheet(parent, leased, || attached_sheet_window_ids(pid, parent))
 }
 
+pub(super) fn focus_is_on_remote_sheet(pid: u32, leased: u64) -> bool {
+    app_focused_element(pid).is_some_and(|el| super::ax_security::on_remote_sheet(&el, pid, leased))
+}
+
 fn owns_sheet(parent: u64, leased: u64, sheets: impl FnOnce() -> Vec<u64>) -> bool {
     parent != 0 && leased != 0 && parent != leased && sheets().contains(&leased)
 }

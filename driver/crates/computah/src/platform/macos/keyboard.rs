@@ -226,6 +226,7 @@ pub(super) fn post_key_pair(
                 CGEventPostToPid(pid_i32, ev.as_mut_ptr());
             } else {
                 CGEventPost(K_CG_HID_EVENT_TAP, ev.as_mut_ptr());
+                super::foreground::record_hid_post();
             }
         }
     }
@@ -1035,7 +1036,9 @@ pub(super) fn post_key_chord(
     if mode == DeliveryMode::Background
         && target_el.is_none()
         && crate::policy::attended()
-        && super::verify::focused_parent_owns_sheet(pid, window_id)
+        && (super::verify::focused_parent_owns_sheet(pid, window_id)
+            // In an Open or Save sheet the app's menu passes shortcuts on; Return, Escape and the rest are lost.
+            || (flags & K_CG_EVENT_FLAG_MASK_COMMAND == 0 && super::verify::focus_is_on_remote_sheet(pid, window_id)))
     {
         return ActionEffect::refused(RefusalCode::BackgroundUnavailable, "attached sheet needs foreground keys");
     }

@@ -1087,6 +1087,7 @@ impl MouseTarget {
                     CGEventPostToPid(pid_i32, ev.as_mut_ptr());
                 } else {
                     CGEventPost(K_CG_HID_EVENT_TAP, ev.as_mut_ptr());
+                    super::foreground::record_hid_post();
                 }
             }
         }
