@@ -1,19 +1,29 @@
 name: Release
 
-# Pushing a tag like v0.2.0 builds Clanker.app, zips it with its SHA-256, and publishes a GitHub release.
-# The app's "Check for Updates…" installs from the latest release.
+# Pushing a tag like v0.2.0 builds Clanker.app, holds that very build against the minimums (minimums/minimums.py), and
+# only if it meets every one publishes it with its SHA-256. The app's "Check for Updates…" installs from the latest release.
+# Run by hand on a branch, it does everything but publish.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  build:
     runs-on: macos-26
+    env:
+      VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.0.0' }}
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - id: plan
+        run: minimums/minimums.py plan
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       # Optional: a signing certificate keeps macOS permissions across updates. Without these secrets the
       # app is ad-hoc signed, and people may need to turn Accessibility and Screen Recording on again.
@@ -34,16 +44,83 @@ jobs:
           identity=$(security find-identity -v -p codesigning "$keychain" | awk -F'"' 'NF>1{print $2; exit}')
           echo "CODESIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
       - name: Build
-        run: APP_VERSION="${GITHUB_REF_NAME#v}" scripts/bundle.sh
+        run: APP_VERSION="${VERSION#v}" scripts/bundle.sh
       - name: Zip and checksum
         run: |
-          name="Clanker-${GITHUB_REF_NAME#v}-macOS-arm64.zip"
+          name="Clanker-${VERSION#v}-macOS-arm64.zip"
           ditto -c -k --keepParent build/Clanker.app "$name"
           shasum -a 256 "$name" > "$name.sha256"
           cat "$name.sha256"
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: clanker
+          path: Clanker-*
+
+  check:
+    needs: build
+    name: ${{ matrix.name }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.build.outputs.jobs) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        if: startsWith(matrix.run, 'scripts/')
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: startsWith(matrix.run, 'scripts/check.py app')
+        with:
+          path: ~/Library/Caches/clanker-test-voices
+          key: voices-${{ runner.arch }}-${{ hashFiles('Tests/ClankerCoreTests/VoiceEndpointAndMigrationTests.swift') }}
+          restore-keys: voices-${{ runner.arch }}-
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        if: startsWith(matrix.run, 'minimums/')
+        with:
+          name: clanker
+      - name: The build that would ship, on this throwaway machine
+        if: startsWith(matrix.run, 'minimums/')
         run: |
-          name="Clanker-${GITHUB_REF_NAME#v}-macOS-arm64.zip"
-          gh release create "$GITHUB_REF_NAME" "$name" "$name.sha256" --title "Clanker ${GITHUB_REF_NAME#v}" --generate-notes
+          shasum -a 256 -c Clanker-*.sha256 && mkdir -p build && ditto -x -k Clanker-*.zip build
+          minimums/allow_on_ci.sh
+      - run: ${{ matrix.run }}
+      - run: cp ~/Library/Logs/DiagnosticReports/*lanker* .build/check/ 2>/dev/null || true
+        if: always()
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: always()
+        with:
+          name: results ${{ matrix.name }}
+          path: |
+            .build/minimums
+            .build/check
+          include-hidden-files: true
+
+  judge:
+    needs: [build, check]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          pattern: results *
+          path: .build/minimums
+      - run: minimums/minimums.py judge
+      - run: test "${{ needs.check.result }}" = success
+
+  publish:
+    needs: judge
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: clanker
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" Clanker-* --repo "$GITHUB_REPOSITORY" --title "Clanker ${GITHUB_REF_NAME#v}" --generate-notes

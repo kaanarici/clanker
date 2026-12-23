@@ -3,10 +3,11 @@
 
   scripts/faults.py            every fault (about 20 s each)
   scripts/faults.py update     only faults whose name contains "update"
+  scripts/faults.py --changed v0.1.5 --shard 1/3    only faults in files changed since then, one third of them
 
 A fault that survives means a test has gone soft. Each file is put back afterwards; it won't start on uncommitted source.
 """
-import re, subprocess, sys
+import argparse, re, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -121,7 +122,17 @@ def failing(filters):
 
 
 def main():
-    chosen = [f for f in FAULTS if not sys.argv[1:] or any(a.lower() in f[0].lower() for a in sys.argv[1:])]
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("names", nargs="*")
+    parser.add_argument("--changed", metavar="REF")
+    parser.add_argument("--shard", default="1/1")
+    args = parser.parse_args()
+    chosen = [f for f in FAULTS if not args.names or any(a.lower() in f[0].lower() for a in args.names)]
+    if args.changed:
+        files = sh("git", "diff", "--name-only", args.changed, "HEAD").stdout.split()
+        chosen = [f for f in chosen if f[1] in files]
+    part, of = map(int, args.shard.split("/"))
+    chosen = chosen[part - 1::of]
     if sh("git", "diff", "--quiet", "HEAD", "--", "Sources").returncode:
         sys.exit("Commit or stash the changes in Sources first.")
     survived = 0

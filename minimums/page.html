@@ -1,0 +1,11 @@
+<!doctype html><meta charset=utf-8><title>editors ready</title><style>body{margin:0;font:18px system-ui}.b{height:120px;margin:12px;border:1px solid #888;padding:8px;box-sizing:border-box;width:600px;display:block}</style>
+<div class=b id=rich contenteditable aria-label="Rich text"></div><textarea class=b id=area aria-label="Plain text"></textarea><input class=b id=line aria-label="One line" style="height:40px">
+<div class=b id=box role=textbox aria-multiline=true contenteditable aria-label="Editor like a chat"><p><br></p></div>
+<script>
+// `heard` is what the page was told through its events, as a web app would see it; `shown` is what is on screen.
+const heard = {}, shown = e => e.value ?? e.innerText
+for (const e of document.querySelectorAll('.b')) e.addEventListener('input', () => heard[e.id] = shown(e))
+const start = (id, text) => { const e = document.getElementById(id); 'value' in e ? e.value = text : e.innerText = text; heard[id] = ''; const r = e.getBoundingClientRect(); return [r.x + 60, r.y + 20 + outerHeight - innerHeight] }
+const look = id => [heard[id], shown(document.getElementById(id))]
+;(async () => { for (;;) { const ask = await (await fetch('/ask')).json(); if (ask) await fetch('/answer', { method: 'POST', body: JSON.stringify(window.eval(ask)) }) } })()
+</script>

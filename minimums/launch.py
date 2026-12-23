@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""Opens Clanker for real, lets another app take the front meanwhile, types, and says where the words went.
+
+  minimums/launch.py build/Clanker.app [rounds]
+
+Practice mode: no network, no key.
+"""
+import queue, subprocess, sys, threading, time
+from rig import APP, ID, TMP, front, helper, keys, open_app, osa, pid, quit_app, record, shot
+
+WORDS, ROUNDS, TYPED = "hello there", int(sys.argv[2]) if len(sys.argv) > 2 else 2, TMP / "typed.txt"
+# When the other app takes the front (ms after Clanker is there), how long it stays, and how it leaves.
+CASES = [("nobody else", -1, 0, "hide")] * 3 + [(f"taken at {t} ms, {how}", t, 400, how) for t in (0, 150, 400, 800, 2000) for how in ("hide", "switch")] \
+    + [(f"person moved on at {t} ms", t, -1, "hide") for t in (0, 0, 0, 50, 400, 2000)]
+FOCUS = f'''tell application "System Events" to tell (first process whose bundle identifier is "{ID}")
+set e to value of attribute "AXFocusedUIElement"
+return (role of e) & "|" & (value of e as text)
+end tell'''
+other = subprocess.Popen([helper("OtherApp"), str(TYPED), ID], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+said = queue.Queue(); threading.Thread(target=lambda: [said.put(l.strip()) for l in other.stdout], daemon=True).start()
+
+
+def wait(word):
+    while (got := said.get(timeout=20)) != word: pass
+
+
+bad = 0
+try:
+    for r in range(ROUNDS):
+        for name, take, hold, how in CASES:
+            quit_app(); other.stdin.write(f"{take} {hold} {how}\n"); wait("ready")
+            open_app(TMP, "--practice"); wait("opened"); wait("done")
+            time.sleep(1.2); ahead, before = front(), osa(FOCUS)
+            keys(WORDS); time.sleep(.4)
+            after, elsewhere, up = osa(FOCUS), TYPED.read_text(), bool(pid())
+            ok = up and (elsewhere == WORDS and ahead != ID if hold < 0 else after.endswith("|" + WORDS) and ahead == ID and not elsewhere)
+            record("opens", up)
+            if up: record("typing left alone" if hold < 0 else "typing lands", ok)
+            bad += not ok; print("ok   " if ok else "LOST " if up else "CRASH", r, name, "| front", ahead, "| field", before[-40:], "->", after[-40:], "| other app got", repr(elsewhere), flush=True)
+            if not ok: shot(f"launch {r} {name}")
+finally:
+    quit_app(); other.kill()
+print(f"{bad} of {ROUNDS * len(CASES)} went wrong")

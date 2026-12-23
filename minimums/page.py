@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Types into four kinds of web field in Chrome the way Clanker does, and asks the page what it was told.
+
+  minimums/page.py build/Clanker.app
+"""
+import json, queue, subprocess, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from rig import APP, HERE, TMP, record, shot
+
+LONG = "Hi Sam, the train leaves at 9:40 from platform 3, so let's meet at 9:15 by the café. Bring the blue folder, please! 🚆 Görüşürüz."
+CASES = [("short", "", None, "Hello there Sam", "Hello there Sam"), ("accents, emoji", "", None, "ş ğ 👍 ok", "ş ğ 👍 ok"), ("long", "", None, LONG, LONG),
+         ("adds to text", "Dear Sam,", "cmd+down", " hello", "Dear Sam, hello"), ("replaces text", "old words", "cmd+a", "new", "new")]
+asks, answers = queue.Queue(), queue.Queue()
+
+
+class Page(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def reply(self, body, kind): self.send_response(200); self.send_header("Content-Type", kind); self.end_headers(); self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path != "/ask": return self.reply((HERE / "page.html").read_bytes(), "text/html")
+        try: ask = asks.get(timeout=5)
+        except queue.Empty: ask = None
+        self.reply(json.dumps(ask).encode(), "application/json")
+
+    def do_POST(self): answers.put(json.loads(self.rfile.read(int(self.headers["Content-Length"])))); self.reply(b"", "text/plain")
+
+
+def page(js): asks.put(js); return answers.get(timeout=30)
+
+
+class Driver:
+    def __init__(self):
+        self.p = subprocess.Popen([str(APP / "Contents/Helpers/computah"), "--no-shared-daemon", "--attended"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.n = 0
+
+    def call(self, method, **params):
+        self.n += 1; self.p.stdin.write(json.dumps({"request_id": str(self.n), "method": method, "params": params}) + "\n"); self.p.stdin.flush()
+        while (r := json.loads(self.p.stdout.readline())).get("request_id") != str(self.n): pass
+        return r
+
+    def work_in(self, title):
+        self.w = next(w for w in self.call("windows")["result"] if title in w["title"] and w["on_screen"])
+        lease = self.call("start", session_id="page", pid=self.w["pid"], window_id=self.w["window_id"], delivery_mode="background", reset_user_stop=True)["result"]
+        self.lease = {"lease_id": lease["lease_id"], "generation": lease["generation"]}
+
+    def act(self, **kind):
+        seen = self.call("observe", **self.lease, window_id=self.w["window_id"], disable_diffing=True, include_screenshot=False)["result"]
+        return self.call("act", **self.lease, snapshot_id=seen["snapshot_id"], delivery_mode="background", kind=kind)
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Page); threading.Thread(target=server.serve_forever, daemon=True).start()
+chrome = subprocess.Popen(["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", f"--user-data-dir={TMP / 'chrome'}", "--no-first-run", "--no-default-browser-check",
+                           "--use-mock-keychain", "--window-position=120,80", "--window-size=760,640", f"http://127.0.0.1:{server.server_port}/"],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+driver, clean, right = Driver(), lambda s: s.replace("\xa0", " ").strip(), 0
+try:
+    page("1"); time.sleep(1.5); driver.work_in("editors ready")
+    for what, before, chord, text, want in CASES:
+        for field in ("rich", "area", "line", "box"):
+            x, y = page(f"start('{field}', {json.dumps(before)})")
+            driver.act(action="click", target={"kind": "point", "x": x, "y": y}); time.sleep(.12)
+            if chord: driver.act(action="press_key", chord="cmd+right" if (field, chord) == ("line", "cmd+down") else chord); time.sleep(.08)
+            driver.act(action="type_text", text=text); time.sleep(.4)
+            heard, shown = map(clean, page(f"look('{field}')")); ok = record("page hears", heard == want == shown); right += ok
+            print("ok  " if ok else "LOST", what, field, "" if ok else f"page heard {heard[:60]!r}, shows {shown[:60]!r}", flush=True)
+            if not ok: shot(f"page {what} {field}")
+finally:
+    driver.p.terminate(); chrome.terminate()
+print(f"{right} of {len(CASES) * 4} right")
