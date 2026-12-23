@@ -444,8 +444,6 @@ public enum WidgetPhase: String, Codable, Equatable, Sendable {
     case building
     /// Widget is complete and live.
     case ready
-    /// Fading out cleanly before panel teardown.
-    case dismissing
 }
 
 public struct OverlayWidgetState: Equatable, Identifiable, Sendable {

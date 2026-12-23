@@ -1,23 +1,35 @@
 import AppKit
 import ClankerCore
 
-/// "Check for Updates…" and a quiet daily check: tells you once per version, installs on your say-so.
+/// "Check for Updates…" and a quiet daily check, also in an app left open for weeks. Installs on your say-so.
 @MainActor
 final class UpdateFlow {
     private static let lastCheckKey = "ComputahLive.updates.lastCheck"
     private static let skippedKey = "ComputahLive.updates.skippedVersion"
+    private static let skippedAtKey = "ComputahLive.updates.skippedAt"
     private var checking = false
+    private var installing: NSPanel?
+    private var timer: Timer?
+    /// Nobody is at the Mac and nothing is running: a question can wait on screen without interrupting.
+    var isQuiet: () -> Bool = { false }
+
+    func start() {
+        checkQuietly()
+        let timer = Timer(timeInterval: 3_600, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { if let self, self.isQuiet() { self.checkQuietly() } }
+        }
+        timer.tolerance = 600
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
 
     /// At most once a day, and only speaks up about a version you haven't already declined.
     func checkQuietly() {
-        let defaults = UserDefaults.standard
-        if let last = defaults.object(forKey: Self.lastCheckKey) as? Date, Date().timeIntervalSince(last) < 86_400 { return }
-        defaults.set(Date(), forKey: Self.lastCheckKey)
-        check(userAsked: false)
+        if UpdateSchedule.isDue(lastCheck: UserDefaults.standard.object(forKey: Self.lastCheckKey) as? Date) { check(userAsked: false) }
     }
 
     func check(userAsked: Bool) {
-        guard !checking, let current = AppVersion.current else { return }
+        guard !checking, installing == nil, let current = AppVersion.current else { return }
         if Updater.isSourceBuild() {
             if userAsked {
                 alert("This copy was built from source",
@@ -29,11 +41,15 @@ final class UpdateFlow {
         Task {
             defer { checking = false }
             do {
-                guard let release = try await Updater.newerRelease(than: current) else {
+                let found = try await Updater.newerRelease(than: current)
+                UserDefaults.standard.set(Date(), forKey: Self.lastCheckKey)
+                guard let release = found else {
                     if userAsked { alert("Clanker is up to date", "You have version \(current), the latest.") }
                     return
                 }
-                if !userAsked, UserDefaults.standard.string(forKey: Self.skippedKey) == release.version.description { return }
+                let defaults = UserDefaults.standard
+                if !userAsked, !UpdateSchedule.mayOffer(release.version.description, declined: defaults.string(forKey: Self.skippedKey),
+                                                        at: defaults.object(forKey: Self.skippedAtKey) as? Date) { return }
                 offer(release, current: current)
             } catch {
                 if userAsked { alert("Couldn't check for updates", error.localizedDescription) }
@@ -52,14 +68,16 @@ final class UpdateFlow {
         switch prompt.runModal() {
         case .alertFirstButtonReturn: install(release)
         case .alertThirdButtonReturn: release.pageURL.map { _ = NSWorkspace.shared.open($0) }
-        default: UserDefaults.standard.set(release.version.description, forKey: Self.skippedKey)
+        default:
+            UserDefaults.standard.set(release.version.description, forKey: Self.skippedKey)
+            UserDefaults.standard.set(Date(), forKey: Self.skippedAtKey)
         }
     }
 
     private func install(_ release: Updater.Release) {
-        checking = true
+        installing = progress("Downloading Clanker \(release.version)…")
         Task {
-            defer { checking = false }
+            defer { installing?.close(); installing = nil }
             do {
                 let app = try await Updater.install(release)
                 try Updater.relaunch(app)
@@ -68,6 +86,26 @@ final class UpdateFlow {
                 alert("Couldn't install the update", error.localizedDescription)
             }
         }
+    }
+
+    private func progress(_ title: String) -> NSPanel {
+        let label = NSTextField(labelWithString: title), bar = NSProgressIndicator()
+        bar.isIndeterminate = true
+        bar.startAnimation(nil)
+        let stack = NSStackView(views: [label, bar])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 20, right: 20)
+        bar.widthAnchor.constraint(equalToConstant: 260).isActive = true
+        let panel = NSPanel(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        panel.title = "Updating"
+        panel.isReleasedWhenClosed = false
+        panel.contentView = stack
+        panel.setContentSize(stack.fittingSize)
+        panel.center()
+        panel.orderFrontRegardless()
+        return panel
     }
 
     private func alert(_ title: String, _ detail: String) {

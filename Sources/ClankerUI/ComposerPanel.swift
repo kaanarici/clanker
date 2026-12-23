@@ -24,6 +24,9 @@ public final class NonActivatingComposerPanel: NSPanel {
 
     public override var canBecomeKey: Bool { allowKeyFocus && ComposerPanelController.rehearsal == nil }
     public override var canBecomeMain: Bool { false }
+    /// Tests can't take the real keyboard.
+    var keyboardOverride: Bool?
+    var hasKeyboard: Bool { keyboardOverride ?? isKeyWindow }
 
     /// Counts views taking the keyboard (a field that does selects all its text), so a select-all the
     /// person chose is told apart from one AppKit made.
@@ -236,6 +239,9 @@ public final class ComposerPanelController: NSObject {
         onboarding?.show()
     }
 
+    /// The composer came onto the screen or left it.
+    public var onScreen: ((Bool) -> Void)? { didSet { onScreen?(hoverTimer != nil) } }
+
     public func toggle(from point: CGPoint?) {
         isOpen ? fold(to: point, stopSession: false) : open(from: point)
     }
@@ -248,7 +254,8 @@ public final class ComposerPanelController: NSObject {
             focusField()
             return
         }
-        if panel.isKeyWindow { hide() } else { focusField() }
+        // Without a field there is nothing being typed in, however much the keyboard is ours.
+        if panel.hasKeyboard, panel.firstResponder is NSTextView { hide() } else { focusField() }
     }
 
     private func focusField() {
@@ -260,6 +267,7 @@ public final class ComposerPanelController: NSObject {
     /// Only while the composer is on screen: in the Dock, Clanker wakes the processor for nothing.
     private func watchPointer(_ on: Bool) {
         guard on != (hoverTimer != nil) else { return }
+        onScreen?(on)
         hoverTimer?.invalidate()
         hoverTimer = nil
         pointerMonitors.forEach(NSEvent.removeMonitor)
@@ -781,8 +789,16 @@ public final class ComposerPanelController: NSObject {
 
     private func isOverComposer(_ location: CGPoint) -> Bool {
         guard let panel, panel.isVisible, flight.progress > 0.9 else { return false }
-        let f = panel.frame
-        return CGRect(x: f.midX - 180, y: f.maxY - 140, width: 360, height: 140).contains(location)
+        let f = panel.frame, at = CGPoint(x: location.x - f.minX, y: f.maxY - location.y)
+        guard CGRect(x: f.midX - 180, y: f.maxY - 140, width: 360, height: 140).contains(location), flight.catches(at) else { return false }
+        // Over a long draft or approval the fingers are reading, not throwing.
+        let scroller = panel.contentView?.hitTest(panel.convertPoint(fromScreen: location))?.enclosingScrollView
+        return scroller.map { ($0.documentView?.frame.height ?? 0) <= $0.contentSize.height + 1 } ?? true
+    }
+
+    /// Two fingers begin here: a throw to or from the Dock, or a scroll meant for what is underneath?
+    func startsThrow(at location: CGPoint, in window: NSWindow?) -> Bool {
+        isOverDockTile(location) || (window == nil || window === panel) && isOverComposer(location)
     }
 
     private func isOverDockTile(_ location: CGPoint) -> Bool {
@@ -799,7 +815,7 @@ public final class ComposerPanelController: NSObject {
 
         if event.phase.contains(.began) {
             let location = NSEvent.mouseLocation
-            guard isOverDockTile(location) || isOverComposer(location) else { return }
+            guard startsThrow(at: location, in: event.window) else { return }
             closeOrderOutToken &+= 1
             prepareFlight()
             flight.velocity = 0

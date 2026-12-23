@@ -22,6 +22,8 @@ extension LiveCompanionController {
         priorDialogContext = nil
         isSessionRunning = false
         taskLabel = "Done"
+        // It gave up after a step that didn't work. Coming quietly to rest would look like success.
+        if let lastProblem { showBriefly(LiveIssue(kind: .notFinished, title: "This may not be finished", detail: lastProblem, dismissible: true), seconds: 8) }
         if !isUserSpeaking {
             liveTranscript = ""
         }
@@ -189,7 +191,8 @@ extension LiveCompanionController {
         // Over the spend limit nothing is sent; the text stays for when the limit is raised.
         if budget?.allowsMore == false {
             unsentText = raw
-            promptText = ""
+            // Left where it was typed. Spoken words go there too, unless something else is.
+            if text != nil, promptText.isEmpty { promptText = raw }
             issue = LiveIssue(.limitReached)
             taskLabel = "Spending limit reached"
             return refreshUIState()
@@ -539,11 +542,6 @@ extension LiveCompanionController {
                 let result = ["ok": true, "id": widgetID, "displayed": true] as [String: Any]
                 let data = try? JSONSerialization.data(withJSONObject: result)
                 reply(callID, data.map { String(decoding: $0, as: UTF8.self) } ?? Self.json(ok: true))
-            case .dismissWidget:
-                let wid = cmd.payload.drawingID ?? ""
-                let existed = activeWidgets.contains { $0.id == wid }
-                dismissWidget(id: wid)
-                reply(callID, "{\"ok\":true,\"dismissed\":\(existed)}")
             case .spawnHelper:
                 let resultJSON = handleSpawnHelperCommand(cmd)
                 reply(callID, resultJSON)

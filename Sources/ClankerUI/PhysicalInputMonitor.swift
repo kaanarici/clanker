@@ -56,8 +56,24 @@ public final class PhysicalInputMonitor {
             return event
         }
 
-        // Passive global monitor ONLY when Accessibility is already trusted (never mutates permissions)
-        if AXIsProcessTrusted() {
+        watchOtherApps()
+        // Accessibility is often switched on while Clanker is already running. Esc must work from other apps from then on.
+        trustWatch = DistributedNotificationCenter.default().addObserver(forName: Self.trustChanged, object: nil, queue: .main) { [weak self] _ in
+            // The system says so a moment before it is true.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { MainActor.assumeIsolated { self?.watchOtherApps() } }
+        }
+        permissionWatch = controller.$permissions.sink { [weak self] _ in MainActor.assumeIsolated { self?.watchOtherApps() } }
+    }
+
+    static let trustChanged = Notification.Name("com.apple.accessibility.api")
+    var isTrusted: () -> Bool = { AXIsProcessTrusted() }
+    var watchesOtherApps: Bool { globalMonitor != nil }
+    private var trustWatch: NSObjectProtocol?
+    private var permissionWatch: AnyCancellable?
+
+    /// Passive, and only when Accessibility is already trusted (never mutates permissions).
+    private func watchOtherApps() {
+        if globalMonitor == nil, isTrusted() {
             globalMonitor = NSEvent.addGlobalMonitorForEvents(
                 matching: [.mouseMoved, .leftMouseDown, .rightMouseDown, .keyDown]
             ) { [weak self] event in
@@ -175,6 +191,9 @@ public final class PhysicalInputMonitor {
     public func stop() {
         confirmWatch = nil
         rearm?.cancel()
+        if let trustWatch { DistributedNotificationCenter.default().removeObserver(trustWatch) }
+        trustWatch = nil
+        permissionWatch = nil
         confirmKey?.setActive(false)
         confirmKey = nil
         if let local = localKeyMonitor {

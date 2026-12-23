@@ -566,17 +566,6 @@ final class DesignTests: XCTestCase {
         XCTAssertEqual(e.tick(nowSec: 0.5 + OverlayStageEngine.confirmLingerSec + 0.05).confirms.count, 0)
     }
 
-    func testConfirmPhrasingAlwaysReadsTabToAction() {
-        XCTAssertEqual(ConfirmPill.phrasing("Tab to post").action, "to post")
-        XCTAssertEqual(ConfirmPill.phrasing("Click to post").action, "to post")
-        XCTAssertEqual(ConfirmPill.phrasing("Send email").action, "to send email")
-        XCTAssertEqual(ConfirmPill.phrasing("Export PDF").action, "to export PDF")
-        XCTAssertEqual(ConfirmPill.phrasing("").action, "to confirm")
-        let long = ConfirmPill.phrasing("Click Share & Send to send Q4 Launch Brief externally?")
-        XCTAssertEqual(long.action, "to confirm")
-        XCTAssertNotNil(long.detail)
-    }
-
     /// A wobbly highlight swipe becomes one straight band of the requested height along the text.
     func testHighlightIsOneStraightBand() {
         let pts = (0...30).map { i in CGPoint(x: 100 + Double(i) * 10, y: 200 + sin(Double(i)) * 5) }
@@ -781,18 +770,6 @@ final class DesignTests: XCTestCase {
         XCTAssertTrue(PhysicalInputMonitor.isStopShortcut(keyCode: 47, flags: cmd, global: false), "⌘. inside our panel")
         XCTAssertFalse(PhysicalInputMonitor.isStopShortcut(keyCode: 47, flags: [], global: false))
         XCTAssertFalse(PhysicalInputMonitor.isStopShortcut(keyCode: 43, flags: cmdShift, global: true), "a comma is not a period")
-    }
-
-    func testTheCursorNeverFliesHomeAcrossDisplays() {
-        // The laptop is the main display; the big monitor sits above it, offset to the bottom-right.
-        let laptop = CGRect(x: 0, y: 0, width: 1512, height: 982)
-        let monitor = CGRect(x: 700, y: -1440, width: 2560, height: 1440)
-        let orb = CGPoint(x: 756, y: 60)   // composer at the top of the laptop
-        XCTAssertTrue(CursorHomeRoute.flies(from: CGPoint(x: 900, y: 400), to: orb, displays: [laptop, monitor]))
-        XCTAssertFalse(CursorHomeRoute.flies(from: CGPoint(x: 900, y: -200), to: orb, displays: [laptop, monitor]),
-                       "just across the edge on the monitor: fade, don't fly")
-        XCTAssertFalse(CursorHomeRoute.flies(from: CGPoint(x: 1500, y: 950), to: CGPoint(x: 10, y: 10), displays: [laptop]),
-                       "a long trip on the same display fades too")
     }
 
     func testTheOrbStaysCalmInRoomNoiseAndNeverJumps() {

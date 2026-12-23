@@ -278,7 +278,7 @@ public enum CommandKind: String, Codable, Sendable, CaseIterable {
     // Drawing & glass overlays (never touch OS input)
     case ink, circle, polyline, label, platter, frost, eraseInk, clearAnnotations
     // Interactive floating glass widgets
-    case showWidget, dismissWidget
+    case showWidget
     // Multi-cursor helper orchestration
     case spawnHelper, stopHelper, steerHelper
     // Pointer and keyboard actions through computah
@@ -289,7 +289,7 @@ public enum CommandKind: String, Codable, Sendable, CaseIterable {
     public var isAnnotationOnly: Bool {
         switch self {
         case .ink, .circle, .polyline, .label, .platter, .frost, .eraseInk, .clearAnnotations,
-             .showWidget, .dismissWidget, .spawnHelper, .stopHelper, .steerHelper, .wait, .task:
+             .showWidget, .spawnHelper, .stopHelper, .steerHelper, .wait, .task:
             return true
         default:
             return false
@@ -721,22 +721,6 @@ public enum ModelProviderKind: String, Codable, Sendable, CaseIterable, Identifi
         self == .openAIResponses
     }
 
-    public var capabilityDisclosure: String {
-        switch self {
-        case .offlineRehearsal:
-            return "100% local deterministic script & steering engine. Zero network traffic, zero spend."
-        case .openAIResponses:
-            return "Persistent Responses WebSocket (gpt-6.1-terra, Fast tier) with screen preloading, native mid-turn steering, and GPT-Live-Transcribe voice."
-        case .anthropic:
-            return "Streaming Messages API over HTTPS with full vision and tool streaming. Uses On-Device voice by default; follow-ups steer the next step."
-        case .gemini:
-            return "Streaming Gemini API over HTTPS with vision and tool calling. Uses On-Device voice by default; follow-ups steer the next step."
-        case .openRouter:
-            return "Streaming Chat Completions via OpenRouter with vision and tool calling. Uses On-Device voice by default; follow-ups steer the next step."
-        case .customCompatible:
-            return "Any OpenAI-compatible Chat Completions server (Ollama, LM Studio, vLLM, or custom). No API key needed for localhost; frames stay local on loopback."
-        }
-    }
 
     public static func isLocalEndpoint(_ urlString: String) -> Bool {
         guard let url = URL(string: urlString), let scheme = url.scheme?.lowercased(),

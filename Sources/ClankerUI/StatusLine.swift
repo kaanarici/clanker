@@ -192,6 +192,7 @@ struct IssueBanner: View {
         case .appStillOpen: "macwindow"
         case .navigationUnconfirmed: "hand.point.up.left"
         case .notHeard: "ear"
+        case .notFinished: "exclamationmark.circle"
         }
     }
 

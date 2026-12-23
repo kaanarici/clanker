@@ -16,7 +16,6 @@ public struct ComposerDockView: View {
     @State private var modeWhileSettings: Mode?
     @ObservedObject private var cursorHome = CursorHome.shared
     @FocusState private var fieldFocused: Bool
-    @State private var dismissedIssue: LiveIssue?
     @State private var speakingHeld = false
     @State private var speakToken = 0
     @State private var barHeight: CGFloat = 0
@@ -194,7 +193,7 @@ public struct ComposerDockView: View {
                     case .openSpeechSettings: PermissionKind.speech.request()
                     default: controller.perform(action)
                     }
-                }, dismiss: { dismissedIssue = issue })
+                }, dismiss: { controller.dismissIssue() })
                     .takesPointer(in: flight)
                     .transition(.opacity)
             }
@@ -237,11 +236,12 @@ public struct ComposerDockView: View {
         }
         // A request that couldn't be sent comes back to the field, ready to edit and send again.
         .onChange(of: controller.unsentText) { _, text in
-            guard let text, !text.isEmpty else { return }
+            // Never over a draft begun since, and never taking the keyboard from the app they are typing in.
+            guard let text, !text.isEmpty, controller.promptText.isEmpty || controller.promptText == text else { return }
             controller.promptText = text
-            expand()
+            if hasKeyboard { expand() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .liveIssueOpenSpendLimit)) { _ in showSettingsPopover = true }
+        .onReceive(NotificationCenter.default.publisher(for: .openClankerSettings)) { _ in showSettingsPopover = true }
         .onReceive(NotificationCenter.default.publisher(for: Self.focusRequest)) { _ in expand() }
         .onReceive(NotificationCenter.default.publisher(for: Self.editorRequest)) { note in
             (note.object as? Bool) == false ? closeEditor() : openEditor()
@@ -660,7 +660,8 @@ public struct ComposerDockView: View {
                 .focused($fieldFocused)
                 .accessibilityLabel("Ask Clanker")
                 .accessibilityHint("Type a request and press Return")
-                .onAppear { if isEditingPrompt && controller.promptText.isEmpty { fieldFocused = true } }
+                // Back from the running pill: if the keyboard is still ours, a follow-up can be typed right away.
+                .onAppear { if hasKeyboard || isEditingPrompt && controller.promptText.isEmpty { fieldFocused = true } }
                 .onChange(of: fieldFocused) { _, focused in
                     // Clicking into Settings moves focus to the popover; that must not fold the composer.
                     // Nor may the expanded editor taking the keyboard: the composer is still being edited.
@@ -684,6 +685,9 @@ public struct ComposerDockView: View {
                 }
         }
     }
+
+    /// The composer has the keyboard, whether or not a field is there to take it.
+    private var hasKeyboard: Bool { (host.window as? NonActivatingComposerPanel)?.hasKeyboard == true }
 
     private func refreshOverflow() {
         DispatchQueue.main.async {
@@ -768,11 +772,7 @@ public struct ComposerDockView: View {
     /// Offline or reconnecting: the orb and pill go quiet rather than alarming.
     private var muted: Bool { StatusLine.muted(controller.issue) }
 
-    /// The issue to show, unless the user dismissed this very one.
-    private var shownIssue: LiveIssue? {
-        guard let issue = controller.issue, issue != dismissedIssue else { return nil }
-        return issue
-    }
+    private var shownIssue: LiveIssue? { controller.issue }
 
     private var statusPill: some View {
         pillLabel(fontSize: 13)
@@ -840,7 +840,7 @@ public struct ComposerDockView: View {
 }
 
 /// The standard panel close: a small glass × in the top-left corner that appears only while the
-/// pointer is over the panel. It folds the composer into the Dock; it never stops the task, and it
+/// pointer is over the panel. It ends the session and folds the composer into the Dock; it
 /// sits opposite Stop so it can't take Stop's tap.
 private struct HoverClose: ViewModifier {
     let enabled: Bool

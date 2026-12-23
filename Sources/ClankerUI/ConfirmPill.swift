@@ -192,26 +192,6 @@ enum ConfirmPill {
         return first.uppercased() + text.dropFirst()
     }
 
-    /// Turns whatever the agent sent into "[Tab] to …": "Tab to post", "Click to post" and "Post" all read
-    /// "to post"; a long sentence becomes "to confirm" with the sentence as a second line.
-    static func phrasing(_ raw: String) -> (action: String, detail: String?) {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        for prefix in ["press tab to ", "tab to ", "click to ", "tap to ", "press to "] where text.lowercased().hasPrefix(prefix) {
-            text = String(text.dropFirst(prefix.count))
-            break
-        }
-        if text.lowercased().hasPrefix("to ") { text = String(text.dropFirst(3)) }
-        text = text.trimmingCharacters(in: CharacterSet(charactersIn: " .!"))
-        guard !text.isEmpty else { return ("to confirm", nil) }
-        let words = text.split(separator: " ")
-        if words.count <= 4 && text.count <= 28 {
-            let first = words[0]
-            let lowered = first.count > 1 && first.dropFirst().allSatisfy(\.isLowercase) ? first.lowercased() : String(first)
-            return ("to " + ([lowered] + words.dropFirst().map(String.init)).joined(separator: " "), nil)
-        }
-        return ("to confirm", raw.trimmingCharacters(in: .whitespacesAndNewlines))
-    }
-
     /// A rounded rect that starts and ends at its top centre, so a countdown sweeps from 12 o'clock.
     private static func topCentred(_ rect: CGRect, radius: CGFloat) -> Path {
         let r = min(radius, rect.height / 2, rect.width / 2)

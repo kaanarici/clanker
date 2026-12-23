@@ -274,10 +274,6 @@ internal final class HelperSessionRunner {
             if let t = update.payload.widgetTitle, !t.isEmpty { lastSummaryNote = "Showed \(t)" }
             await acknowledge(adapter, callID: callID, json: "{\"ok\":true,\"id\":\"\(wid)\"}")
 
-        case .dismissWidget:
-            if let wid = update.payload.drawingID { controller.dismissWidget(id: wid) }
-            await acknowledge(adapter, callID: callID, json: "{\"ok\":true}")
-
         case .confirm:
             let rect = update.payload.targetRect.map {
                 update.payload.normalizedCoordinates ? transform.normalizedRectToCGDesktop($0).standardized : $0.standardized

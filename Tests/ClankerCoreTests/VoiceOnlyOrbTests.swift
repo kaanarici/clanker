@@ -112,16 +112,6 @@ final class VoiceOnlyOrbTests: XCTestCase {
         }
     }
 
-    /// A finished typed task never flies the cursor home into an orb that isn't there; it fades where it rests.
-    func testTheCursorFliesHomeOnlyIntoAVisibleOrb() {
-        let laptop = CGRect(x: 0, y: 0, width: 1512, height: 982)
-        let orb = CGPoint(x: 756, y: 41)
-        let near = CGPoint(x: 900, y: 400)
-        XCTAssertTrue(CursorHomeRoute.goesHome(from: near, to: orb, orbShown: true, displays: [laptop]))
-        XCTAssertFalse(CursorHomeRoute.goesHome(from: near, to: orb, orbShown: false, displays: [laptop]))
-        XCTAssertFalse(CursorHomeRoute.goesHome(from: near, to: nil, orbShown: true, displays: [laptop]))
-    }
-
     /// Typed composer still fits the panel width, in every mode, with and without voice.
     @MainActor
     func testEveryComposerFormFitsTheFlightFrame() {

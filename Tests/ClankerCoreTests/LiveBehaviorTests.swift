@@ -3164,4 +3164,54 @@ extension LiveBehaviorTests {
         }
         try? FileManager.default.removeItem(at: file)
     }
+
+    /// The model forgets to ask. In a chat, Return is the Send button.
+    @MainActor
+    func testReturnThatWouldSendAsksFirstAndAnyOtherReturnDoesNot() async throws {
+        let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
+        let field = TestBox(ControlUnderPoint(role: "AXTextArea", name: "Message #general", frame: .zero, isControl: true, value: "Lunch?"))
+        ctrl.focusedField = { _ in field.get() }
+        adapter.playReply("r0", [("s0", "act", ["script": "click 360 225"])])
+        let clicked = await waitUntil(3) { self.outputItem(ws, "s0") != nil }
+        XCTAssertTrue(clicked)
+        var pressed = 0
+        for (n, (name, value, keys, asks)) in [("Message #general", "Lunch?", "return", true), ("Write a reply", "ok", "cmd+return", true), ("Mesaj yaz", "selam", "enter", true),
+                                              ("Message #general", "", "return", false), ("Search messages", "Bob", "return", false), ("Message Body", "Dear Sam,", "return", false),
+                                              ("Address and search bar", "example.com", "enter", false), ("Message #general", "Lunch?", "shift+return", false)].enumerated() {
+            field.set(ControlUnderPoint(role: "AXTextArea", name: name, frame: .zero, isControl: true, value: value))
+            adapter.playReply("r\(n + 1)", [("k\(n)", "act", ["script": "key \(keys)"])])
+            let answered = await waitUntil(3) { self.outputItem(ws, "k\(n)") != nil }
+            XCTAssertTrue(answered)
+            if !asks { pressed += 1 }
+            XCTAssertEqual(acts(d).filter { $0.action == "press_key" }.count, pressed, "\(name) \(keys)")
+            XCTAssertEqual(outputItem(ws, "k\(n)")?.text.contains("needs_review"), asks, name)
+        }
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testATaskThatEndsOnAFailedStepSaysSo() async throws {
+        for fails in [true, false] {
+            let (ctrl, adapter, ws, _) = try await scripted(screen: TestBox(Self.screen([])))
+            ctrl.controlAt = Self.controls([("AXButton", "Send", CGRect(x: 600, y: 300, width: 80, height: 30))])
+            adapter.playReply("r1", [("s1", "act", ["script": "click 640 315"])])
+            let refused = await waitUntil(3) { self.outputItem(ws, "s1") != nil }
+            XCTAssertTrue(refused)
+            if !fails {
+                adapter.playReply("r2", [("s2", "act", ["script": "click 200 600"])])
+                let worked = await waitUntil(3) { self.outputItem(ws, "s2") != nil }
+                XCTAssertTrue(worked)
+            }
+            adapter.playReply("end", [])
+            let ended = await waitUntil(3) { !ctrl.isSessionRunning }
+            XCTAssertTrue(ended)
+            XCTAssertEqual(ctrl.issue?.kind, fails ? .notFinished : nil)
+            await ctrl.stopLiveSession()
+        }
+    }
+
+    func testSendButtonsAreKnownInOtherLanguages() {
+        for name in ["Gönder", "Enviar mensaje", "Supprimer", "Jetzt kaufen", "发送", "削除", "보내기", "Send"] { XCTAssertTrue(LiveSessionCoordinator.isConsequential(label: name), name) }
+        for name in ["Kaydet", "Guardar", "Silver plan", "Öğeler", "下载", "Search"] { XCTAssertFalse(LiveSessionCoordinator.isConsequential(label: name), name) }
+    }
 }

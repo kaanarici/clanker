@@ -427,24 +427,6 @@ private struct LabelCloseButton: View {
     }
 }
 
-/// The cursor flies home to the orb only when that's a short trip on the same display; otherwise it
-/// fades out where it is and reappears in the orb, instead of sailing across the desktop.
-enum CursorHomeRoute {
-    static let maxFlight: CGFloat = 900
-
-    /// Home only into an orb that is on screen: typed tasks have none, so the cursor fades where it rests.
-    static func goesHome(from cursor: CGPoint, to orb: CGPoint?, orbShown: Bool, displays: [CGRect]) -> Bool {
-        guard orbShown, let orb else { return false }
-        return flies(from: cursor, to: orb, displays: displays)
-    }
-
-    static func flies(from cursor: CGPoint, to orb: CGPoint, displays: [CGRect]) -> Bool {
-        guard hypot(orb.x - cursor.x, orb.y - cursor.y) <= maxFlight else { return false }
-        guard !displays.isEmpty else { return true }
-        return displays.first { $0.contains(cursor) } == displays.first { $0.contains(orb) }
-    }
-}
-
 private struct LiveDisplayOverlayHost: View {
     @ObservedObject var controller: LiveCompanionController
     /// The per-frame picture; only this makes the overlay redraw every frame.

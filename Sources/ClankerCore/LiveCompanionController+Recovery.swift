@@ -383,10 +383,11 @@ extension LiveCompanionController {
         issue = model.requiresAPIKey && !model.allowNetworkTransmission ? current.setup : nil
     }
 
-    /// Hides a dismissible issue; the same kind stays hidden until a different issue comes up.
+    /// Hides a dismissible issue. A slow connection comes and goes by itself, so that one stays hidden until something else
+    /// comes up. Anything else that fails again is news: the mic must not look dead.
     public func dismissIssue() {
         guard let current = issue, current.dismissible else { return }
-        dismissedIssueKind = current.kind
+        dismissedIssueKind = current.kind == .slowConnection ? current.kind : nil
         if briefIssue?.shown == current { clearBriefIssue() } else { issue = nil }
     }
 
@@ -398,7 +399,7 @@ extension LiveCompanionController {
         }
         switch action {
         case .enterKey, .chooseModel: NotificationCenter.default.post(name: .liveIssueEnterKey, object: nil)
-        case .openSpendLimit: NotificationCenter.default.post(name: .liveIssueOpenSpendLimit, object: nil)
+        case .openSpendLimit: NotificationCenter.default.post(name: .openClankerSettings, object: nil)
         case .retry: retryConnection()
         case .cancelReconnect: cancelReconnect()
         default: break

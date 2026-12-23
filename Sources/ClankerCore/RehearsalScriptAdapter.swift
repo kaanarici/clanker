@@ -39,20 +39,6 @@ public final class RehearsalScriptAdapter: LiveModelAdapter, @unchecked Sendable
         self.deltaIntervalMS = deltaIntervalMS
     }
 
-    public var capabilityReport: ProviderCapabilityReport {
-        ProviderCapabilityReport(
-            provider: .offlineRehearsal,
-            modelID: configuration.modelID,
-            supportsLowReasoningEffort: true,
-            supportsFastServiceTier: true,
-            supportsPersistentWebSocket: false,
-            supportsMidTurnSteer: true,
-            supportsStreamedToolArguments: true,
-            supportsSpeechOutput: false,
-            summary: configuration.provider.capabilityDisclosure
-        )
-    }
-
     public func setUpdateHandler(_ handler: @escaping @Sendable (CommandUpdate) -> Void) {
         lock.withLock { onUpdate = handler }
     }

@@ -17,7 +17,6 @@ public enum Updater {
     }
 
     public enum Failure: LocalizedError, Equatable {
-        case noDownload
         case checksumMismatch
         case notTheSameApp
         case invalidSignature
@@ -25,7 +24,6 @@ public enum Updater {
 
         public var errorDescription: String? {
             switch self {
-            case .noDownload: "This release has no download for this Mac."
             case .checksumMismatch: "The download didn't match its published checksum, so it wasn't installed."
             case .notTheSameApp: "The download isn't Clanker, so it wasn't installed."
             case .invalidSignature: "The downloaded app's signature is broken, so it wasn't installed."
@@ -142,6 +140,18 @@ public enum Updater {
 }
 
 /// A dotted version like 0.2.0, compared part by part ("v" prefix allowed).
+/// When to look for an update, and when to bring one up again.
+public enum UpdateSchedule {
+    public static func isDue(lastCheck: Date?, now: Date = Date()) -> Bool {
+        lastCheck.map { now.timeIntervalSince($0) >= 86_400 || $0 > now } ?? true
+    }
+
+    /// "Later" means a week, not never. A newer version is news at once.
+    public static func mayOffer(_ version: String, declined: String?, at: Date?, now: Date = Date()) -> Bool {
+        version != declined || at.map { now.timeIntervalSince($0) >= 7 * 86_400 } ?? true
+    }
+}
+
 public struct AppVersion: Comparable, Sendable, CustomStringConvertible {
     public let parts: [Int]
 
