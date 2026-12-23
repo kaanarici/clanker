@@ -8,7 +8,7 @@
 
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -79,6 +79,28 @@ static LAST_SELF_HID_KEY_EPOCH_MS: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn record_self_hid_key() {
     LAST_SELF_HID_KEY_EPOCH_MS.store(now_epoch_ms(), Ordering::Release);
+}
+
+/// Events posted as hardware input under this foreground lock that its own tap has yet to let through. Posting returns
+/// at once; taking the tap down before an event has come by loses it.
+static HID_IN_FLIGHT: AtomicI64 = AtomicI64::new(0);
+
+/// Longest wait for our own events. They take a few milliseconds; another program's tap can swallow one for good.
+const HID_DRAIN_WAIT: Duration = Duration::from_millis(300);
+
+pub(super) fn record_hid_post() {
+    HID_IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
+}
+
+fn wait_until(limit: Duration, done: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + limit;
+    while !done() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    true
 }
 
 /// The newest key anywhere is one we typed. Taking the foreground to type it already required a quiet keyboard, and
@@ -169,6 +191,9 @@ extern "C" fn foreground_hid_tap_cb(
     // Allow our own process's stamped events, and pass through targeted background events from
     // sibling `computah` agents without mistaking them for human input or Escape.
     if source_pid == ctx.self_pid || (user_data == COMPUTAH_SYNTHETIC_EVENT_MAGIC && target_pid != 0) {
+        if source_pid == ctx.self_pid {
+            HID_IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
+        }
         return event;
     }
     ctx.last_non_self_hid_ms.store(now_epoch_ms(), Ordering::Release);
@@ -436,6 +461,7 @@ impl ForegroundGuard {
             return Err(err);
         }
 
+        HID_IN_FLIGHT.store(0, Ordering::Release);
         Ok(Self {
             saved_cursor,
             stop_flag,
@@ -464,6 +490,9 @@ impl ForegroundGuard {
     }
 
     pub(super) fn release(&mut self) {
+        wait_until(HID_DRAIN_WAIT, || {
+            self.stop_flag.load(Ordering::Acquire) || HID_IN_FLIGHT.load(Ordering::Acquire) <= 0
+        });
         self.stop_flag.store(true, Ordering::Release);
         let retained_rl = self.run_loop.lock().ok().and_then(|mut guard| guard.take());
         if let Some(rl) = retained_rl {
@@ -608,6 +637,15 @@ mod tests {
             keyboard_handover_with_self(0.05, 0.05, 2.0, 2.0, Some(0.45)).err().and_then(|e| e.refusal),
             Some(RefusalCode::UserActive)
         );
+    }
+
+    #[test]
+    fn letting_go_waits_for_events_on_their_way_but_not_forever() {
+        use std::time::{Duration, Instant};
+        let started = Instant::now();
+        assert!(super::wait_until(Duration::from_secs(5), || started.elapsed() > Duration::from_millis(20)));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(!super::wait_until(Duration::from_millis(20), || false));
     }
 
     #[test]
