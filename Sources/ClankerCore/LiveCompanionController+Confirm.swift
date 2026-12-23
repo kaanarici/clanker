@@ -99,14 +99,11 @@ extension LiveCompanionController {
             else { voiceReviewCount?.tool += 1 }
         }
         activeConfirm = (id: id, anchorCG: anchorCG, label: label)
-        // The tool sends prose, not a reliable item count. Budget about 20 characters per
-        // second for an action review. The caller's duration stays the floor for short labels.
-        let readingMS = usesComposerCard ? label.prefix(600).count * 50 : 0
         overlayEngine.presentConfirm(
             id: id,
             anchorCG: anchorCG,
             text: label,
-            durationMS: min(30_000, max(200, durationMS, readingMS)),
+            durationMS: durationMS,
             hasTarget: hasTarget, usesComposerCard: usesComposerCard,
             targetRectCG: targetRectCG,
             ownerID: ownerID,

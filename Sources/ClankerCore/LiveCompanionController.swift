@@ -363,8 +363,8 @@ public final class LiveCompanionController: ObservableObject {
     /// Radius in points around a confirm target where a physical click approves it.
     public var confirmClickApproveRadiusPts: CGFloat = 84.0
 
-    /// Confirm countdown in milliseconds; timing out cancels.
-    public var defaultConfirmDurationMS: Int = 5_000
+    /// Confirm countdown in milliseconds; timing out cancels. Long enough to notice the card and read it.
+    public var defaultConfirmDurationMS: Int = 30_000
 
     public var hasWaitingConfirm: Bool { activeConfirm != nil }
 

@@ -32,6 +32,7 @@ FAULTS = [
     ("windows stale after an action", CORE + "ComputahBridge.swift", "defer { invalidateWindowListCache() }\n        return try await call(prefix: \"act\")", "return try await call(prefix: \"act\")", "CaptureAndWindowCacheTests"),
     ("practice window restored unseen", CORE + "MediaPipelines.swift", "previousExcluded.symmetricDifference(newExcluded)", "newExcluded.subtracting(previousExcluded)", "CaptureAndWindowCacheTests"),
     ("exact menu title ignored", CORE + "AppLaunch.swift", "if t == pref || pref.contains(t) || t.contains(pref) { return true }", "", "NavigationTests"),
+    ("approval card leaves early", CORE + "LiveCompanionController.swift", "defaultConfirmDurationMS: Int = 30_000", "defaultConfirmDurationMS: Int = 5_000", "ReviewReadingTimeTests/testACard"),
     ("quit ignores an open review", CORE + "NamedAppQuit.swift", "              coordinator.allowsNamedAppQuit,\n", "", "NamedAppQuitTests"),
     ("takeover keeps the lease", CORE + "LiveCompanionController+Turns.swift", "for id in leaseIDs {", "for id in leaseIDs where reason == .stopButton {", "LiveBehaviorTests/testStopAndTakeover"),
     ("stop wipes finished drawings", CORE + "LiveCompanionController+Turns.swift", "        halt(.stopped, reason: reason)\n", "        halt(.stopped, reason: reason)\n        overlayEngine.clearAllAnnotations()\n", "ComputahDriverTests/testStopButton"),
