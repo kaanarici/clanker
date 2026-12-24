@@ -197,6 +197,7 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(item("Settings…", #selector(showSettings), ","))
         menu.addItem(item("Permissions…", #selector(showPermissions), ""))
         menu.addItem(item("Practice Studio", #selector(showPractice), ""))
+        menu.addItem(item("Copy Bug Report", #selector(copyBugReport), ""))
         menu.addItem(.separator())
         menu.addItem(withTitle: "Hide Clanker", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         menu.addItem(withTitle: "Quit Clanker", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -233,6 +234,7 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
     }
     @objc private func showPermissions() { permissions.show() }
     @objc private func showPractice() { studioController?.show() }
+    @objc private func copyBugReport() { BugReport.copy(for: controller) }
     @objc private func checkForUpdates() { updates.check(userAsked: true) }
 
     func applicationWillTerminate(_ notification: Notification) {

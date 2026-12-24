@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 @testable import ClankerCore
+@testable import ClankerUI
 
 /// Launch flags, recovery and privacy. No network.
 final class ProductionTests: XCTestCase {
@@ -292,5 +293,17 @@ final class ProductionTests: XCTestCase {
 
         try "not json".write(to: url, atomically: true, encoding: .utf8)
         XCTAssertNil(PreferencesStore.load(from: url), "a broken file falls back to defaults")
+    }
+
+    @MainActor
+    func testABugReportSaysWhatIsNeededAndNothingPrivate() {
+        let c = LiveCompanionController(runtimeAPIKey: "sk-SENTINEL")
+        c.appNotes = ["com.example.mail": ["SENTINEL-note"]]
+        let log = (1...200).map { "line \($0)" }.joined(separator: "\n")
+        let report = BugReport.text(for: c, log: log)
+        for part in ["macOS", "Accessibility", "Screens:", "Keyboard:", "line 200", "line 121"] { XCTAssertTrue(report.contains(part), part) }
+        XCTAssertFalse(report.contains("line 120"), "the end of the log is enough")
+        XCTAssertFalse(report.contains("SENTINEL"))
+        XCTAssertFalse(report.contains(NSUserName()))
     }
 }

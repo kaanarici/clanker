@@ -4,11 +4,11 @@ Thanks for helping. Small, focused changes with tests are easiest to review.
 
 ## Build and test
 
-Requires macOS 26+ (Apple silicon), Xcode 26+, Rust 1.89+, Python 3, and zsh. The Swift package is at the top of the repository; the driver it uses is the Rust `computah` crate in `driver/`. The app bundle version (`0.1.0`) is set in `scripts/bundle.sh`, while the vendored `computah` driver crate keeps its own version (`0.1.4`).
+Requires macOS 26+ (Apple silicon), Xcode 26+, Rust 1.89+, Python 3, and zsh. The Swift package is at the top of the repository; the driver it uses is the Rust `computah` crate in `driver/`. It started as the separate [computah](https://github.com/kaanarici/computah) project and is now a smaller, Mac-only copy with its own changes.
 
 ```bash
 swift build                      # the app (clanker) and the developer probes (clanker-probe)
-scripts/check.py                 # everything GitHub checks, side by side: app, qualification, driver
+scripts/check.py                 # everything GitHub checks, side by side: app, offline qualification, driver
 scripts/check.py app --only Voice   # just the test classes you're working on
 scripts/bundle.sh                # the signed app bundle in build/Clanker.app (override signing with CODESIGN_IDENTITY)
 ```
@@ -18,6 +18,8 @@ A test earns its place by failing when the feature breaks. `scripts/faults.py` p
 Tests must not use the network, move the real pointer, type, or capture the screen. Use the mock socket (`MockLiveWebSocketTransport`) and the scripted driver in the tests instead.
 
 ## Where to make a change
+
+`Sources/ClankerCore` is everything without a window: `Actions` (the script language, clicks, keys, menus, opening apps), `Screen` (pictures and what the apps say about themselves), `Session` (one task from request to end), `Models` (the providers), `Voice`, `Driver` (talking to the helper), `Drawing` and `Storage`. `Sources/ClankerUI` is what people see, `Sources/ClankerProbe` the developer tools, `driver` the helper that clicks and types.
 
 * **Provider setup** lives in `KeySetup` (the choices and checks), `APIKeyStep` (the rows and the key window), `APIKeyValidator` and `ProviderSetup`. Discovery lists models. Only a successful check of the current selection should change the active model.
 * **Model requests** go through `LiveModelAdapter`. The default OpenAI adapter uses a persistent socket. For HTTP providers, `HTTPConversation` owns screenshot retention, `HTTPRequestBody` encodes each provider’s messages, and `HTTPStreamTransport` handles delivery.
@@ -49,7 +51,7 @@ swift run clanker-probe --voice-probe                     # live voice latency o
 swift run clanker-probe                                   # lists every probe and flag
 ```
 
-The offline qualification command writes `qualification_report.json` and four synthetic images. It returns a nonzero exit code if a scenario fails. Steering timings cover coordinator cancellation. Overlay timings cover state updates. Neither clock includes provider inference, real desktop actions or display presentation.
+The offline qualification command writes `qualification_report.json`. It returns a nonzero exit code if a scenario fails. Steering timings cover coordinator cancellation. Overlay timings cover state updates. Neither clock includes provider inference, real desktop actions or display presentation.
 
 Live probes use your API key and cost money. Each has its own spending cap.
 
@@ -58,6 +60,15 @@ Live probes use your API key and cost money. Each has its own spending cap.
 `minimums/minimums.py list` prints the least Clanker has to do before a version goes out: it opens every time, typed words land where they belong, nothing is sent without a yes, one yes is enough, Esc stops it, and so on, each with a limit.
 
 Pushing a version tag builds the app, compares it with the last release, and checks the parts that changed harder than the rest. A file nobody has listed counts as a change to everything. The checks run in the real app, on the very build that would ship. One miss and nothing is published. To try it before tagging, run the Release workflow by hand on your branch.
+
+GitHub has no model key, so what needs a real model runs beforehand on a Mac nobody is using:
+
+```bash
+scripts/bundle.sh && swift build -c release --product clanker-probe
+bench/tasks/everyday.py --record && bench/tasks/web.py --record      # about 35 minutes and 4 dollars
+```
+
+They write `minimums/real-model.json`, which names the exact code they ran. Change the core or the driver after that, and the release check asks for a new run.
 
 A new kind of failure becomes a new minimum. Limits are not lowered to get a release out.
 
