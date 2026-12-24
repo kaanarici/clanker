@@ -101,7 +101,6 @@ public struct CommandPayload: Equatable, Codable, Sendable {
     public var scrollDirection: String?
     public var scrollAmount: Double?
     public var explicitSpeedPtsPerSec: Double?
-    public var elementID: UInt32?
     public var elementToken: String?
     public var targetLabel: String?
     /// For a click on a dropdown: the option to pick instead of opening it.
@@ -164,7 +163,6 @@ public struct CommandPayload: Equatable, Codable, Sendable {
         scrollDirection: String? = nil,
         scrollAmount: Double? = nil,
         explicitSpeedPtsPerSec: Double? = nil,
-        elementID: UInt32? = nil,
         elementToken: String? = nil,
         targetLabel: String? = nil,
         targetDisplayID: UInt32? = nil,
@@ -191,7 +189,6 @@ public struct CommandPayload: Equatable, Codable, Sendable {
         self.scrollDirection = scrollDirection
         self.scrollAmount = scrollAmount
         self.explicitSpeedPtsPerSec = explicitSpeedPtsPerSec
-        self.elementID = elementID
         self.elementToken = elementToken
         self.targetLabel = targetLabel
         self.targetDisplayID = targetDisplayID

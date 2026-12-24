@@ -7,11 +7,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::platform::planner::{WindowOverlayRecord, drag_duration_secs, smootherstep};
-use crate::protocol::{DeliveryMode, ElementSummary, Rect, ScrollDirection};
+use crate::protocol::{DeliveryMode, Rect, ScrollDirection};
 use crate::receipt::{ActionEffect, ReadbackEvidence, RefusalCode};
 
 use super::ax::{check_live_point_target, check_live_point_target_hit, copy_ax_string, read_element_bounds};
-use super::ax_actions::{classify_scroll_readback, read_scroll_metric};
 use super::ax_filters::{ax_element_pid_checked, copy_ax_parent};
 use super::capture::query_above_window_records;
 use super::cf_helpers::{cf_string, optional_spis};
@@ -57,13 +56,12 @@ pub(super) struct DragReadback {
     pub(super) interrupted: Option<String>,
     pub(super) session_still_active: bool,
     pub(super) saw_native_drag: bool,
-    pub(super) element_id: Option<u32>,
     pub(super) had_element_before: bool,
     /// The drag was inside a web page or a drawing area: shapes, sliders and maps move, not the element itself.
     pub(super) on_surface: bool,
     pub(super) element_removed: bool,
+    /// It is somewhere else, or holds another value.
     pub(super) element_moved: bool,
-    pub(super) value_changed: Option<String>,
 }
 
 /// Classify a completed or interrupted drag strictly: an unconfirmed drag never returns
@@ -80,20 +78,6 @@ pub(super) fn classify_drag_outcome(rb: DragReadback) -> ActionEffect {
         return ActionEffect::Unverifiable {
             reason: "native drag session remained active at release; verify the app before retrying".to_string(),
             delivery_uncertain: true,
-        };
-    }
-    if let Some(observed_value) = rb.value_changed {
-        return match rb.element_id {
-            Some(element_id) => ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
-                element_id,
-                observed_value,
-                expected_value: None,
-            }),
-            None => ActionEffect::confirmed(ReadbackEvidence::TreeMutated {
-                changed_nodes: 1,
-                added_nodes: 0,
-                removed_nodes: 0,
-            }),
         };
     }
     if rb.element_removed {
@@ -250,7 +234,6 @@ pub(super) fn post_scroll_event(
     direction: ScrollDirection,
     amount: f64,
     last_self_input: &Mutex<Option<Instant>>,
-    readback_target: Option<(&CfRef, &ElementSummary)>,
 ) -> ActionEffect {
     if target.mode == DeliveryMode::Background {
         if optional_spis().cg_event_set_window_location.is_none() {
@@ -269,7 +252,6 @@ pub(super) fn post_scroll_event(
     if let Err(eff) = check_live_point_target(target.pid, target.window_id, pt, target.mode) {
         return eff;
     }
-    let before_scroll = readback_target.and_then(|(el, _)| read_scroll_metric(el.as_ptr(), direction));
 
     // Prime pointer to scroll point + 4 ms settle so background scroll views target the point accurately.
     if let Err(eff) = target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, None, last_self_input) {
@@ -305,11 +287,6 @@ pub(super) fn post_scroll_event(
     if let Ok(mut guard) = last_self_input.lock() {
         *guard = Some(Instant::now());
     }
-    if let Some((el, summary)) = readback_target {
-        thread::sleep(Duration::from_millis(10));
-        let after_scroll = read_scroll_metric(el.as_ptr(), direction);
-        return classify_scroll_readback(summary.element_id, before_scroll, after_scroll);
-    }
     ActionEffect::unverifiable("scroll wheel event delivered")
 }
 
@@ -323,7 +300,6 @@ pub(super) fn perform_drag(
     to: (f64, f64),
     last_self_input: &Mutex<Option<Instant>>,
     make_key: &MakeKeyState,
-    from_target: Option<(&CfRef, &ElementSummary)>,
 ) -> ActionEffect {
     if target.mode == DeliveryMode::Background && optional_spis().cg_event_set_window_location.is_none() {
         return ActionEffect::refused(
@@ -361,23 +337,18 @@ pub(super) fn perform_drag(
         }
     }
 
-    let tracked_el: Option<(&CfRef, Option<u32>)> =
-        from_target.map(|(el, summary)| (el, Some(summary.element_id))).or_else(|| {
-            from_hit
-                .as_ref()
-                .filter(|(_, role)| {
-                    !matches!(role.as_str(), "AXWindow" | "AXApplication" | "AXWebArea" | "AXScrollArea")
-                })
-                .map(|(el, _)| (el, None))
-        });
+    let tracked_el = from_hit
+        .as_ref()
+        .filter(|(_, role)| !matches!(role.as_str(), "AXWindow" | "AXApplication" | "AXWebArea" | "AXScrollArea"))
+        .map(|(el, _)| el);
     let on_surface = from_hit.as_ref().is_some_and(|(el, role)| {
         matches!(role.as_str(), "AXWebArea" | "AXCanvas" | "AXLayoutArea" | "AXSlider" | "AXValueIndicator")
             || super::ax_actions::web_area(el.as_ptr()).ok().flatten().is_some()
     });
-    let before_bounds = tracked_el.and_then(|(el, _)| read_element_bounds(el.as_ptr()));
-    let before_title = tracked_el.and_then(|(el, _)| copy_ax_string(el.as_ptr(), "AXTitle"));
-    let before_val = tracked_el.and_then(|(el, _)| copy_ax_string(el.as_ptr(), "AXValue"));
-    let before_container = tracked_el.and_then(|(el, _)| enclosing_container_child_count(el));
+    let before_bounds = tracked_el.and_then(|el| read_element_bounds(el.as_ptr()));
+    let before_title = tracked_el.and_then(|el| copy_ax_string(el.as_ptr(), "AXTitle"));
+    let before_val = tracked_el.and_then(|el| copy_ax_string(el.as_ptr(), "AXValue"));
+    let before_container = tracked_el.and_then(enclosing_container_child_count);
     let had_element_before =
         before_bounds.is_some() || before_title.is_some() || before_val.is_some() || before_container.is_some();
 
@@ -445,12 +416,10 @@ pub(super) fn perform_drag(
             interrupted: Some(interrupted),
             session_still_active: false,
             saw_native_drag,
-            element_id: tracked_el.and_then(|(_, id)| id),
             had_element_before,
             on_surface,
             element_removed: false,
             element_moved: false,
-            value_changed: None,
         });
     }
     if watch_native_drag || saw_native_drag {
@@ -468,11 +437,10 @@ pub(super) fn perform_drag(
     let session_still_active = target_has_drag_image(target);
     let mut element_removed = false;
     let mut element_moved = false;
-    let mut value_changed = None;
 
     if !session_still_active
         && had_element_before
-        && let Some((el, _)) = tracked_el
+        && let Some(el) = tracked_el
     {
         let deadline = Instant::now() + DRAG_READBACK_SETTLE_MAX;
         loop {
@@ -515,7 +483,7 @@ pub(super) fn perform_drag(
                 let after_val = copy_ax_string(el.as_ptr(), "AXValue");
                 if after_val != before_val {
                     if after_val.is_some() {
-                        value_changed = after_val;
+                        element_moved = true;
                     } else {
                         element_removed = true;
                     }
@@ -534,12 +502,10 @@ pub(super) fn perform_drag(
         interrupted: None,
         session_still_active,
         saw_native_drag,
-        element_id: tracked_el.and_then(|(_, id)| id),
         had_element_before,
         on_surface,
         element_removed,
         element_moved,
-        value_changed,
     })
 }
 
@@ -789,12 +755,10 @@ mod tests {
             interrupted: None,
             session_still_active: false,
             saw_native_drag: false,
-            element_id: None,
             had_element_before: false,
             on_surface: false,
             element_removed: false,
             element_moved: false,
-            value_changed: None,
         };
 
         // No element readback -> delivery_uncertain: true (never accepted as success).
@@ -814,8 +778,7 @@ mod tests {
         assert!(matches!(stuck, ActionEffect::Unverifiable { delivery_uncertain: true, .. }));
 
         // Background element drag that neither started a native drag nor changed the element -> BackgroundUnavailable.
-        let bg_noop =
-            classify_drag_outcome(DragReadback { had_element_before: true, element_id: Some(52), ..base.clone() });
+        let bg_noop = classify_drag_outcome(DragReadback { had_element_before: true, ..base.clone() });
         assert_eq!(bg_noop.refusal_code(), Some(RefusalCode::BackgroundUnavailable));
 
         // On a canvas or in a page nothing "moves", and a second drag would undo the first: never refused.
@@ -830,19 +793,14 @@ mod tests {
         }
 
         // Native drag ran but source element stayed put (rejected drop / bounce-back) -> SuspectedNoop.
-        let bounced = classify_drag_outcome(DragReadback {
-            had_element_before: true,
-            element_id: Some(52),
-            saw_native_drag: true,
-            ..base.clone()
-        });
+        let bounced =
+            classify_drag_outcome(DragReadback { had_element_before: true, saw_native_drag: true, ..base.clone() });
         assert!(matches!(bounced, ActionEffect::SuspectedNoop { .. }));
         assert!(!is_app_accepted(&bounced));
 
         // Source element removed (e.g. file dropped into Inbox) -> Confirmed.
         let moved_into_folder = classify_drag_outcome(DragReadback {
             had_element_before: true,
-            element_id: Some(52),
             saw_native_drag: true,
             element_removed: true,
             ..base.clone()

@@ -65,7 +65,7 @@ pub enum RefusalCode {
     ForegroundBusy,
     InvalidCoordinate,
     InvalidAction,
-    /// The window is on another macOS Space: only element actions (press, set value, focus + keys) reach it.
+    /// The window is on another macOS Space: only a named control (press, scroll bar, focus + keys) can be reached.
     OffSpace,
 }
 

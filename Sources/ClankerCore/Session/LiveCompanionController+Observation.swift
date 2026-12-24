@@ -535,7 +535,7 @@ extension LiveCompanionController {
     nonisolated static func offSpaceLine(app: String, title: String) -> String {
         let name = title.isEmpty ? app : "\(app) — \"\(title.prefix(48))\""
         return "Working in \(name) on another desktop: the screenshot shows only that window. "
-            + "Clicks press its controls and typing goes to it; dragging and hovering can't reach it there."
+            + "Clicks press its controls, and typing and scrolling reach it. To pick from a pop-up, double-click, right-click, drag or hover, open the app first."
     }
 
     /// Shows Terra the off-Space work window: the driver's screenshot of that window becomes the

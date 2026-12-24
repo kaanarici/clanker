@@ -98,8 +98,8 @@ impl ComputerEngine {
             Err(_) => return fail(RefusalCode::LeaseRevoked, "lease lock poisoned".to_string()),
         };
 
-        let uses_point_target = (resolved.point.is_some() && resolved.element.is_none())
-            || (resolved.secondary_point.is_some() && resolved.secondary_element.is_none());
+        let uses_point_target =
+            (resolved.point.is_some() && resolved.element.is_none()) || resolved.secondary_point.is_some();
         match self.inner.driver.window_bounds(lease.app.pid, snapshot.window_id) {
             Ok(Some(live_bounds)) => {
                 match LeaseManager::check_window_bounds(&snapshot, &live_bounds) {
@@ -113,7 +113,6 @@ impl ComputerEngine {
                         let follow =
                             |(x, y)| same_size.then_some((x + live_bounds.x - old.x, y + live_bounds.y - old.y));
                         resolved.point = resolved.point.and_then(follow);
-                        resolved.secondary_point = resolved.secondary_point.and_then(follow);
                     }
                 }
             }
@@ -167,7 +166,6 @@ impl ComputerEngine {
             kind: &req.kind,
             resolved_element: resolved.element,
             resolved_point: resolved.point,
-            secondary_element: resolved.secondary_element,
             secondary_point: resolved.secondary_point,
             via: &resolved.via,
             fence: &fence,

@@ -802,7 +802,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         coordinator.markActionDispatched(proposal.commandID, kind: proposal.kind, plannedText: proposal.payload.text)
 
         do {
-            // When typing at a point with no matching AX editable element, click that point first through computah.
+            // Typing at a point clicks it first. A field named in a window on another desktop is given the focus instead.
             if proposal.kind == .text,
                ComputahNDJSONWire.resolveElementTarget(proposal: proposal) == nil,
                let ptCG = proposal.targetPointCG {

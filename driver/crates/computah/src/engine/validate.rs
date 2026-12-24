@@ -16,7 +16,6 @@ use crate::receipt::{ActionEffect, ActionReceipt, RefusalCode};
 pub(super) struct ResolvedTargets<'a> {
     pub(super) element: Option<&'a ElementSummary>,
     pub(super) point: Option<(f64, f64)>,
-    pub(super) secondary_element: Option<&'a ElementSummary>,
     pub(super) secondary_point: Option<(f64, f64)>,
     pub(super) via: Vec<(f64, f64)>,
 }
@@ -65,7 +64,6 @@ pub(super) fn validate_action_targets<'a>(
             resolve_target(guard, snapshot, from, mode, &mut out)?;
             let mut dest = ResolvedTargets::default();
             resolve_target(guard, snapshot, to, mode, &mut dest)?;
-            out.secondary_element = dest.element;
             out.secondary_point = dest.point;
             for stop in via {
                 let mut on_the_way = ResolvedTargets::default();

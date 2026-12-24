@@ -4,7 +4,7 @@
 //! mouse-up releases deliberately skip it so a pressed button is always released.
 //!
 //! An action on a window on another macOS Space also installs an [`OffSpaceScope`]: no hit-test can
-//! prove what a point lands on there, so every pointer post refuses and only element actions run.
+//! prove what a point lands on there, so every pointer post refuses.
 
 use std::cell::{Cell, RefCell};
 
@@ -16,8 +16,8 @@ thread_local! {
     static OFF_SPACE: Cell<bool> = const { Cell::new(false) };
 }
 
-pub(super) const OFF_SPACE_POINTER: &str = "the window is on another macOS Space, where a point can't be proven to land on it; use an element action \
-     (click an element, set_value, or type/press_key with an element target)";
+pub(super) const OFF_SPACE_POINTER: &str =
+    "the window is on another desktop, where a point can't be proven to land on it; open the app first";
 
 pub(super) struct OffSpaceScope;
 

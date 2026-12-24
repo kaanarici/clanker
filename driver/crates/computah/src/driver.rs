@@ -91,7 +91,6 @@ pub struct ActionContext<'a> {
     pub kind: &'a ActionKind,
     pub resolved_element: Option<&'a ElementSummary>,
     pub resolved_point: Option<(f64, f64)>,
-    pub secondary_element: Option<&'a ElementSummary>,
     pub secondary_point: Option<(f64, f64)>,
     /// Where a drag passes through before `secondary_point`.
     pub via: &'a [(f64, f64)],

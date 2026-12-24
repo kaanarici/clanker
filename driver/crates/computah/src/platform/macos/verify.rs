@@ -6,18 +6,17 @@
 
 use std::ffi::c_void;
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use std::{ptr, thread};
 
 use crate::platform::foreground_lease::{ForegroundNow, foreground_held};
 use crate::platform::planner::is_same_pid_foreground_target;
-use crate::protocol::{DeliveryMode, Rect};
+use crate::protocol::DeliveryMode;
 use crate::receipt::{ActionEffect, RefusalCode};
 
 use super::ax::{
     APP_MESSAGING_TIMEOUT_SECS, attached_sheet_window_ids, check_live_element, copy_ax_element, copy_ax_string,
-    element_window_id, find_ax_window, read_element_bounds,
+    element_window_id, find_ax_window,
 };
 use super::ax_actions::try_select_via_parent_selected_children;
 use super::ax_filters::copy_ax_parent;
@@ -34,7 +33,6 @@ use super::ffi::{
     AXUIElementPerformAction, AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, CFEqual, CfRef,
     GetProcessForPID, K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_SUCCESS, ProcessSerialNumber, kCFBooleanTrue,
 };
-use super::input::post_single_focus_click;
 use super::objc_rt::{AutoreleasePool, ensure_appkit_loaded, objc_class, objc_msgSend, objc_sel};
 
 /// `NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps`.
@@ -348,15 +346,9 @@ fn system_ax_hit_pid(pt: (f64, f64)) -> Option<u32> {
 }
 
 /// Before EVERY foreground keyboard event: activate the leased app/window, then verify frontmost
-/// PID, and either verify the focused element (when present or explicitly targeted) or verify that
-/// the leased window is the app's focused/main window for window-level shortcuts when no
-/// `AXFocusedUIElement` is exposed (e.g. virtualized grids, canvases, Electron window chords).
-pub(super) fn ensure_foreground_keyboard_target(
-    pid: u32,
-    window_id: u64,
-    target_el: Option<&CfRef>,
-    click_focus: Option<(Rect, &Mutex<Option<Instant>>)>,
-) -> Result<(), ActionEffect> {
+/// PID, and either verify the focused element or verify that the leased window is the app's focused/main window for
+/// window-level shortcuts when no `AXFocusedUIElement` is exposed (e.g. virtualized grids, canvases).
+pub(super) fn ensure_foreground_keyboard_target(pid: u32, window_id: u64) -> Result<(), ActionEffect> {
     if frontmost_application_pid() != Some(pid) {
         activate_app_and_raise_window(pid, window_id)?;
         for attempt in 0..18 {
@@ -380,115 +372,42 @@ pub(super) fn ensure_foreground_keyboard_target(
             ),
         ));
     }
-    if let Some(expected) = target_el {
-        focus_element(expected)?;
-        let mut focused = system_focused_element().or_else(|| app_focused_element(pid));
-        if !focused.as_ref().is_some_and(|f| element_matches_or_descends_from(f, expected)) {
-            thread::sleep(Duration::from_millis(15));
-            focused = system_focused_element().or_else(|| app_focused_element(pid));
-        }
-        // Non-Cocoa / virtualized toolkits (e.g. formula bars or spreadsheet grid cells)
-        // often ignore `AXFocused = true` or keep `AXFocusedUIElement` on the parent `AXTable`.
-        // Click the verified non-secure target center once to move real toolkit focus/cell selection.
-        if !focused.as_ref().is_some_and(|f| element_matches_or_descends_from(f, expected))
-            && let Some((win_bounds, last_self_input)) = click_focus
-        {
-            check_live_element(expected.as_ptr(), DeliveryMode::Foreground)?;
-            if let Some(pt) =
-                read_element_bounds(expected.as_ptr()).and_then(|r| win_bounds.contained_point(r.center()))
-            {
-                let click_res = post_single_focus_click(
-                    pid,
-                    window_id,
-                    win_bounds,
-                    pt,
-                    DeliveryMode::Foreground,
-                    last_self_input,
-                    None,
-                );
-                if resolve_focus_click_result(click_res, || {
-                    focused.as_ref().is_some_and(|f| focused_matches_target(f, expected))
-                })? {
-                    thread::sleep(Duration::from_millis(25));
-                    focused = system_focused_element().or_else(|| app_focused_element(pid));
-                }
-            }
-        }
-        let focused = focused.ok_or_else(|| {
-            ActionEffect::refused(
-                RefusalCode::CoveredTarget,
-                "could not verify AXFocusedUIElement for targeted foreground keyboard input",
-            )
-        })?;
-        return verify_focused_element(pid, window_id, &focused, Some(expected), DeliveryMode::Foreground);
-    }
     verify_untargeted_focused_element(pid, window_id, DeliveryMode::Foreground)
 }
 
-/// Before background typing/keys (`CGEventPostToPid`), after activation: focus `target_el` inside
-/// the target app if needed, then verify the app's `AXFocusedUIElement` (PID, window, descendant
-/// or virtual container identity, fail-closed secure classification), or verify window-level focus
-/// when `target_el` is `None` and the app exposes no `AXFocusedUIElement`.
+/// Before background typing/keys (`CGEventPostToPid`), after activation: verify the app's `AXFocusedUIElement` (PID,
+/// window, fail-closed secure classification), or window-level focus when it exposes none. A `target_el`, only ever in a
+/// window on another desktop, is given the focus first and has to hold it; no click can help there.
 pub(super) fn ensure_background_keyboard_target(
     pid: u32,
     window_id: u64,
     target_el: Option<&CfRef>,
-    click_focus: Option<(Rect, &Mutex<Option<Instant>>)>,
 ) -> Result<(), ActionEffect> {
-    let mut focused = app_focused_element(pid);
-    if let Some(expected) = target_el {
-        if !focused.as_ref().is_some_and(|f| element_matches_or_descends_from(f, expected)) {
-            focus_element(expected)?;
-            thread::sleep(Duration::from_millis(15));
-            focused = app_focused_element(pid);
-        }
-        if !focused.as_ref().is_some_and(|f| element_matches_or_descends_from(f, expected))
-            && let Some((win_bounds, last_self_input)) = click_focus
-        {
+    let Some(expected) = target_el else {
+        return verify_untargeted_focused_element(pid, window_id, DeliveryMode::Background);
+    };
+    let holds_focus = || app_focused_element(pid).is_some_and(|f| element_matches_or_descends_from(&f, expected));
+    if !holds_focus() {
+        focus_element(expected)?;
+        thread::sleep(Duration::from_millis(15));
+        if !holds_focus() {
             check_live_element(expected.as_ptr(), DeliveryMode::Background)?;
-            let selected = try_select_via_parent_selected_children(
-                expected.as_ptr(),
-                Some(&["AXTable", "AXOutline", "AXList"]),
-                1,
-            )?;
-            if selected {
-                thread::sleep(Duration::from_millis(15));
-                focused = app_focused_element(pid);
+            if !try_select_via_parent_selected_children(expected.as_ptr(), &["AXTable", "AXOutline", "AXList"])? {
+                return Err(ActionEffect::refused(
+                    RefusalCode::OffSpace,
+                    "that field does not take the keyboard while its window is on another desktop; open the app first",
+                ));
             }
-            let retry = selected
-                && focused.as_ref().is_some_and(|f| {
-                    element_window_id(f.as_ptr()) == Some(window_id) && !focused_matches_target(f, expected)
-                });
-            if (!selected || retry)
-                && let Some(pt) =
-                    read_element_bounds(expected.as_ptr()).and_then(|r| win_bounds.contained_point(r.center()))
-            {
-                let click_res = post_single_focus_click(
-                    pid,
-                    window_id,
-                    win_bounds,
-                    pt,
-                    DeliveryMode::Background,
-                    last_self_input,
-                    selected.then_some(expected),
-                );
-                if resolve_focus_click_result(click_res, || {
-                    focused.as_ref().is_some_and(|f| focused_matches_target(f, expected))
-                })? {
-                    thread::sleep(Duration::from_millis(25));
-                    focused = app_focused_element(pid);
-                }
-            }
+            thread::sleep(Duration::from_millis(15));
         }
-        let focused_el = focused.ok_or_else(|| {
-            ActionEffect::refused(
-                RefusalCode::BackgroundUnavailable,
-                "no AXFocusedUIElement exists in target app for targeted background keyboard delivery",
-            )
-        })?;
-        return verify_focused_element(pid, window_id, &focused_el, Some(expected), DeliveryMode::Background);
     }
-    verify_untargeted_focused_element(pid, window_id, DeliveryMode::Background)
+    let focused = app_focused_element(pid).ok_or_else(|| {
+        ActionEffect::refused(
+            RefusalCode::BackgroundUnavailable,
+            "no AXFocusedUIElement exists in target app for targeted background keyboard delivery",
+        )
+    })?;
+    verify_focused_element(pid, window_id, &focused, Some(expected), DeliveryMode::Background)
 }
 
 /// Verify untargeted (window-level) keyboard focus, retrying up to 2 times after a 25 ms settle
@@ -524,18 +443,8 @@ fn verify_untargeted_focused_element(pid: u32, window_id: u64, mode: DeliveryMod
 /// the keyboard recipient is still the leased PID/window/(optional element) and still non-secure.
 /// Retries once after a brief settle when an app transiently replaces its inline editor AX object
 /// (`StaleElement` or momentary `None` focus) mid-typing (e.g. Tab between spreadsheet cells).
+/// Returns the verified live focused element when there is one, so callers can write to it without asking again.
 pub(super) fn recheck_keyboard_recipient(
-    pid: u32,
-    window_id: u64,
-    background: bool,
-    target_el: Option<&CfRef>,
-) -> Result<(), ActionEffect> {
-    recheck_keyboard_recipient_element(pid, window_id, background, target_el).map(|_| ())
-}
-
-/// Like `recheck_keyboard_recipient`, returning the verified live focused `AXUIElementRef` when
-/// available so callers can attempt verified `AXSelectedText` insertion without a redundant AX IPC.
-pub(super) fn recheck_keyboard_recipient_element(
     pid: u32,
     window_id: u64,
     background: bool,
@@ -791,29 +700,6 @@ fn verify_focused_element(
     check_live_element(focused.as_ptr(), mode).map(|_| ())
 }
 
-/// Returns true only when a focus-click failure is a soft capability refusal that may fall back to
-/// an already-verified virtual focus container (e.g. `AXTable`). Every hard security, fence, or
-/// target-integrity refusal (as well as any interrupted click) must propagate immediately without
-/// checking `focused_matches_target`.
-#[must_use]
-fn focus_click_error_allows_virtual_fallback(eff: &ActionEffect) -> bool {
-    matches!(eff.refusal_code(), Some(RefusalCode::BackgroundUnavailable))
-}
-
-/// Propagate every hard/security/fence error from `post_single_focus_click` immediately without
-/// consulting `focused_matches_virtual`; return `Ok(true)` when the click succeeded and `Ok(false)`
-/// only when a soft fallback refusal is tolerated because `focused_matches_virtual()` holds.
-fn resolve_focus_click_result(
-    click_res: Result<(), ActionEffect>,
-    focused_matches_virtual: impl FnOnce() -> bool,
-) -> Result<bool, ActionEffect> {
-    match click_res {
-        Ok(()) => Ok(true),
-        Err(eff) if focus_click_error_allows_virtual_fallback(&eff) && focused_matches_virtual() => Ok(false),
-        Err(eff) => Err(eff),
-    }
-}
-
 /// Container roles that retain `AXFocusedUIElement` on macOS while managing virtual child selection
 /// internally (e.g. spreadsheet `AXTable` -> child `AXTextField`, AppKit `AXOutline` / `AXList`,
 /// ARIA `AXGrid`). Deliberately excludes `AXWebArea`, `AXWindow`, and `AXApplication` so
@@ -1019,15 +905,8 @@ mod tests {
         assert!(!super::owns_sheet(0, 20, || vec![20]));
     }
 
-    use std::cell::Cell;
-
-    use crate::receipt::{ActionEffect, RefusalCode};
-
     use super::super::capture::SystemBackdropKind;
-    use super::{
-        is_virtual_focus_container_role, resolve_focus_click_result, should_skip_system_backdrop,
-        values_format_equivalent,
-    };
+    use super::{is_virtual_focus_container_role, should_skip_system_backdrop, values_format_equivalent};
 
     #[test]
     fn format_equivalence_matches_reformatted_numbers_times_and_rejects_mismatches() {
@@ -1105,64 +984,5 @@ mod tests {
                 "{role} must not match unrelated descendants as a virtual focus container"
             );
         }
-    }
-
-    #[test]
-    fn hard_focus_click_refusals_are_never_swallowed_even_with_virtual_container() {
-        let hard_codes = [
-            RefusalCode::LeaseRevoked,
-            RefusalCode::PasswordField,
-            RefusalCode::SensitiveField,
-            RefusalCode::SecureInput,
-            RefusalCode::CoveredTarget,
-            RefusalCode::TitleBarClick,
-            RefusalCode::WindowMoved,
-            RefusalCode::AppIdentityChanged,
-            RefusalCode::ScreenLocked,
-            RefusalCode::UserActive,
-            RefusalCode::BlockedApp,
-            RefusalCode::PermissionDenied,
-            RefusalCode::SurfaceIdentityUnproven,
-        ];
-        for code in hard_codes {
-            let checked_virtual = Cell::new(false);
-            let res = resolve_focus_click_result(Err(ActionEffect::refused(code, "hard refusal")), || {
-                checked_virtual.set(true);
-                true
-            });
-            assert_eq!(res.err().and_then(|e| e.refusal_code()), Some(code), "{code:?} must propagate");
-            assert!(
-                !checked_virtual.get(),
-                "hard refusal {code:?} must propagate immediately without checking focused_matches_target"
-            );
-        }
-
-        // An interrupted click (non-refusal Unverifiable) must also never be swallowed.
-        let checked_virtual = Cell::new(false);
-        let res = resolve_focus_click_result(Err(ActionEffect::unverifiable("click interrupted")), || {
-            checked_virtual.set(true);
-            true
-        });
-        assert!(matches!(res, Err(ActionEffect::Unverifiable { .. })));
-        assert!(!checked_virtual.get());
-
-        // Soft capability refusal may fall back only when focused actually matches a virtual container.
-        assert_eq!(
-            resolve_focus_click_result(
-                Err(ActionEffect::refused(RefusalCode::BackgroundUnavailable, "no bg click SPI")),
-                || true,
-            ),
-            Ok(false)
-        );
-        assert_eq!(
-            resolve_focus_click_result(
-                Err(ActionEffect::refused(RefusalCode::BackgroundUnavailable, "no bg click SPI")),
-                || false,
-            )
-            .err()
-            .and_then(|e| e.refusal_code()),
-            Some(RefusalCode::BackgroundUnavailable)
-        );
-        assert_eq!(resolve_focus_click_result(Ok(()), || false), Ok(true));
     }
 }

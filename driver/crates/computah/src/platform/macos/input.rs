@@ -1,7 +1,7 @@
 //! macOS background zero-focus-steal & foreground input dispatch with exact CGEvent fields
 //! (`7=3` background-only, `41=self_pid`, `51/91/92=window_id`, paired `0`/`58` mouse event number),
-//! mutation-scoped focus preservation, live dispatch-time AX geometry fallback, a fenced dispatch
-//! path, and a drop guard that always releases a pressed mouse button.
+//! mutation-scoped focus preservation, a fenced dispatch path, and a drop guard that always releases
+//! a pressed mouse button.
 
 #![allow(unsafe_code, reason = "isolated macOS CoreGraphics/AX input FFI")]
 
@@ -14,36 +14,26 @@ use std::time::{Duration, Instant};
 
 use crate::driver::ActionContext;
 use crate::policy::normalize_key_chord;
-use crate::protocol::{ActionKind, DeliveryMode, ElementSummary, HeldKey, MouseButton, Rect, ScrollDirection};
+use crate::protocol::{ActionKind, DeliveryMode, HeldKey, MouseButton, Rect};
 use crate::receipt::{ActionEffect, ReadbackEvidence, RefusalCode};
 
-use super::ax::{
-    check_live_element, check_live_point_target_hit, copy_ax_bool_or_int, copy_ax_string, read_checked_state,
-    read_element_bounds, rebind_stale_ax_element, set_ax_timeout_secs,
-};
-use super::ax_actions::{
-    action_definitely_unrun, check_element_not_occluded_by_modal, classify_scroll_readback,
-    is_background_popup_trigger_role, is_element_in_modal, perform_foreground_menu_press, perform_select_option,
-    poll_toggle_or_selected_change, read_scroll_metric, try_select_via_parent_selected_children, try_selection_click,
-    try_semantic_click,
-};
-use super::ax_filters::CheckedState;
-use super::cf_helpers::{cf_string, frontmost_application_pid, optional_spis};
+use super::ax::{check_live_point_target_hit, copy_ax_bool_or_int, copy_ax_string};
+use super::ax_actions::{is_element_in_modal, perform_select_option, try_focus_element_background};
+use super::cf_helpers::{frontmost_application_pid, optional_spis};
 use super::fence::{check_fence, check_pointer_on_space};
 use super::ffi::{
-    AXUIElementPerformAction, CGEventCreateCopy, CGEventCreateMouseEvent, CGEventGetIntegerValueField,
-    CGEventPostToPid, CGEventRef, CGEventSetFlags, CGEventSetIntegerValueField, CGEventSetLocation,
-    CGEventSourceCreate, CGPoint, COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef, K_AX_ERROR_SUCCESS,
-    K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAG_MASK_SHIFT, K_CG_EVENT_LEFT_MOUSE_DOWN,
-    K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_EVENT_MOUSE_ENTERED, K_CG_EVENT_MOUSE_MOVED,
-    K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_UP, K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_UP,
-    K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA,
-    K_CG_EVENT_WINDOW_ID, K_CG_MOUSE_BUTTON_CENTER, K_CG_MOUSE_BUTTON_LEFT, K_CG_MOUSE_BUTTON_RIGHT,
-    K_CG_MOUSE_EVENT_BUTTON_NUMBER, K_CG_MOUSE_EVENT_CLICK_STATE, K_CG_MOUSE_EVENT_DELTA_X, K_CG_MOUSE_EVENT_DELTA_Y,
-    K_CG_MOUSE_EVENT_NUMBER, K_CG_MOUSE_EVENT_PAIR_NUMBER, K_CG_MOUSE_EVENT_SUBTYPE,
+    CGEventCreateCopy, CGEventCreateMouseEvent, CGEventGetIntegerValueField, CGEventPostToPid, CGEventRef,
+    CGEventSetFlags, CGEventSetIntegerValueField, CGEventSetLocation, CGEventSourceCreate, CGPoint,
+    COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef, K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAG_MASK_SHIFT,
+    K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_EVENT_MOUSE_ENTERED,
+    K_CG_EVENT_MOUSE_MOVED, K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_UP, K_CG_EVENT_RIGHT_MOUSE_DOWN,
+    K_CG_EVENT_RIGHT_MOUSE_UP, K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID,
+    K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_WINDOW_ID, K_CG_MOUSE_BUTTON_CENTER, K_CG_MOUSE_BUTTON_LEFT,
+    K_CG_MOUSE_BUTTON_RIGHT, K_CG_MOUSE_EVENT_BUTTON_NUMBER, K_CG_MOUSE_EVENT_CLICK_STATE, K_CG_MOUSE_EVENT_DELTA_X,
+    K_CG_MOUSE_EVENT_DELTA_Y, K_CG_MOUSE_EVENT_NUMBER, K_CG_MOUSE_EVENT_PAIR_NUMBER, K_CG_MOUSE_EVENT_SUBTYPE,
     K_CG_MOUSE_EVENT_WINDOW_UNDER_POINTER, K_CG_MOUSE_EVENT_WINDOW_UNDER_POINTER_CAN_HANDLE, K_CG_MOUSE_SUBTYPE_TOUCH,
 };
-use super::focus::{BackgroundFocusScope, MakeKeyState, restore_user_z_order_if_jumped};
+use super::focus::{BackgroundFocusScope, MakeKeyState};
 use super::keyboard::{post_key_chord, post_unicode_text};
 use super::objc_rt::{AutoreleasePool, ensure_appkit_loaded, objc_class, objc_msgSend, objc_sel};
 use super::pointer::{perform_drag, post_scroll_event};
@@ -88,11 +78,10 @@ const HOT_CORNER_MARGIN_PT: f64 = 5.0;
 
 /// Pull a foreground pointer target 5 pt away from a display's exact corners so macOS Hot Corners
 /// (Quick Note, Mission Control, Lock Screen, Display Sleep) are never triggered accidentally.
-/// Points along non-corner edges and explicit menu targets stay untouched, and the adjusted point
-/// is only used when it remains inside `win_bounds`.
+/// Points along non-corner edges stay untouched, and the adjusted point is only used when it remains inside `win_bounds`.
 #[must_use]
-fn inset_from_display_hot_corner(pt: (f64, f64), display: Rect, win_bounds: Rect, is_menu_target: bool) -> (f64, f64) {
-    if is_menu_target || display.width <= HOT_CORNER_MARGIN_PT * 2.0 || display.height <= HOT_CORNER_MARGIN_PT * 2.0 {
+fn inset_from_display_hot_corner(pt: (f64, f64), display: Rect, win_bounds: Rect) -> (f64, f64) {
+    if display.width <= HOT_CORNER_MARGIN_PT * 2.0 || display.height <= HOT_CORNER_MARGIN_PT * 2.0 {
         return pt;
     }
     let min_x = display.x + HOT_CORNER_MARGIN_PT;
@@ -104,21 +93,14 @@ fn inset_from_display_hot_corner(pt: (f64, f64), display: Rect, win_bounds: Rect
     if (cx - pt.0).abs() > 0.0 && (cy - pt.1).abs() > 0.0 && win_bounds.contains(cx, cy) { (cx, cy) } else { pt }
 }
 
-fn avoid_display_hot_corner(pt: (f64, f64), win_bounds: Rect, mode: DeliveryMode, is_menu_target: bool) -> (f64, f64) {
-    if mode != DeliveryMode::Foreground || is_menu_target {
+fn avoid_display_hot_corner(pt: (f64, f64), win_bounds: Rect, mode: DeliveryMode) -> (f64, f64) {
+    if mode != DeliveryMode::Foreground {
         return pt;
     }
     match super::capture::display_bounds_for_point(pt) {
-        Some(display) => inset_from_display_hot_corner(pt, display, win_bounds, is_menu_target),
+        Some(display) => inset_from_display_hot_corner(pt, display, win_bounds),
         None => pt,
     }
-}
-
-fn is_corner_menu_target(ctx: &ActionContext<'_>) -> bool {
-    ctx.snapshot.root_kind == crate::protocol::RootKind::Menu
-        || ctx
-            .resolved_element
-            .is_some_and(|s| crate::policy::is_menu_role(&s.role) || matches!(s.role.as_str(), "AXMenu" | "AXMenuBar"))
 }
 
 /// Hidden-window test & timing hook: builds the real foreground click `CGEvent` sequence
@@ -237,20 +219,6 @@ pub fn inspect_mouse_event_fields_for_test(
     })
 }
 
-/// Resolve a point from snapshot coordinates, falling back to live `AXPosition`+`AXSize` on the
-/// retained `AXUIElementRef` when fast `whole == false` observe omitted element geometry. Both the
-/// snapshot point and the live fallback pass the same finite, in-window `contained_point` check.
-fn resolve_point_or_live_bounds(
-    resolved_point: Option<(f64, f64)>,
-    ax_element: Option<&CfRef>,
-    win_bounds: Rect,
-) -> Option<(f64, f64)> {
-    resolved_point.and_then(|pt| win_bounds.contained_point(pt)).or_else(|| {
-        let live = ax_element.and_then(|el| read_element_bounds(el.as_ptr()))?.center();
-        win_bounds.contained_point(live)
-    })
-}
-
 /// Enter the background focus guard when delivering in background mode.
 pub(super) fn background_scope(
     mode: DeliveryMode,
@@ -265,96 +233,9 @@ pub(super) fn background_scope(
     }
 }
 
-fn dispatch_ax_scroll_pages(amount: f64, mut perform: impl FnMut() -> i32) -> Result<bool, ActionEffect> {
-    let pages = amount.round().clamp(1.0, 20.0) as u32;
-    for delivered in 0..pages {
-        if let Err(eff) = check_fence() {
-            return if delivered == 0 {
-                Err(eff)
-            } else {
-                Err(ActionEffect::partial(delivered, "scroll interrupted after page delivery"))
-            };
-        }
-        let rc = perform();
-        if rc == K_AX_ERROR_SUCCESS {
-            continue;
-        }
-        if !action_definitely_unrun(rc) {
-            return Err(ActionEffect::unverifiable(format!(
-                "AX scroll returned AXError {rc} after {delivered} accepted page requests; observe before retrying"
-            )));
-        }
-        if delivered == 0 {
-            return Ok(false);
-        }
-        return Err(ActionEffect::partial(delivered, "remaining AX scroll pages were not sent"));
-    }
-    Ok(true)
-}
-
-/// Verify `el` is still live and policy-clean; if it was invalidated (`StaleElement` / `-25202`)
-/// by a dynamic DOM/Electron/GTK/AppKit re-render, safely rebind (with one brief 35 ms settle
-/// retry when an in-flight Electron/Chromium DOM frame hasn't finished swapping yet).
-fn resolve_live_or_rebind(
-    pid: u32,
-    window_id: u64,
-    win_bounds: Rect,
-    el: &CfRef,
-    explicit_pt: Option<(f64, f64)>,
-    summary: Option<&ElementSummary>,
-    mode: DeliveryMode,
-) -> Result<(CfRef, String), ActionEffect> {
-    set_ax_timeout_secs(el.as_ptr(), 0.25);
-    match check_live_element(el.as_ptr(), mode) {
-        Ok(role) => Ok((el.clone(), role)),
-        Err(eff) if eff.refusal_code() == Some(RefusalCode::StaleElement) => {
-            match try_mid_dispatch_rebind(pid, window_id, win_bounds, explicit_pt, None, summary, mode)? {
-                Some((fresh, role)) => Ok((fresh, role)),
-                None => Err(eff),
-            }
-        }
-        Err(eff) => Err(eff),
-    }
-}
-
-/// Attempt a safe rebind when an already-verified handle went stale (`StaleElement` / `-25202`)
-/// mid-dispatch (between pre-check and the AX call), retrying once after a brief 35 ms settle for
-/// dynamic Chromium/Electron re-renders.
-fn try_mid_dispatch_rebind(
-    pid: u32,
-    window_id: u64,
-    win_bounds: Rect,
-    explicit_pt: Option<(f64, f64)>,
-    live_bounds: Option<Rect>,
-    summary: Option<&ElementSummary>,
-    mode: DeliveryMode,
-) -> Result<Option<(CfRef, String)>, ActionEffect> {
-    let Some(summary) = summary else {
-        return Ok(None);
-    };
-    let expected_bounds = summary.bounds.or(live_bounds);
-    let pt = explicit_pt.or_else(|| expected_bounds.and_then(|r| win_bounds.contained_point(r.center())));
-    for attempt in 0..2 {
-        if attempt > 0 {
-            check_fence()?;
-            thread::sleep(Duration::from_millis(35));
-            check_fence()?;
-        }
-        let rebound =
-            rebind_stale_ax_element(pid, window_id, pt, expected_bounds, &summary.role, &summary.label, mode)?;
-        if let Some((ref fresh, _)) = rebound {
-            set_ax_timeout_secs(fresh.as_ptr(), 0.25);
-            return Ok(rebound);
-        }
-    }
-    Ok(None)
-}
-
-/// Dispatch an action using background semantic AX / `CGEventPostToPid` or explicit foreground HID.
+/// Dispatch an action aimed at points, or keys for the window, by `CGEventPostToPid` or explicit foreground HID.
 pub(super) fn dispatch_action(
     ctx: &ActionContext<'_>,
-    primary: Option<&super::ax::RetainedElement>,
-    secondary: Option<&super::ax::RetainedElement>,
     last_self_input: &Mutex<Option<Instant>>,
     make_key: &MakeKeyState,
 ) -> ActionEffect {
@@ -366,79 +247,14 @@ pub(super) fn dispatch_action(
     let window_id = ctx.snapshot.window_id;
     let win_bounds = ctx.snapshot.window_bounds;
 
-    // Reset any tiny leftover timeout from the observe walk (as low as 1 ms) to a clean 0.25 s read
-    // timeout before dispatch-time live security checks, and capture the verified live primary role.
-    // If a dynamic web/Electron/GTK/AppKit UI invalidated either handle (`StaleElement` / `-25202`),
-    // safely rebind once (verifying PID, window, security policy, role, label, bounds) before failing closed.
-    let resolve = |item: &super::ax::RetainedElement, point, summary| {
-        let (live, role) = resolve_live_or_rebind(pid, window_id, win_bounds, &item.handle, point, summary, mode)?;
-        if let Some(expected) = item.table_stamp {
-            let table = match role.as_str() {
-                "AXTextField" => super::ax_filters::copy_ax_ui_element(live.as_ptr(), "AXParent").filter(|parent| {
-                    matches!(copy_ax_string(parent.as_ptr(), "AXRole").as_deref(), Some("AXTable" | "AXGrid"))
-                }),
-                "AXTable" | "AXGrid" => Some(live.clone()),
-                _ => None,
-            };
-            let title = table.and_then(|parent| copy_ax_string(parent.as_ptr(), "AXTitle"));
-            if title.as_deref().map(super::ax::text_stamp) != Some(expected) {
-                return Err(ActionEffect::refused(
-                    RefusalCode::StaleElement,
-                    "The table changed. Read the current sheet before editing.",
-                ));
-            }
-        }
-        Ok((live, role))
-    };
-    let primary_owned = match primary.map(|item| resolve(item, ctx.resolved_point, ctx.resolved_element)).transpose() {
-        Ok(target) => target,
-        Err(effect) => return effect,
-    };
-    let secondary_owned =
-        match secondary.map(|item| resolve(item, ctx.secondary_point, ctx.secondary_element)).transpose() {
-            Ok(target) => target,
-            Err(effect) => return effect,
-        };
-    let ax_element = primary_owned.as_ref().map(|(handle, _)| handle);
-    let live_primary_role = primary_owned.as_ref().map(|(_, role)| role.as_str());
-    let secondary_ax_element = secondary_owned.as_ref().map(|(handle, _)| handle);
-
-    // Protect ALL element-targeted mutations (not only AXButton) from silently acting behind an
-    // attached modal sheet, covering same-app panel, or in-window modal dialog/overlay.
-    let mut live_primary_bounds = None;
-    if matches!(ctx.kind, ActionKind::TypeText { .. } | ActionKind::PressKey { .. } | ActionKind::Click { .. })
-        && let (Some(el), Some(summary)) = (ax_element, ctx.resolved_element)
-    {
-        let role_str = live_primary_role.unwrap_or(summary.role.as_str());
-        match check_element_not_occluded_by_modal(el, summary.element_id, role_str, ctx) {
-            Ok(bounds) => live_primary_bounds = bounds,
-            Err(eff) => return eff,
-        }
-    }
-
-    let rebind_primary_once = || {
-        if primary.is_some_and(|item| item.table_stamp.is_some()) {
-            return Ok(None);
-        }
-        try_mid_dispatch_rebind(
-            pid,
-            window_id,
-            win_bounds,
-            ctx.resolved_point,
-            live_primary_bounds,
-            ctx.resolved_element,
-            mode,
-        )
-    };
-
-    let point = |p, el| resolve_point_or_live_bounds(p, el, win_bounds);
+    let inside = |pt: Option<(f64, f64)>| pt.and_then(|pt| win_bounds.contained_point(pt));
 
     match ctx.kind {
         ActionKind::ChooseOption { value, .. } => {
             let Some(pt) = ctx.resolved_point else {
                 return ActionEffect::refused(RefusalCode::InvalidAction, "choosing an option needs a point");
             };
-            let hit = match super::ax_security::check_live_point_target_hit(pid, window_id, pt, mode) {
+            let hit = match check_live_point_target_hit(pid, window_id, pt, mode) {
                 Ok(hit) => hit,
                 Err(eff) => return eff,
             };
@@ -456,164 +272,29 @@ pub(super) fn dispatch_action(
             )
         }
         ActionKind::Click { button, click_count, held, .. } => {
-            if mode == DeliveryMode::Background
-                && let Some(summary) = ctx.resolved_element
-                && is_background_popup_trigger_role(&summary.role)
-            {
-                return ActionEffect::refused(
-                    RefusalCode::BackgroundUnavailable,
-                    format!(
-                        "clicking {} [{}] in background mode opens a modal menu that steals user focus; \
-                         use select(ref, value) to choose an option or call foreground() first",
-                        summary.role, summary.element_id
-                    ),
-                );
-            }
-            let mut active_el = ax_element.cloned();
-            if *button == MouseButton::Left
-                && *click_count == 1
-                && held.is_none()
-                && let (Some(el), Some(summary)) = (active_el.as_ref(), ctx.resolved_element)
-            {
-                if mode == DeliveryMode::Background {
-                    let role_str = live_primary_role.unwrap_or(summary.role.as_str());
-                    let user_pid = frontmost_application_pid().filter(|&u| u != pid && u != std::process::id());
-                    let clicked_in_modal = role_str == "AXButton"
-                        && (is_element_in_modal(el.as_ptr())
-                            || super::capture::find_nonnegative_layer_window_by_id(pid, window_id)
-                                .ok()
-                                .flatten()
-                                .is_some_and(|w| w.layer > 0));
-                    let _menu_scope = if role_str == "AXMenuBarItem" {
-                        match background_scope(mode, pid, window_id, false) {
-                            Ok(scope) => scope,
-                            Err(eff) => return eff,
-                        }
-                    } else {
-                        None
-                    };
-                    let mut semantic_res = try_semantic_click(el.as_ptr(), summary.element_id, role_str);
-                    if semantic_res.as_ref().and_then(ActionEffect::refusal_code) == Some(RefusalCode::StaleElement) {
-                        match rebind_primary_once() {
-                            Ok(Some((fresh, fresh_role))) => {
-                                active_el = Some(fresh);
-                                if let Some(ref fresh_el) = active_el {
-                                    semantic_res =
-                                        try_semantic_click(fresh_el.as_ptr(), summary.element_id, &fresh_role);
-                                }
-                            }
-                            Ok(None) => {}
-                            Err(sec_eff) => return sec_eff,
-                        }
-                    }
-                    if let Some(effect) = semantic_res {
-                        if let Some(u_pid) = user_pid {
-                            restore_user_z_order_if_jumped(u_pid, pid, window_id);
-                            if clicked_in_modal && check_fence().is_ok() {
-                                // Dismissing an AppKit NSAlert sheet can order its parent window
-                                // forward on the next run-loop turn; re-check Z-order once.
-                                thread::sleep(Duration::from_millis(25));
-                                restore_user_z_order_if_jumped(u_pid, pid, window_id);
-                            }
-                        }
-                        // Some non-Cocoa toolkits (e.g. custom tab bars exposed as AXRadioButton
-                        // or custom checkboxes) ignore AXPress or return an AXError without changing state.
-                        // When live readback proves neither AXValue nor AXSelected changed, fall back to a
-                        // pointer click cleanly.
-                        let toggle_or_tab_noop = matches!(effect, ActionEffect::SuspectedNoop { .. })
-                            && (summary.role.contains("Radio")
-                                || summary.role.contains("CheckBox")
-                                || matches!(summary.role.as_str(), "AXTab" | "AXTabButton"))
-                            && point(ctx.resolved_point, active_el.as_ref()).is_some();
-                        if !toggle_or_tab_noop {
-                            return effect;
-                        }
-                    } else if let Some(ref cur_el) = active_el
-                        && primary.is_none_or(|item| item.table_stamp.is_none())
-                    {
-                        // For non-pressable grid/list items (e.g. virtual spreadsheet cells inside
-                        // an AXTable), prefer standard `AXSelectedChildren = [el]` on the direct
-                        // container when settable so background selection works even in toolkits
-                        // whose pointer handlers read global cursor position.
-                        if let Some(effect) = try_selection_click(
-                            cur_el.as_ptr(),
-                            summary.element_id,
-                            &["AXTable", "AXOutline", "AXList"],
-                            1,
-                        ) {
-                            return effect;
-                        }
-                    }
-                }
-                if mode == DeliveryMode::Foreground
-                    && crate::policy::is_menu_role(&summary.role)
-                    && let Some(ref cur_el) = active_el
-                {
-                    let Some(live_role) = live_primary_role else {
-                        return ActionEffect::refused(
-                            RefusalCode::StaleElement,
-                            format!("menu element [{}] live role could not be confirmed", summary.element_id),
-                        );
-                    };
-                    if !crate::policy::is_menu_role(live_role) {
-                        return ActionEffect::refused(
-                            RefusalCode::StaleElement,
-                            format!(
-                                "element [{}] changed from {} to {live_role}; refusing foreground menu click",
-                                summary.element_id, summary.role
-                            ),
-                        );
-                    }
-                    if frontmost_application_pid() == Some(pid) {
-                        let mut effect = perform_foreground_menu_press(cur_el.as_ptr(), summary.element_id, live_role);
-                        if effect.as_ref().and_then(ActionEffect::refusal_code) == Some(RefusalCode::StaleElement) {
-                            match rebind_primary_once() {
-                                Ok(Some((fresh, fresh_role))) if crate::policy::is_menu_role(&fresh_role) => {
-                                    effect =
-                                        perform_foreground_menu_press(fresh.as_ptr(), summary.element_id, &fresh_role);
-                                }
-                                Ok(_) => {}
-                                Err(sec_eff) => return sec_eff,
-                            }
-                        }
-                        if let Some(effect) = effect {
-                            return effect;
-                        }
-                    }
-                }
-            }
-            let Some(pt) = point(ctx.resolved_point, active_el.as_ref()) else {
+            let Some(pt) = inside(ctx.resolved_point) else {
                 return ActionEffect::refused(
                     RefusalCode::InvalidCoordinate,
-                    "target element has no in-window screen bounds for pointer click",
+                    "the click has no point inside the window",
                 );
             };
-            let pt = avoid_display_hot_corner(pt, win_bounds, mode, is_corner_menu_target(ctx));
+            let pt = avoid_display_hot_corner(pt, win_bounds, mode);
             let flags = match held {
                 Some(HeldKey::Cmd) => K_CG_EVENT_FLAG_MASK_COMMAND,
                 Some(HeldKey::Shift) => K_CG_EVENT_FLAG_MASK_SHIFT,
                 None => 0,
             };
             let target = MouseTarget { pid, window_id, win_bounds, mode, flags };
-            perform_pointer_click(
-                &target,
-                pt,
-                *button,
-                *click_count,
-                last_self_input,
-                make_key,
-                active_el.as_ref().zip(ctx.resolved_element),
-            )
+            perform_pointer_click(&target, pt, *button, *click_count, last_self_input, make_key)
         }
         ActionKind::Hover { .. } => {
-            let Some(pt) = point(ctx.resolved_point, ax_element) else {
+            let Some(pt) = inside(ctx.resolved_point) else {
                 return ActionEffect::refused(
                     RefusalCode::InvalidCoordinate,
                     "hover target has no resolvable in-window coordinates",
                 );
             };
-            let is_menu = is_corner_menu_target(ctx);
-            let pt = avoid_display_hot_corner(pt, win_bounds, mode, is_menu);
+            let pt = avoid_display_hot_corner(pt, win_bounds, mode);
             let _scope = match background_scope(mode, pid, window_id, false) {
                 Ok(scope) => scope,
                 Err(eff) => return eff,
@@ -621,8 +302,8 @@ pub(super) fn dispatch_action(
             let target = MouseTarget { pid, window_id, win_bounds, mode, flags: 0 };
             if mode == DeliveryMode::Foreground {
                 // Short in-window approach triggers NSTrackingArea.mouseEntered and NSToolTipManager dwell.
-                let approach = foreground_hover_approach(win_bounds, pt)
-                    .map(|p| avoid_display_hot_corner(p, win_bounds, mode, is_menu));
+                let approach =
+                    foreground_hover_approach(win_bounds, pt).map(|p| avoid_display_hot_corner(p, win_bounds, mode));
                 let mut prev = approach[0];
                 for (idx, step_pt) in approach.into_iter().enumerate() {
                     let delta = if idx == 0 {
@@ -662,136 +343,36 @@ pub(super) fn dispatch_action(
             ActionEffect::unverifiable("hover event dispatched; cursor hover has no AX readback")
         }
         ActionKind::Scroll { direction, amount, .. } => {
-            if mode == DeliveryMode::Background
-                && let (Some(el), Some(summary)) = (ax_element, ctx.resolved_element)
-                && (summary.flags.iter().any(|flag| flag == "scrollable")
-                    || matches!(summary.role.as_str(), "AXTable" | "AXOutline" | "AXList" | "AXScrollBar"))
-            {
-                let ax_action = match direction {
-                    ScrollDirection::Up => "AXScrollUpByPage",
-                    ScrollDirection::Down => "AXScrollDownByPage",
-                    ScrollDirection::Left => "AXScrollLeftByPage",
-                    ScrollDirection::Right => "AXScrollRightByPage",
-                };
-                if let Some(cf_act) = cf_string(ax_action) {
-                    let before_scroll = read_scroll_metric(el.as_ptr(), *direction);
-                    match dispatch_ax_scroll_pages(*amount, || {
-                        // SAFETY: el and cf_act are live CF objects.
-                        unsafe { AXUIElementPerformAction(el.as_ptr(), cf_act.as_ptr()) }
-                    }) {
-                        Ok(true) => {
-                            thread::sleep(Duration::from_millis(20));
-                            let after_scroll = read_scroll_metric(el.as_ptr(), *direction);
-                            return classify_scroll_readback(summary.element_id, before_scroll, after_scroll);
-                        }
-                        Ok(false) => {}
-                        Err(eff) => return eff,
-                    }
-                }
-            }
-            let pt = if ctx.resolved_element.is_some() || ctx.resolved_point.is_some() {
-                let Some(pt) = point(ctx.resolved_point, ax_element) else {
-                    return ActionEffect::refused(
-                        RefusalCode::InvalidCoordinate,
-                        "scroll target has no resolvable in-window screen bounds",
-                    );
-                };
-                pt
-            } else {
-                let Some(center) = win_bounds.contained_point(win_bounds.center()) else {
-                    return ActionEffect::refused(
-                        RefusalCode::InvalidCoordinate,
-                        "window bounds are degenerate; cannot compute scroll target point",
-                    );
-                };
-                center
+            let Some(pt) = inside(ctx.resolved_point) else {
+                return ActionEffect::refused(
+                    RefusalCode::InvalidCoordinate,
+                    "scroll target has no resolvable in-window screen bounds",
+                );
             };
-            let pt = avoid_display_hot_corner(pt, win_bounds, mode, false);
+            let pt = avoid_display_hot_corner(pt, win_bounds, mode);
             let target = MouseTarget { pid, window_id, win_bounds, mode, flags: 0 };
-            post_scroll_event(&target, pt, *direction, *amount, last_self_input, ax_element.zip(ctx.resolved_element))
+            post_scroll_event(&target, pt, *direction, *amount, last_self_input)
         }
         // Always the verified keyboard path: never a read-modify-write of `AXValue`.
-        ActionKind::TypeText { text, soft_line_breaks, .. } => {
-            if let Some(el) = ax_element
-                && super::verify::element_inside_virtual_table(el)
-                && copy_ax_bool_or_int(el.as_ptr(), "AXSelected") == Some(false)
-                && let Err(effect) =
-                    try_select_via_parent_selected_children(el.as_ptr(), Some(&["AXTable", "AXOutline", "AXGrid"]), 1)
-            {
-                return effect;
-            }
-            let eff = post_unicode_text(
-                pid,
-                window_id,
-                win_bounds,
-                text,
-                *soft_line_breaks,
-                mode,
-                last_self_input,
-                make_key,
-                ax_element.zip(ctx.resolved_element),
-            );
-            if eff.refusal_code() == Some(RefusalCode::StaleElement) && ax_element.is_some() {
-                match rebind_primary_once() {
-                    Ok(Some((fresh, _))) => {
-                        return post_unicode_text(
-                            pid,
-                            window_id,
-                            win_bounds,
-                            text,
-                            *soft_line_breaks,
-                            mode,
-                            last_self_input,
-                            make_key,
-                            Some(&fresh).zip(ctx.resolved_element),
-                        );
-                    }
-                    Ok(None) => {}
-                    Err(sec_eff) => return sec_eff,
-                }
-            }
-            eff
-        }
+        ActionKind::TypeText { text, soft_line_breaks, .. } => post_unicode_text(
+            pid,
+            window_id,
+            win_bounds,
+            text,
+            *soft_line_breaks,
+            mode,
+            last_self_input,
+            make_key,
+            None,
+        ),
         ActionKind::PressKey { chord, key_code, .. } => {
             let Ok(normalized) = normalize_key_chord(chord) else {
                 return ActionEffect::refused(RefusalCode::BlockedKeyChord, format!("invalid key chord \"{chord}\""));
             };
-            let eff = post_key_chord(
-                pid,
-                window_id,
-                win_bounds,
-                &normalized,
-                *key_code,
-                mode,
-                last_self_input,
-                make_key,
-                ax_element,
-            );
-            if eff.refusal_code() == Some(RefusalCode::StaleElement) && ax_element.is_some() {
-                match rebind_primary_once() {
-                    Ok(Some((fresh, _))) => {
-                        return post_key_chord(
-                            pid,
-                            window_id,
-                            win_bounds,
-                            &normalized,
-                            *key_code,
-                            mode,
-                            last_self_input,
-                            make_key,
-                            Some(&fresh),
-                        );
-                    }
-                    Ok(None) => {}
-                    Err(sec_eff) => return sec_eff,
-                }
-            }
-            eff
+            post_key_chord(pid, window_id, win_bounds, &normalized, *key_code, mode, last_self_input, make_key)
         }
         ActionKind::Drag { .. } => {
-            let (Some(from), Some(to)) =
-                (point(ctx.resolved_point, ax_element), point(ctx.secondary_point, secondary_ax_element))
-            else {
+            let (Some(from), Some(to)) = (inside(ctx.resolved_point), inside(ctx.secondary_point)) else {
                 return ActionEffect::refused(
                     RefusalCode::InvalidCoordinate,
                     "drag requires valid in-window start and end coordinates",
@@ -805,11 +386,10 @@ pub(super) fn dispatch_action(
             } else {
                 None
             };
-            let from = avoid_display_hot_corner(from, win_bounds, mode, false);
-            let to = avoid_display_hot_corner(to, win_bounds, mode, false);
+            let from = avoid_display_hot_corner(from, win_bounds, mode);
+            let to = avoid_display_hot_corner(to, win_bounds, mode);
             let _z_guard = _scope.as_ref().and_then(BackgroundFocusScope::start_popup_z_order_guard);
-            let via: Vec<_> =
-                ctx.via.iter().map(|&stop| avoid_display_hot_corner(stop, win_bounds, mode, false)).collect();
+            let via: Vec<_> = ctx.via.iter().map(|&stop| avoid_display_hot_corner(stop, win_bounds, mode)).collect();
             perform_drag(
                 &MouseTarget { pid, window_id, win_bounds, mode, flags: 0 },
                 from,
@@ -817,7 +397,6 @@ pub(super) fn dispatch_action(
                 to,
                 last_self_input,
                 make_key,
-                ax_element.zip(ctx.resolved_element),
             )
         }
     }
@@ -989,33 +568,6 @@ pub(super) fn post_single_background_click(
     click_sequence(&target, pt, button, click_count, last_self_input)
 }
 
-/// Click a verified non-secure target element once to move toolkit focus/cell selection when
-/// `AXFocused = true` alone did not move `AXFocusedUIElement` onto the element.
-pub(super) fn post_single_focus_click(
-    pid: u32,
-    window_id: u64,
-    win_bounds: Rect,
-    pt: (f64, f64),
-    mode: DeliveryMode,
-    last_self_input: &Mutex<Option<Instant>>,
-    selected: Option<&CfRef>,
-) -> Result<(), ActionEffect> {
-    let hit = check_live_point_target_hit(pid, window_id, pt, mode)?;
-    if let Some(expected) = selected
-        && (super::ax::ax_focused_window_id(pid) != Some(window_id)
-            || !hit.is_some_and(|(el, _)| super::verify::element_matches_or_descends_from(&el, expected)))
-    {
-        return Err(ActionEffect::refused(
-            RefusalCode::CoveredTarget,
-            "Selected element is no longer the focus-click target",
-        ));
-    }
-    let target = MouseTarget { pid, window_id, win_bounds, mode, flags: 0 };
-    target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, None, last_self_input)?;
-    thread::sleep(Duration::from_millis(12));
-    click_sequence(&target, pt, MouseButton::Left, 1, last_self_input)
-}
-
 fn mouse_button_codes(button: MouseButton) -> (u32, u32, u32) {
     match button {
         MouseButton::Left => (K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_MOUSE_BUTTON_LEFT),
@@ -1053,7 +605,6 @@ fn click_sequence(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn perform_pointer_click(
     target: &MouseTarget,
     pt: (f64, f64),
@@ -1061,7 +612,6 @@ fn perform_pointer_click(
     click_count: u8,
     last_self_input: &Mutex<Option<Instant>>,
     make_key: &MakeKeyState,
-    readback_target: Option<(&CfRef, &ElementSummary)>,
 ) -> ActionEffect {
     if let Err(eff) = check_pointer_on_space() {
         return eff;
@@ -1074,7 +624,6 @@ fn perform_pointer_click(
     // Ask for a checked foreground dispatch before posting anything, never
     // replay a click just because its screenshot looked unchanged.
     if target.mode == DeliveryMode::Background
-        && readback_target.is_none()
         && crate::policy::attended()
         && (verified_hit.as_ref().is_some_and(|(hit, role)| {
             matches!(role.as_str(), "AXButton" | "AXPopUpButton" | "AXCheckBox" | "AXRadioButton" | "AXMenuButton")
@@ -1083,39 +632,15 @@ fn perform_pointer_click(
     {
         return ActionEffect::refused(RefusalCode::BackgroundUnavailable, "modal control needs a foreground click");
     }
-    let hit_text_before_focused = if readback_target.is_none()
-        && target.mode == DeliveryMode::Background
-        && button == MouseButton::Left
-        && click_count == 1
-    {
-        verified_hit
-            .as_ref()
-            .filter(|(_, role)| crate::policy::is_text_input_role(role))
-            .map(|(el, _)| copy_ax_bool_or_int(el.as_ptr(), "AXFocused").unwrap_or(false))
-    } else {
-        None
-    };
-    let before_checked = readback_target.and_then(|(el, summary)| {
-        if summary.role.contains("CheckBox") || summary.role.contains("Radio") {
-            match read_checked_state(el.as_ptr()) {
-                Some(CheckedState::Checked) => Some(true),
-                Some(CheckedState::Unchecked) => Some(false),
-                Some(CheckedState::Mixed) | None => None,
-            }
+    let hit_text_before_focused =
+        if target.mode == DeliveryMode::Background && button == MouseButton::Left && click_count == 1 {
+            verified_hit
+                .as_ref()
+                .filter(|(_, role)| crate::policy::is_text_input_role(role))
+                .map(|(el, _)| copy_ax_bool_or_int(el.as_ptr(), "AXFocused").unwrap_or(false))
         } else {
             None
-        }
-    });
-    let before_selected = readback_target.and_then(|(el, summary)| {
-        if summary.role.contains("Radio") || matches!(summary.role.as_str(), "AXTab" | "AXTabButton") {
-            copy_ax_bool_or_int(el.as_ptr(), "AXSelected")
-        } else {
-            None
-        }
-    });
-    let before_val = readback_target.and_then(|(el, _)| copy_ax_string(el.as_ptr(), "AXValue"));
-    let before_focused =
-        readback_target.and_then(|(el, _)| copy_ax_bool_or_int(el.as_ptr(), "AXFocused")).unwrap_or(false);
+        };
     let _scope = match background_scope(target.mode, target.pid, target.window_id, true) {
         Ok(scope) => scope,
         Err(eff) => return eff,
@@ -1156,101 +681,9 @@ fn perform_pointer_click(
         return eff;
     }
 
-    if let Some((el, summary)) = readback_target {
-        if before_checked.is_some() || before_selected == Some(false) {
-            let (mut after_checked, mut after_selected) =
-                poll_toggle_or_selected_change(el.as_ptr(), before_checked, before_selected);
-            // Non-Cocoa toolkits whose content views return `acceptsFirstMouse: NO` can consume
-            // the first background click to activate the view without switching selection. When
-            // live readback proves `AXSelected` stayed `false`, send one follow-up click inside
-            // the same active focus scope and re-poll.
-            if target.mode == DeliveryMode::Background
-                && before_selected == Some(false)
-                && after_selected == Some(false)
-                && button == MouseButton::Left
-                && click_count == 1
-                && check_fence().is_ok()
-            {
-                thread::sleep(Duration::from_millis(30));
-                if check_fence().is_ok() && click_sequence(target, pt, button, 1, last_self_input).is_ok() {
-                    (after_checked, after_selected) =
-                        poll_toggle_or_selected_change(el.as_ptr(), before_checked, before_selected);
-                }
-            }
-            if before_selected == Some(false) && after_selected == Some(true) {
-                return ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
-                    element_id: summary.element_id,
-                    observed_value: "selected".to_string(),
-                    expected_value: Some("selected".to_string()),
-                });
-            }
-            if let Some(prev_ck) = before_checked {
-                match after_checked {
-                    Some(CheckedState::Checked) if !prev_ck => {
-                        return ActionEffect::confirmed(ReadbackEvidence::CheckedFlipped {
-                            element_id: summary.element_id,
-                            before: prev_ck,
-                            after: true,
-                        });
-                    }
-                    Some(CheckedState::Unchecked) if prev_ck => {
-                        return ActionEffect::confirmed(ReadbackEvidence::CheckedFlipped {
-                            element_id: summary.element_id,
-                            before: prev_ck,
-                            after: false,
-                        });
-                    }
-                    _ => {}
-                }
-            }
-            if before_selected == Some(true) && after_selected == Some(true) {
-                return ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
-                    element_id: summary.element_id,
-                    observed_value: "selected".to_string(),
-                    expected_value: Some("selected".to_string()),
-                });
-            }
-            if after_selected == Some(false) || after_checked.is_some() {
-                return ActionEffect::suspected_noop(
-                    "pointer click delivered but checkbox/radio/tab state did not change on read-back",
-                );
-            }
-        }
-        let after_val = copy_ax_string(el.as_ptr(), "AXValue");
-        if after_val != before_val
-            && let Some(observed) = after_val
-        {
-            return ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
-                element_id: summary.element_id,
-                observed_value: observed,
-                expected_value: None,
-            });
-        }
-        let after_focused = copy_ax_bool_or_int(el.as_ptr(), "AXFocused").unwrap_or(false);
-        if !before_focused && after_focused {
-            return ActionEffect::confirmed(ReadbackEvidence::FocusChanged {
-                element_id: Some(summary.element_id),
-                observed_role: Some(summary.role.clone()),
-                observed_label: Some(summary.label.clone()),
-            });
-        }
-        if !before_focused && !after_focused && crate::policy::is_text_input_role(&summary.role) {
-            if super::ax_actions::try_focus_element_background(el.as_ptr()) {
-                return ActionEffect::confirmed(ReadbackEvidence::FocusChanged {
-                    element_id: Some(summary.element_id),
-                    observed_role: Some(summary.role.clone()),
-                    observed_label: Some(summary.label.clone()),
-                });
-            }
-            if target.mode == DeliveryMode::Background {
-                return ActionEffect::suspected_noop(
-                    "pointer click did not focus text input; use type(ref, text) directly or call foreground()",
-                );
-            }
-        }
-    } else if let (Some(false), Some((hit_el, hit_role))) = (hit_text_before_focused, verified_hit.as_ref()) {
+    if let (Some(false), Some((hit_el, hit_role))) = (hit_text_before_focused, verified_hit.as_ref()) {
         let after_focused = copy_ax_bool_or_int(hit_el.as_ptr(), "AXFocused").unwrap_or(false);
-        if after_focused || super::ax_actions::try_focus_element_background(hit_el.as_ptr()) {
+        if after_focused || try_focus_element_background(hit_el.as_ptr()) {
             return ActionEffect::confirmed(ReadbackEvidence::FocusChanged {
                 element_id: None,
                 observed_role: Some(hit_role.clone()),
@@ -1259,7 +692,6 @@ fn perform_pointer_click(
         }
     }
     if target.mode == DeliveryMode::Background
-        && readback_target.is_none()
         && verified_hit.is_none_or(|(_, role)| matches!(role.as_str(), "AXWindow" | "AXApplication"))
     {
         return ActionEffect::unverifiable(
@@ -1555,35 +987,6 @@ mod tests {
     use crate::protocol::{DeliveryMode, Rect};
     use crate::receipt::{ActionEffect, RefusalCode};
 
-    #[test]
-    fn ax_scroll_only_allows_a_fallback_if_no_page_could_have_run() {
-        use super::super::ffi::{K_AX_ERROR_ACTION_UNSUPPORTED, K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_SUCCESS};
-        use super::dispatch_ax_scroll_pages;
-
-        let count = Cell::new(0);
-        assert_eq!(
-            dispatch_ax_scroll_pages(3.0, || {
-                count.set(count.get() + 1);
-                K_AX_ERROR_SUCCESS
-            }),
-            Ok(true)
-        );
-        assert_eq!(count.get(), 3);
-        assert_eq!(dispatch_ax_scroll_pages(3.0, || K_AX_ERROR_ACTION_UNSUPPORTED), Ok(false));
-        assert!(matches!(
-            dispatch_ax_scroll_pages(3.0, || K_AX_ERROR_CANNOT_COMPLETE),
-            Err(ActionEffect::Unverifiable { .. })
-        ));
-
-        let fence = RevocationFence::new();
-        let _scope = FenceScope::install(&fence);
-        let stopped = dispatch_ax_scroll_pages(3.0, || {
-            fence.revoke();
-            K_AX_ERROR_SUCCESS
-        });
-        assert!(matches!(stopped, Err(ActionEffect::Partial { delivered_count, .. }) if delivered_count.get() == 1));
-    }
-
     /// A pid no process can hold: nothing here ever reaches a real app.
     const NO_SUCH_PID: u32 = 0x7fff_fff0;
     const BOUNDS: Rect = Rect { x: 0.0, y: 0.0, width: 400.0, height: 300.0 };
@@ -1646,7 +1049,6 @@ mod tests {
                 1,
                 &last,
                 &MakeKeyState::new(),
-                None,
             );
             assert_eq!(click.refusal_code(), Some(RefusalCode::OffSpace));
         }
@@ -1814,33 +1216,30 @@ mod tests {
     }
 
     #[test]
-    fn display_hot_corner_margin_insets_all_four_corners_and_preserves_edges_and_menus() {
+    fn display_hot_corner_margin_insets_all_four_corners_and_preserves_edges() {
         use super::inset_from_display_hot_corner;
 
         let display = Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 };
         let full_win = display;
 
         // All 4 display corners pull 5 pt inward.
-        assert_eq!(inset_from_display_hot_corner((1.0, 2.0), display, full_win, false), (5.0, 5.0));
-        assert_eq!(inset_from_display_hot_corner((1439.0, 1.0), display, full_win, false), (1435.0, 5.0));
-        assert_eq!(inset_from_display_hot_corner((0.0, 899.0), display, full_win, false), (5.0, 895.0));
-        assert_eq!(inset_from_display_hot_corner((1438.0, 898.0), display, full_win, false), (1435.0, 895.0));
+        assert_eq!(inset_from_display_hot_corner((1.0, 2.0), display, full_win), (5.0, 5.0));
+        assert_eq!(inset_from_display_hot_corner((1439.0, 1.0), display, full_win), (1435.0, 5.0));
+        assert_eq!(inset_from_display_hot_corner((0.0, 899.0), display, full_win), (5.0, 895.0));
+        assert_eq!(inset_from_display_hot_corner((1438.0, 898.0), display, full_win), (1435.0, 895.0));
 
         // Points along display edges (not in a corner) stay exact.
-        assert_eq!(inset_from_display_hot_corner((720.0, 1.0), display, full_win, false), (720.0, 1.0));
-        assert_eq!(inset_from_display_hot_corner((1.0, 450.0), display, full_win, false), (1.0, 450.0));
-        assert_eq!(inset_from_display_hot_corner((1439.0, 450.0), display, full_win, false), (1439.0, 450.0));
-        assert_eq!(inset_from_display_hot_corner((720.0, 899.0), display, full_win, false), (720.0, 899.0));
-
-        // Explicit menu targets in a corner stay untouched.
-        assert_eq!(inset_from_display_hot_corner((1439.0, 2.0), display, full_win, true), (1439.0, 2.0));
+        assert_eq!(inset_from_display_hot_corner((720.0, 1.0), display, full_win), (720.0, 1.0));
+        assert_eq!(inset_from_display_hot_corner((1.0, 450.0), display, full_win), (1.0, 450.0));
+        assert_eq!(inset_from_display_hot_corner((1439.0, 450.0), display, full_win), (1439.0, 450.0));
+        assert_eq!(inset_from_display_hot_corner((720.0, 899.0), display, full_win), (720.0, 899.0));
 
         // Negative-origin secondary display insets cleanly.
         let left_display = Rect { x: -1920.0, y: 0.0, width: 1920.0, height: 1080.0 };
-        assert_eq!(inset_from_display_hot_corner((-1918.0, 2.0), left_display, left_display, false), (-1915.0, 5.0));
+        assert_eq!(inset_from_display_hot_corner((-1918.0, 2.0), left_display, left_display), (-1915.0, 5.0));
 
         // Never push a point outside win_bounds.
         let tiny_corner_win = Rect { x: 0.0, y: 0.0, width: 4.0, height: 4.0 };
-        assert_eq!(inset_from_display_hot_corner((2.0, 2.0), display, tiny_corner_win, false), (2.0, 2.0));
+        assert_eq!(inset_from_display_hot_corner((2.0, 2.0), display, tiny_corner_win), (2.0, 2.0));
     }
 }

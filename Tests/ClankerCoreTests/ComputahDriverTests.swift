@@ -249,14 +249,14 @@ final class ComputahDriverTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap((clickPtTarget["x"] as? NSNumber)?.doubleValue), 720.0, accuracy: 0.01)
         XCTAssertEqual(try XCTUnwrap((clickPtTarget["y"] as? NSNumber)?.doubleValue), 270.0, accuracy: 0.01)
 
-        // 3. TypeText with a CG point inside editorEl automatically resolves ElementTarget (no `kind` wrapper!)
+        // 3. TypeText names the field only when the action does (no `kind` wrapper!); a point inside one is only a point
         let typeProp = ValidatedActionProposal(
             commandID: "cmd-type",
             toolCallID: "call-type",
             kind: .text,
             sourceObservation: obs,
             validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
-            payload: CommandPayload(text: "Hello computah"),
+            payload: CommandPayload(text: "Hello computah", elementToken: "el-22-9f8e7d6c5b4a"),
             targetPointCG: CGPoint(x: -800, y: 400),
             approvedByReview: nil
         )
@@ -269,6 +269,13 @@ final class ComputahDriverTests: XCTestCase {
         XCTAssertNil(typeTarget["kind"]) // ElementTarget has no `kind` tag per protocol.rs
         XCTAssertEqual((typeTarget["element_id"] as? NSNumber)?.uint32Value, 22)
         XCTAssertEqual(typeTarget["element_token"] as? String, "el-22-9f8e7d6c5b4a")
+        for token in [nil, "", "el-99-gone"] {
+            let byPoint = ValidatedActionProposal(
+                commandID: "cmd-type-pt", toolCallID: "call-type-pt", kind: .text, sourceObservation: obs,
+                validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(), payload: CommandPayload(text: "Hello", elementToken: token),
+                targetPointCG: CGPoint(x: -800, y: 400), approvedByReview: nil)
+            XCTAssertNil(ComputahNDJSONWire.resolveElementTarget(proposal: byPoint), "\(token ?? "no token")")
+        }
     }
 
     func testServerMessageAndActionEffectDecodingCoversConfirmedEventsAndRefusals() throws {

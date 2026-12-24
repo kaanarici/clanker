@@ -9,7 +9,7 @@ use std::ptr;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::protocol::{ActionKind, ActionTarget, DeliveryMode, WindowInfo};
+use crate::protocol::{ActionKind, ActionTarget, DeliveryMode, MouseButton, WindowInfo};
 use crate::receipt::{ActionEffect, RefusalCode};
 
 use super::ax_filters::{ax_element_pid, copy_ax_bool_or_int, copy_ax_string, set_ax_timeout_secs};
@@ -178,38 +178,58 @@ pub(super) fn is_off_space(pid: u32, window_id: u64) -> bool {
         .is_some_and(|w| !w.on_screen && window_is_on_other_space(window_id))
 }
 
-/// The refusal for an action that can't run on a window on another Space, or `None` when it may.
-/// Only element actions may run: there a point can't be hit-tested and activation would switch Spaces.
-/// Element actions still pass every live element check; a pointer fallback inside them is refused
-/// by `fence::check_pointer_on_space`.
-#[must_use]
-pub(super) fn action_refusal(kind: &ActionKind, mode: DeliveryMode) -> Option<ActionEffect> {
-    let refuse = |what: &str| {
-        Some(ActionEffect::refused(
-            RefusalCode::OffSpace,
-            format!("{what} can't reach a window on another macOS Space; use an element action instead"),
-        ))
-    };
-    if mode == DeliveryMode::Foreground {
-        return refuse("foreground delivery (it would switch the user's Space)");
-    }
+/// True when `kind` names a control instead of a point.
+fn names_control(kind: &ActionKind) -> bool {
+    let control = |target: &ActionTarget| matches!(target, ActionTarget::Element(_));
     match kind {
-        ActionKind::Click { target: ActionTarget::Point { .. }, .. } => refuse("a click at a point"),
-        ActionKind::Hover { .. } => refuse("hover"),
-        ActionKind::ChooseOption { .. } => refuse("choosing at a point"),
-        ActionKind::Drag { .. } => refuse("drag"),
-        ActionKind::Scroll { target: ActionTarget::Point { .. }, .. } => refuse("a scroll at a point"),
-        ActionKind::Click { .. }
+        ActionKind::Click { target, .. }
+        | ActionKind::Hover { target }
+        | ActionKind::ChooseOption { target, .. }
+        | ActionKind::Scroll { target, .. } => control(target),
+        ActionKind::TypeText { target, .. } | ActionKind::PressKey { target, .. } => target.is_some(),
+        ActionKind::Drag { from, via, to } => control(from) || control(to) || via.iter().any(control),
+    }
+}
+
+/// The refusal for an action its window can't take, or `None` when it may run. On this desktop everything aims at a
+/// point. On another one a point can't be hit-tested and coming to the front would switch the user's desktop, so there a
+/// control is named and acted on in the background, and a pointer is refused by `fence::check_pointer_on_space`.
+#[must_use]
+pub(super) fn action_refusal(kind: &ActionKind, mode: DeliveryMode, off_space: bool) -> Option<ActionEffect> {
+    if !off_space {
+        return names_control(kind).then(|| {
+            ActionEffect::refused(
+                RefusalCode::StaleSnapshot,
+                "the window is on this desktop, where actions aim at a point; look at it again",
+            )
+        });
+    }
+    let what = match kind {
+        _ if mode == DeliveryMode::Foreground => "foreground delivery (it would switch the user's desktop)",
+        ActionKind::ChooseOption { .. } => "picking from a pop-up",
+        ActionKind::Hover { .. } => "hovering",
+        ActionKind::Drag { .. } => "dragging",
+        ActionKind::PressKey { target: Some(_), .. } => "a key aimed at a control",
+        ActionKind::Click { target: ActionTarget::Point { .. }, .. } => "a click at a point",
+        ActionKind::Scroll { target: ActionTarget::Point { .. }, .. } => "a scroll at a point",
+        ActionKind::Click { button: MouseButton::Left, click_count: 1, held: None, .. }
         | ActionKind::Scroll { .. }
         | ActionKind::TypeText { .. }
-        | ActionKind::PressKey { .. } => None,
-    }
+        | ActionKind::PressKey { .. } => return None,
+        ActionKind::Click { .. } => "a double, right or held click",
+    };
+    Some(ActionEffect::refused(
+        RefusalCode::OffSpace,
+        format!("{what} can't reach a window on another desktop; open the app first"),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Evidence, action_refusal, identity_gap, remote_token};
-    use crate::protocol::{ActionKind, ActionTarget, DeliveryMode, ElementTarget, MouseButton, Rect, WindowInfo};
+    use crate::protocol::{
+        ActionKind, ActionTarget, DeliveryMode, ElementTarget, MouseButton, Rect, ScrollDirection, WindowInfo,
+    };
     use crate::receipt::RefusalCode;
 
     fn proven(pid: u32, wid: u64) -> Evidence {
@@ -277,21 +297,45 @@ mod tests {
             click(pt()),
             ActionKind::Hover { target: ActionTarget::Element(el()) },
             ActionKind::Drag { from: ActionTarget::Element(el()), via: Vec::new(), to: pt() },
-            ActionKind::Scroll { target: pt(), direction: crate::protocol::ScrollDirection::Down, amount: 3.0 },
+            ActionKind::Scroll { target: pt(), direction: ScrollDirection::Down, amount: 3.0 },
+            ActionKind::ChooseOption { target: ActionTarget::Element(el()), value: "Green".into() },
+            ActionKind::PressKey { chord: "enter".into(), key_code: None, target: Some(el()) },
+            ActionKind::Click {
+                target: ActionTarget::Element(el()),
+                button: MouseButton::Left,
+                click_count: 2,
+                held: None,
+            },
+            ActionKind::Click {
+                target: ActionTarget::Element(el()),
+                button: MouseButton::Right,
+                click_count: 1,
+                held: None,
+            },
         ];
         for kind in &refused {
-            let eff = action_refusal(kind, DeliveryMode::Background);
+            let eff = action_refusal(kind, DeliveryMode::Background, true);
+            assert!(format!("{eff:?}").contains("open the app first"), "{kind:?}");
             assert_eq!(eff.and_then(|e| e.refusal_code()), Some(RefusalCode::OffSpace), "{kind:?}");
         }
         let allowed = [
             click(ActionTarget::Element(el())),
             ActionKind::TypeText { text: "hi".into(), soft_line_breaks: false, target: Some(el()) },
             ActionKind::PressKey { chord: "enter".into(), key_code: None, target: None },
+            ActionKind::Scroll { target: ActionTarget::Element(el()), direction: ScrollDirection::Down, amount: 3.0 },
         ];
         for kind in &allowed {
-            assert!(action_refusal(kind, DeliveryMode::Background).is_none(), "{kind:?}");
-            let fg = action_refusal(kind, DeliveryMode::Foreground);
+            assert!(action_refusal(kind, DeliveryMode::Background, true).is_none(), "{kind:?}");
+            let fg = action_refusal(kind, DeliveryMode::Foreground, true);
             assert_eq!(fg.and_then(|e| e.refusal_code()), Some(RefusalCode::OffSpace), "foreground {kind:?}");
+        }
+        // On this desktop it is the other way round: points act, and a named control never does.
+        for mode in [DeliveryMode::Background, DeliveryMode::Foreground] {
+            for kind in refused.iter().chain(&allowed) {
+                let aims_at_a_point = !format!("{kind:?}").contains("element_token");
+                let eff = action_refusal(kind, mode, false).and_then(|e| e.refusal_code());
+                assert_eq!(eff, (!aims_at_a_point).then_some(RefusalCode::StaleSnapshot), "{mode:?} {kind:?}");
+            }
         }
     }
 }

@@ -3,27 +3,9 @@ import Foundation
 
 /// Encodes requests to, and decodes replies from, the `computah` driver's newline-delimited JSON protocol.
 public enum ComputahNDJSONWire {
-    public static func parseElementID(fromToken token: String) -> UInt32? {
-        guard token.hasPrefix("el-") else { return nil }
-        let rest = token.dropFirst(3)
-        guard let dash = rest.firstIndex(of: "-") else { return nil }
-        return UInt32(rest[..<dash])
-    }
-
-    public static func resolveElementTarget(proposal: ValidatedActionProposal) -> (elementID: UInt32, elementToken: String)? {
-        if let token = proposal.payload.elementToken, !token.isEmpty {
-            if let match = proposal.sourceObservation.element(forToken: token) {
-                return (match.elementID, match.elementToken)
-            }
-            if let explicitID = proposal.payload.elementID { return (explicitID, token) }
-            if let parsedID = parseElementID(fromToken: token) { return (parsedID, token) }
-            return (1, token)
-        }
-        if proposal.kind == .text, let pt = proposal.targetPointCG,
-           let editable = proposal.sourceObservation.editableElement(atCGPoint: pt) {
-            return (editable.elementID, editable.elementToken)
-        }
-        return nil
+    /// The control an action names. Only a window on another desktop has one: everywhere else actions aim at a point.
+    public static func resolveElementTarget(proposal: ValidatedActionProposal) -> ComputahElementSummary? {
+        proposal.payload.elementToken.flatMap { proposal.sourceObservation.element(forToken: $0) }
     }
 
     public static func encodeEnvelope(requestID: String, method: String, params: [String: Any] = [:]) throws -> Data {
@@ -125,9 +107,6 @@ public enum ComputahNDJSONWire {
             let chord = proposal.payload.hotkeyChord ?? "escape"
             var dict: [String: Any] = ["action": "press_key", "chord": chord]
             dict["key_code"] = chord.split(separator: "+").last.flatMap { KeyboardLayout.latest.keyCode(typing: $0.trimmingCharacters(in: .whitespaces)) }.map { Int($0) }
-            if let el = resolvedEl {
-                dict["target"] = ["element_id": NSNumber(value: el.elementID), "element_token": el.elementToken]
-            }
             kindDict = dict
         case .scroll:
             let rawDir = proposal.payload.scrollDirection?.lowercased() ?? "down"

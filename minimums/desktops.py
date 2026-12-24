@@ -35,7 +35,7 @@ def one_round(r):
         begun = len(model.log); keys("Press count twice"); time.sleep(.3); key(36)
         until(30, lambda: model.seen(begun, "end")); time.sleep(1); got = FILE.read_text()
         if not got.startswith(("1", "2")): shot(f"desktops {r} never began"); return None, f"the first press never landed: {got!r} " + told(begun)
-        ok = got == "2|from afar|true|Green|true"
+        ok = got == "2|from afar|true|Red|true" and "picking from a pop-up can't reach" in told(begun)
         if not ok: shot(f"desktops {r}")
         return ok, f"{got!r} " + ("" if ok else told(begun))
     finally: quit_app(); left.kill(); time.sleep(1.5)

@@ -198,13 +198,13 @@ extension LiveCompanionController {
         case .text, .hotkey:
             guard kind == .text, let point else { return .success(out) }
             guard let field = obs.editableElement(atCGPoint: point) else { return refuse("No text field is at that point.") }
-            out.elementToken = field.elementToken; out.elementID = field.elementID
+            out.elementToken = field.elementToken
             return .success(out)
         case .click, .doubleClick, .rightClick, .scroll:
             guard let point, let el = Self.offSpaceElement(at: point, kind: kind, in: obs.computahElements) else {
                 return refuse(kind == .scroll ? "Nothing scrollable is at that point." : "No control is at that point.")
             }
-            out.elementToken = el.elementToken; out.elementID = el.elementID
+            out.elementToken = el.elementToken
             return .success(out)
         default:
             return refuse("Dragging and hovering can't reach it.")

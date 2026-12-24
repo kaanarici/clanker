@@ -1,5 +1,5 @@
-//! macOS semantic Accessibility actions (background AXPress, AXSetValue, secondary actions,
-//! and real before/after scroll read-back metrics). Each AX mutation passes the revocation fence.
+//! macOS semantic Accessibility actions: picking from a dropdown at a point, and everything done to a control of a
+//! window on another desktop ([`act_on_element`]). Each AX mutation passes the revocation fence.
 
 #![allow(unsafe_code, reason = "isolated macOS Accessibility action dispatch FFI")]
 
@@ -9,19 +9,22 @@ use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::driver::ActionContext;
 use crate::policy::plain_label;
-use crate::protocol::{ActionKind, DeliveryMode, ScrollDirection};
+use crate::protocol::{ActionKind, DeliveryMode, ElementSummary, MouseButton, Rect, ScrollDirection};
 use crate::receipt::{ActionEffect, ReadbackEvidence, RefusalCode};
 
 use super::ax::{
-    check_live_element, copy_ax_bool_or_int, copy_ax_element, copy_ax_f64, copy_ax_string, element_window_id,
-    is_attr_settable, read_checked_state, read_element_bounds, set_ax_timeout_secs,
+    RetainedElement, check_live_element, copy_ax_bool_or_int, copy_ax_element, copy_ax_f64, copy_ax_string,
+    element_window_id, is_attr_settable, read_checked_state, read_element_bounds, rebind_stale_ax_element,
+    set_ax_timeout_secs, text_stamp,
 };
 use super::ax_filters::{
     CheckedState, ax_element_pid, ax_element_pid_checked, copy_ax_element_array_paged, copy_ax_parent,
+    copy_ax_ui_element,
 };
 use super::capture::{find_nonnegative_layer_window_by_id, query_above_window_records};
-use super::cf_helpers::{cf_array_from_refs, cf_string};
+use super::cf_helpers::{cf_array_from_refs, cf_number_from_f64, cf_string, frontmost_application_pid};
 use super::fence::check_fence;
 use super::ffi::{
     AXUIElementCopyElementAtPosition, AXUIElementCreateApplication, AXUIElementPerformAction, AXUIElementRef,
@@ -29,20 +32,19 @@ use super::ffi::{
     K_AX_ERROR_ATTRIBUTE_UNSUPPORTED, K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_INVALID_UI_ELEMENT,
     K_AX_ERROR_NOT_IMPLEMENTED, K_AX_ERROR_SUCCESS, kCFBooleanFalse, kCFBooleanTrue,
 };
+use super::focus::{MakeKeyState, restore_user_z_order_if_jumped};
 use super::input::background_scope;
+use super::keyboard::post_unicode_text;
 
 const DISPATCH_READ_TIMEOUT_SECS: f32 = 0.25;
 const DISPATCH_MUTATE_TIMEOUT_SECS: f32 = 1.0;
+const BACKGROUND: DeliveryMode = DeliveryMode::Background;
 
 /// Roles for which macOS `AXPress` performs a genuine semantic activation in background mode.
 /// Text inputs, table rows/cells, static text, images, and generic containers often return
-/// `kAXErrorSuccess` to `AXPress` as a silent no-op without focusing the caret or selecting
-/// the row, so they take the background pointer-click path instead.
-/// `AXPopUpButton` and `AXMenuButton` are excluded because pressing them in background mode opens
-/// a modal `NSMenu` that stays up across turns and steals key-window focus; callers must use
-/// `select_option` (protected by `background_scope` + popup Z-order guard) or `foreground()`.
+/// `kAXErrorSuccess` to `AXPress` as a silent no-op without focusing the caret or selecting the row.
 #[must_use]
-pub(super) fn is_semantic_press_role(role: &str) -> bool {
+fn is_semantic_press_role(role: &str) -> bool {
     matches!(
         role,
         "AXButton"
@@ -50,7 +52,6 @@ pub(super) fn is_semantic_press_role(role: &str) -> bool {
             | "AXRadioButton"
             | "AXSwitch"
             | "AXMenuItem"
-            | "AXMenuBarItem"
             | "AXLink"
             | "AXDisclosureTriangle"
             | "AXTabButton"
@@ -59,10 +60,9 @@ pub(super) fn is_semantic_press_role(role: &str) -> bool {
     )
 }
 
-/// Roles whose direct activation opens a modal `NSMenu` that steals user key-window focus if left
-/// open across background calls; callers should use `select_option` or enter `foreground()`.
+/// Roles whose press opens a modal `NSMenu` that stays up and takes the user's key focus.
 #[must_use]
-pub(super) fn is_background_popup_trigger_role(role: &str) -> bool {
+fn is_background_popup_trigger_role(role: &str) -> bool {
     matches!(role, "AXPopUpButton" | "AXMenuButton")
 }
 
@@ -70,64 +70,232 @@ pub(super) fn action_definitely_unrun(rc: i32) -> bool {
     matches!(rc, K_AX_ERROR_ACTION_UNSUPPORTED | K_AX_ERROR_ATTRIBUTE_UNSUPPORTED | K_AX_ERROR_NOT_IMPLEMENTED)
 }
 
-/// A scrollbar value is tied to a particular axis. Visible text ranges and a
-/// container's first visible child can stay fixed or change identity as it scrolls.
-pub(super) fn read_scroll_metric(el: AXUIElementRef, direction: ScrollDirection) -> Option<f64> {
-    let bar_attr = match direction {
-        ScrollDirection::Up | ScrollDirection::Down => "AXVerticalScrollBar",
-        ScrollDirection::Left | ScrollDirection::Right => "AXHorizontalScrollBar",
+/// Where a scroll bar at `from` (0 to 1) ends up after `steps` of a sixth of the view each, or `None` when the view
+/// shows all it has.
+fn scrolled_to(from: f64, steps: f64, view: f64, content: f64) -> Option<f64> {
+    let hidden = content - view;
+    (hidden >= 1.0).then(|| (from + steps * view / 6.0 / hidden).clamp(0.0, 1.0))
+}
+
+/// Sets the scroll bar of the view `el` is in: over there no wheel reaches it, and views support no paging action.
+fn scroll_by_bar(el: &CfRef, element_id: u32, direction: ScrollDirection, amount: f64) -> ActionEffect {
+    let (attr, vertical, sign) = match direction {
+        ScrollDirection::Up => ("AXVerticalScrollBar", true, -1.0),
+        ScrollDirection::Down => ("AXVerticalScrollBar", true, 1.0),
+        ScrollDirection::Left => ("AXHorizontalScrollBar", false, -1.0),
+        ScrollDirection::Right => ("AXHorizontalScrollBar", false, 1.0),
     };
-    let bar = copy_ax_element(el, bar_attr)?;
-    copy_ax_f64(bar.as_ptr(), "AXValue").filter(|value| value.is_finite())
-}
-
-pub(super) fn classify_scroll_readback(element_id: u32, before: Option<f64>, after: Option<f64>) -> ActionEffect {
-    match (before, after) {
-        (Some(b), Some(a)) if (a - b).abs() > 1e-6 => ActionEffect::confirmed(ReadbackEvidence::ScrollChanged {
-            element_id,
-            before_scroll: Some(b),
-            after_scroll: Some(a),
-        }),
-        (Some(_), Some(_)) => ActionEffect::unverifiable("scroll dispatched; scrollbar movement was not observed"),
-        _ => ActionEffect::unverifiable("scroll dispatched; element exposes no readable scroll offset"),
+    let extent = |el: &CfRef| read_element_bounds(el.as_ptr()).map(|b| if vertical { b.height } else { b.width });
+    let mut area = el.clone();
+    let mut bar = copy_ax_ui_element(area.as_ptr(), attr);
+    for _ in 0..3 {
+        if bar.is_some() {
+            break;
+        }
+        let Some(parent) = copy_ax_ui_element(area.as_ptr(), "AXParent") else { break };
+        area = parent;
+        bar = copy_ax_ui_element(area.as_ptr(), attr);
     }
-}
-
-/// Foreground unmodified single left-click on a live-verified retained menu item: issues one
-/// fenced `AXPress`, falling back to HID ONLY on codes proving `AXPress` never ran.
-pub(super) fn perform_foreground_menu_press(el: AXUIElementRef, element_id: u32, role: &str) -> Option<ActionEffect> {
-    let act = cf_string("AXPress")?;
+    let Some(bar) = bar else { return off_space_refusal("what is there has no scroll bar") };
+    let position = || copy_ax_f64(bar.as_ptr(), "AXValue").filter(|value| value.is_finite());
+    let content =
+        copy_ax_element_array_paged(area.as_ptr(), "AXContents", 4).iter().filter_map(extent).fold(0.0, f64::max);
+    let before = position();
+    let to = before
+        .zip(extent(&area))
+        .and_then(|(from, view)| scrolled_to(from, sign * amount.clamp(0.1, 50.0), view, content));
+    let (Some(value), Some(name)) = (to.and_then(cf_number_from_f64), cf_string("AXValue")) else {
+        return off_space_refusal("what is there gives no length to scroll through");
+    };
     if let Err(eff) = check_fence() {
-        return Some(eff);
+        return eff;
     }
-    set_ax_timeout_secs(el, DISPATCH_MUTATE_TIMEOUT_SECS);
-    // SAFETY: `el` and `act` are live CF objects.
-    let rc = unsafe { AXUIElementPerformAction(el, act.as_ptr()) };
-    set_ax_timeout_secs(el, DISPATCH_READ_TIMEOUT_SECS);
-    if rc == K_AX_ERROR_SUCCESS {
-        return Some(ActionEffect::unverifiable(format!("foreground AXPress dispatched on {role} [{element_id}]")));
-    }
+    set_ax_timeout_secs(bar.as_ptr(), DISPATCH_MUTATE_TIMEOUT_SECS);
+    // SAFETY: `bar`, `name` and `value` are live CF objects.
+    let rc = unsafe { AXUIElementSetAttributeValue(bar.as_ptr(), name.as_ptr(), value.as_ptr()) };
+    set_ax_timeout_secs(bar.as_ptr(), DISPATCH_READ_TIMEOUT_SECS);
     if rc == K_AX_ERROR_INVALID_UI_ELEMENT {
-        return Some(ActionEffect::refused(
+        return ActionEffect::refused(
             RefusalCode::StaleElement,
-            format!(
-                "menu element [{element_id}] became invalid before foreground AXPress (kAXErrorInvalidUIElement / AXError {rc})"
-            ),
-        ));
+            "the scroll bar was replaced before it could be moved",
+        );
     }
     if action_definitely_unrun(rc) {
-        return None;
+        return off_space_refusal("the scroll bar there can't be moved");
     }
-    Some(ActionEffect::unverifiable(format!(
-        "foreground AXPress on {role} [{element_id}] returned AXError {rc}; refusing HID fallback to avoid double-trigger"
-    )))
+    if rc != K_AX_ERROR_SUCCESS {
+        return ActionEffect::unverifiable(format!(
+            "moving the scroll bar returned AXError {rc}; observe before retrying"
+        ));
+    }
+    thread::sleep(Duration::from_millis(20));
+    match (before, position()) {
+        (Some(b), Some(a)) if (a - b).abs() > 1e-6 => ActionEffect::confirmed(ReadbackEvidence::ScrollChanged {
+            element_id,
+            before_scroll: before,
+            after_scroll: Some(a),
+        }),
+        _ => ActionEffect::unverifiable("scroll sent; the scroll bar did not move"),
+    }
+}
+
+fn off_space_refusal(why: &str) -> ActionEffect {
+    ActionEffect::refused(
+        RefusalCode::OffSpace,
+        format!("{why} while the window is on another desktop; open the app first"),
+    )
+}
+
+/// Finds again, by place, role and label, a control whose handle the app replaced (`StaleElement` / `-25202`), with one
+/// more try after 35 ms for a page that is still drawing.
+fn rebind(
+    ctx: &ActionContext<'_>,
+    summary: &ElementSummary,
+    live_bounds: Option<Rect>,
+) -> Result<Option<(CfRef, String)>, ActionEffect> {
+    let expected = summary.bounds.or(live_bounds);
+    let pt =
+        ctx.resolved_point.or_else(|| expected.and_then(|r| ctx.snapshot.window_bounds.contained_point(r.center())));
+    for attempt in 0..2 {
+        if attempt > 0 {
+            check_fence()?;
+            thread::sleep(Duration::from_millis(35));
+            check_fence()?;
+        }
+        let (pid, window) = (ctx.lease.app.pid, ctx.snapshot.window_id);
+        let found = rebind_stale_ax_element(pid, window, pt, expected, &summary.role, &summary.label, BACKGROUND)?;
+        if let Some((fresh, _)) = &found {
+            set_ax_timeout_secs(fresh.as_ptr(), DISPATCH_READ_TIMEOUT_SECS);
+            return Ok(found);
+        }
+    }
+    Ok(None)
+}
+
+/// The control's live handle and role, checked against policy as it is now.
+fn resolve(
+    ctx: &ActionContext<'_>,
+    item: &RetainedElement,
+    summary: &ElementSummary,
+) -> Result<(CfRef, String), ActionEffect> {
+    // The observe walk can leave a timeout as low as 1 ms behind.
+    set_ax_timeout_secs(item.handle.as_ptr(), DISPATCH_READ_TIMEOUT_SECS);
+    let (live, role) = match check_live_element(item.handle.as_ptr(), BACKGROUND) {
+        Ok(role) => (item.handle.clone(), role),
+        Err(eff) if eff.refusal_code() == Some(RefusalCode::StaleElement) => rebind(ctx, summary, None)?.ok_or(eff)?,
+        Err(eff) => return Err(eff),
+    };
+    if let Some(expected) = item.table_stamp {
+        let table = match role.as_str() {
+            "AXTextField" => copy_ax_ui_element(live.as_ptr(), "AXParent").filter(|parent| {
+                matches!(copy_ax_string(parent.as_ptr(), "AXRole").as_deref(), Some("AXTable" | "AXGrid"))
+            }),
+            "AXTable" | "AXGrid" => Some(live.clone()),
+            _ => None,
+        };
+        let title = table.and_then(|parent| copy_ax_string(parent.as_ptr(), "AXTitle"));
+        if title.as_deref().map(text_stamp) != Some(expected) {
+            return Err(ActionEffect::refused(
+                RefusalCode::StaleElement,
+                "The table changed. Read the current sheet before editing.",
+            ));
+        }
+    }
+    Ok((live, role))
+}
+
+/// Acts on a control of a window on another desktop. `off_space::action_refusal` lets a named control through only there
+/// and only in the background, so nothing here has a pointer to fall back to: what the control won't do is refused.
+pub(super) fn act_on_element(
+    ctx: &ActionContext<'_>,
+    item: Option<&RetainedElement>,
+    summary: &ElementSummary,
+    last_self_input: &Mutex<Option<Instant>>,
+    make_key: &MakeKeyState,
+) -> ActionEffect {
+    let Some(item) = item else {
+        return ActionEffect::refused(RefusalCode::StaleElement, super::missing_handle(summary.element_id));
+    };
+    let act = || -> Result<ActionEffect, ActionEffect> {
+        check_fence()?;
+        let (el, role) = resolve(ctx, item, summary)?;
+        if let ActionKind::Scroll { direction, amount, .. } = ctx.kind {
+            return Ok(scroll_by_bar(&el, summary.element_id, *direction, *amount));
+        }
+        let live_bounds = check_element_not_occluded_by_modal(&el, summary.element_id, &role, ctx)?;
+        let once = |el: &CfRef, role: &str| match ctx.kind {
+            ActionKind::Click { button: MouseButton::Left, click_count: 1, held: None, .. } => {
+                click(ctx, el, role, summary, item.table_stamp.is_some())
+            }
+            ActionKind::TypeText { text, soft_line_breaks, .. } => {
+                if super::verify::element_inside_virtual_table(el)
+                    && copy_ax_bool_or_int(el.as_ptr(), "AXSelected") == Some(false)
+                    && let Err(effect) =
+                        try_select_via_parent_selected_children(el.as_ptr(), &["AXTable", "AXOutline", "AXGrid"])
+                {
+                    return effect;
+                }
+                post_unicode_text(
+                    ctx.lease.app.pid,
+                    ctx.snapshot.window_id,
+                    ctx.snapshot.window_bounds,
+                    text,
+                    *soft_line_breaks,
+                    BACKGROUND,
+                    last_self_input,
+                    make_key,
+                    Some((el, summary)),
+                )
+            }
+            _ => off_space_refusal("only a plain click, a scroll or typing reaches a control"),
+        };
+        let effect = once(&el, &role);
+        // Replaced between the check and the press: nothing ran, so the same control may be tried once more.
+        if effect.refusal_code() == Some(RefusalCode::StaleElement)
+            && item.table_stamp.is_none()
+            && let Some((fresh, role)) = rebind(ctx, summary, live_bounds)?
+        {
+            return Ok(once(&fresh, &role));
+        }
+        Ok(effect)
+    };
+    act().unwrap_or_else(|refusal| refusal)
+}
+
+fn click(ctx: &ActionContext<'_>, el: &CfRef, role: &str, summary: &ElementSummary, in_table: bool) -> ActionEffect {
+    if is_background_popup_trigger_role(role) || is_background_popup_trigger_role(&summary.role) {
+        return off_space_refusal("a pop-up can't be opened or picked from");
+    }
+    let (pid, window) = (ctx.lease.app.pid, ctx.snapshot.window_id);
+    let user_pid = frontmost_application_pid().filter(|&u| u != pid && u != std::process::id());
+    let in_modal = role == "AXButton" && is_element_in_modal(el.as_ptr());
+    let Some(effect) = try_semantic_click(el.as_ptr(), summary.element_id, role) else {
+        // Cells and list rows take no press; their list can select them.
+        let selected = (!in_table)
+            .then(|| try_selection_click(el.as_ptr(), summary.element_id, &["AXTable", "AXOutline", "AXList"], 1))
+            .flatten();
+        return selected.unwrap_or_else(|| off_space_refusal("that control can't be pressed"));
+    };
+    if let Some(user) = user_pid {
+        restore_user_z_order_if_jumped(user, pid, window);
+        if in_modal && check_fence().is_ok() {
+            // Dismissing an alert can bring its parent window forward on the app's next turn.
+            thread::sleep(Duration::from_millis(25));
+            restore_user_z_order_if_jumped(user, pid, window);
+        }
+    }
+    // Some toolkits draw their own tabs and tick boxes, which take a press and do nothing.
+    if matches!(effect, ActionEffect::SuspectedNoop { .. }) {
+        return off_space_refusal("pressing that control changed nothing");
+    }
+    effect
 }
 
 /// Poll checked (`AXValue`) and/or selected (`AXSelected`) state up to 120 ms in a single pass
 /// so controls and sheet/view tabs that update asynchronously on the app's main loop (Electron,
 /// Qt, and other cross-platform toolkits) are observed accurately without double-waiting or
 /// misreporting no-ops.
-pub(super) fn poll_toggle_or_selected_change(
+fn poll_toggle_or_selected_change(
     el: AXUIElementRef,
     before_checked: Option<bool>,
     before_selected: Option<bool>,
@@ -231,12 +399,12 @@ fn app_modal_window(pid: u32) -> Option<(u64, String)> {
 /// modal dialog / overlay backdrop (e.g. confirmation modal or consent wall that appeared after
 /// the last read). Scrolled off-screen controls and controls inside the modal/sheet itself remain
 /// actionable.
-pub(super) fn check_element_not_occluded_by_modal(
+fn check_element_not_occluded_by_modal(
     element: &CfRef,
     element_id: u32,
     role: &str,
-    ctx: &crate::driver::ActionContext<'_>,
-) -> Result<Option<crate::protocol::Rect>, ActionEffect> {
+    ctx: &ActionContext<'_>,
+) -> Result<Option<Rect>, ActionEffect> {
     let el = element.as_ptr();
     let pid = ctx.lease.app.pid;
     let window_id = ctx.snapshot.window_id;
@@ -331,9 +499,6 @@ pub(super) fn check_element_not_occluded_by_modal(
     // refuse with its exact windowId and title so callers can immediately `read({ windowId })`.
     if let (Some(el_wid), Some(hit_wid)) = (element_window_id(el), element_window_id(hit.as_ptr()))
         && hit_wid != el_wid
-        && !(hit_wid == window_id
-            && ctx.delivery_mode == DeliveryMode::Foreground
-            && super::verify::is_panel_child(element, pid, window_id, el_wid, ax_element_pid(el)))
         && u32::try_from(el_wid)
             .ok()
             .is_some_and(|w| query_above_window_records(w).iter().any(|rec| u64::from(rec.window_id) == hit_wid))
@@ -343,7 +508,7 @@ pub(super) fn check_element_not_occluded_by_modal(
         // An untitled, non-modal popup overlay (such as Chrome's omnibox autocomplete dropdown)
         // spawned while editing a text field must not
         // block typing into that text field. Real dialogs, sheets, and titled floating windows remain refused.
-        if matches!(ctx.kind, ActionKind::TypeText { .. } | ActionKind::PressKey { .. })
+        if matches!(ctx.kind, ActionKind::TypeText { .. })
             && matches!(role, "AXTextField" | "AXComboBox" | "AXSearchField")
             && el_wid == window_id
             && cover.title.is_empty()
@@ -438,10 +603,9 @@ enum ChildSelection {
 
 pub(super) fn try_select_via_parent_selected_children(
     el: AXUIElementRef,
-    allowed_parent_roles: Option<&[&str]>,
-    max_hops: usize,
+    parent_roles: &[&str],
 ) -> Result<bool, ActionEffect> {
-    match select_child(el, allowed_parent_roles, max_hops)? {
+    match select_child(el, parent_roles, 1)? {
         ChildSelection::Skipped => Ok(false),
         ChildSelection::Verified => Ok(true),
         ChildSelection::Unverified(_) => Err(ActionEffect::refused(
@@ -451,13 +615,8 @@ pub(super) fn try_select_via_parent_selected_children(
     }
 }
 
-pub(super) fn try_selection_click(
-    el: AXUIElementRef,
-    element_id: u32,
-    roles: &[&str],
-    hops: usize,
-) -> Option<ActionEffect> {
-    match select_child(el, Some(roles), hops) {
+fn try_selection_click(el: AXUIElementRef, element_id: u32, roles: &[&str], hops: usize) -> Option<ActionEffect> {
+    match select_child(el, roles, hops) {
         Ok(ChildSelection::Skipped) => None,
         Ok(ChildSelection::Verified) => Some(ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
             element_id,
@@ -474,7 +633,7 @@ pub(super) fn try_selection_click(
     }
 }
 
-fn select_child(el: AXUIElementRef, roles: Option<&[&str]>, max_hops: usize) -> Result<ChildSelection, ActionEffect> {
+fn select_child(el: AXUIElementRef, roles: &[&str], max_hops: usize) -> Result<ChildSelection, ActionEffect> {
     let Some(attr) = cf_string("AXSelectedChildren") else {
         return Ok(ChildSelection::Skipped);
     };
@@ -484,9 +643,8 @@ fn select_child(el: AXUIElementRef, roles: Option<&[&str]>, max_hops: usize) -> 
         let Ok(Some(cur)) = copy_ax_parent(parent.as_ref().map_or(el, CfRef::as_ptr), deadline) else {
             break;
         };
-        if roles.is_none_or(|allowed| {
-            copy_ax_string(cur.as_ptr(), "AXRole").as_deref().is_some_and(|r| allowed.contains(&r))
-        }) && is_attr_settable(cur.as_ptr(), "AXSelectedChildren")
+        if copy_ax_string(cur.as_ptr(), "AXRole").as_deref().is_some_and(|r| roles.contains(&r))
+            && is_attr_settable(cur.as_ptr(), "AXSelectedChildren")
             && let Some(selection) = cf_array_from_refs(&[el])
         {
             check_fence()?;
@@ -576,10 +734,7 @@ pub(super) fn try_focus_element_background(el: AXUIElementRef) -> bool {
 }
 
 /// Callers must already have run `check_element_not_occluded_by_modal` against the leased window.
-pub(super) fn try_semantic_click(el: AXUIElementRef, element_id: u32, role: &str) -> Option<ActionEffect> {
-    if is_background_popup_trigger_role(role) {
-        return None;
-    }
+fn try_semantic_click(el: AXUIElementRef, element_id: u32, role: &str) -> Option<ActionEffect> {
     let in_web_pressable =
         !is_semantic_press_role(role) && matches!(web_area(el), Ok(Some(_))) && element_advertises_press(el);
     if !is_semantic_press_role(role) && !in_web_pressable {
@@ -1058,7 +1213,7 @@ fn select_web_popup_background(
 }
 
 /// Idempotent stateful expand/collapse transition using live `AXExpanded` read-back.
-pub(super) fn perform_set_expanded(
+fn perform_set_expanded(
     el: AXUIElementRef,
     element_id: u32,
     desired: bool,
@@ -1517,6 +1672,20 @@ mod tests {
         assert!(!web_select_matches_want("Release", "Research"));
         assert!(!web_select_matches_want("R", "RWC-184"));
         assert!(!web_select_matches_want("RWC", "RWC-184"));
+    }
+
+    #[test]
+    fn a_scroll_step_is_a_sixth_of_the_view_and_stops_at_both_ends() {
+        use super::scrolled_to;
+        let near = |got: Option<f64>, want: f64| got.is_some_and(|got| (got - want).abs() < 1e-9);
+        // 160 points of 2,560 show: six steps move the content by exactly one view.
+        assert!(near(scrolled_to(0.0, 6.0, 160.0, 2_560.0), 160.0 / 2_400.0));
+        assert!(near(scrolled_to(0.5, -3.0, 160.0, 2_560.0), 0.5 - 80.0 / 2_400.0));
+        assert!(near(scrolled_to(0.01, -3.0, 160.0, 2_560.0), 0.0));
+        assert!(near(scrolled_to(0.99, 50.0, 160.0, 2_560.0), 1.0));
+        for content in [0.0, 100.0, 160.0] {
+            assert_eq!(scrolled_to(0.0, 3.0, 160.0, content), None, "nothing is hidden in {content}");
+        }
     }
 
     #[test]

@@ -114,8 +114,8 @@ impl ForegroundSlot {
     }
 }
 
-fn missing_keyboard_target(id: u32) -> String {
-    format!("element [{id}] handle is no longer retained; keyboard target cannot be pinned")
+fn missing_handle(id: u32) -> String {
+    format!("element [{id}] handle is no longer retained; the control cannot be pinned")
 }
 
 #[derive(Clone)]
@@ -562,18 +562,13 @@ impl SurfaceDriver for MacOsDriver {
     }
 
     fn preflight_action(&self, ctx: &ActionContext<'_>) -> Result<(), DriverError> {
-        // Keys aimed at an element whose retained AX handle is gone cannot be pinned: refuse before dispatch.
-        if matches!(ctx.kind, ActionKind::TypeText { .. } | ActionKind::PressKey { .. })
-            && let Some(summary) = ctx.resolved_element
-        {
+        // A control whose retained AX handle is gone cannot be pinned: refuse before dispatch.
+        if let Some(summary) = ctx.resolved_element {
             let retained = self.retained_snapshots.lock().ok().is_some_and(|slots| {
                 slots.get(&ctx.snapshot.snapshot_id).is_some_and(|snap| snap.elements.contains_key(&summary.element_id))
             });
             if !retained {
-                return Err(DriverError::refused(
-                    RefusalCode::StaleElement,
-                    missing_keyboard_target(summary.element_id),
-                ));
+                return Err(DriverError::refused(RefusalCode::StaleElement, missing_handle(summary.element_id)));
             }
         }
         Ok(())
@@ -598,41 +593,24 @@ impl SurfaceDriver for MacOsDriver {
                 ctx.fence.revoke();
             }
         }
-        let (retained_el, secondary_el) = {
-            let slots = self.retained_snapshots.lock().ok();
-            let snap = slots.as_ref().and_then(|items| items.get(&ctx.snapshot.snapshot_id));
-            let get = |id| snap?.elements.get(&id).cloned();
-            (
-                ctx.resolved_element.and_then(|item| get(item.element_id)),
-                ctx.secondary_element.and_then(|item| get(item.element_id)),
-            )
-        };
-        // A targeted keystroke whose retained AX handle is gone can no longer be pinned: refuse.
-        if matches!(ctx.kind, ActionKind::TypeText { .. } | ActionKind::PressKey { .. })
-            && let Some(summary) = ctx.resolved_element
-            && retained_el.is_none()
-        {
-            return ActionEffect::refused(RefusalCode::StaleElement, missing_keyboard_target(summary.element_id));
-        }
         let _fence = FenceScope::install(ctx.fence);
-        // A window on another Space takes element actions only; any pointer fallback inside them refuses.
-        let _off_space = if off_space::is_off_space(ctx.lease.app.pid, ctx.snapshot.window_id) {
-            if let Some(refusal) = off_space::action_refusal(ctx.kind, ctx.delivery_mode) {
-                return refusal;
-            }
-            Some(OffSpaceScope::install())
-        } else {
-            None
-        };
+        let off_space = off_space::is_off_space(ctx.lease.app.pid, ctx.snapshot.window_id);
+        if let Some(refusal) = off_space::action_refusal(ctx.kind, ctx.delivery_mode, off_space) {
+            return refusal;
+        }
+        let _off_space = off_space.then(OffSpaceScope::install);
         let is_nav = action_is_navigation(ctx.kind);
         self.observers.note_input(ctx.lease.app.pid, is_nav);
-        let effect = input::dispatch_action(
-            ctx,
-            retained_el.as_ref(),
-            secondary_el.as_ref(),
-            &self.last_self_input,
-            &self.make_key,
-        );
+        let effect = if let Some(summary) = ctx.resolved_element {
+            let retained = self
+                .retained_snapshots
+                .lock()
+                .ok()
+                .and_then(|slots| slots.get(&ctx.snapshot.snapshot_id)?.elements.get(&summary.element_id).cloned());
+            ax_actions::act_on_element(ctx, retained.as_ref(), summary, &self.last_self_input, &self.make_key)
+        } else {
+            input::dispatch_action(ctx, &self.last_self_input, &self.make_key)
+        };
         self.observers.note_input_finished(ctx.lease.app.pid, !matches!(effect, ActionEffect::Refused { .. }));
         effect
     }
