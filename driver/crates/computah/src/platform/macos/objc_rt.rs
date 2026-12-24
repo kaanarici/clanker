@@ -13,15 +13,6 @@ unsafe extern "C" {
     pub(super) fn objc_getClass(name: *const c_char) -> *mut c_void;
     pub(super) fn sel_registerName(name: *const c_char) -> *mut c_void;
     pub(super) fn objc_msgSend();
-    pub(super) fn objc_allocateClassPair(
-        superclass: *mut c_void,
-        name: *const c_char,
-        extra_bytes: usize,
-    ) -> *mut c_void;
-    pub(super) fn objc_registerClassPair(cls: *mut c_void);
-    pub(super) fn class_addMethod(cls: *mut c_void, sel: *mut c_void, imp: *const c_void, types: *const c_char) -> u8;
-    pub(super) fn objc_getProtocol(name: *const c_char) -> *mut c_void;
-    pub(super) fn class_addProtocol(cls: *mut c_void, protocol: *mut c_void) -> u8;
     pub(super) fn objc_autoreleasePoolPush() -> *mut c_void;
     pub(super) fn objc_autoreleasePoolPop(pool: *mut c_void);
 }
@@ -103,18 +94,6 @@ pub(super) unsafe fn objc_sel(name: &str) -> Option<*mut c_void> {
         guard.insert(name.into(), CachedObjcPtr(ptr));
     }
     Some(ptr)
-}
-
-/// Declare conformance to a runtime protocol (e.g. `NSPasteboardItemDataProvider`) on a class being built.
-pub(super) unsafe fn add_protocol(cls: *mut c_void, name: &str) -> bool {
-    let Ok(c) = CString::new(name) else {
-        return false;
-    };
-    // SAFETY: `cls` is an unregistered class pair; `c` is a valid NUL-terminated protocol name.
-    unsafe {
-        let proto = objc_getProtocol(c.as_ptr());
-        !proto.is_null() && class_addProtocol(cls, proto) != 0
-    }
 }
 
 /// Send a 0-argument Objective-C message returning `CGRect`.

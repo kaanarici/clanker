@@ -188,9 +188,3 @@ pub fn classify_spinner_occlusion(
 pub fn is_sharing_indicator_children(child_titles: &[Option<&str>]) -> bool {
     matches!(child_titles, [Some("WindowSharingSessionButton")])
 }
-
-/// Restore the user's clipboard only if nothing else wrote to it after our promise was installed.
-#[must_use]
-pub fn clipboard_restore_allowed(installed_change_count: isize, current_change_count: Option<isize>) -> bool {
-    current_change_count == Some(installed_change_count)
-}

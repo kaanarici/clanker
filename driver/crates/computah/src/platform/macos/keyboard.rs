@@ -42,7 +42,6 @@ const AX_INSERT_MAX_BEFORE_BYTES: usize = 4_096;
 const AX_INSERT_READBACK_TIMEOUT: Duration = Duration::from_millis(120);
 const AX_INSERT_READBACK_POLL: Duration = Duration::from_millis(10);
 const AX_INSERT_WEB_REVERT_SETTLE: Duration = Duration::from_millis(20);
-const TRANSIENT_PASTE_MIN_CHARS: usize = 12;
 
 #[cfg(test)]
 thread_local! {
@@ -123,21 +122,6 @@ pub(super) fn acquire_keyboard_target(
     })?;
     ensure_background_keyboard_target(pid, window_id, target_el, Some((win_bounds, last_self_input)))?;
     Ok(Some(scope))
-}
-
-/// Re-verify the keyboard target right before a deferred post (e.g. after pasteboard setup).
-pub(super) fn reverify_keyboard_target(
-    pid: u32,
-    window_id: u64,
-    mode: DeliveryMode,
-    target_el: Option<&CfRef>,
-) -> Result<(), ActionEffect> {
-    check_fence()?;
-    check_secure_event_input()?;
-    match mode {
-        DeliveryMode::Foreground => ensure_foreground_keyboard_target(pid, window_id, target_el, None),
-        DeliveryMode::Background => ensure_background_keyboard_target(pid, window_id, target_el, None),
-    }
 }
 
 /// Hardware modifier bits that macOS keyboards always stamp on arrow, function, and navigation
@@ -506,17 +490,6 @@ fn check_field_unchanged(expected_before: &str, live_now: Option<&str>) -> Resul
 #[must_use]
 fn can_use_ax_value_tier(text: &str, kept: usize, ax_value_settable: bool) -> bool {
     kept == 0 && ax_value_settable && !text.contains(['\r', '\n', '\t'])
-}
-
-/// Tier 3B transient-paste fallback eligibility: Foreground-only, ONLY when prior delivery proved
-/// 0 characters landed (`after == before`), and only for long/Unicode/non-submit-multiline strings.
-#[must_use]
-fn should_fallback_to_transient_paste(mode: DeliveryMode, text: &str, after_matches_before: bool) -> bool {
-    mode == DeliveryMode::Foreground
-        && after_matches_before
-        && !text.is_empty()
-        && !text.contains('\t')
-        && (text.chars().count() > TRANSIENT_PASTE_MIN_CHARS || !text.is_ascii() || text.contains(['\r', '\n']))
 }
 
 /// Attempt one verified AX text attribute write (`AXSelectedText` or `AXValue`), checking the
@@ -897,19 +870,6 @@ pub(super) fn post_unicode_text_acquired(
                 observed_value: observed.clone(),
                 expected_value: Some(text.to_string()),
             });
-        }
-        // Tier 3B: Foreground-only transient-paste fallback when readback proves literally 0
-        // characters landed (`after == before_val`) and the payload benefits from clipboard paste
-        // (long, Unicode, or non-submit multiline). Never runs if `after != before_val` or in Background.
-        if before_val.is_some()
-            && should_fallback_to_transient_paste(mode, text, after == before_val)
-            && check_fence().is_ok()
-        {
-            let pasted =
-                super::paste::perform_lazy_paste_acquired(pid, window_id, text, mode, last_self_input, readback_target);
-            if pasted.refusal_code() != Some(RefusalCode::BackgroundUnavailable) {
-                return pasted;
-            }
         }
         return want.judge(summary.element_id, before_val.as_deref(), after);
     }
@@ -1620,8 +1580,7 @@ mod tests {
     }
 
     #[test]
-    fn typing_tiers_enforce_unchanged_guard_ax_value_empty_only_and_fg_paste_fallback() {
-        use crate::protocol::DeliveryMode;
+    fn writing_a_field_directly_needs_it_unchanged_and_nothing_kept() {
         use crate::receipt::RefusalCode;
 
         // Pre-write user-edit guard: unchanged passes, mutated refuses UserActive, unreadable refuses StaleElement.
@@ -1641,28 +1600,5 @@ mod tests {
         assert!(!super::can_use_ax_value_tier("hello", 0, false));
         assert!(!super::can_use_ax_value_tier("line1\nline2", 0, true));
         assert!(!super::can_use_ax_value_tier("a\tb", 0, true));
-
-        // Tier 3 transient paste fallback: Foreground-only, ONLY when after == before, long/Unicode/multiline, never background or Enter-submit or Tab.
-        assert!(super::should_fallback_to_transient_paste(
-            DeliveryMode::Foreground,
-            "https://example.com/long-path",
-            true
-        ));
-        assert!(super::should_fallback_to_transient_paste(DeliveryMode::Foreground, "café 🚀", true));
-        assert!(super::should_fallback_to_transient_paste(DeliveryMode::Foreground, "line 1\nline 2", true));
-        assert!(
-            !super::should_fallback_to_transient_paste(DeliveryMode::Background, "https://example.com/long-path", true),
-            "background mode must never touch the user clipboard"
-        );
-        assert!(
-            !super::should_fallback_to_transient_paste(
-                DeliveryMode::Foreground,
-                "https://example.com/long-path",
-                false
-            ),
-            "never fall back to paste when after != before"
-        );
-        assert!(!super::should_fallback_to_transient_paste(DeliveryMode::Foreground, "short", true));
-        assert!(!super::should_fallback_to_transient_paste(DeliveryMode::Foreground, "col1\tcol2\tcol3\tcol4", true));
     }
 }

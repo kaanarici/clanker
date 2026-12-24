@@ -20,7 +20,6 @@ mod objc_rt;
 mod observer;
 mod off_space;
 mod open_menu;
-pub mod paste;
 mod pointer;
 mod popup_host;
 pub mod tap_list;

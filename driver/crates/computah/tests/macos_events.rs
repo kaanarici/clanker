@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 use computah::platform::macos::focus::{FocusTapDecision, MakeKeyOutcome, MakeKeyState, evaluate_focus_tap_event};
 use computah::platform::macos::foreground::test_hid_tap_sequence;
 use computah::platform::macos::input::{inspect_mouse_event_fields_for_test, next_mouse_event_number};
-use computah::platform::macos::paste::qualify_private_pasteboard_for_test;
 use computah::{DeliveryMode, MouseButton, Rect};
 
 #[test]
@@ -42,14 +41,6 @@ fn escape_is_drained_and_only_our_own_input_passes() -> Result<(), String> {
 
     let hw = test_hid_tap_sequence(self_pid, &[(key_down, key_esc, 0)]).ok_or("hardware sequence failed")?;
     assert!(hw[0].escape_triggered && !hw[0].passed_through, "hardware Escape must also revoke");
-    Ok(())
-}
-
-#[test]
-fn a_private_pasteboard_keeps_its_count_and_zero_byte_markers() -> Result<(), String> {
-    let (after_clear, after_write, markers_preserved) = qualify_private_pasteboard_for_test()?;
-    assert_eq!(after_clear, after_write, "writeObjects: must not bump changeCount past clearContents");
-    assert!(markers_preserved, "zero-byte ConcealedType/TransientType markers must survive snapshot + restore");
     Ok(())
 }
 

@@ -1,11 +1,10 @@
-//! What happens when a stop, an Escape or a replacement races an action, and when the clipboard is put back.
+//! What happens when a stop, an Escape or a replacement races an action.
 
 mod common;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use computah::platform::planner::clipboard_restore_allowed;
 use computah::{
     ActRequest, ActionKind, ActionTarget, ComputerEngine, DeliveryMode, ForegroundRequest, RefusalCode, StartRequest,
     StopRequest, SurfaceDriver,
@@ -118,11 +117,4 @@ fn replacing_a_lease_tells_the_driver_the_old_one_stopped() -> Result<(), String
     );
     assert_eq!(e.leases().0, 1);
     Ok(())
-}
-
-#[test]
-fn clipboard_is_restored_only_when_nobody_else_wrote_to_it() {
-    assert!(clipboard_restore_allowed(41, Some(41)));
-    assert!(!clipboard_restore_allowed(41, Some(42)), "user copied during the wait: never clobber it");
-    assert!(!clipboard_restore_allowed(41, None));
 }
