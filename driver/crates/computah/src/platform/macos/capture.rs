@@ -565,7 +565,7 @@ fn hit_window_at_point(x: f64, y: f64, below_backdrop: Option<&mut BackdropSlot>
                 continue;
             };
             if below_backdrop.is_some()
-                && let Some(kind) = classify_display_sized_system_backdrop(pid, layer, bounds, (x, y)).or_else(|| {
+                && let Some(kind) = classify_display_sized_system_backdrop(pid, bounds, (x, y)).or_else(|| {
                     (layer > 0 && !is_blocked_overlay_pid(pid))
                         .then_some(SystemBackdropKind::ClickThroughFloatingOverlay)
                 })
@@ -644,15 +644,7 @@ fn classify_system_backdrop_path(path: &str) -> Option<SystemBackdropKind> {
     }
 }
 
-fn classify_display_sized_system_backdrop(
-    pid: u32,
-    layer: i64,
-    bounds: Rect,
-    pt: (f64, f64),
-) -> Option<SystemBackdropKind> {
-    if layer < 0 {
-        return None;
-    }
+fn classify_display_sized_system_backdrop(pid: u32, bounds: Rect, pt: (f64, f64)) -> Option<SystemBackdropKind> {
     // SAFETY: `CGGetDisplaysWithPoint` writes at most one display ID and `CGDisplayBounds` is pure.
     let matches_display = unsafe {
         let (mut display, mut count) = (0, 0);
@@ -883,27 +875,23 @@ fn capture_via_skylight_ids(
                     return None;
                 }
                 let base_img = CfRef::retain_borrowed(base_raw)?;
-                if target_idx == 0 {
+                let mut overlays = Vec::with_capacity(target_idx);
+                for (idx, &ov_id) in ids[..target_idx].iter().enumerate() {
+                    let Some(&ov_bounds) = bounds_by_id.get(&ov_id) else {
+                        continue;
+                    };
+                    let ov_raw = CFArrayGetValueAtIndex(arr.as_ptr(), isize::try_from(idx).ok()?);
+                    if !ov_raw.is_null()
+                        && CFGetTypeID(ov_raw) == CGImageGetTypeID()
+                        && let Some(ov_img) = CfRef::retain_borrowed(ov_raw)
+                    {
+                        overlays.push((ov_img, ov_bounds));
+                    }
+                }
+                if overlays.is_empty() {
                     base_img
                 } else {
-                    let mut overlays = Vec::with_capacity(target_idx);
-                    for (idx, &ov_id) in ids[..target_idx].iter().enumerate() {
-                        let Some(&ov_bounds) = bounds_by_id.get(&ov_id) else {
-                            continue;
-                        };
-                        let ov_raw = CFArrayGetValueAtIndex(arr.as_ptr(), isize::try_from(idx).ok()?);
-                        if !ov_raw.is_null()
-                            && CFGetTypeID(ov_raw) == CGImageGetTypeID()
-                            && let Some(ov_img) = CfRef::retain_borrowed(ov_raw)
-                        {
-                            overlays.push((ov_img, ov_bounds));
-                        }
-                    }
-                    if overlays.is_empty() {
-                        base_img
-                    } else {
-                        composite_skylight_overlays(&base_img, bounds, &overlays).unwrap_or(base_img)
-                    }
+                    composite_skylight_overlays(&base_img, bounds, &overlays).unwrap_or(base_img)
                 }
             }
             _ => return None,
