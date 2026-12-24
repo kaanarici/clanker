@@ -67,8 +67,8 @@ extension LiveCompanionController {
     ) async -> ConfirmToolOutcome {
         let slotOwner = ownerID ?? "main"
         let connection = coordinator.connectionNamespace
-        guard await arbitrator.acquireConfirm(ownerID: slotOwner, isMain: ownerID == nil) else { return .cancelled }
-        defer { Task { await self.arbitrator.releaseConfirm(ownerID: slotOwner) } }
+        guard await confirmTurn.acquire(ownerID: slotOwner, isMain: ownerID == nil) else { return .cancelled }
+        defer { Task { await self.confirmTurn.release(ownerID: slotOwner) } }
         guard !Task.isCancelled, !stoppedByUser, coordinator.stateEpoch == startEpoch,
               coordinator.connectionNamespace == connection,
               !usesComposerCard || coordinator.pendingReview?.commandID == id else { return .cancelled }

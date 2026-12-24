@@ -174,7 +174,7 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         XCTAssertTrue(ready)
     }
 
-    // MARK: - Multi-Cursor Helpers & Foreground Arbitrator
+    // MARK: - Helpers
 
     @MainActor
     func testSpawnHelpersPaletteCapAndPerHelperIsolation() {
@@ -222,9 +222,9 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         XCTAssertTrue(ctrl.activeHelpers.isEmpty)
     }
 
-    func testForegroundArbitratorPrioritizesMainOverQueuedHelpersAndPreservesFIFO() async {
-        let arb = ForegroundArbitrator()
-        let gotFirst = await arb.acquireForeground(ownerID: "helper-1", isMain: false)
+    func testTheMainAgentAsksBeforeWaitingHelpersWhoKeepTheirOrder() async {
+        let turn = ConfirmTurn()
+        let gotFirst = await turn.acquire(ownerID: "helper-1", isMain: false)
         XCTAssertTrue(gotFirst)
 
         var order: [String] = []
@@ -232,30 +232,30 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         func record(_ who: String) { orderLock.withLock { order.append(who) } }
 
         let tHelper2 = Task {
-            let ok = await arb.acquireForeground(ownerID: "helper-2", isMain: false)
+            let ok = await turn.acquire(ownerID: "helper-2", isMain: false)
             XCTAssertTrue(ok)
             record("helper-2")
-            await arb.releaseForeground(ownerID: "helper-2")
+            await turn.release(ownerID: "helper-2")
         }
         try? await Task.sleep(nanoseconds: 20_000_000)
 
         let tHelper3 = Task {
-            let ok = await arb.acquireForeground(ownerID: "helper-3", isMain: false)
+            let ok = await turn.acquire(ownerID: "helper-3", isMain: false)
             XCTAssertTrue(ok)
             record("helper-3")
-            await arb.releaseForeground(ownerID: "helper-3")
+            await turn.release(ownerID: "helper-3")
         }
         try? await Task.sleep(nanoseconds: 20_000_000)
 
         let tMain = Task {
-            let ok = await arb.acquireForeground(ownerID: "main", isMain: true)
+            let ok = await turn.acquire(ownerID: "main", isMain: true)
             XCTAssertTrue(ok)
             record("main")
-            await arb.releaseForeground(ownerID: "main")
+            await turn.release(ownerID: "main")
         }
         try? await Task.sleep(nanoseconds: 20_000_000)
 
-        await arb.releaseForeground(ownerID: "helper-1")
+        await turn.release(ownerID: "helper-1")
         _ = await (tHelper2.value, tHelper3.value, tMain.value)
 
         // Main jumps ahead of queued helpers; helpers stay FIFO behind main.

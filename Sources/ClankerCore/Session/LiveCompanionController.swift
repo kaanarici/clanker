@@ -275,7 +275,7 @@ public final class LiveCompanionController: ObservableObject {
     @Published public internal(set) var activeWidgets: [OverlayWidgetState] = []
 
     /// Serializes scarce physical resources (foreground focus, Tab confirms, same-window actions) across agents.
-    public let arbitrator = ForegroundArbitrator()
+    public let confirmTurn = ConfirmTurn()
 
     /// Only a real pointing target or pen path should lift the cursor from the orb.
     @Published public internal(set) var cursorActionRevision: UInt64 = 0 {

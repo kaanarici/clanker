@@ -3751,7 +3751,10 @@ extension LiveBehaviorTests {
         for (id, name, args) in [("t", "type", ["text": "hello"]), ("c", "click", Self.norm(1100, 350, in: Self.main)), ("t2", "type", ["text": "hello"]), ("r", "key", ["keys": "return"])] as [(String, String, [String: Any])] {
             helper.pushIncomingJSON(["type": "response.created", "response": ["id": "r\(id)"]])
             helper.pushIncomingJSON(["type": "response.output_item.added", "item": ["id": "i\(id)", "type": "function_call", "call_id": id, "name": name]])
-            helper.pushIncomingJSON(["type": "response.function_call_arguments.done", "item_id": "i\(id)", "arguments": String(decoding: try JSONSerialization.data(withJSONObject: args), as: UTF8.self)])
+            // Streamed the way a server does: the point is known, and sent ahead, before the call is complete.
+            let json = String(decoding: try JSONSerialization.data(withJSONObject: args), as: UTF8.self)
+            helper.pushIncomingJSON(["type": "response.function_call_arguments.delta", "item_id": "i\(id)", "delta": json])
+            helper.pushIncomingJSON(["type": "response.function_call_arguments.done", "item_id": "i\(id)", "arguments": json])
             helper.pushIncomingJSON(["type": "response.completed", "response": ["id": "r\(id)"]])
             let done = await waitUntil(3) { self.outputItem(helper, id) != nil }
             XCTAssertTrue(done, id)

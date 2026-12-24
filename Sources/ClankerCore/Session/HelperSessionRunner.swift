@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import Synchronization
 
-/// Runs one helper agent's model session with its own cursor shard and color, using `controller.arbitrator` whenever foreground focus or `Tab` confirm is needed.
+/// Runs one helper agent's model session with its own cursor shard and color. It works in the background only: the front belongs to the person.
 @MainActor
 internal final class HelperSessionRunner {
     let id: String
@@ -16,6 +16,8 @@ internal final class HelperSessionRunner {
     /// The window it last clicked.
     private var workWindow: ComputahWindowInfo?
     private var lastSummaryNote: String?
+    /// Points sent ahead while a call was still streaming in. Its last update doesn't repeat them.
+    private var aimed: [String: [CGPoint]] = [:]
 
     init(id: String, name: String, task: String, color: AgentColor, controller: LiveCompanionController) {
         self.id = id
@@ -187,7 +189,10 @@ internal final class HelperSessionRunner {
         let callID = update.payload.toolCallID ?? update.commandID
         let obs = controller.coordinator.latestObservation ?? controller.publishFreshFixtureObservation()
         let transform = obs.transform
-        let mappedCG = update.payload.points.map {
+        // A widget's last update has its place in full.
+        let points = update.kind == .showWidget ? update.payload.points : (aimed.removeValue(forKey: update.commandID) ?? []) + update.payload.points
+        if update.op == .delta { aimed[update.commandID] = points }
+        let mappedCG = points.map {
             update.payload.normalizedCoordinates ? transform.normalizedToCGDesktop($0) : $0
         }
         let reduceMotion = controller.effectiveReduceMotion
@@ -297,18 +302,6 @@ internal final class HelperSessionRunner {
             await acknowledge(adapter, callID: callID, json: "{\"approved\":\(outcome == .approved),\"outcome\":\"\(outcome.rawValue)\"}")
 
         case .hover, .click, .doubleClick, .rightClick, .drag, .scroll, .text, .hotkey:
-            let needsForeground = update.payload.activateTarget || update.kind == .hotkey || update.kind == .text
-            if needsForeground {
-                controller.updateHelperState(id: id, phase: .waitingForQueue)
-                guard await controller.arbitrator.acquireForeground(ownerID: id, isMain: false) else { return }
-            }
-            defer {
-                if needsForeground {
-                    let ownerID = id
-                    Task { await controller.arbitrator.releaseForeground(ownerID: ownerID) }
-                }
-            }
-            guard !cancelled, !Task.isCancelled else { return }
             controller.updateHelperState(id: id, phase: .acting)
             let freshObs = controller.coordinator.latestObservation ?? obs
             let proposal = ValidatedActionProposal(

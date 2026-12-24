@@ -254,7 +254,6 @@ enum HelperShardsRenderer {
     ) {
         let labelText: String = {
             switch helper.phase {
-            case .waitingForQueue: return "\(helper.name) · waiting"
             case .waitingForConfirm: return "\(helper.name) · confirm"
             case .done: return "\(helper.name) · done"
             default: return helper.name

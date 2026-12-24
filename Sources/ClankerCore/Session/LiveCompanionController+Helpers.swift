@@ -96,7 +96,7 @@ extension LiveCompanionController {
         return true
     }
 
-    /// Stops one helper agent cleanly: cancels its model session, arbitrator locks,
+    /// Stops one helper agent cleanly: cancels its model session, its place in line to ask,
     /// overlay visuals, and widgets owned by it.
     public func stopHelper(id: String) {
         let runner = helperRunners.removeValue(forKey: id)
@@ -105,7 +105,7 @@ extension LiveCompanionController {
         overlayEngine.cancelOwner(id, toOrbCG: marbleHomeCG(for: id), reduceMotion: effectiveReduceMotion)
         activeHelpers.removeAll { $0.id == id }
         redrawOverlay()
-        Task { await self.arbitrator.cancelAll(for: id) }
+        Task { await self.confirmTurn.cancelAll(for: id) }
     }
 
     /// Stops every active helper (called on global Stop / Esc / physical takeover).
@@ -117,7 +117,7 @@ extension LiveCompanionController {
         for id in ids {
             activeWidgets.removeAll { $0.ownerID == id }
             overlayEngine.cancelOwner(id, toOrbCG: marbleHomeCG(for: id), reduceMotion: effectiveReduceMotion)
-            Task { await self.arbitrator.cancelAll(for: id) }
+            Task { await self.confirmTurn.cancelAll(for: id) }
         }
         activeHelpers.removeAll()
     }

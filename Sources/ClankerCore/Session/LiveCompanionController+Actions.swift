@@ -509,6 +509,8 @@ extension LiveCompanionController {
     ) async -> (receipt: ComputahActionReceipt, window: ComputahWindowInfo?) {
         var window = workWindow
         let receipt = await helperReceipt(proposal, pointsCG: pointsCG, window: &window)
+        Self.log(String(format: "helper %@ ok=%@ refusal=%@ total=%.0fms", proposal.kind.rawValue, receipt.ok ? "true" : "false",
+                        receipt.refusalCode ?? "none", receipt.elapsedMS))
         return (receipt, window)
     }
 
@@ -550,7 +552,7 @@ extension LiveCompanionController {
                await control(of: target, at: anchor)?.needsYes(picking: proposal.payload.option) != nil {
                 return refused("review_required", "Ask the main assistant to request approval for this action.")
             }
-            let offSpace = reachableOffSpace(target), background = offSpace || !preferences.preferForegroundControl
+            let offSpace = reachableOffSpace(target)
             let finalPayload: CommandPayload
             do {
                 // It can't look in between the way the main task does.
@@ -566,7 +568,7 @@ extension LiveCompanionController {
             guard isCurrent(epoch) else { return refused("stale_epoch", "Session state changed.") }
             let point = usesPointer ? proposal.targetPointCG : nil
             var receipt = await client.execute(
-                proposal: proposal.regrounded(on: windowObs, payload: finalPayload, targetPointCG: point, stayInBackground: background),
+                proposal: proposal.regrounded(on: windowObs, payload: finalPayload, targetPointCG: point, stayInBackground: true),
                 liveObservation: windowObs, coordinator: coordinator)
             if !receipt.ok, Self.reobserveRefusals.contains(receipt.refusalCode ?? ""), isCurrent(epoch) {
                 let shouldRetry = receipt.refusalCode == "user_active"
@@ -576,11 +578,15 @@ extension LiveCompanionController {
                     windowObs = try await observeWindow(target, client: client)
                     windowSnapshots[target.windowID] = windowObs
                     let retry = proposal.regrounded(on: windowObs, payload: finalPayload, targetPointCG: point,
-                                                    stayInBackground: background)
+                                                    stayInBackground: true)
                     receipt = await client.execute(proposal: retry, liveObservation: windowObs, coordinator: coordinator)
                 }
             }
             if receipt.ok { window = target }
+            // Coming to the front would take the keyboard from the person.
+            if ["background_unavailable", "blocked_key_chord"].contains(receipt.refusalCode) {
+                return refused("needs_front", "This step only works in front, and helpers stay in the background. Skip it and tell the main assistant with a label.")
+            }
             return receipt
         } catch {
             return refused("helper_action_failed", error.localizedDescription)

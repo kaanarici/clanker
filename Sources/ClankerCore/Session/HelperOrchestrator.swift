@@ -74,7 +74,6 @@ public enum HelperPhase: String, Codable, Equatable, Sendable {
     case spawning
     case thinking
     case acting
-    case waitingForQueue
     case waitingForConfirm
     case done
     case stopping
@@ -143,14 +142,14 @@ public struct HelperCursorState: Equatable, Identifiable, Sendable {
         self.returnStartedAtSec = returnStartedAtSec
     }
 
-    /// Tag appears on spawn (first 1.8 s), whenever waiting on the queue/confirm, or on completion.
+    /// Tag appears on spawn (first 1.8 s), while waiting for an answer, or on completion.
     public func tagVisibility(at nowSec: Double) -> Double {
         if returningToOrb {
             guard let start = returnStartedAtSec else { return 0 }
             return max(0, 1 - (nowSec - start) / 0.22)
         }
         switch phase {
-        case .waitingForQueue, .waitingForConfirm, .done:
+        case .waitingForConfirm, .done:
             return min(1, max(0, (nowSec - phaseChangedAtSec) / 0.2))
         case .stopping:
             return 0
@@ -163,81 +162,46 @@ public struct HelperCursorState: Equatable, Identifiable, Sendable {
     }
 }
 
-// MARK: - Foreground & Confirm Arbitrator
-
-/// Coordinates scarce macOS physical resources across the main agent and concurrent helper agents:
-/// - Overlays, screenshots, and background AX actions run in parallel.
-/// - Foreground actions (real mouse/keyboard focus) and `Tab` confirm prompts serialize globally
-///   with main-agent priority and FIFO ordering among helpers.
-public actor ForegroundArbitrator {
-    /// One owner at a time; the rest wait in line, the main agent first.
-    private struct Turnstile {
-        var owner: String?
-        var waiting: [(token: UUID, ownerID: String, isMain: Bool, answer: CheckedContinuation<Bool, Never>)] = []
-
-        mutating func take(_ ownerID: String) -> Bool {
-            guard owner == nil || owner == ownerID else { return false }
-            owner = ownerID
-            return true
-        }
-
-        mutating func wait(_ token: UUID, _ ownerID: String, isMain: Bool, _ answer: CheckedContinuation<Bool, Never>) {
-            let place = isMain ? waiting.firstIndex { !$0.isMain } ?? waiting.endIndex : waiting.endIndex
-            waiting.insert((token, ownerID, isMain, answer), at: place)
-        }
-
-        mutating func release(_ ownerID: String) {
-            guard owner == ownerID else { return }
-            let next = waiting.isEmpty ? nil : waiting.removeFirst()
-            owner = next?.ownerID
-            next?.answer.resume(returning: true)
-        }
-
-        mutating func giveUp(where leaves: (UUID, String) -> Bool) {
-            let leaving = waiting.filter { leaves($0.token, $0.ownerID) }
-            waiting.removeAll { leaves($0.token, $0.ownerID) }
-            leaving.forEach { $0.answer.resume(returning: false) }
-        }
-    }
-
-    private enum Shared: CaseIterable { case foreground, confirm }
-    private var lines: [Shared: Turnstile] = [:]
+/// Whose turn it is to ask the person something: one card at a time, so `Tab` always means that card. The main agent goes
+/// before waiting helpers, and helpers go in the order they came.
+public actor ConfirmTurn {
+    private var owner: String?
+    private var waiting: [(token: UUID, ownerID: String, isMain: Bool, answer: CheckedContinuation<Bool, Never>)] = []
 
     public init() {}
 
-    /// Exclusive foreground focus. False if cancelled while waiting.
-    public func acquireForeground(ownerID: String, isMain: Bool) async -> Bool {
-        await acquire(.foreground, ownerID, isMain)
-    }
-
-    public func releaseForeground(ownerID: String) { lines[.foreground]?.release(ownerID) }
-
-    /// The one confirmation prompt, so `Tab` is always unambiguous. False if cancelled while waiting.
-    public func acquireConfirm(ownerID: String, isMain: Bool) async -> Bool {
-        await acquire(.confirm, ownerID, isMain)
-    }
-
-    public func releaseConfirm(ownerID: String) { lines[.confirm]?.release(ownerID) }
-
-    /// Releases every lock and cancels every queued waiter belonging to `ownerID`.
-    public func cancelAll(for ownerID: String) {
-        for line in Shared.allCases {
-            lines[line]?.giveUp { $1 == ownerID }
-            lines[line]?.release(ownerID)
+    /// False if cancelled while waiting.
+    public func acquire(ownerID: String, isMain: Bool) async -> Bool {
+        if owner == nil || owner == ownerID {
+            owner = ownerID
+            return true
         }
-    }
-
-    private func acquire(_ line: Shared, _ ownerID: String, _ isMain: Bool) async -> Bool {
-        if lines[line, default: Turnstile()].take(ownerID) { return true }
         let token = UUID()
         return await withTaskCancellationHandler {
-            await withCheckedContinuation { lines[line, default: Turnstile()].wait(token, ownerID, isMain: isMain, $0) }
+            await withCheckedContinuation { answer in
+                let place = isMain ? waiting.firstIndex { !$0.isMain } ?? waiting.endIndex : waiting.endIndex
+                waiting.insert((token, ownerID, isMain, answer), at: place)
+            }
         } onCancel: {
-            Task { await self.giveUp(line, token) }
+            Task { await self.giveUp([token]) }
         }
     }
 
-    private func giveUp(_ line: Shared, _ token: UUID) {
-        lines[line]?.giveUp { waiting, _ in waiting == token }
+    public func release(ownerID: String) {
+        guard owner == ownerID else { return }
+        let next = waiting.isEmpty ? nil : waiting.removeFirst()
+        owner = next?.ownerID
+        next?.answer.resume(returning: true)
+    }
+
+    public func cancelAll(for ownerID: String) {
+        giveUp(Set(waiting.filter { $0.ownerID == ownerID }.map(\.token)))
+        release(ownerID: ownerID)
+    }
+
+    private func giveUp(_ tokens: Set<UUID>) {
+        let leaving = waiting.filter { tokens.contains($0.token) }
+        waiting.removeAll { tokens.contains($0.token) }
+        leaving.forEach { $0.answer.resume(returning: false) }
     }
 }

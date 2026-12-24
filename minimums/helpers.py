@@ -13,15 +13,16 @@ if not os.environ.get("GITHUB_ACTIONS"): sys.exit("only on GitHub's machines")
 ROUNDS, PAD = int(sys.argv[2]) if len(sys.argv) > 2 else 4, helper("Pad")
 settings = TMP / "Library/Application Support/ComputahLive"; settings.mkdir(parents=True)
 (settings / "preferences.json").write_text(json.dumps({**json.loads((HERE / "preferences.json").read_text()), "enableHelpers": True}))
-TYPED, spots = "the quick brown fox jumps over the lazy dog and keeps going", {}
+TYPED, spots = "the quick brown fox jumps over the lazy dog and then it runs back again while two helpers fill in what they were asked to", {}
 
 
 def work(side):
     def do(tool, what, **how): return lambda: (tool, {"x": spots[side][2 * what], "y": spots[side][2 * what + 1], **how})
-    return [do("click", 0), do("type", 1, text=f"{side} one"), do("click", 0), ("wait", {"seconds": 1}), do("click", 0)]
+    turn = lambda n: [do("click", 0), do("type", 1, text=f"{side} {n} "), do("click", 0)]
+    return [*turn(1), *turn(2), *turn(3), ("ink", {"strokes": [{"shape": "label", "points": [[.8, .9]], "text": "All set"}]})]
 
 
-model = Script({"split this up": [("spawn_helper", {"name": "Left", "task": "Fill in the left pad"}), ("spawn_helper", {"name": "Right", "task": "Fill in the right pad"})],
+model = Script({"helper update": [], "split this up": [("spawn_helper", {"name": "Left", "task": "Fill in the left pad"}), ("spawn_helper", {"name": "Right", "task": "Fill in the right pad"})],
                 "fill in the left pad": work("left"), "fill in the right pad": work("right")})
 
 
@@ -37,13 +38,16 @@ def one_round(r):
         until(5, lambda: model.seen(begun, "asks spawn_helper"))
         osa(f'tell application "System Events" to set frontmost of (first process whose unix id is {pads["mine"].pid}) to true'); time.sleep(.3)
         pads["mine"].stdin.write("start\n"); time.sleep(.1)
-        for word in TYPED.split(" "): keys(word + " "); time.sleep(.25)
-        done = until(25, lambda: all(files[s].read_text().startswith(f"3|{s} one|") for s in ("left", "right"))) is not None
+        for word in TYPED.split(" "): keys(word + " ")
+        done = until(25, lambda: all(files[s].read_text().startswith(f"6|{s} 1 {s} 2 {s} 3 |") for s in ("left", "right"))) is not None
         time.sleep(1); got = {s: files[s].read_text() for s in files}
         _, text, lost, moved = got["mine"].split("|")
         kept = text.strip() == TYPED and lost == "0" and moved == "0"
         if not (done and kept): shot(f"helpers {r}")
         said = " > ".join(w[:170] for _, w in model.log[begun:] if w.startswith("answer") and '"ok":false' in w)
+        if not kept:   # does this machine lose letters with nobody around?
+            osa('tell application "System Events" to keystroke "a" using command down'); [keys(word + " ") for word in TYPED.split(" ")]; time.sleep(1)
+            said = f"[typed alone: {files['mine'].read_text()}] {said}"
         return done, kept, f"{got} {said}"
     finally:
         quit_app(); [p.kill() for p in pads.values()]; time.sleep(1)
