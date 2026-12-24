@@ -1718,7 +1718,7 @@ mod tests {
     fn foreground_drag_step_fails_fast_without_activation_stall_when_not_frontmost() {
         let t = target(DeliveryMode::Foreground);
         // Warm AppKit once before measuring steady-state mid-drag frontmost check latency.
-        let _ = super::frontmost_application_pid();
+        std::hint::black_box(super::frontmost_application_pid());
         let start = std::time::Instant::now();
         let res = super::verify_mouse_event_target(&t, super::K_CG_EVENT_LEFT_MOUSE_DRAGGED, (20.0, 20.0));
         let elapsed = start.elapsed();

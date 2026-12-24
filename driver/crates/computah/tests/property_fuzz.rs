@@ -1,8 +1,5 @@
-//! Deterministic property-based & randomized fuzz tests for pure security and core invariants.
-//!
-//! Covers thousands of adversarial inputs without external dependencies so every CI run on
-//! macOS, Windows, and Linux exercises edge cases across range collapsing, AX diffing,
-//! key-chord normalization & bypass resistance, and BiDi/invisible-char stripping.
+//! Thousands of random inputs, the same ones every run, against the pure rules: id ranges, tree diffs, shortcuts and their
+//! aliases, and characters that hide in labels.
 
 use std::collections::BTreeSet;
 

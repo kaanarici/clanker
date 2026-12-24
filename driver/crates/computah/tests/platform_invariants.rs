@@ -1,18 +1,11 @@
 //! Pure rules taken from how macOS behaves:
 //! - SkyLight layer > 0 child-window compositing filter (`collect_composited_window_ids`)
 //! - Occluded native spinner filter (`classify_spinner_occlusion`) & OS sharing pill detector
-//! - OS sharing-stopped callback (`"sharing_stopped"`) immediate lease revocation
-
-mod common;
-
-use std::sync::Arc;
 
 use computah::platform::planner::{
     WindowOverlayRecord, classify_spinner_occlusion, collect_composited_window_ids, is_sharing_indicator_children,
 };
-use computah::{AsyncEvent, ComputerEngine, DeliveryMode, Rect, RefusalCode, StartRequest, SurfaceDriver};
-
-use common::{Events, HarnessDriver, start_and_observe};
+use computah::Rect;
 
 #[test]
 fn skylight_compositing_includes_only_same_pid_layer_gt_zero_intersecting_overlays() {
@@ -83,37 +76,4 @@ fn occluded_spinner_and_sharing_indicator_filters_match_ground_truth() {
     assert!(!is_sharing_indicator_children(&[Some("WindowSharingSessionButton"), Some("Other")]));
     assert!(!is_sharing_indicator_children(&[Some("Close")]));
     assert!(!is_sharing_indicator_children(&[]));
-}
-
-#[test]
-fn os_sharing_stopped_callback_revokes_lease_and_emits_sharing_stopped_event() -> Result<(), String> {
-    let driver = HarnessDriver::new();
-    let engine = ComputerEngine::new(Arc::clone(&driver) as Arc<dyn SurfaceDriver>);
-    let events = Events::of(&engine);
-    let (lease_id, _, _, _) = start_and_observe(&engine)?;
-
-    // Simulate SCStreamError.userStopped (-3817) firing from macOS's native Stop Sharing pill.
-    let cb =
-        driver.sharing_cb.lock().ok().and_then(|g| g.clone()).ok_or_else(|| "missing sharing callback".to_string())?;
-    cb(lease_id.clone(), "sharing_stopped".to_string());
-
-    assert_eq!(engine.leases().0, 0);
-    let events = events.take();
-    assert!(events.iter().any(|ev| matches!(
-        ev,
-        AsyncEvent::LeaseStopped { lease_id: id, reason } if id == &lease_id && reason == "sharing_stopped"
-    )));
-
-    // User-initiated stop blocks immediate restart without `reset_user_stop: true`.
-    let restart = engine.start(&StartRequest {
-        session_id: "sess-1".to_string(),
-        app_id: Some("com.example.notes".to_string()),
-        pid: None,
-        window_id: Some(42),
-        permission_fingerprint: "fp-v1".to_string(),
-        delivery_mode: DeliveryMode::Background,
-        reset_user_stop: false,
-    });
-    assert_eq!(restart.err().and_then(|e| e.refusal), Some(RefusalCode::LeaseRevoked));
-    Ok(())
 }

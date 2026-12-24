@@ -1,4 +1,4 @@
-//! Live wire reliability tests with injected driver faults and a separate native CLI smoke test.
+//! The server under injected driver faults, stalls and floods, and the built helper itself, over the real wire format.
 
 use std::collections::HashSet;
 use std::fmt::Debug;
@@ -217,7 +217,7 @@ impl SurfaceDriver for Driver {
     fn set_escape_callback(&self, callback: EscapeHook) {
         *check(self.escape.lock()) = Some(callback);
     }
-    fn on_lease_started(&self, _: &str, _: u64, pid: u32, _: Option<u64>) {
+    fn on_lease_started(&self, _: &str, pid: u32) {
         if pid == PID {
             self.native_enabled.store(true, Relaxed);
         }

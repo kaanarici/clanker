@@ -1,6 +1,4 @@
-//! High-level `ComputerEngine` orchestrating leases, snapshot pinning, guardrails,
-//! pre-input write-ahead `non_replayable` markers, human-activity yield, foreground watchdogs,
-//! and action receipts.
+//! `ComputerEngine`: leases on apps, snapshots of their windows, the foreground reservation, and the acts in between.
 
 mod act;
 mod state;
@@ -57,16 +55,10 @@ impl ComputerEngine {
                 }
             }
         }));
-        let weak_share: Weak<EngineInner> = Arc::downgrade(&inner);
-        driver.set_sharing_stopped_callback(Arc::new(move |lease_id, reason| {
-            if let Some(engine) = weak_share.upgrade() {
-                engine.handle_sharing_stopped(&lease_id, &reason);
-            }
-        }));
         Self { inner }
     }
 
-    /// Install the callback for events nobody asked for: Escape, a watchdog expiry, a sharing stop. The first one stays.
+    /// Install the callback for events nobody asked for: Escape or a watchdog expiry. The first one stays.
     pub fn set_event_sink(&self, sink: impl Fn(AsyncEvent) + Send + Sync + 'static) {
         drop(self.inner.event_sink.set(Box::new(sink)));
     }
@@ -223,7 +215,7 @@ impl ComputerEngine {
             self.inner.reconcile_unleased_pid(pid);
         }
         let lease = started.lease;
-        self.bind_indicator(&lease, lease.window_id);
+        self.announce(&lease);
         Ok(StartResponse {
             lease_id: lease.lease_id,
             generation: lease.generation,
@@ -522,9 +514,6 @@ impl ComputerEngine {
         for old_snap_id in evicted_snapshots {
             self.inner.driver.release_snapshot(&old_snap_id);
         }
-        if rebind_window {
-            self.bind_indicator(&lease, Some(tree.window_id));
-        }
 
         Ok(ObserveResponse {
             snapshot_id: snapshot.snapshot_id.clone(),
@@ -608,18 +597,12 @@ impl ComputerEngine {
         Err(DriverError::refused(RefusalCode::WindowMoved, moved))
     }
 
-    /// Start or rebind the OS sharing indicator, then re-check the lease so a stop that raced this
-    /// call can never leave an orphaned indicator stream behind. Serialized via `pid_lifecycle`
-    /// with `reconcile_unleased_pid` so a stale unlease callback cannot clear a newly leased PID.
-    fn bind_indicator(&self, lease: &LeaseRecord, window_id: Option<u64>) {
+    /// Tell the driver about a new lease, and take it back if the lease was stopped meanwhile. Serialized with
+    /// `reconcile_unleased_pid`, so a late goodbye to an older lease cannot clear this one's PID.
+    fn announce(&self, lease: &LeaseRecord) {
         let _lifecycle = self.inner.pid_lifecycle.lock().unwrap_or_else(|err| err.into_inner());
-        self.inner.driver.on_lease_started(&lease.lease_id, lease.generation, lease.app.pid, window_id);
-        let alive = self
-            .inner
-            .leases
-            .lock()
-            .is_ok_and(|g| g.get_lease(&lease.lease_id).is_some_and(|live| live.generation == lease.generation));
-        if !alive {
+        self.inner.driver.on_lease_started(&lease.lease_id, lease.app.pid);
+        if !self.inner.leases.lock().is_ok_and(|g| g.get_lease(&lease.lease_id).is_some()) {
             self.inner.driver.on_lease_stopped(&lease.lease_id);
         }
     }

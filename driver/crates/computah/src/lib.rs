@@ -1,8 +1,4 @@
-//! `computah`: the macOS computer use driver.
-//!
-//! Provides a closed Observe -> Diff -> Act -> Receipt protocol with compile-time enforced
-//! evidence-backed receipts, monotonic lease fencing, write-ahead `non_replayable` markers, and
-//! id-keyed AX tree diffing & query projection.
+//! `computah`: the macOS computer use driver. See the README for its parts and its protocol.
 
 pub(crate) mod diff;
 pub(crate) mod driver;

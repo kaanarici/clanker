@@ -10,7 +10,7 @@ use computah::{MacOsDriver, SurfaceDriver};
 
 #[test]
 #[ignore = "live arm64 qualification: calls CPSReleaseKeyFocus and posts NSEvent type-21 events to this test process"]
-fn live_macos_arm64_key_focus_release_and_type21_focus_event_qualification() -> Result<(), String> {
+fn arm64_key_focus_release_and_type21_focus_event_qualification() -> Result<(), String> {
     let t0 = Instant::now();
     let (released_via_tap, status) = drive_key_focus_claim_for_test()
         .ok_or_else(|| "own PSN lookup (GetProcessForPID) or 0xf102 claim event failed".to_string())?;
@@ -33,7 +33,7 @@ fn live_macos_arm64_key_focus_release_and_type21_focus_event_qualification() -> 
 
 #[test]
 #[ignore = "engages the real HID foreground lock for a moment (non-self input is blocked meanwhile)"]
-fn live_macos_foreground_hid_tap_keeps_keyboard_event_bits() -> Result<(), String> {
+fn foreground_hid_tap_keeps_keyboard_event_bits() -> Result<(), String> {
     const KEYS: u64 = (1 << 10) | (1 << 11);
     let driver = MacOsDriver::new();
     let listen_ok = driver.permissions().input_monitoring_trusted;
@@ -61,7 +61,7 @@ fn live_macos_foreground_hid_tap_keeps_keyboard_event_bits() -> Result<(), Strin
 
 #[test]
 #[ignore = "installs a brief annotated-session focus-guard event tap to verify key bits"]
-fn live_macos_focus_tap_keeps_keyboard_event_bits() -> Result<(), String> {
+fn focus_tap_keeps_keyboard_event_bits() -> Result<(), String> {
     let driver = MacOsDriver::new();
     let listen_ok = driver.permissions().input_monitoring_trusted;
     let self_pid = std::process::id();

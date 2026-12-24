@@ -1,4 +1,4 @@
-//! `ComputerEngine::act`: snapshot-pinned validation, write-ahead marker, fenced dispatch, receipt.
+//! `ComputerEngine::act`: check the target against its snapshot, dispatch under a fence, and report what happened.
 
 use std::time::{Duration, Instant};
 
@@ -109,7 +109,7 @@ impl ComputerEngine {
                         let old = snapshot.window_bounds;
                         let same_size = (live_bounds.width - old.width).abs() <= WINDOW_MOVED_TOLERANCE_PT
                             && (live_bounds.height - old.height).abs() <= WINDOW_MOVED_TOLERANCE_PT;
-                        let follow = |(x, y)| same_size.then(|| (x + live_bounds.x - old.x, y + live_bounds.y - old.y));
+                        let follow = |(x, y)| same_size.then_some((x + live_bounds.x - old.x, y + live_bounds.y - old.y));
                         resolved.point = resolved.point.and_then(follow);
                         resolved.secondary_point = resolved.secondary_point.and_then(follow);
                     }
@@ -123,7 +123,7 @@ impl ComputerEngine {
 
         if self.inner.driver.human_interacted_since(lease.app.pid, snapshot.window_id, snapshot.observed_at_ms) {
             // Only auto-refresh Window snapshots; transient surfaces (Sheet/Popover/Alert/Menu/Menubar/Focused)
-            // must never trigger a default Window observe that could rebind lease.window_id or the indicator.
+            // must never trigger a default Window observe that could rebind lease.window_id.
             let fresh = if snapshot.surface == ObserveSurface::Window {
                 self.observe(&ObserveRequest {
                     lease_id: lease.lease_id.clone(),
@@ -149,7 +149,7 @@ impl ComputerEngine {
             );
         }
 
-        // Arm the in-flight fence under the lease lock: a stop, replacement, Escape, `-3817`, or
+        // Arm the in-flight fence under the lease lock: a stop, replacement, Escape, or
         // foreground release from here on trips it and the driver stops posting native input.
         let fence = match self.inner.leases.lock() {
             Ok(mut guard) => match guard.arm_fence(&lease.lease_id, mode == DeliveryMode::Foreground) {

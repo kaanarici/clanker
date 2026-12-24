@@ -63,7 +63,7 @@ macro_rules! delegate {
 
 pub type Point = Option<(f64, f64)>;
 pub type EscapeHook = Arc<dyn Fn(String) + Send + Sync>;
-pub type SharingHook = Arc<dyn Fn(String, String) + Send + Sync>;
+pub type Race = Box<dyn FnOnce() + Send>;
 pub type Gate<R> = Mutex<Option<(mpsc::Sender<String>, mpsc::Receiver<R>)>>;
 
 pub struct HarnessDriver {
@@ -99,14 +99,10 @@ pub struct HarnessDriver {
     /// Slow native foreground engage, in milliseconds.
     pub enter_delay_ms: AtomicU64,
     pub escape_cb: Mutex<Option<EscapeHook>>,
-    pub sharing_cb: Mutex<Option<SharingHook>>,
-    /// Lease whose sharing the OS "stops" while a screenshot is being captured.
-    pub stop_sharing_during_capture: Mutex<Option<String>>,
-    /// Race hooks: inside `perform_action`, stop sharing for this lease / fire Escape for this foreground_id;
-    /// inside `enter_foreground`, stop sharing for this lease.
-    pub revoke_during_action: Mutex<Option<String>>,
+    /// Runs once inside the next `perform_action` / `enter_foreground`, as another thread racing it would.
+    pub during_action: Mutex<Option<Race>>,
     pub escape_during_action: Mutex<Option<String>>,
-    pub revoke_during_enter: Mutex<Option<String>>,
+    pub during_enter: Mutex<Option<Race>>,
     /// Whether the fence was revoked when the last `perform_action` returned.
     pub fence_seen_revoked: AtomicBool,
     /// `foreground_id`s passed to `enter_foreground` / `leave_foreground`, and leases passed to `on_lease_stopped`.
@@ -192,11 +188,9 @@ impl HarnessDriver {
             activate_gate: Mutex::new(None),
             enter_delay_ms: AtomicU64::new(0),
             escape_cb: Mutex::new(None),
-            sharing_cb: Mutex::new(None),
-            stop_sharing_during_capture: Mutex::new(None),
-            revoke_during_action: Mutex::new(None),
+            during_action: Mutex::new(None),
             escape_during_action: Mutex::new(None),
-            revoke_during_enter: Mutex::new(None),
+            during_enter: Mutex::new(None),
             fence_seen_revoked: AtomicBool::new(false),
             entered_ids: Mutex::new(Vec::new()),
             left_ids: Mutex::new(Vec::new()),
@@ -206,14 +200,6 @@ impl HarnessDriver {
 
     pub fn dispatched(&self) -> usize {
         self.dispatched_actions.load(Ordering::SeqCst)
-    }
-
-    /// Deliver the OS "sharing stopped" callback for `lease_id`.
-    pub fn fire_sharing_stopped(&self, lease_id: String) {
-        let cb = self.sharing_cb.lock().ok().and_then(|g| g.clone());
-        if let Some(cb) = cb {
-            cb(lease_id, "sharing_stopped".to_string());
-        }
     }
 
     pub fn list(m: &Mutex<Vec<String>>) -> Vec<String> {
@@ -301,9 +287,6 @@ impl SurfaceDriver for HarnessDriver {
         Ok(t)
     }
     fn capture_window(&self, _pid: u32, window_id: u64) -> Result<CapturedImage, DriverError> {
-        if let Some(lease_id) = Self::take_opt(&self.stop_sharing_during_capture) {
-            self.fire_sharing_stopped(lease_id);
-        }
         let bounds = self.window_bounds.lock().map(|g| *g).unwrap_or_default();
         Ok(CapturedImage {
             data_url: "data:image/jpeg;base64,/9j/4AAQ".to_string(),
@@ -318,8 +301,8 @@ impl SurfaceDriver for HarnessDriver {
     }
     fn perform_action(&self, ctx: &ActionContext<'_>) -> ActionEffect {
         assert!(!ctx.fence.is_revoked(), "fence must be live when dispatch starts");
-        if let Some(lease_id) = Self::take_opt(&self.revoke_during_action) {
-            self.fire_sharing_stopped(lease_id);
+        if let Some(race) = Self::take_opt(&self.during_action) {
+            race();
         }
         if let Some(fg_id) = Self::take_opt(&self.escape_during_action) {
             self.fire_escape(&fg_id);
@@ -344,8 +327,8 @@ impl SurfaceDriver for HarnessDriver {
             drop(tx.send(foreground_id.to_string()));
             rx.recv_timeout(Duration::from_secs(5)).map_err(|_| DriverError::new("enter gate timed out"))??;
         }
-        if let Some(lease_id) = Self::take_opt(&self.revoke_during_enter) {
-            self.fire_sharing_stopped(lease_id);
+        if let Some(race) = Self::take_opt(&self.during_enter) {
+            race();
         }
         thread::sleep(Duration::from_millis(self.enter_delay_ms.load(Ordering::SeqCst)));
         self.foreground_entries.fetch_add(1, Ordering::SeqCst);
@@ -375,9 +358,6 @@ impl SurfaceDriver for HarnessDriver {
     }
     fn set_escape_callback(&self, callback: EscapeHook) {
         Self::set_opt(&self.escape_cb, callback);
-    }
-    fn set_sharing_stopped_callback(&self, callback: SharingHook) {
-        Self::set_opt(&self.sharing_cb, callback);
     }
     fn take_escape_triggered(&self) -> Option<String> {
         if !self.escape_pressed.swap(false, Ordering::SeqCst) {

@@ -148,30 +148,6 @@ impl EngineInner {
         Some(owner)
     }
 
-    /// Stop a lease when the OS reports window sharing was stopped by the user (e.g. macOS `-3817`).
-    pub(super) fn handle_sharing_stopped(&self, lease_id: &str, reason: &str) {
-        let outcome = {
-            let Ok(mut guard) = self.leases.lock() else {
-                return;
-            };
-            guard.stop_lease(lease_id, true)
-        };
-        if !outcome.stopped {
-            return;
-        }
-        self.driver.on_lease_stopped(lease_id);
-        if let Some(fg) = outcome.released_foreground {
-            self.finish_foreground(fg, reason.to_string());
-        }
-        for snap_id in outcome.evicted_snapshots {
-            self.driver.release_snapshot(&snap_id);
-        }
-        if let Some(pid) = outcome.unleased_pid {
-            self.reconcile_unleased_pid(pid);
-        }
-        self.emit_event(AsyncEvent::LeaseStopped { lease_id: lease_id.to_string(), reason: reason.to_string() });
-    }
-
     /// Run `on_app_unleased(pid)` only after confirming under `pid_lifecycle` that no newer lease
     /// re-acquired `pid` after the lease lock was released.
     pub(super) fn reconcile_unleased_pid(&self, pid: u32) {

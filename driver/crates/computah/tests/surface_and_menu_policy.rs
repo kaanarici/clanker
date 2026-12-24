@@ -87,7 +87,6 @@ struct MenuAndSurfaceDriver {
     mismatch_capture: Mutex<bool>,
     human_active: AtomicBool,
     observed_windows: Mutex<Vec<(ObserveSurface, Option<u64>, bool)>>,
-    indicator_windows: Mutex<Vec<Option<u64>>>,
 }
 
 impl MenuAndSurfaceDriver {
@@ -97,7 +96,6 @@ impl MenuAndSurfaceDriver {
             mismatch_capture: Mutex::new(false),
             human_active: AtomicBool::new(false),
             observed_windows: Mutex::new(Vec::new()),
-            indicator_windows: Mutex::new(Vec::new()),
         })
     }
 }
@@ -165,11 +163,6 @@ impl SurfaceDriver for MenuAndSurfaceDriver {
     }
     fn leave_foreground(&self, f: &str) {
         self.inner.leave_foreground(f);
-    }
-    fn on_lease_started(&self, _lease_id: &str, _generation: u64, _pid: u32, window_id: Option<u64>) {
-        if let Ok(mut g) = self.indicator_windows.lock() {
-            g.push(window_id);
-        }
     }
 }
 
@@ -385,7 +378,7 @@ fn menu_items_enforce_blocked_policy_transient_surfaces_preserve_lease_window_an
     );
     assert!(fg_copy.effect.refusal_code().is_none(), "foreground Copy menu item must be allowed");
 
-    // 4. Transient Sheet returning window_id 99 must NOT overwrite lease.window_id (42) or indicator,
+    // 4. Transient Sheet returning window_id 99 must NOT overwrite lease.window_id (42),
     // even when UserActive fires on the transient Sheet snapshot!
     let sheet = engine
         .observe(&ObserveRequest {
@@ -422,8 +415,6 @@ fn menu_items_enforce_blocked_policy_transient_surfaces_preserve_lease_window_an
     assert_eq!(after_sheet.window_id, 42, "transient sheet must never hijack lease.window_id");
     let recorded = driver.observed_windows.lock().map(|g| g.clone()).unwrap_or_default();
     assert_eq!(recorded.last().copied(), Some((ObserveSurface::Window, Some(42), false)));
-    let indicators = driver.indicator_windows.lock().map(|g| g.clone()).unwrap_or_default();
-    assert!(indicators.iter().all(|w| *w != Some(99)), "indicator must never rebind to transient sheet window 99");
     Ok(())
 }
 

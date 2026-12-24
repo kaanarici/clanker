@@ -1,46 +1,29 @@
 # `computah`
 
-The native computer use driver. Fast. Cross-platform. Built in Rust.
+The macOS driver behind Clanker. It reads other apps' windows through the accessibility API, takes screenshots of them, and clicks and types in them, in the background where it can. Apple silicon only.
 
-Talks natively to macOS, Windows, and Linux accessibility, window, capture, and input APIs over a bounded line-delimited NDJSON RPC protocol on stdio (plus one-shot CLI methods and `--self-test`).
+## Parts
 
-## Architecture
+- **`SurfaceDriver`** (`src/driver.rs`): what the engine needs from the desktop. `MacOsDriver` (`src/platform/macos/`) is the real one; tests bring their own.
+- **`ComputerEngine`** (`src/engine/`): leases on apps, snapshots and their element tokens, the foreground reservation, and the rules no action may break (passwords, codes and payment fields, blocked apps, dangerous shortcuts, the person's clipboard).
+- **`NdjsonServer`** (`src/server.rs`): one JSON request per line on stdin, one reply per line on stdout, up to 1 MiB a line. `stop`, `end_foreground`, `health` and `displays` are answered at once and never wait behind a slow action.
+- **Foreground lock** (`src/platform/foreground_lease.rs`): a `flock` in `~/Library/Application Support/Computah/`, so two helpers never fight over the front. The kernel lets go of it if a helper dies.
 
-- **`SurfaceDriver` (`src/driver.rs`)**: unified platform trait implemented by `MacOsDriver`, `WindowsDriver`, and `LinuxDriver`.
-- **`ComputerEngine` (`src/engine/`)**: app lease lifecycle, snapshot pinning & element tokens, revocation fences, write-ahead journal, and safety-floor validation (password/OTP/payment fields, blocked apps, destructive/background-clipboard chords).
-- **`NdjsonServer` (`src/server.rs`)**: 1 MiB bounded NDJSON framing with a reserved control lane (`stop`, `end_foreground`, `health`, `status`) so stop requests never queue behind data-plane work.
-- **Cross-agent foreground lease (`src/platform/foreground_lease.rs`)**: zero-`unsafe` OS kernel file lock (`flock` on Unix, handle-bound `LockFileEx` on Windows) that serializes foreground takeovers across separate agent processes and auto-releases immediately on crash (`SIGKILL` / `TerminateProcess`).
-
-## Wire Protocol (NDJSON over stdio)
-
-Requests are single-line JSON objects:
+## Protocol
 
 ```json
 {"request_id":"1","method":"displays","params":{}}
-```
-
-Responses are single-line JSON objects (`type: "result"` or async `type: "event"`):
-
-```json
 {"type":"result","request_id":"1","ok":true,"result":[...]}
 ```
 
-Supported methods: `health`, `status`, `displays`, `apps`, `windows`, `start`, `stop`, `keepalive`, `observe`, `act`, `preview`, `foreground`, `end_foreground`, `update_permissions`, `shutdown`.
+Methods: `health`, `displays`, `apps`, `windows`, `start`, `observe`, `act`, `foreground`, `end_foreground`, `stop`, `shutdown`.
 
-## Environment Variables
+Actions: `click`, `hover`, `choose_option`, `type_text`, `press_key`, `scroll`, `drag`.
 
-Read once at startup (`StartupEnv::capture` in `src/platform/mod.rs`):
+Events nobody asked for (`foreground_ended`, `lease_stopped`, `shutdown_ack`) arrive as `{"type":"event",...}`.
 
-- `COMPUTAH_JOURNAL_DIR`: override write-ahead journal directory.
-- `COMPUTAH_FOREGROUND_LOCK`: override cross-agent foreground lockfile path.
-- `COMPUTAH_FOREGROUND_WAIT_MS`: max wait (ms) for another agent's foreground lease before returning `foreground_busy` (default `500`).
-- `COMPUTAH_IDLE_EXIT_SECS`: optional idle auto-exit timeout in seconds.
+The app starts the helper with `--attended`: a person is watching, so `cmd+space` is allowed in the foreground, and focus stays where an action leaves it. The helper exits when stdin closes, on SIGTERM or SIGINT, or after five idle minutes without a lease.
 
-## CLI
+## Tests
 
-```bash
-computah --self-test
-computah displays
-computah apps
-computah --disclaim   # macOS TCC self-disclaim re-exec (for signed .app bundles)
-```
+`scripts/check.py driver` runs them all; none types, moves the pointer or shows a window. `tests/macos_live.rs` does, so it is ignored unless asked for, and wants a Mac nobody is using.

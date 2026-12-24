@@ -34,7 +34,7 @@ fn start(session: &str, app_id: &str, window_id: Option<u64>) -> StartRequest {
 
 /// Query-projection observes MUST NEVER overwrite the full diff baseline.
 #[test]
-fn regression_query_projection_never_poisons_diff_baseline() -> Result<(), String> {
+fn query_projection_never_poisons_diff_baseline() -> Result<(), String> {
     let d = HarnessDriver::new();
     let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
     let st = e.start(&start("s", "com.example.notes", Some(42))).map_err(|err| err.message)?;
@@ -102,7 +102,7 @@ fn regression_query_projection_never_poisons_diff_baseline() -> Result<(), Strin
 /// Escape while lease A holds foreground stops lease A (NOT unrelated lease B)
 /// and immediately releases foreground + emits `foreground_ended`.
 #[test]
-fn regression_escape_stops_actual_foreground_lease_not_unrelated_caller() -> Result<(), String> {
+fn escape_stops_actual_foreground_lease_not_unrelated_caller() -> Result<(), String> {
     let d = HarnessDriver::new();
     if let Ok(mut apps) = d.apps.lock() {
         apps.push(AppInfo {
@@ -172,7 +172,7 @@ fn regression_escape_stops_actual_foreground_lease_not_unrelated_caller() -> Res
 
 /// Foreground watchdog & heartbeat timeout auto-release foreground lock and emit event.
 #[test]
-fn regression_heartbeat_watchdog_auto_releases_foreground() -> Result<(), String> {
+fn heartbeat_watchdog_auto_releases_foreground() -> Result<(), String> {
     let d = HarnessDriver::new();
     let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
     let events = Events::of(&e);
@@ -245,7 +245,7 @@ impl SurfaceDriver for SnapshotSlotDriver {
 
 /// Failed observe NEVER overwrites committed snapshot handles, and stop/eviction frees handles.
 #[test]
-fn regression_failed_observe_keeps_committed_snapshot_handles_and_evicts_cleanly() -> Result<(), String> {
+fn failed_observe_keeps_committed_snapshot_handles_and_evicts_cleanly() -> Result<(), String> {
     let d = Arc::new(SnapshotSlotDriver {
         inner: HarnessDriver::new(),
         walk: AtomicU32::new(0),
@@ -283,9 +283,9 @@ fn regression_failed_observe_keeps_committed_snapshot_handles_and_evicts_cleanly
     Ok(())
 }
 
-/// (Repro #4 / P2) Blocklist catches non-.app security binaries, signing IDs, and filters apps/windows.
+/// Blocklist catches non-.app security binaries, signing IDs, and filters apps/windows.
 #[test]
-fn regression_blocklist_non_app_binaries_signing_ids_and_privacy_filters() -> Result<(), String> {
+fn blocklist_non_app_binaries_signing_ids_and_privacy_filters() -> Result<(), String> {
     for id in [
         "coreautha",
         "authorizationhost",
@@ -333,7 +333,7 @@ fn regression_blocklist_non_app_binaries_signing_ids_and_privacy_filters() -> Re
 /// Target-scoped yield, role/action sanitization,
 /// and pre-dispatch refusal.
 #[test]
-fn regression_scoped_yield_sanitization_and_preflight() -> Result<(), String> {
+fn scoped_yield_sanitization_and_preflight() -> Result<(), String> {
     let win_bounds = Rect { x: 100.0, y: 100.0, width: 600.0, height: 400.0 };
     // Typing in ANOTHER app while background window is unfocused MUST NOT yield!
     assert!(!should_yield_to_human(false, 5001, Some(9999), Some(win_bounds), Some((10.0, 10.0)), false, true));

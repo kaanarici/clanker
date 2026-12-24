@@ -1,7 +1,5 @@
-//! Turn-3 regressions: one foreground reservation per lease, Escape and watchdogs keyed by
-//! `foreground_id`, watchdogs armed at the reservation's absolute expiry, preview pixels discarded
-//! after a mid-capture revocation, one in-window check for every pointer target, the event-tap mask
-//! predicate, the blocked paste chord, and `launch_if_closed`.
+//! Who holds the foreground, for how long, and who may end it. Also the single in-window check for pointer targets, the
+//! event-tap mask, and the clipboard shortcuts.
 
 mod common;
 

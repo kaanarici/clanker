@@ -1,6 +1,5 @@
-//! Native macOS 15+ `SurfaceDriver` implementation uniting fast batched AX perception,
-//! zero-focus-steal background input, explicit HID foreground lock, SkyLight-primary + SCK-fallback
-//! capture, native OS sharing indicator pill, and fast PID-based SecCode pinning.
+//! The `SurfaceDriver` for macOS: batched accessibility reads, background input that never takes the focus, an explicit
+//! foreground lock, window capture, and code-signature pinning of the leased app.
 
 #![allow(unsafe_code, reason = "delegates to isolated macOS FFI submodules")]
 
@@ -15,7 +14,6 @@ mod ffi;
 pub mod focus;
 pub mod focus_tap;
 pub mod foreground;
-mod indicator;
 pub mod input;
 pub mod keyboard;
 mod objc_rt;
@@ -24,7 +22,6 @@ mod off_space;
 pub mod paste;
 mod pointer;
 mod popup_host;
-mod sck;
 mod surface;
 pub mod tap_list;
 mod verify;
@@ -43,14 +40,14 @@ use crate::receipt::{ActionEffect, RefusalCode};
 use crate::tree::AxTree;
 
 use self::cf_helpers::{
-    bundle_identifier_for_path, bundle_root_from_exec, frontmost_application_pid, is_responsible_self, pid_code_identity, process_path, query_session_security,
+    bundle_identifier_for_path, bundle_root_from_exec, frontmost_application_pid, is_responsible_self,
+    pid_code_identity, process_path, query_session_security,
     verify_pid_code_identity,
 };
 use self::fence::{FenceScope, OffSpaceScope, check_fence};
 use self::ffi::{AXIsProcessTrusted, CGPreflightListenEventAccess, CGPreflightScreenCaptureAccess};
 use self::focus::MakeKeyState;
 use self::foreground::{EscapeCallback, EscapeLatch, ForegroundGuard};
-use self::indicator::SharingIndicatorManager;
 
 fn action_is_navigation(kind: &ActionKind) -> bool {
     match kind {
@@ -239,7 +236,6 @@ pub struct MacOsDriver {
     make_key: MakeKeyState,
     observers: observer::AxObserverRegistry,
     foreground: Mutex<ForegroundSlot>,
-    indicator: SharingIndicatorManager,
     escaped: EscapeLatch,
     escape_callback: Mutex<Option<EscapeCallback>>,
 }
@@ -256,7 +252,6 @@ impl MacOsDriver {
             make_key: MakeKeyState::new(),
             observers: observer::AxObserverRegistry::default(),
             foreground: Mutex::new(ForegroundSlot::default()),
-            indicator: SharingIndicatorManager::new(),
             escaped: Arc::default(),
             escape_callback: Mutex::new(None),
         }
@@ -266,7 +261,6 @@ impl MacOsDriver {
 impl Drop for MacOsDriver {
     fn drop(&mut self) {
         self.observers.stop_all();
-        self.indicator.stop_all();
         focus::stop_all_sessions();
         focus::reset_all_synthetic_focus();
     }
@@ -723,22 +717,16 @@ impl SurfaceDriver for MacOsDriver {
         }
     }
 
-    fn set_sharing_stopped_callback(&self, callback: Arc<dyn Fn(String, String) + Send + Sync>) {
-        self.indicator.set_callback(callback);
-    }
-
-    fn on_lease_started(&self, lease_id: &str, generation: u64, pid: u32, window_id: Option<u64>) {
+    fn on_lease_started(&self, lease_id: &str, pid: u32) {
         if let Ok(mut state) = self.pid_state.lock() {
             state.on_lease_started(lease_id, pid);
         }
-        self.indicator.ensure_started(lease_id, generation, pid, window_id);
     }
 
     fn on_lease_stopped(&self, lease_id: &str) {
         if let Ok(mut state) = self.pid_state.lock() {
             state.on_lease_stopped(lease_id);
         }
-        self.indicator.stop_lease(lease_id);
     }
 
     fn on_app_unleased(&self, pid: u32) {
@@ -805,7 +793,7 @@ mod tests {
             "/Applications/Foo.app/Contents/PlugIns/Share.appex/Contents/MacOS/Share"
         ));
         assert!(!is_helper_service_path("/System/Applications/TextEdit.app/Contents/MacOS/TextEdit"));
-        assert!(!is_helper_service_path("/Applications/CodexBar.app/Contents/MacOS/CodexBar"));
+        assert!(!is_helper_service_path("/Applications/Example.app/Contents/MacOS/Example"));
     }
 
     #[test]

@@ -1,34 +1,12 @@
-//! Shared Objective-C runtime, Block ABI, autorelease pool, and framework loading helpers
-//! used across ScreenCaptureKit capture, sharing indicator, focus events, and lazy pasteboard.
+//! Shared Objective-C runtime, autorelease pool and AppKit loading helpers.
 
-#![allow(unsafe_code, reason = "isolated macOS Objective-C runtime and Block ABI bindings")]
+#![allow(unsafe_code, reason = "isolated macOS Objective-C runtime bindings")]
 
 use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_void};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
-use std::time::Duration;
+use std::sync::{OnceLock, RwLock};
 
-use super::ffi::{CGRect, CfRef};
-
-#[repr(C)]
-pub(super) struct BlockDescriptor {
-    pub(super) reserved: usize,
-    pub(super) size: usize,
-    pub(super) copy_helper: extern "C" fn(*mut c_void, *const c_void),
-    pub(super) dispose_helper: extern "C" fn(*mut c_void),
-}
-
-#[repr(C)]
-pub(super) struct ObjCBlock<T> {
-    pub(super) isa: *const c_void,
-    pub(super) flags: i32,
-    pub(super) reserved: i32,
-    pub(super) invoke: *const c_void,
-    pub(super) descriptor: *const BlockDescriptor,
-    pub(super) state: *const T,
-}
-
-pub(super) const BLOCK_HAS_COPY_DISPOSE: i32 = 1 << 25;
+use super::ffi::CGRect;
 
 #[link(name = "objc", kind = "dylib")]
 unsafe extern "C" {
@@ -46,10 +24,6 @@ unsafe extern "C" {
     pub(super) fn class_addProtocol(cls: *mut c_void, protocol: *mut c_void) -> u8;
     pub(super) fn objc_autoreleasePoolPush() -> *mut c_void;
     pub(super) fn objc_autoreleasePoolPop(pool: *mut c_void);
-}
-
-unsafe extern "C" {
-    pub(super) static _NSConcreteStackBlock: c_void;
 }
 
 /// RAII Objective-C autorelease pool guard preventing temporary ObjC objects from leaking.
@@ -77,13 +51,6 @@ pub(super) fn ensure_framework_loaded(path: &str) -> bool {
     !unsafe { libc::dlopen(cpath.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) }.is_null()
 }
 
-pub(super) fn ensure_sck_loaded() -> bool {
-    static LOADED: OnceLock<bool> = OnceLock::new();
-    *LOADED.get_or_init(|| {
-        ensure_framework_loaded("/System/Library/Frameworks/ScreenCaptureKit.framework/ScreenCaptureKit")
-    })
-}
-
 pub(super) fn ensure_appkit_loaded() -> bool {
     static LOADED: OnceLock<bool> = OnceLock::new();
     *LOADED.get_or_init(|| ensure_framework_loaded("/System/Library/Frameworks/AppKit.framework/AppKit"))
@@ -109,7 +76,7 @@ pub(super) unsafe fn objc_class(name: &str) -> Option<*mut c_void> {
     // SAFETY: `c` is a valid NUL-terminated class name.
     let ptr = unsafe { objc_getClass(c.as_ptr()) };
     if ptr.is_null() {
-        // Never cache null: optional frameworks (AppKit, ScreenCaptureKit) may be dlopened later.
+        // Never cache null: AppKit may be dlopened later.
         return None;
     }
     if let Ok(mut guard) = cache.write() {
@@ -138,7 +105,7 @@ pub(super) unsafe fn objc_sel(name: &str) -> Option<*mut c_void> {
     Some(ptr)
 }
 
-/// Declare conformance to a runtime protocol (e.g. `SCStreamDelegate`) on a class being built.
+/// Declare conformance to a runtime protocol (e.g. `NSPasteboardItemDataProvider`) on a class being built.
 pub(super) unsafe fn add_protocol(cls: *mut c_void, name: &str) -> bool {
     let Ok(c) = CString::new(name) else {
         return false;
@@ -158,111 +125,4 @@ pub(super) unsafe fn msg_send_rect(obj: *mut c_void, sel: *mut c_void) -> CGRect
         unsafe { std::mem::transmute(objc_msgSend as *const ()) };
     // SAFETY: Caller guarantees `obj` is a valid ObjC object and `sel` returns `CGRect`.
     unsafe { f(obj, sel) }
-}
-
-/// Safe `-[obj respondsToSelector:sel]` check so optional OS selectors never throw ObjC exceptions.
-pub(super) unsafe fn responds_to_selector(obj: *mut c_void, sel: *mut c_void) -> bool {
-    if obj.is_null() || sel.is_null() {
-        return false;
-    }
-    // SAFETY: Caller guarantees `obj` is a valid Objective-C object and `sel` is a valid selector.
-    unsafe {
-        let Some(sel_resp) = objc_sel("respondsToSelector:") else {
-            return false;
-        };
-        let send: extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> u8 =
-            std::mem::transmute(objc_msgSend as *const c_void);
-        send(obj, sel_resp, sel) != 0
-    }
-}
-
-pub(super) enum WaitOutcome {
-    Completed(Option<CfRef>),
-    TimedOut,
-}
-
-pub(super) struct CompletionState {
-    pair: Mutex<(bool, Option<CfRef>)>,
-    cvar: Condvar,
-}
-
-impl CompletionState {
-    pub(super) fn new() -> Arc<Self> {
-        Arc::new(Self { pair: Mutex::new((false, None)), cvar: Condvar::new() })
-    }
-
-    pub(super) fn complete(&self, item: Option<CfRef>) {
-        if let Ok(mut guard) = self.pair.lock() {
-            guard.0 = true;
-            guard.1 = item;
-            self.cvar.notify_all();
-        }
-    }
-
-    pub(super) fn wait(&self, timeout: Duration) -> Option<CfRef> {
-        match self.wait_outcome(timeout) {
-            WaitOutcome::Completed(item) => item,
-            WaitOutcome::TimedOut => None,
-        }
-    }
-
-    /// Wait for the completion handler, distinguishing "completed with nil" from "never completed".
-    pub(super) fn wait_outcome(&self, timeout: Duration) -> WaitOutcome {
-        let Ok(guard) = self.pair.lock() else {
-            return WaitOutcome::TimedOut;
-        };
-        match self.cvar.wait_timeout_while(guard, timeout, |state| !state.0) {
-            Ok((mut guard, _)) if guard.0 => WaitOutcome::Completed(guard.1.take()),
-            _ => WaitOutcome::TimedOut,
-        }
-    }
-}
-
-extern "C" fn block_copy_state(dst: *mut c_void, src: *const c_void) {
-    // SAFETY: Both `dst` and `src` are `ObjCBlock<CompletionState>` managed by Apple's Block runtime.
-    unsafe {
-        let src_blk = &*(src.cast::<ObjCBlock<CompletionState>>());
-        let dst_blk = &mut *(dst.cast::<ObjCBlock<CompletionState>>());
-        if !src_blk.state.is_null() {
-            Arc::increment_strong_count(src_blk.state);
-            dst_blk.state = src_blk.state;
-        }
-    }
-}
-
-extern "C" fn block_dispose_state(block: *mut c_void) {
-    // SAFETY: `block` is an `ObjCBlock<CompletionState>` owning one Arc strong count.
-    unsafe {
-        let blk = &*(block.cast::<ObjCBlock<CompletionState>>());
-        if !blk.state.is_null() {
-            drop(Arc::from_raw(blk.state));
-        }
-    }
-}
-
-pub(super) static COMPLETION_DESC: BlockDescriptor = BlockDescriptor {
-    reserved: 0,
-    size: std::mem::size_of::<ObjCBlock<CompletionState>>(),
-    copy_helper: block_copy_state,
-    dispose_helper: block_dispose_state,
-};
-
-pub(super) extern "C" fn sc_object_cb(block: *const ObjCBlock<CompletionState>, obj: *mut c_void, _err: *mut c_void) {
-    let _pool = AutoreleasePool::new();
-    // SAFETY: `block` is live during invocation; `obj` is retained via CFRetain if non-null.
-    unsafe {
-        let state = &*(*block).state;
-        let retained = CfRef::retain_borrowed(obj.cast_const());
-        state.complete(retained);
-    }
-}
-
-pub(super) extern "C" fn sc_error_only_cb(block: *const ObjCBlock<CompletionState>, err: *mut c_void) {
-    let _pool = AutoreleasePool::new();
-    // SAFETY: `block` is live during invocation; non-null `err` indicates failure.
-    unsafe {
-        let state = &*(*block).state;
-        let retained = CfRef::retain_borrowed(err.cast_const());
-        state.complete(retained);
-    }
 }

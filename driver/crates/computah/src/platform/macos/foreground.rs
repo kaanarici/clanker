@@ -110,8 +110,8 @@ pub(super) fn post_hid(event: &CfRef) {
 
 /// Listens behind every other program's tap, where an event goes on to its app.
 extern "C" fn delivered_tap_cb(_: *mut c_void, event_type: u32, event: CGEventRef, _: *mut c_void) -> CGEventRef {
-    // SAFETY: Quartz passes a live event, or null when it disables the tap.
     if !event.is_null()
+        // SAFETY: Quartz passes a live event, or null when it disables the tap.
         && unsafe { CGEventGetIntegerValueField(event, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID) } == i64::from(std::process::id())
     {
         HID_IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
@@ -706,7 +706,7 @@ mod tests {
         let (patience, limit) = (Duration::from_millis(60), Duration::from_secs(5));
         // Six keys, one every 20 ms: longer than the patience in all, never between two.
         let started = Instant::now();
-        let arriving = || 6 - i64::try_from(started.elapsed().as_millis() / 20).unwrap();
+        let arriving = || 6 - i64::try_from(started.elapsed().as_millis() / 20).unwrap_or(6);
         assert!(wait_for_delivery(patience, limit, || false, arriving));
         assert!(started.elapsed() >= Duration::from_millis(120));
         assert!(!wait_for_delivery(patience, limit, || false, || 1), "swallowed by another program");

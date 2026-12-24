@@ -1,22 +1,13 @@
-//! Occlusion-proof macOS window capture + sender-side sRGB JPEG downscale.
+//! Screenshots of one window, whatever covers it.
 //!
-//! Capture pipeline:
-//! 1. Verify live window ownership & bounds via `CGWindowListCopyWindowInfo` *before* capture.
-//! 2. Primary: optional `dlsym` synchronous SkyLight `SLSHWCaptureWindowListInRect`
-//!    (`options: 0x800`), prepending same-PID `kCGWindowLayer > 0` intersecting overlay windows
-//!    (sheets, menus, popovers, tooltips) above the target window.
-//!    The image must match the target's aspect ratio (2%) and width (>= 0.95x points) or it is rejected.
-//! 3. Fallback (ONLY when SkyLight is unavailable/fails AND ownership/bounds still hold):
-//!    public `ScreenCaptureKit` (`SCScreenshotManager`) with a `2.0 s` TTL `SCWindow` cache keyed by
-//!    on-screen filter mode, `SCContentFilter.pointPixelScale` sizing, and ONE shared `5.0 s` deadline
-//!    across `SCShareableContent` + `SCScreenshotManager`.
-//! 4. Last resort `CGWindowListCreateImage`, accepted only when its pixels are not all transparent black.
-//! 5. Geometry is re-verified before ANY failure is reported, so a moved window is `WindowMoved`,
-//!    never `PermissionDenied`, and again *after* capture.
-//! 5. High-quality sRGB downscale (`kCGColorSpaceSRGB`, `kCGInterpolationHigh`) and JPEG encode
-//!    (`0.65` preview / `0.80` observe).
+//! 1. The window's owner and bounds are read before the capture and again after it, so a window that moved is
+//!    `WindowMoved`, never `PermissionDenied`.
+//! 2. SkyLight's `SLSHWCaptureWindowListInRect` (looked up at run time) takes the window with the same app's menus,
+//!    popovers and sheets above it. The image must match the window's shape and size or it is thrown away.
+//! 3. When that fails: `/usr/sbin/screencapture`, then `CGWindowListCreateImage` if its pixels are not all blank.
+//! 4. The image is scaled down in sRGB and encoded as JPEG here, so only the small one is sent.
 
-#![allow(unsafe_code, reason = "isolated macOS CoreGraphics/SkyLight/ScreenCaptureKit/ImageIO FFI")]
+#![allow(unsafe_code, reason = "isolated macOS CoreGraphics/SkyLight/ImageIO FFI")]
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
@@ -63,12 +54,11 @@ use super::ffi::{
     kCGImageDestinationLossyCompressionQuality,
 };
 use super::objc_rt::{AutoreleasePool, ensure_appkit_loaded, msg_send_rect, objc_class, objc_msgSend, objc_sel};
-use super::sck::capture_via_screencapturekit;
 
 const SKYLIGHT_ASPECT_TOLERANCE: f64 = 0.02;
 const SKYLIGHT_MIN_WIDTH_RATIO: f64 = 0.95;
 
-/// Cross-process `flock` around macOS SkyLight / ScreenCaptureKit window capture.
+/// Cross-process `flock` around window capture.
 ///
 /// On macOS 15+, `SLSHWCaptureWindowListInRect` proxies through `ScreenCaptureKit` → `replayd`
 /// XPC (`SLSHWCaptureWindowListToIOSurfaceProxying`). Concurrent calls from two separate
@@ -687,7 +677,7 @@ fn classify_display_sized_system_backdrop(
     process_path(pid).as_deref().and_then(classify_system_backdrop_path)
 }
 
-/// Screenshot one window whole, whatever covers it: SkyLight first, then ScreenCaptureKit, then the older window API.
+/// Screenshot one window whole, whatever covers it: SkyLight first, then `screencapture`, then the older window API.
 pub(super) fn capture_window(pid: u32, window_id: u64) -> Result<CapturedImage, DriverError> {
     let before = find_nonnegative_layer_window_by_id(pid, window_id)?.ok_or_else(|| {
         DriverError::refused(RefusalCode::WindowMoved, "target window not found or ownership changed")
@@ -705,16 +695,13 @@ pub(super) fn capture_window(pid: u32, window_id: u64) -> Result<CapturedImage, 
         }
     };
     let skylight = || capture_via_skylight(pid, wid_u32, bounds_before);
-    let sck = || capture_via_screencapturekit(pid, wid_u32, before.on_screen, bounds_before, MAX_OBSERVE_SCREENSHOT_SIDE);
     let cg = || capture_via_cg_window_list(wid_u32);
 
     let (cg_image, backend_name) = {
         let _capture_lock = CaptureLock::acquire();
         capture_auto_with(
-                running_inside_app_bundle(),
                 || verify_window_unchanged(pid, window_id, bounds_before),
                 skylight,
-                sck,
                 || capture_via_screencapture_cli(wid_u32),
                 cg,
                 || thread::sleep(Duration::from_millis(150)),
@@ -744,10 +731,8 @@ pub(super) fn capture_window(pid: u32, window_id: u64) -> Result<CapturedImage, 
 }
 
 fn capture_auto_with<T>(
-    in_app_bundle: bool,
     mut verify: impl FnMut() -> Result<(), DriverError>,
     mut skylight: impl FnMut() -> Option<T>,
-    mut sck: impl FnMut() -> Option<T>,
     mut screencapture_cli: impl FnMut() -> Option<T>,
     mut cg: impl FnMut() -> Option<T>,
     mut on_retry_sleep: impl FnMut(),
@@ -756,17 +741,9 @@ fn capture_auto_with<T>(
         return Ok(Some((img, "skylight")));
     }
     verify()?;
-    if in_app_bundle {
-        if let Some(img) = sck() {
-            return Ok(Some((img, "screencapturekit")));
-        }
-        verify()?;
-        return Ok(cg().map(|img| (img, "cg_window_list")));
-    }
-    // Bare (non-.app) CLI binaries on macOS 15+ hit an infinite ReplayKit reconnect storm if
-    // ScreenCaptureKit initializes in-process inside a long-lived daemon. Use Apple's signed
-    // `/usr/sbin/screencapture` subprocess, then `CGWindowListCreateImage`, then one post-settle
-    // CLI retry to ride out transient `replayd` XPC stalls.
+    // ScreenCaptureKit inside a long-lived helper that is not an app itself reconnects to `replayd` without end, so
+    // the next choice is Apple's own `/usr/sbin/screencapture`, then `CGWindowListCreateImage`, then one more try after
+    // a pause to ride out a brief `replayd` stall.
     if let Some(img) = screencapture_cli() {
         return Ok(Some((img, "screencapture_cli")));
     }
@@ -797,7 +774,7 @@ fn verify_window_unchanged(pid: u32, window_id: u64, bounds_before: Rect) -> Res
 /// (and attached same-PID `AXSheets`) ahead of `wid` and passes `options: 0x800` to
 /// `SLSHWCaptureWindowListInRect`. When one image per window comes back, overlays (tooltips,
 /// popovers, sheets) are composited back-to-front onto the target window image so screenshots never
-/// drop same-PID overlays; an ambiguous count or mismatched geometry falls back to ScreenCaptureKit.
+/// drop same-PID overlays; an ambiguous count or mismatched geometry falls back.
 /// True when a same-PID window above the target is large enough to be an attached `AXSheet`
 /// (filters out tiny SwiftUI traffic-light/focus-ring accessory windows such as 66x20 pt).
 fn is_sheet_candidate_bounds(bounds: Rect) -> bool {
@@ -861,43 +838,39 @@ fn capture_via_skylight_ids(
     let count = i32::try_from(ids.len()).ok()?;
 
     // Run `SLSHWCaptureWindowListInRect` with a bounded 1.5 s timeout so a SkyLight WindowServer
-    // surface stall never deadlocks the caller or wedges `--serve-socket` while holding `CaptureLock`.
+    // surface stall never deadlocks the caller while holding `CaptureLock`.
     if SKYLIGHT_STALLED.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return None;
     }
     let ids_for_thread = ids.to_vec();
     let rect_for_thread = CGRect::from_rect(bounds);
-    let (tx, rx) = mpsc::sync_channel::<usize>(1);
+    let (tx, rx) = mpsc::sync_channel(1);
     if thread::Builder::new()
         .name("computah-skylight-cap".to_string())
         .spawn(move || {
             // SAFETY: Runtime-probed SkyLight SPIs with verified macOS C ABI signature; returns
-            // an owned CFArrayRef (+1) transferred to the caller via raw pointer address (or
-            // released here if the caller already timed out).
+            // an owned CFArrayRef (+1).
             let raw = unsafe {
                 let cid = cid_fn();
                 cap_fn(cid, ids_for_thread.as_ptr(), count, K_SLS_HW_CAPTURE_OPTIONS, rect_for_thread)
             };
             SKYLIGHT_STALLED.store(false, Ordering::Release);
-            if tx.send(raw as usize).is_err() {
-                drop(CfRef::from_owned(raw));
-            }
+            drop(tx.send(CfRef::from_owned(raw)));
         })
         .is_err()
     {
         SKYLIGHT_STALLED.store(false, Ordering::Release);
         return None;
     }
-    let Ok(arr_addr) = rx.recv_timeout(SKYLIGHT_CAPTURE_TIMEOUT) else {
+    let Ok(arr) = rx.recv_timeout(SKYLIGHT_CAPTURE_TIMEOUT) else {
         // Leave `SKYLIGHT_STALLED = true` until the stalled SkyLight call unblocks so at most one
-        // thread can ever wait in SkyLight while callers fall straight through to ScreenCaptureKit.
+        // thread can ever wait in SkyLight while callers fall straight through to the next way.
         return None;
     };
-    let arr_raw = arr_addr as *const std::ffi::c_void;
+    let arr: CfRef = arr?;
 
-    // SAFETY: `arr_raw` is an owned CFArrayRef (+1) transferred from the capture worker above.
+    // SAFETY: `arr` is live, and read as a CFArray only once its type is proven.
     let img = unsafe {
-        let arr = CfRef::from_owned(arr_raw)?;
         if CFGetTypeID(arr.as_ptr()) != CFArrayGetTypeID() {
             return None;
         }
@@ -1024,14 +997,6 @@ pub fn skylight_image_matches(img_w: f64, img_h: f64, bounds: Rect) -> bool {
 const SCREENCAPTURE_CLI_TIMEOUT: Duration = Duration::from_millis(4_500);
 static SCREENCAPTURE_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// True when the current executable lives inside a macOS `.app` bundle (`.app/Contents/MacOS/`).
-fn running_inside_app_bundle() -> bool {
-    static IN_BUNDLE: OnceLock<bool> = OnceLock::new();
-    *IN_BUNDLE.get_or_init(|| {
-        std::env::current_exe().ok().is_some_and(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"))
-    })
-}
-
 struct TempCaptureFile(PathBuf);
 
 impl Drop for TempCaptureFile {
@@ -1040,8 +1005,7 @@ impl Drop for TempCaptureFile {
     }
 }
 
-/// Out-of-process fallback for bare CLI binaries using Apple's signed `/usr/sbin/screencapture`.
-/// Bounded to 2.5 s and uses a private `0o600` temp file that is always unlinked on drop.
+/// Out-of-process fallback using Apple's signed `/usr/sbin/screencapture`. Bounded, and uses a private `0o600` temp file that is always unlinked on drop.
 fn capture_via_screencapture_cli(wid: u32) -> Option<CfRef> {
     let seq = SCREENCAPTURE_SEQ.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!("computah-cap-{}-{seq}.png", std::process::id()));
@@ -1098,7 +1062,7 @@ fn capture_via_cg_window_list(wid: u32) -> Option<CfRef> {
     if CG_CAPTURE_STALLED.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return None;
     }
-    let (tx, rx) = mpsc::sync_channel::<usize>(1);
+    let (tx, rx) = mpsc::sync_channel(1);
     if thread::Builder::new()
         .name("computah-cg-cap".to_string())
         .spawn(move || {
@@ -1112,19 +1076,14 @@ fn capture_via_cg_window_list(wid: u32) -> Option<CfRef> {
                 )
             };
             CG_CAPTURE_STALLED.store(false, Ordering::Release);
-            if tx.send(raw as usize).is_err() {
-                drop(CfRef::from_owned(raw.cast()));
-            }
+            drop(tx.send(CfRef::from_owned(raw.cast())));
         })
         .is_err()
     {
         CG_CAPTURE_STALLED.store(false, Ordering::Release);
         return None;
     }
-    let Ok(raw_addr) = rx.recv_timeout(CG_CAPTURE_TIMEOUT) else {
-        return None;
-    };
-    CfRef::from_owned(raw_addr as *const std::ffi::c_void).filter(image_has_visible_pixels)
+    rx.recv_timeout(CG_CAPTURE_TIMEOUT).ok().flatten().filter(image_has_visible_pixels)
 }
 
 /// Downsample to 32x32 RGBA and report whether any byte is non-zero.
@@ -1274,14 +1233,12 @@ mod tests {
         use crate::driver::DriverError;
         use crate::receipt::RefusalCode;
 
-        // 1. CLI fallback tries CGWindowList when first screencapture CLI fails.
+        // 1. When `screencapture` fails, the older window API is tried.
         let cli_calls = Cell::new(0);
         let cg_calls = Cell::new(0);
         let res = capture_auto_with(
-            false,
             || Ok(()),
             || None,
-            || panic!("SCK must not run outside .app bundle"),
             || {
                 cli_calls.set(cli_calls.get() + 1);
                 None
@@ -1295,13 +1252,11 @@ mod tests {
         assert_eq!(res.ok().flatten(), Some(("cg-frame", "cg_window_list")));
         assert_eq!((cli_calls.get(), cg_calls.get()), (1, 1));
 
-        // 2. When both first CLI and CG fail transiently, one bounded CLI retry recovers after settle.
+        // 2. When both fail for a moment, one more `screencapture` after a pause recovers.
         let cli_calls = Cell::new(0);
         let slept = Cell::new(0);
         let res = capture_auto_with(
-            false,
             || Ok(()),
-            || None,
             || None,
             || {
                 let n = cli_calls.get() + 1;
@@ -1318,7 +1273,6 @@ mod tests {
         let verify_calls = Cell::new(0);
         let cli_calls = Cell::new(0);
         let res = capture_auto_with::<&str>(
-            false,
             || {
                 let n = verify_calls.get() + 1;
                 verify_calls.set(n);
@@ -1328,7 +1282,6 @@ mod tests {
                     Ok(())
                 }
             },
-            || None,
             || None,
             || {
                 cli_calls.set(cli_calls.get() + 1);

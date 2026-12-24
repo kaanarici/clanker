@@ -34,7 +34,7 @@ impl DriverError {
 ///
 /// The lease manager flips it when the acting lease is stopped/replaced or (for foreground
 /// delivery) when the foreground reservation it was armed under is released, so drivers can
-/// refuse every native post that would land after Escape, `-3817`, or a lease stop.
+/// refuse every native post that would land after Escape or a lease stop.
 #[derive(Debug, Clone, Default)]
 pub struct RevocationFence {
     revoked: Arc<AtomicBool>,
@@ -142,8 +142,7 @@ pub trait SurfaceDriver: Send + Sync {
     fn human_interacted_since(&self, pid: u32, window_id: u64, since_epoch_ms: u64) -> bool;
     fn observe_tree(&self, req: &TreeRequest<'_>) -> Result<AxTree, DriverError>;
     fn capture_window(&self, pid: u32, window_id: u64) -> Result<CapturedImage, DriverError>;
-    /// Optional pre-dispatch check allowing drivers to refuse unimplemented operations before
-    /// persisting a `non_replayable` write-ahead marker.
+    /// A last check before anything is sent. A refusal here promises that nothing was.
     fn preflight_action(&self, _ctx: &ActionContext<'_>) -> Result<(), DriverError> {
         Ok(())
     }
@@ -161,11 +160,8 @@ pub trait SurfaceDriver: Send + Sync {
     /// Register an asynchronous callback invoked with the `foreground_id` whose lock saw Escape, so
     /// the engine releases exactly that reservation and emits push events without another RPC.
     fn set_escape_callback(&self, _callback: Arc<dyn Fn(String) + Send + Sync>) {}
-    /// Register an asynchronous callback invoked when the OS revokes window sharing (e.g. user
-    /// clicks macOS's native "Stop Sharing" button), passing `(lease_id, reason)`.
-    fn set_sharing_stopped_callback(&self, _callback: Arc<dyn Fn(String, String) + Send + Sync>) {}
-    /// Optional hook invoked when a lease starts or binds a window (e.g. to show OS sharing pill).
-    fn on_lease_started(&self, _lease_id: &str, _generation: u64, _pid: u32, _window_id: Option<u64>) {}
+    /// Optional hook invoked when a lease starts.
+    fn on_lease_started(&self, _lease_id: &str, _pid: u32) {}
     /// Optional hook invoked when a specific lease stops.
     fn on_lease_stopped(&self, _lease_id: &str) {}
     /// Optional hook invoked when all leases for `pid` have stopped (e.g. to revert AX flags).

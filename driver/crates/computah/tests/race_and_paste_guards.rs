@@ -1,6 +1,4 @@
-//! Turn-2 regressions: in-flight revocation fence (stop / `-3817` / Escape mid-action), the
-//! foreground-acquisition `-3817` race, replaced-lease indicator cleanup,
-//! the clipboard change-count restore rule, and observe-surface wire names.
+//! What happens when a stop, an Escape or a replacement races an action, and which observe surfaces the wire names.
 
 mod common;
 
@@ -10,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use computah::platform::planner::clipboard_restore_allowed;
 use computah::{
     ActRequest, ActionKind, ActionTarget, AxTree, ComputerEngine, DeliveryMode, DriverError, ForegroundRequest,
-    ObserveRequest, ObserveSurface, RefusalCode, RootKind, StartRequest, SurfaceDriver, TreeOutputMode, TreeRequest,
+    ObserveRequest, ObserveSurface, RefusalCode, RootKind, StartRequest, StopRequest, SurfaceDriver, TreeOutputMode, TreeRequest,
 };
 
 use common::{HarnessDriver, start_and_observe, start_req};
@@ -30,14 +28,22 @@ fn drag(lease: &str, generation: u64, snap: &str, mode: Option<DeliveryMode>) ->
     }
 }
 
+/// Stops `lease` as the person would, from inside the driver.
+fn stops(engine: &Arc<ComputerEngine>, lease: &str) -> common::Race {
+    let (engine, lease_id) = (Arc::downgrade(engine), lease.to_string());
+    Box::new(move || {
+        if let Some(engine) = engine.upgrade() {
+            drop(engine.stop(&StopRequest { lease_id, reason: None, user_initiated: true }));
+        }
+    })
+}
+
 #[test]
-fn sharing_stopped_mid_action_trips_fence_and_never_returns_success() -> Result<(), String> {
+fn a_stop_mid_action_trips_the_fence_and_never_returns_success() -> Result<(), String> {
     let d = HarnessDriver::new();
-    let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
+    let e = Arc::new(ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>));
     let (lease, generation, snap, _) = start_and_observe(&e)?;
-    if let Ok(mut g) = d.revoke_during_action.lock() {
-        *g = Some(lease.clone());
-    }
+    *d.during_action.lock().map_err(|err| err.to_string())? = Some(stops(&e, &lease));
 
     let receipt = e.act(&drag(&lease, generation, &snap, None));
     assert!(d.fence_seen_revoked.load(Ordering::SeqCst), "driver must observe the fence trip mid-action");
@@ -68,13 +74,11 @@ fn escape_mid_foreground_action_trips_fence_and_releases_lock() -> Result<(), St
 }
 
 #[test]
-fn sharing_stopped_during_foreground_engage_never_leaks_native_lock() -> Result<(), String> {
+fn a_stop_while_the_foreground_engages_never_leaks_the_native_lock() -> Result<(), String> {
     let d = HarnessDriver::new();
-    let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
+    let e = Arc::new(ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>));
     let (lease, _, _, _) = start_and_observe(&e)?;
-    if let Ok(mut g) = d.revoke_during_enter.lock() {
-        *g = Some(lease.clone());
-    }
+    *d.during_enter.lock().map_err(|err| err.to_string())? = Some(stops(&e, &lease));
 
     let res = e.foreground(&ForegroundRequest { lease_id: lease, reason: "race".to_string(), ..ForegroundRequest::default() });
     assert_eq!(res.err().and_then(|err| err.refusal), Some(RefusalCode::LeaseRevoked), "must be refused, not active");
@@ -89,7 +93,7 @@ fn sharing_stopped_during_foreground_engage_never_leaks_native_lock() -> Result<
 }
 
 #[test]
-fn replacing_a_lease_stops_the_replaced_lease_indicator() -> Result<(), String> {
+fn replacing_a_lease_tells_the_driver_the_old_one_stopped() -> Result<(), String> {
     let d = HarnessDriver::new();
     let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
     let start = |reset| StartRequest { reset_user_stop: reset, ..start_req("sess-1", "com.example.notes", Some(42), "fp-v1") };
@@ -143,7 +147,7 @@ impl SurfaceDriver for SurfaceCaptureDriver {
 }
 
 #[test]
-fn p0_4_observe_surface_deserializes_forwards_and_isolates_diff_baselines() -> Result<(), String> {
+fn observe_surface_deserializes_forwards_and_isolates_diff_baselines() -> Result<(), String> {
     for (raw, expected) in [
         ("window", ObserveSurface::Window),
         ("focused", ObserveSurface::Focused),

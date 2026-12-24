@@ -1,9 +1,5 @@
-//! Regression tests for P0/P1 macOS computer-use reliability fixes:
-//! - Same-window calibration preservation (`screenshot -> read -> click(point)`)
-//! - Same-window AX element & handle preservation (`read -> screenshot -> click(ref)`)
-//! - Bounded 4-snapshot ring retention & clean handle eviction
-//! - Traffic-light-only background `TitleBarClick` guard (tabs & foreground unblocked)
-//! - `ComputerEngine::foreground()` activation & idempotent renewal
+//! What a snapshot stays good for: its screenshot scale, its elements and their handles, how many are kept, and where a
+//! click at a point may land.
 
 mod common;
 
