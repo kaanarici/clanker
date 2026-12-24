@@ -542,7 +542,7 @@ extension LiveCompanionController {
                     obj["scroll_boundary_possible"] = true
                     notes.append("No visible scrolling. The list may be at its limit or the pointer may be outside the scroll area. Check the viewport before changing direction or target.")
                 } else if let landedOn {
-                    notes.append("The click landed on \(landedOn), and nothing on screen changed yet. If that was the last step, you are done. Otherwise check before any retry.")
+                    notes.append("The click landed on \(landedOn). Nothing on screen changed. If that was the last step, stop now: it is done. Otherwise look before any retry.")
                 } else {
                     notes.append("Nothing on screen changed after this step. Input was sent but the result is unconfirmed. Check the current state before any retry.")
                 }
