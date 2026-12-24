@@ -591,7 +591,7 @@ fn just_past(from: (f64, f64), to: (f64, f64), bounds: Rect) -> Option<(f64, f64
     let (dx, dy) = (to.0 - from.0, to.1 - from.1);
     let far = dx.hypot(dy);
     (far >= DRAG_PAST_PT * 4.0)
-        .then(|| (to.0 + dx / far * DRAG_PAST_PT, to.1 + dy / far * DRAG_PAST_PT))
+        .then_some((to.0 + dx / far * DRAG_PAST_PT, to.1 + dy / far * DRAG_PAST_PT))
         .and_then(|past| bounds.contained_point(past))
 }
 
