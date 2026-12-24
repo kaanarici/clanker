@@ -1775,6 +1775,17 @@ final class LiveBehaviorTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testACardForTheSendShortcutSaysSoWhateverWentBefore() async throws {
+        let (ctrl, adapter, _, _) = try await scripted(screen: TestBox(Self.screen([])))
+        ctrl.keyboardTarget = Self.window.info
+        adapter.playReply("r", [("a", "act", ["script": "click 360 225"]), ("k", "key", ["keys": "cmd+shift+d", "review": "The weekly report to Ann"])])
+        let asked = await waitUntil(4) { ctrl.pendingReview != nil }
+        XCTAssertTrue(asked)
+        XCTAssertEqual(ctrl.pendingReview?.summary, "Send message or email (⇧⌘D)? The weekly report to Ann")
+        await ctrl.stopLiveSession()
+    }
+
     /// Every key arrives while the panel is as it was. One before may close it, with a mail behind it, or open it.
     @MainActor
     func testTheDesktopShortcutIsJudgedWhenItGoes() async throws {

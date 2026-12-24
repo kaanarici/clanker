@@ -92,6 +92,7 @@ FAULTS = [
     ("Restart is picked from the Apple menu", CORE + "Actions/OpenMenuItem.swift", ", !item.isInAppleMenu else {", " else {", "LiveBehaviorTests/testAnItemOfAnOpenMenu"),
     ("Replace on another desktop goes unasked", CORE + "Session/LiveCompanionController+Actions.swift", 'control.role == "AXButton" && ControlUnderPoint.saysReplace(el.label)', "false", "LiveBehaviorTests/testSendOnAnother"),
     ("a run closes the panel and then sends", CORE + "Session/LiveCompanionController+LiveAction.swift", "                || LiveSessionCoordinator.guardedHotkeySummary(for: chord) != nil\n", "", "LiveBehaviorTests/testTheDesktopShortcutIsJudged"),
+    ("a card doesn't say that it sends", CORE + "Session/LiveCompanionController+Turns.swift", "if !update.payload.requiresReview, let chord", "if let chord", "LiveBehaviorTests/testACardForTheSend"),
     ("Send by shortcut goes unasked", CORE + "Session/SessionCoordinator.swift", 'mods == ["cmd", "shift"] && !inFilePanel {', 'mods == ["cmd", "shift"] && false {', "LiveBehaviorTests/testTheDesktopShortcutOfASavePanel"),
     ("Return sends unasked", CORE + "Session/LiveCompanionController+LiveAction.swift", "if returnKey != nil, !reviewed, isText", "if false, returnKey != nil, !reviewed, isText", "LiveBehaviorTests/testReturnThatWouldSend"),
     ("a failed ending looks like success", CORE + "Session/LiveCompanionController+Turns.swift", "        if let lastProblem { showBriefly(", "        if false, let lastProblem { showBriefly(", "LiveBehaviorTests/testATaskThatEnds"),
