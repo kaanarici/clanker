@@ -900,11 +900,11 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
             return try await actRaw(proposal: proposal, deliveryMode: .background)
         }
         let systemChord = proposal.kind == .hotkey && LiveCompanionController.isSystemChord(proposal.payload.hotkeyChord)
-        if foregroundPerAction, systemChord || proposal.payload.activateTarget,
+        if foregroundPerAction, systemChord || proposal.payload.activateTarget || proposal.payload.onFullScreenBar,
            let leaseID = proposal.sourceObservation.leaseID,
            // Keystrokes go to whatever has focus now, so don't demand a specific window take focus.
            let fg = try? await foreground(leaseID: leaseID,
-                                          windowID: [.text, .hotkey].contains(proposal.kind) ? nil : proposal.sourceObservation.windowID,
+                                          windowID: [.text, .hotkey].contains(proposal.kind) || proposal.payload.onFullScreenBar ? nil : proposal.sourceObservation.windowID,
                                           reason: "computah_live_action", maxDurationMS: 4_000) {
             lock.withLock { _holdingForeground = true }
             defer {

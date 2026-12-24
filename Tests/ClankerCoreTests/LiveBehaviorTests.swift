@@ -596,6 +596,24 @@ final class LiveBehaviorTests: XCTestCase {
         await ctrl.stopLiveSession()
     }
 
+    /// Full screen: tabs and toolbar are nameless windows over the page's top edge.
+    @MainActor
+    func testAFullScreenToolbarBelongsToItsPage() async throws {
+        let page = Win(id: 60, pid: 101, title: "Page", rect: CGRect(x: 0, y: 127, width: 1728, height: 990))
+        let bar = Win(id: 61, pid: 101, title: "", rect: CGRect(x: 0, y: 39, width: 1728, height: 124))
+        let tabs = Win(id: 62, pid: 101, title: "", rect: CGRect(x: 0, y: 39, width: 1728, height: 41))
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [tabs, bar, page])
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.systemWindowAt = { p in [tabs, bar, page].first { $0.rect.contains(p) }?.info }
+        await startTask(ctrl, "Search", on: ws)
+        try await receipt(ctrl, adapter, "toolbar", "click", Self.norm(400, 60, in: Self.main))
+        try await receipt(ctrl, adapter, "typed", "type", ["text": "hi"])
+        try await receipt(ctrl, adapter, "field", "click", Self.norm(400, 150, in: Self.main))
+        XCTAssertEqual(acts(d).map(\.lease), ["lease-62", "lease-60", "lease-60"], "the button is in the bar; the words and what shows under it are the page's")
+        XCTAssertEqual(acts(d).map(\.mode), ["foreground", "background", "background"], "a bar only takes real clicks")
+        await ctrl.stopLiveSession()
+    }
+
     @MainActor
     func testBackgroundControlDoesNotMovePointerOrRetryInForeground() async throws {
         let left = CGRect(x: -1440, y: -300, width: 1440, height: 900)

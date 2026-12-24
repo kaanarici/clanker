@@ -665,6 +665,13 @@ fn check_live_point_target_once(
         {
             hit_wid = ancestor_wid;
         }
+        if let Some(outer) = hit_wid
+            && outer != expected_window_id
+            && mode == DeliveryMode::Foreground
+            && nested_toolbar(pid, outer, expected_window_id)
+        {
+            hit_wid = Some(expected_window_id);
+        }
         let remote_sheet = hit_wid != Some(expected_window_id) && on_remote_sheet(&hit, pid, expected_window_id);
         if remote_sheet && mode == DeliveryMode::Background {
             // Mouse events posted to the app never reach the process that draws the sheet, and nothing says so.
@@ -676,6 +683,8 @@ fn check_live_point_target_once(
         }
         if let (Some(hw), Some(aw)) = (hit_wid, ancestor_wid)
             && hw != aw
+            // In full screen a toolbar is a window of its own that hangs in the page window's accessibility tree.
+            && hw != expected_window_id
             && !remote_sheet
             && !(saw_attached_overlay && aw == expected_window_id)
         {
@@ -748,6 +757,16 @@ fn check_live_point_target_once(
     }
     *verified_hit = Some((hit, hit_role));
     Ok(PointProbe::Verified)
+}
+
+/// Full screen splits one bar into nameless windows inside each other: the outer one answers for what the inner one shows.
+/// The window server delivers a real click to the right one; an event sent to the inner one would be ignored.
+fn nested_toolbar(pid: u32, outer: u64, inner: u64) -> bool {
+    let nameless = |id| find_window_by_id(pid, id).ok().flatten().filter(|w| w.on_screen && w.title.is_empty());
+    nameless(outer).zip(nameless(inner)).is_some_and(|(outer, inner)| {
+        let (o, i) = (outer.bounds, inner.bounds);
+        o.x <= i.x && o.y <= i.y && o.x + o.width >= i.x + i.width && o.y + o.height >= i.y + i.height
+    })
 }
 
 fn detached_hit_belongs_to_unobscured_window(

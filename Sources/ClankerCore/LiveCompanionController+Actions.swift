@@ -367,6 +367,7 @@ extension LiveCompanionController {
                     payload.replacesField = await control(of: target, at: anchor)?.isFilledOneLineField == true
                     guard isCurrent(epoch) else { return }
                 }
+                payload.onFullScreenBar = isClick && pageWindow(under: target, in: windows) != nil
                 let point = usesPointer ? nudged ?? proposal.targetPointCG : nil
                 let background = offSpace || !preferences.preferForegroundControl
                 if !reviewed, let pressed, pressed.isConsequential {
@@ -449,7 +450,7 @@ extension LiveCompanionController {
                     // A system shortcut moves focus somewhere new (search, another app); keys follow focus
                     // until the agent clicks somewhere, which makes that window the work window.
                     if systemChord { keyboardTarget = nil; keysFollowFocus = true }
-                    else if usesPointer { keyboardTarget = acted; keysFollowFocus = false; followWorkWindow = true }
+                    else if usesPointer { keyboardTarget = pageWindow(under: acted, in: windows) ?? acted; keysFollowFocus = false; followWorkWindow = true }
                 }
                 if autoRecover, !offSpace, !systemChord, isCurrent(epoch),
                    proposal.kind == .click || proposal.kind == .hotkey {

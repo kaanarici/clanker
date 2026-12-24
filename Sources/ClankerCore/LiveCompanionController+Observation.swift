@@ -133,6 +133,7 @@ extension LiveCompanionController {
     func topmostWindow(at pointCG: CGPoint, in windows: [ComputahWindowInfo]) -> ComputahWindowInfo? {
         guard let sys = systemWindowAt?(pointCG), !isPassedOver(sys.windowID) else { return listedWindow(at: pointCG, in: windows) }
         let candidate = windows.first { $0.windowID == sys.windowID && $0.pid == sys.pid } ?? sys
+        if let page = pageWindow(under: candidate, in: windows), page.bounds.cgRect.contains(pointCG) { return page }
         guard sys.layer > 0 else { return candidate }
 
         // A regular app may have a transparent floating window that ignores mouse events.
@@ -140,6 +141,19 @@ extension LiveCompanionController {
         guard let hit = Self.accessibilityHit(at: pointCG) else { return nil }
         if hit.pid == sys.pid { return candidate }
         return documentUnderOverlay(at: pointCG, in: windows, hit: hit)
+    }
+
+    /// In full screen an app's tabs and toolbar are nameless windows of their own, above the one with the page and a
+    /// little over its top edge. What shows through them belongs to the page, and so does the keyboard.
+    func pageWindow(under bar: ComputahWindowInfo, in windows: [ComputahWindowInfo]) -> ComputahWindowInfo? {
+        guard bar.layer == 0, bar.title.isEmpty else { return nil }
+        let bar = (pid: bar.pid, box: bar.bounds.cgRect)
+        return windows.first {
+            let page = $0.bounds.cgRect
+            return $0.pid == bar.pid && $0.layer == 0 && !$0.title.isEmpty && actionable($0)
+                && page.width == bar.box.width && page.minX == bar.box.minX
+                && bar.box.minY < page.minY && bar.box.maxY < page.minY + 60
+        }
     }
 
     /// A driver refusal can name a newly visible window. Recheck the actual pointer
@@ -216,7 +230,7 @@ extension LiveCompanionController {
         guard let i = windows.firstIndex(where: {
             $0.windowID == kt.windowID && $0.pid == kt.pid && (actionable($0) || reachableOffSpace($0))
         }) else { return nil }
-        return windows[..<i].first { $0.pid == kt.pid && $0.layer == 0 && actionable($0) } ?? windows[i]
+        return windows[..<i].first { $0.pid == kt.pid && $0.layer == 0 && actionable($0) && pageWindow(under: $0, in: windows)?.windowID != kt.windowID } ?? windows[i]
     }
 
     struct ReviewScene {

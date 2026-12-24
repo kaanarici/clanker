@@ -52,6 +52,7 @@ import Foundation
 /// is spoken by `say` and goes through the real VAD and transcriber instead of being typed.
 /// `--approve` says yes to approval cards, `--then <words>` asks for more once a task ends (repeatable), and
 /// `--interject <seconds> <words>` talks over it. `--minutes` is how long each task may take.
+/// `--only-apps chrome,textedit` keeps it out of every other app.
 /// `--budget-file`/`--cap` keep spend out of the app's own file; app notes and settings are never written.
 @MainActor func runScreenProbe(instruction: String, prefs: CompanionPreferences, logFilePath: String?) async -> Int32 {
     var logLines: [String] = []
@@ -68,6 +69,16 @@ import Foundation
     let budget = LiveBudget(capUSD: Double(arg("--cap") ?? "") ?? 2.0,
                             fileURL: URL(fileURLWithPath: arg("--budget-file") ?? NSTemporaryDirectory() + "computah-probe-spend.json"))
     let ctrl = AppLaunch.makeController(prefs, key: AppLaunch.resolveAPIKey(args), budget: budget)
+    // A test may use the person's Mac, never the windows they left open.
+    if let only = arg("--only-apps")?.split(separator: ",").map({ $0.lowercased() }) {
+        ctrl.launchApp = { name in only.contains { name.lowercased().contains($0) } ? await AppLaunch.openOrFindApp(named: name) : nil }
+        ctrl.systemWindowAt = { p in
+            guard let window = LiveCompanionController.windowServerTopmost(at: p, ownVisible: []) else { return nil }
+            let owner = NSRunningApplication(processIdentifier: pid_t(window.pid))?.localizedName?.lowercased() ?? ""
+            // No process has the number 0, so the driver refuses whatever is aimed there.
+            return only.contains(where: owner.contains) ? window : ComputahWindowInfo(windowID: window.windowID, pid: 0, title: window.title, bounds: window.bounds)
+        }
+    }
     ctrl.preferencesFile = nil
     ctrl.appNotesFile = nil
     ctrl.appNotes = [:]

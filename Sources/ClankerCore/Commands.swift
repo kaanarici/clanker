@@ -105,6 +105,8 @@ public struct CommandPayload: Equatable, Codable, Sendable {
     public var targetLabel: String?
     /// For a click on a dropdown: the option to pick instead of opening it.
     public var option: String?
+    /// A click on a full-screen toolbar: it only takes real clicks, and never the keyboard.
+    public var onFullScreenBar = false
     /// For a click: "cmd" adds to a selection, "shift" extends it.
     public var heldKey: String?
     /// Typing at a point: the field has one line and already holds something, which the new text takes the place of.
