@@ -615,6 +615,38 @@ final class LiveBehaviorTests: XCTestCase {
     }
 
     @MainActor
+    func testWindowPlacementMovesTheWindowItWorksIn() async throws {
+        let (ctrl, adapter, ws, _) = try await scripted(screen: TestBox(Self.screen([])))
+        let moved = TestBox<[String]>([])
+        ctrl.placeWindow = { window, place in moved.mutate { $0.append("\(window.title) \(place)") }; return true }
+        adapter.playReply("r1", [("s1", "act", ["script": "click 360 225\nwindow left"])])
+        let answered = await waitUntil(3) { self.outputItem(ws, "s1") != nil }
+        XCTAssertTrue(answered)
+        XCTAssertEqual(moved.get(), ["Shop left"])
+        let area = CGRect(x: 0, y: 39, width: 1800, height: 1060)
+        XCTAssertEqual(WindowPlacement.left.frame(in: area, size: .zero), CGRect(x: 0, y: 39, width: 900, height: 1060))
+        XCTAssertEqual(WindowPlacement.bottom.frame(in: area, size: .zero), CGRect(x: 0, y: 569, width: 1800, height: 530))
+        await ctrl.stopLiveSession()
+    }
+
+    /// A web page's list opens as a menu nothing can be clicked in from outside, so it is picked from by name.
+    @MainActor
+    func testAWebDropdownIsPickedFromByNameAndOnlyOpenedWhenAskedTwice() async throws {
+        let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
+        ctrl.controlAt = { _, _ in ControlUnderPoint(role: "AXPopUpButton", name: "Plan", frame: CGRect(x: 100, y: 100, width: 600, height: 500), isControl: true, value: "Choose…", answersLate: true) }
+        adapter.playReply("r1", [("s1", "act", ["script": "click 360 225"])])
+        let told = await waitUntil(3) { self.outputItem(ws, "s1") != nil }
+        XCTAssertTrue(told)
+        XCTAssertTrue(outputItem(ws, "s1")?.text.contains("choose X Y") == true)
+        XCTAssertTrue(acts(d).isEmpty)
+        adapter.playReply("r2", [("s2", "act", ["script": "click 360 225"])])
+        let opened = await waitUntil(3) { self.outputItem(ws, "s2") != nil }
+        XCTAssertTrue(opened)
+        XCTAssertEqual(acts(d).map(\.action), ["click"])
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
     func testBackgroundControlDoesNotMovePointerOrRetryInForeground() async throws {
         let left = CGRect(x: -1440, y: -300, width: 1440, height: 900)
         let d = driver(displays: [display(1, Self.main, main: true), display(2, left)], windows: [Self.notes]) { _, _ in

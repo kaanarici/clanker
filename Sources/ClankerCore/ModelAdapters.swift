@@ -106,6 +106,8 @@ public enum TerraToolName: String, CaseIterable, Sendable {
     case move, click, drag, scroll, type, key, ink, clear, confirm
     case cancelConfirm = "cancel_confirm"
     case look, wait, open, status
+    /// Only a line of `act`.
+    case window
     case showWidget = "show_widget"
     case spawnHelper = "spawn_helper"
     case stopHelper = "stop_helper"
@@ -128,6 +130,7 @@ public enum TerraToolName: String, CaseIterable, Sendable {
         case .look: return .look
         case .wait: return .wait
         case .open: return .openApp
+        case .window: return .placeWindow
         case .status: return .task
         case .showWidget: return .showWidget
         case .spawnHelper: return .spawnHelper

@@ -294,6 +294,8 @@ struct ToolCallStream {
             p.durationMS = Int(min(30, max(0, num("seconds") ?? 1)) * 1000)
         case .open:
             p.text = str("app")
+        case .window:
+            p.text = str("place")
         case .clear:
             p.clearIDs = (args["ids"] as? [String]).map { $0.map { $0.trimmingCharacters(in: .whitespaces) } }
             p.clearAll = args["all"] as? Bool ?? false

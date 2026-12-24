@@ -89,6 +89,7 @@ extension LiveCompanionController {
         switch code ?? "" {
         case "foreground_disabled": return "Turn on Take focus for actions to use this shortcut."
         case "covered_target": return "That window is covered by another window."
+        case "dropdown": return "It picks from that list by name instead."
         case "system_prompt": return "macOS is asking you something. That answer is yours."
         case "no_window_at_point": return "There's no app window at that spot."
         case "no_focused_window": return "There's no window to type into yet."
@@ -360,6 +361,13 @@ extension LiveCompanionController {
                     guard isCurrent(epoch) else { return }
                     opensMenu = proposal.payload.option == nil && ["AXPopUpButton", "AXMenuButton"].contains(pressed?.role)
                     landedOn = pressed?.inWords
+                    // A web page's list opens as a menu that can't be read or clicked from here. The words are enough.
+                    let hint = "\(coordinator.steeringRevision) \(step)"
+                    if opensMenu, let pressed, pressed.answersLate, !pressed.value.isEmpty, dropdownHint != hint {
+                        dropdownHint = hint
+                        throw ComputahClientError.driverError(ComputahProtocolError(code: "dropdown", message: "\(pressed.inWords ?? "That") is a dropdown, so it was not opened. "
+                            + "Pick with choose X Y and the option's first words. Only if you can't tell what the options are, click it again to see them."))
+                    }
                 }
                 if nudged != nil { Self.log("click nudged onto the control beside it") }
                 var payload = proposal.payload.mapped(to: nudged.map { [$0] } ?? pointsCG)

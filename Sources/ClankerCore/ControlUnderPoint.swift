@@ -6,7 +6,7 @@ public struct ControlUnderPoint: Equatable, Sendable {
     public var role: String
     public var name: String
     public var frame: CGRect
-    /// What a text field holds.
+    /// What a text field holds, or a dropdown shows.
     public var value: String
     /// Clicking here does something the app knows about: a button, a field, a row, a link.
     public var isControl: Bool
@@ -61,7 +61,7 @@ public struct ControlUnderPoint: Equatable, Sendable {
             if controls.contains(role) || (actions as? [String])?.contains(kAXPressAction) == true {
                 let name = text(element, kAXTitleAttribute, kAXDescriptionAttribute)
                 return ControlUnderPoint(role: role, name: name.isEmpty ? words : name, frame: frame(element), isControl: true,
-                                         value: oneLine.contains(role) ? text(element, kAXValueAttribute) : "", answersLate: late)
+                                         value: oneLine.contains(role) || role == "AXPopUpButton" ? text(element, kAXValueAttribute) : "", answersLate: late)
             }
             var parent: CFTypeRef?
             guard AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &parent) == .success,

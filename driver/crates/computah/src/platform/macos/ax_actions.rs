@@ -874,25 +874,18 @@ fn web_select_typeahead_prefix(want: &str) -> &str {
     want.split([' ', ':']).next().unwrap_or("")
 }
 
-/// True when an observed `<select>` `AXValue` matches `want` either exactly (case-insensitively)
-/// or as a full leading token of `want` followed by a separator (e.g. option `"RWC-184"` when the
-/// caller passed `"RWC-184: Overlay inspector..."`).
+/// The option picked is the one wanted: the same words, or one is the start of the other up to a separator
+/// (`"Family"` for `"Family, $22"`, and `"RWC-184: Overlay…"` for `"RWC-184"`).
 #[must_use]
 fn web_select_matches_want(obs: &str, want: &str) -> bool {
-    let obs_t = obs.trim();
-    let want_t = want.trim();
-    if obs_t.is_empty() || want_t.is_empty() {
+    let (obs, want) = (obs.trim(), want.trim());
+    let (short, long) = if obs.len() <= want.len() { (obs, want) } else { (want, obs) };
+    if short.is_empty() || !long.is_char_boundary(short.len()) {
         return false;
     }
-    if obs_t.eq_ignore_ascii_case(want_t) {
-        return true;
-    }
-    if obs_t.len() < 2 || want_t.len() <= obs_t.len() || !want_t.is_char_boundary(obs_t.len()) {
-        return false;
-    }
-    let (head, tail) = want_t.split_at(obs_t.len());
-    head.eq_ignore_ascii_case(obs_t)
-        && tail.chars().next().is_some_and(|ch| matches!(ch, ':' | ' ' | '–' | '—' | '(' | '/'))
+    let (head, tail) = long.split_at(short.len());
+    head.eq_ignore_ascii_case(short)
+        && (tail.is_empty() || short.len() >= 2 && tail.starts_with([':', ',', ' ', '\u{2013}', '\u{2014}', '(', '/']))
 }
 
 /// Non-raising background `<select>` selection inside an `AXWebArea`: focuses via `AXFocused = true`
@@ -915,7 +908,13 @@ fn select_web_popup_background(
         );
     }
     if copy_ax_bool_or_int(el, "AXExpanded") == Some(true) {
-        return ActionEffect::refused(RefusalCode::BackgroundUnavailable, "Close the existing menu before selecting.");
+        cancel_open_popup(None, el);
+        if copy_ax_bool_or_int(el, "AXExpanded") == Some(true) {
+            return ActionEffect::refused(
+                RefusalCode::BackgroundUnavailable,
+                "Close the existing menu before selecting.",
+            );
+        }
     }
     if !super::keyboard::background_key_focus_available() {
         return ActionEffect::refused(
@@ -1513,6 +1512,8 @@ mod tests {
         assert!(web_select_matches_want("Duplicate", "duplicate"));
         assert!(web_select_matches_want("RWC-184", "RWC-184: Overlay inspector opens without an active panel"));
         assert!(web_select_matches_want("Navy", "Navy (Default)"));
+        assert!(web_select_matches_want("Family, $22", "Family"));
+        assert!(!web_select_matches_want("Familyhood", "Family"));
         assert!(!web_select_matches_want("Release", "Research"));
         assert!(!web_select_matches_want("R", "RWC-184"));
         assert!(!web_select_matches_want("RWC", "RWC-184"));

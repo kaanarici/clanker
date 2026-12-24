@@ -16,6 +16,7 @@ enum ActScript {
     drag X Y TO_X TO_Y  (more points after these draw one curved stroke through all of them)
     hover X Y  (rest the pointer there: opens hover menus and tooltips)
     open APP
+    window left|right|top|bottom|fill|center|minimize|fullscreen  (places the window you work in; fullscreen again leaves it)
     wait SECONDS
     TEXT runs to the end of the line; write \\n for a new line.
     """
@@ -57,6 +58,7 @@ enum ActScript {
             return at(["to_x": points.last![0], "to_y": points.last![1]].merging(through) { $1 }).map { (.drag, $0) }
         case "hover": return at(["hover": true]).map { (.move, $0) }
         case "open": return words.count > 1 ? (.open, ["app": text(after: 0)]) : nil
+        case "window": return words.count == 2 ? (.window, ["place": words[1].lowercased()]) : nil
         case "wait": return (.wait, ["seconds": numbers.first ?? 1])
         default: return nil
         }

@@ -65,7 +65,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         + "Act one step at a time only when you can't predict what the screen will show next."
 
     /// Tools whose result normally carries a fresh screenshot.
-    public static let screenshotTools: Set<TerraToolName> = [.click, .drag, .scroll, .type, .key, .open, .look, .wait]
+    public static let screenshotTools: Set<TerraToolName> = [.click, .drag, .scroll, .type, .key, .open, .window, .look, .wait]
 
     /// Added for the native-audio model, which hears the user instead of reading their words.
     public static let nativeAudioInstructions = """

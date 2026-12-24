@@ -590,6 +590,7 @@ extension LiveCompanionController {
             case .look where isLive: inOrder(proposal.toolCallID) { [weak self] in await self?.executeLook(proposal) }
             case .look: reply(proposal.toolCallID, Self.json(ok: false, error: "look needs the live driver"))
             case .openApp where isLive: inOrder(proposal.toolCallID) { [weak self] in await self?.executeOpenApp(proposal) }
+            case .placeWindow where isLive: inOrder(proposal.toolCallID) { [weak self] in await self?.executePlaceWindow(proposal) }
             case .openApp: reply(proposal.toolCallID, Self.json(ok: false, error: "open needs the live driver"))
             default: execute(proposal)
             }
