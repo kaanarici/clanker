@@ -8,8 +8,7 @@ use std::sync::atomic::Ordering;
 
 use computah::{
     ActRequest, ActionKind, ComputerEngine, DeliveryMode, ElementTarget, ForegroundRequest, NdjsonServer,
-    ObserveRequest, ObserveResponse, ObserveSurface, RefusalCode, ServerMessage, StartRequest, SurfaceDriver,
-    WindowsRequest,
+    ObserveRequest, ObserveResponse, RefusalCode, ServerMessage, StartRequest, SurfaceDriver, WindowsRequest,
 };
 
 use common::{HarnessDriver, start_and_observe, start_req};
@@ -151,7 +150,6 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
             generation: None,
             permission_fingerprint: Some("fp-v1".to_string()),
             window_id: None,
-            surface: ObserveSurface::Window,
             whole: false,
             include_screenshot: false,
         })

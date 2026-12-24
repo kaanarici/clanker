@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use computah::{
     ActionContext, ActionEffect, ActionKind, AppInfo, AsyncEvent, AxFlags, AxNode, AxTree, CapturedImage,
-    ComputerEngine, DeliveryMode, DriverError, ElementTarget, ObserveRequest, ObserveSurface, PermissionStatus,
-    ReadbackEvidence, Rect, RefusalCode, RootKind, StartRequest, SurfaceDriver, TreeRequest, WindowInfo,
+    ComputerEngine, DeliveryMode, DriverError, ElementTarget, ObserveRequest, PermissionStatus, ReadbackEvidence, Rect,
+    RefusalCode, RootKind, StartRequest, SurfaceDriver, TreeRequest, WindowInfo,
 };
 
 /// Inside an `impl SurfaceDriver`, forward the named required methods unchanged to `self.$inner`,
@@ -317,8 +317,7 @@ impl SurfaceDriver for HarnessDriver {
     fn human_interacted_since(&self, _pid: u32, _window_id: u64, _since_epoch_ms: u64) -> bool {
         self.human_active.load(Ordering::SeqCst)
     }
-    fn observe_tree(&self, req: &TreeRequest<'_>) -> Result<AxTree, DriverError> {
-        assert_eq!(req.surface, ObserveSurface::Window, "this harness has windows only");
+    fn observe_tree(&self, _req: &TreeRequest<'_>) -> Result<AxTree, DriverError> {
         let mut t = self.tree.lock().map(|g| g.clone()).map_err(|_| DriverError::new("lock"))?;
         if let Ok(b) = self.window_bounds.lock() {
             t.bounds = *b;

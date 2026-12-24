@@ -59,7 +59,6 @@ public enum ComputahNDJSONWire {
     public static func encodeObserveEnvelope(requestID: String, request: ComputahObserveRequest) throws -> Data {
         var params: [String: Any] = [
             "lease_id": request.leaseID,
-            "surface": request.surface.rawValue,
             "whole": request.whole,
             "include_screenshot": request.includeScreenshot
         ]

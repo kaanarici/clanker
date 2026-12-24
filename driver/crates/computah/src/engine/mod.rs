@@ -15,8 +15,8 @@ use crate::policy::blocked_app_info_reason;
 use crate::protocol::{
     AppInfo, AsyncEvent, CapturedImage, DEFAULT_FOREGROUND_DURATION_MS, DisplayInfo, EndForegroundRequest,
     EndForegroundResponse, ForegroundRequest, ForegroundResponse, MAX_FOREGROUND_DURATION_MS, ObserveRequest,
-    ObserveResponse, ObserveSurface, PermissionStatus, StartRequest, StartResponse, StopRequest, StopResponse,
-    WindowInfo, WindowsRequest,
+    ObserveResponse, PermissionStatus, StartRequest, StartResponse, StopRequest, StopResponse, WindowInfo,
+    WindowsRequest,
 };
 use crate::receipt::RefusalCode;
 use crate::tree::{AxTree, summarize_elements};
@@ -375,11 +375,10 @@ impl ComputerEngine {
                 .map_err(violation_to_error)?
                 .clone();
             let snap_id = guard.allocate_snapshot_id(&lease.lease_id, lease.generation);
-            let spec_wid = req.window_id.or(lease.window_id).or_else(|| {
-                (req.surface == ObserveSurface::Window)
-                    .then(|| guard.latest_snapshot(&lease.lease_id).map(|s| s.window_id))
-                    .flatten()
-            });
+            let spec_wid = req
+                .window_id
+                .or(lease.window_id)
+                .or_else(|| guard.latest_snapshot(&lease.lease_id).map(|s| s.window_id));
             guard.renew_foreground_on_activity(&lease.lease_id);
             (lease, snap_id, spec_wid)
         };
@@ -419,10 +418,7 @@ impl ComputerEngine {
                 .lock()
                 .ok()
                 .and_then(|g| {
-                    if req.surface != ObserveSurface::Window {
-                        return None;
-                    }
-                    let prev = g.latest_calibrated_snapshot(&lease.lease_id, tree.window_id, ObserveSurface::Window)?;
+                    let prev = g.latest_calibrated_snapshot(&lease.lease_id, tree.window_id)?;
                     let (w, h) = (prev.image_width?, prev.image_height?);
                     if prev.scale_x.is_finite()
                         && prev.scale_x > 0.0
@@ -443,7 +439,7 @@ impl ComputerEngine {
         // never breaks even if the screenshot walk was partial or truncated.
         let inherited_from_snap = if req.include_screenshot {
             self.inner.leases.lock().ok().and_then(|g| {
-                let prev = g.latest_snapshot_for_window(&lease.lease_id, tree.window_id, req.surface)?;
+                let prev = g.latest_snapshot_for_window(&lease.lease_id, tree.window_id)?;
                 if prev.window_bounds.moved_beyond(&tree.bounds, WINDOW_MOVED_TOLERANCE_PT) {
                     return None;
                 }
@@ -469,7 +465,6 @@ impl ComputerEngine {
                 .record_snapshot(
                     &lease.lease_id,
                     snapshot_id.clone(),
-                    req.surface,
                     tree.root_kind,
                     tree.window_id,
                     tree.bounds,
@@ -519,7 +514,6 @@ impl ComputerEngine {
                 pid,
                 window_id: req.window_id.or(lease.window_id),
                 explicit_window: req.window_id.is_some(),
-                surface: req.surface,
                 whole: req.whole,
                 snapshot_id,
             })

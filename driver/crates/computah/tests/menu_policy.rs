@@ -1,8 +1,7 @@
-//! What may be read and pressed on each surface:
+//! What may be read and pressed in a window and in the menu open over it:
 //! - Menu item policy (blocked chords, Apple menu, Copy/Cut/Paste, Quit/Hide/Trash/Lock Screen)
 //! - Honest verb derivation (without bounds)
 //! - Unclipped sensitive-label redaction past display length
-//! - Transient surfaces never overwriting `lease.window_id`
 //! - `RootKind::Menu` screenshot pinning (`WindowMoved` on mismatched capture bounds)
 
 mod common;
@@ -13,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use computah::policy::{blocked_menu_item_reason, blocked_menu_item_reason_in_mode};
 use computah::{
     ActRequest, ActionKind, ActionReceipt, ActionTarget, AxTree, CapturedImage, ComputerEngine, DeliveryMode,
-    DriverError, ElementSummary, ElementTarget, ForegroundRequest, MouseButton, ObserveRequest, ObserveSurface, Rect,
-    RefusalCode, RootKind, StartRequest, SurfaceDriver, TreeRequest,
+    DriverError, ElementSummary, ElementTarget, ForegroundRequest, MouseButton, ObserveRequest, Rect, RefusalCode,
+    RootKind, StartRequest, SurfaceDriver, TreeRequest,
 };
 use computah::{AxFlags, AxNode, summarize_elements};
 
@@ -80,67 +79,53 @@ fn menu_item(id: u32, label: &str, shortcut: Option<&str>) -> AxNode {
     AxNode { shortcut: shortcut.map(str::to_string), ..ax_node(id, Some(1), 1, "AXMenuItem", label) }
 }
 
-struct MenuAndSurfaceDriver {
+struct MenuDriver {
     inner: Arc<HarnessDriver>,
     mismatch_capture: Mutex<bool>,
-    human_active: AtomicBool,
-    observed_windows: Mutex<Vec<(ObserveSurface, Option<u64>, bool)>>,
+    menu_open: AtomicBool,
+    observed_windows: Mutex<Vec<(Option<u64>, bool)>>,
 }
 
-impl MenuAndSurfaceDriver {
+impl MenuDriver {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             inner: HarnessDriver::new(),
             mismatch_capture: Mutex::new(false),
-            human_active: AtomicBool::new(false),
+            menu_open: AtomicBool::new(true),
             observed_windows: Mutex::new(Vec::new()),
         })
     }
 }
 
-impl SurfaceDriver for MenuAndSurfaceDriver {
+impl SurfaceDriver for MenuDriver {
     crate::delegate!(
-        inner: permissions, list_apps, list_windows, verify_app_identity, perform_action, enter_foreground
+        inner: permissions, list_apps, list_windows, window_bounds, verify_app_identity, perform_action, enter_foreground
     );
-    fn window_bounds(&self, p: u32, w: u64) -> Result<Option<Rect>, DriverError> {
-        if w == 99 {
-            return Ok(Some(Rect { x: 40.0, y: 40.0, width: 400.0, height: 240.0 }));
-        }
-        self.inner.window_bounds(p, w)
-    }
     fn human_interacted_since(&self, _: u32, _: u64, _: u64) -> bool {
-        self.human_active.load(Ordering::SeqCst)
+        false
     }
     fn observe_tree(&self, req: &TreeRequest<'_>) -> Result<AxTree, DriverError> {
         if let Ok(mut g) = self.observed_windows.lock() {
-            g.push((req.surface, req.window_id, req.explicit_window));
+            g.push((req.window_id, req.explicit_window));
         }
-        match req.surface {
-            ObserveSurface::Window => self.inner.observe_tree(req),
-            ObserveSurface::Sheet => Ok(AxTree {
-                root_kind: RootKind::Window,
-                window_id: 99,
-                title: "Save Sheet".to_string(),
-                bounds: Rect { x: 40.0, y: 40.0, width: 400.0, height: 240.0 },
-                nodes: vec![ax_node(1, None, 0, "AXSheet", "Save Sheet")],
-            }),
-            ObserveSurface::Menubar => Ok(AxTree {
-                root_kind: RootKind::Menu,
-                window_id: 42,
-                title: "Menu Bar".to_string(),
-                bounds: Rect { x: 100.0, y: 100.0, width: 800.0, height: 600.0 },
-                nodes: vec![
-                    ax_node(1, None, 0, "AXMenuBar", "Menu Bar"),
-                    menu_item(2, "Lock Screen", Some("Control_L+Super_L+Q")),
-                    menu_item(3, "Copy", None),
-                    menu_item(4, "Empty Trash", None),
-                    menu_item(5, "Custom Action", Some("Super_L+V")),
-                    menu_item(6, "Lock Screen", None),
-                    menu_item(7, "Save As…", Some("Shift_L+Super_L+S")),
-                ],
-            }),
-            other => Err(DriverError::refused(RefusalCode::SurfaceIdentityUnproven, format!("unsupported {other:?}"))),
+        if !self.menu_open.load(Ordering::SeqCst) {
+            return self.inner.observe_tree(req);
         }
+        Ok(AxTree {
+            root_kind: RootKind::Menu,
+            window_id: 42,
+            title: "Edit Menu".to_string(),
+            bounds: Rect { x: 100.0, y: 100.0, width: 800.0, height: 600.0 },
+            nodes: vec![
+                ax_node(1, None, 0, "AXMenu", "Edit"),
+                menu_item(2, "Lock Screen", Some("Control_L+Super_L+Q")),
+                menu_item(3, "Copy", None),
+                menu_item(4, "Empty Trash", None),
+                menu_item(5, "Custom Action", Some("Super_L+V")),
+                menu_item(6, "Lock Screen", None),
+                menu_item(7, "Save As…", Some("Shift_L+Super_L+S")),
+            ],
+        })
     }
     fn capture_window(&self, p: u32, w: u64) -> Result<CapturedImage, DriverError> {
         let mut img = self.inner.capture_window(p, w)?;
@@ -243,8 +228,7 @@ fn element_verbs_table() {
 }
 
 #[test]
-fn menu_items_enforce_blocked_policy_transient_surfaces_preserve_lease_window_and_menu_pins_capture()
--> Result<(), String> {
+fn a_window_look_shows_the_open_menu_whose_items_keep_the_blocked_policy_and_pin_the_capture() -> Result<(), String> {
     assert!(blocked_menu_item_reason("AXMenuBarItem", "Apple", None).is_some());
     assert!(blocked_menu_item_reason("AXMenuItem", "Settings…", Some("Super_L+,")).is_none());
     assert!(blocked_menu_item_reason("AXMenuItem", "Opaque", Some("Super_L+\u{E000}")).is_some());
@@ -259,17 +243,16 @@ fn menu_items_enforce_blocked_policy_transient_surfaces_preserve_lease_window_an
     );
     assert!(blocked_menu_item_reason("AXMenuItem", "Save As…", Some("Shift_L+Super_L+S")).is_none());
 
-    let driver = MenuAndSurfaceDriver::new();
+    let driver = MenuDriver::new();
     let engine = ComputerEngine::new(Arc::clone(&driver) as Arc<dyn SurfaceDriver>);
     let started = engine.start(&start("menu-policy")).map_err(|e| e.message)?;
 
-    // 2. Menu screenshot succeeds when bounds match, and refuses as WindowMoved when capture drifts.
+    // Menu screenshot succeeds when bounds match, and refuses as WindowMoved when capture drifts.
     let matched_menu = engine
         .observe(&ObserveRequest {
             lease_id: started.lease_id.clone(),
             generation: Some(started.generation),
             permission_fingerprint: Some("fp-v1".to_string()),
-            surface: ObserveSurface::Menubar,
             include_screenshot: true,
             ..ObserveRequest::default()
         })
@@ -282,7 +265,6 @@ fn menu_items_enforce_blocked_policy_transient_surfaces_preserve_lease_window_an
         lease_id: started.lease_id.clone(),
         generation: Some(started.generation),
         permission_fingerprint: Some("fp-v1".to_string()),
-        surface: ObserveSurface::Menubar,
         include_screenshot: true,
         ..ObserveRequest::default()
     });
@@ -291,35 +273,35 @@ fn menu_items_enforce_blocked_policy_transient_surfaces_preserve_lease_window_an
         *g = false;
     }
 
-    // 3. Blocked menu items refuse Background act; global blocks expose zero verbs; Point refused on Menu snapshot.
-    let bar = engine
+    // Blocked menu items refuse Background act; global blocks expose zero verbs; Point refused on Menu snapshot.
+    let menu = engine
         .observe(&ObserveRequest {
             lease_id: started.lease_id.clone(),
             generation: Some(started.generation),
             permission_fingerprint: Some("fp-v1".to_string()),
-            surface: ObserveSurface::Menubar,
             ..ObserveRequest::default()
         })
         .map_err(|e| e.message)?;
+    assert_eq!((menu.root_kind, menu.window_id), (RootKind::Menu, 42));
     let point_on_menu = act(
         &engine,
         (&started.lease_id, started.generation),
-        &bar.snapshot_id,
+        &menu.snapshot_id,
         DeliveryMode::Background,
         click(ActionTarget::Point { x: 100.0, y: 100.0 }),
     );
     assert_eq!(point_on_menu.effect.refusal_code(), Some(RefusalCode::InvalidAction));
 
     for global_blocked_id in [2u32, 4, 6] {
-        let el = bar.elements.iter().find(|e| e.element_id == global_blocked_id).ok_or("missing menu item")?;
+        let el = menu.elements.iter().find(|e| e.element_id == global_blocked_id).ok_or("missing menu item")?;
         assert!(el.verbs.is_empty(), "globally blocked menu item {} must advertise zero verbs", el.label);
     }
     for bg_blocked_id in [2u32, 3, 4, 5, 6] {
-        let el = bar.elements.iter().find(|e| e.element_id == bg_blocked_id).ok_or("missing menu item")?;
+        let el = menu.elements.iter().find(|e| e.element_id == bg_blocked_id).ok_or("missing menu item")?;
         let receipt = act(
             &engine,
             (&started.lease_id, started.generation),
-            &bar.snapshot_id,
+            &menu.snapshot_id,
             DeliveryMode::Background,
             click(ActionTarget::Element(target(el))),
         );
@@ -341,62 +323,38 @@ fn menu_items_enforce_blocked_policy_transient_surfaces_preserve_lease_window_an
             max_duration_ms: Some(5_000),
         })
         .map_err(|e| e.message)?;
-    let quit_el = bar.elements.iter().find(|e| e.element_id == 2).ok_or("missing Quit")?;
+    let quit_el = menu.elements.iter().find(|e| e.element_id == 2).ok_or("missing Quit")?;
     let fg_quit = act(
         &engine,
         (&started.lease_id, started.generation),
-        &bar.snapshot_id,
+        &menu.snapshot_id,
         DeliveryMode::Foreground,
         click(ActionTarget::Element(target(quit_el))),
     );
     assert_eq!(fg_quit.effect.refusal_code(), Some(RefusalCode::BlockedKeyChord));
-    let copy_el = bar.elements.iter().find(|e| e.element_id == 3).ok_or("missing Copy")?;
+    let copy_el = menu.elements.iter().find(|e| e.element_id == 3).ok_or("missing Copy")?;
     let fg_copy = act(
         &engine,
         (&started.lease_id, started.generation),
-        &bar.snapshot_id,
+        &menu.snapshot_id,
         DeliveryMode::Foreground,
         click(ActionTarget::Element(target(copy_el))),
     );
     assert!(fg_copy.effect.refusal_code().is_none(), "foreground Copy menu item must be allowed");
 
-    // 4. Transient Sheet returning window_id 99 must NOT overwrite lease.window_id (42),
-    // even when UserActive fires on the transient Sheet snapshot!
-    let sheet = engine
-        .observe(&ObserveRequest {
-            lease_id: started.lease_id.clone(),
-            generation: Some(started.generation),
-            permission_fingerprint: Some("fp-v1".to_string()),
-            surface: ObserveSurface::Sheet,
-            ..ObserveRequest::default()
-        })
-        .map_err(|e| e.message)?;
-    assert_eq!(sheet.window_id, 99);
-    driver.human_active.store(true, Ordering::SeqCst);
-    let sheet_el = sheet.elements.first().ok_or("missing sheet element")?;
-    let user_active = act(
-        &engine,
-        (&started.lease_id, started.generation),
-        &sheet.snapshot_id,
-        DeliveryMode::Background,
-        click(ActionTarget::Element(target(sheet_el))),
-    );
-    driver.human_active.store(false, Ordering::SeqCst);
-    assert_eq!(user_active.effect.refusal_code(), Some(RefusalCode::UserActive));
-    assert!(user_active.fresh_observe.is_none(), "transient UserActive must not trigger Window rebind");
-
-    let after_sheet = engine
+    // With the menu closed the same look shows the window again. A look that names no window takes the lease's.
+    driver.menu_open.store(false, Ordering::SeqCst);
+    let window = engine
         .observe(&ObserveRequest {
             lease_id: started.lease_id,
             generation: Some(started.generation),
             permission_fingerprint: Some("fp-v1".to_string()),
-            surface: ObserveSurface::Window,
             ..ObserveRequest::default()
         })
         .map_err(|e| e.message)?;
-    assert_eq!(after_sheet.window_id, 42, "transient sheet must never hijack lease.window_id");
+    assert_eq!((window.root_kind, window.window_id), (RootKind::Window, 42));
     let recorded = driver.observed_windows.lock().map(|g| g.clone()).unwrap_or_default();
-    assert_eq!(recorded.last().copied(), Some((ObserveSurface::Window, Some(42), false)));
+    assert_eq!(recorded.last().copied(), Some((Some(42), false)));
     Ok(())
 }
 

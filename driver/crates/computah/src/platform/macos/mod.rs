@@ -19,10 +19,10 @@ pub mod keyboard;
 mod objc_rt;
 mod observer;
 mod off_space;
+mod open_menu;
 pub mod paste;
 mod pointer;
 mod popup_host;
-mod surface;
 pub mod tap_list;
 mod verify;
 
@@ -506,7 +506,7 @@ impl SurfaceDriver for MacOsDriver {
         let check_open_menu = frontmost_application_pid() == Some(pid) || self.observers.is_menu_open(pid);
 
         let outcome =
-            ax::walk_surface(
+            ax::walk_window(
                 req,
                 check_open_menu,
                 &is_live,

@@ -6,7 +6,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::driver::RevocationFence;
-use crate::protocol::{AppInfo, DeliveryMode, ElementSummary, ObserveSurface, Rect, RootKind};
+use crate::protocol::{AppInfo, DeliveryMode, ElementSummary, Rect, RootKind};
 use crate::receipt::RefusalCode;
 
 /// Tolerance (logical points) before a window bounds drift triggers `WindowMoved`.
@@ -15,7 +15,7 @@ use crate::receipt::RefusalCode;
 pub const WINDOW_MOVED_TOLERANCE_PT: f64 = 2.5;
 /// Maximum retained snapshots per `(lease_id, window_id)` so sequential actions/screenshots stay valid.
 pub const MAX_RETAINED_SNAPSHOTS_PER_WINDOW: usize = 24;
-/// Upper bound on total retained snapshots per lease across windows/surfaces.
+/// Upper bound on total retained snapshots per lease across windows.
 pub const MAX_RETAINED_SNAPSHOTS_PER_LEASE: usize = 48;
 
 /// Active lease fenced by monotonic generation + permission fingerprint.
@@ -88,7 +88,6 @@ pub struct LeaseStart {
 #[derive(Debug, Clone)]
 pub struct SnapshotRecord {
     pub snapshot_id: String,
-    pub surface: ObserveSurface,
     pub root_kind: RootKind,
     pub window_id: u64,
     pub window_bounds: Rect,
@@ -527,7 +526,6 @@ impl LeaseManager {
         &mut self,
         lease_id: &str,
         snapshot_id: String,
-        surface: ObserveSurface,
         root_kind: RootKind,
         window_id: u64,
         window_bounds: Rect,
@@ -541,10 +539,8 @@ impl LeaseManager {
         for el in elements {
             element_map.insert(el.element_id, el.clone());
         }
-        let rebind_window = surface == ObserveSurface::Window;
         let record = Arc::new(SnapshotRecord {
             snapshot_id,
-            surface,
             root_kind,
             window_id,
             window_bounds,
@@ -555,7 +551,7 @@ impl LeaseManager {
             observed_at_ms: now_epoch_ms(),
             elements: element_map,
         });
-        if rebind_window && let Some(lease) = self.leases.get_mut(lease_id) {
+        if let Some(lease) = self.leases.get_mut(lease_id) {
             lease.window_id = Some(window_id);
         }
         let ring = self.snapshots.entry(lease_id.to_string()).or_default();
@@ -584,34 +580,17 @@ impl LeaseManager {
     }
 
     #[must_use]
-    pub fn latest_snapshot_for_window(
-        &self,
-        lease_id: &str,
-        window_id: u64,
-        surface: ObserveSurface,
-    ) -> Option<&SnapshotRecord> {
-        self.snapshots
-            .get(lease_id)?
-            .iter()
-            .rev()
-            .find(|s| s.window_id == window_id && s.surface == surface)
-            .map(Arc::as_ref)
+    pub fn latest_snapshot_for_window(&self, lease_id: &str, window_id: u64) -> Option<&SnapshotRecord> {
+        self.snapshots.get(lease_id)?.iter().rev().find(|s| s.window_id == window_id).map(Arc::as_ref)
     }
 
     #[must_use]
-    pub fn latest_calibrated_snapshot(
-        &self,
-        lease_id: &str,
-        window_id: u64,
-        surface: ObserveSurface,
-    ) -> Option<&SnapshotRecord> {
+    pub fn latest_calibrated_snapshot(&self, lease_id: &str, window_id: u64) -> Option<&SnapshotRecord> {
         self.snapshots
             .get(lease_id)?
             .iter()
             .rev()
-            .find(|s| {
-                s.window_id == window_id && s.surface == surface && s.image_width.is_some() && s.image_height.is_some()
-            })
+            .find(|s| s.window_id == window_id && s.image_width.is_some() && s.image_height.is_some())
             .map(Arc::as_ref)
     }
 

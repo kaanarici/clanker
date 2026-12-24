@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use crate::driver::ActionContext;
 use crate::lease::{LeaseManager, WINDOW_MOVED_TOLERANCE_PT};
 use crate::policy::blocked_app_info_reason;
-use crate::protocol::{ActRequest, DeliveryMode, ObserveRequest, ObserveSurface};
+use crate::protocol::{ActRequest, DeliveryMode, ObserveRequest};
 use crate::receipt::{ActionEffect, ActionReceipt, RefusalCode};
 
 use super::ComputerEngine;
@@ -100,53 +100,42 @@ impl ComputerEngine {
 
         let uses_point_target = (resolved.point.is_some() && resolved.element.is_none())
             || (resolved.secondary_point.is_some() && resolved.secondary_element.is_none());
-        if !(snapshot.surface == ObserveSurface::Menubar && snapshot.window_id == 0) {
-            match self.inner.driver.window_bounds(lease.app.pid, snapshot.window_id) {
-                Ok(Some(live_bounds)) => {
-                    match LeaseManager::check_window_bounds(&snapshot, &live_bounds) {
-                        Ok(()) => {}
-                        Err(moved) if uses_point_target => return fail(moved.code, moved.reason),
-                        // An element is found again wherever its window went; its cached point moves along.
-                        Err(_) => {
-                            let old = snapshot.window_bounds;
-                            let same_size = (live_bounds.width - old.width).abs() <= WINDOW_MOVED_TOLERANCE_PT
-                                && (live_bounds.height - old.height).abs() <= WINDOW_MOVED_TOLERANCE_PT;
-                            let follow =
-                                |(x, y)| same_size.then_some((x + live_bounds.x - old.x, y + live_bounds.y - old.y));
-                            resolved.point = resolved.point.and_then(follow);
-                            resolved.secondary_point = resolved.secondary_point.and_then(follow);
-                        }
+        match self.inner.driver.window_bounds(lease.app.pid, snapshot.window_id) {
+            Ok(Some(live_bounds)) => {
+                match LeaseManager::check_window_bounds(&snapshot, &live_bounds) {
+                    Ok(()) => {}
+                    Err(moved) if uses_point_target => return fail(moved.code, moved.reason),
+                    // An element is found again wherever its window went; its cached point moves along.
+                    Err(_) => {
+                        let old = snapshot.window_bounds;
+                        let same_size = (live_bounds.width - old.width).abs() <= WINDOW_MOVED_TOLERANCE_PT
+                            && (live_bounds.height - old.height).abs() <= WINDOW_MOVED_TOLERANCE_PT;
+                        let follow =
+                            |(x, y)| same_size.then_some((x + live_bounds.x - old.x, y + live_bounds.y - old.y));
+                        resolved.point = resolved.point.and_then(follow);
+                        resolved.secondary_point = resolved.secondary_point.and_then(follow);
                     }
                 }
-                Ok(None) => {
-                    return fail(
-                        RefusalCode::WindowMoved,
-                        format!("window {} is no longer present", snapshot.window_id),
-                    );
-                }
-                Err(err) => {
-                    return fail(err.refusal.unwrap_or(RefusalCode::WindowMoved), err.message);
-                }
+            }
+            Ok(None) => {
+                return fail(RefusalCode::WindowMoved, format!("window {} is no longer present", snapshot.window_id));
+            }
+            Err(err) => {
+                return fail(err.refusal.unwrap_or(RefusalCode::WindowMoved), err.message);
             }
         }
 
         if self.inner.driver.human_interacted_since(lease.app.pid, snapshot.window_id, snapshot.observed_at_ms) {
-            // Only auto-refresh Window snapshots; transient surfaces (Sheet/Popover/Alert/Menu/Menubar/Focused)
-            // must never trigger a default Window observe that could rebind lease.window_id.
-            let fresh = if snapshot.surface == ObserveSurface::Window {
-                self.observe(&ObserveRequest {
+            let fresh = self
+                .observe(&ObserveRequest {
                     lease_id: lease.lease_id.clone(),
                     generation: Some(lease.generation),
                     permission_fingerprint: Some(lease.permission_fingerprint.clone()),
                     window_id: Some(snapshot.window_id),
-                    surface: snapshot.surface,
                     ..ObserveRequest::default()
                 })
                 .ok()
-                .map(Box::new)
-            } else {
-                None
-            };
+                .map(Box::new);
             return refuse(
                 req,
                 lease.generation,

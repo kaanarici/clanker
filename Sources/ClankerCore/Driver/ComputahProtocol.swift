@@ -66,10 +66,6 @@ public enum ComputahDeliveryMode: String, Equatable, Codable, Sendable {
     case background, foreground
 }
 
-public enum ComputahObserveSurface: String, Equatable, Codable, Sendable {
-    case window, focused, menubar, menu, sheet, popover, alert
-}
-
 public struct ComputahPermissionStatus: Equatable, Codable, Sendable {
     public let accessibilityTrusted: Bool
     public let screenRecordingTrusted: Bool
@@ -330,7 +326,6 @@ public struct ComputahObserveRequest: Equatable, Sendable {
     public let generation: UInt64?
     public let permissionFingerprint: String?
     public let windowID: UInt64?
-    public let surface: ComputahObserveSurface
     public let whole: Bool
     public let includeScreenshot: Bool
 
@@ -339,12 +334,11 @@ public struct ComputahObserveRequest: Equatable, Sendable {
         generation: UInt64? = nil,
         permissionFingerprint: String? = nil,
         windowID: UInt64? = nil,
-        surface: ComputahObserveSurface = .window,
         whole: Bool = false,
         includeScreenshot: Bool = true
     ) {
         self.leaseID = leaseID; self.generation = generation; self.permissionFingerprint = permissionFingerprint
-        self.windowID = windowID; self.surface = surface; self.whole = whole
+        self.windowID = windowID; self.whole = whole
         self.includeScreenshot = includeScreenshot
     }
 }

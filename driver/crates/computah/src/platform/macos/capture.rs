@@ -409,11 +409,6 @@ pub(super) fn find_window_by_id(pid: u32, window_id: u64) -> Result<Option<Windo
         .filter(|win| is_supported_cg_window(win) && (win.layer == 0 || !is_system_backdrop_pid(win.pid))))
 }
 
-/// Find a same-PID window including nonzero-layer popup/menu windows (`NSCarbonMenuWindow`).
-pub(super) fn find_any_layer_window_by_id(pid: u32, window_id: u64) -> Result<Option<WindowInfo>, DriverError> {
-    lookup_window_by_id(Some(pid), window_id, |_| true)
-}
-
 /// Find a same-PID window at `layer >= 0` (standard windows, sheets, floating panels, popovers,
 /// and menus, excluding negative desktop/wallpaper layers).
 pub(super) fn find_nonnegative_layer_window_by_id(pid: u32, window_id: u64) -> Result<Option<WindowInfo>, DriverError> {

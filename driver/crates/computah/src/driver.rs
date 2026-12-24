@@ -5,8 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::lease::{LeaseRecord, SnapshotRecord};
 use crate::protocol::{
-    ActionKind, AppInfo, CapturedImage, DeliveryMode, DisplayInfo, ElementSummary, ObserveSurface, PermissionStatus,
-    Rect, WindowInfo,
+    ActionKind, AppInfo, CapturedImage, DeliveryMode, DisplayInfo, ElementSummary, PermissionStatus, Rect, WindowInfo,
 };
 use crate::receipt::{ActionEffect, RefusalCode};
 use crate::tree::AxTree;
@@ -108,7 +107,6 @@ pub struct TreeRequest<'a> {
     pub window_id: Option<u64>,
     /// The caller named `window_id` itself, rather than inheriting it from the lease.
     pub explicit_window: bool,
-    pub surface: ObserveSurface,
     pub whole: bool,
     /// Native element handles are kept under this id until `release_snapshot`.
     pub snapshot_id: &'a str,

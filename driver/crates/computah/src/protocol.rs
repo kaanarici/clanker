@@ -302,19 +302,6 @@ pub struct StopResponse {
     pub stop_generation: u64,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ObserveSurface {
-    #[default]
-    Window,
-    Focused,
-    Menubar,
-    Menu,
-    Sheet,
-    Popover,
-    Alert,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ObserveRequest {
     pub lease_id: String,
@@ -328,8 +315,6 @@ pub struct ObserveRequest {
         deserialize_with = "window_id_wire::optional"
     )]
     pub window_id: Option<u64>,
-    #[serde(default)]
-    pub surface: ObserveSurface,
     #[serde(default)]
     pub whole: bool,
     #[serde(default)]

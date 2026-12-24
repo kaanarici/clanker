@@ -507,28 +507,6 @@ pub(super) fn copy_ax_ui_element(el: AXUIElementRef, attr: &str) -> Option<CfRef
     unsafe { (CFGetTypeID(val.as_ptr()) == AXUIElementGetTypeID()).then_some(val) }
 }
 
-/// Checked typed `AXUIElementRef` read distinguishing absence (`Ok(None)`) from IPC errors or wrong CF types (`Err`).
-pub(super) fn copy_ax_ui_element_checked(
-    el: AXUIElementRef,
-    attr: &str,
-    deadline: Instant,
-) -> Result<Option<CfRef>, i32> {
-    if !apply_deadline_timeout(el, deadline) {
-        return Err(K_AX_ERROR_CANNOT_COMPLETE);
-    }
-    match copy_ax_raw(el, attr)? {
-        None => Ok(None),
-        Some(val) => {
-            // SAFETY: `val` is a valid live CF object.
-            if unsafe { CFGetTypeID(val.as_ptr()) == AXUIElementGetTypeID() } {
-                Ok(Some(val))
-            } else {
-                Err(K_AX_ERROR_CANNOT_COMPLETE)
-            }
-        }
-    }
-}
-
 /// Page up to `max_items` `AXUIElementRef` items from an AX array attribute without bulk-copying.
 pub(super) fn copy_ax_element_array_paged(el: AXUIElementRef, attr: &str, max_items: usize) -> Vec<CfRef> {
     if max_items == 0 {

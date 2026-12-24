@@ -18,11 +18,11 @@ use std::time::{Duration, Instant};
 
 use crate::driver::{DriverError, TreeRequest};
 use crate::policy::{is_menu_role, is_password_node, is_sensitive_field_label, is_text_input_role, plain_label};
-use crate::protocol::{ObserveSurface, Rect, RootKind, WindowInfo};
+use crate::protocol::{Rect, RootKind, WindowInfo};
 use crate::receipt::RefusalCode;
 use crate::tree::{AxFlags, AxNode, AxTree, MAX_LABEL_CHARS};
 
-use super::surface::{SurfaceContext, resolve_surface_root};
+use super::open_menu::open_menubar_menu;
 
 use super::ax_filters::{
     CheckedState, apply_deadline_timeout, ax_element_pid_checked, batch_bool, batch_i64, batch_i64_checked,
@@ -420,9 +420,9 @@ pub(super) fn revert_chromium_ax(pid: u32, attrs: &[&'static str]) {
     }
 }
 
-/// Walk the accessibility tree for a specific `ObserveSurface` of `(pid, window_id)`.
-pub(super) fn walk_surface(
-    &TreeRequest { pid, window_id: requested_window_id, explicit_window, surface, whole, .. }: &TreeRequest<'_>,
+/// Walk the accessibility tree of the window `(pid, window_id)`, or of the menu-bar menu open over it.
+pub(super) fn walk_window(
+    &TreeRequest { pid, window_id: requested_window_id, explicit_window, whole, .. }: &TreeRequest<'_>,
     check_open_menu: bool,
     is_live: &dyn Fn() -> bool,
     mut take_id_table: impl FnMut((u32, u64)) -> Result<WindowElementIdTable, DriverError>,
@@ -451,15 +451,8 @@ pub(super) fn walk_surface(
     let deadline = Instant::now() + Duration::from_secs_f64(deadline_secs);
 
     // Pick matching AXWindow strictly via `_AXUIElementGetWindow` under the shared deadline.
-    // `ObserveSurface::Menubar` belongs to the application (`AXMenuBar`), so when no visible
-    // window exists on the current macOS Space (e.g. closed windows or Fullscreen Space) we can
-    // still observe the menu bar to open a new window via File -> New Window.
-    let window_target = match select_target_window(pid, app_el.as_ptr(), requested_window_id, explicit_window, deadline)
-    {
-        Ok(found) => Some(found),
-        Err(_) if surface == ObserveSurface::Menubar && requested_window_id.is_none() => None,
-        Err(err) => return Err(err),
-    };
+    let (win_el, window_id, prechecked_info) =
+        select_target_window(pid, app_el.as_ptr(), requested_window_id, explicit_window, deadline)?;
     if !is_live() {
         return Err(DriverError::refused(RefusalCode::LeaseRevoked, "lease revoked during window selection"));
     }
@@ -469,52 +462,35 @@ pub(super) fn walk_surface(
         on_chromium_ax(attr);
     });
 
-    let root = if let Some((win_el, resolved_wid, prechecked_info)) = window_target {
-        let live_info =
-            prechecked_info.or_else(|| find_nonnegative_layer_window_by_id(pid, resolved_wid).ok().flatten());
-        let win_title = live_info
-            .as_ref()
-            .map(|w| w.title.clone())
-            .filter(|t| !t.trim().is_empty())
-            .or_else(|| {
-                apply_deadline_timeout(win_el.as_ptr(), deadline)
-                    .then(|| copy_ax_string(win_el.as_ptr(), "AXTitle"))
-                    .flatten()
-            })
-            .unwrap_or_default();
-        let win_bounds = live_info
-            .map(|w| w.bounds)
-            .or_else(|| {
-                apply_deadline_timeout(win_el.as_ptr(), deadline)
-                    .then(|| read_element_bounds(win_el.as_ptr()))
-                    .flatten()
-            })
-            .unwrap_or_default();
-        resolve_surface_root(
-            &SurfaceContext {
-                pid,
-                app_el: app_el.as_ptr(),
-                win_el: &win_el,
-                window_id: resolved_wid,
-                explicit_window,
-                win_title: &win_title,
-                win_bounds,
-                deadline,
-                check_open_menu,
-            },
-            surface,
-        )?
-    } else {
-        super::surface::resolve_windowless_menubar(pid, app_el.as_ptr(), deadline)?
+    let live_info = prechecked_info.or_else(|| find_nonnegative_layer_window_by_id(pid, window_id).ok().flatten());
+    let win_title = live_info
+        .as_ref()
+        .map(|w| w.title.clone())
+        .filter(|t| !t.trim().is_empty())
+        .or_else(|| {
+            apply_deadline_timeout(win_el.as_ptr(), deadline)
+                .then(|| copy_ax_string(win_el.as_ptr(), "AXTitle"))
+                .flatten()
+        })
+        .unwrap_or_default();
+    let bounds = live_info
+        .map(|w| w.bounds)
+        .or_else(|| {
+            apply_deadline_timeout(win_el.as_ptr(), deadline).then(|| read_element_bounds(win_el.as_ptr())).flatten()
+        })
+        .unwrap_or_default();
+    let open_menu = check_open_menu.then(|| open_menubar_menu(pid, app_el.as_ptr(), deadline)).flatten();
+    let (root, root_kind, title) = match open_menu {
+        Some((menu, title)) => (menu, RootKind::Menu, title),
+        None => (win_el, RootKind::Window, win_title),
     };
 
-    let window_root = surface == ObserveSurface::Window && root.root_kind == RootKind::Window;
-    let include_menu_shortcuts =
-        matches!(surface, ObserveSurface::Menubar | ObserveSurface::Menu) || root.root_kind == RootKind::Menu;
+    let window_root = root_kind == RootKind::Window;
+    let include_menu_shortcuts = root_kind == RootKind::Menu;
     let batch_keys = build_batch_attr_array(include_menu_shortcuts, whole)
         .ok_or_else(|| DriverError::new("failed to allocate AX attribute batch array"))?;
 
-    let table_key = (pid, root.window_id);
+    let table_key = (pid, window_id);
     let mut id_table = take_id_table(table_key)?;
     let mut used_ids = HashSet::with_capacity(256);
 
@@ -541,16 +517,16 @@ pub(super) fn walk_surface(
         include_menu_shortcuts,
         include_geometry: whole,
         menubar_top_level_only: false,
-        window_bounds: root.bounds,
+        window_bounds: bounds,
         batch_keys,
     };
 
-    walker.visit(&root.element);
+    walker.visit(&root);
 
     // Same-PID popups, tooltips and floating panels stacked over the window are part of what the
     // user sees there; a window read that skips them hides their controls from `find`.
     if window_root {
-        for overlay in same_pid_overlays(pid, app_el.as_ptr(), root.window_id, root.bounds, deadline) {
+        for overlay in same_pid_overlays(pid, app_el.as_ptr(), window_id, bounds, deadline) {
             if walker.exhausted {
                 break;
             }
@@ -609,13 +585,7 @@ pub(super) fn walk_surface(
     put_id_table(table_key, id_table)?;
 
     Ok(WalkOutcome {
-        tree: AxTree {
-            root_kind: root.root_kind,
-            window_id: root.window_id,
-            title: plain_label(&root.title, MAX_LABEL_CHARS),
-            bounds: root.bounds,
-            nodes,
-        },
+        tree: AxTree { root_kind, window_id, title: plain_label(&title, MAX_LABEL_CHARS), bounds, nodes },
         elements,
     })
 }

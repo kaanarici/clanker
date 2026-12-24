@@ -21,8 +21,8 @@ pub use platform::macos::MacOsDriver;
 pub use protocol::{
     ActRequest, ActionKind, ActionTarget, AppInfo, AsyncEvent, CapturedImage, DeliveryMode, DisplayInfo,
     ElementSummary, ElementTarget, EndForegroundRequest, ForegroundRequest, HealthReport, MouseButton, ObserveRequest,
-    ObserveResponse, ObserveSurface, PROTOCOL_VERSION, PermissionStatus, ProtocolError, Rect, RootKind,
-    ScrollDirection, ServerMessage, StartRequest, StopRequest, WindowInfo, WindowsRequest,
+    ObserveResponse, PROTOCOL_VERSION, PermissionStatus, ProtocolError, Rect, RootKind, ScrollDirection, ServerMessage,
+    StartRequest, StopRequest, WindowInfo, WindowsRequest,
 };
 pub use receipt::{ActionEffect, ActionReceipt, ReadbackEvidence, RefusalCode, Typed};
 pub use server::NdjsonServer;

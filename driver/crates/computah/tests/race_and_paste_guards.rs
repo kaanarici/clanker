@@ -1,14 +1,14 @@
-//! What happens when a stop, an Escape or a replacement races an action, and which observe surfaces the wire names.
+//! What happens when a stop, an Escape or a replacement races an action, and when the clipboard is put back.
 
 mod common;
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
 
 use computah::platform::planner::clipboard_restore_allowed;
 use computah::{
-    ActRequest, ActionKind, ActionTarget, AxTree, ComputerEngine, DeliveryMode, DriverError, ForegroundRequest,
-    ObserveRequest, ObserveSurface, RefusalCode, RootKind, StartRequest, StopRequest, SurfaceDriver, TreeRequest,
+    ActRequest, ActionKind, ActionTarget, ComputerEngine, DeliveryMode, ForegroundRequest, RefusalCode, StartRequest,
+    StopRequest, SurfaceDriver,
 };
 
 use common::{HarnessDriver, start_and_observe, start_req};
@@ -125,84 +125,4 @@ fn clipboard_is_restored_only_when_nobody_else_wrote_to_it() {
     assert!(clipboard_restore_allowed(41, Some(41)));
     assert!(!clipboard_restore_allowed(41, Some(42)), "user copied during the wait: never clobber it");
     assert!(!clipboard_restore_allowed(41, None));
-}
-
-struct SurfaceCaptureDriver {
-    inner: Arc<HarnessDriver>,
-    surfaces: Mutex<Vec<ObserveSurface>>,
-}
-
-impl SurfaceDriver for SurfaceCaptureDriver {
-    crate::delegate!(
-        inner: permissions, list_apps, list_windows, window_bounds, verify_app_identity, capture_window, perform_action, enter_foreground
-    );
-    fn human_interacted_since(&self, _: u32, _: u64, _: u64) -> bool {
-        false
-    }
-    fn observe_tree(&self, req: &TreeRequest<'_>) -> Result<AxTree, DriverError> {
-        let surface = req.surface;
-        if let Ok(mut guard) = self.surfaces.lock() {
-            guard.push(surface);
-        }
-        let mut tree = self.inner.observe_tree(&TreeRequest { surface: ObserveSurface::Window, ..*req })?;
-        if matches!(surface, ObserveSurface::Menubar | ObserveSurface::Menu) {
-            tree.root_kind = RootKind::Menu;
-            tree.title = "Menu Bar".to_string();
-        }
-        Ok(tree)
-    }
-    fn leave_foreground(&self, f: &str) {
-        self.inner.leave_foreground(f);
-    }
-}
-
-#[test]
-fn observe_surface_deserializes_and_forwards() -> Result<(), String> {
-    for (raw, expected) in [
-        ("window", ObserveSurface::Window),
-        ("focused", ObserveSurface::Focused),
-        ("menubar", ObserveSurface::Menubar),
-        ("menu", ObserveSurface::Menu),
-        ("sheet", ObserveSurface::Sheet),
-        ("popover", ObserveSurface::Popover),
-        ("alert", ObserveSurface::Alert),
-    ] {
-        let req: ObserveRequest =
-            serde_json::from_str(&format!(r#"{{"lease_id":"L1","surface":"{raw}"}}"#)).map_err(|e| e.to_string())?;
-        assert_eq!(req.surface, expected);
-    }
-    let default_req: ObserveRequest = serde_json::from_str(r#"{"lease_id":"L1"}"#).map_err(|e| e.to_string())?;
-    assert_eq!(default_req.surface, ObserveSurface::Window);
-
-    let driver = Arc::new(SurfaceCaptureDriver { inner: HarnessDriver::new(), surfaces: Mutex::new(Vec::new()) });
-    let engine = ComputerEngine::new(Arc::clone(&driver) as Arc<dyn SurfaceDriver>);
-    let started = engine.start(&start_req("surf-1", "com.example.notes", Some(42), "fp-v1")).map_err(|e| e.message)?;
-
-    let win_obs = engine
-        .observe(&ObserveRequest {
-            lease_id: started.lease_id.clone(),
-            generation: Some(started.generation),
-            permission_fingerprint: Some("fp-v1".to_string()),
-            surface: ObserveSurface::Window,
-            ..ObserveRequest::default()
-        })
-        .map_err(|e| e.message)?;
-    assert_eq!(win_obs.root_kind, RootKind::Window);
-
-    let bar_obs = engine
-        .observe(&ObserveRequest {
-            lease_id: started.lease_id,
-            generation: Some(started.generation),
-            permission_fingerprint: Some("fp-v1".to_string()),
-            surface: ObserveSurface::Menubar,
-            include_screenshot: true,
-            ..ObserveRequest::default()
-        })
-        .map_err(|e| e.message)?;
-    assert_eq!(bar_obs.root_kind, RootKind::Menu);
-    assert_eq!(
-        driver.surfaces.lock().map(|g| g.clone()).unwrap_or_default(),
-        vec![ObserveSurface::Window, ObserveSurface::Menubar]
-    );
-    Ok(())
 }
