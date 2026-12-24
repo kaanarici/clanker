@@ -584,7 +584,9 @@ extension LiveCompanionController {
                     leases[w.windowID] = lease
                 }
                 let resp = try await client.observe(ComputahObserveRequest(
-                    leaseID: lease.leaseID, generation: lease.generation, windowID: w.windowID, includeScreenshot: screenshot
+                    leaseID: lease.leaseID, generation: lease.generation, windowID: w.windowID,
+                    // Over there a point has to be turned into the control under it, and only a whole look says where controls are.
+                    whole: reachableOffSpace(w), includeScreenshot: screenshot
                 ))
                 let bounds = resp.bounds.cgRect
                 return (Observation(

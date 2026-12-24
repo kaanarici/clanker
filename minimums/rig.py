@@ -29,6 +29,11 @@ def osa(s):
 def front(): return osa('tell application "System Events" to get bundle identifier of first process whose frontmost is true')
 def keys(words): osa(f'tell application "System Events" to keystroke "{words}"')
 def key(code): osa(f'tell application "System Events" to key code {code}')
+def allow():
+    """macOS asks once for each new build whether it may see the screen."""
+    return "button" in osa('tell application "System Events" to tell process "UserNotificationCenter" to click button "Allow" of window 1')
+
+
 def shot(name): subprocess.run(["screencapture", "-x", str(SHOTS / f"{name.replace(' ', '-')}.png")])
 def pid(): return subprocess.run(["pgrep", "-f", "Clanker.app/Contents/MacOS/Clanker"], capture_output=True, text=True).stdout.strip()
 

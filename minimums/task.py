@@ -7,7 +7,7 @@ No key and no network. Screen Recording has to be allowed; the first launches an
 """
 import shutil, subprocess, sys, time
 from model import Script
-from rig import HERE, ID, TMP, front, helper, key, keys, open_app, osa, pid, quit_app, record, shot, until
+from rig import HERE, ID, TMP, allow, front, helper, key, keys, open_app, osa, pid, quit_app, record, shot, until
 
 ROUNDS = int(sys.argv[2]) if len(sys.argv) > 2 else 6
 (TMP / "Library/Application Support/ComputahLive").mkdir(parents=True)
@@ -42,11 +42,6 @@ def finish(at): until(8, lambda: seen(at, "end")); time.sleep(1.5)
 
 def start(patience=10):
     quit_app(); open_app(TMP); until(patience, lambda: front() == ID); time.sleep(3.5)
-
-
-def allow():
-    """macOS asks once for each new build whether it may see the screen."""
-    return "button" in osa('tell application "System Events" to tell process "UserNotificationCenter" to click button "Allow" of window 1')
 
 
 def used():

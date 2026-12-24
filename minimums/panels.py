@@ -8,7 +8,7 @@ Only on GitHub's machines: it ends TextEdit without saving, over and over.
 import os, shutil, subprocess, sys, time
 from pathlib import Path
 from model import Script
-from rig import HERE, ID, TMP, front, helper, key, keys, open_app, osa, pid, quit_app, record, shot, until
+from rig import HERE, ID, TMP, allow, front, helper, key, keys, open_app, osa, pid, quit_app, record, shot, until
 
 if not os.environ.get("GITHUB_ACTIONS"): sys.exit("only on GitHub's machines")
 ROUNDS, EDIT, NAME = int(sys.argv[2]) if len(sys.argv) > 2 else 6, "com.apple.TextEdit", "clanker plan"
@@ -56,9 +56,6 @@ def ask(words):
 
 
 def told(begun): return " > ".join(w[:110] for _, w in model.log[begun:] if w.startswith(("answer", "not there")) and ('"ok":false' in w or "not there" in w))
-
-
-def allow(): return "button" in osa('tell application "System Events" to tell process "UserNotificationCenter" to click button "Allow" of window 1')
 
 
 def one_round(r):
