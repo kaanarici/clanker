@@ -441,7 +441,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                 }
 
                 // Read-only guidance mode blocks OS input injection
-                if preferences.guideOnly && (update.kind.injectsOSInput || update.kind == .openApp) {
+                if preferences.guideOnly && update.kind.actsInApps {
                     telemetry.staleCommandsRejected += 1
                     recordEventLocked("reject", "[\(update.commandID)] blocked by read-only guidance mode")
                     return .rejected(commandID: update.commandID, reason: .readOnlyModeActive)
@@ -677,9 +677,9 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                 case "option", "alt", "alt_l", "alt_r", "⌥": "opt"
                 case "control", "control_l", "control_r", "⌃": "ctrl"
                 case "shift_l", "shift_r", "⇧": "shift"
-                case "delete", "del", "⌫", "forward_delete": "backspace"
+                case "delete", "del", "⌫", "forward_delete", "forward-delete", "forwarddelete", "fwd_delete", "fwddelete": "backspace"
                 case "escape", "⎋": "esc"
-                case "enter", "numpadenter", "kp_enter": "return"
+                case "enter", "numpadenter", "kp_enter", "kpenter": "return"
                 default: String(token)
                 }
             }

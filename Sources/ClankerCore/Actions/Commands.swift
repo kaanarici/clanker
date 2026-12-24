@@ -23,9 +23,10 @@ public enum CommandKind: String, Codable, Sendable, CaseIterable {
         }
     }
 
-    public var injectsOSInput: Bool {
+    /// Does something in an app, which Guide only doesn't allow.
+    public var actsInApps: Bool {
         switch self {
-        case .hover, .click, .doubleClick, .rightClick, .drag, .scroll, .text, .hotkey: return true
+        case .hover, .click, .doubleClick, .rightClick, .drag, .scroll, .text, .hotkey, .openApp, .placeWindow, .menuCommand: return true
         default: return false
         }
     }

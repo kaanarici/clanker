@@ -32,7 +32,13 @@ public struct ControlUnderPoint: Equatable, Sendable {
     /// Asks the app itself; a few milliseconds. Nil when it doesn't answer.
     public static func read(pid: UInt32, at point: CGPoint) -> ControlUnderPoint? {
         var hit: AXUIElement?
-        guard ask(pid, { AXUIElementCopyElementAtPosition($0, Float(point.x), Float(point.y), &hit) }) != nil, let deepest = hit else { return nil }
+        guard ask(pid, { AXUIElementCopyElementAtPosition($0, Float(point.x), Float(point.y), &hit) }), var deepest = hit else { return nil }
+        // macOS draws Open and Save panels for an app, which only knows that a sheet is there. The system knows what is on it.
+        if ["AXSheet", "AXWindow"].contains(deepest.role) {
+            var inside: AXUIElement?, owner: pid_t = 0
+            if AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &inside) == .success,
+               let inside, AXUIElementGetPid(inside, &owner) == .success, owner == pid_t(pid) { deepest = inside }
+        }
         /// What it holds, unless it is the day in a date: typing there replaces it anyway, and select-all would leave it.
         func held(_ e: AXUIElement) -> String {
             guard !["AXDateField", "AXTimeField"].contains(e.parent?.role), let v = e.value(kAXValueAttribute) else { return "" }
@@ -63,39 +69,50 @@ public struct ControlUnderPoint: Equatable, Sendable {
 
     /// The field an app's keys go to, named by its title, description and hint. Nil for anything that isn't text.
     public static func focused(pid: UInt32) -> ControlUnderPoint? {
-        guard let field = focus(in: pid) else { return nil }
+        guard let field = element(kAXFocusedUIElementAttribute, of: pid) else { return nil }
         let role = field.role
         guard textRoles.contains(role) else { return nil }
         return ControlUnderPoint(role: role, name: fieldName(field), frame: .zero, isControl: true, value: field.text(kAXValueAttribute))
     }
 
-    /// What keys press now: Space the control with the focus, Return that one or, outside a page of text, the window's
-    /// default button.
-    public static func buttonsForKeys(pid: UInt32) -> (focused: ControlUnderPoint?, byDefault: ControlUnderPoint?) {
+    /// What keys act on: Space the control with the focus, Return that one or, outside a page of text, the window's
+    /// default button, Delete the rows selected in a list.
+    public struct UnderKeys: Sendable {
+        var focused, byDefault: ControlUnderPoint?
+        var hasSelectedRows = false
+    }
+
+    /// The same, as the app has it now.
+    public static func underKeys(pid: UInt32) -> UnderKeys {
         func named(_ e: AXUIElement) -> ControlUnderPoint {
             ControlUnderPoint(role: e.role, name: e.text(kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute), frame: .zero, isControl: true)
         }
-        let focused = focus(in: pid)
-        let window = AXUIElementCreateApplication(pid_t(pid)).element(kAXFocusedWindowAttribute)
-        return (focused.flatMap { textRoles.contains($0.role) ? nil : named($0) }, window?.element(kAXDefaultButtonAttribute).map(named))
+        let focused = element(kAXFocusedUIElementAttribute, of: pid), window = element(kAXFocusedWindowAttribute, of: pid)
+        // A spreadsheet is a table as well, but its selection is cells, and clearing those is ordinary work.
+        let isList = ["AXTable", "AXOutline", "AXList"].contains(focused?.role) && focused?.elements(kAXSelectedCellsAttribute).isEmpty == true
+        let hasRows = isList && [kAXSelectedRowsAttribute, kAXSelectedChildrenAttribute].contains { focused?.elements($0).isEmpty == false }
+        return UnderKeys(focused: focused.flatMap { textRoles.contains($0.role) ? nil : named($0) },
+                         byDefault: window?.element(kAXDefaultButtonAttribute).map(named), hasSelectedRows: hasRows)
     }
 
-    private static func focus(in pid: UInt32) -> AXUIElement? {
-        var focused: CFTypeRef?
-        guard ask(pid, { AXUIElementCopyAttributeValue($0, kAXFocusedUIElementAttribute as CFString, &focused) }) != nil,
-              let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
-        return (focused as! AXUIElement)
+    private static func element(_ name: String, of pid: UInt32) -> AXUIElement? {
+        var found: CFTypeRef?
+        guard ask(pid, { AXUIElementCopyAttributeValue($0, name as CFString, &found) }),
+              let found, CFGetTypeID(found) == AXUIElementGetTypeID() else { return nil }
+        let element = found as! AXUIElement
+        AXUIElementSetMessagingTimeout(element, 0.6)
+        return element
     }
 
     /// Puts a question to an app. A busy one gets a second, longer moment: what it doesn't say can't be checked.
-    private static func ask(_ pid: UInt32, _ question: (AXUIElement) -> AXError) -> AXUIElement? {
+    private static func ask(_ pid: UInt32, _ question: (AXUIElement) -> AXError) -> Bool {
         let app = AXUIElementCreateApplication(pid_t(pid))
         for patience in [Float(0.15), 0.6] {
             AXUIElementSetMessagingTimeout(app, patience)
             let answer = question(app)
-            if answer != .cannotComplete { return answer == .success ? app : nil }
+            if answer != .cannotComplete { return answer == .success }
         }
-        return nil
+        return false
     }
 
     private static let textRoles: Set<String> = ["AXTextArea", "AXTextField", "AXComboBox"]
@@ -109,9 +126,6 @@ public struct ControlUnderPoint: Equatable, Sendable {
         }
         return names.joined(separator: " ")
     }
-
-    /// Mails, notes, files, reminders: Delete takes away what is selected.
-    var isList: Bool { ["AXTable", "AXOutline", "AXList", "AXRow"].contains(role) }
 
     /// The same control in the same place, whatever colour it has now or what it holds.
     func isSame(as other: ControlUnderPoint) -> Bool {

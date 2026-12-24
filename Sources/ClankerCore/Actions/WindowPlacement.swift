@@ -82,9 +82,7 @@ extension LiveCompanionController {
         let epoch = coordinator.stateEpoch, startNS = LiveClock.monotonicNanoseconds()
         var receipt = ComputahActionReceipt(ok: true, commandID: proposal.commandID, toolCallID: proposal.toolCallID, method: "window", elapsedMS: 0)
         let windows = (try? await client.listWindows()) ?? []
-        if preferences.guideOnly {
-            receipt = .refused(proposal, since: startNS, code: "guide_only", message: "Guide only is on. Explain or point instead.")
-        } else if let place = proposal.payload.text.flatMap(WindowPlacement.init(rawValue:)) {
+        if let place = proposal.payload.text.flatMap(WindowPlacement.init(rawValue:)) {
             let target = await commandTarget(in: windows, client: client)
             guard isCurrent(epoch) else { return }
             let moved = if let window = target?.window { await placeWindow(window, place) } else { false }

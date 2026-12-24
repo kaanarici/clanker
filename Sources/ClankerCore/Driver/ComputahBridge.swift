@@ -177,6 +177,13 @@ public struct ComputahActionReceipt: Equatable, Codable, Sendable {
         self.effectKind = effectKind; self.nonReplayableID = nonReplayableID
     }
 
+    /// The same receipt with more to say.
+    func saying(_ more: String) -> ComputahActionReceipt {
+        ComputahActionReceipt(ok: ok, commandID: commandID, toolCallID: toolCallID, method: method, elapsedMS: elapsedMS, refusalCode: refusalCode,
+                              message: [message, more].compactMap { $0 }.joined(separator: " "), typedTextCommitted: typedTextCommitted,
+                              effectKind: effectKind, nonReplayableID: nonReplayableID)
+    }
+
     /// A refusal of `proposal`, timed from `startNS`.
     static func refused(_ proposal: ValidatedActionProposal, method: String? = nil, since startNS: UInt64,
                         code: String, message: String) -> ComputahActionReceipt {

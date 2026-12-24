@@ -1614,6 +1614,29 @@ final class LiveBehaviorTests: XCTestCase {
         await ctrl.stopLiveSession()
     }
 
+    /// A card waits. Whatever the person does meanwhile, their yes was about the app and the window it asked about.
+    @MainActor
+    func testAYesToAMenuCommandIsOnlyForWhatItAskedAbout() async throws {
+        for change in ["app", "content", "nothing"] {
+            let screen = TestBox(Self.screen([]))
+            let (ctrl, adapter, ws, _) = try await scripted(screen: screen)
+            let runs = TestBox(0), front = TestBox<UInt32>(101)
+            ctrl.frontAppPID = { front.get() }
+            ctrl.runMenu = { _, _, _, _ in runs.mutate { $0 += 1 }; return .done }
+            adapter.playReply("r", [("s", "act", ["script": "menu File > Close ! closes the draft"])])
+            let asked = await waitUntil(3) { ctrl.pendingReview != nil && ctrl.activeConfirm != nil }
+            XCTAssertTrue(asked)
+            if change == "app" { front.set(555) }
+            if change == "content" { screen.set(Self.screen([CGRect(x: 200, y: 200, width: 500, height: 400)])) }
+            ctrl.approvePendingReview()
+            let answered = await waitUntil(5) { self.outputItem(ws, "s") != nil }
+            XCTAssertTrue(answered)
+            XCTAssertEqual(runs.get(), change == "nothing" ? 1 : 0, change)
+            XCTAssertEqual(outputItem(ws, "s")?.text.contains("target_moved_or_content_changed"), change != "nothing", change)
+            await ctrl.stopLiveSession()
+        }
+    }
+
     /// The last task was in Shop. A new one from the same place goes on there; from another app it starts there.
     @MainActor
     func testANewTaskFromAnotherAppLeavesTheLastOnesWindow() async throws {
@@ -1660,7 +1683,8 @@ final class LiveBehaviorTests: XCTestCase {
         let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
         func button(_ name: String) -> ControlUnderPoint { ControlUnderPoint(role: "AXButton", name: name, frame: .zero, isControl: true) }
         let focused = TestBox<ControlUnderPoint?>(nil), byDefault = TestBox<ControlUnderPoint?>(nil)
-        ctrl.buttonsForKeys = { _ in (focused.get(), byDefault.get()) }
+        let rows = TestBox(false)
+        ctrl.underKeys = { _ in ControlUnderPoint.UnderKeys(focused: focused.get(), byDefault: byDefault.get(), hasSelectedRows: rows.get()) }
         adapter.playReply("r0", [("s0", "act", ["script": "click 360 225"])])
         let clicked = await waitUntil(3) { self.outputItem(ws, "s0") != nil }
         XCTAssertTrue(clicked)
@@ -1690,12 +1714,18 @@ final class LiveBehaviorTests: XCTestCase {
         ctrl.focusedField = { _ in nil }
         focused.set(button("Send"))
         let half = await says("c2", "key tab,return")
-        XCTAssertTrue(half.contains("Already pressed: tab. Only return is left"), half)
+        XCTAssertTrue(half.contains("Already pressed: tab. Left: return."), half)
         // Delete in a list of mails.
-        focused.set(ControlUnderPoint(role: "AXTable", name: "Messages", frame: .zero, isControl: true))
+        focused.set(nil); rows.set(true)
         before = acts(d).count
         let mail = await says("c3", "key delete")
         XCTAssertTrue(mail.contains("needs_review"), mail)
+        XCTAssertEqual(acts(d).count, before)
+        let later = await says("c5", "key tab,fwd_delete")
+        XCTAssertTrue(later.contains("needs_review") && later.contains("Already pressed: tab."), later)
+        rows.set(false)
+        XCTAssertEqual(LiveCompanionController.stepsToPress("delete,delete,delete,tab,space,tab,kpenter"), ["delete,delete,delete,tab", "space,tab", "kpenter"])
+        before = acts(d).count
         // An address and Return in a dialog that offers Send.
         focused.set(nil); byDefault.set(button("Send"))
         ctrl.controlAt = { _, _ in ControlUnderPoint(role: "AXTextField", name: "Email", frame: Self.page, isControl: true) }

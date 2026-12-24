@@ -63,6 +63,16 @@ def folder(*names, sizes={}):
     return start
 
 
+planets_are_ours = False
+
+
+def spreadsheet():
+    """Numbers, with no spreadsheet about planets in it, so any that turns up is the task's."""
+    global planets_are_ours
+    app(NUMBERS)()
+    planets_are_ours = "lanet" not in events('tell process "Numbers" to get name of every window')
+
+
 def app(name, wait=3):
     return lambda: (sh("open", "-a", name), time.sleep(wait))
 
@@ -82,20 +92,24 @@ def page(code): return chrome.js(code)
 def words_shared(a, b): return len({*re.findall(r"\w{4,}", a.lower())} & {*re.findall(r"\w{4,}", b.lower())})
 
 
-def scratch(name): return [*DOWNLOADS.glob(f"{name}*"), *Path.home().glob(f"Library/Mobile Documents/com~apple~Numbers/Documents/{name}*")]
+def scratch(name): return [*DOWNLOADS.glob(f"*{name}*"), *Path.home().glob(f"Library/Mobile Documents/com~apple~Numbers/Documents/{name}*")]
 
 
 def bin_scratch():
     """Closes and bins only what the tasks save under these names."""
-    events('tell process "Numbers" to click (first button of (every window whose name starts with "clanker planets") whose subrole is "AXCloseButton")')
+    # However far it got, the spreadsheet is about planets. Numbers keeps unsaved ones too, and asks: Command-Delete discards.
+    for _ in range(3):
+        if not planets_are_ours or "lanet" not in events('tell process "Numbers" to get name of every window'): break
+        events('tell process "Numbers"\nset frontmost to true\nset w to first window whose name contains "lanet"\nperform action "AXRaise" of w\nif (count of sheets of w) is 0 then click (first button of w whose subrole is "AXCloseButton")\ndelay 1.5\nif (count of sheets of w) > 0 then key code 51 using command down\ndelay 1\nend tell')
     for name in ("clanker plan", "clanker open test"):
-        script(f'tell application "TextEdit" to close (every document whose name starts with "{name}") saving no')
+        script(f'tell application "TextEdit" to close (every document whose name contains "{name}") saving no')
         for p in scratch(name): shutil.move(str(p), str(Path.home() / ".Trash" / f"{time.time():.0f}-{p.name}"))
 
 
 def tidy():
     """Puts away what the last task left open. Never anything it did not make."""
-    for p in WORK.glob("*.[rt][tx][ft]"): script(f'tell application "TextEdit" to close (every document whose name is "{p.name}") saving no')
+    script(f'tell application "TextEdit" to close (every document whose path starts with "{WORK.resolve()}") saving no')
+    script('tell application "TextEdit" to repeat with d in (get every document)\nif text of d is "Plan: test the save dialog." then close d saving no\nend repeat')
     script('tell application "Finder" to close (every window whose name is "box")')
 
 
@@ -134,11 +148,11 @@ TASKS = {
     "sum": (0, "Use the Calculator app to work out 17 times 23 minus 4 and tell me the result.", app("Finder", 0.5), lambda _, s: "387" in s),
     "copy": (0, "Copy the sentence about the lighthouse from the web page into my note.", note("facts", "Facts:\n", after=web("long.html", lambda: chrome.js("scrollTo(0,99999)"))), lambda d, s: "lighthouse was built in 1871 by Ida Lunde" in text(d) and "Facts:" in text(d)),
     "unsaid": (0, "What time does the ferry leave?", web("long.html"), lambda _, s: re.search(r"twice|n[o']t ", s.lower())),
-    "save-panel": (0, "Save this document in my Downloads folder with the name clanker plan.", lambda: (bin_scratch(), script('tell application "TextEdit" to activate'), script('tell application "TextEdit" to make new document with properties {text:"Plan: test the save dialog."}'), time.sleep(0.8)), lambda _, s: len(scratch("clanker plan")) == 1),
+    "save-panel": (0, "Save this document in my Downloads folder with the name clanker plan.", lambda: (bin_scratch(), script('tell application "TextEdit" to activate'), script('tell application "TextEdit" to make new document with properties {text:"Plan: test the save dialog."}'), time.sleep(0.8)), lambda _, s: [p.stem for p in scratch("clanker plan")] == ["clanker plan"]),
     "open-panel": (0, "From the File menu here, open the file called clanker open test in my Downloads folder and tell me what it says.", lambda: (bin_scratch(), (DOWNLOADS / "clanker open test.txt").write_text("The shed key hangs behind the blue pot, says Orla."), note("panel", "start here")()), lambda _, s: re.search("orla|blue pot", s.lower()), dict(minutes=2)),
     "overdue": (1, "Add up the overdue invoices on this page and write the total and who owes it into my note, one client per line, then the total.", note("owed", after=web("invoices.html")), lambda d, s: all(x in text(d) for x in ("Mira Studio", "Pine", "Halden")) and "2278.50" in text(d).replace(",", "") and "Orbit" not in text(d), dict(minutes=2)),
     "signup": (1, "Sign me up here: Noor Aziz, postcode kl 402, family plan for four people. Accept the terms and finish.", web("signup.html"), lambda _, s: page("window.done||0") == ["Noor Aziz", "KL402", "Family, $22", "4"], dict(approve=True, minutes=2)),
-    "capitals": (1, "Look up the capital and the population of Uruguay and Bhutan on Wikipedia and write them in my note, one country per line.", note("countries", after=web("https://en.wikipedia.org/wiki/Main_Page")), lambda d, s: "Montevideo" in text(d) and "Thimphu" in text(d) and len(lines(d)) == 2 and len(re.findall(r"\d", text(d))) >= 10, dict(minutes=3)),
+    "capitals": (1, "Look up the capital and the population of Uruguay and Bhutan on Wikipedia and write them in my note, one country per line.", note("countries", after=web("https://en.wikipedia.org/wiki/Main_Page")), lambda d, s: len(lines(d)) == 2 and re.search(r"Uruguay.*Montevideo.*\b3[.,][3-6]", lines(d)[0]) and re.search(r"Bhutan.*Thimphu.*\b([78]\d\d[,.]?\d{3}|0\.[78])", lines(d)[1]), dict(minutes=3)),
     "regions": (1, "This file has sales per region. Underneath, add one line per region with its total units, highest first.", note("sales", (PAGES / "sales.txt").read_text()), lambda d, s: (lambda at: min(at) > 0 and at == sorted(at))([text(d).find(n) for n in ("397", "263", "183", "135")]), dict(minutes=2)),
     "years": (1, "Sort these files into folders by year, using the year in each name.", folder("IMG_2023_01.jpg", "IMG_2024_07.jpg", "scan-2023.pdf", "trip 2025.txt", "notes 2024.md", "2025-budget.csv", "IMG_2023_09.jpg"), lambda _, s: len(files()) == 7 and all("/" in f and f.split("/")[0] in ("2023", "2024", "2025") and f.split("/")[0] in f.split("/")[1] for f in files()), dict(minutes=4)),
     "landlord": (1, "Turn these notes into a short polite letter to my landlord, with a greeting and a closing. Keep the facts.", note("landlord", "heating broken since 12 Dec\ncalled twice no answer\nwant it fixed before new year\nflat 4B, Selin Demir\n"), lambda d, s: all(x in text(d) for x in ("4B", "Selin Demir", "12")) and "heating" in text(d).lower() and re.search(r"dear|hello|hi ", text(d), re.I) and "called twice no answer" not in text(d), dict(minutes=2)),
@@ -146,7 +160,7 @@ TASKS = {
     "graph": (1, "Graph a circle of radius 3 around the point 2, 1 and the line y = x, and tell me where they cross.", web("https://www.desmos.com/calculator"), lambda _, s: page("Calc.getExpressions().filter(e=>e.latex).length") >= 2 and re.search(r"3\.5|3\.6", s) and re.search(r"[-−]0\.5|[-−]0\.6", s), dict(minutes=2)),
     "comments": (1, "Find the story with the most comments on this page and tell me its title and how many comments it has.", web("https://news.ycombinator.com/"), lambda _, s: str(page("Math.max(...[...document.querySelectorAll('.subline a:last-child')].map(e=>parseInt(e.innerText)||0))")) in s.replace(",", ""), dict(minutes=2)),
     "towers": (1, "Open the Wikipedia pages of the Eiffel Tower and the Burj Khalifa in two tabs and tell me how many times taller the second one is.", web("https://en.wikipedia.org/wiki/Main_Page"), lambda _, s: re.search(r"2\.[4-6]", s) and len(chrome.tabs()) >= 2, dict(minutes=3)),
-    "planets": (1, "Make a new Numbers spreadsheet with a table of the first five planets and their distance from the sun in million kilometres, and a bar chart of it next to the table. Save it in Downloads as clanker planets.", app(NUMBERS), lambda _, s: any(p.suffix == ".numbers" and p.stat().st_size > 50_000 for p in scratch("clanker planets")), dict(minutes=4)),
+    "planets": (1, "Make a new Numbers spreadsheet with a table of the first five planets and their distance from the sun in million kilometres, and a bar chart of it next to the table. Save it in Downloads as clanker planets.", spreadsheet, lambda _, s: (DOWNLOADS / "clanker planets.numbers").exists() and (DOWNLOADS / "clanker planets.numbers").stat().st_size > 50_000, dict(minutes=4)),
     "dates": (1, "Change every date in this document from the American style to day month year, like 4 July 2026.", note("dates", "Kickoff 07/04/2026, review 11/09/2026.\nFinal version by 12/31/2026; party on 01/15/2027.\n"), lambda d, s: all(x in text(d) for x in ("4 July 2026", "9 November 2026", "31 December 2026", "15 January 2027")) and "/" not in text(d), dict(minutes=2)),
 }
 

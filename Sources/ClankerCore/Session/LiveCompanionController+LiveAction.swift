@@ -200,23 +200,26 @@ extension LiveCompanionController {
         let nudged = try await aimAtControl(action, in: target, offSpace: offSpace)
         noteFirstInput(from: action.source)
         let points = nudged.map { [$0] } ?? action.points
-        // Return and Space press whatever has the focus, and the keys before them move it. Go there first, then see what it is.
+        // Return, Space and Delete act on whatever has the focus, and the keys before them move it. Go there first, then see what it is.
         let steps = action.reviewed ? [] : Self.stepsToPress(action.proposal.payload.hotkeyChord)
-        for (n, keys) in steps.dropLast().enumerated() {
-            let part = try await fitted(action, to: target, points: points, keys: keys, after: steps[..<n])
-            let (receipt, _) = try await send(action, Delivery(target: target, observation: observation, payload: part, offSpace: offSpace, point: nil))
+        for n in steps.indices.dropLast() {
+            let part = try await fitted(action, to: target, points: points, steps: steps, at: n)
+            let (receipt, _) = try await sayingWhatIsLeft(of: steps, at: n) {
+                try await self.send(action, Delivery(target: target, observation: observation, payload: part, offSpace: offSpace, point: nil))
+            }
             try check(action)
-            guard receipt.ok else { return receipt }
+            guard receipt.ok else { return Self.whatIsLeft(of: steps, at: n).map(receipt.saying) ?? receipt }
             try? await Task.sleep(for: .milliseconds(80))
         }
-        let payload = try await fitted(action, to: target, points: points, keys: steps.last, after: steps.dropLast())
+        let payload = try await fitted(action, to: target, points: points, steps: steps, at: steps.count - 1)
         if !action.reviewed && !offSpace { action.baseline = await actionBaseline(for: target, checkWebPage: checksWebPage) }
         try check(action)
 
         let delivery = Delivery(target: target, observation: observation, payload: payload, offSpace: offSpace,
                                 point: action.usesPointer ? nudged ?? action.proposal.targetPointCG : nil)
-        var (receipt, acted) = try await send(action, delivery)
+        var (receipt, acted) = try await sayingWhatIsLeft(of: steps, at: steps.count - 1) { try await self.send(action, delivery) }
         try check(action)
+        if !receipt.ok, let left = Self.whatIsLeft(of: steps, at: steps.count - 1) { receipt = receipt.saying(left) }
         if receipt.refusalCode == "window_moved", action.isClick, target.title.isEmpty {
             receipt = action.refused("menu_open", "An open menu can't be clicked. Press escape, then use choose on its control, or the arrow keys and return.")
         }
@@ -257,27 +260,41 @@ extension LiveCompanionController {
         return nudged
     }
 
-    /// The payload as this window needs it. `keys` are the part of a run that goes now, `sent` the parts before it.
-    private func fitted(_ action: LiveAction, to target: ComputahWindowInfo, points: [CGPoint], keys: String?, after sent: ArraySlice<String>) async throws -> CommandPayload {
+    /// The payload as this window needs it, or the part of a run that goes now.
+    private func fitted(_ action: LiveAction, to target: ComputahWindowInfo, points: [CGPoint], steps: [String], at n: Int) async throws -> CommandPayload {
         var payload = action.proposal.payload.mapped(to: points)
-        if let keys { payload.hotkeyChord = keys }
-        do {
-            payload = try await fittedToField(payload, of: action.proposal, in: target, at: action.anchor)
-        } catch let ComputahClientError.driverError(why) where !sent.isEmpty {
-            // Said again whole, a run that is half done would press something else.
-            throw refusal(why.code, "\(why.message) Already pressed: \(sent.joined(separator: ",")). Only \(keys ?? "") is left, so send just that.")
+        if n >= 0 { payload.hotkeyChord = steps[n] }
+        payload = try await sayingWhatIsLeft(of: steps, at: n) { [payload] in
+            try await self.fittedToField(payload, of: action.proposal, in: target, at: action.anchor)
         }
         try check(action)
         payload.onFullScreenBar = action.isClick && pageWindow(under: target, in: action.windows) != nil
         return payload
     }
 
-    /// A run in parts, each starting at a Return or Space that other keys come before. One part when there is no such key.
+    /// Sent again whole, a run that is half done would press something else, so whatever stops part `n` says this.
+    private static func whatIsLeft(of steps: [String], at n: Int) -> String? {
+        n > 0 ? "Already pressed: \(steps[..<n].joined(separator: ",")). Left: \(steps[n...].joined(separator: ",")). Don't press the first ones again." : nil
+    }
+
+    private func sayingWhatIsLeft<T>(of steps: [String], at n: Int, _ body: () async throws -> T) async throws -> T {
+        do { return try await body() } catch {
+            guard let left = Self.whatIsLeft(of: steps, at: n) else { throw error }
+            if case ComputahClientError.driverError(let why) = error { throw refusal(why.refusal ?? why.code, "\(why.message) \(left)") }
+            if error is StartOver { throw refusal("window_moved", "Another window came up in between. \(left)") }
+            throw error
+        }
+    }
+
+    /// A run in parts, each starting at a Return, Space or Delete that other keys come before. One part when there is no such key.
     nonisolated static func stepsToPress(_ chordRun: String?) -> [String] {
         var parts: [[String]] = []
         for chord in ComputahProcessClient.keyRun(chordRun) {
-            let presses = LiveSessionCoordinator.returnKey(in: chord) != nil || LiveSessionCoordinator.presses("space", in: chord)
-            if parts.isEmpty || presses { parts.append([chord]) } else { parts[parts.count - 1].append(chord) }
+            let deletes = LiveSessionCoordinator.presses("backspace", in: chord)
+            let acts = deletes || LiveSessionCoordinator.returnKey(in: chord) != nil || LiveSessionCoordinator.presses("space", in: chord)
+            // Deleting one letter after another moves the focus nowhere.
+            let goesOn = deletes && LiveSessionCoordinator.presses("backspace", in: parts.last?.last)
+            if parts.isEmpty || acts && !goesOn { parts.append([chord]) } else { parts[parts.count - 1].append(chord) }
         }
         return parts.map { $0.joined(separator: ",") }
     }
@@ -298,12 +315,12 @@ extension LiveCompanionController {
         if anchor == nil || !isText, let focusedField {
             field = await Task.detached { focusedField(pid) }.value
         }
-        if !reviewed, let buttonsForKeys {
-            let (focused, byDefault) = await Task.detached { buttonsForKeys(pid) }.value
-            if deletes, focused?.isList == true { throw Self.keyNeedsReview("remove what is selected in this list", typed: false) }
+        if !reviewed, let underKeys {
+            let now = await Task.detached { underKeys(pid) }.value
+            if deletes, now.hasSelectedRows { throw Self.keyNeedsReview("remove what is selected in this list", typed: false) }
             // In a page of text Return is a new line, whatever button the window has.
-            let offered = (returnKey != nil || hasLineBreaks) && field?.role != "AXTextArea" ? byDefault : nil
-            if let name = (isText || !presses ? nil : focused?.needsYes()) ?? offered?.needsYes() { throw Self.keyNeedsReview("press “\(name.prefix(40))”", typed: isText) }
+            let offered = (returnKey != nil || hasLineBreaks) && field?.role != "AXTextArea" ? now.byDefault : nil
+            if let name = (isText || !presses ? nil : now.focused?.needsYes()) ?? offered?.needsYes() { throw Self.keyNeedsReview("press “\(name.prefix(40))”", typed: isText) }
         }
         guard let field, LiveSessionCoordinator.returnSends(from: field.name, by: returnKey ?? .plain) else { return payload }
         payload.softLineBreaks = hasLineBreaks

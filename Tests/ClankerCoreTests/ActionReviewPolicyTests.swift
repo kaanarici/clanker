@@ -85,7 +85,7 @@ final class ActionReviewPolicyTests: XCTestCase {
             return XCTFail("Expected the separate confirmation tool")
         }
         XCTAssertEqual(question.kind, .confirm)
-        XCTAssertFalse(question.kind.injectsOSInput)
+        XCTAssertFalse(question.kind.actsInApps)
         XCTAssertNil(question.approvedByReview)
         guard case .reviewRequired = try ingest(.key, ["keys": "cmd+shift+d"], on: obs) else {
             return XCTFail("The send shortcut needs its own decision")

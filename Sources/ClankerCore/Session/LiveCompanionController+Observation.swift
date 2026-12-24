@@ -194,14 +194,14 @@ extension LiveCompanionController {
         var pid: pid_t = 0
         guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &found) == .success,
               let hit = found, AXUIElementGetPid(hit, &pid) == .success, pid > 0 else { return nil }
-        // Controls in an Open or Save panel don't say which window they are in, but their parents lead there.
-        var window = hit.element(kAXWindowAttribute), at = hit
-        for _ in 0..<20 where window == nil {
-            if at.role == kAXWindowRole { window = at }
-            guard let parent = at.parent else { break }
-            at = parent
+        // A sheet is a window of its own on screen, whatever window its controls say they are in. Those of an Open or
+        // Save panel don't say. Their parents lead there.
+        var at: AXUIElement? = hit
+        for _ in 0..<20 {
+            guard let here = at, ![kAXSheetRole, kAXWindowRole].contains(here.role) else { break }
+            at = here.parent
         }
-        return WindowHit(pid: UInt32(pid), frame: window?.frame)
+        return WindowHit(pid: UInt32(pid), frame: (at ?? hit.element(kAXWindowAttribute))?.frame)
     }
 
     private func listedWindow(at pointCG: CGPoint, in windows: [ComputahWindowInfo]) -> ComputahWindowInfo? {
@@ -280,6 +280,15 @@ extension LiveCompanionController {
               let latest = coordinator.latestObservation, source.matchesLiveTarget(latest),
               isCurrent(source.epoch) else { return nil }
         return snapshot
+    }
+
+    /// Whether a window on the screen shows what it showed in the picture `source` came with.
+    func looksUnchanged(_ target: ComputahWindowInfo, since source: Observation) async throws -> Bool {
+        guard let before = reviewScenes.last(where: { $0.frameID == source.frameID })?.grid else { return false }
+        let shot = try await captureScreen(source.transform.displayID, minFrameNS: LiveClock.monotonicNanoseconds())
+        guard let after = LumaGrid(jpeg: shot.jpegData) else { return false }
+        if before.matches(after, inside: target.bounds.cgRect, on: source.windowBoundsCG) { return true }
+        return try await looksTheSameWithinABlink(since: source, before: before, after: after, target: target)
     }
 
     func control(of window: ComputahWindowInfo, at point: CGPoint) async -> ControlUnderPoint? {

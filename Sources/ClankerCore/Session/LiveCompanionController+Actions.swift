@@ -518,7 +518,7 @@ extension LiveCompanionController {
         func refused(_ code: String, _ message: String) -> ComputahActionReceipt {
             .refused(proposal, since: startNS, code: code, message: message)
         }
-        if preferences.guideOnly && (proposal.kind.injectsOSInput || proposal.kind == .openApp) {
+        if preferences.guideOnly && proposal.kind.actsInApps {
             return refused("guide_only", "Guide only is on. Explain or point instead.")
         }
         await waitWhileHeldForSpeech()
@@ -553,7 +553,7 @@ extension LiveCompanionController {
             do {
                 // It can't look in between the way the main task does.
                 guard Self.stepsToPress(proposal.payload.hotkeyChord).count < 2 else {
-                    return refused("one_at_a_time", "Send the keys before return or space first, on their own.")
+                    return refused("one_at_a_time", "Send the keys before return, space or delete first, on their own.")
                 }
                 let fitted = try await fittedToField(proposal.payload.mapped(to: pointsCG), of: proposal, in: target, at: anchor)
                 finalPayload = try offSpacePayload(fitted, offSpace: offSpace, proposal: proposal, obs: windowObs)

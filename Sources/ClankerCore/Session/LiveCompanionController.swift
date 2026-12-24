@@ -586,8 +586,8 @@ public final class LiveCompanionController: ObservableObject {
     public var controlAt: (@Sendable (UInt32, CGPoint) -> ControlUnderPoint?)?
     /// The text field an app's keys go to.
     public var focusedField: (@Sendable (UInt32) -> ControlUnderPoint?)?
-    /// The buttons an app's Space and Return press.
-    public var buttonsForKeys: (@Sendable (UInt32) -> (focused: ControlUnderPoint?, byDefault: ControlUnderPoint?))?
+    /// What Return, Space and Delete act on in an app.
+    public var underKeys: (@Sendable (UInt32) -> ControlUnderPoint.UnderKeys)?
     public var systemFocusedPID: (() -> UInt32?)?
     public var systemFrontWindow: ((UInt32) -> ComputahWindowInfo?)?
 
@@ -604,6 +604,8 @@ public final class LiveCompanionController: ObservableObject {
     // Speech preloading can reuse the preceding frame after comparing the latest one.
     var reviewScenes: [ReviewScene] = []
     var reviewedControl: ReviewedControl?
+    /// Where the menu command a card asks about would go.
+    var reviewedMenu: (commandID: String, window: ComputahWindowInfo?, pid: UInt32)?
     var loopGuard = ActionLoopGuard()
 
     /// Reads and moves the real pointer (set by the app; tests inject fakes so nothing moves).

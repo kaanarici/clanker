@@ -89,6 +89,22 @@ extension LiveCompanionController {
         return (nil, app)
     }
 
+    /// Remembers where the command a card asks about would go.
+    func noteReviewedMenu(_ review: ActionReviewRequest) async {
+        reviewedMenu = nil
+        guard isLive, let client = computahClient, let windows = try? await client.listWindows(),
+              let target = await commandTarget(in: windows, client: client) else { return }
+        reviewedMenu = (review.commandID, target.window, target.pid)
+    }
+
+    /// Whether a yes still means the same app, the same window and what that window showed.
+    private func isStillWhatWasApproved(_ target: (window: ComputahWindowInfo?, pid: UInt32)?, _ proposal: ValidatedActionProposal) async -> Bool {
+        guard let target, let seen = reviewedMenu, seen.commandID == proposal.commandID,
+              seen.pid == target.pid, seen.window?.windowID == target.window?.windowID, seen.window?.title == target.window?.title else { return false }
+        guard let window = target.window else { return true }
+        return (try? await looksUnchanged(window, since: proposal.sourceObservation)) == true
+    }
+
     func executeMenuCommand(_ proposal: ValidatedActionProposal) async {
         guard let client = computahClient else { return }
         let epoch = coordinator.stateEpoch, startNS = LiveClock.monotonicNanoseconds()
@@ -99,8 +115,9 @@ extension LiveCompanionController {
         guard isCurrent(epoch) else { return }
         var receipt = ComputahActionReceipt(ok: true, commandID: proposal.commandID, toolCallID: proposal.toolCallID, method: "menu", elapsedMS: 0)
         var baseline: ActionBaseline?
-        if preferences.guideOnly {
-            receipt = refused("guide_only", "Guide only is on. Explain or point instead.")
+        if proposal.approvedByReview != nil, await !isStillWhatWasApproved(target, proposal) {
+            receipt = refused("target_moved_or_content_changed", "The app in front or its window changed while the user was deciding, so nothing happened yet. "
+                + "If this is still what they approved, say the same line again.")
         } else if let (window, pid) = target, !path.isEmpty {
             if let window { baseline = await actionBaseline(for: window) }
             guard isCurrent(epoch) else { return }

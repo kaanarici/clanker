@@ -48,6 +48,7 @@ extension LiveCompanionController {
     /// Captures the screen and sends it (with the desk map) to the model while the user is still talking or typing.
     func beginPreload() {
         guard isLive, preloadTask == nil, let adapter = modelAdapter as? OpenAIResponsesWebSocketAdapter, !adapter.isBusy else { return }
+        if !isSessionRunning { leaveWorkBehind() }
         shownDisplayID = nil
         preloadedScreen = nil
         preloadChecked = false
