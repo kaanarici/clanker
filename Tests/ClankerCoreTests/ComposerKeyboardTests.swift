@@ -68,20 +68,23 @@ final class ComposerKeyboardTests: XCTestCase {
         run { !panel.isVisible }
     }
 
-    /// A busy Mac stalls just as the field comes back. The moment for asking passes; the next words still need a place.
-    func testTypingGoesOnWhenTheMacStallsAsATaskEnds() throws {
+    /// A struggling Mac draws late and in jerks, or stalls just as the field comes back. The next words still need a place.
+    func testTypingGoesOnAfterATaskOnAStrugglingMac() throws {
         let c = LiveCompanionController(deltaIntervalMS: 0), (composer, panel) = try open(c, keyboard: true)
         NotificationCenter.default.post(name: ComposerDockView.focusRequest, object: nil)
         run { panel.firstResponder is NSTextView }
-        for before in [0, 0.1, 0.45] {
+        func struggle(for seconds: Double, stalling stall: Double) {
+            let end = Date().addingTimeInterval(seconds)
+            while Date() < end { Thread.sleep(forTimeInterval: stall); RunLoop.main.run(until: Date().addingTimeInterval(0.001)) }
+        }
+        for (task, stall) in [(0, 0.05), (0, 0.12), (0, 0.25), (0, 0.7), (0.1, 0.12), (0.45, 0.7)] {
             c.promptText = "Look around"
             run(upTo: 0.05) { false }
             (panel.firstResponder as? NSTextView)?.insertNewline(nil)
+            run(upTo: task) { false }
             c.isSessionRunning = false
-            run(upTo: before) { false }
-            Thread.sleep(forTimeInterval: 0.7)
-            run(upTo: 1.5) { false }   // past the handover from the old field to the new one
-            XCTAssertTrue(panel.firstResponder is NSTextView, "stalled \(before) s after a task, the next words had nowhere to go")
+            struggle(for: 1.6, stalling: stall)
+            XCTAssertTrue(panel.firstResponder is NSTextView, "a \(task) s task, stalls of \(stall) s: the next words had nowhere to go")
         }
         composer.hide()
         run { !panel.isVisible }

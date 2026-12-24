@@ -283,10 +283,11 @@ public struct ComposerDockView: View {
 
     /// After a task the field comes back. Asked while the old one is still on its way out, focus goes with it and the
     /// new one is never told. So this keeps an eye on it for a moment, also when all looks well.
-    private func keepForNextWords(looks: Int = 6) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+    private func keepForNextWords(looks: Int = 12) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
             guard looks > 0, !controller.isSessionRunning, hasKeyboard else { return }
             if !(host.window?.firstResponder is NSTextView) {
+                // Noted, but never given: it has to be asked for anew.
                 fieldFocused = false
                 DispatchQueue.main.async { takeNextWords() }
             }
@@ -659,11 +660,10 @@ public struct ComposerDockView: View {
                 }
                 .onSubmit {
                     controller.submitOrSteerPrompt()
-                    // Nothing was sent: the field stays ready.
-                    guard controller.isSessionRunning else { return }
-                    fieldFocused = false
-                    // A quick task can be over before anything was drawn, and then nobody hears of its end.
-                    keepForNextWords()
+                    // Nothing was sent, or the task is over at once: the field stays ready.
+                    DispatchQueue.main.async {
+                        if controller.isSessionRunning { fieldFocused = false } else { keepForNextWords() }
+                    }
                 }
                 // Esc leaves the field and hands the keyboard back to the app you were in.
                 .onExitCommand {
