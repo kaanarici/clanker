@@ -1645,6 +1645,109 @@ final class LiveBehaviorTests: XCTestCase {
         }
     }
 
+    /// A dropdown's list or a right click's menu hangs over everything and is no window. Its items are pressed all the same.
+    @MainActor
+    func testAnItemOfAnOpenMenuIsPressedUnlessItIsAnotherAppsOrNeedsAYes() async throws {
+        let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
+        let pressed = TestBox<[String]>([]), item = TestBox<OpenMenuItem?>(nil)
+        ctrl.openMenuItem = { _ in item.get() }
+        func menu(_ name: String, enabled: Bool = true, shortcut: String? = nil, pid: UInt32 = 101) {
+            item.set(OpenMenuItem(name: name, isEnabled: enabled, shortcut: shortcut, pid: pid, press: { pressed.mutate { $0.append(name) }; return true }))
+        }
+        func click(_ id: String) async -> String {
+            adapter.playReply("r\(id)", [(id, "act", ["script": "click 640 815"])])
+            _ = await waitUntil(4) { self.outputItem(ws, id) != nil }
+            return outputItem(ws, id)?.text ?? ""
+        }
+        _ = await click("first")
+        XCTAssertEqual(acts(d).count, 1, "no menu: an ordinary click")
+        menu("Desktop")
+        let desktop = await click("a")
+        XCTAssertTrue(desktop.contains("\"ok\":true"), desktop)
+        XCTAssertEqual(pressed.get(), ["Desktop"])
+        XCTAssertEqual(acts(d).count, 1, "nothing is clicked under it")
+        for (n, (name, enabled, shortcut, pid, code)) in ([("Move to Trash", true, nil, 101, "needs_review"), ("Uygulamadan Çık", true, "cmd+q", 101, "needs_review"),
+                                                          ("Paste", false, nil, 101, "menu_disabled"), ("New", true, nil, 555, "menu_open")] as [(String, Bool, String?, UInt32, String)]).enumerated() {
+            menu(name, enabled: enabled, shortcut: shortcut, pid: pid)
+            let told = await click("n\(n)")
+            XCTAssertTrue(told.contains(code), told)
+        }
+        XCTAssertEqual(pressed.get(), ["Desktop"])
+        // Asked and approved, it goes, but not if another item is there by then.
+        for (n, now) in ["Move to Trash", "Delete Immediately"].enumerated() {
+            menu("Move to Trash")
+            adapter.playReply("y\(n)", [("y\(n)", "click", ["x": 640.0 / 1440, "y": 815.0 / 900, "review": "Move draft.txt to the Trash"])])
+            let asked = await waitUntil(3) { ctrl.pendingReview != nil && ctrl.activeConfirm != nil }
+            XCTAssertTrue(asked)
+            menu(now)
+            ctrl.approvePendingReview()
+            _ = await waitUntil(4) { self.outputItem(ws, "y\(n)") != nil }
+        }
+        XCTAssertEqual(pressed.get(), ["Desktop", "Move to Trash"])
+        await ctrl.stopLiveSession()
+    }
+
+    /// Replace in the alert about a name that is taken wipes out a file. In a find bar it is an edit like any other.
+    @MainActor
+    func testReplacingAFileAsksFirst() async throws {
+        XCTAssertTrue(ControlUnderPoint.replacesFile(beside: ["AXImage", "AXStaticText", "AXStaticText", "AXButton", "AXButton"]))
+        XCTAssertFalse(ControlUnderPoint.replacesFile(beside: ["AXTextField", "AXTextField", "AXButton", "AXButton", "AXButton"]), "find and replace")
+        XCTAssertFalse(ControlUnderPoint.replacesFile(beside: ["AXImage", "AXButton"]), "no way out beside it")
+        for (overwrites, script) in [(true, "click 640 315"), (false, "click 640 315"), (true, "key space")] {
+            let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
+            var replace = ControlUnderPoint(role: "AXButton", name: "Replace", frame: CGRect(x: 600, y: 300, width: 80, height: 30), isControl: true)
+            replace.overwrites = overwrites
+            let button = replace
+            ctrl.keyboardTarget = Self.window.info
+            ctrl.controlAt = { _, _ in button }
+            ctrl.underKeys = { _ in ControlUnderPoint.UnderKeys(focused: button) }
+            adapter.playReply("r", [("s", "act", ["script": script])])
+            let answered = await waitUntil(4) { self.outputItem(ws, "s") != nil }
+            XCTAssertTrue(answered)
+            XCTAssertEqual(acts(d).count, overwrites ? 0 : 1, script)
+            XCTAssertEqual(outputItem(ws, "s")?.text.contains("needs_review"), overwrites, script)
+            await ctrl.stopLiveSession()
+        }
+    }
+
+    /// ⇧⌘D sends a mail. In a Save panel it is the Desktop.
+    @MainActor
+    func testTheDesktopShortcutOfASavePanelIsNotTakenForSend() async throws {
+        for inPanel in [true, false] {
+            let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
+            ctrl.keyboardTarget = Self.window.info
+            ctrl.inFilePanel = { pid in inPanel && pid == 101 }
+            adapter.playReply("r", [("s", "act", ["script": "key cmd+shift+d"])])
+            let settled = await waitUntil(4) { ctrl.pendingReview != nil || self.outputItem(ws, "s") != nil }
+            XCTAssertTrue(settled)
+            XCTAssertEqual(ctrl.pendingReview == nil, inPanel)
+            XCTAssertEqual(acts(d).map(\.chord), inPanel ? ["cmd+shift+d"] : [])
+            // The next one is asked about on its own.
+            if inPanel {
+                adapter.playReply("r2", [("s2", "act", ["script": "key cmd+q"])])
+                let asked = await waitUntil(3) { ctrl.pendingReview != nil }
+                XCTAssertTrue(asked, "quitting still asks")
+            }
+            await ctrl.stopLiveSession()
+        }
+    }
+
+    /// Both lines arrive while the panel is open. Escape closes it, and what is behind it is a mail.
+    @MainActor
+    func testTheDesktopShortcutAfterThePanelClosedDoesNotSend() async throws {
+        let open = TestBox(true)
+        let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([]))) { _, n in if n == 1 { open.set(false) }; return nil }
+        ctrl.keyboardTarget = Self.window.info
+        ctrl.inFilePanel = { _ in open.get() }
+        adapter.playReply("r", [("s", "act", ["script": "key escape\nkey cmd+shift+d"])])
+        let answered = await waitUntil(4) { self.outputItem(ws, "s") != nil }
+        XCTAssertTrue(answered)
+        XCTAssertEqual(acts(d).map(\.chord), ["escape"])
+        XCTAssertTrue(outputItem(ws, "s")?.text.contains("needs_review") == true)
+        XCTAssertFalse(ctrl.coordinator.inFilePanel, "nothing is left over for a helper")
+        await ctrl.stopLiveSession()
+    }
+
     /// The last task was in Shop. A new one from the same place goes on there; from another app it starts there.
     @MainActor
     func testANewTaskFromAnotherAppLeavesTheLastOnesWindow() async throws {

@@ -71,6 +71,9 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     // Written without spaces, so any place in the name counts.
     private static let guardedParts = ["发送", "刪除", "删除", "购买", "支付", "发布", "送信", "削除", "購入", "投稿", "보내기", "삭제", "구매", "결제"]
 
+    /// The keys that come next go to an Open or Save panel.
+    var inFilePanel = false
+
     var inputClock: @Sendable () -> UInt64
 
     public convenience init(preferences: CompanionPreferences = CompanionPreferences()) {
@@ -481,7 +484,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                 // Check Action Review policy for external/destructive clicks and guarded keyboard shortcuts
                 if shouldRequireActionReview(kind: update.kind, payload: mergedPayload) {
                     let hotkeySummary = update.kind == .hotkey
-                        ? mergedPayload.hotkeyChord.flatMap(Self.guardedHotkeySummary(for:))
+                        ? mergedPayload.hotkeyChord.flatMap { Self.guardedHotkeySummary(for: $0, inFilePanel: inFilePanel) }
                         : nil
                     // Keep the local warning first. The call may also name recipients or affected files.
                     var summary = hotkeySummary ?? mergedPayload.reviewSummary
@@ -689,7 +692,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
 
     /// Returns a human-readable confirmation prompt when a key chord (or any step in a comma-separated run)
     /// quits an app, closes a window/tab, deletes/empties Trash, or triggers a send shortcut.
-    public static func guardedHotkeySummary(for chordRun: String) -> String? {
+    public static func guardedHotkeySummary(for chordRun: String, inFilePanel: Bool = false) -> String? {
         for (mods, key) in chords(in: chordRun) where mods.contains("cmd") {
             // With Option too: ⌥⌘Q quits, ⌥⌘W closes every window. ⌃⌘Q locks the screen, and the driver never sends it.
             if key == "q" && !mods.contains("ctrl") {
@@ -707,7 +710,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
             if key == "backspace" && mods == ["cmd"] {
                 return "Delete or move to Trash (⌘⌫)?"
             }
-            if key == "d" && mods == ["cmd", "shift"] {
+            if key == "d" && mods == ["cmd", "shift"] && !inFilePanel {
                 return "Send message or email (⇧⌘D)?"
             }
         }
@@ -754,7 +757,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
         if payload.requiresReview {
             return true
         }
-        if kind == .hotkey, let chord = payload.hotkeyChord, Self.guardedHotkeySummary(for: chord) != nil {
+        if kind == .hotkey, let chord = payload.hotkeyChord, Self.guardedHotkeySummary(for: chord, inFilePanel: inFilePanel) != nil {
             return true
         }
         // Only what is being clicked or pressed counts; ordinary typed prose never triggers a review.

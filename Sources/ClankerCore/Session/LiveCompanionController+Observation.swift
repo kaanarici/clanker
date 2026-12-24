@@ -315,6 +315,10 @@ extension LiveCompanionController {
 
     func noteReviewedControl(_ review: ActionReviewRequest, at point: CGPoint) async {
         reviewedControl = nil
+        reviewedItem = nil
+        if isLive, let openMenuItem, let item = await Task.detached(operation: { openMenuItem(point) }).value {
+            return reviewedItem = (review.sourceObservation.frameID, item.name)
+        }
         guard isLive, let client = computahClient, let windows = try? await client.listWindows(),
               let target = topmostWindow(at: point, in: windows), let snapshot = try? await observeWindow(target, client: client) else { return }
         guard let control = await control(of: target, at: point), control.isControl else { return }

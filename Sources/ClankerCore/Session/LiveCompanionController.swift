@@ -586,6 +586,10 @@ public final class LiveCompanionController: ObservableObject {
     public var controlAt: (@Sendable (UInt32, CGPoint) -> ControlUnderPoint?)?
     /// The text field an app's keys go to.
     public var focusedField: (@Sendable (UInt32) -> ControlUnderPoint?)?
+    /// The item of an open menu at a point.
+    public var openMenuItem: (@Sendable (CGPoint) -> OpenMenuItem?)?
+    /// Whether an app's keys go to an Open or Save panel.
+    public var inFilePanel: (@Sendable (UInt32) -> Bool)?
     /// What Return, Space and Delete act on in an app.
     public var underKeys: (@Sendable (UInt32) -> ControlUnderPoint.UnderKeys)?
     public var systemFocusedPID: (() -> UInt32?)?
@@ -606,6 +610,8 @@ public final class LiveCompanionController: ObservableObject {
     var reviewedControl: ReviewedControl?
     /// Where the menu command a card asks about would go.
     var reviewedMenu: (commandID: String, window: ComputahWindowInfo?, pid: UInt32)?
+    /// The item of an open menu a card asks about.
+    var reviewedItem: (frameID: UInt64, name: String)?
     var loopGuard = ActionLoopGuard()
 
     /// Reads and moves the real pointer (set by the app; tests inject fakes so nothing moves).

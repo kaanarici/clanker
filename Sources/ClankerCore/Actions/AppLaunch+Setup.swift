@@ -37,6 +37,8 @@ extension AppLaunch {
         // launching before an API key is entered, so adding a key in onboarding produces a full live session.
         ctrl.controlAt = { ControlUnderPoint.read(pid: $0, at: $1) }
         ctrl.focusedField = { ControlUnderPoint.focused(pid: $0) }
+        ctrl.openMenuItem = { OpenMenuItem.at($0) }
+        ctrl.inFilePanel = { ControlUnderPoint.isInFilePanel(pid: $0) }
         ctrl.underKeys = { ControlUnderPoint.underKeys(pid: $0) }
         ctrl.systemWindowAt = { [weak ctrl] p in
             LiveCompanionController.windowServerTopmost(at: p, ownVisible: Set(ctrl?.agentVisibleOwnWindowNumbers?() ?? []))

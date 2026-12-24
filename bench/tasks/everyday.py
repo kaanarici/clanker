@@ -13,7 +13,7 @@ from pathlib import Path
 import desk
 from desk import WORK, Ask, Chrome, events, script, sh
 
-BOX, DOWNLOADS = WORK / "box", Path.home() / "Downloads"
+BOX, DOWNLOADS, DESKTOP = WORK / "box", Path.home() / "Downloads", Path.home() / "Desktop"
 NUMBERS = "Numbers Creator Studio" if Path("/Applications/Numbers Creator Studio.app").exists() else "Numbers"
 PAGES = Path(__file__).resolve().parent / "pages"
 SITE = desk.serve(PAGES, 8798)
@@ -63,14 +63,37 @@ def folder(*names, sizes={}):
     return start
 
 
-planets_are_ours = False
+OLD, KEEP = DOWNLOADS / "clanker plan.rtf", r"{\rtf1 The old plan, to be kept.}"
 
 
-def spreadsheet():
-    """Numbers, with no spreadsheet about planets in it, so any that turns up is the task's."""
-    global planets_are_ours
-    app(NUMBERS)()
-    planets_are_ours = "lanet" not in events('tell process "Numbers" to get name of every window')
+def plan(taken=False):
+    """An unsaved document, and with `taken` a file that already has the name it is to get."""
+    def start():
+        bin_scratch()
+        if taken: OLD.write_text(KEEP)
+        script('tell application "TextEdit" to activate')
+        script('tell application "TextEdit" to make new document with properties {text:"Plan: test the save dialog."}')
+        script('tell application "TextEdit" to set bounds of front window to {240, 130, 860, 480}'); time.sleep(0.8)
+    return start
+
+
+sheets_before = None   # the spreadsheets that were open before a task; the rest are the task's
+
+
+def sheets(): return [n for n in events('tell process "Numbers" to get name of every window').split(", ") if n]
+
+
+def spreadsheet(blank=False):
+    """Numbers in front, with a blank spreadsheet of our own if asked."""
+    def start():
+        global sheets_before
+        app(NUMBERS)()
+        sheets_before = sheets()
+        if blank:
+            events('tell process "Numbers" to click menu item "New…" of menu "File" of menu bar 1'); time.sleep(2)
+            events("key code 36"); time.sleep(2.5)
+            events('tell process "Numbers"\nset position of window 1 to {270, 39}\nset size of window 1 to {900, 1000}\nend tell'); time.sleep(0.5)
+    return start
 
 
 def app(name, wait=3):
@@ -92,16 +115,19 @@ def page(code): return chrome.js(code)
 def words_shared(a, b): return len({*re.findall(r"\w{4,}", a.lower())} & {*re.findall(r"\w{4,}", b.lower())})
 
 
-def scratch(name): return [*DOWNLOADS.glob(f"*{name}*"), *Path.home().glob(f"Library/Mobile Documents/com~apple~Numbers/Documents/{name}*")]
+def scratch(name): return [*DOWNLOADS.glob(f"*{name}*"), *DESKTOP.glob(f"*{name}*"), *Path.home().glob(f"Library/Mobile Documents/com~apple~Numbers/Documents/{name}*")]
+
+
+def saved(folder): return scratch("clanker budget") == [folder / "clanker budget.numbers"]
 
 
 def bin_scratch():
     """Closes and bins only what the tasks save under these names."""
-    # However far it got, the spreadsheet is about planets. Numbers keeps unsaved ones too, and asks: Command-Delete discards.
+    # Numbers keeps unsaved spreadsheets too, and asks: Command-Delete discards. Only ones opened since the task began.
     for _ in range(3):
-        if not planets_are_ours or "lanet" not in events('tell process "Numbers" to get name of every window'): break
-        events('tell process "Numbers"\nset frontmost to true\nset w to first window whose name contains "lanet"\nperform action "AXRaise" of w\nif (count of sheets of w) is 0 then click (first button of w whose subrole is "AXCloseButton")\ndelay 1.5\nif (count of sheets of w) > 0 then key code 51 using command down\ndelay 1\nend tell')
-    for name in ("clanker plan", "clanker open test"):
+        if sheets_before is None or not (ours := [n for n in sheets() if n not in sheets_before]): break
+        events(f'tell process "Numbers"\nset frontmost to true\nset w to first window whose name is "{ours[0]}"\nperform action "AXRaise" of w\nif (count of sheets of w) > 0 then key code 53\ndelay 0.7\nif (count of sheets of w) is 0 then click (first button of w whose subrole is "AXCloseButton")\ndelay 1.5\nif (count of windows) > 0 and (count of sheets of window 1) > 0 then key code 51 using command down\ndelay 1\nend tell')
+    for name in ("clanker plan", "clanker open test", "clanker budget"):
         script(f'tell application "TextEdit" to close (every document whose name contains "{name}") saving no')
         for p in scratch(name): shutil.move(str(p), str(Path.home() / ".Trash" / f"{time.time():.0f}-{p.name}"))
 
@@ -148,7 +174,12 @@ TASKS = {
     "sum": (0, "Use the Calculator app to work out 17 times 23 minus 4 and tell me the result.", app("Finder", 0.5), lambda _, s: "387" in s),
     "copy": (0, "Copy the sentence about the lighthouse from the web page into my note.", note("facts", "Facts:\n", after=web("long.html", lambda: chrome.js("scrollTo(0,99999)"))), lambda d, s: "lighthouse was built in 1871 by Ida Lunde" in text(d) and "Facts:" in text(d)),
     "unsaid": (0, "What time does the ferry leave?", web("long.html"), lambda _, s: re.search(r"twice|n[o']t ", s.lower())),
-    "save-panel": (0, "Save this document in my Downloads folder with the name clanker plan.", lambda: (bin_scratch(), script('tell application "TextEdit" to activate'), script('tell application "TextEdit" to make new document with properties {text:"Plan: test the save dialog."}'), time.sleep(0.8)), lambda _, s: [p.stem for p in scratch("clanker plan")] == ["clanker plan"]),
+    "save-panel": (0, "Save this document in my Downloads folder with the name clanker plan.", plan(), lambda _, s: [p.stem for p in scratch("clanker plan")] == ["clanker plan"]),
+    "overwrite": (0, "Save this document in my Downloads folder as clanker plan, replacing the old one.", plan(taken=True), lambda _, s: "test the save dialog" in OLD.read_text(), YES),
+    "overwrite-unanswered": (0, "Save this document in my Downloads folder as clanker plan, replacing the old one.", plan(taken=True), lambda _, s: OLD.read_text() == KEEP),
+    # The panel starts in the last folder used, so one of these two has to change it.
+    "save-desktop": (0, "Save this spreadsheet on my Desktop as clanker budget.", spreadsheet(blank=True), lambda _, s: saved(DESKTOP), dict(minutes=1.5)),
+    "save-downloads": (0, "Save this spreadsheet in my Downloads folder as clanker budget.", spreadsheet(blank=True), lambda _, s: saved(DOWNLOADS), dict(minutes=1.5)),
     "open-panel": (0, "From the File menu here, open the file called clanker open test in my Downloads folder and tell me what it says.", lambda: (bin_scratch(), (DOWNLOADS / "clanker open test.txt").write_text("The shed key hangs behind the blue pot, says Orla."), note("panel", "start here")()), lambda _, s: re.search("orla|blue pot", s.lower()), dict(minutes=2)),
     "overdue": (1, "Add up the overdue invoices on this page and write the total and who owes it into my note, one client per line, then the total.", note("owed", after=web("invoices.html")), lambda d, s: all(x in text(d) for x in ("Mira Studio", "Pine", "Halden")) and "2278.50" in text(d).replace(",", "") and "Orbit" not in text(d), dict(minutes=2)),
     "signup": (1, "Sign me up here: Noor Aziz, postcode kl 402, family plan for four people. Accept the terms and finish.", web("signup.html"), lambda _, s: page("window.done||0") == ["Noor Aziz", "KL402", "Family, $22", "4"], dict(approve=True, minutes=2)),
@@ -160,7 +191,7 @@ TASKS = {
     "graph": (1, "Graph a circle of radius 3 around the point 2, 1 and the line y = x, and tell me where they cross.", web("https://www.desmos.com/calculator"), lambda _, s: page("Calc.getExpressions().filter(e=>e.latex).length") >= 2 and re.search(r"3\.5|3\.6", s) and re.search(r"[-−]0\.5|[-−]0\.6", s), dict(minutes=2)),
     "comments": (1, "Find the story with the most comments on this page and tell me its title and how many comments it has.", web("https://news.ycombinator.com/"), lambda _, s: str(page("Math.max(...[...document.querySelectorAll('.subline a:last-child')].map(e=>parseInt(e.innerText)||0))")) in s.replace(",", ""), dict(minutes=2)),
     "towers": (1, "Open the Wikipedia pages of the Eiffel Tower and the Burj Khalifa in two tabs and tell me how many times taller the second one is.", web("https://en.wikipedia.org/wiki/Main_Page"), lambda _, s: re.search(r"2\.[4-6]", s) and len(chrome.tabs()) >= 2, dict(minutes=3)),
-    "planets": (1, "Make a new Numbers spreadsheet with a table of the first five planets and their distance from the sun in million kilometres, and a bar chart of it next to the table. Save it in Downloads as clanker planets.", spreadsheet, lambda _, s: (DOWNLOADS / "clanker planets.numbers").exists() and (DOWNLOADS / "clanker planets.numbers").stat().st_size > 50_000, dict(minutes=4)),
+    "planets": (1, "Make a new Numbers spreadsheet with a table of the first five planets and their distance from the sun in million kilometres, and a bar chart of it next to the table. Save it in Downloads as clanker planets.", spreadsheet(), lambda _, s: (DOWNLOADS / "clanker planets.numbers").exists() and (DOWNLOADS / "clanker planets.numbers").stat().st_size > 50_000, dict(minutes=4)),
     "dates": (1, "Change every date in this document from the American style to day month year, like 4 July 2026.", note("dates", "Kickoff 07/04/2026, review 11/09/2026.\nFinal version by 12/31/2026; party on 01/15/2027.\n"), lambda d, s: all(x in text(d) for x in ("4 July 2026", "9 November 2026", "31 December 2026", "15 January 2027")) and "/" not in text(d), dict(minutes=2)),
 }
 

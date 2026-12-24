@@ -117,6 +117,11 @@ extension LiveCompanionController {
            !bounds.contains(currentPointer?() ?? .zero) {
             movePointer?(CGPoint(x: bounds.midX, y: bounds.midY))
         }
+        if action.kind == .click, !action.source.snapshotID.hasPrefix(Self.offSpacePrefix), proposal.payload.option == nil,
+           let point = action.anchor, let openMenuItem, let item = await Task.detached(operation: { openMenuItem(point) }).value {
+            try check(action)
+            return try await press(item, for: action, in: windows)
+        }
         // Grounded on the off-Space window's own screenshot: act on that window, never on whatever
         // window sits at the same coordinates on the user's current desktop.
         let groundedOffSpace = action.source.snapshotID.hasPrefix(Self.offSpacePrefix)
@@ -305,6 +310,16 @@ extension LiveCompanionController {
         var payload = original
         let isText = proposal.kind == .text, reviewed = proposal.approvedByReview != nil, pid = target.pid
         guard isText || proposal.kind == .hotkey else { return payload }
+        if !isText, !reviewed, LiveSessionCoordinator.guardedHotkeySummary(for: payload.hotkeyChord ?? "") != nil {
+            // Fine in a Save panel, and a key before it may have closed that. One on its way out still answers, so look twice.
+            for look in 0..<2 {
+                if look > 0 { try? await Task.sleep(for: .milliseconds(300)) }
+                let inPanel = if let inFilePanel { await Task.detached { inFilePanel(pid) }.value } else { false }
+                if let effect = LiveSessionCoordinator.guardedHotkeySummary(for: payload.hotkeyChord ?? "", inFilePanel: inPanel) {
+                    throw refusal("needs_review", "\(effect) needs the user's yes, so it was not pressed. If they asked for it, call the key tool with that key and review naming the effect.")
+                }
+            }
+        }
         var field = if isText, let anchor { await control(of: target, at: anchor) } else { ControlUnderPoint?.none }
         payload.replacesField = field?.isFilledOneLineField == true
         let hasLineBreaks = isText && payload.text?.contains(where: \.isNewline) == true

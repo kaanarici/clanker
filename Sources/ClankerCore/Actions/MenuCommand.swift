@@ -56,10 +56,12 @@ enum MenuCommand {
                 let name = item.text(kAXTitleAttribute)
                 return name.isEmpty || name == "Apple" && parent.role == kAXMenuBarRole ? nil : (name, item.isTrue(kAXEnabledAttribute), item)
             }
-        }, shortcut: { item in
-            shortcut(key: item.text(kAXMenuItemCmdCharAttribute), code: item.value(kAXMenuItemCmdVirtualKeyAttribute) as? Int,
-                     modifiers: item.value(kAXMenuItemCmdModifiersAttribute) as? Int ?? 0)
-        }, press: { mayPress() && wasSent(AXUIElementPerformAction($0, kAXPressAction as CFString)) })
+        }, shortcut: shortcut(of:), press: { mayPress() && wasSent(AXUIElementPerformAction($0, kAXPressAction as CFString)) })
+    }
+
+    static func shortcut(of item: AXUIElement) -> String? {
+        shortcut(key: item.text(kAXMenuItemCmdCharAttribute), code: item.value(kAXMenuItemCmdVirtualKeyAttribute) as? Int,
+                 modifiers: item.value(kAXMenuItemCmdModifiersAttribute) as? Int ?? 0)
     }
 
     /// An app busy with what the item set off, such as a dialog, answers too late. It has the command all the same.

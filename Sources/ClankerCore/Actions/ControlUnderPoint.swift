@@ -15,6 +15,9 @@ public struct ControlUnderPoint: Equatable, Sendable {
     /// used to be there, and one asked 10 to 30 ms later is right.
     public var answersLate: Bool
 
+    /// The Replace of an alert that says a file has this name already.
+    public var overwrites = false
+
     public init(role: String, name: String, frame: CGRect, isControl: Bool, value: String = "", answersLate: Bool = false) {
         self.role = role; self.name = name; self.frame = frame; self.isControl = isControl; self.value = value; self.answersLate = answersLate
     }
@@ -58,8 +61,10 @@ public struct ControlUnderPoint: Equatable, Sendable {
                 let closes = role == "AXButton" && element.text(kAXSubroleAttribute) == kAXCloseButtonSubrole
                 let label = closes ? "Close window" : element.text(kAXTitleAttribute, kAXDescriptionAttribute)
                 let name = textRoles.contains(role) ? fieldName(element) : label.isEmpty ? words : label
-                return ControlUnderPoint(role: role, name: name, frame: element.frame ?? .zero, isControl: true,
-                                         value: oneLine.contains(role) || role == "AXPopUpButton" ? held(element) : "", answersLate: late)
+                var control = ControlUnderPoint(role: role, name: name, frame: element.frame ?? .zero, isControl: true,
+                                                value: oneLine.contains(role) || role == "AXPopUpButton" ? held(element) : "", answersLate: late)
+                control.overwrites = !late && role == "AXButton" && overwrites(element, named: name)
+                return control
             }
             guard let parent = element.parent else { break }
             element = parent
@@ -85,7 +90,10 @@ public struct ControlUnderPoint: Equatable, Sendable {
     /// The same, as the app has it now.
     public static func underKeys(pid: UInt32) -> UnderKeys {
         func named(_ e: AXUIElement) -> ControlUnderPoint {
-            ControlUnderPoint(role: e.role, name: e.text(kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute), frame: .zero, isControl: true)
+            let name = e.text(kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute)
+            var control = ControlUnderPoint(role: e.role, name: name, frame: .zero, isControl: true)
+            control.overwrites = control.role == "AXButton" && overwrites(e, named: name)
+            return control
         }
         let focused = element(kAXFocusedUIElementAttribute, of: pid), window = element(kAXFocusedWindowAttribute, of: pid)
         // A spreadsheet is a table as well, but its selection is cells, and clearing those is ordinary work.
@@ -95,6 +103,30 @@ public struct ControlUnderPoint: Equatable, Sendable {
         let onRow = focused?.role == "AXRow"
         return UnderKeys(focused: focused.flatMap { textRoles.contains($0.role) ? nil : named($0) },
                          byDefault: window?.element(kAXDefaultButtonAttribute).map(named), hasSelectedRows: hasRows || onRow)
+    }
+
+    private static let replace: Set<String> = ["replace", "replace all", "değiştir", "tümünü değiştir", "reemplazar", "sustituir", "substituir",
+                                               "remplacer", "ersetzen", "sostituisci", "置き換える", "替换", "取代", "대치"]
+
+    private static func overwrites(_ button: AXUIElement, named name: String) -> Bool {
+        // Asked only of a button with that name: reading its neighbours takes a moment.
+        replace.contains(name.lowercased()) && replacesFile(beside: button.parent?.elements(kAXChildrenAttribute).map(\.role) ?? [])
+    }
+
+    /// An alert offers a way out beside it. Find and Replace has fields to type in, and can be undone.
+    static func replacesFile(beside roles: [String]) -> Bool {
+        roles.count { $0 == "AXButton" } > 1 && textRoles.isDisjoint(with: roles)
+    }
+
+    /// Whether an Open or Save panel has the keyboard. Its shortcuts are its own: ⇧⌘D is the Desktop.
+    static func isInFilePanel(pid: UInt32) -> Bool {
+        var at = element(kAXFocusedUIElementAttribute, of: pid)
+        for _ in 0..<12 {
+            guard let here = at else { return false }
+            if ["save-panel", "open-panel", "SavePanel", "OpenPanel"].contains(here.text(kAXIdentifierAttribute)) { return true }
+            at = here.parent
+        }
+        return false
     }
 
     private static func element(_ name: String, of pid: UInt32) -> AXUIElement? {
@@ -143,6 +175,7 @@ public struct ControlUnderPoint: Equatable, Sendable {
     /// The button, or the `option` picked in its menu, that sends, buys, posts or deletes: the person decides about
     /// that. A list in a web page only fills in a form.
     func needsYes(picking option: String? = nil) -> String? {
+        if overwrites { return name }
         if let option { return !(role == "AXPopUpButton" && answersLate) && LiveSessionCoordinator.isConsequential(label: option) ? option : nil }
         return ["AXButton", "AXMenuItem", "AXLink", "AXMenuButton"].contains(role) && LiveSessionCoordinator.isConsequential(label: name) ? name : nil
     }
