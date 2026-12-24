@@ -985,7 +985,7 @@ mod tests {
     use super::{K_CG_EVENT_LEFT_MOUSE_UP, K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, MouseTarget, PressedButton};
     use crate::driver::RevocationFence;
     use crate::protocol::{DeliveryMode, Rect};
-    use crate::receipt::{ActionEffect, RefusalCode};
+    use crate::receipt::RefusalCode;
 
     /// A pid no process can hold: nothing here ever reaches a real app.
     const NO_SUCH_PID: u32 = 0x7fff_fff0;
