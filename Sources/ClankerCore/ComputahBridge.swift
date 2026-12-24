@@ -890,7 +890,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
     }
 
     /// With `foregroundPerAction`, holds the foreground lock for this action only. Otherwise acts in the
-    /// background and, on `background_unavailable`, escalates briefly to foreground and releases right after.
+    /// background and, where the driver says that can't work, comes to the front for a moment and lets go right after.
     private func dispatchWithForegroundFallback(
         _ proposal: ValidatedActionProposal,
         startEpoch: UInt64,
@@ -917,8 +917,9 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
             return try await actRaw(proposal: proposal, deliveryMode: .foreground)
         }
         let initial = try await actRaw(proposal: proposal, deliveryMode: .background)
-        guard case .refused(let code, _) = initial.effect,
-              code == "background_unavailable",
+        guard case .refused(let code, let reason) = initial.effect,
+              // The driver leaves the clipboard alone from the background. Copy and paste, by key or by menu, work in front.
+              code == "background_unavailable" || code == "blocked_key_chord" && reason.contains("clipboard"),
               !Task.isCancelled,
               coordinator.stateEpoch == startEpoch,
               let leaseID = proposal.sourceObservation.leaseID
@@ -929,7 +930,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
             fg = try await foreground(
                 leaseID: leaseID,
                 windowID: proposal.sourceObservation.windowID,
-                reason: "background_unavailable fallback for \(proposal.kind.rawValue)",
+                reason: "\(code) fallback for \(proposal.kind.rawValue)",
                 maxDurationMS: 5_000
             )
         } catch {

@@ -577,6 +577,25 @@ final class LiveBehaviorTests: XCTestCase {
         await ctrl.stopLiveSession()
     }
 
+    /// The driver won't touch the clipboard from the background, so copying takes the front for that one key.
+    @MainActor
+    func testCopyingTakesTheFrontForOneKey() async throws {
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes]) { _, n in
+            n == 2 ? ["effect": "refused", "code": "blocked_key_chord", "reason": "clipboard key chord \"cmd+c\" is refused in background mode"]
+                : n == 4 ? ["effect": "refused", "code": "blocked_key_chord", "reason": "system key chord is refused during automated control"] : nil
+        }
+        let (ctrl, adapter, ws) = try await live(d)
+        await startTask(ctrl, "Copy this", on: ws)
+        try await receipt(ctrl, adapter, "aim", "click", Self.norm(400, 350, in: Self.main))
+        let copied = try await receipt(ctrl, adapter, "copy", "key", ["keys": "cmd+c"])
+        XCTAssertTrue(copied.ok)
+        XCTAssertEqual(acts(d).map(\.mode), ["background", "background", "foreground"])
+        let blocked = try await receipt(ctrl, adapter, "quit", "key", ["keys": "ctrl+cmd+q"])
+        XCTAssertFalse(blocked.ok)
+        XCTAssertEqual(acts(d).count, 4, "a key that is blocked everywhere is not tried in front")
+        await ctrl.stopLiveSession()
+    }
+
     @MainActor
     func testBackgroundControlDoesNotMovePointerOrRetryInForeground() async throws {
         let left = CGRect(x: -1440, y: -300, width: 1440, height: 900)
@@ -3202,6 +3221,24 @@ extension LiveBehaviorTests {
             if !asks { pressed += 1 }
             XCTAssertEqual(acts(d).filter { $0.action == "press_key" }.count, pressed, "\(name) \(keys)")
             XCTAssertEqual(outputItem(ws, "k\(n)")?.text.contains("needs_review"), asks, name)
+        }
+        await ctrl.stopLiveSession()
+    }
+
+    /// In a chat box plain Return sends. A message of two paragraphs must not go out after the first.
+    @MainActor
+    func testLineBreaksInAChatDoNotSendWhatIsTypedSoFar() async throws {
+        let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
+        let field = TestBox(ControlUnderPoint(role: "AXTextArea", name: "Message #general", frame: .zero, isControl: true))
+        ctrl.focusedField = { _ in field.get() }
+        for (n, (name, mode)) in [("Message #general", "shift_enter"), ("Document body", "auto")].enumerated() {
+            field.set(ControlUnderPoint(role: "AXTextArea", name: name, frame: .zero, isControl: true))
+            adapter.playReply("r\(n)", [("t\(n)", "act", ["script": "click 360 225\ntype Hi all,\\nlunch at one"])])
+            let answered = await waitUntil(3) { self.outputItem(ws, "t\(n)") != nil }
+            XCTAssertTrue(answered)
+            let typed = d.sentRequests.compactMap { ($0["params"] as? [String: Any])?["kind"] as? [String: Any] }.last { $0["action"] as? String == "type_text" }
+            XCTAssertEqual(typed?["text"] as? String, "Hi all,\nlunch at one")
+            XCTAssertEqual(typed?["newline_mode"] as? String, mode, name)
         }
         await ctrl.stopLiveSession()
     }

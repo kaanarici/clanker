@@ -38,11 +38,18 @@ extension LiveCompanionController {
         driverHealth = await client.health()
         isLiveCapture = driverHealth.ok
 
+        screenLayout = .now
         if screenReconfigObserver == nil {
             screenReconfigObserver = NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
             ) { [weak self] _ in
-                Task { @MainActor [weak self] in self?.handleDisplayReconfiguration() }
+                Task { @MainActor [weak self] in
+                    // macOS also posts this when a screen only adjusts its brightness range, every few seconds on some.
+                    let layout = ScreenLayout.now
+                    guard let self, layout != self.screenLayout else { return }
+                    self.screenLayout = layout
+                    self.handleDisplayReconfiguration()
+                }
             }
         }
         if isLiveCapture {

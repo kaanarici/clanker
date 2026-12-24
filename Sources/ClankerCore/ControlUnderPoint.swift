@@ -90,6 +90,11 @@ public struct ControlUnderPoint: Equatable, Sendable {
         return ControlUnderPoint(role: role, name: name, frame: .zero, isControl: true, value: value(field, kAXValueAttribute) as? String ?? "")
     }
 
+    /// For the model: which control its click landed on. Nil when that says nothing the picture doesn't.
+    var inWords: String? {
+        isControl && !name.isEmpty ? "the \(role.replacingOccurrences(of: "AX", with: "", options: .anchored).lowercased()) “\(name.prefix(40))”" : nil
+    }
+
     /// Pressing it sends, buys, posts or deletes.
     var isConsequential: Bool {
         ["AXButton", "AXMenuItem", "AXLink", "AXMenuButton"].contains(role) && LiveSessionCoordinator.isConsequential(label: name)

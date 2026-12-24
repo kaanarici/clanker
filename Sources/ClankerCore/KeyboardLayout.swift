@@ -1,0 +1,38 @@
+import Carbon.HIToolbox
+
+/// Which key types a letter. Shortcuts are named by letter ("cmd+a") but sent as a key position, and positions differ:
+/// where a US keyboard has A, a French one has Q, so ⌘A sent by US position would quit the app.
+struct KeyboardLayout {
+    private let codes: [String: UInt16]
+
+    /// The layout in use now, as it reads with ⌘ held: a Russian or Greek layout types Latin letters then, and some switch to QWERTY.
+    @MainActor static var current: KeyboardLayout {
+        KeyboardLayout(TISCopyCurrentKeyboardLayoutInputSource().takeRetainedValue())
+            ?? KeyboardLayout(TISCopyCurrentASCIICapableKeyboardLayoutInputSource().takeRetainedValue())
+            ?? KeyboardLayout(codes: [:])
+    }
+
+    /// The key for a single character. Nil when the layout doesn't type it without Shift or Option.
+    func keyCode(typing character: String) -> UInt16? { codes[character.lowercased()] }
+
+    private init(codes: [String: UInt16]) { self.codes = codes }
+
+    init?(_ source: TISInputSource) {
+        guard let data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let layout = Unmanaged<CFData>.fromOpaque(data).takeUnretainedValue()
+        var codes: [String: UInt16] = [:]
+        CFDataGetBytePtr(layout).withMemoryRebound(to: UCKeyboardLayout.self, capacity: 1) { table in
+            for code in UInt16(0)..<UInt16(kVK_ANSI_KeypadDecimal) where code != UInt16(kVK_Return) && code != UInt16(kVK_Tab) {
+                var dead: UInt32 = 0, length = 0
+                var typed = [UniChar](repeating: 0, count: 4)
+                let status = UCKeyTranslate(table, code, UInt16(kUCKeyActionDown), UInt32(cmdKey >> 8), UInt32(LMGetKbdType()),
+                                            OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, 4, &length, &typed)
+                guard status == noErr, length == 1 else { continue }
+                let character = String(utf16CodeUnits: typed, count: 1)
+                if codes[character] == nil { codes[character] = code }
+            }
+        }
+        guard codes["a"] != nil else { return nil }
+        self.codes = codes
+    }
+}

@@ -71,6 +71,20 @@ final class LiveSteeringTests: XCTestCase {
         XCTAssertTrue(landed)
     }
 
+    func testSayingMmHmWhileItWorksAddsNothingToTheTask() async throws {
+        let (c, voice, ws, model) = try await working()
+        defer { c.stopSession() }
+        model.playReply("r1", [click], complete: false)
+        let landed = await clicked(c)
+        XCTAssertTrue(landed)
+        voice.finish("Mm-hm, okay great.")
+        c.submitOrSteerPrompt("Also add milk.")
+        let added = await waitUntil(3) { ws.sentMessages.contains { $0.contains("Also add milk") } }
+        XCTAssertTrue(added)
+        XCTAssertFalse(ws.sentMessages.contains { $0.contains("okay great") })
+        XCTAssertTrue(c.isSessionRunning)
+    }
+
     func testAnAdditionNeverPausesTheWork() async throws {
         let (c, voice, ws, model) = try await working()
         defer { c.stopSession() }
@@ -167,5 +181,10 @@ final class LiveSteeringTests: XCTestCase {
                   "do not cancel the timer", "note the number"] {
             XCTAssertEqual(SpokenCue.read(s), .none, s)
         }
+    }
+
+    func testNodsAreNotInstructions() {
+        for s in ["Mm-hm.", "uh-huh", "Okay.", "Okay, great.", "yeah, got it", "Thank you!"] { XCTAssertTrue(SpokenCue.isNod(s), s) }
+        for s in ["", "yes, the blue one", "great, now close it", "okay go back", "good morning Sam", "right click it"] { XCTAssertFalse(SpokenCue.isNod(s), s) }
     }
 }

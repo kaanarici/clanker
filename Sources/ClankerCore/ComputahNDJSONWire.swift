@@ -121,7 +121,8 @@ public enum ComputahNDJSONWire {
         case .move:
             kindDict = ["action": "hover", "target": targetDict]
         case .text:
-            var dict: [String: Any] = ["action": "type_text", "text": proposal.payload.text ?? "", "newline_mode": "auto"]
+            var dict: [String: Any] = ["action": "type_text", "text": proposal.payload.text ?? "",
+                                       "newline_mode": proposal.payload.softLineBreaks ? "shift_enter" : "auto"]
             if let el = resolvedEl {
                 dict["target"] = ["element_id": NSNumber(value: el.elementID), "element_token": el.elementToken]
             }

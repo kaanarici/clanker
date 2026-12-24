@@ -366,6 +366,8 @@ public struct CommandPayload: Equatable, Codable, Sendable {
     public var option: String?
     /// Typing at a point: the field has one line and already holds something, which the new text takes the place of.
     public var replacesField = false
+    /// Line breaks go in as Shift-Return: in a chat box plain Return would send what is there so far.
+    public var softLineBreaks = false
     public var targetDisplayID: UInt32?
     /// clear: drawing ids from the desk map, or every drawing when `clearAll`.
     public var clearIDs: [String]? = nil

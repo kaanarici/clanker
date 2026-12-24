@@ -22,14 +22,19 @@ public enum SpokenCue: Equatable, Sendable {
                                    "don't forget", "do not forget", "actually good", "actually great", "actually nice", "don't worry", "do not worry",
                                    "don't stop", "do not stop", "don't cancel", "do not cancel"]
 
-    public static func read(_ words: String) -> SpokenCue {
-        let clauses = words.lowercased().replacingOccurrences(of: "’", with: "'")
+    /// The sentence in pieces, without the small words people start with.
+    private static func clauses(_ words: String) -> [String] {
+        words.lowercased().replacingOccurrences(of: "’", with: "'")
             .split(whereSeparator: { ",.!?;:—–\n".contains($0) })
             .map { clause -> String in
                 let w = clause.split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "'") }).map(String.init)
                 return w.drop(while: fillers.contains).joined(separator: " ")
             }
             .filter { !$0.isEmpty }
+    }
+
+    public static func read(_ words: String) -> SpokenCue {
+        let clauses = clauses(words)
         guard !clauses.isEmpty else { return .none }
         let whole = clauses.joined(separator: " ")
         if resumes.contains(whole) { return .resume }
@@ -40,6 +45,12 @@ public enum SpokenCue: Equatable, Sendable {
         }
         return .none
     }
+
+    private static let nods: Set<String> = ["mm", "mhm", "mm hm", "mm hmm", "mmhmm", "huh", "yeah", "yep", "yes", "right", "cool", "nice", "great", "good",
+                                            "very good", "perfect", "sure", "alright", "all right", "awesome", "wow", "got it", "i see", "thanks", "thank you"]
+
+    /// "Mm-hm", "okay, great", "got it": someone following along, with nothing in it to act on.
+    static func isNod(_ words: String) -> Bool { !words.isEmpty && clauses(words).allSatisfy(nods.contains) }
 
     private static func starts(_ clause: String, _ phrase: String) -> Bool {
         clause == phrase || clause.hasPrefix(phrase + " ")
@@ -93,6 +104,8 @@ extension LiveCompanionController {
         case .correct:
             speechCorrections += 1
             return false
+        case .none where speechHoldUntilNS == nil && SpokenCue.isNod(words):
+            break
         default:
             // Words after a "wait" are the correction it was waiting for.
             if speechHoldUntilNS == .max { speechCorrections += 1 }

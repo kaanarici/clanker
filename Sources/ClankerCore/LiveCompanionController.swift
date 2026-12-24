@@ -571,6 +571,7 @@ public final class LiveCompanionController: ObservableObject {
     /// macOS's own answer for which window is on top at a global point (panels like the system search
     /// field included), and which app has keyboard focus. Set by the app; tests leave them nil.
     public var systemWindowAt: ((CGPoint) -> ComputahWindowInfo?)?
+    var screenLayout = ScreenLayout.now
     /// Where macOS is asking the person for a permission or a password right now.
     public var systemPrompts: (() -> [CGRect])?
 
