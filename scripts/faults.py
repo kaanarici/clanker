@@ -33,7 +33,7 @@ FAULTS = [
     ("torn window list cached", CORE + "Driver/ComputahBridge.swift", ", fpAfter == fpBefore {", " , fpAfter == fpAfter {", "CaptureAndWindowCacheTests"),
     ("windows stale after an action", CORE + "Driver/ComputahBridge.swift", "defer { invalidateWindowListCache() }\n        return try await call(prefix: \"act\")", "return try await call(prefix: \"act\")", "CaptureAndWindowCacheTests"),
     ("practice window restored unseen", CORE + "Screen/ScreenCapturePipeline.swift", "previousExcluded.symmetricDifference(newExcluded)", "newExcluded.subtracting(previousExcluded)", "CaptureAndWindowCacheTests"),
-    ("exact menu title ignored", CORE + "Actions/AppLaunch.swift", "if t == pref || pref.contains(t) || t.contains(pref) { return true }", "", "NavigationTests"),
+    ("exact menu title ignored", CORE + "Actions/AppLaunch+Surfacing.swift", "if t == pref || pref.contains(t) || t.contains(pref) { return true }", "", "NavigationTests"),
     ("a conditional yes approves", CORE + "Voice/SpokenAnswer.swift", "reading == .yes && (said", "false && (said", "SpokenAnswerTests"),
     ("an old yes approves a new card", CORE + "Voice/SpokenAnswer.swift", "if let card, sawCard { settle(card.id, approved: true) }", "if let card { settle(card.id, approved: true) }", "SpokenAnswerTests"),
     ("an answer is acted on mid-sentence", CORE + "Voice/SpokenAnswer.swift", "{ said = earlier.said.joined(with: utterance) }", "{ _ = earlier }", "SpokenAnswerTests"),

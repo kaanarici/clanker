@@ -2348,7 +2348,7 @@ final class LiveBehaviorTests: XCTestCase {
 
         ctrl.networkPathChanged(online: false)
         XCTAssertEqual(ctrl.issue?.kind, .offline)
-        XCTAssertEqual(ctrl.issue?.title, "You're offline")
+        XCTAssertEqual(ctrl.issue?.title, "You’re offline")
         XCTAssertFalse(ctrl.isSessionRunning)
         let released = await waitUntil(5) { self.methods(d).contains("stop") }
         XCTAssertTrue(released, "held keys and buttons are released")

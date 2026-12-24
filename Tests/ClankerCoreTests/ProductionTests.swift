@@ -5,18 +5,16 @@ import XCTest
 /// Launch flags, recovery and privacy. No network.
 final class ProductionTests: XCTestCase {
     func testTheAppTakesOnlyUserFlags() {
-        let app = AppLaunch.parsePreferences(["app", "--model", "x", "--reasoning", "high", "--debug", "--voice", "native", "--read-only"], hasKey: true)
+        let app = AppLaunch.parsePreferences(["app", "--model", "x", "--reasoning", "high", "--voice", "native", "--read-only"], hasKey: true)
         XCTAssertEqual(app.model.modelID, ModelConfiguration.preferredTerraFast.modelID, "model flags are for the probes")
         XCTAssertEqual(app.model.reasoningEffort, .none)
-        XCTAssertFalse(app.showLatencyHUD)
         XCTAssertEqual(app.voiceMode, .native)
         XCTAssertTrue(app.readOnlyGuidanceOnly)
         XCTAssertTrue(app.model.allowNetworkTransmission, "live once a key exists")
 
-        let probe = AppLaunch.parsePreferences(["probe", "--model", "x", "--reasoning", "high", "--debug"], hasKey: true, devFlags: true)
+        let probe = AppLaunch.parsePreferences(["probe", "--model", "x", "--reasoning", "high"], hasKey: true, devFlags: true)
         XCTAssertEqual(probe.model.modelID, "x")
         XCTAssertEqual(probe.model.reasoningEffort, .high)
-        XCTAssertTrue(probe.showLatencyHUD)
 
         let practice = AppLaunch.parsePreferences(["app", "--practice"], hasKey: true)
         XCTAssertEqual(practice.model.provider, .offlineRehearsal)

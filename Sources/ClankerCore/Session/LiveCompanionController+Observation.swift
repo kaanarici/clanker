@@ -86,7 +86,7 @@ extension LiveCompanionController {
     }
 
     /// System processes whose windows sit above apps but never take clicks for them.
-    nonisolated private static let passThroughOwners: Set<String> = [
+    nonisolated static let passThroughOwners: Set<String> = [
         "Window Server", "Dock", "SystemUIServer", "Control Center", "Notification Center",
         "NotificationCenter", "ControlCenter", "WindowManager", "screencaptureui", "Screenshot",
     ]

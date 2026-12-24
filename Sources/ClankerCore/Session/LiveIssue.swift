@@ -32,15 +32,15 @@ public struct LiveIssue: Equatable, Sendable {
     public init(_ kind: Kind) {
         switch kind {
         case .offline:
-            self.init(kind: kind, title: "You're offline", detail: "The task is paused and picks up when you're back online.")
+            self.init(kind: kind, title: "You’re offline", detail: "The task is paused and picks up when you’re back online.")
         case .slowConnection:
             self.init(kind: kind, title: "Slow connection", detail: "Replies are taking longer than usual.", dismissible: true)
         case .reconnecting(let s):
             self.init(kind: kind, title: "Reconnecting in \(s)s", actions: [.cancelReconnect])
         case .connectionFailed:
-            self.init(kind: kind, title: "Can't connect", detail: "Check your internet connection.", actions: [.retry])
+            self.init(kind: kind, title: "Can’t connect", detail: "Check your internet connection.", actions: [.retry])
         case .serviceUnavailable:
-            self.init(kind: kind, title: "The model isn't available right now", detail: "Try again in a moment.", actions: [.retry])
+            self.init(kind: kind, title: "The model isn’t available right now", detail: "Try again in a moment.", actions: [.retry])
         case .keyMissing:
             self.init(kind: kind, title: "Add your OpenAI key", detail: "A key is needed to see and act on your screen.", actions: [.enterKey])
         case .keyRejected:
@@ -48,7 +48,7 @@ public struct LiveIssue: Equatable, Sendable {
         case .limitReached:
             self.init(kind: kind, title: "Spending limit reached", detail: "Raise the limit to continue this task.", actions: [.openSpendLimit])
         case .speechUnavailable:
-            self.init(kind: kind, title: "Voice couldn't start", detail: "Check your voice settings or type your request.", dismissible: true)
+            self.init(kind: kind, title: "Voice couldn’t start", detail: "Check your voice settings or type your request.", dismissible: true)
         case .microphoneOff:
             self.init(kind: kind, title: "Microphone access is off", detail: "Allow microphone access to use voice.", actions: [.openMicrophoneSettings])
         case .screenRecordingOff:
@@ -56,13 +56,13 @@ public struct LiveIssue: Equatable, Sendable {
         case .accessibilityOff:
             self.init(kind: kind, title: "Accessibility is off", detail: "Allow Accessibility so it can click and type.", actions: [.openAccessibilitySettings])
         case .captureFailed:
-            self.init(kind: kind, title: "Couldn't capture the screen", detail: "Try again in a moment.", actions: [.retry], dismissible: true)
+            self.init(kind: kind, title: "Couldn’t capture the screen", detail: "Try again in a moment.", actions: [.retry], dismissible: true)
         case .displayChanged:
             self.init(kind: kind, title: "Your displays changed", detail: "Continuing on the screens you have now.", dismissible: true)
         case .requestTooLong:
             self.init(kind: kind, title: "That request is too long", detail: "Shorten it and send it again.", dismissible: true)
         case .navigationUnconfirmed, .notHeard, .notFinished:
-            self.init(kind: kind, title: "Couldn't confirm a change", dismissible: true)
+            self.init(kind: kind, title: "Couldn’t confirm a change", dismissible: true)
         case .appStillOpen:
             self.init(kind: kind, title: "The app is still open", detail: "Check the app for a save prompt.", dismissible: true)
         case .modelUnavailable:

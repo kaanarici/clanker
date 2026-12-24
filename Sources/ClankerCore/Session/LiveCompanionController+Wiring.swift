@@ -283,19 +283,15 @@ extension LiveCompanionController {
         wireModelAdapterCallbacks()
         wireTranscriberCallbacks()
 
-        capturePipeline.setCallbacks(
-            onFrame: { _ in },
-            onStateChange: { [weak self] newState in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    // Locking halts everything; unlocking lets the next commands through again.
-                    let locked = newState == .pausedScreenLocked || newState == .pausedSecureInput
-                    self.coordinator.setScreenLockOrSecureInput(locked, reason: .screenLocked)
-                    if locked { self.overlayEngine.cancelActiveInProgress(immediateRemove: false) }
-                    self.refreshUIState()
-                }
+        capturePipeline.onLock { [weak self] locked in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                // Locking halts everything; unlocking lets the next commands through again.
+                self.coordinator.setScreenLockOrSecureInput(locked, reason: .screenLocked)
+                if locked { self.overlayEngine.cancelActiveInProgress(immediateRemove: false) }
+                self.refreshUIState()
             }
-        )
+        }
 
         // The main queue keeps these in the order the microphone sent them. A task each would not.
         let inOrder: @Sendable (@escaping @MainActor @Sendable (LiveCompanionController) -> Void) -> Void = { [weak self] body in

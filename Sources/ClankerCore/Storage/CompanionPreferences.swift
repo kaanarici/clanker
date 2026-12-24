@@ -14,7 +14,6 @@ public struct CompanionPreferences: Equatable, Codable, Sendable {
     public var voiceBackendMigrationVersion: Int = 0
     public var cursorSpeed: CursorSpeedPreset = .balanced
     public var cursorTreatment: CursorTreatment = .live
-    public var showLatencyHUD: Bool = false
     public var reduceMotionOverride: Bool = false
     public var pointerQuietPeriodMS: Int = 250
     public var keyboardQuietPeriodMS: Int = 350

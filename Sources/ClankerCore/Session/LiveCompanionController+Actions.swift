@@ -391,7 +391,9 @@ extension LiveCompanionController {
         let callID = cmd.payload.toolCallID ?? cmd.commandID
         let start = LiveClock.monotonicNanoseconds()
         let seconds = Double(max(0, cmd.payload.durationMS ?? 1_000)) / 1_000
-        let delay = Task { @MainActor [weak self] () -> Void in await self?.waitForScreen(upTo: seconds) }
+        // In the middle of a script it counts from the step before it: "click, wait 1, click" is one second between clicks.
+        let already = lastInput.flatMap { $0.frameID == coordinator.latestObservation?.frameID ? LiveClock.elapsedMilliseconds(since: $0.doneNS) / 1_000 : nil } ?? 0
+        let delay = Task { @MainActor [weak self] () -> Void in await self?.waitForScreen(upTo: max(0, seconds - already)) }
         requestedDelay = delay
         await withTaskCancellationHandler { await delay.value } onCancel: { delay.cancel() }
         if requestedDelay == delay { requestedDelay = nil }

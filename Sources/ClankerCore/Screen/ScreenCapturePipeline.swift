@@ -2,12 +2,6 @@ import CoreGraphics
 import Foundation
 import ScreenCaptureKit
 
-public enum CapturePipelineState: String, Sendable {
-    case idle
-    case pausedScreenLocked
-    case pausedSecureInput
-}
-
 public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
     public let mailbox = LatestFrameMailbox()
     // Immutable so no pending capture or cached stream can cross a change of scope.
@@ -36,11 +30,10 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
     private static let maskColor = CGColor(gray: 0, alpha: 1)
     private let stateLock = NSLock()
 
-    public private(set) var state: CapturePipelineState = .idle
+    private var isLocked = false
     private var nextFrameID: UInt64 = 1
     private var excludedWindowNumbers: Set<CGWindowID> = []
-    private var onFrameCallback: (@Sendable (CapturedFrame) -> Void)?
-    private var onStateChangeCallback: (@Sendable (CapturePipelineState) -> Void)?
+    private var lockChanged: (@Sendable (Bool) -> Void)?
     private var warmStream: WarmDisplayStream?
     private var streamIdleTask: Task<Void, Never>?
     private var streamRelaxTask: Task<Void, Never>?
@@ -63,15 +56,8 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         warmStream?.stopDetached()
     }
 
-    public func setCallbacks(
-        onFrame: (@Sendable (CapturedFrame) -> Void)?,
-        onStateChange: (@Sendable (CapturePipelineState) -> Void)?
-    ) {
-        stateLock.lock()
-        onFrameCallback = onFrame
-        onStateChangeCallback = onStateChange
-        stateLock.unlock()
-    }
+    /// Told whenever the screen is locked or unlocked.
+    func onLock(_ changed: @escaping @Sendable (Bool) -> Void) { stateLock.withLock { lockChanged = changed } }
 
     /// Pure decision policy for whether changing `excludedWindowNumbers` requires tearing down the warm `SCStream`.
     /// When app-level exclusion (`excludingApplications: [ownApp]`) is active, own-process overlay/widget/pill
@@ -396,7 +382,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
 
     public func stop() async {
         await stopWarmStream()
-        transition(to: .idle)
+        setLocked(false)
     }
 
     /// Injects a controlled deterministic fixture frame (zero Screen Recording TCC needed).
@@ -428,8 +414,6 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
             jpegData: jpegData
         )
         mailbox.publish(frame)
-        let cb = stateLock.withLock { onFrameCallback }
-        cb?(frame)
         return frame
     }
 
@@ -441,22 +425,17 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
 
     @objc private func handleScreenLocked() {
         Task { await self.stopWarmStream() }
-        transition(to: .pausedScreenLocked)
+        setLocked(true)
     }
 
-    @objc private func handleScreenUnlocked() {
-        let current = stateLock.withLock { state }
-        if current == .pausedScreenLocked {
-            transition(to: .idle)
-        }
-    }
+    @objc private func handleScreenUnlocked() { if stateLock.withLock({ isLocked }) { setLocked(false) } }
 
-    private func transition(to newState: CapturePipelineState) {
-        let cb = stateLock.withLock { () -> (@Sendable (CapturePipelineState) -> Void)? in
-            state = newState
-            return onStateChangeCallback
+    private func setLocked(_ locked: Bool) {
+        let changed = stateLock.withLock { () -> (@Sendable (Bool) -> Void)? in
+            isLocked = locked
+            return lockChanged
         }
-        cb?(newState)
+        changed?(locked)
     }
 }
 
