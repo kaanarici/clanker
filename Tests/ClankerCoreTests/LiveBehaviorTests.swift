@@ -271,7 +271,7 @@ final class LiveBehaviorTests: XCTestCase {
         await call(ctrl, adapter, "a2", "type", ["text": "SENTINEL-typed"])
         refuse.set(true)
         await call(ctrl, adapter, "a3", "type", ["text": "SENTINEL-again"])
-        for (keys, logged) in [("cmd+shift+s", " cmd+shift+s"), ("return", " return"), ("h,u,n,t,e,r", " 6 keys"), ("shift+h", " 1 key"), ("7", " 1 key")] {
+        for (keys, logged) in [("cmd+shift+s", " cmd+shift+s"), ("return", " return"), ("h,u,n,t,e,r", " 6 keys"), ("shift+h", " 1 key"), ("7", " 1 key"), ("hunter2", " 1 key"), ("cmd+hunter2", " 1 key")] {
             XCTAssertEqual(LiveCompanionController.keysForLog(keys), logged)
         }
         ctrl.handleServerError(code: "server_error", message: "SENTINEL-server")
@@ -1558,38 +1558,103 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertFalse(MenuCommand.wasSent(.actionUnsupported))
     }
 
-    /// Just opened, the app in front has no window. Its menus are meant, not those of whatever else is open.
+    /// An app just opened, or one whose window was minimized, is still the one meant, not whatever else is open.
     @MainActor
     func testMenuCommandsAndMovesNeverReachAnotherApp() async throws {
-        let (ctrl, adapter, ws, _) = try await scripted(screen: TestBox(Self.screen([])))
-        let asked = TestBox<[UInt32]>([]), moved = TestBox(0)
-        ctrl.frontAppPID = { 555 }
-        ctrl.keyboardTarget = nil
-        ctrl.keysFollowFocus = true
-        ctrl.runMenu = { _, pid in asked.mutate { $0.append(pid) }; return .done }
-        ctrl.placeWindow = { _, _ in moved.mutate { $0 += 1 }; return true }
-        for (id, line) in [("m", "menu File > New"), ("w", "window left")] {
+        let mail = Win(id: 55, pid: 555, title: "Mail", rect: Self.page), away = TestBox<Set<Int>>([55])
+        let d = driver(displays: [display(1, Self.page, main: true)], windows: [Self.window, mail], offSpace: away)
+        let (ctrl, adapter, ws) = try await live(d)
+        await startTask(ctrl, "Tidy up", on: ws)
+        let asked = TestBox<[UInt32]>([]), moved = TestBox<[String]>([])
+        ctrl.runMenu = { _, pid, _ in asked.mutate { $0.append(pid) }; return .done }
+        ctrl.placeWindow = { window, _ in moved.mutate { $0.append(window.title) }; return true }
+        func run(_ id: String, _ line: String) async {
             adapter.playReply("r\(id)", [(id, "act", ["script": line])])
             let answered = await waitUntil(4) { self.outputItem(ws, id) != nil }
-            XCTAssertTrue(answered)
+            XCTAssertTrue(answered, id)
         }
+        ctrl.frontAppPID = { 555 }
+        await run("m1", "menu File > New")
+        await run("w1", "window left")
+        XCTAssertEqual(asked.get(), [555], "in front, without a window here")
+        XCTAssertEqual(moved.get(), [], "the other app's window stays where it is")
+        // A password manager: the driver doesn't list it.
+        ctrl.frontAppPID = { 777 }
+        await run("m2", "menu Item > Copy Password")
         XCTAssertEqual(asked.get(), [555])
-        XCTAssertEqual(moved.get(), 0)
+        XCTAssertTrue(outputItem(ws, "m2")?.text.contains("no_app") == true)
+        // The work was in Shop. Its window went away; the person is in Mail.
+        away.set([10])
+        ctrl.frontAppPID = { 555 }
+        ctrl.keyboardTarget = ComputahWindowInfo(windowID: 11, pid: 101, title: "Closed", bounds: ComputahRect(cgRect: Self.page))
+        await run("m3", "menu File > New")
+        XCTAssertEqual(asked.get(), [555, 101])
         await ctrl.stopLiveSession()
     }
 
+    /// Finding the item takes a busy app seconds. Stop counts until the very end, and there is no second try after it.
     @MainActor
-    func testAMenuCommandIsNotTriedAgainAfterStop() async throws {
-        let (ctrl, adapter, _, _) = try await scripted(screen: TestBox(Self.screen([])))
-        let runs = TestBox(0)
-        ctrl.frontAppPID = { 555 }
-        ctrl.bringForward = { _ in ctrl.stopSession() }
-        ctrl.runMenu = { _, _ in runs.mutate { $0 += 1 }; return .disabled("Undo") }
-        adapter.playReply("r", [("s", "act", ["script": "click 360 225\nmenu Edit > Undo"])])
-        let tried = await waitUntil(3) { runs.get() == 1 }
-        XCTAssertTrue(tried)
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertEqual(runs.get(), 1)
+    func testAMenuCommandEndsWithStop() async throws {
+        for slow in [true, false] {
+            let (ctrl, adapter, _, _) = try await scripted(screen: TestBox(Self.screen([])))
+            let runs = TestBox(0), pressed = TestBox(false)
+            ctrl.frontAppPID = { 555 }
+            ctrl.bringForward = { _ in ctrl.stopSession() }
+            ctrl.runMenu = { _, _, mayPress in
+                runs.mutate { $0 += 1 }
+                if slow { DispatchQueue.main.sync { ctrl.stopSession() }; pressed.set(mayPress()) }
+                return .disabled("Undo")
+            }
+            adapter.playReply("r", [("s", "act", ["script": "click 360 225\nmenu Edit > Undo"])])
+            let tried = await waitUntil(3) { runs.get() == 1 }
+            XCTAssertTrue(tried)
+            try await Task.sleep(for: .milliseconds(600))
+            XCTAssertEqual(runs.get(), 1)
+            XCTAssertFalse(pressed.get())
+            await ctrl.stopLiveSession()
+        }
+    }
+
+    /// Return and Space press buttons too: the one Tab led to, or the one a dialog offers.
+    @MainActor
+    func testAKeyThatWouldPressSendAsksFirst() async throws {
+        let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
+        func button(_ name: String) -> ControlUnderPoint { ControlUnderPoint(role: "AXButton", name: name, frame: .zero, isControl: true) }
+        let focused = TestBox<ControlUnderPoint?>(nil), byDefault = TestBox<ControlUnderPoint?>(nil)
+        ctrl.buttonsForKeys = { _ in (focused.get(), byDefault.get()) }
+        adapter.playReply("r0", [("s0", "act", ["script": "click 360 225"])])
+        let clicked = await waitUntil(3) { self.outputItem(ws, "s0") != nil }
+        XCTAssertTrue(clicked)
+        let cases: [(String?, String?, String, [String])] = [("Send", nil, "tab,return", ["tab"]), ("Next", nil, "tab,tab,return", ["tab", "tab", "return"]), ("Delete", nil, "space", []),
+                                               (nil, "Move to Trash", "return", []), (nil, "Delete", "space", ["space"]), ("Cancel", "Save", "return", ["return"])]
+        for (n, (at, offered, keys, sent)) in cases.enumerated() {
+            focused.set(at.map(button)); byDefault.set(offered.map(button))
+            let before = acts(d).count
+            adapter.playReply("r\(n + 1)", [("k\(n)", "act", ["script": "key \(keys)"])])
+            let answered = await waitUntil(3) { self.outputItem(ws, "k\(n)") != nil }
+            XCTAssertTrue(answered)
+            XCTAssertEqual(acts(d).dropFirst(before).map(\.chord), sent, "\(at ?? "-") \(offered ?? "-") \(keys)")
+            XCTAssertEqual(outputItem(ws, "k\(n)")?.text.contains("needs_review"), sent.last != keys.split(separator: ",").last.map(String.init))
+        }
+        await ctrl.stopLiveSession()
+    }
+
+    /// The app never came to the front, so the person's own window has the keyboard.
+    @MainActor
+    func testNothingIsTypedAfterAnAppThatDidNotOpen() async throws {
+        let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
+        ctrl.pollPause = { _ in }
+        ctrl.frontAppPID = { 101 }
+        ctrl.systemFocusedPID = { 101 }
+        ctrl.launchApp = { _ in 888 }
+        adapter.playReply("r1", [("o", "open", ["app": "Notes"])])
+        let opened = await waitUntil(8) { self.outputItem(ws, "o") != nil }
+        XCTAssertTrue(opened)
+        adapter.playReply("r2", [("t", "type", ["text": "hello"])])
+        let typed = await waitUntil(3) { self.outputItem(ws, "t") != nil }
+        XCTAssertTrue(typed)
+        XCTAssertTrue(acts(d).isEmpty)
+        XCTAssertTrue(outputItem(ws, "t")?.text.contains("no_focused_window") == true)
         await ctrl.stopLiveSession()
     }
 
@@ -1619,6 +1684,7 @@ final class LiveBehaviorTests: XCTestCase {
         let answered = await waitUntil(4) { self.outputItem(ws, "t") != nil }
         XCTAssertTrue(answered)
         XCTAssertEqual(acts(d).map(\.action), ["click", "type_text"])
+        XCTAssertTrue(outputItem(ws, "t")?.text.contains("return was not pressed") == true)
         await ctrl.stopLiveSession()
     }
 
@@ -1627,7 +1693,7 @@ final class LiveBehaviorTests: XCTestCase {
         let (ctrl, adapter, ws, _) = try await scripted(screen: TestBox(Self.screen([])))
         let forward = TestBox<[UInt32]>([])
         ctrl.bringForward = { pid in forward.mutate { $0.append(pid) } }
-        ctrl.runMenu = { path, _ in path == ["Edit", "Undo"] && !forward.get().isEmpty ? .done : .disabled("Undo") }
+        ctrl.runMenu = { path, _, _ in path == ["Edit", "Undo"] && !forward.get().isEmpty ? .done : .disabled("Undo") }
         adapter.playReply("r1", [("s1", "act", ["script": "click 360 225\nmenu Edit > Undo"])])
         let answered = await waitUntil(4) { self.outputItem(ws, "s1") != nil }
         XCTAssertTrue(answered)
@@ -1743,6 +1809,17 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertTrue(refused)
         XCTAssertEqual(acts(d).count, 2)
         XCTAssertTrue(outputItem(ws, "s2")?.text.contains("needs_review") == true, "the option does it, whatever the list is called")
+        adapter.playReply("r3", [("s3", "click", ["x": 640.0 / 1440, "y": 515.0 / 900, "option": "Delete account", "review": "Delete the account"])])
+        let asked = await waitUntil(3) { ctrl.pendingReview != nil }
+        XCTAssertTrue(asked)
+        ctrl.approvePendingReview()
+        let picked = await waitUntil(3) { self.acts(d).last?.action == "choose_option" && self.acts(d).count == 3 }
+        XCTAssertTrue(picked, "asked and approved, it is picked")
+        ctrl.controlAt = { _, _ in ControlUnderPoint(role: "AXPopUpButton", name: "Send by", frame: Self.page, isControl: true, answersLate: true) }
+        _ = await waitUntil(3) { self.outputItem(ws, "s3") != nil }
+        adapter.playReply("r4", [("s4", "act", ["script": "choose 640 515 Post"])])
+        let filled = await waitUntil(3) { self.acts(d).count == 4 }
+        XCTAssertTrue(filled, "a web form's list only fills in the form")
         await ctrl.stopLiveSession()
     }
 
@@ -3209,7 +3286,8 @@ extension LiveBehaviorTests {
     func testSendOnAnotherDesktopIsNotPressedWithoutAReview() async throws {
         let away = TestBox<Set<Int>>([])
         let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes], offSpace: away,
-                       elements: [10: [Self.element(2, "AXButton", "Send", CGRect(x: 150, y: 150, width: 80, height: 30))]])
+                       elements: [10: [Self.element(2, "AXButton", "Send", CGRect(x: 150, y: 150, width: 80, height: 30)),
+                                       Self.element(3, "AXTextArea", "Reply", CGRect(x: 150, y: 400, width: 300, height: 40), verbs: ["type"])]])
         let (ctrl, adapter, ws) = try await live(d)
         ctrl.systemWindowAt = { p in away.get().isEmpty && Self.notes.rect.contains(p) ? Self.notes.info : nil }
         await startTask(ctrl, "Write in Notes", on: ws)
@@ -3219,6 +3297,10 @@ extension LiveBehaviorTests {
         let n = acts(d).count
         let send = try await receipt(ctrl, adapter, "c_send", "click", Self.norm(190, 165, in: Self.notes.rect))
         XCTAssertEqual(send.refusalCode, "needs_review")
+        var reply = Self.norm(190, 415, in: Self.notes.rect)
+        reply["text"] = "hello"; reply["submit"] = true
+        let typed = try await receipt(ctrl, adapter, "c_reply", "type", reply)
+        XCTAssertEqual(typed.refusalCode, "needs_review")
         XCTAssertEqual(acts(d).count, n)
         await ctrl.stopLiveSession()
     }
@@ -3417,7 +3499,7 @@ extension LiveBehaviorTests {
         var pressed = 0
         for (n, (name, value, keys, asks)) in [("Message #general", "Lunch?", "return", true), ("Write a reply", "ok", "cmd+return", true), ("Mesaj yaz", "selam", "enter", true),
                                               ("Message #general", "", "return", false), ("Search messages", "Bob", "return", false), ("Message Body", "Dear Sam,", "return", false),
-                                              ("Message Body", "Dear Sam,", "cmd+return", true),
+                                              ("Message Body", "Dear Sam,", "cmd+return", true), ("Subject", "Hi", "cmd+return", true), ("To recipients", "Ann", "enter", false),
                                               ("Address and search bar", "example.com", "enter", false), ("Message #general", "Lunch?", "shift+return", false)].enumerated() {
             field.set(ControlUnderPoint(role: "AXTextArea", name: name, frame: .zero, isControl: true, value: value))
             adapter.playReply("r\(n + 1)", [("k\(n)", "act", ["script": "key \(keys)"])])

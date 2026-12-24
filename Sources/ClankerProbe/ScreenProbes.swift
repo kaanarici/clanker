@@ -72,6 +72,10 @@ import Foundation
     // A test may use the person's Mac, never the windows they left open.
     if let only = arg("--only-apps")?.split(separator: ",").map({ $0.lowercased() }) {
         ctrl.launchApp = { name in only.contains { name.lowercased().contains($0) } ? await AppLaunch.openOrFindApp(named: name) : nil }
+        ctrl.frontAppPID = {
+            guard let app = NSWorkspace.shared.frontmostApplication, let name = app.localizedName?.lowercased(), only.contains(where: name.contains) else { return nil }
+            return UInt32(app.processIdentifier)
+        }
         ctrl.systemWindowAt = { p in
             guard let window = LiveCompanionController.windowServerTopmost(at: p, ownVisible: []) else { return nil }
             let owner = NSRunningApplication(processIdentifier: pid_t(window.pid))?.localizedName?.lowercased() ?? ""

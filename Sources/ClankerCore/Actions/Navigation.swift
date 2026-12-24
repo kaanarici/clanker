@@ -75,6 +75,7 @@ extension LiveCompanionController {
         }
 
         noteFirstInput(from: proposal.sourceObservation)
+        let frontBefore = frontAppPID()
         guard let pid = await launchApp?(name) else {
             guard isCurrent(epoch) else { return }
             let failure = AppLaunch.consumeRecentLaunchFailure(for: name)
@@ -262,8 +263,8 @@ extension LiveCompanionController {
 
         guard isCurrent(epoch) else { return }
 
-        // Whatever the same reply aims at next was planned on a screen this app now covers.
         lastInput = (proposal.sourceObservation.frameID, LiveClock.monotonicNanoseconds())
+        if frontBefore != pid { coveredFrameID = proposal.sourceObservation.frameID }
         let receipt: ComputahActionReceipt
         if let finalWindow = openedWindow {
             if cachedDisplays.isEmpty { await refreshDisplays() }
@@ -283,8 +284,10 @@ extension LiveCompanionController {
                 elapsedMS: LiveClock.elapsedMilliseconds(since: startNS)
             )
         } else {
+            // Whatever has the focus now isn't this app, or not a window of it: keys would go to someone else.
             keyboardTarget = nil
-            keysFollowFocus = true
+            openedApp = pid
+            keysFollowFocus = false
             focusBeforeChord = nil
             switch lastPick {
             case .offSpace:
@@ -305,7 +308,7 @@ extension LiveCompanionController {
             case .none:
                 receipt = makeFailure(
                     "no_window",
-                    "\(name) is running, but it has no open window."
+                    "\(name) is running, but it has no open window. Its menu can make one, like menu File > New."
                 )
             }
         }

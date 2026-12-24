@@ -31,10 +31,8 @@ public struct ControlUnderPoint: Equatable, Sendable {
 
     /// Asks the app itself; a few milliseconds. Nil when it doesn't answer.
     public static func read(pid: UInt32, at point: CGPoint) -> ControlUnderPoint? {
-        let app = AXUIElementCreateApplication(pid_t(pid))
-        AXUIElementSetMessagingTimeout(app, 0.15)
         var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, let deepest = hit else { return nil }
+        guard ask(pid, { AXUIElementCopyElementAtPosition($0, Float(point.x), Float(point.y), &hit) }) != nil, let deepest = hit else { return nil }
         /// What it holds, unless it is the day in a date: typing there replaces it anyway, and select-all would leave it.
         func held(_ e: AXUIElement) -> String {
             guard !["AXDateField", "AXTimeField"].contains(e.parent?.role), let v = e.value(kAXValueAttribute) else { return "" }
@@ -63,12 +61,40 @@ public struct ControlUnderPoint: Equatable, Sendable {
 
     /// The field an app's keys go to, named by its title, description and hint. Nil for anything that isn't text.
     public static func focused(pid: UInt32) -> ControlUnderPoint? {
-        let app = AXUIElementCreateApplication(pid_t(pid))
-        AXUIElementSetMessagingTimeout(app, 0.15)
-        guard let field = app.element(kAXFocusedUIElementAttribute) else { return nil }
+        guard let field = focus(in: pid) else { return nil }
         let role = field.role
         guard textRoles.contains(role) else { return nil }
         return ControlUnderPoint(role: role, name: fieldName(field), frame: .zero, isControl: true, value: field.text(kAXValueAttribute))
+    }
+
+    /// The buttons keys press now: Space the one with the focus, Return that one or, outside a page of text, the
+    /// window's default.
+    public static func buttonsForKeys(pid: UInt32) -> (focused: ControlUnderPoint?, byDefault: ControlUnderPoint?) {
+        func named(_ e: AXUIElement) -> ControlUnderPoint {
+            ControlUnderPoint(role: e.role, name: e.text(kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute), frame: .zero, isControl: true)
+        }
+        let focused = focus(in: pid)
+        let window = AXUIElementCreateApplication(pid_t(pid)).element(kAXFocusedWindowAttribute)
+        let byDefault = focused?.role == "AXTextArea" ? nil : window?.element(kAXDefaultButtonAttribute)
+        return (focused.flatMap { textRoles.contains($0.role) ? nil : named($0) }, byDefault.map(named))
+    }
+
+    private static func focus(in pid: UInt32) -> AXUIElement? {
+        var focused: CFTypeRef?
+        guard ask(pid, { AXUIElementCopyAttributeValue($0, kAXFocusedUIElementAttribute as CFString, &focused) }) != nil,
+              let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+        return (focused as! AXUIElement)
+    }
+
+    /// Puts a question to an app. A busy one gets a second, longer moment: what it doesn't say can't be checked.
+    private static func ask(_ pid: UInt32, _ question: (AXUIElement) -> AXError) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid_t(pid))
+        for patience in [Float(0.15), 0.6] {
+            AXUIElementSetMessagingTimeout(app, patience)
+            let answer = question(app)
+            if answer != .cannotComplete { return answer == .success ? app : nil }
+        }
+        return nil
     }
 
     private static let textRoles: Set<String> = ["AXTextArea", "AXTextField", "AXComboBox"]
@@ -94,9 +120,10 @@ public struct ControlUnderPoint: Equatable, Sendable {
         isControl && !name.isEmpty ? "the \(role.replacingOccurrences(of: "AX", with: "", options: .anchored).lowercased()) “\(name.prefix(40))”" : nil
     }
 
-    /// The button, or the `option` picked in it, that sends, buys, posts or deletes: the person decides about that.
-    func needsYes(picking option: String?) -> String? {
-        if let option { return LiveSessionCoordinator.isConsequential(label: option) ? option : nil }
+    /// The button, or the `option` picked in its menu, that sends, buys, posts or deletes: the person decides about
+    /// that. A list in a web page only fills in a form.
+    func needsYes(picking option: String? = nil) -> String? {
+        if let option { return !(role == "AXPopUpButton" && answersLate) && LiveSessionCoordinator.isConsequential(label: option) ? option : nil }
         return ["AXButton", "AXMenuItem", "AXLink", "AXMenuButton"].contains(role) && LiveSessionCoordinator.isConsequential(label: name) ? name : nil
     }
 

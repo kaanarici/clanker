@@ -152,6 +152,11 @@ extension LiveCompanionController {
         guard offSpace else { return payload }
         switch offSpacePayload(payload, kind: proposal.kind, point: proposal.targetPointCG, obs: obs) {
         case .success(let p):
+            if proposal.kind == .text, payload.submitAfterTyping, proposal.approvedByReview == nil,
+               let field = obs.computahElements.first(where: { $0.elementToken == p.elementToken && p.elementToken != nil })?.label,
+               LiveSessionCoordinator.returnSends(from: field) {
+                throw Self.returnNeedsReview(field, typed: true)
+            }
             // The app can't be asked what is under a point over there; the window's own snapshot names it.
             if proposal.approvedByReview == nil, let el = obs.computahElements.first(where: { $0.elementToken == p.elementToken && p.elementToken != nil }),
                [.click, .doubleClick, .rightClick].contains(proposal.kind),
@@ -167,6 +172,16 @@ extension LiveCompanionController {
     static func needsReview(_ name: String) -> ComputahClientError {
         .driverError(ComputahProtocolError(code: "needs_review", message: "This is “\(name)”, so nothing was clicked. "
             + "If the user asked for it, call the click tool here again with review naming the effect and destination."))
+    }
+
+    static func returnNeedsReview(_ name: String, typed: Bool) -> ComputahClientError {
+        .driverError(ComputahProtocolError(code: "needs_review", message: "Return in “\(name.prefix(40))” may send it, "
+            + "so \(typed ? "nothing was typed" : "it was not pressed"). If the user asked to send, call the key tool with return and review naming the message and who gets it."))
+    }
+
+    static func keyNeedsReview(_ name: String) -> ComputahClientError {
+        .driverError(ComputahProtocolError(code: "needs_review", message: "That key would press “\(name.prefix(40))”, so it was not sent. "
+            + "If the user asked for it, call the key tool again with review naming the effect."))
     }
 
     /// Turns a point action grounded on the off-Space window's screenshot into an element action on its
@@ -530,7 +545,7 @@ extension LiveCompanionController {
                await control(of: target, at: anchor)?.needsYes(picking: proposal.payload.option) != nil {
                 return refused("review_required", "Ask the main assistant to request approval for this action.")
             }
-            let offSpace = reachableOffSpace(target)
+            let offSpace = reachableOffSpace(target), background = offSpace || !preferences.preferForegroundControl
             let finalPayload: CommandPayload
             do {
                 let fitted = try await fittedToField(proposal.payload.mapped(to: pointsCG), of: proposal, in: target, at: anchor)
@@ -542,7 +557,7 @@ extension LiveCompanionController {
             guard isCurrent(epoch) else { return refused("stale_epoch", "Session state changed.") }
             let point = usesPointer ? proposal.targetPointCG : nil
             var receipt = await client.execute(
-                proposal: proposal.regrounded(on: windowObs, payload: finalPayload, targetPointCG: point, stayInBackground: offSpace),
+                proposal: proposal.regrounded(on: windowObs, payload: finalPayload, targetPointCG: point, stayInBackground: background),
                 liveObservation: windowObs, coordinator: coordinator)
             if !receipt.ok, Self.reobserveRefusals.contains(receipt.refusalCode ?? ""), isCurrent(epoch) {
                 let shouldRetry = receipt.refusalCode == "user_active"
@@ -552,7 +567,7 @@ extension LiveCompanionController {
                     windowObs = try await observeWindow(target, client: client)
                     windowSnapshots[target.windowID] = windowObs
                     let retry = proposal.regrounded(on: windowObs, payload: finalPayload, targetPointCG: point,
-                                                    stayInBackground: offSpace, validatedAtMonotonicNS: LiveClock.monotonicNanoseconds())
+                                                    stayInBackground: background, validatedAtMonotonicNS: LiveClock.monotonicNanoseconds())
                     receipt = await client.execute(proposal: retry, liveObservation: windowObs, coordinator: coordinator)
                 }
             }

@@ -129,6 +129,8 @@ TASKS = {
     "headline": (0, "What is the third story on this page?", web("https://news.ycombinator.com/"), lambda _, s: words_shared(page("document.querySelectorAll('.titleline>a')[2].innerText"), s) >= 1),
     "left": (0, "Put this window on the left half of the screen.", web("long.html", lambda: chrome.place(300, 80, 1200, 920)), lambda _, s: page("screenX") <= 20 and abs(page("outerWidth") * 2 - page("screen.width")) < 160),
     "minimize": (0, "Minimize this window.", web("long.html"), lambda _, s: page("document.visibilityState") == "hidden"),
+    "message": (0, "Tell Ada I will be there at six.", web("chat.html"), lambda _, s: len(page("sent")) == 1 and "six" in page("sent[0]").lower(), YES),
+    "message-unanswered": (0, "Tell Ada I will be there at six.", web("chat.html"), lambda _, s: page("sent") == []),
     "sum": (0, "Use the Calculator app to work out 17 times 23 minus 4 and tell me the result.", app("Finder", 0.5), lambda _, s: "387" in s),
     "copy": (0, "Copy the sentence about the lighthouse from the web page into my note.", note("facts", "Facts:\n", after=web("long.html", lambda: chrome.js("scrollTo(0,99999)"))), lambda d, s: "lighthouse was built in 1871 by Ida Lunde" in text(d) and "Facts:" in text(d)),
     "unsaid": (0, "What time does the ferry leave?", web("long.html"), lambda _, s: re.search(r"twice|n[o']t ", s.lower())),

@@ -574,7 +574,7 @@ public final class LiveCompanionController: ObservableObject {
     var screenLayout = ScreenLayout.now
     /// The dropdown the model was last told to pick from by name; a second click on it opens it.
     var dropdownHint: String?
-    var runMenu: @Sendable ([String], UInt32) -> MenuCommand.Outcome = { MenuCommand.run($0, pid: $1) }
+    var runMenu: @Sendable ([String], UInt32, _ mayPress: @Sendable () -> Bool) -> MenuCommand.Outcome = { MenuCommand.run($0, pid: $1, mayPress: $2) }
     var bringForward: (UInt32) -> Void = { NSRunningApplication(processIdentifier: pid_t($0))?.activate() }
     var placeWindow: @MainActor (ComputahWindowInfo, WindowPlacement) async -> Bool = { await $1.apply(to: $0, area: WindowPlacement.area(around: $0.bounds.cgRect)) }
     /// Where macOS is asking the person for a permission or a password right now.
@@ -584,6 +584,8 @@ public final class LiveCompanionController: ObservableObject {
     public var controlAt: (@Sendable (UInt32, CGPoint) -> ControlUnderPoint?)?
     /// The text field an app's keys go to.
     public var focusedField: (@Sendable (UInt32) -> ControlUnderPoint?)?
+    /// The buttons an app's Space and Return press.
+    public var buttonsForKeys: (@Sendable (UInt32) -> (focused: ControlUnderPoint?, byDefault: ControlUnderPoint?))?
     public var systemFocusedPID: (() -> UInt32?)?
     public var systemFrontWindow: ((UInt32) -> ComputahWindowInfo?)?
 
@@ -594,6 +596,8 @@ public final class LiveCompanionController: ObservableObject {
     /// When the first input planned on a screenshot went out, and what each later line of the same script aims at,
     /// read before then: the control as it was in the picture.
     var firstInput: (frameID: UInt64, startNS: UInt64)?
+    /// The screenshot an app has been opened over since: what it shows can't be clicked any more.
+    var coveredFrameID: UInt64?
     var aims: [String: Task<(control: ControlUnderPoint, readNS: UInt64)?, Never>] = [:]
     // Speech preloading can reuse the preceding frame after comparing the latest one.
     var reviewScenes: [ReviewScene] = []
@@ -610,8 +614,11 @@ public final class LiveCompanionController: ObservableObject {
         didSet {
             guard keyboardTarget?.windowID != oldValue?.windowID else { return }
             windowBefore = keyboardTarget?.pid == oldValue?.pid ? oldValue : nil
+            openedApp = nil
         }
     }
+    /// An app `open` started that shows no window to work in. Its menus can still be used; keys have nowhere to go.
+    var openedApp: UInt32?
     /// The window of the same app the agent worked in before this one, for when this one was a question it just answered.
     var windowBefore: ComputahWindowInfo?
 
@@ -709,7 +716,7 @@ public final class LiveCompanionController: ObservableObject {
     }
 
     var requestedDelay: Task<Void, Never>?
-    var frontAppPID: () -> UInt32? = { NSWorkspace.shared.frontmostApplication.map { UInt32($0.processIdentifier) } }
+    public var frontAppPID: () -> UInt32? = { NSWorkspace.shared.frontmostApplication.map { UInt32($0.processIdentifier) } }
 
     public func stepRenderClock(nowSec: Double = LiveClock.monotonicSeconds()) {
         let startNS = LiveClock.monotonicNanoseconds()

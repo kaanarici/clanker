@@ -690,6 +690,8 @@ final class MultiProviderAndSafetyTests: XCTestCase {
             ("cmd+q", "Quit app"),
             ("command + q", "Quit app"),
             ("cmd+w", "Close window"),
+            ("cmd+opt+q", "Quit app"),
+            ("cmd+opt+w", "Close window"),
             ("return, cmd+q", "Quit app"),
             ("cmd+backspace", "Delete or move to Trash"),
             ("cmd+shift+backspace", "Empty Trash"),

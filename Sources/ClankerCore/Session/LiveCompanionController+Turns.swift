@@ -405,6 +405,7 @@ extension LiveCompanionController {
         takeoverResumeTask = nil
         if [.stopButton, .stopShortcut, .escapeKey].contains(reason) {
             keyboardTarget = nil
+            openedApp = nil
             keysFollowFocus = false
             focusBeforeChord = nil
             resetRecovery()

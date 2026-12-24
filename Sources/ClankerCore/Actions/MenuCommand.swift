@@ -45,7 +45,8 @@ enum MenuCommand {
     }
 
     /// Runs it in the app itself. The Apple menu, with its Sleep, Restart and Log Out, isn't on offer.
-    static func run(_ path: [String], pid: UInt32) -> Outcome {
+    /// `mayPress` is asked right before: a busy app takes seconds to find the item in, and the person may stop meanwhile.
+    static func run(_ path: [String], pid: UInt32, mayPress: () -> Bool) -> Outcome {
         let app = AXUIElementCreateApplication(pid_t(pid))
         AXUIElementSetMessagingTimeout(app, 1)
         guard let bar = app.element(kAXMenuBarAttribute) else { return .missing(path.first ?? "", after: [], found: []) }
@@ -58,7 +59,7 @@ enum MenuCommand {
         }, shortcut: { item in
             shortcut(key: item.text(kAXMenuItemCmdCharAttribute), code: item.value(kAXMenuItemCmdVirtualKeyAttribute) as? Int,
                      modifiers: item.value(kAXMenuItemCmdModifiersAttribute) as? Int ?? 0)
-        }, press: { wasSent(AXUIElementPerformAction($0, kAXPressAction as CFString)) })
+        }, press: { mayPress() && wasSent(AXUIElementPerformAction($0, kAXPressAction as CFString)) })
     }
 
     /// An app busy with what the item set off, such as a dialog, answers too late. It has the command all the same.
@@ -73,17 +74,19 @@ enum MenuCommand {
 }
 
 extension LiveCompanionController {
-    /// What a menu command or a move is for: the window it works in, or the app in front, which may have no window yet.
-    /// Never another app that happens to have one.
-    func commandTarget(in windows: [ComputahWindowInfo]) -> (window: ComputahWindowInfo?, pid: UInt32?) {
+    /// What a menu command or a move is for: the window it works in, or else its app, which may have closed or minimized
+    /// that window or have none yet. Before any work, the app in front. Never another app that happens to have a window.
+    func commandTarget(in windows: [ComputahWindowInfo], client: ComputahProcessClient) async -> (window: ComputahWindowInfo?, pid: UInt32)? {
         if let window = workWindow(in: windows) { return (window, window.pid) }
+        var app = keyboardTarget?.pid ?? openedApp ?? frontAppPID()
         // The person is typing to Clanker itself: they mean the app behind it.
-        guard let front = frontAppPID(), front != UInt32(ProcessInfo.processInfo.processIdentifier) else {
-            let window = keysFollowFocus ? nil : focusedWindow(in: windows)
-            return (window, window?.pid)
-        }
-        let its = windows.filter { $0.pid == front && actionable($0) && $0.layer == 0 }
-        return (its.first(where: \.focused) ?? its.first, front)
+        if app == UInt32(ProcessInfo.processInfo.processIdentifier) { app = focusedWindow(in: windows)?.pid }
+        guard let app else { return nil }
+        let its = windows.filter { $0.pid == app && actionable($0) && $0.layer == 0 }
+        if let window = its.first(where: \.focused) ?? its.first { return (window, app) }
+        // The driver leaves password managers and the like out of its lists, and nobody else would stop a menu command.
+        guard let apps = try? await client.listApps(), apps.contains(where: { $0.pid == app }) else { return nil }
+        return (nil, app)
     }
 
     func executeMenuCommand(_ proposal: ValidatedActionProposal) async {
@@ -92,23 +95,24 @@ extension LiveCompanionController {
         func refused(_ code: String, _ message: String) -> ComputahActionReceipt { .refused(proposal, since: startNS, code: code, message: message) }
         let path = (proposal.payload.text ?? "").split(separator: ">").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let windows = (try? await client.listWindows()) ?? []
-        let (target, pid) = commandTarget(in: windows)
+        let target = await commandTarget(in: windows, client: client)
         guard isCurrent(epoch) else { return }
         var receipt = ComputahActionReceipt(ok: true, commandID: proposal.commandID, toolCallID: proposal.toolCallID, method: "menu", elapsedMS: 0)
         var baseline: ActionBaseline?
         if preferences.guideOnly {
             receipt = refused("guide_only", "Guide only is on. Explain or point instead.")
-        } else if let pid, !path.isEmpty {
-            if let target { baseline = await actionBaseline(for: target) }
+        } else if let (window, pid) = target, !path.isEmpty {
+            if let window { baseline = await actionBaseline(for: window) }
             guard isCurrent(epoch) else { return }
             let run = runMenu
-            var outcome = await Task.detached { run(path, pid) }.value
+            let mayPress: @Sendable () -> Bool = { [weak self] in DispatchQueue.main.sync { self?.isCurrent(epoch) == true } }
+            var outcome = await Task.detached { run(path, pid, mayPress) }.value
             // Apps grey out commands while another app is in front.
             if case .disabled = outcome, preferences.preferForegroundControl, frontAppPID() != pid, isCurrent(epoch) {
                 bringForward(pid)
                 try? await Task.sleep(for: .milliseconds(400))
                 guard isCurrent(epoch) else { return }
-                outcome = await Task.detached { run(path, pid) }.value
+                outcome = await Task.detached { run(path, pid, mayPress) }.value
             }
             switch outcome {
             case .done: break
@@ -119,8 +123,8 @@ extension LiveCompanionController {
             case .disabled(let name): receipt = refused("menu_disabled", "“\(name.prefix(40))” is greyed out right now. It may need something selected first.")
             case .needsReview(let name): receipt = refused("needs_review", "“\(name.prefix(40))” needs the user's yes, so nothing happened. If they asked for it, use its button or shortcut with the click or key tool and review naming the effect.")
             }
-        } else if pid == nil {
-            receipt = refused("no_app", "No app is in front. Open the one you mean first.")
+        } else if target == nil {
+            receipt = refused("no_app", "There is no app to run that in. Open the one you mean first.")
         } else {
             receipt = refused("invalid_action", "Say menu and the path, like menu File > Export.")
         }

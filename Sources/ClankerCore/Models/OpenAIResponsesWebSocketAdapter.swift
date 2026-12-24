@@ -104,6 +104,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             tool(.click, "Click a point.", xy.merging([
                 "button": ["type": "string", "enum": ["left", "right"]],
                 "count": ["type": "integer", "description": "2 for a double click"],
+                "option": ["type": "string", "description": "On a dropdown or menu button: picks this option instead of clicking"],
                 "focus": ["type": "boolean", "description": "true to bring that window's app to the front, to switch to it"]
             ]) { $1 }, required: ["x", "y"]),
             tool(.drag, "Drag from x, y to to_x, to_y.", xy.merging(["to_x": num, "to_y": num]) { $1 }, required: ["x", "y", "to_x", "to_y"]),

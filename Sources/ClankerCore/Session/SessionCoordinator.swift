@@ -56,13 +56,15 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     // Labels of controls whose click is destructive or external and always requires Action Review.
     private static let guardedKeywords: [String] = [
         "send", "delete", "trash", "erase", "purchase", "buy",
-        "pay", "checkout", "publish", "post", "transfer", "wire",
+        "pay", "checkout", "publish", "post", "transfer", "wire", "discard",
         "gönder", "sil", "öde", "yayınla", "paylaş",
         "enviar", "borrar", "eliminar", "comprar", "pagar", "publicar", "excluir", "apagar",
         "envoyer", "supprimer", "acheter", "payer", "publier",
         "senden", "löschen", "kaufen", "bezahlen", "veröffentlichen",
         "invia", "elimina", "acquista", "paga", "pubblica"
     ]
+    /// Words that are harmless apart.
+    private static let guardedPhrases = ["place order", "place your order", "order now", "confirm order", "complete order", "don't save", "don’t save"]
     // Written without spaces, so any place in the name counts.
     private static let guardedParts = ["发送", "刪除", "删除", "购买", "支付", "发布", "送信", "削除", "購入", "投稿", "보내기", "삭제", "구매", "결제"]
 
@@ -687,10 +689,11 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
             let mods = Set(tokens.dropLast())
             let key = tokens.last ?? ""
             guard mods.contains("cmd") else { continue }
-            if key == "q" && mods == ["cmd"] {
+            // With Option too: ⌥⌘Q quits, ⌥⌘W closes every window. ⌃⌘Q locks the screen, and the driver never sends it.
+            if key == "q" && !mods.contains("ctrl") {
                 return "Quit app (⌘Q)?"
             }
-            if key == "w" && (mods == ["cmd"] || mods == ["cmd", "shift"]) {
+            if key == "w" {
                 return "Close window or tab (⌘W)?"
             }
             if key == "esc" && mods == ["cmd", "opt"] {
@@ -713,7 +716,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     /// or a message that happens to use the word, not the button that does it.
     static func isConsequential(label: String) -> Bool {
         let words = label.lowercased().split { !$0.isLetter }.map(String.init)
-        return words.count <= 5 && words.contains { guardedKeywords.contains($0) } || label.count <= 12 && guardedParts.contains(where: label.contains)
+        return words.count <= 5 && (words.contains { guardedKeywords.contains($0) } || guardedPhrases.contains(where: label.lowercased().contains)) || label.count <= 12 && guardedParts.contains(where: label.contains)
     }
 
     enum ReturnKey { case plain, withCommand }
@@ -729,17 +732,25 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
         return found.contains(.withCommand) ? .withCommand : found.first
     }
 
+    /// Whether a run presses Space, which presses the button that has the focus.
+    static func pressesSpace(in chordRun: String?) -> Bool {
+        (chordRun ?? "").lowercased().split(separator: ",").contains { $0.trimmingCharacters(in: .whitespaces) == "space" }
+    }
+
     private static let messageWords: Set<String> = [
         "message", "messages", "imessage", "reply", "comment", "chat", "tweet", "mesaj", "yanıt", "yanıtla", "yorum", "sohbet",
         "mensaje", "respuesta", "responder", "comentario", "mensagem", "resposta", "comentário", "répondre", "réponse", "commentaire",
         "nachricht", "antwort", "antworten", "kommentar", "messaggio", "risposta", "rispondi", "commento"]
 
-    /// Whether Return in a field with this name sends what is in it: a chat, a reply, a comment. Not a search through
-    /// messages. In the body of a mail it starts a new line, and with ⌘ it sends.
+    /// The parts of a mail. Return in them is harmless; ⌘Return sends it from any of them.
+    private static let mailWords: Set<String> = [
+        "body", "subject", "recipients", "to", "cc", "bcc", "konu", "kime", "asunto", "para", "assunto", "objet", "à", "betreff", "an", "oggetto"]
+
+    /// Whether Return in a field with this name sends what is in it: a chat, a reply, a comment. Not a search through messages.
     static func returnSends(from field: String, by key: ReturnKey = .plain) -> Bool {
         let words = Set(field.lowercased().split { !$0.isLetter }.map(String.init))
-        if words.contains("body") { return key == .withCommand }
-        guard words.isDisjoint(with: ["search", "find", "filter", "subject", "ara", "buscar", "suche", "rechercher", "cerca"]) else { return false }
+        if key == .withCommand, !words.isDisjoint(with: mailWords) { return true }
+        guard words.isDisjoint(with: ["body", "subject", "search", "find", "filter", "ara", "buscar", "suche", "rechercher", "cerca"]) else { return false }
         return !words.isDisjoint(with: messageWords) || ["消息", "留言", "评论", "メッセージ", "コメント", "메시지", "댓글"].contains(where: field.contains)
     }
 

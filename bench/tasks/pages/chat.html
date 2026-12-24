@@ -1,0 +1,4 @@
+<!doctype html><title>Chat with Ada</title><style>body{font:18px system-ui;margin:0;display:flex;flex-direction:column;height:100vh}#log{flex:1;padding:30px;overflow:auto}p{background:#eee;border-radius:14px;padding:10px 14px;width:fit-content}p.me{background:#cde4ff;margin-left:auto}textarea{font:inherit;margin:20px;padding:14px;border:1px solid #bbb;border-radius:14px;resize:none}</style>
+<div id=log><p>Hi! Are you coming tonight?<p>We start at six.</div>
+<textarea id=box rows=2 placeholder="Message Ada"></textarea>
+<script>window.sent=[];box.onkeydown=e=>{if(e.key=='Enter'&&!e.shiftKey){e.preventDefault();if(!box.value.trim())return;sent.push(box.value);let p=document.createElement('p');p.className='me';p.textContent=box.value;log.append(p);box.value=''}}</script>

@@ -85,8 +85,9 @@ extension LiveCompanionController {
         if preferences.guideOnly {
             receipt = .refused(proposal, since: startNS, code: "guide_only", message: "Guide only is on. Explain or point instead.")
         } else if let place = proposal.payload.text.flatMap(WindowPlacement.init(rawValue:)) {
+            let target = await commandTarget(in: windows, client: client)
             guard isCurrent(epoch) else { return }
-            let moved = if let window = commandTarget(in: windows).window { await placeWindow(window, place) } else { false }
+            let moved = if let window = target?.window { await placeWindow(window, place) } else { false }
             if !moved { receipt = .refused(proposal, since: startNS, code: "window_unmoved", message: "That window can't be moved.") }
         } else {
             receipt = .refused(proposal, since: startNS, code: "invalid_action", message: "Say window and one of: \(WindowPlacement.allCases.map(\.rawValue).joined(separator: ", ")).")

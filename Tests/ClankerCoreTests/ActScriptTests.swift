@@ -56,8 +56,8 @@ final class ActScriptTests: XCTestCase {
     }
 
     func testNamesThatSendBuyOrDelete() {
-        for name in ["Send", "Send now", "Delete…", "Move to Trash", "Buy", "Post", "Publish site"] { XCTAssertTrue(LiveSessionCoordinator.isConsequential(label: name), name) }
-        for name in ["", "Save", "Reply", "Sender", "Posters ready", "Paypal", "How to send a parcel abroad in five steps"] {
+        for name in ["Send", "Send now", "Delete…", "Move to Trash", "Buy", "Post", "Publish site", "Place your order", "Discard", "Don’t Save"] { XCTAssertTrue(LiveSessionCoordinator.isConsequential(label: name), name) }
+        for name in ["", "Save", "Reply", "Sender", "Posters ready", "Paypal", "Order by date", "How to send a parcel abroad in five steps"] {
             XCTAssertFalse(LiveSessionCoordinator.isConsequential(label: name), name)
         }
     }

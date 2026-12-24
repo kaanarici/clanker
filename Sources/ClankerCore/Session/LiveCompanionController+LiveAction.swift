@@ -96,6 +96,9 @@ extension LiveCompanionController {
         }
         let aim = aims.removeValue(forKey: action.proposal.toolCallID)
         guard action.usesPointer else { return }
+        if coveredFrameID == action.source.frameID {
+            throw refusal("screen_moved_on", "An app was opened after this was planned, so nothing was sent. Aim again from the new screenshot.")
+        }
         if let spot = action.proposal.payload.points.first, await movedAway(from: spot, in: action.source, aim: aim, at: action.points.first) {
             throw refusal("screen_moved_on", "An earlier action in this reply changed what is at this point, so nothing was sent. Aim again from the new screenshot.")
         }
@@ -195,8 +198,18 @@ extension LiveCompanionController {
         try check(action)
 
         let nudged = try await aimAtControl(action, in: target, offSpace: offSpace)
-        let payload = try await fitted(action, to: target, points: nudged.map { [$0] } ?? action.points)
         noteFirstInput(from: action.source)
+        // "tab,return" presses whatever Tab leads to. Go there first, then see what it is.
+        let steps = action.reviewed ? nil : Self.splitAfterTab(action.proposal.payload.hotkeyChord)
+        if let steps {
+            var first = action.proposal.payload
+            first.hotkeyChord = steps.first
+            let (receipt, _) = try await send(action, Delivery(target: target, observation: observation, payload: first, offSpace: offSpace, point: nil))
+            try check(action)
+            guard receipt.ok else { return receipt }
+            try? await Task.sleep(for: .milliseconds(80))
+        }
+        let payload = try await fitted(action, to: target, points: nudged.map { [$0] } ?? action.points, keys: steps?.rest)
         if !action.reviewed && !offSpace { action.baseline = await actionBaseline(for: target, checkWebPage: checksWebPage) }
         try check(action)
 
@@ -245,11 +258,22 @@ extension LiveCompanionController {
     }
 
     /// The payload as this window needs it.
-    private func fitted(_ action: LiveAction, to target: ComputahWindowInfo, points: [CGPoint]) async throws -> CommandPayload {
-        var payload = try await fittedToField(action.proposal.payload.mapped(to: points), of: action.proposal, in: target, at: action.anchor)
+    private func fitted(_ action: LiveAction, to target: ComputahWindowInfo, points: [CGPoint], keys: String?) async throws -> CommandPayload {
+        var payload = action.proposal.payload.mapped(to: points)
+        if let keys { payload.hotkeyChord = keys }
+        payload = try await fittedToField(payload, of: action.proposal, in: target, at: action.anchor)
         try check(action)
         payload.onFullScreenBar = action.isClick && pageWindow(under: target, in: action.windows) != nil
         return payload
+    }
+
+    /// A run up to its last Tab, and the Return or Space after it. Nil when no key follows Tab that could press something.
+    nonisolated static func splitAfterTab(_ chordRun: String?) -> (first: String, rest: String)? {
+        let run = ComputahProcessClient.keyRun(chordRun)
+        guard run.count > 1, let tab = run.lastIndex(where: { ["tab", "shift+tab"].contains(normalizedChord($0)) }), tab + 1 < run.count else { return nil }
+        let rest = run[(tab + 1)...].joined(separator: ",")
+        guard LiveSessionCoordinator.returnKey(in: rest) != nil || LiveSessionCoordinator.pressesSpace(in: rest) else { return nil }
+        return (run[...tab].joined(separator: ","), rest)
     }
 
     /// Typing and keys as the field they go to needs them, and a last look at whether a Return would send something
@@ -262,17 +286,23 @@ extension LiveCompanionController {
         payload.replacesField = field?.isFilledOneLineField == true
         let hasLineBreaks = isText && payload.text?.contains(where: \.isNewline) == true
         let returnKey = isText ? payload.submitAfterTyping ? .plain : nil : LiveSessionCoordinator.returnKey(in: payload.hotkeyChord)
+        let pid = target.pid
+        if !isText, !reviewed, let buttonsForKeys, returnKey != nil || LiveSessionCoordinator.pressesSpace(in: payload.hotkeyChord) {
+            if Self.splitAfterTab(payload.hotkeyChord) != nil {
+                throw refusal("tab_first", "Press tab on its own first, then look at what return or space would press.")
+            }
+            let buttons = await Task.detached { buttonsForKeys(pid) }.value
+            if let name = buttons.focused?.needsYes() ?? (returnKey == nil ? nil : buttons.byDefault?.needsYes()) { throw Self.keyNeedsReview(name) }
+        }
         guard returnKey != nil && !reviewed || hasLineBreaks else { return payload }
         if anchor == nil || !isText, let focusedField {
-            let pid = target.pid
             field = await Task.detached { focusedField(pid) }.value
         }
         guard let field, LiveSessionCoordinator.returnSends(from: field.name, by: returnKey ?? .plain) else { return payload }
         payload.softLineBreaks = hasLineBreaks
         // An empty box has nothing to send.
         if returnKey != nil, !reviewed, isText || !field.value.isEmpty {
-            throw refusal("needs_review", "Return in “\(field.name.prefix(40))” may send it, "
-                + "so \(isText ? "nothing was typed" : "it was not pressed"). If the user asked to send, call the key tool with return and review naming the message and who gets it.")
+            throw Self.returnNeedsReview(field.name, typed: isText)
         }
         return payload
     }
@@ -339,13 +369,17 @@ extension LiveCompanionController {
 
     // MARK: - After it
 
-    /// A shortcut or a named key is worth knowing; keys that spell something are only counted.
+    nonisolated private static let namedKeys: Set<String> = [
+        "return", "enter", "escape", "esc", "tab", "space", "delete", "backspace", "forward_delete", "left", "right", "up", "down",
+        "home", "end", "pageup", "pagedown", "page_up", "page_down"]
+
+    /// A shortcut or a named key is worth knowing; anything that could be words is only counted.
     nonisolated static func keysForLog(_ chordRun: String?) -> String {
         guard let chordRun else { return "" }
         let run = ComputahProcessClient.keyRun(chordRun)
         guard run.count == 1, let keys = normalizedChord(run[0]) else { return " \(run.count) keys" }
-        let named = (keys.split(separator: "+").last?.count ?? 0) > 1
-        return named || keys.hasPrefix("cmd+") || keys.hasPrefix("ctrl+") ? " \(keys)" : " 1 key"
+        let key = keys.split(separator: "+").last.map(String.init) ?? ""
+        return namedKeys.contains(key) || key.count == 1 && (keys.hasPrefix("cmd+") || keys.hasPrefix("ctrl+")) ? " \(keys)" : " 1 key"
     }
 
     /// Codes, counts and times: never what was typed, clicked or read.

@@ -852,9 +852,10 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                 return mapReceipt(last!, proposal: proposal, startNS: startNS, coordinator: coordinator)
             }
             let driverReceipt = try await dispatchWithForegroundFallback(proposal, startEpoch: startEpoch, coordinator: coordinator)
-            let done = mapReceipt(driverReceipt, proposal: proposal, startNS: startNS, coordinator: coordinator)
+            let submits = proposal.kind == .text && proposal.payload.submitAfterTyping
+            let done = mapReceipt(driverReceipt, proposal: proposal, startNS: startNS, coordinator: coordinator, withheldReturn: submits)
             // type with submit: return goes to the same window once the text is in, and never after half of it.
-            if proposal.kind == .text, proposal.payload.submitAfterTyping, done.ok, !done.readBackDiffers {
+            if submits, done.ok, !done.readBackDiffers {
                 guard !Task.isCancelled, coordinator.stateEpoch == startEpoch else { return refused("cancelled", "Cancelled before return.") }
                 let submit = ValidatedActionProposal(
                     commandID: "\(proposal.commandID)-submit", toolCallID: "\(proposal.toolCallID)-submit", kind: .hotkey,
@@ -956,7 +957,8 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         _ driverReceipt: ComputahDriverActionReceipt,
         proposal: ValidatedActionProposal,
         startNS: UInt64,
-        coordinator: LiveSessionCoordinator
+        coordinator: LiveSessionCoordinator,
+        withheldReturn: Bool = false
     ) -> ComputahActionReceipt {
         let elapsed = LiveClock.elapsedMilliseconds(since: startNS)
         // Only a refusal is a failure. Delivered input whose read-back was uncertain (web fields update
@@ -968,7 +970,9 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                 proposal.commandID, kind: proposal.kind, executionMS: elapsed, sourceObservation: proposal.sourceObservation
             )
         }
-        let messageParts = [driverReceipt.effect.detailMessage, driverReceipt.summary].compactMap { $0 }.filter { !$0.isEmpty }
+        let unsure = switch driverReceipt.effect { case .partial, .suspectedNoop: true; default: false }
+        let messageParts = [driverReceipt.effect.detailMessage, driverReceipt.summary, withheldReturn && unsure ? "return was not pressed" : nil]
+            .compactMap { $0 }.filter { !$0.isEmpty }
         return ComputahActionReceipt(
             ok: ok,
             commandID: proposal.commandID,
