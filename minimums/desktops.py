@@ -12,17 +12,18 @@ ROUNDS, FILE = int(sys.argv[2]) if len(sys.argv) > 2 else 4, TMP / "left.txt"
 (TMP / "Library/Application Support/ComputahLive").mkdir(parents=True)
 shutil.copy(HERE / "preferences.json", TMP / "Library/Application Support/ComputahLive")
 APP, spots = helper("LeftBehind"), []
+BUTTON, FIELD, TICK, COLOUR, LIST = range(5)
 
 
-def press(): return "click", {"x": spots[0], "y": spots[1]}
-def write(): return "type", {"x": spots[2], "y": spots[3], "text": "from afar"}
+def use(control, tool="click", **how): return lambda: (tool, {"x": spots[2 * control], "y": spots[2 * control + 1], **how})
 def arrive():
     """Opening Clanker showed the first desktop, so back to the window's own."""
     osa('tell application "System Events" to set frontmost of process "LeftBehind" to true'); time.sleep(2.5); return "wait", {"seconds": 1}
 def leave(): subprocess.run(["open", "-a", "Finder", "/"]); time.sleep(2.5); return "wait", {"seconds": 1}
 
 
-model = Script({"press count twice": [arrive, press, leave, press, write]})
+model = Script({"press count twice": [arrive, use(BUTTON), leave, use(BUTTON), use(FIELD, "type", text="from afar"), use(TICK),
+                                    use(COLOUR, option="Green"), use(LIST, "scroll", direction="down")]})
 
 
 def one_round(r):
@@ -34,13 +35,13 @@ def one_round(r):
         begun = len(model.log); keys("Press count twice"); time.sleep(.3); key(36)
         until(30, lambda: model.seen(begun, "end")); time.sleep(1); got = FILE.read_text()
         if not got.startswith(("1", "2")): shot(f"desktops {r} never began"); return None, f"the first press never landed: {got!r} " + told(begun)
-        ok = got == "2 from afar"
+        ok = got == "2|from afar|true|Green|true"
         if not ok: shot(f"desktops {r}")
         return ok, f"{got!r} " + ("" if ok else told(begun))
     finally: quit_app(); left.kill(); time.sleep(1.5)
 
 
-def told(begun): return " > ".join(w[:260] for _, w in model.log[begun:] if w.startswith("answer"))
+def told(begun): return " > ".join(w[:200] for _, w in model.log[begun:] if w.startswith("answer"))
 
 
 try:
