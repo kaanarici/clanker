@@ -9,7 +9,7 @@
 Tests are dealt out over several processes. The run fails unless every listed test reported a result.
 Full output goes to .build/check/; only what failed is printed.
 """
-import argparse, collections, json, os, re, subprocess, sys, threading, time
+import argparse, collections, hashlib, json, os, re, subprocess, sys, threading, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -94,13 +94,21 @@ def tests(only, rounds, trace):
 
 
 def driver_binary():
-    """The app's tests talk to the real driver too, so it is built beside them."""
-    if not run("driver-build", ["cargo", "build", "--manifest-path", "driver/Cargo.toml", "-p", "computah"]):
-        return False
+    """The app's tests talk to the real driver too, so it is built beside them, unless this very one was built last."""
     about = subprocess.run(["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", "driver/Cargo.toml"],
                            cwd=ROOT, capture_output=True, text=True).stdout
-    os.environ["COMPUTAH_BINARY"] = str(Path(json.loads(about)["target_directory"]) / "debug/computah")
-    return True
+    binary, stamp = Path(json.loads(about)["target_directory"]) / "debug/computah", LOGS / "driver.stamp"
+    os.environ["COMPUTAH_BINARY"] = str(binary)
+    source = hashlib.sha256()
+    for f in sorted(p for p in (ROOT / "driver").rglob("*") if p.is_file() and "target" not in p.relative_to(ROOT).parts):
+        source.update(str(f).encode() + f.read_bytes())
+    # Other checkouts may build into the same place, so the binary has to be the one built here.
+    now = lambda: f"{source.hexdigest()} {binary.stat().st_mtime_ns}" if binary.exists() else ""
+    if stamp.exists() and stamp.read_text() == now():
+        return True
+    good = run("driver-build", ["cargo", "build", "--manifest-path", "driver/Cargo.toml", "-p", "computah"])
+    if good: stamp.write_text(now())
+    return good
 
 
 def app(args):

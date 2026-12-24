@@ -1,0 +1,9 @@
+region,month,units
+North,Jan,120
+South,Jan,95
+North,Feb,143
+South,Feb,88
+East,Jan,210
+East,Feb,187
+West,Jan,64
+West,Feb,71

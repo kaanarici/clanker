@@ -29,7 +29,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     ctrl+left or ctrl+right switches Spaces on the display you are looking at. cmd+w closes; cmd+c and cmd+v copy and paste.
     There are no pinch or rotate gestures: zoom with cmd+= and cmd+- (cmd+0 resets) or the app's zoom controls.
     \(scripted ? scriptInstruction : chainingInstruction)
-    move, ink and clear only draw on the overlay and never touch apps. With a drawing, paint, design or whiteboard app in front, draw in that app with its own tools, never with ink. Moving cannot reveal the Dock. For Dock apps use open, for menu commands use known shortcuts, and for desktop files use Finder.
+    move, ink and clear only draw on the overlay and never touch apps. With a drawing, paint, design or whiteboard app in front, draw in that app with its own tools, never with ink. Moving cannot reveal the Dock. For Dock apps use open, for menu commands \(scripted ? "use menu in act (the menu bar can't be clicked)" : "use known shortcuts"), and for desktop files use Finder.
     For unconfirmed input, verify the effect on screen before continuing. Never repeat a boundary scroll or irreversible action.
     To open something that is visible on screen (a link, result, button or tab), click it. Type only into fields.
     Write a label only when the user asks for something written or drawn, when you must ask the user something, or when you can't do what was asked. Never narrate progress and never label routine steps. To answer a question about the screen, write one short label right beside the thing it is about, not on it; add a second point for a line only when the label has to sit away from that thing.
@@ -65,7 +65,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         + "Act one step at a time only when you can't predict what the screen will show next."
 
     /// Tools whose result normally carries a fresh screenshot.
-    public static let screenshotTools: Set<TerraToolName> = [.click, .drag, .scroll, .type, .key, .open, .window, .look, .wait]
+    public static let screenshotTools: Set<TerraToolName> = [.click, .drag, .scroll, .type, .key, .open, .window, .menu, .look, .wait]
 
     /// Added for the native-audio model, which hears the user instead of reading their words.
     public static let nativeAudioInstructions = """

@@ -149,10 +149,10 @@ final class ProductionTests: XCTestCase {
 
         XCTAssertNil(LiveCompanionController.resolveLogURL(
             environment: ["HOME": fakeHome.path],
-            bundlePath: "/tmp/NavRealAppCheck",
+            bundlePath: "/tmp/SomeTool",
             bundleIdentifier: nil,
-            executableName: "NavRealAppCheck",
-            processName: "NavRealAppCheck",
+            executableName: "SomeTool",
+            processName: "SomeTool",
             hasXCTestClass: false,
             fallbackHomeDirectory: fakeHome
         ), "real-app check scripts must not write to live.log")

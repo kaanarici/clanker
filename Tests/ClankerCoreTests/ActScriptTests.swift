@@ -28,6 +28,7 @@ final class ActScriptTests: XCTestCase {
             ("drag 1 2 3 4 5 6", "drag to_x=5.0 to_y=6.0 via=[[3.0, 4.0]] x=1.0 y=2.0"),
             ("hover 3 4", "move hover=true x=3.0 y=4.0"),
             ("open Final Cut Pro", "open app=Final Cut Pro"),
+            ("menu Insert > Chart > 2D Bar", "menu path=Insert > Chart > 2D Bar"),
             ("window Left", "window place=left"),
             ("wait 2", "wait seconds=2.0"),
         ] { XCTAssertEqual(read(line), expected, line) }

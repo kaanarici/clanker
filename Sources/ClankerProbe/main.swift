@@ -40,14 +40,6 @@ if args.contains("--hear") {
     }
 }
 
-if args.contains("--load-wait") {
-    MainActor.assumeIsolated {
-        NSApplication.shared.setActivationPolicy(.prohibited)
-        Task { @MainActor in exit(await LoadWaitProbe.run(args: args)) }
-        NSApplication.shared.run()
-    }
-}
-
 if args.contains("--voice-probe") {
     MainActor.assumeIsolated {
         NSApplication.shared.setActivationPolicy(.prohibited)
@@ -129,7 +121,6 @@ clanker-probe: developer checks for Clanker (not part of the app)
   --live --probe <image> <instruction>                    One live model turn against a still image
   --live --probe-window frontmost <instruction> [--log-file <path>] [--max-steps <n>]
                                                           One live task on the composer's display through the driver
-  --load-wait [--case safari|textedit] [--runs <n>] [--url <base>] [--max-stale <n>] [--shots <dir>]  Stale post-action screenshots on real apps (bench/loadwait)
   --step-probe [--before] [--task <text>] [--detail high|auto|low] [--side <px>] [--effort <e>] [--cap <usd>]
                                                           Live multi-step task: real controller, scripted driver, mock browser
   --voice-probe [--runs <n>] [--modes before,after,native] Live voice latency on synthetic speech and a mock screen

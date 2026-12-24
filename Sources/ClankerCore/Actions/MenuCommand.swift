@@ -1,0 +1,106 @@
+import AppKit
+import ApplicationServices
+
+/// `menu Insert > Chart > 2D Bar`: an app's menu command by name. Menus open over everything and vanish at a glance
+/// elsewhere, so nothing is opened: the app is asked to do what the item does.
+enum MenuCommand {
+    enum Outcome: Equatable {
+        case done
+        /// `after` has no such item; these are there.
+        case missing(String, after: [String], found: [String])
+        case disabled(String)
+        /// Quits, closes, sends or deletes: the person decides.
+        case needsReview(String)
+    }
+
+    /// Names as people say them: any case, without the dots that promise a dialog.
+    static func same(_ a: String, _ b: String) -> Bool {
+        func plain(_ s: String) -> String { s.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .…")) }
+        return plain(a) == plain(b)
+    }
+
+    static func asksFirst(_ name: String) -> Bool {
+        let first = name.lowercased().split { !$0.isLetter }.first.map(String.init) ?? ""
+        return LiveSessionCoordinator.isConsequential(label: name) || ["quit", "close", "empty", "erase", "log", "revert", "reset"].contains(first)
+    }
+
+    /// Follows `path` down from the menu bar. `items` lists a menu's named items; `press` does what one does.
+    static func follow<Item>(_ path: [String], from bar: Item, items: (Item) -> [(name: String, enabled: Bool, item: Item)], press: (Item) -> Bool) -> Outcome {
+        var at = bar
+        for (depth, name) in path.enumerated() {
+            let here = items(at)
+            guard let next = here.first(where: { same($0.name, name) }) else {
+                return .missing(name, after: Array(path[..<depth]), found: here.map(\.name))
+            }
+            guard depth == path.count - 1 else { at = next.item; continue }
+            let inside = items(next.item)
+            guard inside.isEmpty else { return .missing("", after: path, found: inside.map(\.name)) }
+            if asksFirst(next.name) { return .needsReview(next.name) }
+            guard next.enabled, press(next.item) else { return .disabled(next.name) }
+        }
+        return .done
+    }
+
+    /// Runs it in the app itself. The Apple menu, with its Sleep, Restart and Log Out, isn't on offer.
+    static func run(_ path: [String], pid: UInt32) -> Outcome {
+        let app = AXUIElementCreateApplication(pid_t(pid))
+        AXUIElementSetMessagingTimeout(app, 1)
+        guard let bar = app.element(kAXMenuBarAttribute) else { return .missing(path.first ?? "", after: [], found: []) }
+        return follow(path, from: bar, items: { parent in
+            let menu = parent.role == kAXMenuBarRole ? parent : parent.elements(kAXChildrenAttribute).first { $0.role == kAXMenuRole }
+            return (menu?.elements(kAXChildrenAttribute) ?? []).compactMap { item in
+                let name = item.text(kAXTitleAttribute)
+                return name.isEmpty || name == "Apple" && parent.role == kAXMenuBarRole ? nil : (name, item.isTrue(kAXEnabledAttribute), item)
+            }
+        }, press: { AXUIElementPerformAction($0, kAXPressAction as CFString) == .success })
+    }
+}
+
+extension LiveCompanionController {
+    func executeMenuCommand(_ proposal: ValidatedActionProposal) async {
+        guard let client = computahClient else { return }
+        let epoch = coordinator.stateEpoch, startNS = LiveClock.monotonicNanoseconds()
+        func refused(_ code: String, _ message: String) -> ComputahActionReceipt { .refused(proposal, since: startNS, code: code, message: message) }
+        let path = (proposal.payload.text ?? "").split(separator: ">").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let windows = (try? await client.listWindows()) ?? []
+        let target = workWindow(in: windows) ?? focusedWindow(in: windows)
+        // An app just opened may have no window yet, and its menus are what it needs.
+        let pid = target?.pid ?? frontAppPID()
+        guard isCurrent(epoch) else { return }
+        var receipt = ComputahActionReceipt(ok: true, commandID: proposal.commandID, toolCallID: proposal.toolCallID, method: "menu", elapsedMS: 0)
+        var baseline: ActionBaseline?
+        if preferences.guideOnly {
+            receipt = refused("guide_only", "Guide only is on. Explain or point instead.")
+        } else if let pid, !path.isEmpty {
+            if let target { baseline = await actionBaseline(for: target) }
+            let run = runMenu
+            var outcome = await Task.detached { run(path, pid) }.value
+            // Apps grey out commands while another app is in front.
+            if case .disabled = outcome, preferences.preferForegroundControl, frontAppPID() != pid, isCurrent(epoch) {
+                bringForward(pid)
+                try? await Task.sleep(for: .milliseconds(400))
+                outcome = await Task.detached { run(path, pid) }.value
+            }
+            switch outcome {
+            case .done: break
+            case .missing(let name, let after, let found):
+                let place = after.isEmpty ? "The menu bar" : after.joined(separator: " > ")
+                receipt = refused("no_such_menu", (name.isEmpty ? "\(place) opens a menu. " : "\(place) has no “\(name.prefix(40))”. ")
+                    + "It has: \(found.prefix(45).joined(separator: ", ")).")
+            case .disabled(let name): receipt = refused("menu_disabled", "“\(name.prefix(40))” is greyed out right now. It may need something selected first.")
+            case .needsReview(let name): receipt = refused("needs_review", "“\(name.prefix(40))” needs the user's yes, so nothing happened. If they asked for it, use its button or shortcut with the click or key tool and review naming the effect.")
+            }
+        } else {
+            receipt = refused("invalid_action", "Say menu and the path, like menu File > Export.")
+        }
+        guard isCurrent(epoch) else { return }
+        Self.log("menu ok=\(receipt.ok) \(receipt.refusalCode ?? "")")
+        let doneNS = LiveClock.monotonicNanoseconds()
+        if receipt.ok {
+            // Dialogs and other apps' windows can follow a command; keys go wherever it leads.
+            windowSnapshots.removeAll()
+            if let baseline { await awaitActionOutcome(baseline, doneNS: doneNS, epoch: epoch, click: true) } else { try? await Task.sleep(for: .milliseconds(400)) }
+        }
+        await replyWithScreen(receipt, callID: proposal.toolCallID, epoch: epoch, doneNS: doneNS, endsReply: receipt.ok)
+    }
+}

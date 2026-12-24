@@ -89,6 +89,7 @@ extension LiveCompanionController {
         switch code ?? "" {
         case "foreground_disabled": return "Turn on Take focus for actions to use this shortcut."
         case "covered_target": return "That window is covered by another window."
+        case "no_such_menu", "menu_disabled": return "That menu command isn't available right now."
         case "dropdown": return "It picks from that list by name instead."
         case "system_prompt": return "macOS is asking you something. That answer is yours."
         case "no_window_at_point": return "There's no app window at that spot."
@@ -473,7 +474,7 @@ extension LiveCompanionController {
                                 LiveClock.elapsedMilliseconds(since: startNS), receipt.ok ? "true" : "false",
                                 receipt.refusalCode ?? "", proposal.payload.text?.count ?? 0))
             } else if usesPointer {
-                receipt = refused("no_window_at_point", "No app window owns this point. Use open for a Dock app, a verified keyboard shortcut for a menu command, or open Finder for desktop files. Moving the overlay cannot reveal the Dock.")
+                receipt = refused("no_window_at_point", "No app window owns this point. Use open for a Dock app, the menu line of act for a menu command, or open Finder for desktop files. Moving the overlay cannot reveal the Dock.")
             } else {
                 receipt = refused("no_focused_window", "Click the field or window you want to type into first.")
             }

@@ -574,6 +574,8 @@ public final class LiveCompanionController: ObservableObject {
     var screenLayout = ScreenLayout.now
     /// The dropdown the model was last told to pick from by name; a second click on it opens it.
     var dropdownHint: String?
+    var runMenu: @Sendable ([String], UInt32) -> MenuCommand.Outcome = { MenuCommand.run($0, pid: $1) }
+    var bringForward: (UInt32) -> Void = { NSRunningApplication(processIdentifier: pid_t($0))?.activate() }
     var placeWindow: @MainActor (ComputahWindowInfo, WindowPlacement) async -> Bool = { await $1.apply(to: $0) }
     /// Where macOS is asking the person for a permission or a password right now.
     public var systemPrompts: (() -> [CGRect])?

@@ -64,6 +64,7 @@ FAULTS = [
     ("a dead microphone goes unnoticed", CORE + "Voice/AudioVoicePipeline.swift", "        watch(mic, deaths: 0)\n        if playCue", "        if playCue", "EverySentenceCountsTests/testAMicrophone"),
     ("a row that took its place is clicked", CORE + "Session/LiveCompanionController+Actions.swift", "return !now.isSame(as: before.control)", "return false", "LiveBehaviorTests/testAHighlight"),
     ("a number box keeps its old digit", CORE + "Actions/ControlUnderPoint.swift", ", \"AXIncrementor\"]\n", "]\n", "LiveBehaviorTests/testFillingAField"),
+    ("a menu closes or deletes unasked", CORE + "Actions/MenuCommand.swift", "if asksFirst(next.name) { return .needsReview(next.name) }", "", "LiveBehaviorTests/testAMenuPath"),
     ("Return sends unasked", CORE + "Session/LiveCompanionController+Actions.swift", "if let field, sends, pressesReturn", "if false, let field, sends, pressesReturn", "LiveBehaviorTests/testReturnThatWouldSend"),
     ("a failed ending looks like success", CORE + "Session/LiveCompanionController+Turns.swift", "        if let lastProblem { showBriefly(", "        if false, let lastProblem { showBriefly(", "LiveBehaviorTests/testATaskThatEnds"),
     ("dead spot under a see-through window", CORE + "Session/LiveCompanionController+Observation.swift", "[document.pid, UInt32(ProcessInfo.processInfo.processIdentifier)].contains(systemFocusedPID?())", "document.pid == systemFocusedPID?()", "FloatingInputTests"),

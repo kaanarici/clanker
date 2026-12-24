@@ -1,5 +1,0 @@
-run,row,build,round,trial,fault,ok,act_ms,effect_ms,observe_ms,mode,receipt_effect,receipt_code,reason,detail,foreign_windows,invalid
-20261217T054941,switch/space,after,0,1,1,0,88.6,,70.0,foreground,,,front pid 11228 / window 44148 not on screen in 3 s (want safari),to safari,,0
-20261217T054941,switch/space,after,0,2,1,0,36.9,,34.2,foreground,,,front pid 86272 / window 42317 not on screen in 3 s (want textedit),to textedit,,0
-20261217T054941,switch/space,after,0,3,1,0,45.0,,40.6,foreground,,,front pid 11228 / window 44148 not on screen in 3 s (want safari),to safari,Safari:Open;Safari:Untitled;Finder:MacBook Pro (26),0
-20261217T054941,switch/space,after,0,4,1,0,33.5,,30.6,foreground,,,front pid 86272 / window 42317 not on screen in 3 s (want textedit),to textedit,,0

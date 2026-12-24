@@ -296,6 +296,8 @@ struct ToolCallStream {
             p.text = str("app")
         case .window:
             p.text = str("place")
+        case .menu:
+            p.text = str("path")
         case .clear:
             p.clearIDs = (args["ids"] as? [String]).map { $0.map { $0.trimmingCharacters(in: .whitespaces) } }
             p.clearAll = args["all"] as? Bool ?? false

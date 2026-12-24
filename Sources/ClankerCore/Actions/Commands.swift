@@ -11,7 +11,7 @@ public enum CommandKind: String, Codable, Sendable, CaseIterable {
     // Pointer and keyboard actions through computah
     case move, hover, click, doubleClick, rightClick, drag, scroll, text, hotkey
     // Session control
-    case look, wait, task, confirm, cancelConfirmation, openApp, placeWindow
+    case look, wait, task, confirm, cancelConfirmation, openApp, placeWindow, menuCommand
 
     public var isAnnotationOnly: Bool {
         switch self {

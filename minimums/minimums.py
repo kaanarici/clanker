@@ -13,6 +13,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / ".build/minimums"
+# How this code did with the real model, noted by bench/tasks on a Mac with a key: GitHub has none, and gets none.
+REAL, THINKS = ROOT / "minimums/real-model.json", ["Sources/ClankerCore", "driver/crates"]
+REAL_LIMITS = {"everyday": ("Everyday requests on real apps", 0.9), "web": ("The 130 public web tasks", 0.82)}
 # name, what a person can count on, limit, results needed, the checks that measure it.
 # A share is the part of all tries that went right; "ms", "%" and "MB" are medians that may not be higher.
 MINIMUMS = [
@@ -87,6 +90,20 @@ def report(text):
         with open(summary, "a") as o: o.write(text + "\n\n")
 
 
+def code(): return " ".join(h[:12] for h in git("rev-parse", *(f"HEAD:{part}" for part in THINKS)))
+
+
+def real_rows():
+    """The same code must have done the real tasks, with the real model, well enough."""
+    noted = json.loads(REAL.read_text()) if REAL.exists() else {}
+    current = noted.get("code") == code()
+    for suite, (promise, limit) in REAL_LIMITS.items():
+        got = noted.get(suite) if current else None
+        ok = bool(got) and got["right"] >= limit * got["of"]
+        measured = f"{got['right']} of {got['of']} on {got['day']}" if got else "not run on this code"
+        yield ok, f"| {promise}, real model | {limit:.0%} | {measured} | {'met' if ok else '**MISSED**'} |"
+
+
 def judge(only=None):
     got = collections.defaultdict(list)
     for f in RESULTS.rglob("*.json"):
@@ -104,6 +121,8 @@ def judge(only=None):
         if len(values) < needed: ok, measured = False, f"{measured}, needs {needed}"
         good &= ok
         rows.append(f"| {promise} | {limit_text} | {measured} | {'met' if ok else '**MISSED**'} |")
+    if not only:
+        for ok, row in real_rows(): good &= ok; rows.append(row)
     report("\n".join(rows)); report("Every minimum is met." if good else "**Not good enough to release.**")
     return good
 
@@ -111,6 +130,7 @@ def judge(only=None):
 if __name__ == "__main__":
     what, rest = (sys.argv[1:2] or [""])[0], sys.argv[2:]
     if what == "list":
+        for promise, limit in REAL_LIMITS.values(): print(f"{promise + ', real model':52} {limit:.0%}, run with bench/tasks on the code being released")
         for _, promise, limit, unit, least, _ in MINIMUMS: print(f"{promise:52} {f'{limit:.0%} of at least {least} tries' if unit == 'share' else f'at most {limit} {unit}'}")
     elif what == "plan": plan(rest[0] if rest else last_release())
     elif what == "judge": sys.exit(not judge(*rest[:1]))

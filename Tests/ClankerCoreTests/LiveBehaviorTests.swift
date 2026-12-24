@@ -1523,6 +1523,39 @@ final class LiveBehaviorTests: XCTestCase {
         }
     }
 
+    private final class MenuItem {
+        let name: String, enabled: Bool, inside: [MenuItem]
+        init(_ name: String, _ inside: [MenuItem] = [], enabled: Bool = true) { (self.name, self.inside, self.enabled) = (name, inside, enabled) }
+    }
+
+    func testAMenuPathIsFollowedByNameAndNothingFinalHappensUnasked() {
+        let bar = MenuItem("bar", [MenuItem("File", [MenuItem("Export To", [MenuItem("PDF…")]), MenuItem("Close"), MenuItem("Print…", enabled: false), MenuItem("Move to Trash")])])
+        func run(_ path: String...) -> (MenuCommand.Outcome, [String]) {
+            var pressed: [String] = []
+            let outcome = MenuCommand.follow(path, from: bar, items: { $0.inside.map { ($0.name, $0.enabled, $0) } }, press: { pressed.append($0.name); return true })
+            return (outcome, pressed)
+        }
+        XCTAssertTrue(run("file", "export to", "pdf") == (.done, ["PDF…"]))
+        XCTAssertTrue(run("File", "Export To") == (.missing("", after: ["File", "Export To"], found: ["PDF…"]), []), "halfway tells what is there")
+        XCTAssertTrue(run("File", "Import") == (.missing("Import", after: ["File"], found: ["Export To", "Close", "Print…", "Move to Trash"]), []))
+        XCTAssertTrue(run("File", "Print") == (.disabled("Print…"), []))
+        for name in ["Close", "Move to Trash"] { XCTAssertTrue(run("File", name) == (.needsReview(name), []), name) }
+    }
+
+    @MainActor
+    func testAGreyedOutMenuCommandIsTriedAgainWithItsAppInFront() async throws {
+        let (ctrl, adapter, ws, _) = try await scripted(screen: TestBox(Self.screen([])))
+        let forward = TestBox<[UInt32]>([])
+        ctrl.bringForward = { pid in forward.mutate { $0.append(pid) } }
+        ctrl.runMenu = { path, _ in path == ["Edit", "Undo"] && !forward.get().isEmpty ? .done : .disabled("Undo") }
+        adapter.playReply("r1", [("s1", "act", ["script": "click 360 225\nmenu Edit > Undo"])])
+        let answered = await waitUntil(4) { self.outputItem(ws, "s1") != nil }
+        XCTAssertTrue(answered)
+        XCTAssertEqual(forward.get().count, 1)
+        XCTAssertFalse(outputItem(ws, "s1")?.text.contains("greyed") == true)
+        await ctrl.stopLiveSession()
+    }
+
     /// "4" typed into a number box that says 1 must not make it 14.
     @MainActor
     func testFillingAFieldThatHoldsSomethingReplacesIt() async throws {
