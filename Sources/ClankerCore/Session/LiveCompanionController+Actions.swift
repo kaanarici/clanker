@@ -155,8 +155,9 @@ extension LiveCompanionController {
             // The app can't be asked what is under a point over there; the window's own snapshot names it.
             if proposal.approvedByReview == nil, let el = obs.computahElements.first(where: { $0.elementToken == p.elementToken && p.elementToken != nil }),
                [.click, .doubleClick, .rightClick].contains(proposal.kind),
-               ControlUnderPoint(role: el.role.hasPrefix("AX") ? el.role : "AX\(el.role)", name: el.label, frame: .zero, isControl: true).isConsequential {
-                throw Self.needsReview(el.label)
+               let name = ControlUnderPoint(role: el.role.hasPrefix("AX") ? el.role : "AX\(el.role)", name: el.label, frame: .zero, isControl: true)
+                .needsYes(picking: payload.option) {
+                throw Self.needsReview(name)
             }
             return p
         case .failure(let err): throw ComputahClientError.driverError(err)
@@ -231,6 +232,11 @@ extension LiveCompanionController {
         return !now.isSame(as: before.control)
     }
 
+    /// From here on the screen may differ from the picture that was planned on.
+    func noteFirstInput(from source: Observation) {
+        if firstInput?.frameID != source.frameID { firstInput = (source.frameID, LiveClock.monotonicNanoseconds()) }
+    }
+
     /// Reads what a line of a script aims at while the screen still is as the model saw it.
     private func noteAim(_ proposal: ValidatedActionProposal) {
         guard isLive, proposal.usesPointer, firstInput?.frameID != proposal.sourceObservation.frameID, let controlAt,
@@ -247,7 +253,7 @@ extension LiveCompanionController {
         let p = proposal.payload
         let points = pointsCG.map { "\(Int(($0.x / 12).rounded())),\(Int(($0.y / 12).rounded()))" }.joined(separator: ";")
         return [proposal.kind.rawValue, points, p.text ?? "", normalizedChord(p.hotkeyChord) ?? "", p.scrollDirection ?? "",
-                p.scrollAmount.map { "\($0)" } ?? "", p.heldKey ?? ""].joined(separator: "|")
+                p.scrollAmount.map { "\($0)" } ?? "", p.heldKey ?? "", p.option ?? ""].joined(separator: "|")
     }
 
     /// The tool output for a step: whether it worked, whether the screen changed, and whether it is looping.
@@ -521,16 +527,19 @@ extension LiveCompanionController {
             var (windowObs, _) = try await windowObservation(target, epoch: epoch, client: client)
             guard isCurrent(epoch) else { return refused("stale_epoch", "Session state changed.") }
             if [.click, .doubleClick, .rightClick].contains(proposal.kind), let anchor,
-               await control(of: target, at: anchor)?.isConsequential == true {
+               await control(of: target, at: anchor)?.needsYes(picking: proposal.payload.option) != nil {
                 return refused("review_required", "Ask the main assistant to request approval for this action.")
             }
             let offSpace = reachableOffSpace(target)
             let finalPayload: CommandPayload
             do {
-                finalPayload = try offSpacePayload(proposal.payload.mapped(to: pointsCG), offSpace: offSpace, proposal: proposal, obs: windowObs)
+                let fitted = try await fittedToField(proposal.payload.mapped(to: pointsCG), of: proposal, in: target, at: anchor)
+                finalPayload = try offSpacePayload(fitted, offSpace: offSpace, proposal: proposal, obs: windowObs)
             } catch let ComputahClientError.driverError(err) {
-                return refused(err.code, err.message)
+                return err.code == "needs_review" ? refused("review_required", "Ask the main assistant to request approval for this action.")
+                    : refused(err.code, err.message)
             }
+            guard isCurrent(epoch) else { return refused("stale_epoch", "Session state changed.") }
             let point = usesPointer ? proposal.targetPointCG : nil
             var receipt = await client.execute(
                 proposal: proposal.regrounded(on: windowObs, payload: finalPayload, targetPointCG: point, stayInBackground: offSpace),

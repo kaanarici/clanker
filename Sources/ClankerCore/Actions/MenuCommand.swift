@@ -19,13 +19,16 @@ enum MenuCommand {
         return plain(a) == plain(b)
     }
 
-    static func asksFirst(_ name: String) -> Bool {
+    /// By its name, or in any language by a shortcut that means the same in every app: ⌘Q, ⌘W, ⌘⌫.
+    static func asksFirst(_ name: String, shortcut: String?) -> Bool {
+        if let shortcut, LiveSessionCoordinator.guardedHotkeySummary(for: shortcut) != nil { return true }
         let first = name.lowercased().split { !$0.isLetter }.first.map(String.init) ?? ""
         return LiveSessionCoordinator.isConsequential(label: name) || ["quit", "close", "empty", "erase", "log", "revert", "reset"].contains(first)
     }
 
     /// Follows `path` down from the menu bar. `items` lists a menu's named items; `press` does what one does.
-    static func follow<Item>(_ path: [String], from bar: Item, items: (Item) -> [(name: String, enabled: Bool, item: Item)], press: (Item) -> Bool) -> Outcome {
+    static func follow<Item>(_ path: [String], from bar: Item, items: (Item) -> [(name: String, enabled: Bool, item: Item)],
+                             shortcut: (Item) -> String?, press: (Item) -> Bool) -> Outcome {
         var at = bar
         for (depth, name) in path.enumerated() {
             let here = items(at)
@@ -35,7 +38,7 @@ enum MenuCommand {
             guard depth == path.count - 1 else { at = next.item; continue }
             let inside = items(next.item)
             guard inside.isEmpty else { return .missing("", after: path, found: inside.map(\.name)) }
-            if asksFirst(next.name) { return .needsReview(next.name) }
+            if asksFirst(next.name, shortcut: shortcut(next.item)) { return .needsReview(next.name) }
             guard next.enabled, press(next.item) else { return .disabled(next.name) }
         }
         return .done
@@ -52,20 +55,44 @@ enum MenuCommand {
                 let name = item.text(kAXTitleAttribute)
                 return name.isEmpty || name == "Apple" && parent.role == kAXMenuBarRole ? nil : (name, item.isTrue(kAXEnabledAttribute), item)
             }
-        }, press: { AXUIElementPerformAction($0, kAXPressAction as CFString) == .success })
+        }, shortcut: { item in
+            shortcut(key: item.text(kAXMenuItemCmdCharAttribute), code: item.value(kAXMenuItemCmdVirtualKeyAttribute) as? Int,
+                     modifiers: item.value(kAXMenuItemCmdModifiersAttribute) as? Int ?? 0)
+        }, press: { wasSent(AXUIElementPerformAction($0, kAXPressAction as CFString)) })
+    }
+
+    /// An app busy with what the item set off, such as a dialog, answers too late. It has the command all the same.
+    static func wasSent(_ answer: AXError) -> Bool { [.success, .cannotComplete].contains(answer) }
+
+    /// An item's shortcut as `cmd+shift+w`, for Q, W and Delete only: what other keys do differs from app to app.
+    static func shortcut(key: String, code: Int?, modifiers: Int) -> String? {
+        let key = code == 51 || ["\u{8}", "\u{7f}"].contains(key) ? "backspace" : key.lowercased()
+        guard ["q", "w", "backspace"].contains(key), modifiers & 8 == 0 else { return nil }
+        return (["cmd"] + [(1, "shift"), (2, "opt"), (4, "ctrl")].filter { modifiers & $0.0 != 0 }.map(\.1) + [key]).joined(separator: "+")
     }
 }
 
 extension LiveCompanionController {
+    /// What a menu command or a move is for: the window it works in, or the app in front, which may have no window yet.
+    /// Never another app that happens to have one.
+    func commandTarget(in windows: [ComputahWindowInfo]) -> (window: ComputahWindowInfo?, pid: UInt32?) {
+        if let window = workWindow(in: windows) { return (window, window.pid) }
+        // The person is typing to Clanker itself: they mean the app behind it.
+        guard let front = frontAppPID(), front != UInt32(ProcessInfo.processInfo.processIdentifier) else {
+            let window = keysFollowFocus ? nil : focusedWindow(in: windows)
+            return (window, window?.pid)
+        }
+        let its = windows.filter { $0.pid == front && actionable($0) && $0.layer == 0 }
+        return (its.first(where: \.focused) ?? its.first, front)
+    }
+
     func executeMenuCommand(_ proposal: ValidatedActionProposal) async {
         guard let client = computahClient else { return }
         let epoch = coordinator.stateEpoch, startNS = LiveClock.monotonicNanoseconds()
         func refused(_ code: String, _ message: String) -> ComputahActionReceipt { .refused(proposal, since: startNS, code: code, message: message) }
         let path = (proposal.payload.text ?? "").split(separator: ">").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let windows = (try? await client.listWindows()) ?? []
-        let target = workWindow(in: windows) ?? focusedWindow(in: windows)
-        // An app just opened may have no window yet, and its menus are what it needs.
-        let pid = target?.pid ?? frontAppPID()
+        let (target, pid) = commandTarget(in: windows)
         guard isCurrent(epoch) else { return }
         var receipt = ComputahActionReceipt(ok: true, commandID: proposal.commandID, toolCallID: proposal.toolCallID, method: "menu", elapsedMS: 0)
         var baseline: ActionBaseline?
@@ -73,12 +100,14 @@ extension LiveCompanionController {
             receipt = refused("guide_only", "Guide only is on. Explain or point instead.")
         } else if let pid, !path.isEmpty {
             if let target { baseline = await actionBaseline(for: target) }
+            guard isCurrent(epoch) else { return }
             let run = runMenu
             var outcome = await Task.detached { run(path, pid) }.value
             // Apps grey out commands while another app is in front.
             if case .disabled = outcome, preferences.preferForegroundControl, frontAppPID() != pid, isCurrent(epoch) {
                 bringForward(pid)
                 try? await Task.sleep(for: .milliseconds(400))
+                guard isCurrent(epoch) else { return }
                 outcome = await Task.detached { run(path, pid) }.value
             }
             switch outcome {
@@ -90,6 +119,8 @@ extension LiveCompanionController {
             case .disabled(let name): receipt = refused("menu_disabled", "“\(name.prefix(40))” is greyed out right now. It may need something selected first.")
             case .needsReview(let name): receipt = refused("needs_review", "“\(name.prefix(40))” needs the user's yes, so nothing happened. If they asked for it, use its button or shortcut with the click or key tool and review naming the effect.")
             }
+        } else if pid == nil {
+            receipt = refused("no_app", "No app is in front. Open the one you mean first.")
         } else {
             receipt = refused("invalid_action", "Say menu and the path, like menu File > Export.")
         }

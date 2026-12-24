@@ -196,7 +196,7 @@ extension LiveCompanionController {
 
         let nudged = try await aimAtControl(action, in: target, offSpace: offSpace)
         let payload = try await fitted(action, to: target, points: nudged.map { [$0] } ?? action.points)
-        if firstInput?.frameID != action.source.frameID { firstInput = (action.source.frameID, LiveClock.monotonicNanoseconds()) }
+        noteFirstInput(from: action.source)
         if !action.reviewed && !offSpace { action.baseline = await actionBaseline(for: target, checkWebPage: checksWebPage) }
         try check(action)
 
@@ -229,6 +229,7 @@ extension LiveCompanionController {
         let pid = target.pid
         let (nudged, pressed) = await Task.detached { ControlUnderPoint.aim(anchor) { controlAt(pid, $0) } }.value
         try check(action)
+        if !action.reviewed, let name = pressed?.needsYes(picking: action.proposal.payload.option) { throw Self.needsReview(name) }
         guard let pressed else { return nil }
         action.opensMenu = action.proposal.payload.option == nil && ["AXPopUpButton", "AXMenuButton"].contains(pressed.role)
         action.landedOn = pressed.inWords
@@ -239,30 +240,37 @@ extension LiveCompanionController {
             throw refusal("dropdown", "\(pressed.inWords ?? "That") is a dropdown, so it was not opened. "
                 + "Pick with choose X Y and the option's first words. Only if you can't tell what the options are, click it again to see them.")
         }
-        if !action.reviewed, pressed.isConsequential { throw Self.needsReview(pressed.name) }
         if nudged != nil { Self.log("click nudged onto the control beside it") }
         return nudged
     }
 
-    /// The payload as this window needs it, and a last look at whether a Return would send something nobody approved.
+    /// The payload as this window needs it.
     private func fitted(_ action: LiveAction, to target: ComputahWindowInfo, points: [CGPoint]) async throws -> CommandPayload {
-        var payload = action.proposal.payload.mapped(to: points)
-        payload.onFullScreenBar = action.isClick && pageWindow(under: target, in: action.windows) != nil
-        let isText = action.kind == .text
-        if isText, let anchor = action.anchor {
-            payload.replacesField = await control(of: target, at: anchor)?.isFilledOneLineField == true
-            try check(action)
-        }
-        let hasLineBreaks = isText && payload.text?.contains(where: \.isNewline) == true
-        let pressesReturn = action.kind == .hotkey ? LiveSessionCoordinator.pressesReturn(payload.hotkeyChord) : isText && payload.submitAfterTyping
-        guard pressesReturn && !action.reviewed || hasLineBreaks, let focusedField else { return payload }
-        let pid = target.pid
-        let field = if isText, let anchor = action.anchor { await control(of: target, at: anchor) } else { await Task.detached { focusedField(pid) }.value }
+        var payload = try await fittedToField(action.proposal.payload.mapped(to: points), of: action.proposal, in: target, at: action.anchor)
         try check(action)
-        guard let field, LiveSessionCoordinator.returnSends(from: field.name) else { return payload }
+        payload.onFullScreenBar = action.isClick && pageWindow(under: target, in: action.windows) != nil
+        return payload
+    }
+
+    /// Typing and keys as the field they go to needs them, and a last look at whether a Return would send something
+    /// nobody approved. Throws `needs_review` when it would.
+    func fittedToField(_ original: CommandPayload, of proposal: ValidatedActionProposal, in target: ComputahWindowInfo, at anchor: CGPoint?) async throws -> CommandPayload {
+        var payload = original
+        let isText = proposal.kind == .text, reviewed = proposal.approvedByReview != nil
+        guard isText || proposal.kind == .hotkey else { return payload }
+        var field = if isText, let anchor { await control(of: target, at: anchor) } else { ControlUnderPoint?.none }
+        payload.replacesField = field?.isFilledOneLineField == true
+        let hasLineBreaks = isText && payload.text?.contains(where: \.isNewline) == true
+        let returnKey = isText ? payload.submitAfterTyping ? .plain : nil : LiveSessionCoordinator.returnKey(in: payload.hotkeyChord)
+        guard returnKey != nil && !reviewed || hasLineBreaks else { return payload }
+        if anchor == nil || !isText, let focusedField {
+            let pid = target.pid
+            field = await Task.detached { focusedField(pid) }.value
+        }
+        guard let field, LiveSessionCoordinator.returnSends(from: field.name, by: returnKey ?? .plain) else { return payload }
         payload.softLineBreaks = hasLineBreaks
         // An empty box has nothing to send.
-        if pressesReturn, !action.reviewed, isText || !field.value.isEmpty {
+        if returnKey != nil, !reviewed, isText || !field.value.isEmpty {
             throw refusal("needs_review", "Return in “\(field.name.prefix(40))” may send it, "
                 + "so \(isText ? "nothing was typed" : "it was not pressed"). If the user asked to send, call the key tool with return and review naming the message and who gets it.")
         }
@@ -331,11 +339,20 @@ extension LiveCompanionController {
 
     // MARK: - After it
 
+    /// A shortcut or a named key is worth knowing; keys that spell something are only counted.
+    nonisolated static func keysForLog(_ chordRun: String?) -> String {
+        guard let chordRun else { return "" }
+        let run = ComputahProcessClient.keyRun(chordRun)
+        guard run.count == 1, let keys = normalizedChord(run[0]) else { return " \(run.count) keys" }
+        let named = (keys.split(separator: "+").last?.count ?? 0) > 1
+        return named || keys.hasPrefix("cmd+") || keys.hasPrefix("ctrl+") ? " \(keys)" : " 1 key"
+    }
+
     /// Codes, counts and times: never what was typed, clicked or read.
     private func logAction(_ action: LiveAction, _ receipt: ComputahActionReceipt, where place: String, observed: String = "") {
         let proposal = action.proposal
         Self.log(String(format: "%@%@ %@ list=%.0fms%@ total=%.0fms ok=%@ %@ chars=%d",
-                        proposal.kind.rawValue, proposal.payload.hotkeyChord.map { " " + $0 } ?? "", place, action.listedMS, observed, action.elapsedMS,
+                        proposal.kind.rawValue, Self.keysForLog(proposal.payload.hotkeyChord), place, action.listedMS, observed, action.elapsedMS,
                         receipt.ok ? "true" : "false", receipt.refusalCode ?? "", proposal.payload.text?.count ?? 0))
     }
 
@@ -347,7 +364,7 @@ extension LiveCompanionController {
         // What comes next was planned on this having worked: Return after text that isn't in the field, or typing
         // into an app that search has only started to open, or into a menu that isn't up yet. Look again first.
         let missed = action.kind == .text && receipt.readBackDiffers
-        let submitsSearch = action.inOverlay && (proposal.payload.submitAfterTyping 
+        let submitsSearch = action.inOverlay && (proposal.payload.submitAfterTyping
             || ["return", "enter"].contains { Self.normalizedChord(proposal.payload.hotkeyChord)?.hasSuffix($0) == true })
         let lookFirst = missed || action.opensMenu || submitsSearch
         // An action with more following in the same reply gets no screenshot, and an off-Space window has no live

@@ -19,18 +19,29 @@ enum WindowPlacement: String, CaseIterable {
         }
     }
 
-    /// Asks the app itself to move its window. False when it has no such window or won't be moved.
-    @MainActor func apply(to window: ComputahWindowInfo) async -> Bool {
+    /// The screen a window is on, without menu bar and Dock, measured from the top left like windows are.
+    @MainActor static func area(around window: CGRect) -> CGRect? {
+        guard let primary = NSScreen.screens.first?.frame.height else { return nil }
+        func flipped(_ r: CGRect) -> CGRect { CGRect(x: r.minX, y: primary - r.maxY, width: r.width, height: r.height) }
+        let screen = NSScreen.screens.first { flipped($0.frame).contains(CGPoint(x: window.midX, y: window.midY)) } ?? NSScreen.main
+        return screen.map { flipped($0.visibleFrame) }
+    }
+
+    /// Asks the app itself to move its window. False when it has no such window or won't be moved. A busy app takes
+    /// its time over every question, so none of this may run on the main thread.
+    nonisolated func apply(to window: ComputahWindowInfo, area: CGRect?) async -> Bool {
         let app = AXUIElementCreateApplication(pid_t(window.pid))
         AXUIElementSetMessagingTimeout(app, 1)
         let box = window.bounds.cgRect, all = app.elements(kAXWindowsAttribute)
         guard let target = all.first(where: { w in w.frame.map { abs($0.midX - box.midX) < 40 && $0.intersects(box) } == true && w.text(kAXTitleAttribute) == window.title })
             ?? all.first(where: { $0.frame == box }) else { return false }
+        AXUIElementSetMessagingTimeout(target, 1)
         let isFull = target.isTrue("AXFullScreen")
         func set(_ name: String, _ v: CFTypeRef) -> Bool { AXUIElementSetAttributeValue(target, name as CFString, v) == .success }
         /// True once `done` is, looked at for as long as macOS takes over its window animations.
         func settles(_ done: () -> Bool) async -> Bool {
             for _ in 0..<40 {
+                if Task.isCancelled { return false }
                 if done() { return true }
                 try? await Task.sleep(for: .milliseconds(75))
             }
@@ -50,11 +61,7 @@ enum WindowPlacement: String, CaseIterable {
         if self == .minimize {
             return await settles { set(kAXMinimizedAttribute, kCFBooleanTrue) && target.isTrue(kAXMinimizedAttribute) }
         }
-        guard let primary = NSScreen.screens.first?.frame.height,
-              let screen = NSScreen.screens.first(where: { CGRect(x: $0.frame.minX, y: primary - $0.frame.maxY, width: $0.frame.width, height: $0.frame.height).contains(CGPoint(x: box.midX, y: box.midY)) }) ?? NSScreen.main
-        else { return false }
-        let area = CGRect(x: screen.visibleFrame.minX, y: primary - screen.visibleFrame.maxY, width: screen.visibleFrame.width, height: screen.visibleFrame.height)
-        guard let wanted = frame(in: area, size: target.frame?.size ?? box.size) else { return false }
+        guard !Task.isCancelled, let area, let wanted = frame(in: area, size: target.frame?.size ?? box.size) else { return false }
         var origin = wanted.origin, size = wanted.size
         guard let place = AXValueCreate(.cgPoint, &origin), let extent = AXValueCreate(.cgSize, &size) else { return false }
         // Size first so it fits where it goes, and again because an app may have cut it to the old screen edge.
@@ -78,8 +85,8 @@ extension LiveCompanionController {
         if preferences.guideOnly {
             receipt = .refused(proposal, since: startNS, code: "guide_only", message: "Guide only is on. Explain or point instead.")
         } else if let place = proposal.payload.text.flatMap(WindowPlacement.init(rawValue:)) {
-            let window = workWindow(in: windows) ?? focusedWindow(in: windows)
-            let moved = if let window { await placeWindow(window, place) } else { false }
+            guard isCurrent(epoch) else { return }
+            let moved = if let window = commandTarget(in: windows).window { await placeWindow(window, place) } else { false }
             if !moved { receipt = .refused(proposal, since: startNS, code: "window_unmoved", message: "That window can't be moved.") }
         } else {
             receipt = .refused(proposal, since: startNS, code: "invalid_action", message: "Say window and one of: \(WindowPlacement.allCases.map(\.rawValue).joined(separator: ", ")).")

@@ -71,9 +71,15 @@ public final class AudioVoicePipeline: @unchecked Sendable {
             guard self.lock.withLock({ self.lastDeliveryNS }) < since else { return self.watch(mic, deaths: 0) }
             LiveCompanionController.log("voice: microphone went silent")
             guard deaths < 2 else { self.onLost?(); return }
-            try? mic.start()
+            try? self.reopen(mic)
             self.watch(mic, deaths: deaths + 1)
         }
+    }
+
+    /// Opening takes a moment. Turned off meanwhile, it must not stay open.
+    private func reopen(_ mic: AudioSource) throws {
+        try mic.start()
+        if lock.withLock({ source !== mic }) { mic.stop() }
     }
 
     private static let restarts = DispatchQueue(label: "clanker.microphone")
@@ -90,10 +96,8 @@ public final class AudioVoicePipeline: @unchecked Sendable {
         Self.restarts.asyncAfter(deadline: .now() + restartDelays[attempt]) { [weak self] in
             guard let self, self.lock.withLock({ self.source === mic }) else { return }
             do {
-                try mic.start()
+                try self.reopen(mic)
                 LiveCompanionController.log("voice: microphone changed")
-                // Turned off while it was opening.
-                if self.lock.withLock({ self.source !== mic }) { mic.stop() }
             } catch { self.restart(mic, attempt: attempt + 1) }
         }
     }

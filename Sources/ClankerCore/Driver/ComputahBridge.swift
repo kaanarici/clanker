@@ -810,7 +810,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                     validatedAtMonotonicNS: proposal.validatedAtMonotonicNS,
                     payload: CommandPayload(points: proposal.payload.points, normalizedCoordinates: proposal.payload.normalizedCoordinates),
                     targetPointCG: ptCG,
-                    approvedByReview: proposal.approvedByReview
+                    approvedByReview: proposal.approvedByReview, stayInBackground: proposal.stayInBackground
                 )
                 let clickReceipt = try await dispatchWithForegroundFallback(focusClick, startEpoch: startEpoch, coordinator: coordinator)
                 // Only a refusal stops typing; an unverified click still landed.
@@ -852,8 +852,9 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                 return mapReceipt(last!, proposal: proposal, startNS: startNS, coordinator: coordinator)
             }
             let driverReceipt = try await dispatchWithForegroundFallback(proposal, startEpoch: startEpoch, coordinator: coordinator)
-            // type with submit: return goes to the same window once the text is in.
-            if proposal.kind == .text, proposal.payload.submitAfterTyping, !isRefused(driverReceipt) {
+            let done = mapReceipt(driverReceipt, proposal: proposal, startNS: startNS, coordinator: coordinator)
+            // type with submit: return goes to the same window once the text is in, and never after half of it.
+            if proposal.kind == .text, proposal.payload.submitAfterTyping, done.ok, !done.readBackDiffers {
                 guard !Task.isCancelled, coordinator.stateEpoch == startEpoch else { return refused("cancelled", "Cancelled before return.") }
                 let submit = ValidatedActionProposal(
                     commandID: "\(proposal.commandID)-submit", toolCallID: "\(proposal.toolCallID)-submit", kind: .hotkey,
@@ -863,7 +864,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                 let keyReceipt = try await dispatchWithForegroundFallback(submit, startEpoch: startEpoch, coordinator: coordinator)
                 if isRefused(keyReceipt) { return mapReceipt(keyReceipt, proposal: proposal, startNS: startNS, coordinator: coordinator) }
             }
-            return mapReceipt(driverReceipt, proposal: proposal, startNS: startNS, coordinator: coordinator)
+            return done
         } catch let ComputahClientError.driverError(err) {
             return refused(err.refusal ?? err.code, err.message)
         } catch {

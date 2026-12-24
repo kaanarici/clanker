@@ -14,6 +14,7 @@ import desk
 from desk import WORK, Ask, Chrome, events, script, sh
 
 BOX, DOWNLOADS = WORK / "box", Path.home() / "Downloads"
+NUMBERS = "Numbers Creator Studio" if Path("/Applications/Numbers Creator Studio.app").exists() else "Numbers"
 PAGES = Path(__file__).resolve().parent / "pages"
 SITE = desk.serve(PAGES, 8798)
 chrome = None   # opened by the first task that needs it
@@ -81,11 +82,12 @@ def page(code): return chrome.js(code)
 def words_shared(a, b): return len({*re.findall(r"\w{4,}", a.lower())} & {*re.findall(r"\w{4,}", b.lower())})
 
 
-def scratch(name): return [p for p in DOWNLOADS.glob(f"{name}*")]
+def scratch(name): return [*DOWNLOADS.glob(f"{name}*"), *Path.home().glob(f"Library/Mobile Documents/com~apple~Numbers/Documents/{name}*")]
 
 
 def bin_scratch():
-    """Closes and bins only what the two panel tasks make."""
+    """Closes and bins only what the tasks save under these names."""
+    events('tell process "Numbers" to click (first button of (every window whose name starts with "clanker planets") whose subrole is "AXCloseButton")')
     for name in ("clanker plan", "clanker open test"):
         script(f'tell application "TextEdit" to close (every document whose name starts with "{name}") saving no')
         for p in scratch(name): shutil.move(str(p), str(Path.home() / ".Trash" / f"{time.time():.0f}-{p.name}"))
@@ -142,6 +144,7 @@ TASKS = {
     "graph": (1, "Graph a circle of radius 3 around the point 2, 1 and the line y = x, and tell me where they cross.", web("https://www.desmos.com/calculator"), lambda _, s: page("Calc.getExpressions().filter(e=>e.latex).length") >= 2 and re.search(r"3\.5|3\.6", s) and re.search(r"[-−]0\.5|[-−]0\.6", s), dict(minutes=2)),
     "comments": (1, "Find the story with the most comments on this page and tell me its title and how many comments it has.", web("https://news.ycombinator.com/"), lambda _, s: str(page("Math.max(...[...document.querySelectorAll('.subline a:last-child')].map(e=>parseInt(e.innerText)||0))")) in s.replace(",", ""), dict(minutes=2)),
     "towers": (1, "Open the Wikipedia pages of the Eiffel Tower and the Burj Khalifa in two tabs and tell me how many times taller the second one is.", web("https://en.wikipedia.org/wiki/Main_Page"), lambda _, s: re.search(r"2\.[4-6]", s) and len(chrome.tabs()) >= 2, dict(minutes=3)),
+    "planets": (1, "Make a new Numbers spreadsheet with a table of the first five planets and their distance from the sun in million kilometres, and a bar chart of it next to the table. Save it in Downloads as clanker planets.", app(NUMBERS), lambda _, s: any(p.suffix == ".numbers" and p.stat().st_size > 50_000 for p in scratch("clanker planets")), dict(minutes=4)),
     "dates": (1, "Change every date in this document from the American style to day month year, like 4 July 2026.", note("dates", "Kickoff 07/04/2026, review 11/09/2026.\nFinal version by 12/31/2026; party on 01/15/2027.\n"), lambda d, s: all(x in text(d) for x in ("4 July 2026", "9 November 2026", "31 December 2026", "15 January 2027")) and "/" not in text(d), dict(minutes=2)),
 }
 

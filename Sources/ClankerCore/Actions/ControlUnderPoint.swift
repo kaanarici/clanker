@@ -50,8 +50,9 @@ public struct ControlUnderPoint: Equatable, Sendable {
             var actions: CFArray?
             AXUIElementCopyActionNames(element, &actions)
             if controls.contains(role) || (actions as? [String])?.contains(kAXPressAction) == true {
-                let name = element.text(kAXTitleAttribute, kAXDescriptionAttribute)
-                return ControlUnderPoint(role: role, name: name.isEmpty ? words : name, frame: element.frame ?? .zero, isControl: true,
+                let label = element.text(kAXTitleAttribute, kAXDescriptionAttribute)
+                let name = textRoles.contains(role) ? fieldName(element) : label.isEmpty ? words : label
+                return ControlUnderPoint(role: role, name: name, frame: element.frame ?? .zero, isControl: true,
                                          value: oneLine.contains(role) || role == "AXPopUpButton" ? held(element) : "", answersLate: late)
             }
             guard let parent = element.parent else { break }
@@ -66,14 +67,20 @@ public struct ControlUnderPoint: Equatable, Sendable {
         AXUIElementSetMessagingTimeout(app, 0.15)
         guard let field = app.element(kAXFocusedUIElementAttribute) else { return nil }
         let role = field.role
-        guard ["AXTextArea", "AXTextField", "AXComboBox"].contains(role) else { return nil }
+        guard textRoles.contains(role) else { return nil }
+        return ControlUnderPoint(role: role, name: fieldName(field), frame: .zero, isControl: true, value: field.text(kAXValueAttribute))
+    }
+
+    private static let textRoles: Set<String> = ["AXTextArea", "AXTextField", "AXComboBox"]
+
+    /// Everything a field is called. The grey hint in an empty chat box is often the only thing that says "message".
+    private static func fieldName(_ field: AXUIElement) -> String {
         var names: [String] = []
         for n in [kAXTitleAttribute, kAXDescriptionAttribute, "AXPlaceholderValue", kAXHelpAttribute] {
             let s = field.text(n)
             if !s.isEmpty, !names.contains(s) { names.append(s) }
         }
-        let name = names.joined(separator: " ")
-        return ControlUnderPoint(role: role, name: name, frame: .zero, isControl: true, value: field.text(kAXValueAttribute))
+        return names.joined(separator: " ")
     }
 
     /// The same control in the same place, whatever colour it has now or what it holds.
@@ -87,9 +94,10 @@ public struct ControlUnderPoint: Equatable, Sendable {
         isControl && !name.isEmpty ? "the \(role.replacingOccurrences(of: "AX", with: "", options: .anchored).lowercased()) “\(name.prefix(40))”" : nil
     }
 
-    /// Pressing it sends, buys, posts or deletes.
-    var isConsequential: Bool {
-        ["AXButton", "AXMenuItem", "AXLink", "AXMenuButton"].contains(role) && LiveSessionCoordinator.isConsequential(label: name)
+    /// The button, or the `option` picked in it, that sends, buys, posts or deletes: the person decides about that.
+    func needsYes(picking option: String?) -> String? {
+        if let option { return LiveSessionCoordinator.isConsequential(label: option) ? option : nil }
+        return ["AXButton", "AXMenuItem", "AXLink", "AXMenuButton"].contains(role) && LiveSessionCoordinator.isConsequential(label: name) ? name : nil
     }
 
     /// What is there now: asks again until the answer stops changing. Blocks for some 35 ms, and only with a browser that needs it.

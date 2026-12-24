@@ -716,13 +716,17 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
         return words.count <= 5 && words.contains { guardedKeywords.contains($0) } || label.count <= 12 && guardedParts.contains(where: label.contains)
     }
 
-    /// Whether the chord presses Return, alone or with ⌘ or ⌃, which is how most apps send.
-    static func pressesReturn(_ chordRun: String?) -> Bool {
-        (chordRun ?? "").lowercased().split(separator: ",").contains { step in
+    enum ReturnKey { case plain, withCommand }
+
+    /// How a run of chords presses Return: alone or with ⌘ or ⌃, which is how most apps send. Nil when it doesn't.
+    static func returnKey(in chordRun: String?) -> ReturnKey? {
+        let found = (chordRun ?? "").lowercased().split(separator: ",").compactMap { step -> ReturnKey? in
             let keys = step.split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }
-            return ["return", "enter", "numpadenter", "kp_enter"].contains(keys.last ?? "")
-                && Set(keys.dropLast()).isSubset(of: ["cmd", "command", "meta", "ctrl", "control"])
+            guard ["return", "enter", "numpadenter", "kp_enter"].contains(keys.last ?? ""),
+                  Set(keys.dropLast()).isSubset(of: ["cmd", "command", "meta", "ctrl", "control"]) else { return nil }
+            return keys.count == 1 ? .plain : .withCommand
         }
+        return found.contains(.withCommand) ? .withCommand : found.first
     }
 
     private static let messageWords: Set<String> = [
@@ -730,11 +734,12 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
         "mensaje", "respuesta", "responder", "comentario", "mensagem", "resposta", "comentário", "répondre", "réponse", "commentaire",
         "nachricht", "antwort", "antworten", "kommentar", "messaggio", "risposta", "rispondi", "commento"]
 
-    /// Whether Return in a field with this name sends what is in it: a chat, a reply, a comment. Not the body of a mail,
-    /// where it starts a new line, and not a search through messages.
-    static func returnSends(from field: String) -> Bool {
+    /// Whether Return in a field with this name sends what is in it: a chat, a reply, a comment. Not a search through
+    /// messages. In the body of a mail it starts a new line, and with ⌘ it sends.
+    static func returnSends(from field: String, by key: ReturnKey = .plain) -> Bool {
         let words = Set(field.lowercased().split { !$0.isLetter }.map(String.init))
-        guard words.isDisjoint(with: ["body", "search", "find", "filter", "subject", "ara", "buscar", "suche", "rechercher", "cerca"]) else { return false }
+        if words.contains("body") { return key == .withCommand }
+        guard words.isDisjoint(with: ["search", "find", "filter", "subject", "ara", "buscar", "suche", "rechercher", "cerca"]) else { return false }
         return !words.isDisjoint(with: messageWords) || ["消息", "留言", "评论", "メッセージ", "コメント", "메시지", "댓글"].contains(where: field.contains)
     }
 

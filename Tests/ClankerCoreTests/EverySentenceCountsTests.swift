@@ -139,7 +139,8 @@ final class EverySentenceCountsTests: XCTestCase {
         var onConfigurationChange: (() -> Void)?
         var isRunning = false
         let starts = TestBox(0), gone = TestBox(false)
-        func start() throws { starts.mutate { $0 += 1 }; if gone.get() { throw Microphone.NoInput() }; isRunning = true }
+        var whileOpening: (() -> Void)?
+        func start() throws { starts.mutate { $0 += 1 }; whileOpening?(); if gone.get() { throw Microphone.NoInput() }; isRunning = true }
         func stop() { isRunning = false }
     }
 
@@ -163,6 +164,29 @@ final class EverySentenceCountsTests: XCTestCase {
         let told = await waitUntil { c.issue?.title == "Microphone disconnected" }
         XCTAssertTrue(told)
         XCTAssertEqual(c.voiceState, .unavailable)
+    }
+
+    /// Opening takes a moment, and in it the person turns the microphone off.
+    func testAMicrophoneTurnedOffWhileItReopensStaysOff() async throws {
+        for silent in [true, false] {
+            let c = LiveCompanionController(deltaIntervalMS: 0, transcriber: OfflineStubTranscriber())
+            defer { c.stopSession() }
+            let mic = Headset(), pipeline = c.audioPipeline
+            pipeline.makeSource = { mic }
+            pipeline.mayListen = { true }
+            pipeline.restartDelays = [0.01]
+            pipeline.silentDeathSec = silent ? 0.05 : 60
+            try pipeline.startMicrophone(playCue: false)
+            mic.whileOpening = { pipeline.stopMicrophone(playCue: false) }
+            if !silent { mic.onConfigurationChange?() }
+            let again = await waitUntil { mic.starts.get() == 2 }
+            XCTAssertTrue(again)
+            let off = await waitUntil { !mic.isRunning }
+            XCTAssertTrue(off, "still recording after it was turned off")
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertFalse(mic.isRunning)
+            XCTAssertEqual(mic.starts.get(), 2)
+        }
     }
 
     func testAMicrophoneThatStopsDeliveringIsOpenedAgainAndThenReported() async throws {

@@ -271,6 +271,9 @@ final class LiveBehaviorTests: XCTestCase {
         await call(ctrl, adapter, "a2", "type", ["text": "SENTINEL-typed"])
         refuse.set(true)
         await call(ctrl, adapter, "a3", "type", ["text": "SENTINEL-again"])
+        for (keys, logged) in [("cmd+shift+s", " cmd+shift+s"), ("return", " return"), ("h,u,n,t,e,r", " 6 keys"), ("shift+h", " 1 key"), ("7", " 1 key")] {
+            XCTAssertEqual(LiveCompanionController.keysForLog(keys), logged)
+        }
         ctrl.handleServerError(code: "server_error", message: "SENTINEL-server")
         ctrl.handleFinalTranscript(TranscriptUtterance(itemID: "v", text: "and SENTINEL-spoken", words: [], isFinal: true, speechOnsetNS: 1, completedNS: 2))
         await ctrl.stopLiveSession()
@@ -659,11 +662,15 @@ final class LiveBehaviorTests: XCTestCase {
         await startTask(ctrl, "Check the other desktop", on: self.socket!)
         let click = try await receipt(ctrl, adapter, "bg_click", "click", Self.norm(350, 350, in: Self.main))
         XCTAssertFalse(click.ok)
-        XCTAssertEqual(acts(d).map(\.mode), ["background"])
+        var field = Self.norm(350, 350, in: Self.main)
+        field["text"] = "hello"
+        let typed = try await receipt(ctrl, adapter, "bg_type", "type", field)
+        XCTAssertFalse(typed.ok)
+        XCTAssertEqual(acts(d).map(\.mode), ["background", "background"], "the click into a field stays behind too")
         await call(ctrl, adapter, "look_left", "look", ["display": 2])
         let space = try await receipt(ctrl, adapter, "bg_space", "key", ["keys": "ctrl+right"])
         XCTAssertEqual(space.refusalCode, "foreground_disabled")
-        XCTAssertEqual(acts(d).count, 1)
+        XCTAssertEqual(acts(d).count, 2)
         XCTAssertFalse(d.sentRequests.contains { $0["method"] as? String == "foreground" })
         await ctrl.stopLiveSession()
     }
@@ -1529,10 +1536,12 @@ final class LiveBehaviorTests: XCTestCase {
     }
 
     func testAMenuPathIsFollowedByNameAndNothingFinalHappensUnasked() {
-        let bar = MenuItem("bar", [MenuItem("File", [MenuItem("Export To", [MenuItem("PDF…")]), MenuItem("Close"), MenuItem("Print…", enabled: false), MenuItem("Move to Trash")])])
+        let bar = MenuItem("bar", [MenuItem("File", [MenuItem("Export To", [MenuItem("PDF…")]), MenuItem("Close"), MenuItem("Print…", enabled: false), MenuItem("Move to Trash")]),
+                                    MenuItem("Safari", [MenuItem("Safari’dan Çık")])])
         func run(_ path: String...) -> (MenuCommand.Outcome, [String]) {
             var pressed: [String] = []
-            let outcome = MenuCommand.follow(path, from: bar, items: { $0.inside.map { ($0.name, $0.enabled, $0) } }, press: { pressed.append($0.name); return true })
+            let outcome = MenuCommand.follow(path, from: bar, items: { $0.inside.map { ($0.name, $0.enabled, $0) } },
+                                             shortcut: { $0.name.hasSuffix("Çık") ? "cmd+q" : nil }, press: { pressed.append($0.name); return true })
             return (outcome, pressed)
         }
         XCTAssertTrue(run("file", "export to", "pdf") == (.done, ["PDF…"]))
@@ -1540,6 +1549,77 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertTrue(run("File", "Import") == (.missing("Import", after: ["File"], found: ["Export To", "Close", "Print…", "Move to Trash"]), []))
         XCTAssertTrue(run("File", "Print") == (.disabled("Print…"), []))
         for name in ["Close", "Move to Trash"] { XCTAssertTrue(run("File", name) == (.needsReview(name), []), name) }
+        XCTAssertTrue(run("Safari", "Safari’dan Çık") == (.needsReview("Safari’dan Çık"), []), "a shortcut says it in every language")
+        XCTAssertEqual(MenuCommand.shortcut(key: "Q", code: nil, modifiers: 0), "cmd+q")
+        XCTAssertEqual(MenuCommand.shortcut(key: "", code: 51, modifiers: 1), "cmd+shift+backspace")
+        XCTAssertNil(MenuCommand.shortcut(key: "D", code: nil, modifiers: 1), "Send in Mail, Desktop in Finder")
+        XCTAssertNil(MenuCommand.shortcut(key: "W", code: nil, modifiers: 8), "not with ⌘")
+        XCTAssertTrue(MenuCommand.wasSent(.cannotComplete), "a dialog keeps the app from answering; pressing again would open two")
+        XCTAssertFalse(MenuCommand.wasSent(.actionUnsupported))
+    }
+
+    /// Just opened, the app in front has no window. Its menus are meant, not those of whatever else is open.
+    @MainActor
+    func testMenuCommandsAndMovesNeverReachAnotherApp() async throws {
+        let (ctrl, adapter, ws, _) = try await scripted(screen: TestBox(Self.screen([])))
+        let asked = TestBox<[UInt32]>([]), moved = TestBox(0)
+        ctrl.frontAppPID = { 555 }
+        ctrl.keyboardTarget = nil
+        ctrl.keysFollowFocus = true
+        ctrl.runMenu = { _, pid in asked.mutate { $0.append(pid) }; return .done }
+        ctrl.placeWindow = { _, _ in moved.mutate { $0 += 1 }; return true }
+        for (id, line) in [("m", "menu File > New"), ("w", "window left")] {
+            adapter.playReply("r\(id)", [(id, "act", ["script": line])])
+            let answered = await waitUntil(4) { self.outputItem(ws, id) != nil }
+            XCTAssertTrue(answered)
+        }
+        XCTAssertEqual(asked.get(), [555])
+        XCTAssertEqual(moved.get(), 0)
+        await ctrl.stopLiveSession()
+    }
+
+    @MainActor
+    func testAMenuCommandIsNotTriedAgainAfterStop() async throws {
+        let (ctrl, adapter, _, _) = try await scripted(screen: TestBox(Self.screen([])))
+        let runs = TestBox(0)
+        ctrl.frontAppPID = { 555 }
+        ctrl.bringForward = { _ in ctrl.stopSession() }
+        ctrl.runMenu = { _, _ in runs.mutate { $0 += 1 }; return .disabled("Undo") }
+        adapter.playReply("r", [("s", "act", ["script": "click 360 225\nmenu Edit > Undo"])])
+        let tried = await waitUntil(3) { runs.get() == 1 }
+        XCTAssertTrue(tried)
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(runs.get(), 1)
+        await ctrl.stopLiveSession()
+    }
+
+    /// The app that opened covers what the picture showed.
+    @MainActor
+    func testAClickPlannedBeforeAnAppOpenedDoesNotLandInIt() async throws {
+        let button = CGRect(x: 600, y: 300, width: 80, height: 30), screen = TestBox(Self.screen([button]))
+        let (ctrl, adapter, ws, d) = try await scripted(screen: screen)
+        ctrl.frontAppPID = { 101 }
+        ctrl.systemFrontWindow = { _ in Self.window.info }
+        ctrl.launchApp = { _ in screen.set(Self.screen([CGRect(x: 100, y: 100, width: 900, height: 600)])); return 101 }
+        adapter.playReply("r", [("s", "act", ["script": "open Shop\nclick 640 315"])])
+        let answered = await waitUntil(5) { self.outputItem(ws, "s") != nil }
+        XCTAssertTrue(answered)
+        XCTAssertTrue(acts(d).isEmpty)
+        XCTAssertTrue(outputItem(ws, "s")?.text.contains("screen_moved_on") == true, outputItem(ws, "s")?.text ?? "")
+        await ctrl.stopLiveSession()
+    }
+
+    /// Half a message, then Return, is half a message sent.
+    @MainActor
+    func testReturnIsNotPressedAfterTextThatOnlyPartlyLanded() async throws {
+        let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([]))) { _, n in
+            n == 2 ? ["effect": "partial", "delivered_count": 3, "reason": "cut short"] : nil
+        }
+        adapter.playReply("r", [("t", "type", ["x": 0.25, "y": 0.25, "text": "invoices", "submit": true])])
+        let answered = await waitUntil(4) { self.outputItem(ws, "t") != nil }
+        XCTAssertTrue(answered)
+        XCTAssertEqual(acts(d).map(\.action), ["click", "type_text"])
+        await ctrl.stopLiveSession()
     }
 
     @MainActor
@@ -1658,6 +1738,11 @@ final class LiveBehaviorTests: XCTestCase {
         let kinds = d.sentRequests.filter { ($0["method"] as? String) == "act" }.compactMap { ($0["params"] as? [String: Any])?["kind"] as? [String: Any] }
         XCTAssertEqual(kinds.map { $0["action"] as? String }, ["choose_option", "choose_option"], "no menu opened, so the script goes on")
         XCTAssertEqual(kinds.map { $0["value"] as? String }, ["New Zealand", "Large"])
+        adapter.playReply("r2", [("s2", "act", ["script": "choose 640 515 Delete account"])])
+        let refused = await waitUntil(3) { self.outputItem(ws, "s2") != nil }
+        XCTAssertTrue(refused)
+        XCTAssertEqual(acts(d).count, 2)
+        XCTAssertTrue(outputItem(ws, "s2")?.text.contains("needs_review") == true, "the option does it, whatever the list is called")
         await ctrl.stopLiveSession()
     }
 
@@ -3259,13 +3344,14 @@ extension LiveBehaviorTests {
         ctrl.helperTransportFactory = { helper }
         ctrl.systemWindowAt = { p in [Self.notes, Self.mail].first { $0.rect.contains(p) }?.info }
         ctrl.systemFocusedPID = { 101 }
+        ctrl.focusedField = { _ in ControlUnderPoint(role: "AXTextArea", name: "Reply", frame: .zero, isControl: true, value: "hello") }
         _ = try? await ctrl.observeScreen()
         let shown = try XCTUnwrap(ctrl.coordinator.latestObservation).frameID
         _ = ctrl.spawnHelper(name: "Notes", task: "Find the invoice")
         let first = await waitUntil(3) { !self.turns(helper).isEmpty }
         XCTAssertTrue(first)
         XCTAssertTrue(turns(helper).first.map { "\($0)".contains("input_image") } == true, "a helper must not work blind")
-        for (id, name, args) in [("t", "type", ["text": "hello"]), ("c", "click", Self.norm(1100, 350, in: Self.main)), ("t2", "type", ["text": "hello"])] as [(String, String, [String: Any])] {
+        for (id, name, args) in [("t", "type", ["text": "hello"]), ("c", "click", Self.norm(1100, 350, in: Self.main)), ("t2", "type", ["text": "hello"]), ("r", "key", ["keys": "return"])] as [(String, String, [String: Any])] {
             helper.pushIncomingJSON(["type": "response.created", "response": ["id": "r\(id)"]])
             helper.pushIncomingJSON(["type": "response.output_item.added", "item": ["id": "i\(id)", "type": "function_call", "call_id": id, "name": name]])
             helper.pushIncomingJSON(["type": "response.function_call_arguments.done", "item_id": "i\(id)", "arguments": String(decoding: try JSONSerialization.data(withJSONObject: args), as: UTF8.self)])
@@ -3275,6 +3361,7 @@ extension LiveBehaviorTests {
         }
         XCTAssertTrue(outputItem(helper, "t")?.text.contains("no_focused_window") == true, outputItem(helper, "t")?.text ?? "")
         XCTAssertEqual(outputItem(helper, "c")?.image, true)
+        XCTAssertTrue(outputItem(helper, "r")?.text.contains("review_required") == true, "a helper can't ask, so it can't send")
         XCTAssertEqual(Set(acts(d).map(\.lease)), ["lease-20"], "nothing in Notes, where the person is typing")
         XCTAssertEqual(acts(d).map(\.action), ["click", "type_text"])
         XCTAssertEqual(ctrl.coordinator.latestObservation?.frameID, shown, "the main agent's view stays its own")
@@ -3330,6 +3417,7 @@ extension LiveBehaviorTests {
         var pressed = 0
         for (n, (name, value, keys, asks)) in [("Message #general", "Lunch?", "return", true), ("Write a reply", "ok", "cmd+return", true), ("Mesaj yaz", "selam", "enter", true),
                                               ("Message #general", "", "return", false), ("Search messages", "Bob", "return", false), ("Message Body", "Dear Sam,", "return", false),
+                                              ("Message Body", "Dear Sam,", "cmd+return", true),
                                               ("Address and search bar", "example.com", "enter", false), ("Message #general", "Lunch?", "shift+return", false)].enumerated() {
             field.set(ControlUnderPoint(role: "AXTextArea", name: name, frame: .zero, isControl: true, value: value))
             adapter.playReply("r\(n + 1)", [("k\(n)", "act", ["script": "key \(keys)"])])

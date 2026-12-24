@@ -74,6 +74,7 @@ extension LiveCompanionController {
             return await replyWithScreen(receipt, callID: proposal.toolCallID, epoch: epoch, followFocus: false)
         }
 
+        noteFirstInput(from: proposal.sourceObservation)
         guard let pid = await launchApp?(name) else {
             guard isCurrent(epoch) else { return }
             let failure = AppLaunch.consumeRecentLaunchFailure(for: name)
@@ -261,6 +262,8 @@ extension LiveCompanionController {
 
         guard isCurrent(epoch) else { return }
 
+        // Whatever the same reply aims at next was planned on a screen this app now covers.
+        lastInput = (proposal.sourceObservation.frameID, LiveClock.monotonicNanoseconds())
         let receipt: ComputahActionReceipt
         if let finalWindow = openedWindow {
             if cachedDisplays.isEmpty { await refreshDisplays() }
