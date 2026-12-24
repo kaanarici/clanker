@@ -409,6 +409,33 @@ final class NavigationTests: XCTestCase {
         await ctrl.stopLiveSession()
     }
 
+    /// A window that stays in the Dock is asked for by name, and an app that starts slowly gets a second to show one.
+    func testAWindowThatStaysMinimizedIsBroughtBackAndASlowStartIsWaitedFor() async throws {
+        let rect = CGRect(x: 100, y: 100, width: 800, height: 600), up = FakeWin(id: 603, pid: 208, title: "Draft.rtf", rect: rect, focused: true)
+        for minimized in [true, false] {
+            let wins = TestBox<[FakeWin]>(minimized ? [FakeWin(id: 603, pid: 208, title: "Draft.rtf", rect: rect, onScreen: false, minimized: true)] : [])
+            let asked = TestBox<[String]>([]), time = time
+            Navigation.surfaceOffSpaceWindow = { _, title in
+                asked.mutate { $0.append(title) }
+                time.after(0.3) { wins.set([up]) }
+                return true
+            }
+            let (ctrl, adapter, ws) = try await makeLiveController(
+                driver: makeDriver(displays: [displayDict(1, Self.mainBounds, main: true)], windowsProvider: { wins.get() }))
+            ctrl.frontAppPID = { 208 }
+            ctrl.systemFrontWindow = { _ in wins.get().first { $0.onScreen }?.info }
+            ctrl.launchApp = { _ in
+                if !minimized { time.after(1) { wins.set([up]) } }
+                return 208
+            }
+            await startTask(ctrl, "Open TextEdit", on: ws)
+            let opened = try await runOpen(ctrl, adapter, ws, app: "TextEdit")
+            XCTAssertTrue(opened.ok, opened.refusalCode ?? "")
+            XCTAssertEqual(asked.get(), minimized ? ["Draft.rtf"] : [])
+            await ctrl.stopLiveSession()
+        }
+    }
+
     /// Standard on-screen window filter excludes phantom 500x500 off-screen backing windows,
     /// 68pt full-screen browser toolbars, transparent strips, and non-layer-0 chrome.
     func testStandardOnScreenWindowFiltersBackingWindowsAndFullScreenToolbars() {
