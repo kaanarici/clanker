@@ -231,7 +231,7 @@ extension LiveCompanionController {
                 tetherAnchorCG: panel == nil && mappedCG.count >= 2 ? mappedCG[1] : nil,
                 reduceMotion: reduceMotion
             )
-        case .move, .click, .doubleClick, .rightClick, .text, .scroll, .drag:
+        case .move, .hover, .click, .doubleClick, .rightClick, .text, .scroll, .drag:
             let pt = cmd.kind == .drag ? mappedCG.first : mappedCG.last
             if let pt {
                 cursorActionRevision &+= 1

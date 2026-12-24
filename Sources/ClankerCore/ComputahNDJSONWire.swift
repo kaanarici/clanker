@@ -118,7 +118,7 @@ public enum ComputahNDJSONWire {
             kindDict = ["action": "click", "target": targetDict, "button": "left", "click_count": 2]
         case .rightClick:
             kindDict = ["action": "click", "target": targetDict, "button": "right", "click_count": 1]
-        case .move:
+        case .move, .hover:
             kindDict = ["action": "hover", "target": targetDict]
         case .text:
             var dict: [String: Any] = ["action": "type_text", "text": proposal.payload.text ?? "",
@@ -139,17 +139,13 @@ public enum ComputahNDJSONWire {
             kindDict = ["action": "scroll", "target": targetDict, "direction": dir, "amount": max(1.0, proposal.payload.scrollAmount ?? 4.5)]
         case .drag:
             let pts = proposal.payload.points
-            let mapPt: (CGPoint?) -> CGPoint = { pt in
-                guard let pt else { return .zero }
-                return proposal.payload.normalizedCoordinates ? obs.transform.normalizedToCGDesktop(pt) : pt
+            let start = pts.first ?? .zero
+            let stops = (pts.count < 2 ? [start, start] : pts).map { p -> [String: Any] in
+                let shot = obs.screenshotPoint(fromCGDesktopPoint: proposal.payload.normalizedCoordinates ? obs.transform.normalizedToCGDesktop(p) : p)
+                return ["kind": "point", "x": Double(shot.x), "y": Double(shot.y)]
             }
-            let fromShot = obs.screenshotPoint(fromCGDesktopPoint: mapPt(pts.first))
-            let toShot = obs.screenshotPoint(fromCGDesktopPoint: mapPt(pts.last ?? pts.first))
-            kindDict = [
-                "action": "drag",
-                "from": ["kind": "point", "x": Double(fromShot.x), "y": Double(fromShot.y)],
-                "to": ["kind": "point", "x": Double(toShot.x), "y": Double(toShot.y)]
-            ]
+            kindDict = ["action": "drag", "from": stops[0], "to": stops[stops.count - 1]]
+                .merging(stops.count > 2 ? ["via": Array(stops[1..<(stops.count - 1)])] : [:]) { $1 }
         default:
             kindDict = ["action": "hover", "target": targetDict]
         }

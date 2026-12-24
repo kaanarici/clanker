@@ -12,7 +12,8 @@ enum ActScript {
     choose X Y OPTION  (a dropdown list: picks the option by its words, without opening it)
     key KEYS  (cmd+l, return, or a run: left,down,left)
     scroll X Y up|down|left|right [STEPS]
-    drag X Y TO_X TO_Y
+    drag X Y TO_X TO_Y  (more points after these draw one curved stroke through all of them)
+    hover X Y  (rest the pointer there: opens hover menus and tooltips)
     open APP
     wait SECONDS
     TEXT runs to the end of the line; write \\n for a new line.
@@ -47,7 +48,12 @@ enum ActScript {
             guard words.count > 3, var args = at(["direction": words[3].lowercased()]) else { return nil }
             if words.count > 4, let amount = Double(words[4]) { args["amount"] = amount }
             return (.scroll, args)
-        case "drag": return numbers.count < 4 ? nil : at(["to_x": numbers[2], "to_y": numbers[3]]).map { (.drag, $0) }
+        case "drag":
+            guard numbers.count >= 4, numbers.count.isMultiple(of: 2) else { return nil }
+            let points = stride(from: 0, to: numbers.count, by: 2).map { [numbers[$0], numbers[$0 + 1]] }
+            let through = points.count > 2 ? ["via": Array(points[1..<(points.count - 1)])] : [:]
+            return at(["to_x": points.last![0], "to_y": points.last![1]].merging(through) { $1 }).map { (.drag, $0) }
+        case "hover": return at(["hover": true]).map { (.move, $0) }
         case "open": return words.count > 1 ? (.open, ["app": text(after: 0)]) : nil
         case "wait": return (.wait, ["seconds": numbers.first ?? 1])
         default: return nil

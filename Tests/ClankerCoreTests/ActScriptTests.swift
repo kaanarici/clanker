@@ -23,13 +23,15 @@ final class ActScriptTests: XCTestCase {
             ("scroll 700 400 down 6", "scroll amount=6.0 direction=down x=700.0 y=400.0"),
             ("scroll 700 400 up", "scroll direction=up x=700.0 y=400.0"),
             ("drag 1 2 3 4", "drag to_x=3.0 to_y=4.0 x=1.0 y=2.0"),
+            ("drag 1 2 3 4 5 6", "drag to_x=5.0 to_y=6.0 via=[[3.0, 4.0]] x=1.0 y=2.0"),
+            ("hover 3 4", "move hover=true x=3.0 y=4.0"),
             ("open Final Cut Pro", "open app=Final Cut Pro"),
             ("wait 2", "wait seconds=2.0"),
         ] { XCTAssertEqual(read(line), expected, line) }
     }
 
     func testAnythingElseIsNotAnAction() {
-        for line in ["", "   ", "click", "click 3", "click the button", "choose 3 4", "key", "scroll 3 4", "drag 1 2 3", "open", "Now I will click", "```"] {
+        for line in ["", "   ", "click", "click 3", "click the button", "choose 3 4", "key", "scroll 3 4", "drag 1 2 3", "drag 1 2 3 4 5", "hover 3", "open", "Now I will click", "```"] {
             XCTAssertEqual(read(line), "nothing", line)
         }
     }

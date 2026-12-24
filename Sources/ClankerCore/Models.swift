@@ -282,7 +282,7 @@ public enum CommandKind: String, Codable, Sendable, CaseIterable {
     // Multi-cursor helper orchestration
     case spawnHelper, stopHelper, steerHelper
     // Pointer and keyboard actions through computah
-    case move, click, doubleClick, rightClick, drag, scroll, text, hotkey
+    case move, hover, click, doubleClick, rightClick, drag, scroll, text, hotkey
     // Session control
     case look, wait, task, confirm, cancelConfirmation, openApp
 
@@ -298,7 +298,7 @@ public enum CommandKind: String, Codable, Sendable, CaseIterable {
 
     public var injectsOSInput: Bool {
         switch self {
-        case .click, .doubleClick, .rightClick, .drag, .scroll, .text, .hotkey: return true
+        case .hover, .click, .doubleClick, .rightClick, .drag, .scroll, .text, .hotkey: return true
         default: return false
         }
     }

@@ -257,6 +257,7 @@ struct ToolCallStream {
         var strokes: [CommandUpdate] = []
         switch call.tool {
         case .move:
+            if args["hover"] as? Bool == true { kind = .hover }
             p.labelText = str("label")
         case .confirm:
             p.labelText = str("label")
@@ -269,6 +270,8 @@ struct ToolCallStream {
             p.activateTarget = args["focus"] as? Bool ?? false
             p.option = str("option")
         case .drag:
+            let unit = self.unit(call.ctx)
+            points += ((args["via"] as? [[Double]]) ?? []).map { CGPoint(x: $0[0] / unit.width, y: $0[1] / unit.height) }
             points += [point("to_x", "to_y")].compactMap { $0 }
         case .scroll:
             p.scrollDirection = str("direction")
