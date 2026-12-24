@@ -3,108 +3,58 @@ import Foundation
 
 /// Which app a name means: “the browser”, “chrome”, “Aside”.
 extension AppLaunch {
-    /// High-level category for a macOS app so the agent recognizes custom browsers (Aside, Dia, Arc,
-    /// Helium, etc.), editors, terminals, chat, mail, music, and notes without guessing Safari.
-    public enum AppRole: String, Equatable, Sendable {
-        case browser
-        case editor
-        case terminal
-        case chat
-        case mail
-        case music
-        case notes
+    /// What an app is for, so the agent knows any browser, editor or terminal and does not guess Safari.
+    enum AppRole: String, Sendable {
+        case browser, editor, terminal, chat, mail, music, notes
     }
 
-    private static let linkRouterBundleTokens = ["openin", "choosy", "velja", "finicky", "browserosaurus", "bumpr"]
+    /// Apps that only pass a link on to a browser.
+    private static let linkRouters = ["openin", "choosy", "velja", "finicky", "browserosaurus", "bumpr"]
 
-    /// Pure classifier from bundle metadata so unit tests can verify every app type deterministically.
-    public static func classifyAppRole(
-        bundleID: String?,
-        name: String?,
-        category: String?,
-        urlSchemes: [String]
-    ) -> AppRole? {
-        let bid = (bundleID ?? "").lowercased()
-        let nm = (name ?? "").lowercased()
-        let cat = (category ?? "").lowercased()
+    static func classifyAppRole(bundleID: String?, name: String?, category: String?, urlSchemes: [String]) -> AppRole? {
+        let id = (bundleID ?? "").lowercased(), name = (name ?? "").lowercased(), category = (category ?? "").lowercased()
         let schemes = Set(urlSchemes.map { $0.lowercased() })
+        func idHas(_ words: [String]) -> Bool { words.contains { id.contains($0) } }
+        func isCalled(_ words: [String]) -> Bool { idHas(words) || words.contains(name) }
+        func mentions(_ words: [String]) -> Bool { idHas(words) || words.contains { name.contains($0) } }
 
-        if linkRouterBundleTokens.contains(where: { bid.contains($0) || nm.contains($0) }) {
-            return nil
-        }
-        let terminalTokens = ["terminal", "iterm", "ghostty", "warp", "kitty", "alacritty", "wezterm", "hyper", "rio"]
-        if terminalTokens.contains(where: { bid.contains($0) || nm == $0 }) {
-            return .terminal
-        }
-        let editorTokens = ["xcode", "vscode", "visual studio code", "cursor", "zed", "t3code", "jetbrains", "sublime", "nova", "windsurf", "antigravity", "emacs", "neovim", "macvim"]
-        if cat.contains("developer-tools") || editorTokens.contains(where: { bid.contains($0) || nm.contains($0) }) {
-            return .editor
-        }
-        let browserTokens = ["browser", "safari", "chrome", "chromium", "firefox", "arc", "dia", "helium", "brave", "zen", "orion", "vivaldi", "msedge", "edge", "opera", "sigmaos", "kagi", "waterfox", "floorp"]
-        let handlesWeb = schemes.contains("https") || schemes.contains("http")
-        if handlesWeb || browserTokens.contains(where: { bid.contains($0) || nm.contains($0) }) {
-            return .browser
-        }
-        let mailTokens = ["apple.mail", "spark", "superhuman", "mimestream", "airmail", "thunderbird", "canarymail", "fastmail", "hey.com"]
-        if schemes.contains("mailto") || mailTokens.contains(where: { bid.contains($0) || nm == "mail" }) {
-            return .mail
-        }
-        let chatTokens = ["mobilesms", "messages", "slack", "discord", "telegram", "whatsapp", "signal", "teams", "zoom", "chatgpt", "beeper", "texts"]
-        if chatTokens.contains(where: { bid.contains($0) || nm == $0 || nm.contains("chatgpt") }) {
-            return .chat
-        }
-        let musicTokens = ["spotify", "apple.music", "tidal", "soundcloud", "vlc", "iina", "pocketcasts", "podcasts"]
-        if cat.contains("music") || musicTokens.contains(where: { bid.contains($0) || nm == $0 }) {
-            return .music
-        }
-        let notesTokens = ["apple.notes", "obsidian", "notion", "craft", "bear", "logseq", "roam", "ulysses", "iawriter", "typora"]
-        if notesTokens.contains(where: { bid.contains($0) || nm == "notes" || nm == $0 }) {
-            return .notes
-        }
+        if mentions(linkRouters) { return nil }
+        if isCalled(["terminal", "iterm", "ghostty", "warp", "kitty", "alacritty", "wezterm", "hyper", "rio"]) { return .terminal }
+        if category.contains("developer-tools") || mentions(["xcode", "vscode", "visual studio code", "cursor", "zed", "t3code", "jetbrains", "sublime", "nova", "windsurf", "antigravity", "emacs", "neovim", "macvim"]) { return .editor }
+        if !schemes.isDisjoint(with: ["http", "https"]) || mentions(["browser", "safari", "chrome", "chromium", "firefox", "arc", "dia", "helium", "brave", "zen", "orion", "vivaldi", "msedge", "edge", "opera", "sigmaos", "kagi", "waterfox", "floorp"]) { return .browser }
+        if schemes.contains("mailto") || name == "mail" || idHas(["apple.mail", "spark", "superhuman", "mimestream", "airmail", "thunderbird", "canarymail", "fastmail", "hey.com"]) { return .mail }
+        if name.contains("chatgpt") || isCalled(["mobilesms", "messages", "slack", "discord", "telegram", "whatsapp", "signal", "teams", "zoom", "chatgpt", "beeper", "texts"]) { return .chat }
+        if category.contains("music") || isCalled(["spotify", "apple.music", "tidal", "soundcloud", "vlc", "iina", "pocketcasts", "podcasts"]) { return .music }
+        if name == "notes" || isCalled(["apple.notes", "obsidian", "notion", "craft", "bear", "logseq", "roam", "ulysses", "iawriter", "typora"]) { return .notes }
         return nil
     }
 
-    /// Bundle identifier of macOS's default HTTP(S) browser, skipping URL-router helpers like OpenIn.
-    public static func defaultBrowserBundleID() -> String? {
-        guard let url = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!),
-              let bundle = Bundle(url: url),
-              let bid = bundle.bundleIdentifier else { return nil }
-        let lower = bid.lowercased()
-        if linkRouterBundleTokens.contains(where: { lower.contains($0) }) { return nil }
-        return bid
+    /// Bundle identifier of macOS's default browser, unless that is a link router.
+    static func defaultBrowserBundleID() -> String? {
+        let url = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!)
+        guard let id = url.flatMap(Bundle.init(url:))?.bundleIdentifier, !linkRouters.contains(where: id.lowercased().contains) else { return nil }
+        return id
     }
 
-    /// Classifies a running `NSRunningApplication` using its bundle metadata.
-    public static func role(for app: NSRunningApplication) -> AppRole? {
-        let info = app.bundleURL.flatMap { Bundle(url: $0)?.infoDictionary }
-        let category = info?["LSApplicationCategoryType"] as? String
-        let urlTypes = info?["CFBundleURLTypes"] as? [[String: Any]] ?? []
-        let schemes = urlTypes.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
-        return classifyAppRole(
-            bundleID: app.bundleIdentifier,
-            name: app.localizedName,
-            category: category,
-            urlSchemes: schemes
-        )
+    private static func role(bundleID: String?, name: String?, info: [String: Any]?) -> AppRole? {
+        let types = info?["CFBundleURLTypes"] as? [[String: Any]] ?? []
+        return classifyAppRole(bundleID: bundleID, name: name, category: info?["LSApplicationCategoryType"] as? String,
+                               urlSchemes: types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] })
     }
 
-    /// Formats a running app name with its role tag for the desk map (e.g. `Aside [browser]`).
-    public static func annotatedAppName(for app: NSRunningApplication, defaultBrowserID: String?) -> String? {
+    /// A running app's name with what it is for, as the desk map says it: `Aside [browser]`.
+    static func annotatedAppName(for app: NSRunningApplication, defaultBrowserID: String?) -> String? {
         guard let name = app.localizedName, !name.isEmpty else { return nil }
-        guard let role = role(for: app) else { return name }
-        if role == .browser, let defaultBrowserID, app.bundleIdentifier == defaultBrowserID {
-            return "\(name) [default browser]"
-        }
-        return "\(name) [\(role.rawValue)]"
+        let info = app.bundleURL.flatMap(Bundle.init(url:))?.infoDictionary
+        guard let role = role(bundleID: app.bundleIdentifier, name: name, info: info) else { return name }
+        let isDefault = role == .browser && defaultBrowserID != nil && app.bundleIdentifier == defaultBrowserID
+        return "\(name) [\(isDefault ? "default browser" : role.rawValue)]"
     }
 
-    /// Maps generic user/model app nouns ("browser", "my browser", "terminal", "music") to a role.
-    public static func roleQuery(from raw: String) -> AppRole? {
-        let q = raw.lowercased()
-            .replacingOccurrences(of: "my ", with: "")
-            .replacingOccurrences(of: "the ", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        switch q {
+    /// The role a general word like “my browser” asks for.
+    static func roleQuery(from raw: String) -> AppRole? {
+        let word = raw.lowercased().replacingOccurrences(of: "my ", with: "").replacingOccurrences(of: "the ", with: "")
+        switch word.trimmingCharacters(in: .whitespacesAndNewlines) {
         case "browser", "web browser", "web", "internet": return .browser
         case "terminal", "shell", "console": return .terminal
         case "editor", "code editor", "ide": return .editor
@@ -116,7 +66,7 @@ extension AppLaunch {
         }
     }
 
-    /// Lightweight snapshot of a running or installed app used for deterministic name/alias/role resolution.
+    /// An app that runs or is installed, by every name it has.
     struct AppCandidate: Equatable, Sendable {
         let pid: UInt32?
         let localizedName: String
@@ -129,14 +79,8 @@ extension AppLaunch {
         let isDefaultBrowser: Bool
 
         var searchableNames: [String] {
-            var seen = Set<String>()
-            var out: [String] = []
-            for raw in [localizedName, bundleDisplayName, bundleName, bundleFilename] {
-                guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { continue }
-                let lower = value.lowercased()
-                if seen.insert(lower).inserted { out.append(lower) }
-            }
-            return out
+            [localizedName, bundleDisplayName, bundleName, bundleFilename].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty }
         }
 
         var displayLabel: String {
@@ -144,5 +88,74 @@ extension AppLaunch {
             if !trimmed.isEmpty { return trimmed }
             return bundleDisplayName ?? bundleName ?? bundleFilename ?? bundleIdentifier ?? "Unknown"
         }
+    }
+
+    enum AppResolution: Equatable, Sendable {
+        case running(AppCandidate)
+        case installed(AppCandidate)
+        case ambiguous([String])
+        case notFound
+    }
+
+    /// The whole name or bundle id comes first, so an installed “Mail” beats a running “Mailbox”. Then what the app is
+    /// for, then how a name begins, then a word in it. `installed` is only read when no running app has the whole name.
+    static func resolveApp(query raw: String, running: [AppCandidate], installed: @autoclosure () -> [AppCandidate]) -> AppResolution {
+        let query = normalizeAppQuery(raw)
+        guard !query.isEmpty else { return .notFound }
+        func words(_ s: String) -> [Substring] { s.split { !$0.isLetter && !$0.isNumber } }
+        let asked = words(query)
+
+        func whole(_ app: AppCandidate) -> Bool { app.searchableNames.contains(query) || app.bundleIdentifier?.lowercased() == query }
+        func beginning(_ app: AppCandidate) -> Bool { app.searchableNames.contains { $0.hasPrefix(query) } }
+        func word(_ app: AppCandidate) -> Bool {
+            query.count >= 3 && !asked.isEmpty && app.searchableNames.contains { words($0).contains(asked) }
+        }
+        func only(_ apps: [AppCandidate], _ found: (AppCandidate) -> AppResolution, _ matches: (AppCandidate) -> Bool) -> AppResolution? {
+            var seen = Set<String>()
+            let hits = apps.filter(matches).filter { seen.insert(($0.bundleIdentifier ?? $0.displayLabel).lowercased()).inserted }
+            return hits.count > 1 ? .ambiguous(hits.map(\.displayLabel).sorted()) : hits.first.map(found)
+        }
+        func forRole(_ role: AppRole, _ apps: [AppCandidate]) -> AppCandidate? {
+            let hits = apps.filter { $0.role == role }
+            guard role == .browser else { return hits.first }
+            return hits.first(where: \.isDefaultBrowser) ?? hits.first { $0.bundleIdentifier?.lowercased() != "com.apple.safari" } ?? hits.first
+        }
+
+        if let hit = only(running, AppResolution.running, whole) { return hit }
+        let installed = installed()
+        if let hit = only(installed, AppResolution.installed, whole) { return hit }
+        if let role = roleQuery(from: query) {
+            if let hit = forRole(role, running) { return .running(hit) }
+            if let hit = forRole(role, installed) { return .installed(hit) }
+        }
+        return only(running, AppResolution.running, beginning) ?? only(running, AppResolution.running, word)
+            ?? only(installed, AppResolution.installed, beginning) ?? only(installed, AppResolution.installed, word) ?? .notFound
+    }
+
+    private static func normalizeAppQuery(_ raw: String) -> String {
+        var s = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        while let last = s.last, ".!?".contains(last) { s.removeLast() }
+        if s.hasSuffix(".app") { s.removeLast(4) }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+extension AppLaunch.AppCandidate {
+    init(app: NSRunningApplication, defaultBrowserID: String?) {
+        self.init(app.bundleURL.flatMap(Bundle.init(url:)), url: app.bundleURL, id: app.bundleIdentifier, name: app.localizedName, pid: app.pid,
+                  defaultBrowserID: defaultBrowserID)
+    }
+
+    init(bundle: Bundle, url: URL, defaultBrowserID: String?) {
+        self.init(bundle, url: url, id: bundle.bundleIdentifier, name: nil, pid: nil, defaultBrowserID: defaultBrowserID)
+    }
+
+    private init(_ bundle: Bundle?, url: URL?, id: String?, name: String?, pid: UInt32?, defaultBrowserID: String?) {
+        func text(_ key: String) -> String? { bundle?.localizedInfoDictionary?[key] as? String ?? bundle?.infoDictionary?[key] as? String }
+        let display = text("CFBundleDisplayName"), short = text("CFBundleName"), file = url?.deletingPathExtension().lastPathComponent
+        let name = name ?? display ?? short ?? file
+        self.init(pid: pid, localizedName: name ?? "", bundleDisplayName: display, bundleName: short, bundleFilename: file,
+                  bundleIdentifier: id, bundleURL: url, role: AppLaunch.role(bundleID: id, name: name, info: bundle?.infoDictionary),
+                  isDefaultBrowser: id != nil && id == defaultBrowserID)
     }
 }
