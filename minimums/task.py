@@ -57,7 +57,9 @@ def one_round(r):
     def check(name, ok, what): record(name, ok); note.append(f"{what} {'ok' if ok else 'MISSED'}"); ok or shot(f"task {r} {what}"); return ok
     at, began = say("Look around"); until(5, lambda: seen(at, "request"))
     if check("typing lands", seen(at, "request"), "first request"): record("request leaves", round((log[at][0] - began) * 1000))
-    finish(at); before, _ = used(); time.sleep(5); after, mb = used()
+    finish(at)
+    if allow(): return one_round(r)   # macOS asked later than usual, on top of the test window
+    before, _ = used(); time.sleep(5); after, mb = used()
     record("idle processor", round((after - before) / 5 * 100, 1)); record("memory", round(mb)); note.append(f"idle {(after - before) / 5:.0%} {mb:.0f} MB")
     at, _ = say("Pause a moment"); until(5, lambda: seen(at, "request"))
     if not check("follow-up", seen(at, "request"), "follow-up"): return note
