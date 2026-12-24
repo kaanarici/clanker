@@ -233,7 +233,9 @@ public struct ComposerDockView: View {
             (note.object as? Bool) == false ? closeEditor() : openEditor()
         }
         .onChange(of: controller.isSessionRunning) { _, running in
-            if running { taskStarted() } else { takeNextWords() }
+            if running { return taskStarted() }
+            takeNextWords()
+            keepForNextWords()
         }
         .onChange(of: controller.isUserSpeaking) { _, speaking in holdSpeaking(speaking) }
         // A big paste goes straight to the expanded editor, where there's room to read it.
@@ -277,6 +279,19 @@ public struct ComposerDockView: View {
     private func takeNextWords() {
         guard hasKeyboard, isOpen, !editorMounted, !showSettingsPopover else { return }
         fieldFocused = true
+    }
+
+    /// After a task the field comes back. Asked while the old one is still on its way out, focus goes with it and the
+    /// new one is never told. So this keeps an eye on it for a moment, also when all looks well.
+    private func keepForNextWords(looks: Int = 6) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            guard looks > 0, !controller.isSessionRunning, hasKeyboard else { return }
+            if !(host.window?.firstResponder is NSTextView) {
+                fieldFocused = false
+                DispatchQueue.main.async { takeNextWords() }
+            }
+            keepForNextWords(looks: looks - 1)
+        }
     }
 
     // MARK: Morphing shell (orb <-> capsule)
@@ -647,8 +662,8 @@ public struct ComposerDockView: View {
                     // Nothing was sent: the field stays ready.
                     guard controller.isSessionRunning else { return }
                     fieldFocused = false
-                    // A quick task is over while the field is still on its way out, or before anything was drawn.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { if !controller.isSessionRunning { takeNextWords() } }
+                    // A quick task can be over before anything was drawn, and then nobody hears of its end.
+                    keepForNextWords()
                 }
                 // Esc leaves the field and hands the keyboard back to the app you were in.
                 .onExitCommand {

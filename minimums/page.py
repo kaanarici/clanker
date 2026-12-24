@@ -63,15 +63,15 @@ try:
     for what, before, chord, text, want in CASES:
         for field in ("rich", "area", "line", "box"):
             x, y = page(f"start('{field}', {json.dumps(before)})")
-            driver.act(action="click", target={"kind": "point", "x": x, "y": y}); time.sleep(.12)
+            clicked = driver.act(action="click", target={"kind": "point", "x": x, "y": y}); time.sleep(.12)
             if chord: driver.act(action="press_key", chord="cmd+right" if (field, chord) == ("line", "cmd+down") else chord); time.sleep(.08)
-            driver.act(action="type_text", text=text)
+            typed = driver.act(action="type_text", text=text)
             for _ in range(15):   # a slow page takes in long text for a while
                 time.sleep(.2); heard, shown = map(clean, page(f"look('{field}')"))
                 if heard == want: break
             ok = record("page hears", heard == want == shown); right += ok
             print("ok  " if ok else "LOST", what, field, "" if ok else f"page heard {heard[:60]!r}, shows {shown[:60]!r}", flush=True)
-            if not ok: shot(f"page {what} {field}")
+            if not ok: shot(f"page {what} {field}"); print("the driver said:", json.dumps([clicked, typed])[:1500], flush=True)
 finally:
     driver.p.terminate(); chrome.terminate()
 print(f"{right} of {len(CASES) * 4} right")

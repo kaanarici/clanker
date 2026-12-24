@@ -68,6 +68,25 @@ final class ComposerKeyboardTests: XCTestCase {
         run { !panel.isVisible }
     }
 
+    /// A busy Mac stalls just as the field comes back. The moment for asking passes; the next words still need a place.
+    func testTypingGoesOnWhenTheMacStallsAsATaskEnds() throws {
+        let c = LiveCompanionController(deltaIntervalMS: 0), (composer, panel) = try open(c, keyboard: true)
+        NotificationCenter.default.post(name: ComposerDockView.focusRequest, object: nil)
+        run { panel.firstResponder is NSTextView }
+        for before in [0, 0.1, 0.45] {
+            c.promptText = "Look around"
+            run(upTo: 0.05) { false }
+            (panel.firstResponder as? NSTextView)?.insertNewline(nil)
+            c.isSessionRunning = false
+            run(upTo: before) { false }
+            Thread.sleep(forTimeInterval: 0.7)
+            run(upTo: 1.5) { false }   // past the handover from the old field to the new one
+            XCTAssertTrue(panel.firstResponder is NSTextView, "stalled \(before) s after a task, the next words had nowhere to go")
+        }
+        composer.hide()
+        run { !panel.isVisible }
+    }
+
     /// Another app cuts in, while Clanker opens or later, and gives the keyboard back.
     func testTypingWorksAgainWhenTheKeyboardComesBack() throws {
         let c = LiveCompanionController(deltaIntervalMS: 0), (composer, panel) = try open(c, keyboard: true)

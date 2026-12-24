@@ -53,6 +53,7 @@ FAULTS = [
     ("silence is paid for", CORE + "Voice/GPTLiveTranscribeClient.swift", "            if quietMS >= quietAfterMS {\n", "            if quietMS < 0 {\n", "LiveBehaviorTests/testEverythingThatCosts"),
     ("a follow-up has nowhere to go", UI + "Composer/ComposerDockView.swift", "guard hasKeyboard, isOpen, !editorMounted", "guard false, isOpen, !editorMounted", "ComposerKeyboardTests/testTypingGoesOn"),
     ("the keyboard comes back to no field", UI + "Composer/ComposerDockView.swift", "if note.object as? NSWindow === host.window { takeNextWords() }", "_ = note", "ComposerKeyboardTests/testTypingWorksAgain"),
+    ("a stall loses the next words", UI + "Composer/ComposerDockView.swift", "            keepForNextWords(looks: looks - 1)\n", "", "ComposerKeyboardTests/testTypingGoesOnWhenTheMac"),
     ("Return on nothing lets go of the field", UI + "Composer/ComposerDockView.swift", "guard controller.isSessionRunning else { return }\n                    fieldFocused", "fieldFocused", "ComposerKeyboardTests/testTypingGoesOn"),
     ("the driver's pipe closes under its reader", CORE + "Driver/ComputahBridge.swift", "        if let proc, proc.isRunning { proc.terminate() }", "        try? (proc?.standardOutput as? Pipe)?.fileHandleForReading.close()\n        if let proc, proc.isRunning { proc.terminate() }", "DriverConnectionTests"),
     ("scrolling a page folds the composer", UI + "Composer/ComposerPanel.swift", ".contains(location), flight.catches(at) else", ".contains(location) else", "ComposerKeyboardTests/testOnlyTheComposer"),
