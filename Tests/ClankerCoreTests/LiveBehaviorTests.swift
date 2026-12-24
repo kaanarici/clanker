@@ -619,6 +619,21 @@ final class LiveBehaviorTests: XCTestCase {
         await ctrl.stopLiveSession()
     }
 
+    /// TextEdit in full screen: its toolbar starts level with the document. Words still go to the document.
+    @MainActor
+    func testWordsPassAToolbarLevelWithItsDocument() async throws {
+        let document = Win(id: 60, pid: 101, title: "Untitled", rect: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+        let bar = Win(id: 61, pid: 101, title: "", rect: CGRect(x: 0, y: 0, width: 1728, height: 68))
+        let d = driver(displays: [display(1, Self.main, main: true)], windows: [bar, document])
+        let (ctrl, adapter, ws) = try await live(d)
+        ctrl.systemWindowAt = { p in [bar, document].first { $0.rect.contains(p) }?.info }
+        await startTask(ctrl, "Write", on: ws)
+        try await receipt(ctrl, adapter, "aim", "click", Self.norm(400, 500, in: Self.main))
+        try await receipt(ctrl, adapter, "typed", "type", ["text": "hi"])
+        XCTAssertEqual(acts(d).map(\.lease), ["lease-60", "lease-60"])
+        await ctrl.stopLiveSession()
+    }
+
     @MainActor
     func testWindowPlacementMovesTheWindowItWorksIn() async throws {
         let (ctrl, adapter, ws, _) = try await scripted(screen: TestBox(Self.screen([])))

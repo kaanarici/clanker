@@ -149,7 +149,8 @@ extension LiveCompanionController {
     }
 
     /// In full screen an app's tabs and toolbar are nameless windows of their own, above the one with the page and a
-    /// little over its top edge. What shows through them belongs to the page, and so does the keyboard.
+    /// little over its top edge, or along the inside of it. What shows through them belongs to the page, and so does the
+    /// keyboard.
     func pageWindow(under bar: ComputahWindowInfo, in windows: [ComputahWindowInfo]) -> ComputahWindowInfo? {
         guard bar.layer == 0, bar.title.isEmpty else { return nil }
         let bar = (pid: bar.pid, box: bar.bounds.cgRect)
@@ -157,7 +158,7 @@ extension LiveCompanionController {
             let page = $0.bounds.cgRect
             return $0.pid == bar.pid && $0.layer == 0 && !$0.title.isEmpty && actionable($0)
                 && page.width == bar.box.width && page.minX == bar.box.minX
-                && bar.box.minY < page.minY && bar.box.maxY < page.minY + 60
+                && bar.box.minY <= page.minY && bar.box.maxY < page.minY + 90
         }
     }
 
