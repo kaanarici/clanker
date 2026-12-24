@@ -1,45 +1,34 @@
 # Benchmarks
 
-An agent like this is two things: a **model** that decides, and a **harness** that looks, clicks, types and checks. A single speed number hides which one is fast and says nothing about being right. So both are listed, with where Clanker falls short.
+An agent like this is two things: a **model** that decides, and a **harness** that looks, clicks, types and checks. A single speed number hides which one is fast and says nothing about being right. So right answers come first here, and where Clanker falls short is listed below.
 
 ## How it does today
 
-One laptop (M5 Pro), GPT-6.1 Terra without reasoning, real TextEdit, Safari and Finder windows, 15 everyday tasks, four of them spoken by a Mac voice, not a person. Seconds run from the end of the request to the model's last word.
+One laptop (M5 Pro), GPT-6.1 Terra without reasoning, the real screen, real apps, one try each, December 24, 2026. The same code has to pass both suites before a version goes out ([how](CONTRIBUTING.md#before-a-release)).
 
-| | December 17, before the first release (3 runs each) | December 23, version 0.1.3 (2 runs each) |
-|---|---:|---:|
-| Tasks finished correctly | 28 of 45 | 28 of 30 |
-| Median time | 8.1 s | 3.8 s |
-| Median model replies | 6 | 2 |
-| Average cost | 3.0 cents | 1.8 cents |
+| | Right | Half of them within | Cost of the whole suite |
+|---|---:|---:|---:|
+| [Everyday requests](bench/tasks/everyday.py): TextEdit, Finder, Chrome, Numbers, Calculator, public websites, checked from outside | 44 of 45 | 4.1 s | $1.08 |
+| [130 public web tasks](bench/tasks/web.py): MiniWoB++, same files, seed and size as the runs [LiveStage](https://livestage.lexmount.io) publishes | 111 of 130 | 2.3 s | $2.97 |
 
-Both misses on December 23 are the same task: it submits a form, which waits for a yes that nobody was there to give. [Before](bench/e2e/results/runs.csv), [after](bench/e2e/results/2026-12-23-0.1.3.csv) (labelled rc2: the release candidate, before two last driver fixes), [the tasks](bench/e2e/run.py). These are our own tasks, and we fixed bugs they found, so read them as progress, not as a comparison with other agents. We have not run a public benchmark such as OSWorld.
+The everyday suite is our own, and we fixed the bugs it found, so read it as "this works", not as a comparison. The web suite is somebody else's. LiveStage publishes how other products did on the same tasks; the best of them got full marks on 112. The night before these fixes Clanker got 105.
 
-**Where the time went**, over 1,268 steps of harder work on real apps and sites on December 23 (tasks and test launches together, on a busy laptop; [every step](bench/e2e/results/2026-12-23-step-timings.csv)):
-
-| | Median per step | Share of all the time |
-|---|---:|---:|
-| Model, with the network | 939 ms | 58% |
-| Harness: act, wait for the effect, take the screenshot, send | 311 ms | 21% |
-| Pauses the model asked for ("wait 2 seconds") | | 21% |
-
-Fewer replies per task made it faster. The model's own time per step did not improve. Since then a pause ends once the screen has loaded; how much that saves on real tasks is not measured yet.
-
-**Does the harness do what it is told?** With no model involved, 20 tries each on real apps on December 17: clicks, keys and dragging in Safari and clicks in Finder 20 of 20 each, moving a file in Finder 19 of 20 ([trials](bench/results-benchfix.md)). Typing 200 characters and scrolling, 20 of 20 each, and moving a file in the foreground, 17 of 20, were measured on a slightly older build ([trials](bench/results.md)).
+**What the misses are.** The everyday miss is a Numbers spreadsheet: the table and the chart were right, but it was saved in iCloud under the wrong name. Of the 19 web misses, five came within 7% of full marks on tasks that score every pixel (midpoints, angles, a colour wheel). Three ask for a password to be typed, which Clanker refuses. Six are about timing or moving targets: a chase, a memory game, a stock price. In two, a pie menu didn't react to a click that landed on it. One is a date we believe was entered correctly and marked wrong. One was misread small text, and one a nested menu it got wrong.
 
 **Reading a spoken yes or no:** 154 sentences, 51 of them kept back until the wording was final. Read two or three times each with the final wording, no reservation, question or refusal was ever taken for a yes. Two or three clear yeses per run were missed, so it asks again ([sentences and results](bench/answers)).
 
 ### Where it falls short
 
 * Only GPT-6.1 Terra has been measured. Claude, Gemini, OpenRouter and local models use the same harness, but one action at a time and without scripts, and we have no success rates for them.
-* Switching to an app on another desktop failed 5 of 40 times in one series.
-* Web pages are read from the picture. A page that moves while it is being aimed at costs an extra look.
+* One try per task. A model doesn't answer the same way twice, so a task or two will differ from run to run.
+* Web pages are read from the picture. A page that moves while it is being aimed at costs an extra look, and very small text can be misread.
+* It won't type into password fields, whoever asks.
 * Voice was measured on recorded and synthetic speech, not in a noisy room.
-* It takes the model's word that a task is done. If the last step failed it says so, but nothing checks the end result yet: in the December 17 runs, 17 of 45 failed and still ended as if finished.
+* It takes the model's word that a task is done. If the last step failed it says so, but nothing else checks the end result yet.
 
-# Offline benchmarks
+# The rest
 
-On macOS 26 with Xcode and Python 3, run these commands from the repository root. No account, API key, desktop capture or real input is needed.
+These answer narrower questions, without the real screen. Only the made-up apps need a key. On macOS 26 with Xcode and Python 3, from the repository root:
 
 ```sh
 python3 scripts/review_benchmark.py
@@ -61,14 +50,13 @@ The JSON records the case, ordered effects and nanoseconds spent resolving the r
 
 ## Does the rest of the pipeline still work?
 
-The second command emits a JSON report and four offscreen images. A failed check returns a nonzero exit status. It exercises mid-stroke cancellation, display transforms, stale content, interrupted typing, replay after disconnect, overlay state updates and voice detection. Each image must decode, meet a minimum size and pass a check for the yellow placeholder SwiftUI draws for unsupported views. The gallery omits the invisible AppKit menu anchor and uses a dark appearance. Inspect the images separately for visual quality. They cannot verify that the menu opens.
+The second command writes a JSON report. A failed check returns a nonzero exit status. It exercises mid-stroke cancellation, display transforms, stale content, interrupted typing, replay after disconnect, overlay state updates and voice detection.
 
 The qualification report includes macOS version, permission flags and display count. Review those details before sharing it. Neither command measures end-to-end model speed or establishes behavior in a real third-party app.
 
 ## Does the voice meter hear one complete request?
 
 `VoiceEndpointAndMigrationTests` speaks every request in its list with macOS voices at several rates and replays them through the real meter. Each must be exactly one turn. It cannot predict microphone performance.
-
 
 ## Can a local model see and act?
 
@@ -119,49 +107,3 @@ Run `python3 scripts/replay_timings.py ~/Library/Logs/ComputahLive/live.log` to 
 * **Finish** measures the gap from an action finishing until the model ends the turn.
 
 For the last two groups, action time is listed separately and falls outside the gap total. For a batch, the action column measures only the last action. The model column includes transport, queueing and decoding. The app cannot time those components individually.
-
-## macOS driver targets for the next 0.1 update
-
-These are proposed acceptance thresholds. They exclude model generation and speech.
-Measure the 95th percentile from dispatch until the receiving app shows the intended
-effect. Safari reports page events, TextEdit reports document text, Finder reports
-selection or file location, and a separate process checks the active app and window.
-Finder and TextEdit polling begins after dispatch returns. Switching includes observation.
-Scroll measures the first event and checks the final direction, so it cannot prove smoothness.
-
-| Operation | Target |
-| --- | ---: |
-| Scroll in Safari | 50 ms |
-| Key in Safari | 80 ms |
-| Click in Safari | 100 ms |
-| Select in Finder | 150 ms |
-| Type 200 characters in Safari or TextEdit | 150 ms each |
-| Drag in Safari | 250 ms |
-| Move a file in Finder, background or foreground | 750 ms each |
-| Switch desktops | 1,000 ms |
-
-These limits prioritize direct input, give larger transfers and window transitions
-more time, and keep slow Finder drops visible. A single missed effect, invalid setup,
-missing timing, uncertain or rejected delivery, or switch with a driver error fails
-the candidate even if the time passes. Treat a landed action with an error as a
-reporting discrepancy. Recheck the state before retrying.
-
-### Run on a dedicated Mac desktop
-
-This moves the pointer, changes focus and Spaces, edits a scratch document and moves
-fixture files. Use the Safari, TextEdit and Finder fixtures described at the top of
-`bench/run.sh`. Stage release binaries as `bench/bin/computah-before` and
-`bench/bin/computah-after` and compile `bench/axprobe.swift` to `bench/bin/axprobe`.
-Use a fresh output path. The historical runner builds older revisions.
-
-```sh
-python3 bench/bench.py --targets --rounds 6 --per 5 --out /tmp/clanker-paired.csv
-python3 bench/targets.py /tmp/clanker-paired.csv
-```
-
-The target run uses Clanker's attended launch flags, alternating build order with
-matching trial numbers and random seeds. It tests the driver protocol directly.
-The CSV may include window titles. Keep it local. Run the separate wrong-target
-checks before accepting a change. These thresholds alone cannot qualify an upgrade.
-Also verify off-desktop discovery, popup ownership, foreground shortcuts, cancellation,
-secure input, capture fallback and that unrelated windows receive no input.

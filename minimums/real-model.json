@@ -1,0 +1,39 @@
+{
+ "code": "8ae78fdf01b6 7737ddc7360c",
+ "everyday": {
+  "day": "2026-12-24",
+  "right": 44,
+  "of": 45,
+  "missed": [
+   "planets"
+  ],
+  "dollars": 1.08
+ },
+ "web": {
+  "day": "2026-12-24",
+  "right": 111,
+  "of": 130,
+  "missed": [
+   "bisect-angle",
+   "button-delay",
+   "chase-circle",
+   "circle-center",
+   "click-menu",
+   "click-pie",
+   "click-pie-nodelay",
+   "enter-date",
+   "enter-password",
+   "find-midpoint",
+   "hover-shape",
+   "login-user",
+   "login-user-popup",
+   "moving-items",
+   "right-angle",
+   "simon-says",
+   "stock-market",
+   "text-transform",
+   "use-colorwheel-2"
+  ],
+  "dollars": 2.97
+ }
+}
