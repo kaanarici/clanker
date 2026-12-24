@@ -71,7 +71,7 @@ public enum WindowServerStateFingerprint {
         guard let arr = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) else {
             return nil
         }
-        let front = NSWorkspace.shared.frontmostApplication.map { UInt32(max(0, $0.processIdentifier)) }
+        let front = NSWorkspace.shared.frontmostApplication?.pid
         return compute(records: records(from: arr), frontmostPID: front)
     }
 

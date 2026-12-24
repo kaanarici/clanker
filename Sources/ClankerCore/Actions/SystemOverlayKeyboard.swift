@@ -129,7 +129,7 @@ enum SystemOverlayKeyboard {
         }
         let el = ref as! AXUIElement
         var pid: pid_t = 0
-        guard AXUIElementGetPid(el, &pid) == .success, UInt32(pid) == expectedPID else {
+        guard AXUIElementGetPid(el, &pid) == .success, pid > 0, UInt32(pid) == expectedPID else {
             return ("focus_unchanged", "Keyboard focus moved away from system search.")
         }
         for attr in [kAXRoleAttribute, kAXSubroleAttribute] {

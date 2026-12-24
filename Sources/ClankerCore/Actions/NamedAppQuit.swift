@@ -15,10 +15,10 @@ struct NamedAppQuit {
     }
 
     static func bound(to app: NSRunningApplication) -> Self? {
-        guard app.processIdentifier > 0, !app.isTerminated, app.isFinishedLaunching,
+        guard let pid = app.pid, !app.isTerminated, app.isFinishedLaunching,
               app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
               app.bundleIdentifier != "com.apple.finder", let name = app.localizedName else { return nil }
-        return Self(name: name, pid: UInt32(app.processIdentifier),
+        return Self(name: name, pid: pid,
                     request: { app.terminate() }, exited: { app.isTerminated })
     }
 

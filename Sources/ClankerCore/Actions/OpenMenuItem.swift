@@ -25,7 +25,7 @@ public struct OpenMenuItem: Sendable {
         }) else { return nil }
         var hit: AXUIElement?, pid: pid_t = 0
         guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success,
-              let item = hit, item.role == kAXMenuItemRole, AXUIElementGetPid(item, &pid) == .success else { return nil }
+              let item = hit, item.role == kAXMenuItemRole, AXUIElementGetPid(item, &pid) == .success, pid > 0 else { return nil }
         AXUIElementSetMessagingTimeout(item, 1)
         nonisolated(unsafe) let element = item
         var above = item.parent, isInAppleMenu = false

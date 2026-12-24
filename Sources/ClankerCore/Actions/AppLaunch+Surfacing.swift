@@ -5,11 +5,11 @@ import Foundation
 /// Bringing an app's window into view, wherever it is: behind others, minimized, or on another desktop.
 extension AppLaunch {
     @MainActor static func activateAndSurface(_ app: NSRunningApplication) async {
-        let pid = UInt32(app.processIdentifier)
+        guard let pid = app.pid else { return }
         if app.isHidden { app.unhide() }
 
         func isFrontNow() -> Bool {
-            app.isActive || NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
+            app.isActive || NSWorkspace.shared.frontmostApplication?.pid == pid
         }
 
         let hadOnScreenWindow = hasOnScreenStandardWindow(pid: pid)

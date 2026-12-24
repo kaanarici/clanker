@@ -396,7 +396,7 @@ extension LiveCompanionController {
             .filter { $0.activationPolicy == .regular && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
             .compactMap { AppLaunch.annotatedAppName(for: $0, defaultBrowserID: defaultBrowserID) }
         if !running.isEmpty { lines.append("Running apps: \(running.joined(separator: ", "))") }
-        if let front = taggedAppName(NSWorkspace.shared.frontmostApplication.map { UInt32($0.processIdentifier) }) {
+        if let front = taggedAppName(NSWorkspace.shared.frontmostApplication?.pid) {
             lines.append("Frontmost app: \(front)")
         }
         if let focus = appName(systemFocusedPID?()) { lines.append("Keyboard focus: \(focus)") }
@@ -410,7 +410,7 @@ extension LiveCompanionController {
         if let w = offSpaceWorkWindow { lines.append(Self.offSpaceLine(app: appName(w.pid) ?? "the app", title: w.title)) }
         if preferences.appNotesEnabled, !appNotes.isEmpty {
             var visibleNames: [String] = []
-            if let front = appName(NSWorkspace.shared.frontmostApplication.map { UInt32($0.processIdentifier) }) {
+            if let front = appName(NSWorkspace.shared.frontmostApplication?.pid) {
                 visibleNames.append(front)
             }
             if let focus = appName(systemFocusedPID?()) { visibleNames.append(focus) }

@@ -92,7 +92,9 @@ def spreadsheet(blank=False):
         if blank:
             events('tell process "Numbers" to click menu item "New…" of menu "File" of menu bar 1'); time.sleep(2)
             events("key code 36"); time.sleep(2.5)
-            events('tell process "Numbers"\nset position of window 1 to {270, 39}\nset size of window 1 to {900, 1000}\nend tell'); time.sleep(0.5)
+            events('tell process "Numbers"\nset position of window 1 to {270, 39}\nset size of window 1 to {900, 1000}\nend tell'); time.sleep(1)
+            # Its picture browser comes back on its own if it was open last time, over the sheet.
+            events('tell process "Numbers" to click menu item "Hide Content Hub" of menu "View" of menu bar 1'); time.sleep(0.5)
     return start
 
 
@@ -216,7 +218,7 @@ def main():
             got = Ask(words, a.app.resolve(), logs, name, **(options[0] if options else {}))
             time.sleep(0.6)
             sh("screencapture", "-x", "-t", "jpg", logs / f"{name}.jpg"); sh("sips", "-Z", "1300", logs / f"{name}.jpg")
-            try: right = bool(check(ctx, got.said))
+            try: right = got.ran and bool(check(ctx, got.said))
             except Exception as e: right = False; got.said += f" [check: {e}]"
             tidy(); bin_scratch()
             rows.append(dict(task=name, hard=bool(hard), right=right, seconds=got.seconds, replies=got.replies, actions=got.actions, cost=got.cost, refused=got.refused, said=got.said[:200]))

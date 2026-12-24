@@ -50,7 +50,9 @@ class Ask:
             self.out += line
             if "task_start" in line: self.began = time.time()
         run.wait(); stop.cancel()
-        self.said = " / ".join(re.findall(r"on screen: \w+ \S+ (.+)", self.out))
+        # A run that never got an answer proves nothing, however things look afterwards.
+        self.ran = run.returncode == 0 and "reply 1 " in self.out
+        self.said = ("" if self.ran else f"DID NOT RUN (exit {run.returncode}) ") + " / ".join(re.findall(r"on screen: \w+ \S+ (.+)", self.out))
         self.seconds = round((self._number(r"([\d.]+) ms  task_end") - self._number(r"([\d.]+) ms  task_start")) / 1000, 1)
         self.replies, self.actions = int(self._number(r"replies=(\d+)")), int(self._number(r"receipts=(\d+)"))
         self.cost = self._number(r"spent_run=\$([\d.]+)")

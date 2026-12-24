@@ -19,6 +19,8 @@ final class LiveAction {
     var baseline: ActionBaseline?
     var opensMenu = false
     var inOverlay = false
+    /// The field with the keyboard before a shortcut that opens a panel. What is typed next is meant for the panel's.
+    var fieldBefore: ControlUnderPoint??
     /// The control a click landed on, in words for the model.
     var landedOn: String?
 
@@ -220,6 +222,11 @@ extension LiveCompanionController {
         if !action.reviewed && !offSpace { action.baseline = await actionBaseline(for: target, checkWebPage: checksWebPage) }
         try check(action)
 
+        if action.kind == .hotkey, Self.opensPanel.contains(Self.normalizedChord(payload.hotkeyChord) ?? ""), let focusedField {
+            let pid = target.pid
+            action.fieldBefore = .some(await Task.detached { focusedField(pid) }.value)
+            try check(action)
+        }
         let delivery = Delivery(target: target, observation: observation, payload: payload, offSpace: offSpace,
                                 point: action.usesPointer ? nudged ?? action.proposal.targetPointCG : nil)
         var (receipt, acted) = try await sayingWhatIsLeft(of: steps, at: steps.count - 1) { try await self.send(action, delivery) }
@@ -408,6 +415,18 @@ extension LiveCompanionController {
 
     // MARK: - After it
 
+    nonisolated private static let opensPanel: Set<String> = ["cmd+o", "cmd+s", "cmd+shift+s", "cmd+shift+g"]
+
+    /// A panel takes a moment to come up, and a name typed meanwhile goes into the document or the field behind it.
+    private func waitForPanel(after before: ControlUnderPoint?, pid: UInt32, epoch: UInt64) async {
+        guard let focusedField else { return }
+        let end = ContinuousClock.now + .milliseconds(900)
+        while ContinuousClock.now < end, isCurrent(epoch) {
+            if let now = await Task.detached(operation: { focusedField(pid) }).value, now != before { return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
     nonisolated private static let namedKeys: Set<String> = [
         "return", "enter", "escape", "esc", "tab", "space", "delete", "backspace", "forward_delete", "left", "right", "up", "down",
         "home", "end", "pageup", "pagedown", "page_up", "page_down"]
@@ -445,6 +464,9 @@ extension LiveCompanionController {
         var settleNS: UInt64 = 0, observedChange = false
         if let baseline = action.baseline, receipt.ok, later.isEmpty || lookFirst {
             observedChange = await awaitActionOutcome(baseline, doneNS: doneNS, epoch: action.epoch, click: action.usesPointer && action.kind != .scroll)
+            guard isCurrent(action.epoch) else { return }
+        } else if receipt.ok, let before = action.fieldBefore, let pid = keyboardTarget?.pid ?? frontAppPID() {
+            await waitForPanel(after: before, pid: pid, epoch: action.epoch)
             guard isCurrent(action.epoch) else { return }
         } else {
             settleNS = [.click, .doubleClick, .rightClick, .drag].contains(action.kind) ? 30_000_000 : 18_000_000

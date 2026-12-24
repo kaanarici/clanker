@@ -730,7 +730,7 @@ public final class LiveCompanionController: ObservableObject {
     }
 
     var requestedDelay: Task<Void, Never>?
-    public var frontAppPID: () -> UInt32? = { NSWorkspace.shared.frontmostApplication.map { UInt32($0.processIdentifier) } }
+    public var frontAppPID: () -> UInt32? = { NSWorkspace.shared.frontmostApplication?.pid }
 
     public func stepRenderClock(nowSec: Double = LiveClock.monotonicSeconds()) {
         let startNS = LiveClock.monotonicNanoseconds()

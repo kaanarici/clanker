@@ -1706,6 +1706,32 @@ final class LiveBehaviorTests: XCTestCase {
         await ctrl.stopLiveSession()
     }
 
+    /// The folder box of a Save panel slides in. A path typed before it is there becomes part of the file's name.
+    @MainActor
+    func testWhatIsTypedAfterOpeningAPanelWaitsForItsField() async throws {
+        for opens in [true, false] {
+            let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
+            let field = TestBox(ControlUnderPoint(role: "AXTextField", name: "Save As", frame: .zero, isControl: true, value: "Untitled")), typedInto = TestBox<[String]>([])
+            ctrl.keyboardTarget = Self.window.info
+            ctrl.focusedField = { _ in field.get() }
+            var openedAt: Date?
+            adapter.playReply("r", [("s", "act", ["script": "key cmd+shift+g\ntype ~/Desktop"])])
+            let began = Date()
+            let answered = await waitUntil(4) {
+                if opens, openedAt == nil, self.acts(d).count == 1 {
+                    openedAt = Date()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { field.set(ControlUnderPoint(role: "AXTextField", name: "Go to", frame: .zero, isControl: true)) }
+                }
+                if self.acts(d).count == 2, typedInto.get().isEmpty { typedInto.set([field.get().name]) }
+                return self.outputItem(ws, "s") != nil
+            }
+            XCTAssertTrue(answered)
+            XCTAssertEqual(acts(d).map(\.action), ["press_key", "type_text"])
+            if opens { XCTAssertEqual(typedInto.get(), ["Go to"]) } else { XCTAssertLessThan(Date().timeIntervalSince(began), 3, "nothing opened: it goes on") }
+            await ctrl.stopLiveSession()
+        }
+    }
+
     /// Tab said yes, and the driver takes no front so soon after a key. What was approved still happens, once.
     @MainActor
     func testTheKeyThatSaysYesDoesNotStandInTheWay() async throws {

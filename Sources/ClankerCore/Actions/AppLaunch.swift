@@ -168,12 +168,12 @@ public enum AppLaunch {
         switch resolution {
         case .running(let hit):
             guard let pid = hit.pid,
-                  let app = regularApps.first(where: { UInt32($0.processIdentifier) == pid && !$0.isTerminated }) else {
+                  let app = regularApps.first(where: { $0.pid == pid && !$0.isTerminated }) else {
                 recentLaunchFailure = (query, .notFound, LiveClock.monotonicNanoseconds())
                 return nil
             }
             await activateAndSurface(app)
-            return UInt32(app.processIdentifier)
+            return pid
 
         case .installed(let hit):
             guard let url = hit.bundleURL else {
@@ -184,7 +184,7 @@ public enum AppLaunch {
             config.activates = true
             do {
                 let launched = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
-                return UInt32(launched.processIdentifier)
+                return launched.pid
             } catch {
                 recentLaunchFailure = (query, .launchFailed(error.localizedDescription), LiveClock.monotonicNanoseconds())
                 return nil
@@ -199,7 +199,7 @@ public enum AppLaunch {
                 let config = NSWorkspace.OpenConfiguration()
                 config.activates = true
                 if let launched = try? await NSWorkspace.shared.openApplication(at: url, configuration: config) {
-                    return UInt32(launched.processIdentifier)
+                    return launched.pid
                 }
             }
             recentLaunchFailure = (query, .notFound, LiveClock.monotonicNanoseconds())
@@ -227,7 +227,7 @@ public enum AppLaunch {
             urlSchemes: schemes
         )
         return AppCandidate(
-            pid: UInt32(app.processIdentifier),
+            pid: app.pid,
             localizedName: app.localizedName ?? displayName ?? bundleName ?? filename ?? "",
             bundleDisplayName: displayName,
             bundleName: bundleName,

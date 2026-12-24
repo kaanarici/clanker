@@ -74,7 +74,7 @@ import Foundation
         ctrl.launchApp = { name in only.contains { name.lowercased().contains($0) } ? await AppLaunch.openOrFindApp(named: name) : nil }
         ctrl.frontAppPID = {
             guard let app = NSWorkspace.shared.frontmostApplication, let name = app.localizedName?.lowercased(), only.contains(where: name.contains) else { return nil }
-            return UInt32(app.processIdentifier)
+            return app.pid
         }
         ctrl.systemWindowAt = { p in
             guard let window = LiveCompanionController.windowServerTopmost(at: p, ownVisible: []) else { return nil }
