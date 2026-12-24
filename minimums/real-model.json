@@ -1,17 +1,17 @@
 {
- "code": "ec44b3546a9c c06bfd7453da",
+ "code": "1d283ca07978 152a511364dd",
  "everyday": {
-  "day": "2026-12-24",
+  "day": "2026-12-25",
   "right": 48,
   "of": 49,
   "missed": [
-   "landlord"
+   "overwrite"
   ],
-  "dollars": 1.13
+  "dollars": 1.19
  },
  "web": {
-  "day": "2026-12-24",
-  "right": 109,
+  "day": "2026-12-25",
+  "right": 111,
   "of": 130,
   "missed": [
    "bisect-angle",
@@ -21,8 +21,6 @@
    "click-menu",
    "click-pie",
    "click-pie-nodelay",
-   "daily-calendar",
-   "draw-line",
    "enter-date",
    "enter-password",
    "find-midpoint",
@@ -36,6 +34,6 @@
    "text-transform",
    "use-colorwheel-2"
   ],
-  "dollars": 2.87
+  "dollars": 2.66
  }
 }

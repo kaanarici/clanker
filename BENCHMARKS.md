@@ -4,16 +4,16 @@ An agent like this is two things: a **model** that decides, and a **harness** th
 
 ## How it does today
 
-One laptop (M5 Pro), GPT-6.1 Terra without reasoning, the real screen, real apps, one try each, December 24, 2026. The same code has to pass both suites before a version goes out ([how](CONTRIBUTING.md#before-a-release)).
+One laptop (M5 Pro), GPT-6.1 Terra without reasoning, the real screen, real apps, one try each, December 25, 2026. The same code has to pass both suites before a version goes out ([how](CONTRIBUTING.md#before-a-release)).
 
 | | Right | Half of them within | Cost of the whole suite |
 |---|---:|---:|---:|
-| [Everyday requests](bench/tasks/everyday.py): TextEdit, Finder, Chrome, Numbers, Calculator, public websites, checked from outside | 48 of 49 | 4.7 s | $1.13 |
-| [130 public web tasks](bench/tasks/web.py): MiniWoB++, same files, seed and size as the runs [LiveStage](https://livestage.lexmount.io) publishes | 109 of 130 | 2.7 s | $2.87 |
+| [Everyday requests](bench/tasks/everyday.py): TextEdit, Finder, Chrome, Numbers, Calculator, public websites, checked from outside | 48 of 49 | 5.2 s | $1.19 |
+| [130 public web tasks](bench/tasks/web.py): MiniWoB++, same files, seed and size as the runs [LiveStage](https://livestage.lexmount.io) publishes | 111 of 130 | 2.4 s | $2.66 |
 
-The everyday suite is our own, and we fixed the bugs it found, so read it as "this works", not as a comparison. The web suite is somebody else's. LiveStage publishes how other products did on the same tasks; the best of them got full marks on 112. The version before this one got 111; other work kept the Mac busy this time, and the run was paused once when the key reached its spending limit.
+The everyday suite is our own, and we fixed the bugs it found, so read it as "this works", not as a comparison. The web suite is somebody else's. LiveStage publishes how other products did on the same tasks; the best of them got full marks on 112. The version before this one got 109. Other work kept the Mac busy both times.
 
-**What the misses are.** The everyday miss is a letter in which flat 4B became flat 48. Of the 21 web misses, five came within 7% of full marks on tasks that score every pixel (midpoints, angles, a colour wheel). Three ask for a password to be typed, which Clanker refuses. Five are about timing or moving targets: a chase, a memory game, a delayed button. In two, a pie menu didn't react to a click that landed on it. One is a date we believe was entered correctly and marked wrong. The other five are plain mistakes: misread small text, a nested menu, a calendar, a line drawn a little off, a form in the wrong order.
+**What the misses are.** The everyday miss is a file it was told to replace: it asked, got a yes, then took the dialog for a changed one and pressed nothing. Of the 19 web misses, five came within 7% of full marks on tasks that score every pixel (midpoints, angles, a colour wheel). Three ask for a password to be typed, which Clanker refuses. Five are about timing or moving targets: a chase, a memory game, a delayed button. In two, a pie menu didn't react to a click that landed on it. One is a date we believe was entered correctly and marked wrong. The other three are plain mistakes: misread small text, a nested menu, a form in the wrong order.
 
 **Reading a spoken yes or no:** 154 sentences, 51 of them kept back until the wording was final. Read two or three times each with the final wording, no reservation, question or refusal was ever taken for a yes. Two or three clear yeses per run were missed, so it asks again ([sentences and results](bench/answers)).
 
