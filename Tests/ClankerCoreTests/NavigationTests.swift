@@ -11,6 +11,12 @@ final class NavigationTests: XCTestCase {
     private static let mainBounds = CGRect(x: 0, y: 0, width: 1800, height: 1169)
     private static let secondBounds = CGRect(x: -1440, y: 0, width: 1440, height: 900)
 
+    private let surfacer = Navigation.surfaceOffSpaceWindow
+
+    /// No test may reach for the menus of a real app that happens to have a made-up process number.
+    override func setUp() async throws { Navigation.surfaceOffSpaceWindow = { _, _ in false } }
+    override func tearDown() async throws { Navigation.surfaceOffSpaceWindow = surfacer }
+
     private struct FakeWin: Sendable {
         let id: Int
         let pid: Int
@@ -493,8 +499,7 @@ final class NavigationTests: XCTestCase {
                     onScreen: false, offSpace: true)
         ])
         let frontPID = TestBox<UInt32?>(207)
-        let surfaceCalls = TestBox<[(UInt32, String?)]>([])
-        let prevSurfacer = Navigation.surfaceOffSpaceWindow
+        let surfaceCalls = TestBox<[(UInt32, String)]>([])
         Navigation.surfaceOffSpaceWindow = { pid, title in
             surfaceCalls.mutate { $0.append((pid, title)) }
             self.time.after(0.120) {
@@ -505,7 +510,6 @@ final class NavigationTests: XCTestCase {
             }
             return true
         }
-        defer { Navigation.surfaceOffSpaceWindow = prevSurfacer }
 
         let d = makeDriver(
             displays: [displayDict(1, Self.mainBounds, main: true)],
