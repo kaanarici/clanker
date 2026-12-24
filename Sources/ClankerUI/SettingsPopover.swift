@@ -2,11 +2,9 @@ import AppKit
 import ClankerCore
 import SwiftUI
 
-// MARK: - Settings & Diagnostics Popover
-
-/// Settings: a few plain rows. Debug details appear only when launched with --debug.
+/// Settings, hanging from the composer: a few short groups. A line of explanation only where a switch needs one.
 public struct SettingsPopover: View {
-    @ObservedObject public var controller: LiveCompanionController
+    @ObservedObject private var controller: LiveCompanionController
     private let maxHeight: CGFloat
     @State private var wakeWordsText = ""
     @State private var showAppNotes = false
@@ -20,68 +18,23 @@ public struct SettingsPopover: View {
 
     public var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                modelSection
-                Divider()
-                voiceSection
-                row("Guide only") {
-                    Toggle("Guide only", isOn: $controller.preferences.guideOnly)
-                        .disabled(controller.preferences.readOnlyGuidanceOnly)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
+            VStack(alignment: .leading, spacing: 16) {
+                SetupGroup { model }
+                section("Voice") { voice }
+                section("Control") { control }
+                section("Privacy") {
+                    SharingSettingsRows(controller: controller)
+                    SettingsRow("Show in screen recordings") { ShowInRecordingsSwitch() }
                 }
-                if controller.preferences.guideOnly {
-                    Text(guideOnlyCaption)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                row("Take focus for actions") {
-                    Toggle("Take focus for actions", isOn: $controller.preferences.preferForegroundControl)
-                        .disabled(controller.preferences.guideOnly)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                }
-                Text(foregroundCaption)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                SharingSettingsSection(controller: controller)
-                Divider()
-                row("Cursor speed") {
-                    Picker("Cursor speed", selection: Binding(
-                        get: { controller.preferences.cursorSpeed },
-                        set: { CursorSpeedSetting.set($0, on: controller) }
-                    )) {
-                        ForEach(CursorSpeedPreset.allCases) { Text($0.displayName).tag($0) }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .controlSize(.small)
-                    .fixedSize()
-                }
-                row("Show in screen recordings") {
-                    ShowInRecordingsSwitch()
-                }
-                row("Parallel helpers") {
-                    Toggle("Parallel helpers", isOn: $controller.preferences.enableHelpers)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                }
-                wakeWord
-                appNotesSection
-                spendingLimit
-
-                Divider()
-
+                section("Memory and spending") { appNotes; spendingLimit }
                 HStack(spacing: 8) {
                     Button("Permissions…") { NotificationCenter.default.post(name: PermissionsWindowController.openRequest, object: nil) }
+                    if controller.preferences.model.provider != .offlineRehearsal {
+                        Button("Practice offline") { controller.setProviderConfiguration(.defaultConfiguration(for: .offlineRehearsal), apiKey: nil) }
+                            .help("Try Clanker with a scripted model that sends nothing anywhere")
+                    }
                 }
-                .controlSize(.small)
-
+                .buttonStyle(.setup(.secondary, small: true))
             }
             .font(.system(size: 13))
             .padding(16)
@@ -90,182 +43,69 @@ public struct SettingsPopover: View {
         .frame(maxHeight: maxHeight)
     }
 
-    private var modelSection: some View {
+    private func section(_ title: String, @ViewBuilder rows: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(.quiet).padding(.leading, 4)
+                .accessibilityAddTraits(.isHeader)
+            SetupGroup(content: rows)
+        }
+    }
+
+    private func toggle(_ title: String, _ isOn: Binding<Bool>, note: String? = nil) -> some View {
+        SettingsRow(title, note: note) { SettingsSwitch(title, isOn: isOn) }
+    }
+
+    // MARK: Model
+
+    private var model: some View {
         let model = controller.preferences.model
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(model.provider.displayName).fontWeight(.medium)
-                    Text(model.provider == .offlineRehearsal ? "Practice on this Mac" : model.modelID)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1).truncationMode(.middle)
-                        .help(model.modelID)
-                }
-                Spacer()
-                Button("Change…") {
-                    NotificationCenter.default.post(name: OnboardingWindowController.apiKeyRequest, object: nil)
-                }
+        let practice = model.provider == .offlineRehearsal
+        return SettingsRow(model.provider.displayName, note: practice ? "Practice on this Mac"
+                           : model.isLocalEndpoint ? "\(model.modelID) on your own server. Your voice stays on this Mac."
+                           : "\(model.modelID). Screenshots go to \(URL(string: model.endpointURL)?.host ?? model.provider.shortName).") {
+            Button("Change…") { NotificationCenter.default.post(name: OnboardingWindowController.apiKeyRequest, object: nil) }
+                .buttonStyle(.setup(.secondary, small: true))
                 .accessibilityLabel("Change model or API key")
-                .controlSize(.small)
-            }
-            if model.provider != .offlineRehearsal {
-                Text(model.isLocalEndpoint ? "On-device voice · Local server" : "Screenshots go to " + (URL(string: model.endpointURL)?.host ?? model.provider.shortName))
-                    .font(.caption).foregroundStyle(.secondary)
-                Button("Switch to offline practice") {
-                    controller.setProviderConfiguration(.defaultConfiguration(for: .offlineRehearsal), apiKey: nil)
-                }
-                .buttonStyle(.link).font(.caption)
-            }
         }
     }
 
-    /// Why Guide only is on, and why the switch can't be turned off when it's locked for this launch.
-    private var guideOnlyCaption: String {
-        let what = "Points, draws and answers. Never clicks or types."
-        if controller.preferences.sharedApplicationID != nil || !controller.preferences.excludedApplicationIDs.isEmpty {
-            return what + " On while sharing is limited."
-        }
-        if controller.preferences.readOnlyGuidanceOnly {
-            return what + " Set by --read-only for this launch."
-        }
-        return what
-    }
+    // MARK: Voice
 
-    /// What the main task does when an action needs focus. Helpers wait for focus on their own either way.
-    private var foregroundCaption: String {
-        if controller.preferences.guideOnly { return "Off in Guide only." }
-        return controller.preferences.preferForegroundControl
-            ? "Brings a window to the front when a click or shortcut needs it, for that one action. "
-                + "Esc stops it, and so does using your mouse or keyboard during it."
-            : "Clicks and keys go to windows in the background. System shortcuts are off. Opening an app still brings it to the front."
-    }
-
-    private var voiceSection: some View {
+    @ViewBuilder private var voice: some View {
         let needsOpenAIKey = controller.preferences.transcriptionBackend == .gptLiveTranscribe
             && (controller.effectiveOpenAIAPIKey ?? "").isEmpty
-        return VStack(alignment: .leading, spacing: 6) {
-            row("Voice") {
-                Picker("Voice", selection: $controller.preferences.transcriptionBackend) {
-                    Text("On this Mac").tag(TranscriptionBackendKind.appleOnDevice)
-                    if !controller.preferences.model.isLocalEndpoint {
-                        Text("GPT-Live-Transcribe").tag(TranscriptionBackendKind.gptLiveTranscribe)
-                    }
+        SettingsRow("Hears you with", note: needsOpenAIKey ? "GPT-Live-Transcribe needs an OpenAI key. Add one, or choose this Mac." : nil, warns: true) {
+            Picker("Hears you with", selection: $controller.preferences.transcriptionBackend) {
+                Text("This Mac").tag(TranscriptionBackendKind.appleOnDevice)
+                if !controller.preferences.model.isLocalEndpoint {
+                    Text("GPT-Live-Transcribe").tag(TranscriptionBackendKind.gptLiveTranscribe)
+                }
+            }
+            .labelsHidden()
+            .fixedSize()
+        }
+        if controller.preferences.transcriptionBackend == .appleOnDevice {
+            SettingsRow("Language") {
+                Picker("Language", selection: $controller.preferences.speechLocaleIdentifier) {
+                    ForEach(SpeechLanguages.choices(keeping: controller.preferences.speechLocaleIdentifier), id: \.id) { Text($0.name).tag($0.id) }
                 }
                 .labelsHidden()
-                .fixedSize()
-            }
-            if needsOpenAIKey {
-                Text("GPT-Live-Transcribe needs an OpenAI API key. Switch to On this Mac or add an OpenAI key.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if controller.preferences.transcriptionBackend == .appleOnDevice {
-                row("Language") {
-                    Picker("Language", selection: $controller.preferences.speechLocaleIdentifier) {
-                        ForEach(SpeechLanguages.choices(keeping: controller.preferences.speechLocaleIdentifier), id: \.id) {
-                            Text($0.name).tag($0.id)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(maxWidth: 200, alignment: .trailing)
-                    .accessibilityLabel("Language you speak")
-                }
-                Text("The language you speak. Some languages need a one-time download in System Settings > Keyboard > Dictation.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            row("Speak replies") {
-                Toggle("Speak replies", isOn: $controller.preferences.speakReplies)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-            }
-            Text(controller.preferences.speakReplies
-                 ? "Your Mac reads replies aloud. The text isn't sent anywhere to be spoken."
-                 : "Replies appear on screen only.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private var appNotesSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            row("App notes") {
-                HStack(spacing: 8) {
-                    Button(showAppNotes ? "Hide" : "Edit (\(controller.appNotes.values.reduce(0) { $0 + $1.count }))") {
-                        showAppNotes.toggle()
-                    }
-                    .controlSize(.small)
-                    Toggle("App notes", isOn: $controller.preferences.appNotesEnabled)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                }
-            }
-            if showAppNotes {
-                Text("Sent only while that app is on screen. Confirmations still apply.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 6) {
-                    TextField("App (e.g. Mail)", text: $newNoteApp)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 108)
-                    TextField("Preference note", text: $newNoteText)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit(addAppNote)
-                    Button("Add", action: addAppNote)
-                        .disabled(newNoteApp.trimmingCharacters(in: .whitespaces).isEmpty
-                                  || newNoteText.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-                .controlSize(.small)
-                ForEach(controller.appNotes.keys.sorted(), id: \.self) { app in
-                    ForEach(controller.appNotes[app] ?? [], id: \.self) { note in
-                        HStack(alignment: .top, spacing: 6) {
-                            Text(app)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                            Text(note)
-                                .font(.system(size: 11.5))
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 4)
-                            Button {
-                                controller.appNotes = AppNotesStore.removeNote(note, forApp: app, in: controller.appNotes)
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Remove note for \(app)")
-                        }
-                    }
-                }
+                .frame(maxWidth: 200, alignment: .trailing)
+                .help("Some languages need a one-time download in System Settings > Keyboard > Dictation")
+                .accessibilityLabel("Language you speak")
             }
         }
-    }
-
-    private func addAppNote() {
-        let updated = AppNotesStore.addNote(newNoteText, forApp: newNoteApp, in: controller.appNotes)
-        if updated != controller.appNotes {
-            controller.appNotes = updated
-            newNoteText = ""
-        }
+        toggle("Speak replies", $controller.preferences.speakReplies)
+            .help("Your Mac reads replies aloud. The text isn’t sent anywhere to be spoken.")
+        wakeWord
     }
 
     /// Say "computer" (or your own phrase) to summon the composer and start listening. Runs on this Mac only.
     private var wakeWord: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            row("Wake word") {
-                Toggle("Wake word", isOn: $controller.preferences.wakeWordEnabled)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-            }
-            if controller.preferences.wakeWordEnabled {
+        let isOn = controller.preferences.wakeWordEnabled
+        return VStack(spacing: 0) {
+            toggle("Wake word", $controller.preferences.wakeWordEnabled, note: isOn ? controller.wakeWordState.caption : nil)
+            if isOn {
                 HStack(spacing: 8) {
                     TextField("computer", text: $wakeWordsText)
                         .textFieldStyle(.roundedBorder)
@@ -279,14 +119,12 @@ public struct SettingsPopover: View {
                     .fixedSize()
                 }
                 .controlSize(.small)
-                Text(controller.wakeWordState.caption)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                .padding([.horizontal, .bottom], SettingsRow<EmptyView>.inset)
             }
         }
         .onAppear { wakeWordsText = controller.preferences.wakeWords.joined(separator: ", ") }
         .onDisappear(perform: commitWakeWords)
-        .onChange(of: controller.preferences.wakeWordEnabled) { _, on in
+        .onChange(of: isOn) { _, on in
             if on { controller.wakeWordEngine.requestPermissionsIfNeeded() }
         }
     }
@@ -297,40 +135,177 @@ public struct SettingsPopover: View {
         wakeWordsText = parsed.joined(separator: ", ")
     }
 
-    /// The spending limit and what's been spent against it.
+    // MARK: Control
+
+    @ViewBuilder private var control: some View {
+        let prefs = controller.preferences
+        toggle("Guide only", $controller.preferences.guideOnly, note: prefs.guideOnly ? guideOnlyNote : nil)
+            .disabled(prefs.readOnlyGuidanceOnly)
+        // Helpers wait for focus on their own either way.
+        toggle("Take focus for actions", $controller.preferences.preferForegroundControl, note: prefs.guideOnly ? nil
+               : prefs.preferForegroundControl ? "Brings a window forward when a click or shortcut needs it. Esc, or using your mouse or keyboard, stops it."
+               : "Clicks and keys go to windows in the background. System shortcuts are off.")
+            .disabled(prefs.guideOnly)
+        SettingsRow("Cursor speed") {
+            Picker("Cursor speed", selection: Binding(get: { prefs.cursorSpeed }, set: { CursorSpeedSetting.set($0, on: controller) })) {
+                ForEach(CursorSpeedPreset.allCases) { Text($0.displayName).tag($0) }
+            }
+            .labelsHidden()
+            .fixedSize()
+        }
+        toggle("Parallel helpers", $controller.preferences.enableHelpers)
+    }
+
+    /// Why Guide only is on, and why the switch can’t be turned off when it’s locked for this launch.
+    private var guideOnlyNote: String {
+        let what = "Points, draws and answers. Never clicks or types."
+        if controller.preferences.sharedApplicationID != nil || !controller.preferences.excludedApplicationIDs.isEmpty {
+            return what + " On while sharing is limited."
+        }
+        return controller.preferences.readOnlyGuidanceOnly ? what + " Set by --read-only for this launch." : what
+    }
+
+    // MARK: Memory and spending
+
+    private var appNotes: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsRow("App notes", note: showAppNotes ? "Sent only while that app is on screen. Approvals still apply." : nil) {
+                Button(showAppNotes ? "Hide" : "Edit (\(controller.appNotes.values.reduce(0) { $0 + $1.count }))") { showAppNotes.toggle() }
+                    .buttonStyle(.setup(.secondary, small: true))
+                    .accessibilityLabel(showAppNotes ? "Hide app notes" : "Edit app notes")
+                SettingsSwitch("App notes", isOn: $controller.preferences.appNotesEnabled)
+            }
+            if showAppNotes {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        TextField("App", text: $newNoteApp).frame(width: 84)
+                        TextField("What to remember", text: $newNoteText).onSubmit(addAppNote)
+                        Button("Add", action: addAppNote)
+                            .buttonStyle(.setup(.secondary, small: true))
+                            .disabled([newNoteApp, newNoteText].contains { $0.trimmingCharacters(in: .whitespaces).isEmpty })
+                    }
+                    .textFieldStyle(.roundedBorder)
+                    ForEach(controller.appNotes.keys.sorted(), id: \.self) { app in
+                        ForEach(controller.appNotes[app] ?? [], id: \.self) { note in
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text("\(Text(app).fontWeight(.semibold))  \(note)").fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 4)
+                                RemoveButton("Remove note for \(app)") {
+                                    controller.appNotes = AppNotesStore.removeNote(note, forApp: app, in: controller.appNotes)
+                                }
+                            }
+                            .font(.system(size: 12))
+                        }
+                    }
+                }
+                .padding([.horizontal, .bottom], SettingsRow<EmptyView>.inset)
+            }
+        }
+    }
+
+    private func addAppNote() {
+        let updated = AppNotesStore.addNote(newNoteText, forApp: newNoteApp, in: controller.appNotes)
+        if updated != controller.appNotes {
+            controller.appNotes = updated
+            newNoteText = ""
+        }
+    }
+
+    /// The spending limit and what’s been spent against it.
     private var spendingLimit: some View {
-        let cap = controller.preferences.spendCapUSD
-        let spent = controller.spentUSD
-        return VStack(alignment: .leading, spacing: 6) {
-            row("Spending limit") {
+        let cap = controller.preferences.spendCapUSD, spent = controller.spentUSD, reached = spent >= cap
+        return VStack(spacing: 0) {
+            SettingsRow("Spending limit", note: StatusLine.spend(spent, of: cap) + (reached ? ". Raise the limit to keep going." : ""), warns: reached) {
                 HStack(spacing: 4) {
-                    Text("$").foregroundStyle(.secondary)
+                    Text("$").foregroundStyle(.quiet)
                     TextField("Limit", value: $controller.preferences.spendCapUSD, format: .number.precision(.fractionLength(0)))
                         .textFieldStyle(.roundedBorder)
                         .multilineTextAlignment(.trailing)
                         .frame(width: 56)
                         .accessibilityLabel("Spending limit in dollars")
-                    Stepper("Spending limit", value: $controller.preferences.spendCapUSD, in: 1...1000, step: 5)
-                        .labelsHidden()
+                    Stepper("Spending limit", value: $controller.preferences.spendCapUSD, in: 1...1000, step: 5).labelsHidden()
                 }
                 .controlSize(.small)
             }
-            ProgressView(value: min(spent, cap), total: max(cap, 0.01))
-                .tint(spent >= cap ? .orange : LiveVisualTokens.accent)
-                .accessibilityLabel("Spent")
-                .accessibilityValue(StatusLine.spend(spent, of: cap))
-            Text(spent >= cap ? "\(StatusLine.spend(spent, of: cap)). Raise the limit to keep going." : StatusLine.spend(spent, of: cap))
-                .font(.system(size: 11.5))
-                .foregroundStyle(spent >= cap ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
+            if spent > 0 {
+                ProgressView(value: min(spent, cap), total: max(cap, 0.01))
+                    .tint(reached ? .orange : LiveVisualTokens.accent)
+                    .padding([.horizontal, .bottom], SettingsRow<EmptyView>.inset)
+                    .accessibilityHidden(true)   // the line above says it
+            }
         }
     }
+}
 
-    private func row<Control: View>(_ title: String, @ViewBuilder control: () -> Control) -> some View {
-        HStack {
-            Text(title).lineLimit(1).fixedSize()
-            Spacer(minLength: 12)
-            control()
+// MARK: - Rows
+
+/// What a setting is called, its control on the right, and a line under both when it needs one.
+struct SettingsRow<Control: View>: View {
+    private let title: String
+    private let note: String?
+    private let warns: Bool
+    private let control: Control
+
+    static var inset: CGFloat { 12 }
+
+    init(_ title: String, note: String? = nil, warns: Bool = false, @ViewBuilder control: () -> Control) {
+        self.title = title
+        self.note = note
+        self.warns = warns
+        self.control = control()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(title).lineLimit(1).fixedSize()
+                Spacer(minLength: 12)
+                control
+            }
+            .frame(minHeight: 24)
+            if let note {
+                Text(note)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(warns ? AnyShapeStyle(.orange) : AnyShapeStyle(.quiet))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
+        .padding(.horizontal, Self.inset)
+        .padding(.vertical, 7)
+    }
+}
+
+struct SettingsSwitch: View {
+    private let title: String
+    @Binding private var isOn: Bool
+
+    init(_ title: String, isOn: Binding<Bool>) {
+        self.title = title
+        _isOn = isOn
+    }
+
+    var body: some View {
+        Toggle(title, isOn: $isOn).labelsHidden().toggleStyle(.switch).controlSize(.small)
+    }
+}
+
+/// The × at the end of a line in a list.
+struct RemoveButton: View {
+    private let label: String
+    private let action: () -> Void
+
+    init(_ label: String, action: @escaping () -> Void) {
+        self.label = label
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark.circle.fill").foregroundStyle(.quiet).frame(width: 20, height: 20).contentShape(Circle())
+        }
+        .buttonStyle(.glyph)
+        .help(label)
+        .accessibilityLabel(label)
     }
 }
 

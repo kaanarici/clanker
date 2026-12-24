@@ -418,11 +418,11 @@ public struct ComposerDockView: View {
                     Button { openEditor() } label: {
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(Color.primary.opacity(0.7))
+                            .foregroundStyle(.quiet)
                             .frame(width: 24, height: 26)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.glyph)
                     .help("Expand")
                     .accessibilityLabel("Expand the composer")
                     .padding(.top, 7)
@@ -606,67 +606,67 @@ public struct ComposerDockView: View {
     }
 
     private var promptField: some View {
-        // Return still sends; Option-Return starts a new line.
-        TextField("", text: $controller.promptText, axis: .vertical)
-            .lineLimit(1...4)
-            .textFieldStyle(.plain)
-            // Only whole lines show: where more of the draft runs on, that edge fades out, which also
-            // hides the sliver of the next line the field would otherwise cut through.
-            .mask { HostWindow.OverflowMask(overflow: barOverflow) }
-            .onChange(of: controller.promptText, initial: true) { refreshOverflow() }
-            .onReceive(NotificationCenter.default.publisher(for: NSView.boundsDidChangeNotification)) { note in
-                if let clip = note.object as? NSView, clip.window === host.window, clip.subviews.first === HostWindow.barField(in: host.window) {
-                    refreshOverflow()
+        ZStack(alignment: .leading) {
+            if controller.promptText.isEmpty {
+                Text("Ask Clanker").foregroundStyle(.quiet).allowsHitTesting(false).accessibilityHidden(true)
+            }
+            // Return still sends; Option-Return starts a new line.
+            TextField("", text: $controller.promptText, axis: .vertical)
+                .lineLimit(1...4)
+                .textFieldStyle(.plain)
+                // Only whole lines show: where more of the draft runs on, that edge fades out, which also
+                // hides the sliver of the next line the field would otherwise cut through.
+                .mask { HostWindow.OverflowMask(overflow: barOverflow) }
+                .onChange(of: controller.promptText, initial: true) { refreshOverflow() }
+                .onReceive(NotificationCenter.default.publisher(for: NSView.boundsDidChangeNotification)) { note in
+                    if let clip = note.object as? NSView, clip.window === host.window, clip.subviews.first === HostWindow.barField(in: host.window) {
+                        refreshOverflow()
+                    }
                 }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { note in
-                if let tv = note.object as? NSTextView, tv === HostWindow.barField(in: host.window) { refreshOverflow() }
-            }
-            .padding(.vertical, 5.5)
-            .background(alignment: .leading) {
-                if controller.promptText.isEmpty {
-                    Text("Ask Clanker").foregroundStyle(.primary.opacity(0.7)).allowsHitTesting(false)
+                .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { note in
+                    if let tv = note.object as? NSTextView, tv === HostWindow.barField(in: host.window) { refreshOverflow() }
                 }
-            }
-            // The placeholder goes with the first keystroke, never lingering as a ghost.
-            .transaction { $0.animation = nil }
-            .font(.system(size: 14))
-            .foregroundStyle(.primary)
-            .tint(LiveVisualTokens.accent)
-            .focused($fieldFocused)
-            .accessibilityLabel("Ask Clanker")
-            .accessibilityHint("Type a request and press Return")
-            // Back from the running pill: if the keyboard is still ours, a follow-up can be typed right away.
-            .onAppear { if hasKeyboard || isEditingPrompt && controller.promptText.isEmpty { fieldFocused = true } }
-            .onChange(of: fieldFocused) { _, focused in
-                // Clicking into Settings moves focus to the popover; that must not fold the composer.
-                // Nor may the expanded editor taking the keyboard: the composer is still being edited.
-                if !focused && (showSettingsPopover || editorMounted) { return }
-                // The field follows the keyboard and never takes it: by now they may be typing in another app.
-                isEditingPrompt = focused
-            }
-            .onSubmit {
-                controller.submitOrSteerPrompt()
-                // Nothing was sent: the field stays ready.
-                guard controller.isSessionRunning else { return }
-                fieldFocused = false
-                // A quick task is over while the field is still on its way out, or before anything was drawn.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { if !controller.isSessionRunning { takeNextWords() } }
-            }
-            // Esc leaves the field and hands the keyboard back to the app you were in.
-            .onExitCommand {
-                fieldFocused = false
-                NSWorkspace.shared.frontmostApplication.map { if $0 != .current { $0.activate() } }
-            }
-            // The keyboard is back, as when another app cut in for a moment: the words go in the field again.
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
-                if note.object as? NSWindow === host.window { takeNextWords() }
-            }
-            // Clicking into another app takes the keyboard away; the ring goes with it.
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
-                guard note.object is NonActivatingComposerPanel, !showSettingsPopover else { return }
-                fieldFocused = false
-            }
+                .padding(.vertical, 5.5)
+                .foregroundStyle(.primary)
+                .tint(LiveVisualTokens.accent)
+                .focused($fieldFocused)
+                .accessibilityLabel("Ask Clanker")
+                .accessibilityHint("Type a request and press Return")
+                // Back from the running pill: if the keyboard is still ours, a follow-up can be typed right away.
+                .onAppear { if hasKeyboard || isEditingPrompt && controller.promptText.isEmpty { fieldFocused = true } }
+                .onChange(of: fieldFocused) { _, focused in
+                    // Clicking into Settings moves focus to the popover; that must not fold the composer.
+                    // Nor may the expanded editor taking the keyboard: the composer is still being edited.
+                    if !focused && (showSettingsPopover || editorMounted) { return }
+                    // The field follows the keyboard and never takes it: by now they may be typing in another app.
+                    isEditingPrompt = focused
+                }
+                .onSubmit {
+                    controller.submitOrSteerPrompt()
+                    // Nothing was sent: the field stays ready.
+                    guard controller.isSessionRunning else { return }
+                    fieldFocused = false
+                    // A quick task is over while the field is still on its way out, or before anything was drawn.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { if !controller.isSessionRunning { takeNextWords() } }
+                }
+                // Esc leaves the field and hands the keyboard back to the app you were in.
+                .onExitCommand {
+                    fieldFocused = false
+                    NSWorkspace.shared.frontmostApplication.map { if $0 != .current { $0.activate() } }
+                }
+                // The keyboard is back, as when another app cut in for a moment: the words go in the field again.
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+                    if note.object as? NSWindow === host.window { takeNextWords() }
+                }
+                // Clicking into another app takes the keyboard away; the ring goes with it.
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+                    guard note.object is NonActivatingComposerPanel, !showSettingsPopover else { return }
+                    fieldFocused = false
+                }
+        }
+        .font(.system(size: 14))
+        // The placeholder goes with the first keystroke, never lingering as a ghost.
+        .transaction { $0.animation = nil }
     }
 
     /// The composer has the keyboard, whether or not a field is there to take it.
@@ -695,7 +695,7 @@ public struct ComposerDockView: View {
             .frame(width: 24, height: 28)
             .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.glyph)
         .help(controller.voiceState == .listening ? "Stop talking" : "Talk")
         .accessibilityLabel(controller.voiceState == .listening ? "Stop voice" : "Start voice")
     }
@@ -842,7 +842,7 @@ private struct HoverClose: ViewModifier {
                             .frame(width: 20, height: 20)
                             .contentShape(Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.glyph)
                     .liveGlass(Circle(), interactive: true)
                     .takesPointer(in: flight)
                     .help("Close")
@@ -852,6 +852,8 @@ private struct HoverClose: ViewModifier {
                 }
             }
             .animation(.easeOut(duration: 0.15), value: hovering)
+            // VoiceOver has no pointer to bring the × out with.
+            .accessibilityActions { if enabled { Button("Close composer", action: action) } }
     }
 }
 

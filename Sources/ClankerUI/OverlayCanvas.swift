@@ -103,18 +103,6 @@ public struct OverlayCanvasView: View {
         for stroke in snapshot.strokes where !stroke.highlighter { drawInk(stroke, in: &context) }
     }
 
-    /// Consecutive visible segments, skipping anything the eraser removed.
-    private func segments(_ stroke: RenderedInkStroke) -> [(InkRibbonSample, InkRibbonSample)] {
-        let visible = stroke.visibleSamples
-        guard visible.count >= 2 else { return [] }
-        var out: [(InkRibbonSample, InkRibbonSample)] = []
-        for i in (visible.startIndex + 1)..<visible.endIndex
-        where !stroke.erasedSamples.contains(i - 1) && !stroke.erasedSamples.contains(i) {
-            out.append((visible[i - 1], visible[i]))
-        }
-        return out
-    }
-
     /// A highlight is one clean marker swipe, not the raw path: the points are fitted to a straight
     /// band (first to last, along their main direction) with softly rounded ends, multiplied so
     /// the text underneath stays dark. Erased parts split the band.

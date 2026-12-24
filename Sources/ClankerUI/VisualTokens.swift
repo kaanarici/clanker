@@ -48,10 +48,39 @@ public enum LiveVisualTokens {
     }
 }
 
+/// Words and glyphs that step back from what they sit beside. With Increase contrast on, nothing steps back.
+/// About 5:1 on glass, light and dark; the system's own `.secondary` is under 2:1 there.
+struct QuietInk: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> Color {
+        environment.colorSchemeContrast == .increased ? .primary : .primary.opacity(0.7)
+    }
+}
+
+extension ShapeStyle where Self == QuietInk {
+    static var quiet: QuietInk { QuietInk() }
+}
+
+/// A bare glyph that is pressed: it dips a little under the pointer and comes back, wherever it was caught.
+struct GlyphButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.88 : 1)
+            .animation(reduceMotion ? nil : LiveVisualTokens.press, value: configuration.isPressed)
+    }
+}
+
+extension ButtonStyle where Self == GlyphButtonStyle {
+    static var glyph: GlyphButtonStyle { GlyphButtonStyle() }
+}
+
 // MARK: - Liquid Glass
 
 private struct LiveGlassModifier<S: InsettableShape>: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @Namespace private var fallbackNamespace
     let shape: S
     let tint: Color?
@@ -75,12 +104,15 @@ private struct LiveGlassModifier<S: InsettableShape>: ViewModifier {
                         if let tint { shape.fill(tint.opacity(0.5)) }
                     }
                 }
-                .overlay { shape.strokeBorder(Color.primary.opacity(0.15), lineWidth: 1) }
+                .overlay { shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.6 : 0.15), lineWidth: 1) }
                 .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
         } else {
             content
                 .glassEffect(glass, in: shape)
                 .glassEffectID(id, in: namespace ?? fallbackNamespace)
+                .overlay {
+                    if contrast == .increased { shape.strokeBorder(Color.primary.opacity(0.6), lineWidth: 1).allowsHitTesting(false) }
+                }
         }
     }
 }
@@ -122,7 +154,7 @@ public struct LiveStopButton: View {
                 // Small, it still takes a click a few points round it.
                 .contentShape(Circle().inset(by: -max(3, (24 - diameter) / 2)))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.glyph)
         .help("Stop (Esc or ⌘⇧.)")
         .accessibilityLabel("Stop")
     }

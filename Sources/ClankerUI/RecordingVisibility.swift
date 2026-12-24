@@ -46,9 +46,6 @@ struct ShowInRecordingsSwitch: View {
     @AppStorage(RecordingVisibility.defaultsKey) private var stored = false
 
     var body: some View {
-        Toggle("", isOn: Binding(get: { stored }, set: { RecordingVisibility.isOn = $0 }))
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.small)
+        SettingsSwitch("Show in screen recordings", isOn: Binding(get: { stored }, set: { RecordingVisibility.isOn = $0 }))
     }
 }

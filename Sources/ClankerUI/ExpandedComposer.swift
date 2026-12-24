@@ -397,7 +397,7 @@ struct MentionPopover: View {
             if results.isEmpty {
                 Text("No apps match “\(query)”")
                     .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.quiet)
                     .frame(maxWidth: .infinity, minHeight: 44)
             } else {
                 list
@@ -444,7 +444,7 @@ struct MentionPopover: View {
                         if grouped, i == 0 || results[i - 1].isRunning != app.isRunning {
                             Text(app.isRunning ? "Running" : "Applications")
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(.quiet)
                                 .padding(.leading, Self.lead)
                                 .padding(.bottom, 5)
                                 .frame(height: Self.headerHeight, alignment: .bottomLeading)
@@ -560,7 +560,7 @@ public struct ExpandedComposerView: View {
                     if text.isEmpty {
                         Text("Ask Clanker. Type @ to mention an app.")
                             .font(.system(size: MarkdownTheme.bodySize))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.quiet)
                             .frame(height: MarkdownTheme.lineHeight)
                             .allowsHitTesting(false)
                     }
@@ -689,7 +689,7 @@ public struct ExpandedComposerView: View {
                 .background(Circle().fill(isEmpty ? Color.primary.opacity(0.08) : LiveVisualTokens.Marble.deep))
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.glyph)
         .disabled(isEmpty)
         .help("Send  ⏎")
         .accessibilityLabel("Send")
@@ -709,12 +709,12 @@ private struct CircleIconButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: Self.glyphSize, weight: .medium))
-                .foregroundStyle(hovering ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                .foregroundStyle(hovering ? AnyShapeStyle(.primary) : AnyShapeStyle(.quiet))
                 .frame(width: ExpandedComposerView.control, height: ExpandedComposerView.control)
                 .background(Circle().fill(Color.primary.opacity((filled ? 0.08 : 0) + (hovering ? 0.08 : 0))))
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.glyph)
         .onHover { hovering = $0 }
         .help(help)
         .accessibilityLabel(help.components(separatedBy: "  ").first ?? help)

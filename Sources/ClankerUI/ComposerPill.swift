@@ -125,7 +125,7 @@ struct PillMicButton: View {
                 .frame(width: side, height: side)
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.glyph)
         .help(mic == .muted ? "Unmute microphone" : "Mute microphone")
         .accessibilityLabel(mic == .muted ? "Unmute microphone" : "Mute microphone")
     }

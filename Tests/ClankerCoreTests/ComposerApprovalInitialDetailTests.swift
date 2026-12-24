@@ -38,6 +38,14 @@ final class ComposerApprovalInitialDetailTests: XCTestCase {
         XCTAssertFalse(card.expandedBody.contains("Send email"), "the heading is not repeated in the body")
     }
 
+    /// The approval people meet most is one row that says it all, not a card opened to repeat a line that fits.
+    @MainActor func testAnOrdinarySendFitsInTheRow() {
+        let c = LiveCompanionController(deltaIntervalMS: 0)
+        let send = review(title: "Keyboard shortcut", summary: "Send the message (Return)?", window: "Messages", in: c)
+        XCTAssertFalse(ActionReviewCardView(review: send, onApprove: {}, onCancel: {}).overflows)
+        XCTAssertLessThanOrEqual(height(send, .fullWhenClipped), 48)
+    }
+
     /// A heading too long to fit is never shown cut above its own full text: it becomes a plain label and the body carries it.
     @MainActor func testClippedActionMovesWholeIntoTheBody() {
         let c = LiveCompanionController(deltaIntervalMS: 0)

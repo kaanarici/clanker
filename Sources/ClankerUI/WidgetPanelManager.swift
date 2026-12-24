@@ -230,6 +230,7 @@ public struct GlassWidgetCardView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
+                    .help(widget.title)
                 Spacer(minLength: 8)
                 if widget.phase == .building && !reduceMotion {
                     ProgressView().controlSize(.small).accessibilityLabel("Loading")
@@ -237,12 +238,12 @@ public struct GlassWidgetCardView: View {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.quiet)
                         .frame(width: 20, height: 20)
                         .background(Circle().fill(.primary.opacity(0.08)))
                         .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.glyph)
                 .opacity(hovering ? 1 : 0)
                 .scaleEffect(hovering ? 1 : 0.8)
                 .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.85), value: hovering)
@@ -281,7 +282,7 @@ public struct GlassWidgetCardView: View {
                 } else {
                     Text(widget.title)
                         .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.quiet)
                         .padding(18)
                 }
             }

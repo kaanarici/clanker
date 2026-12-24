@@ -62,6 +62,8 @@ package struct TeammateMarbles: View {
         .fixedSize()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Helper \(helper.name)")
+        // VoiceOver has no pointer to open the tag with.
+        .accessibilityAction(named: "Stop") { onStop(helper.id) }
     }
 
     private func sphere(_ helper: HelperSummary) -> some View {
@@ -91,11 +93,11 @@ package struct TeammateMarbles: View {
             Button { onStop(helper.id) } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.quiet)
                     .frame(width: 16, height: 16)
                     .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.glyph)
             .help("Stop \(helper.name)")
             .accessibilityLabel("Stop helper \(helper.name)")
         }
@@ -177,8 +179,12 @@ public struct ActionReviewCardView: View {
         }
         return button("tab", "Allow", .semibold) + 2 + button("esc", "Cancel", .medium)
     }()
-    /// Room for the one-line text at rest: the row minus its padding, gaps, disclosure and keys.
-    static let textWidth: CGFloat = width - 14 - 6 - 8 * 2 - disclosureWidth - keysWidth
+    /// Room for the one-line text at rest: the row minus its padding, gaps and keys, and the disclosure when it has one.
+    static func textWidth(disclosing: Bool) -> CGFloat { width - 14 - 6 - 8 - keysWidth - (disclosing ? 8 + disclosureWidth : 0) }
+
+    private static func fits(_ text: String, _ font: NSFont, disclosing: Bool = true) -> Bool {
+        ConfirmPill.measure(text, font: font).width <= textWidth(disclosing: disclosing)
+    }
 
     /// The title names the action; the summary only adds a second line when it says something more.
     var headline: String {
@@ -217,9 +223,11 @@ public struct ActionReviewCardView: View {
 
     /// The lines the row at rest cuts or leaves out; the disclosure shows exactly these, in full.
     var hiddenLines: [String] {
-        let fits = { (text: String, font: NSFont) in ConfirmPill.measure(text, font: font).width <= Self.textWidth }
-        var hidden = fits(shown.primary, Self.primaryFont) ? [] : [shown.primary]
-        if let second = shown.secondary, !fits(second, Self.detailFont) { hidden.append(second) }
+        // Without a disclosure to make room for, a little more fits; often enough that none is needed.
+        if lines.secondary == nil || destination == nil, Self.fits(shown.primary, Self.primaryFont, disclosing: false),
+           shown.secondary.map({ Self.fits($0, Self.detailFont, disclosing: false) }) ?? true { return [] }
+        var hidden = Self.fits(shown.primary, Self.primaryFont) ? [] : [shown.primary]
+        if let second = shown.secondary, !Self.fits(second, Self.detailFont) { hidden.append(second) }
         if lines.secondary != nil, let destination { hidden.append(destination) }
         return hidden
     }
@@ -230,7 +238,7 @@ public struct ActionReviewCardView: View {
     /// Opened, the top line is only ever an intact heading: the action when it fits whole, otherwise a plain
     /// "Confirm action". Nothing clipped is repeated above the full text.
     var expandedHeading: String {
-        ConfirmPill.measure(lines.primary, font: Self.primaryFont).width <= Self.textWidth ? lines.primary : "Confirm action"
+        Self.fits(lines.primary, Self.primaryFont) ? lines.primary : "Confirm action"
     }
 
     /// Opened, the body is the rest of the decision in full, once: everything the heading does not already say.
@@ -251,7 +259,7 @@ public struct ActionReviewCardView: View {
                     if !expanded, let detail = shown.secondary {
                         Text(detail)
                             .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.quiet)
                             // A window name keeps both ends; a sentence reads from its start.
                             .truncationMode(lines.secondary == nil ? .middle : .tail)
                     }
@@ -267,7 +275,7 @@ public struct ActionReviewCardView: View {
                         Image(systemName: "chevron.down")
                             .font(.system(size: 10, weight: .semibold))
                             .rotationEffect(.degrees(expanded ? 180 : 0))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.quiet)
                             .frame(width: Self.disclosureWidth, height: 28)
                             .contentShape(Rectangle())
                     }
@@ -300,7 +308,8 @@ public struct ActionReviewCardView: View {
                         }
                     }
                 }
-                .frame(maxHeight: Self.fullMaxHeight, alignment: .top)
+                // As tall as its words, never as tall as it might have been.
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.trailing, 8)
                 .padding(.bottom, 12)
             }
@@ -406,7 +415,7 @@ private struct KeyHintButton: View {
                     .padding(.horizontal, 4)
                     .frame(height: 15)
                     .background(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(.tertiary, lineWidth: 0.8))
-                    .foregroundStyle(prominent ? AnyShapeStyle(face.opacity(0.6)) : AnyShapeStyle(.secondary))
+                    .foregroundStyle(prominent ? AnyShapeStyle(face.opacity(0.6)) : AnyShapeStyle(.quiet))
                 Text(label).font(.system(size: 12, weight: prominent ? .semibold : .medium))
             }
             .foregroundStyle(prominent ? AnyShapeStyle(face) : AnyShapeStyle(.primary))
@@ -416,7 +425,7 @@ private struct KeyHintButton: View {
             .background { if prominent { Capsule().fill(fill) } }
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.glyph)
         .focusable(false)
         .fixedSize()
         .accessibilityLabel(label)

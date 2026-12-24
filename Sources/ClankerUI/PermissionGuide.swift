@@ -170,7 +170,7 @@ package struct PermissionGuideView: View {
                      ? "In \(kind.title), switch it on. Not in the list? Drag it in:"
                      : "In \(kind.title), switch it on. Not in the list? Use + and choose it.")
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.quiet)
                     .fixedSize(horizontal: false, vertical: true)
                 if appIsBundle {
                     HStack(spacing: 8) {

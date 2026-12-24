@@ -119,40 +119,45 @@ package struct IssueBanner: View {
     package var body: some View {
         if issue.kind == .slowConnection {
             HStack(spacing: 6) {
-                Image(systemName: "wifi.exclamationmark").font(.system(size: 11))
-                Text(issue.title).font(.system(size: 12))
+                Image(systemName: "wifi.exclamationmark").font(.system(size: 11)).foregroundStyle(.quiet).accessibilityHidden(true)
+                Text(issue.title).font(.system(size: 12, weight: .medium))
                 if issue.dismissible { closeButton(size: 9) }
             }
-            .foregroundStyle(Color.primary.opacity(0.72))
-            .accessibilityElement(children: .combine)
+            .padding(.leading, 12)
+            .padding(.trailing, issue.dismissible ? 6 : 12)
+            .frame(height: 28)
+            // Its own glass: bare words are lost over a page of text.
+            .liveGlass(Capsule())
+            .accessibilityElement(children: .contain)
         } else {
             HStack(alignment: .center, spacing: 10) {
                 Image(systemName: Self.symbol(issue.kind))
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(Self.attention(issue.kind) ? AnyShapeStyle(Color.orange) : AnyShapeStyle(Color.primary.opacity(0.7)))
+                    .foregroundStyle(Self.attention(issue.kind) ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.quiet))
                     .frame(width: 20)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(issue.title)
                         .font(.system(size: 13, weight: .semibold))
                         .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
                     if let detail = issue.detail {
                         Text(detail)
                             .font(.system(size: 12))
-                            .foregroundStyle(Color.primary.opacity(0.72))
+                            .foregroundStyle(.quiet)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer(minLength: 6)
                 ForEach(Array(issue.actions.prefix(2).enumerated()), id: \.offset) { _, action in
                     Button(Self.label(action)) { perform(action) }
-                        .controlSize(.small)
+                        .buttonStyle(.setup(.secondary, small: true))
                 }
                 if issue.dismissible { closeButton(size: 10) }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .frame(width: 340)
+            .frame(width: ActionReviewCardView.width)
             .liveGlass(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .accessibilityElement(children: .contain)
             .accessibilityLabel([issue.title, issue.detail].compactMap { $0 }.joined(separator: ". "))
@@ -163,19 +168,19 @@ package struct IssueBanner: View {
         Button(action: dismiss) {
             Image(systemName: "xmark").font(.system(size: size, weight: .bold)).frame(width: 18, height: 18).contentShape(Circle())
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(Color.primary.opacity(0.6))
+        .buttonStyle(.glyph)
+        .foregroundStyle(.quiet)
         .accessibilityLabel("Dismiss")
     }
 
     static func label(_ action: LiveIssue.Action) -> String {
         switch action {
-        case .retry: "Try Again"
+        case .retry: "Try again"
         case .cancelReconnect: "Cancel"
         case .openMicrophoneSettings, .openSpeechSettings, .openScreenRecordingSettings, .openAccessibilitySettings: "Open Settings"
-        case .openSpendLimit: "Change Limit"
-        case .enterKey: "Enter Key"
-        case .chooseModel: "Change Model"
+        case .openSpendLimit: "Change limit"
+        case .enterKey: "Enter key"
+        case .chooseModel: "Change model"
         }
     }
 

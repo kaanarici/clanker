@@ -85,7 +85,7 @@ struct KeyPanel: View {
             SetupRow(label: "Key") {
                 Text(setup.saved ?? "Set when Clanker was opened")
                     .font(.system(size: 13).monospaced())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.quiet)
                     .accessibilityLabel(setup.saved.map { "Saved key ending \($0.suffix(4))" } ?? "Set when Clanker was opened")
                 if ready {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("Connected")
@@ -119,7 +119,7 @@ struct KeyPanel: View {
         Menu(content: items) {
             HStack(spacing: 5) {
                 Text(title)
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.quiet)
             }
         }
         .menuStyle(.button)

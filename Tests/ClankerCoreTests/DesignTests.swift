@@ -395,8 +395,8 @@ final class DesignTests: XCTestCase {
         let window = ShadowSafe.windowSize(for: PermissionGuide.cardSize)
         XCTAssertGreaterThanOrEqual(window.width - PermissionGuide.cardSize.width, 2 * 28)
         XCTAssertGreaterThanOrEqual(window.height - PermissionGuide.cardSize.height, 2 * 28)
-        // The composer: its widest card (340) and the 18 pt above it fit inside 480 with room to spare.
-        XCTAssertGreaterThanOrEqual((ComposerPanelController.panelSize.width - 340) / 2, 28)
+        // The composer: its widest card fits with room to spare.
+        XCTAssertGreaterThanOrEqual((ComposerPanelController.panelSize.width - ActionReviewCardView.width) / 2, 28)
     }
 
     // MARK: Drawing kit

@@ -117,7 +117,7 @@ struct PracticeBaseline {
                  why: "It finds the button and clicks it.",
                  check: { c, _ in c.practiceLastButtonClicked == "Save Draft" }),
     PracticeTask(id: 3, say: "Add “Ship it Friday” to the notes",
-                 why: "It can type into the app you're using.",
+                 why: "It can type into the app you’re using.",
                  check: { c, _ in c.practiceDocumentText.localizedCaseInsensitiveContains("ship it friday") })
 ]
 
@@ -273,7 +273,7 @@ package struct OnboardingView: View {
                 .frame(width: 26, height: 26)
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.glyph)
         .liveGlass(Circle(), interactive: true)
         // While a key is being replaced, Esc takes that back instead.
         .keyboardShortcut(step == .apiKey && setup.canKeepKey ? nil : .cancelAction)
@@ -292,13 +292,13 @@ package struct OnboardingView: View {
             Text(subtitle)
                 .font(.system(size: 14))
                 .lineSpacing(2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.quiet)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 440)
             if step == .practice, !taskDone {
                 ShimmerText("\(taskIndex + 1) of \(practiceTasks.count) · Waiting for you to ask…", active: !controller.effectiveReduceMotion)
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .opacity(0.7)
                     .padding(.top, 4)
             }
         }
@@ -346,7 +346,7 @@ package struct OnboardingView: View {
         case .shortcut: return recording ? "Press your new shortcut" : "Keyboard shortcut"
         case .voice: return "Voice"
         case .practice: return taskDone ? "Done" : "Say “\(practiceTasks[taskIndex].say)”"
-        case .finish: return "You're set"
+        case .finish: return "You’re set"
         }
     }
 
@@ -366,7 +366,7 @@ package struct OnboardingView: View {
         case .shortcut:
             if let candidate, let app = candidate.systemConflict { return "\(app) already uses this shortcut. Try another." }
             if !recording, shortcut?.registrationFailed == true { return "Another app already uses \(keys). Try another." }
-            if let candidate, !candidate.isUsable { return "Include ⌘, ⌥ or ⌃ so typing doesn't trigger it." }
+            if let candidate, !candidate.isUsable { return "Include ⌘, ⌥ or ⌃ so typing doesn’t trigger it." }
             return recording ? "Hold the modifiers, then press a key." : "Press \(keys) anywhere to open Clanker."
         case .voice:
             return controller.voiceState == .listening
@@ -409,7 +409,7 @@ package struct OnboardingView: View {
             if recording {
                 Button("Cancel") { candidate = nil; stopRecording() }.buttonStyle(.setup(.secondary))
             } else {
-                Button("Change shortcut") { startRecording() }.buttonStyle(.setup(.secondary))
+                Button("Change") { startRecording() }.buttonStyle(.setup(.secondary)).accessibilityLabel("Change shortcut")
                 primary("Continue") { step = .voice }
             }
         case .voice:

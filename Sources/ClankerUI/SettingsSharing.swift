@@ -33,7 +33,7 @@ struct SharingScope: Equatable {
         }
         guard let current else {
             return excludedNow.isEmpty
-                ? "Now: whole display. The model sees every window on the display you're using."
+                ? "Now: whole display. The model sees every window on the display you’re using."
                 : "Now: whole display except \(list(excludedNow)). Guide only until you quit."
         }
         return "Now: only \(label(current)). Locked until you quit."
@@ -43,7 +43,7 @@ struct SharingScope: Equatable {
     /// Describes this launch only; a pending choice never changes it.
     var disclosure: String {
         guard let current, conflictNow == nil else {
-            return (excludedNow.isEmpty ? "" : "Excluded apps' windows and the menu bar are left out of screenshots; "
+            return (excludedNow.isEmpty ? "" : "Excluded apps’ windows and the menu bar are left out of screenshots; "
                     + "windows behind them show in full. ")
                 + "Your voice and typed requests still go to the model."
         }
@@ -138,7 +138,7 @@ enum SharedAppChoices {
 }
 
 /// Settings rows for app-only sharing and excluded apps.
-struct SharingSettingsSection: View {
+struct SharingSettingsRows: View {
     @ObservedObject var controller: LiveCompanionController
     @State private var choices: [SharedApp] = []
 
@@ -154,19 +154,46 @@ struct SharingSettingsSection: View {
 
     var body: some View {
         let scope = scope
-        VStack(alignment: .leading, spacing: 6) {
-            row("Share") {
-                Picker("Share", selection: $controller.preferences.preferredSharedApplicationID) {
-                    Text("Whole display").tag(String?.none)
-                    Divider()
-                    ForEach(choices, id: \.id) { Text("Only \($0.name)").tag(Optional($0.id)) }
-                }
-                .labelsHidden()
-                .frame(maxWidth: 200, alignment: .trailing)
-                .accessibilityLabel("Share on next launch")
-                .accessibilityHint("Takes effect after you quit and reopen Clanker")
+        SettingsRow("Share", note: scope.now + " " + scope.disclosure) {
+            Picker("Share", selection: $controller.preferences.preferredSharedApplicationID) {
+                Text("Whole display").tag(String?.none)
+                Divider()
+                ForEach(choices, id: \.id) { Text("Only \($0.name)").tag(Optional($0.id)) }
             }
-            row("Exclude") {
+            .labelsHidden()
+            .frame(maxWidth: 200, alignment: .trailing)
+            .accessibilityLabel("Share on next launch")
+            .accessibilityHint("Takes effect after you quit and reopen Clanker")
+        }
+        .onAppear {
+            choices = SharedAppChoices.running(keeping: [prefs.sharedApplicationID, prefs.preferredSharedApplicationID]
+                .compactMap { $0 } + prefs.excludedApplicationIDs + prefs.preferredExcludedApplicationIDs)
+        }
+        excluded
+        if let conflict = scope.conflict, let app = scope.conflictNext {
+            SettingsRow("Shared and excluded", note: conflict, warns: true) {
+                Group {
+                    if scope.blockingParent == nil {
+                        Button("Share") { controller.preferences.preferredExcludedApplicationIDs.removeAll { $0 == app.id } }
+                            .accessibilityLabel("Share \(scope.label(app))")
+                    }
+                    Button("Keep excluded") { controller.preferences.preferredSharedApplicationID = nil }
+                }
+                .buttonStyle(.setup(.secondary, small: true))
+            }
+        }
+        if let pending = scope.pending {
+            SettingsRow("Waiting for a restart", note: pending, warns: true) {
+                Button("Quit") { NSApp.terminate(nil) }
+                    .buttonStyle(.setup(.secondary, small: true))
+                    .accessibilityLabel("Quit Clanker")
+            }
+        }
+    }
+
+    private var excluded: some View {
+        VStack(spacing: 0) {
+            SettingsRow("Exclude") {
                 Menu("Add app") {
                     ForEach(choices.filter { !prefs.preferredExcludedApplicationIDs.contains($0.id) }, id: \.id) { app in
                         Button(app.name) { controller.preferences.preferredExcludedApplicationIDs.append(app.id) }
@@ -177,69 +204,17 @@ struct SharingSettingsSection: View {
                 .accessibilityLabel("Exclude an app on next launch")
             }
             ForEach(prefs.preferredExcludedApplicationIDs, id: \.self) { id in
+                let name = choices.first { $0.id == id }?.name ?? SharedAppChoices.displayName(id)
                 HStack(spacing: 6) {
-                    Text(choices.first { $0.id == id }?.name ?? SharedAppChoices.displayName(id))
-                        .lineLimit(1).truncationMode(.middle)
+                    Text(name).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 4)
-                    Button { controller.preferences.preferredExcludedApplicationIDs.removeAll { $0 == id } } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Stop excluding \(SharedAppChoices.displayName(id))")
+                    RemoveButton("Stop excluding \(name)") { controller.preferences.preferredExcludedApplicationIDs.removeAll { $0 == id } }
                 }
                 .font(.system(size: 12))
-                .padding(.leading, 12)
-            }
-            caption(scope.now)
-            caption(scope.disclosure)
-            if let conflict = scope.conflict, let app = scope.conflictNext {
-                warning(conflict)
-                HStack(spacing: 8) {
-                    if scope.blockingParent == nil {
-                        Button("Share \(scope.label(app))") {
-                            controller.preferences.preferredExcludedApplicationIDs.removeAll { $0 == app.id }
-                        }
-                    }
-                    Button("Keep it excluded") { controller.preferences.preferredSharedApplicationID = nil }
-                }
-                .controlSize(.small)
-            }
-            if let pending = scope.pending {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    warning(pending)
-                    Spacer(minLength: 4)
-                    Button("Quit") { NSApp.terminate(nil) }
-                        .controlSize(.small)
-                        .accessibilityLabel("Quit Clanker")
-                }
+                .padding(.horizontal, SettingsRow<EmptyView>.inset)
+                .padding(.bottom, 4)
             }
         }
-        .onAppear {
-            choices = SharedAppChoices.running(keeping: [prefs.sharedApplicationID, prefs.preferredSharedApplicationID]
-                .compactMap { $0 } + prefs.excludedApplicationIDs + prefs.preferredExcludedApplicationIDs)
-        }
-    }
-
-    private func row<Control: View>(_ title: String, @ViewBuilder control: () -> Control) -> some View {
-        HStack {
-            Text(title).lineLimit(1).fixedSize()
-            Spacer(minLength: 12)
-            control()
-        }
-    }
-
-    private func caption(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 11.5))
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func warning(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 11.5))
-            .foregroundStyle(.orange)
-            .fixedSize(horizontal: false, vertical: true)
     }
 }
 

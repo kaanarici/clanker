@@ -8,9 +8,12 @@ struct Keycap: View {
     let label: String
     let lit: Bool
 
+    private var symbol: String? { ["⌃": "control", "⌥": "option", "⇧": "shift", "⌘": "command"][label] }
+
     var body: some View {
-        Text(label)
-            .font(.system(size: label.count > 1 ? 17 : 24, weight: .medium))
+        // The symbols sit in the middle of the key; as letters, ⌃ and ⌥ ride high and low.
+        Group { if let symbol { Image(systemName: symbol) } else { Text(label) } }
+            .font(.system(size: label.count > 1 ? 17 : 22, weight: .medium))
             .foregroundStyle(.white)
             .frame(minWidth: 64, minHeight: 64)
             .padding(.horizontal, label.count > 1 ? 18 : 0)
@@ -79,7 +82,7 @@ struct PracticeFixture: View {
 
     private func meeting(_ time: String, _ name: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(time).font(.system(size: 11, weight: .medium).monospacedDigit()).foregroundStyle(.secondary)
+            Text(time).font(.system(size: 11, weight: .medium).monospacedDigit()).foregroundStyle(.quiet)
             Text(name).font(.system(size: 13, weight: .medium))
         }
         .padding(10)

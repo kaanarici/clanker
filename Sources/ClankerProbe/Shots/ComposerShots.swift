@@ -79,7 +79,8 @@ extension Shots {
         1. Send it to the team before *noon*
         2. Then block an hour for questions
         """
-        let mention = "Grab the chart from @Numbers, check it in Safari, then drop it into @Ke\n\nKeep the title, the source line and the last three rows of the table as they are, and leave the colours alone."
+        // Near the end of a full page, so the list opens over words.
+        let mention = long + "\n\nKeep the title, the source line and the last three rows of the table as they are, leave the colours alone, and then put it all in @"
         return [("empty", ""), ("markdown", long), ("mention", mention)].map { name, text in
             ("editor_\(name)_\(look)", CGSize(width: 760, height: 540), AnyView(ZStack {
                 backdrop(light: look.isLight)
@@ -109,7 +110,7 @@ extension Shots {
         let kinds: [LiveIssue.Kind] = [.offline, .slowConnection, .reconnecting(secondsLeft: 7), .connectionFailed, .serviceUnavailable,
                                        .keyMissing, .keyRejected, .limitReached, .microphoneOff, .screenRecordingOff, .accessibilityOff,
                                        .captureFailed, .displayChanged, .requestTooLong, .driverRestarting, .modelUnavailable]
-        return ("problems_\(look)", CGSize(width: 400, height: 1130), AnyView(ZStack {
+        return ("problems_\(look)", CGSize(width: 400, height: 1260), AnyView(ZStack {
             backdrop(light: look.isLight)
             VStack(spacing: 10) {
                 ForEach(Array(kinds.enumerated()), id: \.offset) { _, kind in IssueBanner(issue: LiveIssue(kind), perform: { _ in }, dismiss: {}) }
@@ -124,10 +125,12 @@ extension Shots {
             // The wake word's options without opening the microphone.
             $0.wakeWordEngine.permissionProblem = { "Needs Mic & Speech permission" }
             $0.preferences.wakeWordEnabled = true
+            $0.preferences.preferredExcludedApplicationIDs = ["com.apple.Notes"]
+            $0.appNotes = ["Mail": ["Sign with my first name"]]
         }
         return ("settings_\(look)", CGSize(width: 460, height: 1240), AnyView(ZStack {
             backdrop(light: look.isLight)
-            SettingsPopover(controller: c, maxHeight: 1200).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            SettingsPopover(controller: c, maxHeight: 1200).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)).environment(\.appearsActive, true)
         }))
     }
 

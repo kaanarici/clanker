@@ -134,9 +134,9 @@ public struct APIKeyValidator: Sendable {
             }
         } catch {
             if provider == .customCompatible {
-                return ProviderCheckResult(result: .unreachable("Couldn't reach the server. Check that it is running and the URL is right."))
+                return ProviderCheckResult(result: .unreachable("Couldn’t reach the server. Check that it is running and the URL is right."))
             }
-            return ProviderCheckResult(result: .unreachable("Couldn't reach \(name). Check your connection and try again."))
+            return ProviderCheckResult(result: .unreachable("Couldn’t reach \(name). Check your connection and try again."))
         }
     }
 

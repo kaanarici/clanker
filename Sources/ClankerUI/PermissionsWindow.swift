@@ -155,13 +155,13 @@ package struct PermissionRows: View {
         return HStack(spacing: 12) {
             Image(systemName: kind.symbol)
                 .font(.system(size: 16))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.quiet)
                 .frame(width: 24)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(kind.title).font(.system(size: 13, weight: .semibold))
                 (stuck ? Text("\(Text(Image(systemName: "exclamationmark.circle.fill")).foregroundStyle(.orange)) Already on? Remove Clanker with\u{00A0}−, then add it again with +.")
-                       : Text(kind.why).foregroundStyle(.secondary))
+                       : Text(kind.why).foregroundStyle(.quiet))
                     .font(.system(size: 12))
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -171,7 +171,7 @@ package struct PermissionRows: View {
                     .font(.system(size: 12.5, weight: .medium))
                     .labelStyle(AllowedLabel())
             } else {
-                if asked != nil, !stuck { Text("Waiting…").font(.system(size: 12)).foregroundStyle(.secondary) }
+                if asked != nil, !stuck { Text("Waiting…").font(.system(size: 12)).foregroundStyle(.quiet) }
                 Button(asked != nil && kind.usesGuide ? "Open again" : kind.actionTitle) {
                     askedAt[kind] = Date()
                     now = Date()
@@ -191,7 +191,7 @@ package struct PermissionRows: View {
     private struct AllowedLabel: LabelStyle {
         func makeBody(configuration: Configuration) -> some View {
             HStack(spacing: 5) {
-                configuration.title.foregroundStyle(.secondary)
+                configuration.title.foregroundStyle(.quiet)
                 configuration.icon.font(.system(size: 16)).foregroundStyle(.green)
             }
         }
@@ -239,7 +239,7 @@ struct PermissionsView: View {
 
     private func section(_ title: String, @ViewBuilder rows: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary).padding(.leading, 4)
+            Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(.quiet).padding(.leading, 4)
             SetupGroup(content: rows)
         }
     }

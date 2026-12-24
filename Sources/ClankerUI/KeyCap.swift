@@ -13,7 +13,7 @@ public struct KeyCap: View {
         let shape = RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
         Text(label)
             .font(.system(size: 10.5))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.quiet)
             .padding(.horizontal, 5)
             .frame(minWidth: Self.height, minHeight: Self.height)
             .background(shape.fill(Color.primary.opacity(0.05)))
@@ -37,7 +37,7 @@ public struct KeyHint: View {
             HStack(spacing: 2) { ForEach(keys, id: \.self) { KeyCap($0) } }
             Text(action)
                 .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.quiet)
         }
         .fixedSize()
         .accessibilityElement(children: .ignore)

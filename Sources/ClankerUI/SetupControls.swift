@@ -143,7 +143,7 @@ struct SetupSheet<Content: View, Actions: View>: View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.system(size: 20, weight: .semibold))
-                Text(subtitle).font(.system(size: 13)).foregroundStyle(.secondary)
+                Text(subtitle).font(.system(size: 13)).foregroundStyle(.quiet)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.leading, 4)

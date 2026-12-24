@@ -52,7 +52,7 @@ final class UpdateFlow {
                                                         at: defaults.object(forKey: Self.skippedAtKey) as? Date) { return }
                 offer(release, current: current)
             } catch {
-                if userAsked { alert("Couldn't check for updates", error.localizedDescription) }
+                if userAsked { alert("Couldn’t check for updates", error.localizedDescription) }
             }
         }
     }
@@ -63,7 +63,7 @@ final class UpdateFlow {
         prompt.informativeText = "You have \(current). Clanker downloads the new version, checks it, and relaunches. Your key and settings stay."
         prompt.addButton(withTitle: "Install and Relaunch")
         prompt.addButton(withTitle: "Later")
-        if release.pageURL != nil { prompt.addButton(withTitle: "What's New") }
+        if release.pageURL != nil { prompt.addButton(withTitle: "What’s New") }
         NSApp.activate()
         switch prompt.runModal() {
         case .alertFirstButtonReturn: install(release)
@@ -83,7 +83,7 @@ final class UpdateFlow {
                 try Updater.relaunch(app)
                 NSApp.terminate(nil)
             } catch {
-                alert("Couldn't install the update", error.localizedDescription)
+                alert("Couldn’t install the update", error.localizedDescription)
             }
         }
     }
