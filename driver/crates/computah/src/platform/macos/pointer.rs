@@ -18,7 +18,7 @@ use super::cf_helpers::{cf_string, optional_spis};
 use super::fence::check_fence;
 use super::ffi::{
     AXUIElementGetAttributeValueCount, CGEventCreateScrollWheelEvent2, CGEventSetFlags, CGEventSetIntegerValueField,
-    CGEventSetLocation, CGPoint, CfRef, COMPUTAH_SYNTHETIC_EVENT_MAGIC, K_AX_ERROR_INVALID_UI_ELEMENT,
+    CGEventSetLocation, CGPoint, COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef, K_AX_ERROR_INVALID_UI_ELEMENT,
     K_AX_ERROR_SUCCESS, K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_EVENT_LEFT_MOUSE_UP,
     K_CG_EVENT_MOUSE_MOVED, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_MOUSE_BUTTON_LEFT,
     K_CG_SCROLL_EVENT_UNIT_PIXEL,
@@ -42,6 +42,7 @@ const DRAG_MOVE_CONFIRM_MIN_PT: f64 = 4.0;
 const DRAG_HYSTERESIS_BREAKOUT_PT: f64 = 6.0;
 const DRAG_IMAGE_LAYER: i32 = 500;
 const DRAG_SURFACE_STEPS: u32 = 12;
+const DRAG_TRACE_STEP_PT: f64 = 12.0;
 const DRAG_SURFACE_STEP: Duration = Duration::from_millis(9);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,9 +172,9 @@ fn target_has_drag_image(target: &MouseTarget) -> bool {
 /// True when another app's layer-0 window above `target.window_id` covers `point`. Native
 /// drag-and-drop resolves the drop by screen position, so such a window would receive the drop.
 fn drop_point_covered_by_other_app(target: &MouseTarget, point: (f64, f64)) -> bool {
-    u32::try_from(target.window_id).ok().is_some_and(|wid| {
-        covers_point_from_other_app(&query_above_window_records(wid), target.pid, point)
-    })
+    u32::try_from(target.window_id)
+        .ok()
+        .is_some_and(|wid| covers_point_from_other_app(&query_above_window_records(wid), target.pid, point))
 }
 
 #[must_use]
@@ -317,6 +318,7 @@ pub(super) fn post_scroll_event(
 pub(super) fn perform_drag(
     target: &MouseTarget,
     from: (f64, f64),
+    via: &[(f64, f64)],
     to: (f64, f64),
     last_self_input: &Mutex<Option<Instant>>,
     make_key: &MakeKeyState,
@@ -358,12 +360,13 @@ pub(super) fn perform_drag(
         }
     }
 
-    let tracked_el: Option<(&CfRef, Option<u32>)> = from_target
-        .map(|(el, summary)| (el, Some(summary.element_id)))
-        .or_else(|| {
+    let tracked_el: Option<(&CfRef, Option<u32>)> =
+        from_target.map(|(el, summary)| (el, Some(summary.element_id))).or_else(|| {
             from_hit
                 .as_ref()
-                .filter(|(_, role)| !matches!(role.as_str(), "AXWindow" | "AXApplication" | "AXWebArea" | "AXScrollArea"))
+                .filter(|(_, role)| {
+                    !matches!(role.as_str(), "AXWindow" | "AXApplication" | "AXWebArea" | "AXScrollArea")
+                })
                 .map(|(el, _)| (el, None))
         });
     let on_surface = from_hit.as_ref().is_some_and(|(el, role)| {
@@ -382,12 +385,8 @@ pub(super) fn perform_drag(
         Err(eff) => return eff,
     };
     if watch_native_drag
-        && let Err(eff) = make_key.make_key_window(
-            target.pid,
-            target.window_id,
-            target.win_bounds,
-            true,
-            |act_pt, btn, count| {
+        && let Err(eff) =
+            make_key.make_key_window(target.pid, target.window_id, target.win_bounds, true, |act_pt, btn, count| {
                 post_single_background_click(
                     target.pid,
                     target.window_id,
@@ -397,8 +396,7 @@ pub(super) fn perform_drag(
                     count,
                     last_self_input,
                 )
-            },
-        )
+            })
     {
         return eff;
     }
@@ -414,6 +412,9 @@ pub(super) fn perform_drag(
     }
     let mut pressed = PressedButton::new(target, K_CG_EVENT_LEFT_MOUSE_UP, left, ev_num, from);
     thread::sleep(DRAG_POST_PRESS_SETTLE);
+    if let Err(eff) = trace_through(target, &mut pressed, via, ev_num, last_self_input) {
+        return eff;
+    }
 
     let motion = if watch_native_drag {
         background_drag_motion(target, &mut pressed, to, ev_num, on_surface, last_self_input)
@@ -550,6 +551,27 @@ fn move_drag(
     Ok(())
 }
 
+/// Follows a drawn line at a hand's pace: close points, so a curve stays a curve in apps that read the pointer once a frame.
+fn trace_through(
+    target: &MouseTarget,
+    pressed: &mut PressedButton<'_>,
+    via: &[(f64, f64)],
+    event_number: i64,
+    last_self_input: &Mutex<Option<Instant>>,
+) -> Result<(), ActionEffect> {
+    for &stop in via {
+        let from = pressed.at;
+        let steps = ((stop.0 - from.0).hypot(stop.1 - from.1) / DRAG_TRACE_STEP_PT).ceil().clamp(1.0, 60.0);
+        for i in 1..=steps as u32 {
+            let s = f64::from(i) / steps;
+            let point = (from.0 + (stop.0 - from.0) * s, from.1 + (stop.1 - from.1) * s);
+            move_drag(target, pressed, point, event_number, last_self_input)?;
+            thread::sleep(DRAG_SURFACE_STEP);
+        }
+    }
+    Ok(())
+}
+
 fn background_drag_motion(
     target: &MouseTarget,
     pressed: &mut PressedButton<'_>,
@@ -642,7 +664,10 @@ mod tests {
     use super::super::input::take_native_post_locations;
     use std::sync::Mutex;
 
-    use super::{K_CG_EVENT_LEFT_MOUSE_UP, K_CG_MOUSE_BUTTON_LEFT, MouseTarget, PressedButton, background_drag_motion};
+    use super::{
+        K_CG_EVENT_LEFT_MOUSE_UP, K_CG_MOUSE_BUTTON_LEFT, MouseTarget, PressedButton, background_drag_motion,
+        trace_through,
+    };
     use crate::driver::RevocationFence;
     use crate::protocol::{DeliveryMode, Rect};
 
@@ -663,6 +688,32 @@ mod tests {
     }
 
     #[test]
+    fn a_curve_passes_through_every_point_in_small_steps() {
+        let fence = RevocationFence::new();
+        let _scope = FenceScope::install(&fence);
+        let target = MouseTarget {
+            pid: 0x7fff_fff0,
+            window_id: 0,
+            win_bounds: Rect { x: 0.0, y: 0.0, width: 400.0, height: 300.0 },
+            mode: DeliveryMode::Background,
+            flags: 0,
+        };
+        let clock = Mutex::new(None);
+        let mut pressed =
+            PressedButton::new(&target, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_MOUSE_BUTTON_LEFT, 1, (50.0, 50.0));
+        let stops = [(80.0, 50.0), (80.0, 90.0)];
+        take_native_post_locations();
+        assert!(trace_through(&target, &mut pressed, &stops, 1, &clock).is_ok());
+        let posted = take_native_post_locations();
+        assert!(stops.iter().all(|stop| posted.contains(stop)), "{posted:?}");
+        let mut at = (50.0, 50.0);
+        for point in posted {
+            assert!((point.0 - at.0).hypot(point.1 - at.1) <= super::DRAG_TRACE_STEP_PT, "{at:?} to {point:?}");
+            at = point;
+        }
+    }
+
+    #[test]
     fn background_drag_breaks_out_near_source_then_targets_destination_directly() {
         let fence = RevocationFence::new();
         let _scope = FenceScope::install(&fence);
@@ -671,6 +722,7 @@ mod tests {
             window_id: 0,
             win_bounds: Rect { x: 100.0, y: 40.0, width: 400.0, height: 300.0 },
             mode: DeliveryMode::Background,
+            flags: 0,
         };
         drop(take_native_post_locations());
         let from = (115.0, 55.0);
@@ -720,10 +772,8 @@ mod tests {
         assert!(matches!(unconfirmed, ActionEffect::Unverifiable { delivery_uncertain: true, .. }));
 
         // Interrupted after mouse-down -> delivery_uncertain: true.
-        let interrupted = classify_drag_outcome(DragReadback {
-            interrupted: Some("covered_target".into()),
-            ..base.clone()
-        });
+        let interrupted =
+            classify_drag_outcome(DragReadback { interrupted: Some("covered_target".into()), ..base.clone() });
         assert!(!is_app_accepted(&interrupted));
         assert!(matches!(interrupted, ActionEffect::Unverifiable { delivery_uncertain: true, .. }));
 
@@ -733,11 +783,8 @@ mod tests {
         assert!(matches!(stuck, ActionEffect::Unverifiable { delivery_uncertain: true, .. }));
 
         // Background element drag that neither started a native drag nor changed the element -> BackgroundUnavailable.
-        let bg_noop = classify_drag_outcome(DragReadback {
-            had_element_before: true,
-            element_id: Some(52),
-            ..base.clone()
-        });
+        let bg_noop =
+            classify_drag_outcome(DragReadback { had_element_before: true, element_id: Some(52), ..base.clone() });
         assert_eq!(bg_noop.refusal_code(), Some(RefusalCode::BackgroundUnavailable));
 
         // On a canvas or in a page nothing "moves", and a second drag would undo the first: never refused.
@@ -772,11 +819,7 @@ mod tests {
         assert!(moved_into_folder.is_confirmed());
 
         // Source element moved >= 4 pt -> Confirmed.
-        let relocated = classify_drag_outcome(DragReadback {
-            had_element_before: true,
-            element_moved: true,
-            ..base
-        });
+        let relocated = classify_drag_outcome(DragReadback { had_element_before: true, element_moved: true, ..base });
         assert!(relocated.is_confirmed());
     }
 

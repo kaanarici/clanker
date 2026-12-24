@@ -145,7 +145,9 @@ fn scan_remote_tokens(pid: u32, window_id: u64, budget: Duration) -> Option<CfRe
             continue;
         };
         set_ax_timeout_secs(el.as_ptr(), 0.05);
-        if ax_window_id(el.as_ptr()) == Some(window_id) && copy_ax_string(el.as_ptr(), "AXRole").as_deref() == Some("AXWindow") {
+        if ax_window_id(el.as_ptr()) == Some(window_id)
+            && copy_ax_string(el.as_ptr(), "AXRole").as_deref() == Some("AXWindow")
+        {
             return Some(el);
         }
     }
@@ -197,7 +199,10 @@ pub(super) fn action_refusal(kind: &ActionKind, mode: DeliveryMode) -> Option<Ac
         ActionKind::ChooseOption { .. } => refuse("choosing at a point"),
         ActionKind::Drag { .. } => refuse("drag"),
         ActionKind::Scroll { target: ActionTarget::Point { .. }, .. } => refuse("a scroll at a point"),
-        ActionKind::Click { .. } | ActionKind::Scroll { .. } | ActionKind::TypeText { .. } | ActionKind::PressKey { .. } => None,
+        ActionKind::Click { .. }
+        | ActionKind::Scroll { .. }
+        | ActionKind::TypeText { .. }
+        | ActionKind::PressKey { .. } => None,
     }
 }
 
@@ -267,11 +272,11 @@ mod tests {
     fn only_element_actions_run_off_space() {
         let el = || ElementTarget { element_id: 3, element_token: "el-3-x".into() };
         let pt = || ActionTarget::Point { x: 10.0, y: 10.0 };
-        let click = |target| ActionKind::Click { target, button: MouseButton::Left, click_count: 1 };
+        let click = |target| ActionKind::Click { target, button: MouseButton::Left, click_count: 1, held: None };
         let refused = [
             click(pt()),
             ActionKind::Hover { target: ActionTarget::Element(el()) },
-            ActionKind::Drag { from: ActionTarget::Element(el()), to: pt() },
+            ActionKind::Drag { from: ActionTarget::Element(el()), via: Vec::new(), to: pt() },
             ActionKind::Scroll { target: pt(), direction: crate::protocol::ScrollDirection::Down, amount: 3.0 },
         ];
         for kind in &refused {
@@ -280,8 +285,8 @@ mod tests {
         }
         let allowed = [
             click(ActionTarget::Element(el())),
-            ActionKind::TypeText { text: "hi".into(), target: Some(el()) },
-            ActionKind::PressKey { chord: "enter".into(), target: None },
+            ActionKind::TypeText { text: "hi".into(), soft_line_breaks: false, target: Some(el()) },
+            ActionKind::PressKey { chord: "enter".into(), key_code: None, target: None },
         ];
         for kind in &allowed {
             assert!(action_refusal(kind, DeliveryMode::Background).is_none(), "{kind:?}");

@@ -12,8 +12,7 @@ use computah::platform::planner::new_event_tap_grants;
 use computah::policy::{blocked_app_reason, refused_key_chord_in_mode};
 use computah::{
     ActRequest, ActionKind, ActionTarget, AppInfo, AsyncEvent, ComputerEngine, DeliveryMode, DriverError,
-    EndForegroundRequest, ForegroundRequest, MouseButton, Rect, RefusalCode, StartRequest,
-    SurfaceDriver,
+    EndForegroundRequest, ForegroundRequest, MouseButton, Rect, RefusalCode, StartRequest, SurfaceDriver,
 };
 
 use common::{Events, HarnessDriver, start_and_observe, start_req};
@@ -163,6 +162,7 @@ fn off_window_element_center_never_reaches_the_driver() -> Result<(), String> {
         delivery_mode: None,
         tool_call_id: None,
         kind: ActionKind::Click {
+            held: None,
             target: ActionTarget::Element(el),
             button: MouseButton::Left,
             click_count: 1,
@@ -301,7 +301,10 @@ fn racing_act_during_foreground_engage_never_routes_foreground_or_background() -
     assert_eq!(e.act(&hover_req(&lease, generation, &snap, None)).effect.refusal_code(), None);
     e.end_foreground(&end(&lease, Some(fg_res.foreground_id))).map_err(|err| err.message)?;
     assert_eq!(e.act(&hover_req(&lease, generation, &snap, None)).effect.refusal_code(), None);
-    assert_eq!(d.dispatched_modes.lock().map(|g| g.clone()).unwrap_or_default(), vec![DeliveryMode::Foreground, DeliveryMode::Background]);
+    assert_eq!(
+        d.dispatched_modes.lock().map(|g| g.clone()).unwrap_or_default(),
+        vec![DeliveryMode::Foreground, DeliveryMode::Background]
+    );
 
     // Failed enter_foreground rolls back cleanly; Escape while engaging stops owner and tears down lock.
     let (enter_seen, release_enter) = HarnessDriver::arm_gate(&d.enter_gate);

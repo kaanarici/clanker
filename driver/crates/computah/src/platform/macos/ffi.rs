@@ -318,11 +318,8 @@ unsafe extern "C" {
     pub fn AXUIElementGetPid(element: AXUIElementRef, pid: *mut i32) -> i32;
     pub fn AXUIElementCopyAttributeValue(element: AXUIElementRef, attribute: CFStringRef, value: *mut CFTypeRef)
     -> i32;
-    pub fn AXUIElementGetAttributeValueCount(
-        element: AXUIElementRef,
-        attribute: CFStringRef,
-        count: *mut isize,
-    ) -> i32;
+    pub fn AXUIElementGetAttributeValueCount(element: AXUIElementRef, attribute: CFStringRef, count: *mut isize)
+    -> i32;
     pub fn AXUIElementCopyAttributeValues(
         element: AXUIElementRef,
         attribute: CFStringRef,

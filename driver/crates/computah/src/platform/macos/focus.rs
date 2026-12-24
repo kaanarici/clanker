@@ -24,11 +24,11 @@ use super::fence::{active_fence, check_fence};
 use super::ffi::{
     AXUIElementCreateApplication, AXUIElementPerformAction, AXUIElementSetAttributeValue,
     AXUIElementSetMessagingTimeout, CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex, CFGetTypeID,
-    CGEventPostToPid, CGEventRef, CGEventSetIntegerValueField, CGPoint, CGWindowListCopyWindowInfo, CfRef,
-    COMPUTAH_SYNTHETIC_EVENT_MAGIC, GetProcessForPID, K_CG_EVENT_APPKIT_DEFINED,
-    K_CG_EVENT_FOCUS_CHANGE, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA,
-    K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS, K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY, ProcessSerialNumber,
-    SUBTYPE_APP_ACTIVATED, SUBTYPE_APP_DEACTIVATED, SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST, kCFBooleanTrue,
+    CGEventPostToPid, CGEventRef, CGEventSetIntegerValueField, CGPoint, CGWindowListCopyWindowInfo,
+    COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef, GetProcessForPID, K_CG_EVENT_APPKIT_DEFINED, K_CG_EVENT_FOCUS_CHANGE,
+    K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS,
+    K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY, ProcessSerialNumber, SUBTYPE_APP_ACTIVATED, SUBTYPE_APP_DEACTIVATED,
+    SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST, kCFBooleanTrue,
 };
 use super::focus_tap::{FocusShared, MutationTap, release_key_focus};
 pub use super::focus_tap::{FocusTapDecision, drive_key_focus_claim_for_test, evaluate_focus_tap_event};
@@ -217,11 +217,7 @@ fn post_synthetic_other_event(
             K_CG_EVENT_SOURCE_UNIX_PROCESS_ID,
             i64::from(std::process::id()),
         );
-        CGEventSetIntegerValueField(
-            cg_ev.as_mut_ptr(),
-            K_CG_EVENT_SOURCE_USER_DATA,
-            COMPUTAH_SYNTHETIC_EVENT_MAGIC,
-        );
+        CGEventSetIntegerValueField(cg_ev.as_mut_ptr(), K_CG_EVENT_SOURCE_USER_DATA, COMPUTAH_SYNTHETIC_EVENT_MAGIC);
         if fenced {
             check_fence()?;
         }
@@ -930,7 +926,9 @@ impl MakeKeyState {
     {
         prepare_window(pid, window_id, key_focus)?;
         let already_primed = is_key_window_primed(pid, window_id);
-        if key_focus && (frontmost_application_pid() == Some(pid) || (already_primed && is_ax_window_focused(pid, window_id))) {
+        if key_focus
+            && (frontmost_application_pid() == Some(pid) || (already_primed && is_ax_window_focused(pid, window_id)))
+        {
             mark_key_window_primed(pid, window_id);
             return Ok(MakeKeyOutcome::SkippedAlreadyFocused);
         }

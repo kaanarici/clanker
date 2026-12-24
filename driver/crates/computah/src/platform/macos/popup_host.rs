@@ -60,8 +60,7 @@ pub(super) fn host_from_ancestry(chain: &[AncestorFacts], popup_window_id: u64, 
     let inside = chain
         .iter()
         .take_while(|el| {
-            el.role.as_deref() != Some("AXWindow")
-                && el.frame.is_some_and(|frame| fits_inside(frame, popup_bounds))
+            el.role.as_deref() != Some("AXWindow") && el.frame.is_some_and(|frame| fits_inside(frame, popup_bounds))
         })
         .count();
     let is_popup = chain[..inside].iter().any(|el| {
@@ -223,11 +222,8 @@ mod tests {
         assert_eq!(host_from_ancestry(&no_popup_role, POPUP, popup_bounds()), None);
 
         // Small AXMenu (< 50% area).
-        let small_menu = vec![
-            el("AXMenu", 400.0, 390.0, 60.0, 40.0),
-            el("AXGroup", 0.0, 80.0, 1440.0, 820.0),
-            window(Some(MAIN)),
-        ];
+        let small_menu =
+            vec![el("AXMenu", 400.0, 390.0, 60.0, 40.0), el("AXGroup", 0.0, 80.0, 1440.0, 820.0), window(Some(MAIN))];
         assert_eq!(host_from_ancestry(&small_menu, POPUP, popup_bounds()), None);
 
         // Truncated chain without AXWindow.
@@ -257,9 +253,6 @@ mod tests {
         no_frame[0].frame = None;
         assert_eq!(host_from_ancestry(&no_frame, POPUP, popup_bounds()), None);
         assert_eq!(host_from_ancestry(&[], POPUP, popup_bounds()), None);
-        assert_eq!(
-            host_from_ancestry(&chrome_menu_chain(), POPUP, Rect { width: 0.0, ..popup_bounds() }),
-            None
-        );
+        assert_eq!(host_from_ancestry(&chrome_menu_chain(), POPUP, Rect { width: 0.0, ..popup_bounds() }), None);
     }
 }

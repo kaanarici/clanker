@@ -34,7 +34,7 @@ use super::ffi::{
     AXUIElementCreateApplication, AXUIElementGetTypeID, AXUIElementRef, AXUIElementSetAttributeValue,
     AXUIElementSetMessagingTimeout, CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex, CFEqual, CFGetTypeID,
     CFHash, CFTypeRef, CfRef, K_AX_ERROR_ATTRIBUTE_UNSUPPORTED, K_AX_ERROR_CANNOT_COMPLETE,
-    K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_NOT_IMPLEMENTED, K_AX_ERROR_NO_VALUE, K_AX_ERROR_SUCCESS,
+    K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_NO_VALUE, K_AX_ERROR_NOT_IMPLEMENTED, K_AX_ERROR_SUCCESS,
     kCFBooleanFalse,
 };
 
@@ -57,7 +57,14 @@ fn live_element_attr_array() -> Option<&'static CfRef> {
     static ATTRS: OnceLock<Option<CfRef>> = OnceLock::new();
     ATTRS
         .get_or_init(|| {
-            build_static_attr_array(&["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXHelp", "AXPlaceholderValue"])
+            build_static_attr_array(&[
+                "AXRole",
+                "AXSubrole",
+                "AXTitle",
+                "AXDescription",
+                "AXHelp",
+                "AXPlaceholderValue",
+            ])
         })
         .as_ref()
 }
@@ -616,7 +623,10 @@ fn check_live_point_target_once(
                     match ax_element_pid_checked(parent.as_ptr()) {
                         Ok(actual) if actual == pid => {}
                         Err(K_AX_ERROR_INVALID_UI_ELEMENT) => {
-                            return Err(PointProbeError::Ax("ancestor PID verification", K_AX_ERROR_INVALID_UI_ELEMENT));
+                            return Err(PointProbeError::Ax(
+                                "ancestor PID verification",
+                                K_AX_ERROR_INVALID_UI_ELEMENT,
+                            ));
                         }
                         Ok(_) | Err(_) => {
                             return Err(ActionEffect::refused(
@@ -647,7 +657,8 @@ fn check_live_point_target_once(
     }
     if !saw_menu {
         let mut hit_wid = element_window_id(hit.as_ptr());
-        if mode == DeliveryMode::Foreground && ancestor_wid == Some(expected_window_id)
+        if mode == DeliveryMode::Foreground
+            && ancestor_wid == Some(expected_window_id)
             && let Some(proxy) = hit_wid
             && proxy != expected_window_id
             && super::capture::panel_service_pid(pid, expected_window_id, proxy).is_some()
@@ -682,7 +693,8 @@ fn check_live_point_target_once(
         if resolved_wid != Some(expected_window_id) && !remote_sheet {
             let overlay_ok = match resolved_wid {
                 Some(wid) => {
-                    let above = u32::try_from(expected_window_id).ok().map(query_above_window_records).unwrap_or_default();
+                    let above =
+                        u32::try_from(expected_window_id).ok().map(query_above_window_records).unwrap_or_default();
                     let sheets = attached_sheet_window_ids(pid, expected_window_id);
                     is_same_pid_foreground_target(pid, expected_window_id, Some((pid, wid)), &above, &sheets)
                         || super::popup_host::popup_host_window(pid, wid, deadline) == Some(expected_window_id)
@@ -699,7 +711,8 @@ fn check_live_point_target_once(
                         .flatten()
                         .filter(|w| w.on_screen)
                         .map(|w| w.bounds);
-                    let above = u32::try_from(expected_window_id).ok().map(query_above_window_records).unwrap_or_default();
+                    let above =
+                        u32::try_from(expected_window_id).ok().map(query_above_window_records).unwrap_or_default();
                     detached_hit_belongs_to_unobscured_window(pid, expected_window_id, pt, on_screen_bounds, &above)
                 }
                 None => false,
@@ -1026,12 +1039,7 @@ fn rebind_bounds_match(expected_bounds: Option<Rect>, pt: Option<(f64, f64)>, li
 
 /// Verify all remaining `AXParent` ancestors up to `AXWindow`/`AXApplication` belong to `pid` and
 /// are not password/secure fields or blocked menu items. Propagates any hard security refusal.
-fn verify_rebind_ancestors(
-    el: &CfRef,
-    pid: u32,
-    mode: DeliveryMode,
-    deadline: Instant,
-) -> Result<bool, ActionEffect> {
+fn verify_rebind_ancestors(el: &CfRef, pid: u32, mode: DeliveryMode, deadline: Instant) -> Result<bool, ActionEffect> {
     let mut cur = el.clone();
     for _ in 0..MAX_HIT_PARENT_HOPS {
         match copy_ax_parent_strict(cur.as_ptr(), deadline) {
@@ -1090,44 +1098,44 @@ pub(super) fn rebind_stale_ax_element(
         // SAFETY: Creates an owned AX application handle for `pid`.
         let app_el_opt = CfRef::from_owned(unsafe { AXUIElementCreateApplication(pid_i32) });
         if let Some(app_el) = app_el_opt {
-        let hit = match timed_point_hit(&app_el, hit_pt, deadline) {
-            Ok(found) => found,
-            Err((_, true)) => return Ok(None),
-            Err((K_AX_ERROR_CANNOT_COMPLETE, false)) if Instant::now() < deadline => {
-                thread::sleep(LIVE_ELEMENT_RETRY_SETTLE);
-                check_fence()?;
-                timed_point_hit(&app_el, hit_pt, deadline).ok().flatten()
+            let hit = match timed_point_hit(&app_el, hit_pt, deadline) {
+                Ok(found) => found,
+                Err((_, true)) => return Ok(None),
+                Err((K_AX_ERROR_CANNOT_COMPLETE, false)) if Instant::now() < deadline => {
+                    thread::sleep(LIVE_ELEMENT_RETRY_SETTLE);
+                    check_fence()?;
+                    timed_point_hit(&app_el, hit_pt, deadline).ok().flatten()
+                }
+                Err(_) => None,
+            };
+            if let Some(hit_el) = hit {
+                let mut cur = hit_el.clone();
+                for hop in 0..MAX_REBIND_PARENT_HOPS {
+                    check_fence()?;
+                    if ax_element_pid_checked(cur.as_ptr()).ok() != Some(pid) {
+                        break;
+                    }
+                    let live_role = match check_live_element_probe(cur.as_ptr(), mode) {
+                        Ok(role) => role,
+                        // Never mask a security refusal (e.g. a text field swapped for a password field).
+                        Err(PointProbeError::Refusal(sec_eff)) => return Err(sec_eff),
+                        Err(PointProbeError::Ax(..)) => break,
+                    };
+                    if element_window_id(cur.as_ptr()) == Some(expected_window_id)
+                        && roles_match_ax(&live_role, expected_role)
+                        && (live_label_matches_tier1(cur.as_ptr(), expected_label)
+                            || (hop > 0 && live_label_matches_tier1(hit_el.as_ptr(), expected_label)))
+                        && rebind_bounds_match(expected_bounds, effective_pt, read_element_bounds(cur.as_ptr()))
+                        && verify_rebind_ancestors(&cur, pid, mode, deadline)?
+                    {
+                        return Ok(Some((cur, live_role)));
+                    }
+                    match copy_ax_parent_strict(cur.as_ptr(), deadline) {
+                        Ok(Some(parent)) => cur = parent,
+                        _ => break,
+                    }
+                }
             }
-            Err(_) => None,
-        };
-        if let Some(hit_el) = hit {
-            let mut cur = hit_el.clone();
-            for hop in 0..MAX_REBIND_PARENT_HOPS {
-                check_fence()?;
-                if ax_element_pid_checked(cur.as_ptr()).ok() != Some(pid) {
-                    break;
-                }
-                let live_role = match check_live_element_probe(cur.as_ptr(), mode) {
-                    Ok(role) => role,
-                    // Never mask a security refusal (e.g. a text field swapped for a password field).
-                    Err(PointProbeError::Refusal(sec_eff)) => return Err(sec_eff),
-                    Err(PointProbeError::Ax(..)) => break,
-                };
-                if element_window_id(cur.as_ptr()) == Some(expected_window_id)
-                    && roles_match_ax(&live_role, expected_role)
-                    && (live_label_matches_tier1(cur.as_ptr(), expected_label)
-                        || (hop > 0 && live_label_matches_tier1(hit_el.as_ptr(), expected_label)))
-                    && rebind_bounds_match(expected_bounds, effective_pt, read_element_bounds(cur.as_ptr()))
-                    && verify_rebind_ancestors(&cur, pid, mode, deadline)?
-                {
-                    return Ok(Some((cur, live_role)));
-                }
-                match copy_ax_parent_strict(cur.as_ptr(), deadline) {
-                    Ok(Some(parent)) => cur = parent,
-                    _ => break,
-                }
-            }
-        }
         }
     }
 
@@ -1446,7 +1454,14 @@ pub(super) fn menu_item_matches_shortcut(
     }
     let raw = select_menu_shortcut("AXMenuItem", cmd_char, cmd_mods, cmd_vk, cmd_glyph)?;
     let norm = normalize_key_chord(&raw).ok()?;
-    let canon = |s: &str| s.strip_suffix("+delete").map_or_else(|| if s == "delete" { "backspace".to_string() } else { s.to_string() }, |p| format!("{p}+backspace"));
+    let canon = |s: &str| {
+        s.strip_suffix("+delete").map_or_else(
+            || {
+                if s == "delete" { "backspace".to_string() } else { s.to_string() }
+            },
+            |p| format!("{p}+backspace"),
+        )
+    };
     (canon(&norm) == canon(target_normalized)).then_some(raw)
 }
 
@@ -1455,11 +1470,7 @@ pub(super) fn menu_item_matches_shortcut(
 /// `AXMenuItem` bound to `normalized` (e.g. `cmd+s`, `cmd+z`). DFS avoids triggering lazy
 /// `menuNeedsUpdate:` across unrelated later menus (e.g. LibreOffice's 12 top-level menus)
 /// before reaching `File > Save` or `Edit > Undo`. Enforces menu policy blocks fail-closed.
-pub(super) fn find_background_menu_shortcut_item(
-    pid: u32,
-    normalized: &str,
-    mode: DeliveryMode,
-) -> MenuShortcutLookup {
+pub(super) fn find_background_menu_shortcut_item(pid: u32, normalized: &str, mode: DeliveryMode) -> MenuShortcutLookup {
     let Ok(pid_i32) = i32::try_from(pid) else {
         return MenuShortcutLookup::None;
     };
@@ -1477,9 +1488,7 @@ pub(super) fn find_background_menu_shortcut_item(
     let Some(bar) = copy_ax_ui_element(app_el.as_ptr(), "AXMenuBar") else {
         return MenuShortcutLookup::None;
     };
-    if ax_element_pid_checked(bar.as_ptr()).ok() != Some(pid)
-        || !apply_deadline_timeout(bar.as_ptr(), deadline)
-    {
+    if ax_element_pid_checked(bar.as_ptr()).ok() != Some(pid) || !apply_deadline_timeout(bar.as_ptr(), deadline) {
         return MenuShortcutLookup::None;
     }
 

@@ -89,7 +89,9 @@ impl EngineInner {
                 }
                 drop(done);
                 let Some(engine) = weak.upgrade() else { return };
-                let Some(next) = engine.next_deadline(Some(&foreground_id)) else { return };
+                let Some(next) = engine.next_deadline(Some(&foreground_id)) else {
+                    return;
+                };
                 deadline = next;
             }
         }));
@@ -98,11 +100,7 @@ impl EngineInner {
     pub(super) fn finish_foreground(&self, fg: ForegroundLock, reason: String) {
         self.cancel_watchdog(Some(&fg.foreground_id));
         self.driver.leave_foreground(&fg.foreground_id);
-        self.emit_event(AsyncEvent::ForegroundEnded {
-            lease_id: fg.lease_id,
-            foreground_id: fg.foreground_id,
-            reason,
-        });
+        self.emit_event(AsyncEvent::ForegroundEnded { lease_id: fg.lease_id, foreground_id: fg.foreground_id, reason });
     }
 
     pub(super) fn expire_foreground(&self, foreground_id: &str, reason: &str) -> bool {

@@ -8,9 +8,9 @@ use std::thread;
 use std::time::Duration;
 
 use computah::{
-    ActionContext, ActionEffect, ActionKind, AppInfo, AsyncEvent, AxFlags, AxNode, AxTree, CapturedImage, ComputerEngine,
-    DeliveryMode, DriverError, ElementTarget, ObserveRequest, ObserveSurface, PermissionStatus, ReadbackEvidence,
-    Rect, RefusalCode, RootKind, StartRequest, SurfaceDriver, TreeRequest, WindowInfo,
+    ActionContext, ActionEffect, ActionKind, AppInfo, AsyncEvent, AxFlags, AxNode, AxTree, CapturedImage,
+    ComputerEngine, DeliveryMode, DriverError, ElementTarget, ObserveRequest, ObserveSurface, PermissionStatus,
+    ReadbackEvidence, Rect, RefusalCode, RootKind, StartRequest, SurfaceDriver, TreeRequest, WindowInfo,
 };
 
 /// Inside an `impl SurfaceDriver`, forward the named required methods unchanged to `self.$inner`,
@@ -114,48 +114,97 @@ pub struct HarnessDriver {
 impl HarnessDriver {
     pub fn new() -> Arc<Self> {
         let bounds = Rect { x: 100.0, y: 100.0, width: 800.0, height: 600.0 };
-        let node = |id, parent_id, depth, role: &str, label: &str, value: Option<&str>, bounds, flags, children| AxNode {
-            id,
-            parent_id,
-            depth,
-            role: role.to_string(),
-            label: label.to_string(),
-            value: value.map(ToString::to_string),
-            value_total_chars: value.map(|v| v.chars().count()),
-            bounds: Some(bounds),
-            flags,
-            shortcut: None,
-            secondary_actions: Vec::new(),
-            children,
-        };
+        let node =
+            |id, parent_id, depth, role: &str, label: &str, value: Option<&str>, bounds, flags, children| AxNode {
+                id,
+                parent_id,
+                depth,
+                role: role.to_string(),
+                label: label.to_string(),
+                value: value.map(ToString::to_string),
+                value_total_chars: value.map(|v| v.chars().count()),
+                bounds: Some(bounds),
+                flags,
+                shortcut: None,
+                secondary_actions: Vec::new(),
+                children,
+            };
         let tree = AxTree {
             root_kind: RootKind::Window,
             window_id: 42,
             title: "Sample Notes".to_string(),
             bounds,
             nodes: vec![
-                node(1, None, 0, "AXWindow", "Sample Notes", None, bounds, AxFlags { enabled: true, ..Default::default() }, vec![2, 3, 4]),
-                node(2, Some(1), 1, "AXTextField", "Note Title", Some("Draft"), Rect { x: 140.0, y: 180.0, width: 240.0, height: 30.0 }, AxFlags { enabled: true, settable: true, ..Default::default() }, vec![]),
-                node(3, Some(1), 1, "AXSecureTextField", "Master Password", None, Rect { x: 140.0, y: 230.0, width: 240.0, height: 30.0 }, AxFlags { enabled: true, secure: true, ..Default::default() }, vec![]),
-                node(4, Some(1), 1, "AXTextField", "Card CVV", None, Rect { x: 140.0, y: 280.0, width: 120.0, height: 30.0 }, AxFlags { enabled: true, settable: true, ..Default::default() }, vec![]),
+                node(
+                    1,
+                    None,
+                    0,
+                    "AXWindow",
+                    "Sample Notes",
+                    None,
+                    bounds,
+                    AxFlags { enabled: true, ..Default::default() },
+                    vec![2, 3, 4],
+                ),
+                node(
+                    2,
+                    Some(1),
+                    1,
+                    "AXTextField",
+                    "Note Title",
+                    Some("Draft"),
+                    Rect { x: 140.0, y: 180.0, width: 240.0, height: 30.0 },
+                    AxFlags { enabled: true, settable: true, ..Default::default() },
+                    vec![],
+                ),
+                node(
+                    3,
+                    Some(1),
+                    1,
+                    "AXSecureTextField",
+                    "Master Password",
+                    None,
+                    Rect { x: 140.0, y: 230.0, width: 240.0, height: 30.0 },
+                    AxFlags { enabled: true, secure: true, ..Default::default() },
+                    vec![],
+                ),
+                node(
+                    4,
+                    Some(1),
+                    1,
+                    "AXTextField",
+                    "Card CVV",
+                    None,
+                    Rect { x: 140.0, y: 280.0, width: 120.0, height: 30.0 },
+                    AxFlags { enabled: true, settable: true, ..Default::default() },
+                    vec![],
+                ),
             ],
             focused_id: Some(2),
             traversal_complete: true,
             incomplete_reason: None,
         };
-        let app = |app_id: &str, name: &str, pid, bundle_path: Option<&str>, code_identity: Option<&str>, active| AppInfo {
-            app_id: app_id.to_string(),
-            name: name.to_string(),
-            pid,
-            bundle_path: bundle_path.map(ToString::to_string),
-            code_identity: code_identity.map(ToString::to_string),
-            active,
-            hidden: false,
-        };
+        let app =
+            |app_id: &str, name: &str, pid, bundle_path: Option<&str>, code_identity: Option<&str>, active| AppInfo {
+                app_id: app_id.to_string(),
+                name: name.to_string(),
+                pid,
+                bundle_path: bundle_path.map(ToString::to_string),
+                code_identity: code_identity.map(ToString::to_string),
+                active,
+                hidden: false,
+            };
 
         Arc::new(Self {
             apps: Mutex::new(vec![
-                app("com.example.notes", "Notes", 5001, Some("/Applications/Notes.app"), Some("TEAM1:com.example.notes:deadbeef"), false),
+                app(
+                    "com.example.notes",
+                    "Notes",
+                    5001,
+                    Some("/Applications/Notes.app"),
+                    Some("TEAM1:com.example.notes:deadbeef"),
+                    false,
+                ),
                 app("com.1password.1password", "1Password", 5002, None, None, false),
                 app("com.apple.keychainaccess", "Keychain Access", 5003, None, None, true),
             ]),
@@ -313,11 +362,13 @@ impl SurfaceDriver for HarnessDriver {
         Self::push(&self.dispatched_fence_fgs, ctx.fence.foreground_id().map(ToString::to_string));
         Self::push(&self.dispatched_modes, ctx.delivery_mode);
         match ctx.kind {
-            ActionKind::TypeText { target: Some(target), text } => ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
-                element_id: target.element_id,
-                observed_value: text.clone(),
-                expected_value: Some(text.clone()),
-            }),
+            ActionKind::TypeText { target: Some(target), text, .. } => {
+                ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
+                    element_id: target.element_id,
+                    observed_value: text.clone(),
+                    expected_value: Some(text.clone()),
+                })
+            }
             _ => ActionEffect::unverifiable("dispatched"),
         }
     }
@@ -335,7 +386,12 @@ impl SurfaceDriver for HarnessDriver {
         Self::set_opt(&self.last_foreground, foreground_id.to_string());
         Ok(())
     }
-    fn activate_foreground_app(&self, foreground_id: &str, pid: u32, window_id: Option<u64>) -> Result<(), &'static str> {
+    fn activate_foreground_app(
+        &self,
+        foreground_id: &str,
+        pid: u32,
+        window_id: Option<u64>,
+    ) -> Result<(), &'static str> {
         if let Some((tx, rx)) = Self::take_opt(&self.activate_gate) {
             drop(tx.send(foreground_id.to_string()));
             rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "activate gate timed out")??;

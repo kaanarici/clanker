@@ -193,14 +193,17 @@ impl LeaseManager {
 
     #[must_use]
     pub fn foreground_lease_id(&self) -> Option<&str> {
-        self.foreground.as_ref()
+        self.foreground
+            .as_ref()
             .filter(|slot| slot.active && Instant::now() < slot.lock.expires_at)
             .map(|slot| slot.lock.lease_id.as_str())
     }
 
     #[must_use]
     pub fn is_foreground_engaging(&self, lease_id: &str) -> bool {
-        self.foreground.as_ref().is_some_and(|slot| slot.lock.lease_id == lease_id && (!slot.active || Instant::now() >= slot.lock.expires_at))
+        self.foreground.as_ref().is_some_and(|slot| {
+            slot.lock.lease_id == lease_id && (!slot.active || Instant::now() >= slot.lock.expires_at)
+        })
     }
 
     #[must_use]
@@ -787,7 +790,15 @@ mod tests {
     use super::*;
 
     fn test_app(app_id: &str, name: &str, pid: u32) -> AppInfo {
-        AppInfo { app_id: app_id.into(), name: name.into(), pid, bundle_path: None, code_identity: None, active: false, hidden: false }
+        AppInfo {
+            app_id: app_id.into(),
+            name: name.into(),
+            pid,
+            bundle_path: None,
+            code_identity: None,
+            active: false,
+            hidden: false,
+        }
     }
 
     #[test]
@@ -799,15 +810,23 @@ mod tests {
             .map_err(|v| v.reason)?
             .lease
             .lease_id;
-        let acquire = |mgr: &mut LeaseManager, reason: &str, ms| match mgr.acquire_foreground(&lease_id, reason.into(), ms) {
-            Ok(ForegroundAcquisition::Acquired(lock)) => Ok(lock),
-            Ok(_) => Err("expected Acquired".to_string()),
-            Err(v) => Err(v.reason),
-        };
+        let acquire =
+            |mgr: &mut LeaseManager, reason: &str, ms| match mgr.acquire_foreground(&lease_id, reason.into(), ms) {
+                Ok(ForegroundAcquisition::Acquired(lock)) => Ok(lock),
+                Ok(_) => Err("expected Acquired".to_string()),
+                Err(v) => Err(v.reason),
+            };
         // Normal (>= 5 s) foreground lock stays unpublished while engaging, then renews once active.
         let lock = acquire(&mut mgr, "work", 60_000)?;
         let peer_id = mgr
-            .start_lease("sess-fg".into(), test_app("com.example.peer", "Peer", 5152), None, "fp".into(), DeliveryMode::Background, false)
+            .start_lease(
+                "sess-fg".into(),
+                test_app("com.example.peer", "Peer", 5152),
+                None,
+                "fp".into(),
+                DeliveryMode::Background,
+                false,
+            )
             .map_err(|v| v.reason)?
             .lease
             .lease_id;
@@ -817,7 +836,10 @@ mod tests {
         assert_eq!(mgr.arm_fence(&lease_id, false).err().map(|v| v.code), Some(RefusalCode::ForegroundBusy));
         assert_eq!(mgr.arm_fence(&lease_id, true).err().map(|v| v.code), Some(RefusalCode::ForegroundBusy));
         for target in [&lease_id, &peer_id] {
-            assert_eq!(mgr.acquire_foreground(target, "dup".into(), 60_000).err().map(|v| v.code), Some(RefusalCode::ForegroundBusy));
+            assert_eq!(
+                mgr.acquire_foreground(target, "dup".into(), 60_000).err().map(|v| v.code),
+                Some(RefusalCode::ForegroundBusy)
+            );
         }
         assert_eq!(mgr.activate_foreground(&lock.foreground_id), ForegroundCommit::Activated);
         assert_eq!(mgr.foreground_lease_id(), Some(lease_id.as_str()));

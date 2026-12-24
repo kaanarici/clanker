@@ -16,8 +16,8 @@ use crate::protocol::{DeliveryMode, Rect};
 use crate::receipt::{ActionEffect, RefusalCode};
 
 use super::ax::{
-    APP_MESSAGING_TIMEOUT_SECS, attached_sheet_window_ids, check_live_element, copy_ax_element,
-    copy_ax_string, element_window_id, find_ax_window, read_element_bounds,
+    APP_MESSAGING_TIMEOUT_SECS, attached_sheet_window_ids, check_live_element, copy_ax_element, copy_ax_string,
+    element_window_id, find_ax_window, read_element_bounds,
 };
 use super::ax_actions::try_select_via_parent_selected_children;
 use super::ax_filters::copy_ax_parent;
@@ -25,15 +25,14 @@ use super::capture::{
     SystemBackdropKind, find_nonnegative_layer_window_by_id, foreground_window_hits, query_above_window_records,
 };
 use super::cf_helpers::{
-    ax_window_id, bundle_identifier_for_path, bundle_root_from_exec, cf_string,
-    frontmost_application_pid, optional_spis, process_path, query_session_security,
+    ax_window_id, bundle_identifier_for_path, bundle_root_from_exec, cf_string, frontmost_application_pid,
+    optional_spis, process_path, query_session_security,
 };
 use super::fence::check_fence;
 use super::ffi::{
     AXUIElementCopyElementAtPosition, AXUIElementCreateApplication, AXUIElementCreateSystemWide, AXUIElementGetPid,
-    AXUIElementPerformAction, AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, CFEqual,
-    CfRef, GetProcessForPID, K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_SUCCESS, ProcessSerialNumber,
-    kCFBooleanTrue,
+    AXUIElementPerformAction, AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, CFEqual, CfRef,
+    GetProcessForPID, K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_SUCCESS, ProcessSerialNumber, kCFBooleanTrue,
 };
 use super::input::post_single_focus_click;
 use super::objc_rt::{AutoreleasePool, ensure_appkit_loaded, objc_class, objc_msgSend, objc_sel};
@@ -319,7 +318,9 @@ fn should_skip_system_backdrop(
     ax_hit_pid: Option<u32>,
 ) -> bool {
     match kind {
-        SystemBackdropKind::Dock => !matches!(ax_hit_pid, Some(hit_pid) if hit_pid != target_pid && hit_pid != backdrop_pid),
+        SystemBackdropKind::Dock => {
+            !matches!(ax_hit_pid, Some(hit_pid) if hit_pid != target_pid && hit_pid != backdrop_pid)
+        }
         SystemBackdropKind::TransparentOverlay => !matches!(ax_hit_pid, Some(hit_pid) if hit_pid != target_pid),
         SystemBackdropKind::ClickThroughFloatingOverlay => ax_hit_pid == Some(target_pid),
     }
@@ -396,8 +397,15 @@ pub(super) fn ensure_foreground_keyboard_target(
             if let Some(pt) =
                 read_element_bounds(expected.as_ptr()).and_then(|r| win_bounds.contained_point(r.center()))
             {
-                let click_res =
-                    post_single_focus_click(pid, window_id, win_bounds, pt, DeliveryMode::Foreground, last_self_input, None);
+                let click_res = post_single_focus_click(
+                    pid,
+                    window_id,
+                    win_bounds,
+                    pt,
+                    DeliveryMode::Foreground,
+                    last_self_input,
+                    None,
+                );
                 if resolve_focus_click_result(click_res, || {
                     focused.as_ref().is_some_and(|f| focused_matches_target(f, expected))
                 })? {
@@ -439,20 +447,30 @@ pub(super) fn ensure_background_keyboard_target(
         {
             check_live_element(expected.as_ptr(), DeliveryMode::Background)?;
             let selected = try_select_via_parent_selected_children(
-                expected.as_ptr(), Some(&["AXTable", "AXOutline", "AXList"]), 1,
+                expected.as_ptr(),
+                Some(&["AXTable", "AXOutline", "AXList"]),
+                1,
             )?;
             if selected {
                 thread::sleep(Duration::from_millis(15));
                 focused = app_focused_element(pid);
             }
-            let retry = selected && focused.as_ref().is_some_and(|f| {
-                element_window_id(f.as_ptr()) == Some(window_id) && !focused_matches_target(f, expected)
-            });
+            let retry = selected
+                && focused.as_ref().is_some_and(|f| {
+                    element_window_id(f.as_ptr()) == Some(window_id) && !focused_matches_target(f, expected)
+                });
             if (!selected || retry)
-                && let Some(pt) = read_element_bounds(expected.as_ptr()).and_then(|r| win_bounds.contained_point(r.center()))
+                && let Some(pt) =
+                    read_element_bounds(expected.as_ptr()).and_then(|r| win_bounds.contained_point(r.center()))
             {
                 let click_res = post_single_focus_click(
-                    pid, window_id, win_bounds, pt, DeliveryMode::Background, last_self_input, selected.then_some(expected),
+                    pid,
+                    window_id,
+                    win_bounds,
+                    pt,
+                    DeliveryMode::Background,
+                    last_self_input,
+                    selected.then_some(expected),
                 );
                 if resolve_focus_click_result(click_res, || {
                     focused.as_ref().is_some_and(|f| focused_matches_target(f, expected))
@@ -538,7 +556,9 @@ pub(super) fn recheck_keyboard_recipient_element(
         if let Some(focused) = keyboard_focus(pid, mode) {
             match verify_focused_element(pid, window_id, &focused, target_el, mode) {
                 Ok(()) => return Ok(Some(focused)),
-                Err(eff) if attempt == 0 && eff.refusal_code() == Some(RefusalCode::StaleElement) => continue,
+                Err(eff) if attempt == 0 && eff.refusal_code() == Some(RefusalCode::StaleElement) => {
+                    continue;
+                }
                 Err(eff) => return Err(eff),
             }
         }
@@ -551,8 +571,11 @@ pub(super) fn recheck_keyboard_recipient_element(
 }
 
 pub(super) fn keyboard_focus(pid: u32, mode: DeliveryMode) -> Option<CfRef> {
-    if mode == DeliveryMode::Background { app_focused_element(pid) }
-    else { system_focused_element().or_else(|| app_focused_element(pid)) }
+    if mode == DeliveryMode::Background {
+        app_focused_element(pid)
+    } else {
+        system_focused_element().or_else(|| app_focused_element(pid))
+    }
 }
 
 fn app_focused_element(pid: u32) -> Option<CfRef> {
@@ -569,8 +592,12 @@ fn app_focused_element(pid: u32) -> Option<CfRef> {
 /// A sheet can have a distinct CG window while AX focus stays on its document.
 /// Never infer that relationship from overlap or a shared PID alone.
 pub(super) fn focused_parent_owns_sheet(pid: u32, leased: u64) -> bool {
-    let Some(focused) = app_focused_element(pid) else { return false };
-    let Some(parent) = element_window_id(focused.as_ptr()) else { return false };
+    let Some(focused) = app_focused_element(pid) else {
+        return false;
+    };
+    let Some(parent) = element_window_id(focused.as_ptr()) else {
+        return false;
+    };
     owns_sheet(parent, leased, || attached_sheet_window_ids(pid, parent))
 }
 
@@ -595,9 +622,12 @@ fn window_matches_or_overlays(pid: u32, leased_window_id: u64, candidate_wid: u6
     // the leased window (e.g., LibreOffice Name Box/Find dialogs or GTK3 popups at layer 0),
     // while keeping non-overlapping sibling document windows strictly isolated.
     if let Ok(Some(leased_win)) = find_nonnegative_layer_window_by_id(pid, leased_window_id)
-        && above
-            .iter()
-            .any(|w| u64::from(w.window_id) == candidate_wid && w.owner_pid == pid && w.layer >= 0 && w.bounds.intersects(&leased_win.bounds))
+        && above.iter().any(|w| {
+            u64::from(w.window_id) == candidate_wid
+                && w.owner_pid == pid
+                && w.layer >= 0
+                && w.bounds.intersects(&leased_win.bounds)
+        })
     {
         return true;
     }
@@ -651,9 +681,11 @@ fn verify_window_level_keyboard_focus(pid: u32, window_id: u64, target: Option<&
 }
 
 pub(super) fn is_panel_child(element: &CfRef, pid: u32, host_id: u64, proxy: u64, owner: Option<u32>) -> bool {
-    proxy != host_id && super::capture::panel_service_pid(pid, host_id, proxy)
-        .is_some_and(|service| owner == Some(pid) || (owner == Some(service)
-            && super::cf_helpers::responsible_pid_for(service) == Some(pid)))
+    proxy != host_id
+        && super::capture::panel_service_pid(pid, host_id, proxy).is_some_and(|service| {
+            owner == Some(pid)
+                || (owner == Some(service) && super::cf_helpers::responsible_pid_for(service) == Some(pid))
+        })
         && find_ax_window(pid, host_id).is_some_and(|host| element_matches_or_descends_from(element, &host))
 }
 
@@ -663,7 +695,8 @@ fn verify_target_window(pid: u32, leased: u64, focused: u64, expected: &CfRef) -
         return Ok(());
     }
     Err(ActionEffect::refused(
-        RefusalCode::CoveredTarget, format!("Window {focused} has keyboard focus. Target window {target}, leased window {leased}."),
+        RefusalCode::CoveredTarget,
+        format!("Window {focused} has keyboard focus. Target window {target}, leased window {leased}."),
     ))
 }
 
@@ -673,7 +706,10 @@ fn attended_keystroke_target_allowed(focused_pid: u32, focused: &CfRef) -> bool 
     let blocked = super::cf_helpers::process_path(focused_pid).is_none_or(|path| {
         let path = std::path::Path::new(&path);
         let exe = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        let bundle = path.ancestors().find_map(|p| p.extension().filter(|e| *e == "app").and(p.file_stem()?.to_str())).unwrap_or_default();
+        let bundle = path
+            .ancestors()
+            .find_map(|p| p.extension().filter(|e| *e == "app").and(p.file_stem()?.to_str()))
+            .unwrap_or_default();
         crate::policy::blocked_app_reason(exe).is_some() || crate::policy::blocked_app_reason(bundle).is_some()
     });
     !blocked && super::ax_security::check_live_element(focused.as_ptr(), DeliveryMode::Foreground).is_ok()
@@ -837,8 +873,7 @@ pub(super) fn element_matches_or_descends_from(focused: &CfRef, expected: &CfRef
         return true;
     }
     super::ax_filters::set_ax_timeout_secs(focused.as_ptr(), 0.35);
-    if super::ax_filters::copy_ax_element(focused.as_ptr(), "AXWindow")
-        .is_some_and(|win| same_element(&win, expected))
+    if super::ax_filters::copy_ax_element(focused.as_ptr(), "AXWindow").is_some_and(|win| same_element(&win, expected))
     {
         return true;
     }
@@ -906,20 +941,33 @@ pub(super) fn values_format_equivalent(expected: &str, observed: &str) -> bool {
 
 fn parse_formatted_number(raw: &str) -> Option<f64> {
     let is_cur = |c: char| matches!(c, '$' | '€' | '£' | '¥' | '₹' | '₩');
-    let (mut s, mut neg) = raw.trim().strip_prefix('(').and_then(|v| v.strip_suffix(')')).map_or((raw.trim(), false), |v| (v.trim(), true));
+    let (mut s, mut neg) = raw
+        .trim()
+        .strip_prefix('(')
+        .and_then(|v| v.strip_suffix(')'))
+        .map_or((raw.trim(), false), |v| (v.trim(), true));
     s = s.trim_end_matches(|c: char| c == '%' || is_cur(c) || c.is_whitespace());
     let mut seen_sign = false;
     loop {
         s = s.trim_start();
         if let Some(r) = s.strip_prefix(['-', '−']) {
-            if seen_sign { return None; }
-            seen_sign = true; neg = !neg; s = r;
+            if seen_sign {
+                return None;
+            }
+            seen_sign = true;
+            neg = !neg;
+            s = r;
         } else if let Some(r) = s.strip_prefix('+') {
-            if seen_sign { return None; }
-            seen_sign = true; s = r;
+            if seen_sign {
+                return None;
+            }
+            seen_sign = true;
+            s = r;
         } else if let Some(r) = s.strip_prefix(is_cur) {
             s = r;
-        } else { break; }
+        } else {
+            break;
+        }
     }
     let mut cleaned = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -935,15 +983,23 @@ fn parse_formatted_number(raw: &str) -> Option<f64> {
 
 fn parse_time_seconds(raw: &str) -> Option<u32> {
     let lower = raw.trim().to_ascii_lowercase();
-    let (body, pm) = lower.strip_suffix("am").or_else(|| lower.strip_suffix("a.m.")).map(|r| (r.trim_end(), Some(false)))
+    let (body, pm) = lower
+        .strip_suffix("am")
+        .or_else(|| lower.strip_suffix("a.m."))
+        .map(|r| (r.trim_end(), Some(false)))
         .or_else(|| lower.strip_suffix("pm").or_else(|| lower.strip_suffix("p.m.")).map(|r| (r.trim_end(), Some(true))))
         .unwrap_or((lower.as_str(), None));
     let parts: Vec<&str> = body.split(':').collect();
-    if !(2..=3).contains(&parts.len()) || !parts.iter().all(|p| !p.is_empty() && p.len() <= 2 && p.bytes().all(|b| b.is_ascii_digit())) {
+    if !(2..=3).contains(&parts.len())
+        || !parts.iter().all(|p| !p.is_empty() && p.len() <= 2 && p.bytes().all(|b| b.is_ascii_digit()))
+    {
         return None;
     }
-    let (mut h, m, sec): (u32, u32, u32) = (parts[0].parse().ok()?, parts[1].parse().ok()?, parts.get(2).map_or(Ok(0), |s| s.parse()).ok()?);
-    if m >= 60 || sec >= 60 { return None; }
+    let (mut h, m, sec): (u32, u32, u32) =
+        (parts[0].parse().ok()?, parts[1].parse().ok()?, parts.get(2).map_or(Ok(0), |s| s.parse()).ok()?);
+    if m >= 60 || sec >= 60 {
+        return None;
+    }
     match pm {
         Some(is_pm) if (1..=12).contains(&h) => h = (h % 12) + if is_pm { 12 } else { 0 },
         None if h < 24 => {}
@@ -1023,12 +1079,7 @@ mod tests {
             SystemBackdropKind::ClickThroughFloatingOverlay,
             Some(app_pid)
         ));
-        assert!(!should_skip_system_backdrop(
-            app_pid,
-            hud_pid,
-            SystemBackdropKind::ClickThroughFloatingOverlay,
-            None
-        ));
+        assert!(!should_skip_system_backdrop(app_pid, hud_pid, SystemBackdropKind::ClickThroughFloatingOverlay, None));
         assert!(!should_skip_system_backdrop(
             app_pid,
             hud_pid,

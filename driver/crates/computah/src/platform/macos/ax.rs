@@ -31,8 +31,8 @@ use super::ax_filters::{
     is_hidden_spinner, is_sharing_indicator, read_secondary_actions, should_read_secondary_actions,
 };
 pub(super) use super::ax_filters::{
-    copy_ax_bool_or_int, copy_ax_checked_state as read_checked_state, copy_ax_element, copy_ax_f64,
-    copy_ax_string, is_attr_settable, read_element_bounds, set_ax_timeout_secs,
+    copy_ax_bool_or_int, copy_ax_checked_state as read_checked_state, copy_ax_element, copy_ax_f64, copy_ax_string,
+    is_attr_settable, read_element_bounds, set_ax_timeout_secs,
 };
 pub(super) use super::ax_security::{
     check_live_element, check_live_point_target, check_live_point_target_hit, rebind_stale_ax_element,
@@ -45,10 +45,10 @@ use super::cf_helpers::{
 };
 use super::ffi::{
     AXUIElementCopyAttributeValue, AXUIElementCopyMultipleAttributeValues, AXUIElementCopyParameterizedAttributeValue,
-    AXUIElementCreateApplication, AXUIElementCreateSystemWide, AXUIElementRef,
-    AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, CFDictionaryCreate, CFEqual, CFHash, CFRange,
-    CFTypeRef, CfRef, K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_SUCCESS, kCFBooleanFalse, kCFBooleanTrue,
-    kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks,
+    AXUIElementCreateApplication, AXUIElementCreateSystemWide, AXUIElementRef, AXUIElementSetAttributeValue,
+    AXUIElementSetMessagingTimeout, CFDictionaryCreate, CFEqual, CFHash, CFRange, CFTypeRef, CfRef,
+    K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_SUCCESS, kCFBooleanFalse, kCFBooleanTrue, kCFTypeDictionaryKeyCallBacks,
+    kCFTypeDictionaryValueCallBacks,
 };
 
 pub const APP_MESSAGING_TIMEOUT_SECS: f32 = 0.25;
@@ -419,7 +419,16 @@ pub(super) fn revert_chromium_ax(pid: u32, attrs: &[&'static str]) {
 
 /// Walk the accessibility tree for a specific `ObserveSurface` of `(pid, window_id)`.
 pub(super) fn walk_surface(
-    &TreeRequest { pid, window_id: requested_window_id, explicit_window, surface, whole, max_chars, query, .. }: &TreeRequest<'_>,
+    &TreeRequest {
+        pid,
+        window_id: requested_window_id,
+        explicit_window,
+        surface,
+        whole,
+        max_chars,
+        query,
+        ..
+    }: &TreeRequest<'_>,
     check_open_menu: bool,
     is_live: &dyn Fn() -> bool,
     mut take_id_table: impl FnMut((u32, u64)) -> Result<WindowElementIdTable, DriverError>,
@@ -451,7 +460,8 @@ pub(super) fn walk_surface(
     // `ObserveSurface::Menubar` belongs to the application (`AXMenuBar`), so when no visible
     // window exists on the current macOS Space (e.g. closed windows or Fullscreen Space) we can
     // still observe the menu bar to open a new window via File -> New Window.
-    let window_target = match select_target_window(pid, app_el.as_ptr(), requested_window_id, explicit_window, deadline) {
+    let window_target = match select_target_window(pid, app_el.as_ptr(), requested_window_id, explicit_window, deadline)
+    {
         Ok(found) => Some(found),
         Err(_) if surface == ObserveSurface::Menubar && requested_window_id.is_none() => None,
         Err(err) => return Err(err),
@@ -466,7 +476,8 @@ pub(super) fn walk_surface(
     });
 
     let root = if let Some((win_el, resolved_wid, prechecked_info)) = window_target {
-        let live_info = prechecked_info.or_else(|| find_nonnegative_layer_window_by_id(pid, resolved_wid).ok().flatten());
+        let live_info =
+            prechecked_info.or_else(|| find_nonnegative_layer_window_by_id(pid, resolved_wid).ok().flatten());
         let win_title = live_info
             .as_ref()
             .map(|w| w.title.clone())
@@ -480,7 +491,9 @@ pub(super) fn walk_surface(
         let win_bounds = live_info
             .map(|w| w.bounds)
             .or_else(|| {
-                apply_deadline_timeout(win_el.as_ptr(), deadline).then(|| read_element_bounds(win_el.as_ptr())).flatten()
+                apply_deadline_timeout(win_el.as_ptr(), deadline)
+                    .then(|| read_element_bounds(win_el.as_ptr()))
+                    .flatten()
             })
             .unwrap_or_default();
         resolve_surface_root(
@@ -589,10 +602,11 @@ pub(super) fn walk_surface(
     let mut focused_id = focused.next().map(|node| node.id);
     if focused.next().is_some() {
         focused_id = apply_deadline_timeout(app_el.as_ptr(), deadline)
-            .then(|| copy_ax_ui_element(app_el.as_ptr(), "AXFocusedUIElement")).flatten()
-            .and_then(|target| elements.iter().find_map(|(&id, item)| {
-                super::verify::same_element(&target, &item.handle).then_some(id)
-            }));
+            .then(|| copy_ax_ui_element(app_el.as_ptr(), "AXFocusedUIElement"))
+            .flatten()
+            .and_then(|target| {
+                elements.iter().find_map(|(&id, item)| super::verify::same_element(&target, &item.handle).then_some(id))
+            });
         for node in &mut nodes {
             node.flags.focused = Some(node.id) == focused_id;
         }
@@ -738,7 +752,10 @@ fn select_target_window(
                 Some(wid) => vec![wid],
                 None => list_cg_windows(Some(pid))
                     .map(|wins| {
-                        wins.into_iter().filter(|w| w.selectable && w.layer == 0 && !w.on_screen).map(|w| w.window_id).collect()
+                        wins.into_iter()
+                            .filter(|w| w.selectable && w.layer == 0 && !w.on_screen)
+                            .map(|w| w.window_id)
+                            .collect()
                     })
                     .unwrap_or_default(),
             };
@@ -859,11 +876,7 @@ fn select_target_window_on_space(
             if let Ok(Some(info)) = find_nonnegative_layer_window_by_id(pid, target_wid)
                 && !info.on_screen
             {
-                let label = if info.title.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({:?})", info.title)
-                };
+                let label = if info.title.is_empty() { String::new() } else { format!(" ({:?})", info.title) };
                 return Err(DriverError::refused(
                     RefusalCode::SurfaceIdentityUnproven,
                     format!(
@@ -941,9 +954,7 @@ fn select_target_window_on_space(
         let Some((_, candidate, wid, info, is_focused)) = best else {
             return Ok(None);
         };
-        if is_focused
-            && let Some(stacked) = prefer_stacked_window(pid, app_el, wid, deadline)
-        {
+        if is_focused && let Some(stacked) = prefer_stacked_window(pid, app_el, wid, deadline) {
             return Ok(Some(stacked));
         }
         Ok(Some((candidate, wid, Some(info))))
@@ -1211,8 +1222,11 @@ impl AxWalker<'_> {
         let placeholder = placeholder_res.as_ref().ok().and_then(|v| v.clone());
         // Only expose `expanded` on genuinely expandable/disclosure controls so Electron/Chromium
         // `AXGroup`/`AXWebArea`/`AXStaticText` nodes stop spamming `(collapsed)` and bogus expand verbs.
-        let expanded =
-            if is_expandable_role(&role, subrole.as_deref()) { copy_ax_bool_or_int(el.as_ptr(), "AXExpanded") } else { None };
+        let expanded = if is_expandable_role(&role, subrole.as_deref()) {
+            copy_ax_bool_or_int(el.as_ptr(), "AXExpanded")
+        } else {
+            None
+        };
         let mut label = choose_label(title.as_deref(), desc.as_deref(), help.as_deref(), placeholder.as_deref());
         // Native macOS dialogs (e.g. Save/Open panels) often link an unlabeled input control to
         // its static text label via `AXTitleUIElement`.
@@ -1221,8 +1235,8 @@ impl AxWalker<'_> {
             && (is_text_input_role(&role)
                 || matches!(role.as_str(), "AXPopUpButton" | "AXComboBox" | "AXCheckBox" | "AXRadioButton"))
             && let Some(title_el) = copy_ax_ui_element(el.as_ptr(), "AXTitleUIElement")
-            && let Some(linked) = copy_ax_string(title_el.as_ptr(), "AXValue")
-                .or_else(|| copy_ax_string(title_el.as_ptr(), "AXTitle"))
+            && let Some(linked) =
+                copy_ax_string(title_el.as_ptr(), "AXValue").or_else(|| copy_ax_string(title_el.as_ptr(), "AXTitle"))
         {
             let cleaned = plain_label(&linked, MAX_LABEL_CHARS);
             if !cleaned.is_empty() {
@@ -1271,7 +1285,9 @@ impl AxWalker<'_> {
             && total > LONG_TEXT_THRESHOLD
         {
             let slice = read_visible_text_range(el.as_ptr()).or_else(|| {
-                (total <= 16_384 && is_value_bearing_role(&role)).then(|| copy_ax_string(el.as_ptr(), "AXValue")).flatten()
+                (total <= 16_384 && is_value_bearing_role(&role))
+                    .then(|| copy_ax_string(el.as_ptr(), "AXValue"))
+                    .flatten()
             });
             (slice, usize::try_from(total).ok(), None)
         } else if is_value_bearing_role(&role) {
@@ -1300,8 +1316,8 @@ impl AxWalker<'_> {
                     batch_i64_checked(&batch, 11),
                     batch_i64_checked(&batch, 12),
                 )
-            } else if let Some(menu_batch) = menu_shortcut_attr_array()
-                .and_then(|keys| copy_multiple_attributes(el.as_ptr(), keys.as_ptr()))
+            } else if let Some(menu_batch) =
+                menu_shortcut_attr_array().and_then(|keys| copy_multiple_attributes(el.as_ptr(), keys.as_ptr()))
             {
                 (
                     batch_string_checked(&menu_batch, 0),
@@ -1354,8 +1370,7 @@ impl AxWalker<'_> {
                 let text = if !label.is_empty() { label.trim() } else { value.as_deref().unwrap_or("").trim() };
                 !text.is_empty()
                     && self.nodes.iter().rev().find(|n| n.id == pid).is_some_and(|p| {
-                        p.label.trim() == text
-                            || p.value.as_deref().is_some_and(|pv| pv.trim() == text)
+                        p.label.trim() == text || p.value.as_deref().is_some_and(|pv| pv.trim() == text)
                     })
             });
         let skippable_web_wrapper = plain_flags
@@ -1586,8 +1601,7 @@ fn is_value_bearing_role(role: &str) -> bool {
 }
 
 fn is_potentially_settable_role(role: &str) -> bool {
-    is_value_bearing_role(role)
-        && !matches!(role, "AXStaticText" | "AXProgressIndicator" | "AXValueIndicator")
+    is_value_bearing_role(role) && !matches!(role, "AXStaticText" | "AXProgressIndicator" | "AXValueIndicator")
 }
 
 /// CGWindowID of the window that contains `el` (`AXWindow`, or `el` itself when it is a window).
@@ -1999,11 +2013,9 @@ mod tests {
 
     #[test]
     fn explicit_secure_subroles_always_fail_closed_as_secure() -> Result<(), &'static str> {
-        for (role, subrole) in [
-            ("AXTextField", "AXSecureTextField"),
-            ("AXButton", "AXSecureTextField"),
-            ("AXButton", "AXSecureCustom"),
-        ] {
+        for (role, subrole) in
+            [("AXTextField", "AXSecureTextField"), ("AXButton", "AXSecureTextField"), ("AXButton", "AXSecureCustom")]
+        {
             let batch = make_role_subrole_batch(Ok(role), Ok(subrole))?;
             let (_, parsed_subrole, _, secure) = classify_batch_role_security(&batch);
             assert_eq!(parsed_subrole.as_deref(), Some(subrole));
@@ -2065,7 +2077,9 @@ mod tests {
         let workbook = win(3, "Budget.ods — LibreOffice Calc", 1180.0, 780.0, true, 0);
         let dialog = win(4, "Find", 420.0, 260.0, true, 0);
 
-        assert!(default_window_priority(&workbook, true, true) > default_window_priority(&offspace_helper, true, false));
+        assert!(
+            default_window_priority(&workbook, true, true) > default_window_priority(&offspace_helper, true, false)
+        );
         assert!(default_window_priority(&workbook, false, true) > default_window_priority(&onscreen_tiny, true, false));
         assert!(default_window_priority(&dialog, true, false) > default_window_priority(&workbook, false, true));
 
@@ -2086,6 +2100,9 @@ mod tests {
         // An app still launching, or without accessibility, fails at once.
         assert!(!hung(K_AX_ERROR_CANNOT_COMPLETE, 19, APP_MESSAGING_TIMEOUT_SECS));
         assert!(!hung(K_AX_ERROR_CANNOT_COMPLETE, 10, 0.15));
-        assert!(!hung(K_AX_ERROR_FAILURE, 500, APP_MESSAGING_TIMEOUT_SECS), "another error is not a hang, however slow");
+        assert!(
+            !hung(K_AX_ERROR_FAILURE, 500, APP_MESSAGING_TIMEOUT_SECS),
+            "another error is not a hang, however slow"
+        );
     }
 }

@@ -62,7 +62,8 @@ impl ComputerEngine {
             }
         };
         let owns_foreground = fg_holder.as_deref() == Some(lease.lease_id.as_str());
-        let mode = req.delivery_mode.unwrap_or(if owns_foreground { DeliveryMode::Foreground } else { lease.delivery_mode });
+        let mode =
+            req.delivery_mode.unwrap_or(if owns_foreground { DeliveryMode::Foreground } else { lease.delivery_mode });
         let fail = |code, reason: String| refuse(req, lease.generation, mode, code, reason, started, None);
         if fg_engaging {
             return fail(RefusalCode::ForegroundBusy, "foreground lock is still engaging".to_string());
@@ -101,23 +102,31 @@ impl ComputerEngine {
             || (resolved.secondary_point.is_some() && resolved.secondary_element.is_none());
         if !(snapshot.surface == ObserveSurface::Menubar && snapshot.window_id == 0) {
             match self.inner.driver.window_bounds(lease.app.pid, snapshot.window_id) {
-                Ok(Some(live_bounds)) => match LeaseManager::check_window_bounds(&snapshot, &live_bounds) {
-                    Ok(()) => {}
-                    Err(moved) if uses_point_target => return fail(moved.code, moved.reason),
-                    // An element is found again wherever its window went; its cached point moves along.
-                    Err(_) => {
-                        let old = snapshot.window_bounds;
-                        let same_size = (live_bounds.width - old.width).abs() <= WINDOW_MOVED_TOLERANCE_PT
-                            && (live_bounds.height - old.height).abs() <= WINDOW_MOVED_TOLERANCE_PT;
-                        let follow = |(x, y)| same_size.then_some((x + live_bounds.x - old.x, y + live_bounds.y - old.y));
-                        resolved.point = resolved.point.and_then(follow);
-                        resolved.secondary_point = resolved.secondary_point.and_then(follow);
+                Ok(Some(live_bounds)) => {
+                    match LeaseManager::check_window_bounds(&snapshot, &live_bounds) {
+                        Ok(()) => {}
+                        Err(moved) if uses_point_target => return fail(moved.code, moved.reason),
+                        // An element is found again wherever its window went; its cached point moves along.
+                        Err(_) => {
+                            let old = snapshot.window_bounds;
+                            let same_size = (live_bounds.width - old.width).abs() <= WINDOW_MOVED_TOLERANCE_PT
+                                && (live_bounds.height - old.height).abs() <= WINDOW_MOVED_TOLERANCE_PT;
+                            let follow =
+                                |(x, y)| same_size.then_some((x + live_bounds.x - old.x, y + live_bounds.y - old.y));
+                            resolved.point = resolved.point.and_then(follow);
+                            resolved.secondary_point = resolved.secondary_point.and_then(follow);
+                        }
                     }
-                },
-                Ok(None) => {
-                    return fail(RefusalCode::WindowMoved, format!("window {} is no longer present", snapshot.window_id));
                 }
-                Err(err) => return fail(err.refusal.unwrap_or(RefusalCode::WindowMoved), err.message),
+                Ok(None) => {
+                    return fail(
+                        RefusalCode::WindowMoved,
+                        format!("window {} is no longer present", snapshot.window_id),
+                    );
+                }
+                Err(err) => {
+                    return fail(err.refusal.unwrap_or(RefusalCode::WindowMoved), err.message);
+                }
             }
         }
 
@@ -171,6 +180,7 @@ impl ComputerEngine {
             resolved_point: resolved.point,
             secondary_element: resolved.secondary_element,
             secondary_point: resolved.secondary_point,
+            via: &resolved.via,
             fence: &fence,
         };
         if let Err(err) = self.inner.driver.preflight_action(&ctx) {
@@ -212,6 +222,10 @@ mod tests {
         };
         assert_eq!(settled_security(Duration::from_secs(5), brief), (false, false));
         assert_eq!(settled_security(Duration::from_millis(50), || (false, true)), (false, true));
-        assert_eq!(settled_security(Duration::from_secs(5), || (true, true)), (true, true), "a locked screen is not waited for");
+        assert_eq!(
+            settled_security(Duration::from_secs(5), || (true, true)),
+            (true, true),
+            "a locked screen is not waited for"
+        );
     }
 }

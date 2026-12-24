@@ -1,8 +1,10 @@
+import AppKit
 import Carbon.HIToolbox
+import os
 
 /// Which key types a letter. Shortcuts are named by letter ("cmd+a") but sent as a key position, and positions differ:
 /// where a US keyboard has A, a French one has Q, so ⌘A sent by US position would quit the app.
-struct KeyboardLayout {
+struct KeyboardLayout: Sendable {
     private let codes: [String: UInt16]
 
     /// The layout in use now, as it reads with ⌘ held: a Russian or Greek layout types Latin letters then, and some switch to QWERTY.
@@ -10,6 +12,21 @@ struct KeyboardLayout {
         KeyboardLayout(TISCopyCurrentKeyboardLayoutInputSource().takeRetainedValue())
             ?? KeyboardLayout(TISCopyCurrentASCIICapableKeyboardLayoutInputSource().takeRetainedValue())
             ?? KeyboardLayout(codes: [:])
+    }
+
+    private static let cache = OSAllocatedUnfairLock<KeyboardLayout?>(initialState: nil)
+    /// The layout as last seen; macOS only tells it on the main thread, and shortcuts are sent from others. See `follow`.
+    static var latest: KeyboardLayout { cache.withLock { $0 } ?? KeyboardLayout(codes: [:]) }
+
+    @MainActor private static var following: NSObjectProtocol?
+    /// Keeps `latest` up to date from here on.
+    @MainActor static func follow() {
+        let now = current
+        cache.withLock { $0 = now }
+        guard following == nil else { return }
+        following = NotificationCenter.default.addObserver(forName: NSTextInputContext.keyboardSelectionDidChangeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { follow() }
+        }
     }
 
     /// The key for a single character. Nil when the layout doesn't type it without Shift or Option.

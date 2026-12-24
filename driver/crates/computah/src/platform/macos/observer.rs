@@ -15,15 +15,28 @@ use super::fence::check_fence;
 use super::ffi::{
     AXObserverAddNotification, AXObserverCreate, AXObserverGetRunLoopSource, AXObserverRef,
     AXObserverRemoveNotification, AXUIElementCopyAttributeValue, AXUIElementCreateApplication, AXUIElementRef,
-    AXUIElementSetMessagingTimeout, CFRunLoopAddSource, CFRunLoopGetCurrent, CFRunLoopRemoveSource,
-    CFRunLoopRunInMode, CFRunLoopStop, CFStringRef, CfRef, K_AX_ERROR_SUCCESS, kCFRunLoopDefaultMode,
+    AXUIElementSetMessagingTimeout, CFRunLoopAddSource, CFRunLoopGetCurrent, CFRunLoopRemoveSource, CFRunLoopRunInMode,
+    CFRunLoopStop, CFStringRef, CfRef, K_AX_ERROR_SUCCESS, kCFRunLoopDefaultMode,
 };
 
 const AX_NOTIFICATIONS: &[&str] = &[
-    "AXWindowCreated", "AXFocusedWindowChanged", "AXFocusedUIElementChanged", "AXValueChanged",
-    "AXSelectedChildrenChanged", "AXSelectedChildrenMoved", "AXSelectedRowsChanged", "AXSelectedCellsChanged",
-    "AXRowCountChanged", "AXSelectedTextChanged", "AXLayoutChanged", "AXMoved", "AXResized", "AXTitleChanged",
-    "AXUIElementDestroyed", "AXMenuOpened", "AXMenuClosed",
+    "AXWindowCreated",
+    "AXFocusedWindowChanged",
+    "AXFocusedUIElementChanged",
+    "AXValueChanged",
+    "AXSelectedChildrenChanged",
+    "AXSelectedChildrenMoved",
+    "AXSelectedRowsChanged",
+    "AXSelectedCellsChanged",
+    "AXRowCountChanged",
+    "AXSelectedTextChanged",
+    "AXLayoutChanged",
+    "AXMoved",
+    "AXResized",
+    "AXTitleChanged",
+    "AXUIElementDestroyed",
+    "AXMenuOpened",
+    "AXMenuClosed",
 ];
 
 const SHARING_PILL_NAME: &str = "WindowSharingSessionButton";
@@ -65,7 +78,10 @@ impl ObserverState {
                 self.menu_open.store(false, Ordering::Release);
                 self.invalidated_at_ms.store(now_ms, Ordering::Release);
             }
-            "AXWindowCreated" | "AXFocusedWindowChanged" | "AXLayoutChanged" | "AXRowCountChanged"
+            "AXWindowCreated"
+            | "AXFocusedWindowChanged"
+            | "AXLayoutChanged"
+            | "AXRowCountChanged"
             | "AXUIElementDestroyed" => {
                 self.invalidated_at_ms.store(now_ms, Ordering::Release);
             }
@@ -240,7 +256,12 @@ impl AxObserverHandle {
                 if let Some(cf_notif) = cf_string(notif) {
                     // SAFETY: `observer`, `app_el`, `cf_notif`, and pinned `ctx_ptr` are live.
                     let err = unsafe {
-                        AXObserverAddNotification(observer.as_mut_ptr(), app_el.as_ptr(), cf_notif.as_ptr(), ctx_ptr.cast())
+                        AXObserverAddNotification(
+                            observer.as_mut_ptr(),
+                            app_el.as_ptr(),
+                            cf_notif.as_ptr(),
+                            ctx_ptr.cast(),
+                        )
                     };
                     if err == K_AX_ERROR_SUCCESS {
                         subscribed.push(cf_notif);
@@ -379,7 +400,11 @@ impl AxObserverRegistry {
     }
 
     pub(super) fn is_menu_open(&self, pid: u32) -> bool {
-        self.handles.lock().ok().and_then(|m| m.get(&pid).map(|h| h.state.menu_open.load(Ordering::Acquire))).unwrap_or(false)
+        self.handles
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&pid).map(|h| h.state.menu_open.load(Ordering::Acquire)))
+            .unwrap_or(false)
     }
 
     pub(super) fn settle_after_input(&self, pid: u32) {
@@ -450,17 +475,36 @@ mod tests {
         // Quiet windows: 150 ms normal vs 300 ms nav/structural.
         let changed = SettleSnapshot { changed_at_ms: 1_050, ..base };
         assert_eq!(evaluate_settle(changed, 1_050 + QUIET_NORMAL_MS), SettleStep::Done);
-        assert_eq!(evaluate_settle(SettleSnapshot { input_was_nav: true, ..changed }, 1_050 + QUIET_NORMAL_MS), SettleStep::Wait(Duration::from_millis(POLL_SLICE_MS)));
-        assert_eq!(evaluate_settle(SettleSnapshot { invalidated_at_ms: 1_050, ..changed }, 1_050 + QUIET_NAV_MS), SettleStep::Done);
+        assert_eq!(
+            evaluate_settle(SettleSnapshot { input_was_nav: true, ..changed }, 1_050 + QUIET_NORMAL_MS),
+            SettleStep::Wait(Duration::from_millis(POLL_SLICE_MS))
+        );
+        assert_eq!(
+            evaluate_settle(SettleSnapshot { invalidated_at_ms: 1_050, ..changed }, 1_050 + QUIET_NAV_MS),
+            SettleStep::Done
+        );
 
         // Long input (>2 s typing) still settles relative to input_ended_at_ms.
-        let long_type = SettleSnapshot { input_began_at_ms: 1_000, input_ended_at_ms: 4_500, changed_at_ms: 4_520, ..base };
+        let long_type =
+            SettleSnapshot { input_began_at_ms: 1_000, input_ended_at_ms: 4_500, changed_at_ms: 4_520, ..base };
         assert_eq!(evaluate_settle(long_type, 4_550), SettleStep::Wait(Duration::from_millis(POLL_SLICE_MS)));
         assert_eq!(evaluate_settle(long_type, 4_520 + QUIET_NORMAL_MS), SettleStep::Done);
 
         // Caps at 1.0 s normal / 1.5 s nav; non-pending is 0 ms.
-        assert_eq!(evaluate_settle(SettleSnapshot { changed_at_ms: 1_000 + MAX_SETTLE_NORMAL_MS - 5, ..base }, 1_000 + MAX_SETTLE_NORMAL_MS), SettleStep::Done);
-        assert_eq!(evaluate_settle(SettleSnapshot { input_was_nav: true, changed_at_ms: 1_000 + MAX_SETTLE_NAV_MS - 5, ..base }, 1_000 + MAX_SETTLE_NAV_MS), SettleStep::Done);
+        assert_eq!(
+            evaluate_settle(
+                SettleSnapshot { changed_at_ms: 1_000 + MAX_SETTLE_NORMAL_MS - 5, ..base },
+                1_000 + MAX_SETTLE_NORMAL_MS
+            ),
+            SettleStep::Done
+        );
+        assert_eq!(
+            evaluate_settle(
+                SettleSnapshot { input_was_nav: true, changed_at_ms: 1_000 + MAX_SETTLE_NAV_MS - 5, ..base },
+                1_000 + MAX_SETTLE_NAV_MS
+            ),
+            SettleStep::Done
+        );
         assert_eq!(evaluate_settle(SettleSnapshot { pending_settle: false, ..changed }, 1_060), SettleStep::Done);
 
         let st = ObserverState::default();

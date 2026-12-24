@@ -1,8 +1,7 @@
 //! The `computah` helper: reads newline-delimited JSON requests on stdin and answers on stdout until it is told to
 //! shut down, its stdin closes, it has been idle too long, or it gets SIGTERM or SIGINT.
 //!
-//! `--attended` tells it a person is watching (see `policy::set_attended`). Other flags are ignored: the app still
-//! passes `--no-shared-daemon`, from when there was one.
+//! `--attended` tells it a person is watching (see `policy::set_attended`).
 
 use std::io::{self, BufReader, Read, Write};
 use std::os::fd::{AsFd, IntoRawFd};

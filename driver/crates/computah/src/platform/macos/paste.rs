@@ -23,9 +23,7 @@ use super::fence::check_fence;
 use super::ffi::{
     CFDataGetBytePtr, CFDataGetLength, CFRunLoopRunInMode, CfRef, K_CG_EVENT_FLAG_MASK_COMMAND, kCFRunLoopDefaultMode,
 };
-use super::keyboard::{
-    check_secure_event_input, kept_chars, post_key_pair, reverify_keyboard_target,
-};
+use super::keyboard::{check_secure_event_input, kept_chars, post_key_pair, reverify_keyboard_target};
 use super::objc_rt::{
     AutoreleasePool, add_protocol, class_addMethod, ensure_appkit_loaded, objc_allocateClassPair, objc_class,
     objc_msgSend, objc_registerClassPair, objc_sel,

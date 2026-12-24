@@ -30,9 +30,8 @@ fn open_lockfile(path: &Path) -> Result<File, DriverError> {
     let mut opts = OpenOptions::new();
     opts.read(true).write(true).create(true).truncate(false);
     opts.mode(0o600);
-    opts.open(path).map_err(|err| {
-        DriverError::new(format!("failed to open foreground lease lockfile {}: {err}", path.display()))
-    })
+    opts.open(path)
+        .map_err(|err| DriverError::new(format!("failed to open foreground lease lockfile {}: {err}", path.display())))
 }
 
 fn read_holder_hint(file: &mut File) -> String {
@@ -49,7 +48,8 @@ fn read_holder_hint(file: &mut File) -> String {
 impl CrossAgentForegroundLease {
     /// Take the lock every agent of this user shares.
     pub fn acquire_shared(foreground_id: &str) -> Result<Self, DriverError> {
-        let dir = std::env::home_dir().map_or_else(std::env::temp_dir, |home| home.join("Library/Application Support/Computah"));
+        let dir = std::env::home_dir()
+            .map_or_else(std::env::temp_dir, |home| home.join("Library/Application Support/Computah"));
         Self::acquire(&dir.join("foreground.lock"), WAIT, foreground_id)
     }
 
@@ -95,7 +95,11 @@ impl Drop for CrossAgentForegroundLease {
 
 /// Who holds the foreground at one poll. `Nobody`: the gap between two holders, before the new one activates a window.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ForegroundNow { Target, Nobody, Other }
+pub enum ForegroundNow {
+    Target,
+    Nobody,
+    Other,
+}
 
 /// Another window can take the foreground straight back (an elevated app), so activation counts only when the target
 /// holds it `checks` polls in a row, `step` apart. `None`: it never moved; a retry may help. `Some(false)`: it moved (to

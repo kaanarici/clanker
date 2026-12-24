@@ -42,11 +42,7 @@ pub struct NdjsonServer {
 impl NdjsonServer {
     #[must_use]
     pub fn new(engine: ComputerEngine) -> Self {
-        Self {
-            engine,
-            started_at: Instant::now(),
-            idle_exit_secs: DEFAULT_IDLE_EXIT_SECS,
-        }
+        Self { engine, started_at: Instant::now(), idle_exit_secs: DEFAULT_IDLE_EXIT_SECS }
     }
 
     #[must_use]
@@ -159,7 +155,9 @@ impl NdjsonServer {
         })?;
 
         let sink_queue = Arc::clone(&output);
-        server.engine.set_event_sink(move |event| sink_queue.push_critical_event(encode(&ServerMessage::<()>::Event(event))));
+        server
+            .engine
+            .set_event_sink(move |event| sink_queue.push_critical_event(encode(&ServerMessage::<()>::Event(event))));
 
         let (data_tx, data_rx) = mpsc::sync_channel::<DataPlaneJob>(MAX_QUEUED_DATA_JOBS);
         let worker_server = Arc::clone(&server);
@@ -262,7 +260,8 @@ impl NdjsonServer {
         drop(data_tx);
         let clean_eof = matches!(&input_result, Ok(None)) && !control.shutting_down.load(Ordering::Acquire);
         let (stop, cleanup, worker_result) = if clean_eof {
-            let worker_result = worker_handle.and_then(|handle| worker_done.join(handle, WORKER_JOIN_TIMEOUT, "worker"));
+            let worker_result =
+                worker_handle.and_then(|handle| worker_done.join(handle, WORKER_JOIN_TIMEOUT, "worker"));
             let stop = control.request_stop(StopReason::InputFinished);
             output.wake();
             let cleanup = catch_driver_panic(|| server.engine.shutdown_all());
@@ -271,7 +270,8 @@ impl NdjsonServer {
             let stop = control.request_stop(StopReason::InputFinished);
             output.wake();
             let cleanup = catch_driver_panic(|| server.engine.shutdown_all());
-            let worker_result = worker_handle.and_then(|handle| worker_done.join(handle, WORKER_JOIN_TIMEOUT, "worker"));
+            let worker_result =
+                worker_handle.and_then(|handle| worker_done.join(handle, WORKER_JOIN_TIMEOUT, "worker"));
             (stop, cleanup, worker_result)
         };
         match &input_result {
@@ -344,7 +344,6 @@ impl NdjsonServer {
             permissions: self.engine.permissions(),
         }
     }
-
 }
 
 enum BoundedLine {
@@ -980,7 +979,12 @@ mod tests {
                 None,
             )
         });
-        send_request(&input, "screenshot", "observe", serde_json::json!({"lease_id": foreground_lease, "include_screenshot": true}))?;
+        send_request(
+            &input,
+            "screenshot",
+            "observe",
+            serde_json::json!({"lease_id": foreground_lease, "include_screenshot": true}),
+        )?;
         blocked.recv_timeout(Duration::from_secs(2)).map_err(|e| e.to_string())?;
 
         // The second apps call entering the worker proves the first is already queued for stdout.
@@ -1034,7 +1038,12 @@ mod tests {
             );
             drop(finished.send(res));
         });
-        send_request(&input, "screenshot", "observe", serde_json::json!({"lease_id": lease, "include_screenshot": true}))?;
+        send_request(
+            &input,
+            "screenshot",
+            "observe",
+            serde_json::json!({"lease_id": lease, "include_screenshot": true}),
+        )?;
         blocked.recv_timeout(Duration::from_secs(2)).map_err(|e| e.to_string())?;
         send_request(&input, "shutdown", "shutdown", Value::Null)?;
         let err = result
@@ -1068,11 +1077,8 @@ mod tests {
         let (input, rx) = mpsc::channel();
         let (finished, result) = mpsc::channel();
         let handle = thread::spawn(move || {
-            let res = NdjsonServer::new(engine).with_idle_exit_secs(0).run(
-                || ChannelBufReader::new(rx),
-                BrokenPipe,
-                None,
-            );
+            let res =
+                NdjsonServer::new(engine).with_idle_exit_secs(0).run(|| ChannelBufReader::new(rx), BrokenPipe, None);
             drop(finished.send(res));
         });
         send_request(&input, "health", "health", Value::Null)?;
@@ -1152,11 +1158,19 @@ mod tests {
             line(encode(&ServerMessage::<()>::ProtocolError { message: "bad frame".into() })),
             "{\"type\":\"protocol_error\",\"message\":\"bad frame\"}\n"
         );
-        let ended = AsyncEvent::ForegroundEnded { lease_id: "l".into(), foreground_id: "fg".into(), reason: "released".into() };
+        let ended =
+            AsyncEvent::ForegroundEnded { lease_id: "l".into(), foreground_id: "fg".into(), reason: "released".into() };
         for (event, want) in [
             (AsyncEvent::ShutdownAck, "\"event\":\"shutdown_ack\"".to_string()),
-            (AsyncEvent::LeaseStopped { lease_id: "l".into(), reason: "stop".into() }, "\"event\":\"lease_stopped\",\"lease_id\":\"l\",\"reason\":\"stop\"".into()),
-            (ended, "\"event\":\"foreground_ended\",\"lease_id\":\"l\",\"foreground_id\":\"fg\",\"reason\":\"released\"".into()),
+            (
+                AsyncEvent::LeaseStopped { lease_id: "l".into(), reason: "stop".into() },
+                "\"event\":\"lease_stopped\",\"lease_id\":\"l\",\"reason\":\"stop\"".into(),
+            ),
+            (
+                ended,
+                "\"event\":\"foreground_ended\",\"lease_id\":\"l\",\"foreground_id\":\"fg\",\"reason\":\"released\""
+                    .into(),
+            ),
         ] {
             assert_eq!(line(encode(&ServerMessage::<()>::Event(event))), format!("{{\"type\":\"event\",{want}}}\n"));
         }
@@ -1362,5 +1376,4 @@ mod tests {
         }
         Ok(())
     }
-
 }

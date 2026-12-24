@@ -31,7 +31,7 @@ def page(js): asks.put(js); return answers.get(timeout=30)
 
 class Driver:
     def __init__(self):
-        self.p = subprocess.Popen([str(APP / "Contents/Helpers/computah"), "--no-shared-daemon", "--attended"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.p = subprocess.Popen([str(APP / "Contents/Helpers/computah"), "--attended"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.n = 0
 
     def call(self, method, **params):

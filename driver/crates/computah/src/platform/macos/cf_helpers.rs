@@ -9,14 +9,14 @@ use std::sync::{Mutex, OnceLock};
 
 use super::ffi::{
     AXUIElementCopyAttributeValue, AXUIElementCreateSystemWide, AXUIElementGetPid, AXUIElementRef, AXValueCreate,
-    AXValueGetType, AXValueGetTypeID, AXValueGetValue, CFArrayCreate, CFArrayGetCount, CFArrayGetTypeID, CFArrayRef, CFBooleanGetTypeID,
-    CFBooleanGetValue, CFBundleCreate, CFBundleGetIdentifier, CFDataGetBytePtr, CFDataGetLength, CFDataGetTypeID, CFDataRef,
-    CFDictionaryCreate, CFDictionaryGetValue, CFDictionaryRef, CFGetTypeID, CFNullGetTypeID, CFNumberCreate,
-    CFNumberGetTypeID, CFNumberGetValue, CFRange, CFStringCreateWithBytes, CFStringGetBytes, CFStringGetLength,
-    CFStringGetTypeID, CFTypeRef, CFURLCreateFromFileSystemRepresentation, CGEventRef, CGImageRef, CGPoint, CGRect,
-    CGSessionCopyCurrentDictionary, CGSize, CfRef, K_AX_ERROR_SUCCESS, K_AX_VALUE_AXERROR_TYPE,
-    K_AX_VALUE_CFRANGE_TYPE, K_AX_VALUE_CGPOINT_TYPE, K_AX_VALUE_CGSIZE_TYPE, K_CF_NUMBER_FLOAT64_TYPE,
-    K_CF_NUMBER_SINT32_TYPE, K_CF_NUMBER_SINT64_TYPE, K_CF_STRING_ENCODING_UTF8, K_CS_VALID,
+    AXValueGetType, AXValueGetTypeID, AXValueGetValue, CFArrayCreate, CFArrayGetCount, CFArrayGetTypeID, CFArrayRef,
+    CFBooleanGetTypeID, CFBooleanGetValue, CFBundleCreate, CFBundleGetIdentifier, CFDataGetBytePtr, CFDataGetLength,
+    CFDataGetTypeID, CFDataRef, CFDictionaryCreate, CFDictionaryGetValue, CFDictionaryRef, CFGetTypeID,
+    CFNullGetTypeID, CFNumberCreate, CFNumberGetTypeID, CFNumberGetValue, CFRange, CFStringCreateWithBytes,
+    CFStringGetBytes, CFStringGetLength, CFStringGetTypeID, CFTypeRef, CFURLCreateFromFileSystemRepresentation,
+    CGEventRef, CGImageRef, CGPoint, CGRect, CGSessionCopyCurrentDictionary, CGSize, CfRef, K_AX_ERROR_SUCCESS,
+    K_AX_VALUE_AXERROR_TYPE, K_AX_VALUE_CFRANGE_TYPE, K_AX_VALUE_CGPOINT_TYPE, K_AX_VALUE_CGSIZE_TYPE,
+    K_CF_NUMBER_FLOAT64_TYPE, K_CF_NUMBER_SINT32_TYPE, K_CF_NUMBER_SINT64_TYPE, K_CF_STRING_ENCODING_UTF8, K_CS_VALID,
     K_SEC_CS_DYNAMIC_INFORMATION, K_SEC_CS_SIGNING_INFORMATION, PROC_PIDTBSDINFO, ProcBsdInfo, ProcessSerialNumber,
     SecCodeCheckValidity, SecCodeCopyGuestWithAttributes, SecCodeCopySigningInformation, SecCodeRef,
     kCFTypeArrayCallBacks, kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks, kSecCodeInfoIdentifier,
@@ -98,7 +98,8 @@ const SPACES_ALL: i32 = 7;
 /// don't count. `false` when the SPI is unavailable.
 #[must_use]
 pub(super) fn window_is_on_other_space(window_id: u64) -> bool {
-    window_space_count(window_id, SPACES_CURRENT) == Some(0) && window_space_count(window_id, SPACES_OTHER).is_some_and(|n| n > 0)
+    window_space_count(window_id, SPACES_CURRENT) == Some(0)
+        && window_space_count(window_id, SPACES_OTHER).is_some_and(|n| n > 0)
 }
 
 /// How many Spaces matching `selector` WindowServer places `window_id` on (`None` when the SPI is unavailable).
@@ -488,17 +489,25 @@ pub(super) fn workspace_pids(front_only: bool) -> Option<Vec<u32>> {
         let (next, get_pid) = (spis.get_next_process?, spis.get_process_pid?);
         let running = objc_class("NSRunningApplication")?;
         let lookup = objc_sel("runningApplicationWithProcessIdentifier:")?;
-        let find: extern "C" fn(*mut c_void, *mut c_void, i32) -> *mut c_void = std::mem::transmute(objc_msgSend as *const c_void);
+        let find: extern "C" fn(*mut c_void, *mut c_void, i32) -> *mut c_void =
+            std::mem::transmute(objc_msgSend as *const c_void);
         let policy = objc_sel("activationPolicy")?;
-        let send_policy: extern "C" fn(*mut c_void, *mut c_void) -> isize = std::mem::transmute(objc_msgSend as *const c_void);
+        let send_policy: extern "C" fn(*mut c_void, *mut c_void) -> isize =
+            std::mem::transmute(objc_msgSend as *const c_void);
         let mut psn = ProcessSerialNumber::default();
         let mut pids = Vec::new();
         for _ in 0..2048 {
-            if next(&mut psn) != 0 { break; }
+            if next(&mut psn) != 0 {
+                break;
+            }
             let mut raw = 0;
-            if get_pid(&psn, &mut raw) != 0 || raw <= 0 { continue; }
+            if get_pid(&psn, &mut raw) != 0 || raw <= 0 {
+                continue;
+            }
             let app = find(running, lookup, raw);
-            if !app.is_null() && send_policy(app, policy) == 0 { pids.push(raw as u32); }
+            if !app.is_null() && send_policy(app, policy) == 0 {
+                pids.push(raw as u32);
+            }
         }
         Some(pids)
     }

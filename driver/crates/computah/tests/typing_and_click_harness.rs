@@ -277,7 +277,8 @@ mod macos_harness {
                 isize,
                 f32,
             ) -> *mut c_void = std::mem::transmute(objc_msgSend as *const c_void);
-            let ns_ev = f(cls_ev, sel_mouse, ev_type, local_pt, 0, 0.0, win_num, ptr::null_mut(), 1, click_count, pressure);
+            let ns_ev =
+                f(cls_ev, sel_mouse, ev_type, local_pt, 0, 0.0, win_num, ptr::null_mut(), 1, click_count, pressure);
             if !ns_ev.is_null() {
                 msg1_void_ptr(win, sel_send, ns_ev);
             }
@@ -323,7 +324,8 @@ mod macos_harness {
         let sel_is_loading = sel("isLoading")?;
         let sel_title = sel("title")?;
 
-        let win_rect = CGRect { origin: CGPoint { x: -10_000.0, y: -10_000.0 }, size: CGSize { width: 520.0, height: 420.0 } };
+        let win_rect =
+            CGRect { origin: CGPoint { x: -10_000.0, y: -10_000.0 }, size: CGSize { width: 520.0, height: 420.0 } };
         let tf_rect = CGRect { origin: CGPoint { x: 10.0, y: 370.0 }, size: CGSize { width: 480.0, height: 30.0 } };
         let btn_rect = CGRect { origin: CGPoint { x: 10.0, y: 325.0 }, size: CGSize { width: 140.0, height: 30.0 } };
         let wv_rect = CGRect { origin: CGPoint { x: 10.0, y: 10.0 }, size: CGSize { width: 480.0, height: 300.0 } };
@@ -429,7 +431,8 @@ document.title = "READY";
         loop {
             pump_main_runloop(Duration::from_millis(20))?;
             // SAFETY: Reads WKWebView loading state & document.title.
-            let (loading, title) = unsafe { (msg0_u8(wv, sel_is_loading) != 0, ns_string_to_rust(msg0_ptr(wv, sel_title))) };
+            let (loading, title) =
+                unsafe { (msg0_u8(wv, sel_is_loading) != 0, ns_string_to_rust(msg0_ptr(wv, sel_title))) };
             if !loading && title == "READY" {
                 break;
             }
@@ -499,7 +502,10 @@ document.title = "READY";
         );
         assert_eq!((downs, ups), (1, 1), "hidden click target must receive exactly 1 mouseDown and 1 mouseUp");
 
-        assert!(native_pairs <= 12, "native typing must be batched (<=12 pairs), got {native_pairs} ({native_post_ms:.2}ms)");
+        assert!(
+            native_pairs <= 12,
+            "native typing must be batched (<=12 pairs), got {native_pairs} ({native_post_ms:.2}ms)"
+        );
         assert!(web_pairs <= 12, "WebKit typing must be batched (<=12 pairs), got {web_pairs} ({web_post_ms:.2}ms)");
         assert!(click_res.is_ok(), "foreground click release failed: {click_res:?} ({click_ms:.2}ms)");
         assert!(click_ms < 50.0, "foreground click on hidden window took {click_ms:.2}ms (expected <50ms)");

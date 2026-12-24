@@ -91,9 +91,7 @@ pub fn is_same_pid_foreground_target(
     if attached_sheet_wids.contains(&top_wid) {
         return true;
     }
-    above_windows.iter().any(|rec| {
-        rec.owner_pid == leased_pid && u64::from(rec.window_id) == top_wid && rec.layer > 0
-    })
+    above_windows.iter().any(|rec| rec.owner_pid == leased_pid && u64::from(rec.window_id) == top_wid && rec.layer > 0)
 }
 
 /// Collect window IDs in front-to-back compositing order for SkyLight hardware capture:

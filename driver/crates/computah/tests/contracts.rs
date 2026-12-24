@@ -26,21 +26,27 @@ fn start_req() -> StartRequest {
 
 #[test]
 fn a_receipt_cannot_claim_success_without_evidence_or_a_partial_that_delivered_nothing() {
-    for bad in [r#"{"effect":"confirmed","evidence":[]}"#, r#"{"effect":"partial","delivered_count":0,"reason":"zero"}"#] {
+    for bad in
+        [r#"{"effect":"confirmed","evidence":[]}"#, r#"{"effect":"partial","delivered_count":0,"reason":"zero"}"#]
+    {
         assert!(serde_json::from_str::<ActionEffect>(bad).is_err(), "{bad}");
     }
-    let confirmed = ActionEffect::confirmed(ReadbackEvidence::CheckedFlipped { element_id: 7, before: false, after: true });
+    let confirmed =
+        ActionEffect::confirmed(ReadbackEvidence::CheckedFlipped { element_id: 7, before: false, after: true });
     assert_eq!(
         serde_json::to_string(&confirmed).unwrap_or_default(),
         r#"{"effect":"confirmed","evidence":[{"kind":"checked_flipped","element_id":7,"before":false,"after":true}]}"#
     );
-    assert!(matches!(ActionEffect::partial(3, "cut short"), ActionEffect::Partial { delivered_count, .. } if delivered_count.get() == 3));
+    assert!(
+        matches!(ActionEffect::partial(3, "cut short"), ActionEffect::Partial { delivered_count, .. } if delivered_count.get() == 3)
+    );
     assert!(matches!(ActionEffect::partial(0, "none"), ActionEffect::Unverifiable { .. }));
 }
 
 #[test]
 fn typing_is_confirmed_only_when_the_field_holds_the_old_text_and_the_new() {
-    let judge = |kept, text, held: Option<&str>| Typed { kept, text }.judge(1, Some("old draft"), held.map(String::from));
+    let judge =
+        |kept, text, held: Option<&str>| Typed { kept, text }.judge(1, Some("old draft"), held.map(String::from));
     let noop = |e: ActionEffect| matches!(e, ActionEffect::SuspectedNoop { .. });
     let partial = |e: ActionEffect, n: u32| matches!(e, ActionEffect::Partial { delivered_count, .. } if delivered_count.get() == n);
     let reformat = |e: ActionEffect| matches!(e, ActionEffect::Unverifiable { delivery_uncertain: false, .. });
@@ -73,7 +79,16 @@ fn a_changed_number_is_never_called_a_reformat() {
         assert!(reformat(judge(want, held)), "{want:?} -> {held:?}");
     }
     // A lost decimal point, sign or grouping, or a digit run split elsewhere, changes the value.
-    for (want, held) in [("1.5", "15"), ("-500", "500"), ("1,000", "1000"), ("1000", "1,000"), ("$1.50", "$150"), ("+5", "5"), ("5'10\"", "510"), ("555 123 4567", "5551 234 567")] {
+    for (want, held) in [
+        ("1.5", "15"),
+        ("-500", "500"),
+        ("1,000", "1000"),
+        ("1000", "1,000"),
+        ("$1.50", "$150"),
+        ("+5", "5"),
+        ("5'10\"", "510"),
+        ("555 123 4567", "5551 234 567"),
+    ] {
         assert!(!reformat(judge(want, held)), "{want:?} -> {held:?}");
     }
 }
@@ -92,6 +107,7 @@ fn stale_snapshot_and_stale_element_refuse_without_dispatching() -> Result<(), S
         delivery_mode: None,
         tool_call_id: None,
         kind: ActionKind::TypeText {
+            soft_line_breaks: false,
             target: Some(ElementTarget { element_id: target.element_id, element_token: "el-2-forged".to_string() }),
             text: "Updated".to_string(),
         },
@@ -120,6 +136,7 @@ fn moved_window_refuses_action_before_dispatch() -> Result<(), String> {
         delivery_mode: None,
         tool_call_id: None,
         kind: ActionKind::Click {
+            held: None,
             target: ActionTarget::Element(target),
             button: MouseButton::Left,
             click_count: 1,
@@ -137,6 +154,7 @@ fn moved_window_refuses_action_before_dispatch() -> Result<(), String> {
         delivery_mode: None,
         tool_call_id: None,
         kind: ActionKind::Click {
+            held: None,
             target: ActionTarget::Point { x: 40.0, y: 40.0 },
             button: MouseButton::Left,
             click_count: 1,
@@ -160,7 +178,7 @@ fn lease_fencing_permission_change_and_user_stop_memory() -> Result<(), String> 
         permission_fingerprint: Some("fp-v2".to_string()),
         delivery_mode: None,
         tool_call_id: None,
-        kind: ActionKind::TypeText { target: Some(target), text: "Blocked".to_string() },
+        kind: ActionKind::TypeText { soft_line_breaks: false, target: Some(target), text: "Blocked".to_string() },
     });
     assert_eq!(r.effect.refusal_code(), Some(RefusalCode::LeaseRevoked));
     assert_eq!(driver.dispatched(), 0);
@@ -199,7 +217,11 @@ fn human_activity_yield_aborts_and_returns_fresh_observe() -> Result<(), String>
         permission_fingerprint: None,
         delivery_mode: None,
         tool_call_id: None,
-        kind: ActionKind::TypeText { target: Some(target), text: "Do not fight user".to_string() },
+        kind: ActionKind::TypeText {
+            soft_line_breaks: false,
+            target: Some(target),
+            text: "Do not fight user".to_string(),
+        },
     });
     assert_eq!(receipt.effect.refusal_code(), Some(RefusalCode::UserActive));
     assert_eq!(driver.dispatched(), 0);

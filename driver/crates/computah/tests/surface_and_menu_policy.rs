@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex};
 
 use computah::policy::{blocked_menu_item_reason, blocked_menu_item_reason_in_mode};
 use computah::{
-    ActRequest, ActionKind, ActionReceipt, ActionTarget, AxTree, CapturedImage, ComputerEngine,
-    DeliveryMode, DriverError, ElementSummary, ElementTarget, ForegroundRequest, MouseButton, ObserveRequest,
-    ObserveSurface, Rect, RefusalCode, RootKind, StartRequest, SurfaceDriver, TreeRequest,
+    ActRequest, ActionKind, ActionReceipt, ActionTarget, AxTree, CapturedImage, ComputerEngine, DeliveryMode,
+    DriverError, ElementSummary, ElementTarget, ForegroundRequest, MouseButton, ObserveRequest, ObserveSurface, Rect,
+    RefusalCode, RootKind, StartRequest, SurfaceDriver, TreeRequest,
 };
 use computah::{AxFlags, AxNode, format_node_line, summarize_elements};
 
@@ -54,7 +54,7 @@ fn act(
 }
 
 fn click(target: ActionTarget) -> ActionKind {
-    ActionKind::Click { target, button: MouseButton::Left, click_count: 1 }
+    ActionKind::Click { held: None, target, button: MouseButton::Left, click_count: 1 }
 }
 
 fn target(e: &ElementSummary) -> ElementTarget {
@@ -136,11 +136,7 @@ impl SurfaceDriver for MenuAndSurfaceDriver {
                 bounds: Rect { x: 100.0, y: 100.0, width: 800.0, height: 600.0 },
                 nodes: vec![
                     AxNode { children: vec![2, 3, 4, 5, 6, 7], ..ax_node(1, None, 0, "AXMenuBar", "Menu Bar") },
-                    menu_item(
-                        2,
-                        "Lock Screen",
-                        Some("Control_L+Super_L+Q"),
-                    ),
+                    menu_item(2, "Lock Screen", Some("Control_L+Super_L+Q")),
                     menu_item(3, "Copy", None),
                     menu_item(4, "Empty Trash", None),
                     menu_item(5, "Custom Action", Some("Super_L+V")),
@@ -440,10 +436,6 @@ fn empty_trash_chords_blocked_while_editing_chords_allowed() {
         );
     }
     for allowed in ["cmd+backspace", "cmd+delete", "cmd+l", "cmd+h"] {
-        assert!(
-            refused_key_chord_in_mode(allowed, DeliveryMode::Background).is_none(),
-            "{allowed} must stay allowed"
-        );
+        assert!(refused_key_chord_in_mode(allowed, DeliveryMode::Background).is_none(), "{allowed} must stay allowed");
     }
 }
-

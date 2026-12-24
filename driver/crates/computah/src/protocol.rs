@@ -512,6 +512,9 @@ pub enum ActionKind {
         button: MouseButton,
         #[serde(default = "default_click_count")]
         click_count: u8,
+        /// Command adds to a selection, Shift extends it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        held: Option<HeldKey>,
     },
     Hover {
         target: ActionTarget,
@@ -523,11 +526,17 @@ pub enum ActionKind {
     },
     TypeText {
         text: String,
+        /// Line breaks go in as Shift-Return: in a chat box plain Return sends what is there so far.
+        #[serde(default)]
+        soft_line_breaks: bool,
         #[serde(default)]
         target: Option<ElementTarget>,
     },
     PressKey {
         chord: String,
+        /// Where the chord's letter is on the keyboard in use. Without it, where a US keyboard has it.
+        #[serde(default)]
+        key_code: Option<u16>,
         #[serde(default)]
         target: Option<ElementTarget>,
     },
@@ -539,8 +548,18 @@ pub enum ActionKind {
     },
     Drag {
         from: ActionTarget,
+        /// Points the stroke goes through on its way: one curve, one press.
+        #[serde(default)]
+        via: Vec<ActionTarget>,
         to: ActionTarget,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeldKey {
+    Cmd,
+    Shift,
 }
 
 fn default_click_count() -> u8 {

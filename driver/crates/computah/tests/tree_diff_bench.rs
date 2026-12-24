@@ -1,8 +1,8 @@
 //! Falsifying tests for the id-keyed AX tree renderer, budget enforcement, query projection, and diff engine.
 
 use computah::{AxFlags, AxNode, AxTree, Rect, RootKind, TreeOutputMode};
-use computah::{NO_CHANGES_NOTICE, diff_trees, format_id_ranges};
 use computah::{EMPTY_TREE_NOTICE, MAX_QUERY_DESCENDANTS, TREE_INCOMPLETE_NOTICE, project_query, render_tree};
+use computah::{NO_CHANGES_NOTICE, diff_trees, format_id_ranges};
 
 fn build_synthetic_tree(list_items: u32, mutate_idx: Option<(u32, &str)>) -> AxTree {
     let bounds = Rect { x: 0.0, y: 0.0, width: 1280.0, height: 800.0 };

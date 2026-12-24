@@ -18,8 +18,7 @@ pub struct DiffStats {
     pub reordered_ancestors: usize,
 }
 
-impl DiffStats {
-}
+impl DiffStats {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffOutput {

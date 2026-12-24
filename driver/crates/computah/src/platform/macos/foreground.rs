@@ -25,17 +25,17 @@ use super::cf_helpers::frontmost_application_pid;
 use super::ffi::{
     CFMachPortCreateRunLoopSource, CFMachPortInvalidate, CFRelease, CFRunLoopAddSource, CFRunLoopGetCurrent,
     CFRunLoopRemoveSource, CFRunLoopRunInMode, CFRunLoopStop, CGAssociateMouseAndMouseCursorPosition, CGEventCreate,
-    CGEventCreateKeyboardEvent, CGEventGetIntegerValueField, CGEventGetLocation, CGEventGetType, CGEventPost, CGEventRef,
-    CGEventSetIntegerValueField, CGEventSourceButtonState, CGEventSourceCreate, CGEventSourceSecondsSinceLastEventType,
-    CGEventTapCreate, CGEventTapEnable, CGPoint, CGWarpMouseCursorPosition, CfRef, K_CG_ANY_INPUT_EVENT_TYPE,
-    COMPUTAH_SYNTHETIC_EVENT_MAGIC, K_CG_ANNOTATED_SESSION_EVENT_TAP, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP,
-    K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_UP,
-    K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_UP, K_CG_EVENT_TAP_OPTION_LISTEN_ONLY, K_CG_TAIL_APPEND_EVENT_TAP,
-    K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION, K_CG_EVENT_SOURCE_STATE_HID_SYSTEM,
-    K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_TARGET_UNIX_PROCESS_ID,
-    K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT,
-    K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT, K_CG_EVENT_TAP_OPTION_DEFAULT, K_CG_HEAD_INSERT_EVENT_TAP,
-    K_CG_HID_EVENT_TAP, K_CG_KEYBOARD_EVENT_KEYCODE, K_CG_MOUSE_BUTTON_LEFT, kCFRunLoopDefaultMode,
+    CGEventCreateKeyboardEvent, CGEventGetIntegerValueField, CGEventGetLocation, CGEventGetType, CGEventPost,
+    CGEventRef, CGEventSetIntegerValueField, CGEventSourceButtonState, CGEventSourceCreate,
+    CGEventSourceSecondsSinceLastEventType, CGEventTapCreate, CGEventTapEnable, CGPoint, CGWarpMouseCursorPosition,
+    COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef, K_CG_ANNOTATED_SESSION_EVENT_TAP, K_CG_ANY_INPUT_EVENT_TYPE,
+    K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP, K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_UP,
+    K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_UP, K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_UP,
+    K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION, K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID,
+    K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT, K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT,
+    K_CG_EVENT_TAP_OPTION_DEFAULT, K_CG_EVENT_TAP_OPTION_LISTEN_ONLY, K_CG_EVENT_TARGET_UNIX_PROCESS_ID,
+    K_CG_HEAD_INSERT_EVENT_TAP, K_CG_HID_EVENT_TAP, K_CG_KEYBOARD_EVENT_KEYCODE, K_CG_MOUSE_BUTTON_LEFT,
+    K_CG_TAIL_APPEND_EVENT_TAP, kCFRunLoopDefaultMode,
 };
 use super::tap_list::{new_tap_keeps_keyboard_events, tap_ids_before};
 
@@ -124,7 +124,12 @@ extern "C" fn delivered_tap_cb(_: *mut c_void, event_type: u32, event: CGEventRe
 }
 
 /// Waits until nothing of ours is on its way, for as long as it keeps moving. False if some never arrived.
-fn wait_for_delivery(patience: Duration, limit: Duration, stopped: impl Fn() -> bool, in_flight: impl Fn() -> i64) -> bool {
+fn wait_for_delivery(
+    patience: Duration,
+    limit: Duration,
+    stopped: impl Fn() -> bool,
+    in_flight: impl Fn() -> i64,
+) -> bool {
     let limit = Instant::now() + limit;
     let (mut left, mut moved) = (in_flight(), Instant::now());
     while left > 0 {
@@ -464,8 +469,11 @@ impl ForegroundGuard {
                         delivered_tap_cb,
                         ptr::null_mut(),
                     );
-                    let src =
-                        if tap.is_null() { ptr::null_mut() } else { CFMachPortCreateRunLoopSource(ptr::null(), tap, 0) };
+                    let src = if tap.is_null() {
+                        ptr::null_mut()
+                    } else {
+                        CFMachPortCreateRunLoopSource(ptr::null(), tap, 0)
+                    };
                     (tap, src)
                 };
 
@@ -512,8 +520,8 @@ impl ForegroundGuard {
             })
             .map_err(|err| DriverError::new(format!("failed to spawn HID tap thread: {err}")))?;
 
-        let startup = ready.recv_timeout(Duration::from_secs(2))
-            .unwrap_or_else(|_| Err(denied("HID tap startup timed out")));
+        let startup =
+            ready.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| Err(denied("HID tap startup timed out")));
 
         if let Err(err) = startup {
             stop_flag.store(true, Ordering::Release);

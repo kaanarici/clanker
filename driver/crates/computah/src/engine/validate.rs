@@ -5,8 +5,7 @@ use std::time::Instant;
 use crate::driver::DriverError;
 use crate::lease::{LeaseManager, LeaseViolation, SnapshotRecord};
 use crate::policy::{
-    blocked_menu_item_reason_in_mode, is_password_node, is_sensitive_input_field,
-    refused_key_chord_in_mode,
+    blocked_menu_item_reason_in_mode, is_password_node, is_sensitive_input_field, refused_key_chord_in_mode,
 };
 use crate::protocol::{
     ActRequest, ActionKind, ActionTarget, AppInfo, DeliveryMode, ElementSummary, ObserveResponse, RootKind,
@@ -19,6 +18,7 @@ pub(super) struct ResolvedTargets<'a> {
     pub(super) point: Option<(f64, f64)>,
     pub(super) secondary_element: Option<&'a ElementSummary>,
     pub(super) secondary_point: Option<(f64, f64)>,
+    pub(super) via: Vec<(f64, f64)>,
 }
 
 pub(super) fn validate_action_targets<'a>(
@@ -51,7 +51,7 @@ pub(super) fn validate_action_targets<'a>(
                 out.element = Some(el);
             }
         }
-        ActionKind::PressKey { chord, target } => {
+        ActionKind::PressKey { chord, target, .. } => {
             if let Some(reason) = refused_key_chord_in_mode(chord, mode) {
                 return Err(LeaseViolation::new(RefusalCode::BlockedKeyChord, reason));
             }
@@ -61,12 +61,17 @@ pub(super) fn validate_action_targets<'a>(
                 out.element = Some(el);
             }
         }
-        ActionKind::Drag { from, to } => {
+        ActionKind::Drag { from, via, to } => {
             resolve_target(guard, snapshot, from, mode, &mut out)?;
             let mut dest = ResolvedTargets::default();
             resolve_target(guard, snapshot, to, mode, &mut dest)?;
             out.secondary_element = dest.element;
             out.secondary_point = dest.point;
+            for stop in via {
+                let mut on_the_way = ResolvedTargets::default();
+                resolve_target(guard, snapshot, stop, mode, &mut on_the_way)?;
+                out.via.extend(on_the_way.point);
+            }
         }
     }
     Ok(out)

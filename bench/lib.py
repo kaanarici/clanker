@@ -9,7 +9,7 @@ class Driver:
     def __init__(self, binary, *, attended=False):
         env = dict(os.environ, COMPUTAH_SHARED_DAEMON="0")
         env.pop("COMPUTAH_DISCLAIM", None)
-        args = [binary, "--no-shared-daemon"]
+        args = [binary]
         if attended:
             args.append("--attended")
         self.p = subprocess.Popen(args, env=env,

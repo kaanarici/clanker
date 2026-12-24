@@ -11,9 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::diff::diff_trees;
 use crate::driver::{DriverError, SurfaceDriver, TreeRequest};
-use crate::lease::{
-    ForegroundAcquisition, ForegroundCommit, LeaseManager, LeaseRecord, WINDOW_MOVED_TOLERANCE_PT,
-};
+use crate::lease::{ForegroundAcquisition, ForegroundCommit, LeaseManager, LeaseRecord, WINDOW_MOVED_TOLERANCE_PT};
 use crate::policy::blocked_app_info_reason;
 use crate::protocol::{
     AppInfo, AsyncEvent, CapturedImage, DEFAULT_FOREGROUND_DURATION_MS, DisplayInfo, EndForegroundRequest,
@@ -264,9 +262,11 @@ impl ComputerEngine {
                 return Err(DriverError::refused(RefusalCode::WindowMoved, "the requested window is unavailable"));
             }
         }
-        let _transition = self.inner.foreground_transition.try_lock().map_err(|_| {
-            DriverError::refused(RefusalCode::ForegroundBusy, "foreground transition in progress")
-        })?;
+        let _transition = self
+            .inner
+            .foreground_transition
+            .try_lock()
+            .map_err(|_| DriverError::refused(RefusalCode::ForegroundBusy, "foreground transition in progress"))?;
         self.inner.check_expired_foreground_now();
         let (acquisition, target_pid, target_window_id) = {
             let mut guard = self.lock_leases()?;
@@ -324,14 +324,16 @@ impl ComputerEngine {
         }
         let commit = self.lock_leases()?.activate_foreground(id);
         match commit {
-            ForegroundCommit::Activated => Ok(ForegroundResponse {
-                foreground_id: lock.foreground_id, lease_id: lock.lease_id, active: true,
-            }),
+            ForegroundCommit::Activated => {
+                Ok(ForegroundResponse { foreground_id: lock.foreground_id, lease_id: lock.lease_id, active: true })
+            }
             ForegroundCommit::Expired => {
                 self.inner.finish_foreground(lock, "foreground_timeout".into());
                 Err(DriverError::refused(RefusalCode::ForegroundBusy, "reservation expired during activation"))
             }
-            ForegroundCommit::Revoked => Err(DriverError::refused(RefusalCode::LeaseRevoked, "reservation revoked during activation")),
+            ForegroundCommit::Revoked => {
+                Err(DriverError::refused(RefusalCode::LeaseRevoked, "reservation revoked during activation"))
+            }
         }
     }
 
@@ -405,8 +407,11 @@ impl ComputerEngine {
                 }
             }
         }
-        let mut uncommitted_guard =
-            UncommittedSnapshotGuard { driver: self.inner.driver.as_ref(), snapshot_id: snapshot_id.clone(), committed: false };
+        let mut uncommitted_guard = UncommittedSnapshotGuard {
+            driver: self.inner.driver.as_ref(),
+            snapshot_id: snapshot_id.clone(),
+            committed: false,
+        };
         let (tree, screenshot) = self.observe_pinned(&lease, req, max_chars, &snapshot_id, speculative_wid)?;
         let (scale_x, scale_y, image_dims) = match &screenshot {
             Some(img) => (img.scale_x, img.scale_y, Some((img.width, img.height))),

@@ -26,7 +26,9 @@ use base64::Engine as _;
 
 use crate::driver::DriverError;
 use crate::lease::WINDOW_MOVED_TOLERANCE_PT;
-use crate::platform::planner::{WindowOverlayRecord, collect_composited_window_ids, compute_downscale_dimensions, compute_scale_factors};
+use crate::platform::planner::{
+    WindowOverlayRecord, collect_composited_window_ids, compute_downscale_dimensions, compute_scale_factors,
+};
 use crate::policy::plain_label;
 use crate::protocol::{
     CapturedImage, DisplayInfo, MAX_OBSERVE_SCREENSHOT_SIDE, OBSERVE_JPEG_QUALITY, Rect, WindowInfo,
@@ -42,9 +44,8 @@ use super::ffi::{
     CFDataGetLength, CFDictionaryCreate, CFGetTypeID, CFTypeRef, CGBitmapContextCreate, CGBitmapContextCreateImage,
     CGColorSpaceCreateDeviceRGB, CGColorSpaceCreateWithName, CGContextDrawImage, CGContextSetInterpolationQuality,
     CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayModeGetPixelWidth, CGDisplayModeGetWidth,
-    CGGetActiveDisplayList, CGGetDisplaysWithPoint, CGImageDestinationAddImage,
-    CGImageDestinationCreateWithData, CGImageDestinationFinalize, CGImageGetHeight, CGImageGetTypeID, CGImageGetWidth,
-    CGImageRef,
+    CGGetActiveDisplayList, CGGetDisplaysWithPoint, CGImageDestinationAddImage, CGImageDestinationCreateWithData,
+    CGImageDestinationFinalize, CGImageGetHeight, CGImageGetTypeID, CGImageGetWidth, CGImageRef,
     CGImageSourceCreateImageAtIndex, CGImageSourceCreateWithData, CGMainDisplayID, CGPoint, CGRect, CGSize,
     CGWindowListCopyWindowInfo, CfRef, K_CG_IMAGE_ALPHA_PREMULTIPLIED_LAST, K_CG_INTERPOLATION_HIGH,
     K_CG_WINDOW_IMAGE_BEST_RESOLUTION, K_CG_WINDOW_IMAGE_BOUNDS_IGNORE_FRAMING,
@@ -103,11 +104,7 @@ fn is_selectable_cg_window(title: &str, on_screen: bool, alpha: f64, bounds: Rec
     !is_hidden_menubar_strip && !is_hidden_backing_tile && alpha > 0.01 && bounds.width >= 32.0 && bounds.height >= 32.0
 }
 
-fn parse_window_dict(
-    dict: CFTypeRef,
-    filter_pid: Option<u32>,
-    layer_ok: impl Fn(i32) -> bool,
-) -> Option<WindowInfo> {
+fn parse_window_dict(dict: CFTypeRef, filter_pid: Option<u32>, layer_ok: impl Fn(i32) -> bool) -> Option<WindowInfo> {
     if dict.is_null() {
         return None;
     }
@@ -128,8 +125,7 @@ fn parse_window_dict(
     if bounds.width < 16.0 || bounds.height < 16.0 {
         return None;
     }
-    let title =
-        cf_string_to_rust(cf_dict_get(dict, "kCGWindowName")).map(|t| plain_label(&t, 120)).unwrap_or_default();
+    let title = cf_string_to_rust(cf_dict_get(dict, "kCGWindowName")).map(|t| plain_label(&t, 120)).unwrap_or_default();
     let on_screen = cf_bool(cf_dict_get(dict, "kCGWindowIsOnscreen")).unwrap_or(false);
     let alpha = cf_number_f64(cf_dict_get(dict, "kCGWindowAlpha")).unwrap_or(1.0);
     let selectable = is_selectable_cg_window(&title, on_screen, alpha, bounds);
@@ -256,9 +252,8 @@ pub(super) fn list_displays() -> Result<Vec<DisplayInfo>, DriverError> {
         let fallback_scale = CfRef::from_owned(raw_mode)
             .map(|mode| {
                 // SAFETY: `mode` is an owned CGDisplayModeRef.
-                let (px, pt) = unsafe {
-                    (CGDisplayModeGetPixelWidth(mode.as_ptr()), CGDisplayModeGetWidth(mode.as_ptr()))
-                };
+                let (px, pt) =
+                    unsafe { (CGDisplayModeGetPixelWidth(mode.as_ptr()), CGDisplayModeGetWidth(mode.as_ptr())) };
                 if pt > 0 && px >= pt { px as f64 / pt as f64 } else { 1.0 }
             })
             .unwrap_or(1.0);
@@ -394,8 +389,7 @@ fn lookup_window_by_id(
             if dict.is_null() {
                 continue;
             }
-            let Some(wid) = cf_number_i64(cf_dict_get(dict, "kCGWindowNumber"))
-                .and_then(|v| u64::try_from(v).ok())
+            let Some(wid) = cf_number_i64(cf_dict_get(dict, "kCGWindowNumber")).and_then(|v| u64::try_from(v).ok())
             else {
                 continue;
             };
@@ -429,7 +423,9 @@ pub(super) fn find_nonnegative_layer_window_by_id(pid: u32, window_id: u64) -> R
 pub(super) fn panel_service_pid(pid: u32, host_id: u64, proxy_id: u64) -> Option<u32> {
     const SERVICE: &str = "/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/com.apple.appkit.xpc.openAndSavePanelService.xpc/Contents/MacOS/com.apple.appkit.xpc.openAndSavePanelService";
     let proxy = lookup_window_by_id(None, proxy_id, |layer| layer == 0).ok()??;
-    if proxy.on_screen || proxy.pid == pid || process_path(proxy.pid).as_deref() != Some(SERVICE)
+    if proxy.on_screen
+        || proxy.pid == pid
+        || process_path(proxy.pid).as_deref() != Some(SERVICE)
         || super::cf_helpers::responsible_pid_for(proxy.pid)? != super::cf_helpers::responsible_pid_for(pid)?
     {
         return None;
@@ -524,7 +520,10 @@ struct BackdropSlot {
 
 /// Report a display-sized system backdrop and the raw window directly below it separately, for
 /// foreground verification.
-pub(super) fn foreground_window_hits(x: f64, y: f64) -> (Option<WindowHit>, Option<WindowHit>, Option<SystemBackdropKind>) {
+pub(super) fn foreground_window_hits(
+    x: f64,
+    y: f64,
+) -> (Option<WindowHit>, Option<WindowHit>, Option<SystemBackdropKind>) {
     let mut slot = BackdropSlot::default();
     let top = hit_window_at_point(x, y, Some(&mut slot));
     (top, slot.below, slot.kind)
@@ -571,8 +570,10 @@ fn hit_window_at_point(x: f64, y: f64, below_backdrop: Option<&mut BackdropSlot>
                 continue;
             };
             if below_backdrop.is_some()
-                && let Some(kind) = classify_display_sized_system_backdrop(pid, layer, bounds, (x, y))
-                    .or_else(|| (layer > 0 && !is_blocked_overlay_pid(pid)).then_some(SystemBackdropKind::ClickThroughFloatingOverlay))
+                && let Some(kind) = classify_display_sized_system_backdrop(pid, layer, bounds, (x, y)).or_else(|| {
+                    (layer > 0 && !is_blocked_overlay_pid(pid))
+                        .then_some(SystemBackdropKind::ClickThroughFloatingOverlay)
+                })
             {
                 backdrop.get_or_insert((pid, wid));
                 // Upgrade to the strictest backdrop check if multiple overlays stack.
@@ -581,8 +582,9 @@ fn hit_window_at_point(x: f64, y: f64, below_backdrop: Option<&mut BackdropSlot>
                     | (_, SystemBackdropKind::ClickThroughFloatingOverlay) => {
                         SystemBackdropKind::ClickThroughFloatingOverlay
                     }
-                    (Some(SystemBackdropKind::TransparentOverlay), _)
-                    | (_, SystemBackdropKind::TransparentOverlay) => SystemBackdropKind::TransparentOverlay,
+                    (Some(SystemBackdropKind::TransparentOverlay), _) | (_, SystemBackdropKind::TransparentOverlay) => {
+                        SystemBackdropKind::TransparentOverlay
+                    }
                     _ => SystemBackdropKind::Dock,
                 });
                 continue;
@@ -664,12 +666,7 @@ fn classify_display_sized_system_backdrop(
         }
         let display = CGDisplayBounds(display);
         bounds
-            == Rect {
-                x: display.origin.x,
-                y: display.origin.y,
-                width: display.size.width,
-                height: display.size.height,
-            }
+            == Rect { x: display.origin.x, y: display.origin.y, width: display.size.width, height: display.size.height }
     };
     if !matches_display {
         return None;
@@ -700,21 +697,22 @@ pub(super) fn capture_window(pid: u32, window_id: u64) -> Result<CapturedImage, 
     let (cg_image, backend_name) = {
         let _capture_lock = CaptureLock::acquire();
         capture_auto_with(
-                || verify_window_unchanged(pid, window_id, bounds_before),
-                skylight,
-                || capture_via_screencapture_cli(wid_u32),
-                cg,
-                || thread::sleep(Duration::from_millis(150)),
-            )?
-            .ok_or_else(|| {
-                fail("window capture failed (grant Screen Recording permission or verify window backing store)")
-            })?
+            || verify_window_unchanged(pid, window_id, bounds_before),
+            skylight,
+            || capture_via_screencapture_cli(wid_u32),
+            cg,
+            || thread::sleep(Duration::from_millis(150)),
+        )?
+        .ok_or_else(|| {
+            fail("window capture failed (grant Screen Recording permission or verify window backing store)")
+        })?
     };
 
     // Verify window did not disappear, change owner, or move/resize during capture!
     verify_window_unchanged(pid, window_id, bounds_before)?;
 
-    let (jpeg_bytes, width, height) = downscale_and_encode_jpeg(&cg_image, MAX_OBSERVE_SCREENSHOT_SIDE, OBSERVE_JPEG_QUALITY)?;
+    let (jpeg_bytes, width, height) =
+        downscale_and_encode_jpeg(&cg_image, MAX_OBSERVE_SCREENSHOT_SIDE, OBSERVE_JPEG_QUALITY)?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg_bytes);
     let (scale_x, scale_y) = compute_scale_factors(bounds_before, width, height);
 
@@ -969,10 +967,8 @@ fn composite_skylight_overlays(
             .cast_const(),
         )?;
         CGContextSetInterpolationQuality(ctx.as_mut_ptr(), K_CG_INTERPOLATION_HIGH);
-        let full_rect = CGRect {
-            origin: CGPoint { x: 0.0, y: 0.0 },
-            size: CGSize { width: base_w as f64, height: base_h as f64 },
-        };
+        let full_rect =
+            CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: base_w as f64, height: base_h as f64 } };
         CGContextDrawImage(ctx.as_mut_ptr(), full_rect, base_img.as_mut_ptr());
         for (ov_img, ov_bounds) in overlays_front_to_back.iter().rev() {
             if let Some(draw_rect) = overlay_cg_draw_rect(base_bounds, base_w as f64, base_h as f64, *ov_bounds) {
@@ -1228,10 +1224,10 @@ mod tests {
 
     #[test]
     fn cli_auto_capture_falls_back_to_cg_and_retries_cli_while_propagating_window_moved() {
-        use std::cell::Cell;
         use super::capture_auto_with;
         use crate::driver::DriverError;
         use crate::receipt::RefusalCode;
+        use std::cell::Cell;
 
         // 1. When `screencapture` fails, the older window API is tried.
         let cli_calls = Cell::new(0);
@@ -1276,11 +1272,7 @@ mod tests {
             || {
                 let n = verify_calls.get() + 1;
                 verify_calls.set(n);
-                if n == 2 {
-                    Err(DriverError::refused(RefusalCode::WindowMoved, "moved"))
-                } else {
-                    Ok(())
-                }
+                if n == 2 { Err(DriverError::refused(RefusalCode::WindowMoved, "moved")) } else { Ok(()) }
             },
             || None,
             || {
@@ -1366,9 +1358,19 @@ mod tests {
         assert!(is_selectable_cg_window("", false, 1.0, Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 }));
         assert!(is_selectable_cg_window("DemoApp", false, 1.0, Rect { x: 0.0, y: 0.0, width: 64.0, height: 64.0 }));
         // LibreOffice internal invisible default window is excluded
-        assert!(!is_selectable_cg_window("VCL ImplGetDefaultWindow", true, 1.0, Rect { x: 0.0, y: 0.0, width: 100.0, height: 100.0 }));
+        assert!(!is_selectable_cg_window(
+            "VCL ImplGetDefaultWindow",
+            true,
+            1.0,
+            Rect { x: 0.0, y: 0.0, width: 100.0, height: 100.0 }
+        ));
         // Real visible window
-        assert!(is_selectable_cg_window("DemoApp", true, 1.0, Rect { x: 120.0, y: 60.0, width: 1440.0, height: 900.0 }));
+        assert!(is_selectable_cg_window(
+            "DemoApp",
+            true,
+            1.0,
+            Rect { x: 120.0, y: 60.0, width: 1440.0, height: 900.0 }
+        ));
     }
 
     #[test]

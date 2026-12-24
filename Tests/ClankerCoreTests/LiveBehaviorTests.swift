@@ -3231,14 +3231,14 @@ extension LiveBehaviorTests {
         let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
         let field = TestBox(ControlUnderPoint(role: "AXTextArea", name: "Message #general", frame: .zero, isControl: true))
         ctrl.focusedField = { _ in field.get() }
-        for (n, (name, mode)) in [("Message #general", "shift_enter"), ("Document body", "auto")].enumerated() {
+        for (n, (name, soft)) in [("Message #general", true), ("Document body", false)].enumerated() {
             field.set(ControlUnderPoint(role: "AXTextArea", name: name, frame: .zero, isControl: true))
             adapter.playReply("r\(n)", [("t\(n)", "act", ["script": "click 360 225\ntype Hi all,\\nlunch at one"])])
             let answered = await waitUntil(3) { self.outputItem(ws, "t\(n)") != nil }
             XCTAssertTrue(answered)
             let typed = d.sentRequests.compactMap { ($0["params"] as? [String: Any])?["kind"] as? [String: Any] }.last { $0["action"] as? String == "type_text" }
             XCTAssertEqual(typed?["text"] as? String, "Hi all,\nlunch at one")
-            XCTAssertEqual(typed?["newline_mode"] as? String, mode, name)
+            XCTAssertEqual(typed?["soft_line_breaks"] as? Bool, soft, name)
         }
         await ctrl.stopLiveSession()
     }

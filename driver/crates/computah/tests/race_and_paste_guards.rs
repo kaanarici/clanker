@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use computah::platform::planner::clipboard_restore_allowed;
 use computah::{
     ActRequest, ActionKind, ActionTarget, AxTree, ComputerEngine, DeliveryMode, DriverError, ForegroundRequest,
-    ObserveRequest, ObserveSurface, RefusalCode, RootKind, StartRequest, StopRequest, SurfaceDriver, TreeOutputMode, TreeRequest,
+    ObserveRequest, ObserveSurface, RefusalCode, RootKind, StartRequest, StopRequest, SurfaceDriver, TreeOutputMode,
+    TreeRequest,
 };
 
 use common::{HarnessDriver, start_and_observe, start_req};
@@ -22,6 +23,7 @@ fn drag(lease: &str, generation: u64, snap: &str, mode: Option<DeliveryMode>) ->
         delivery_mode: mode,
         tool_call_id: Some("drag-1".to_string()),
         kind: ActionKind::Drag {
+            via: Vec::new(),
             from: ActionTarget::Point { x: 100.0, y: 200.0 },
             to: ActionTarget::Point { x: 300.0, y: 250.0 },
         },
@@ -59,7 +61,11 @@ fn escape_mid_foreground_action_trips_fence_and_releases_lock() -> Result<(), St
     let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
     let (lease, generation, snap, _) = start_and_observe(&e)?;
     let fg = e
-        .foreground(&ForegroundRequest { lease_id: lease.clone(), reason: "drag".to_string(), ..ForegroundRequest::default() })
+        .foreground(&ForegroundRequest {
+            lease_id: lease.clone(),
+            reason: "drag".to_string(),
+            ..ForegroundRequest::default()
+        })
         .map_err(|err| err.message)?;
     if let Ok(mut g) = d.escape_during_action.lock() {
         *g = Some(fg.foreground_id.clone());
@@ -80,7 +86,11 @@ fn a_stop_while_the_foreground_engages_never_leaks_the_native_lock() -> Result<(
     let (lease, _, _, _) = start_and_observe(&e)?;
     *d.during_enter.lock().map_err(|err| err.to_string())? = Some(stops(&e, &lease));
 
-    let res = e.foreground(&ForegroundRequest { lease_id: lease, reason: "race".to_string(), ..ForegroundRequest::default() });
+    let res = e.foreground(&ForegroundRequest {
+        lease_id: lease,
+        reason: "race".to_string(),
+        ..ForegroundRequest::default()
+    });
     assert_eq!(res.err().and_then(|err| err.refusal), Some(RefusalCode::LeaseRevoked), "must be refused, not active");
     let entered = HarnessDriver::list(&d.entered_ids);
     assert_eq!(entered.len(), 1);
@@ -96,7 +106,8 @@ fn a_stop_while_the_foreground_engages_never_leaks_the_native_lock() -> Result<(
 fn replacing_a_lease_tells_the_driver_the_old_one_stopped() -> Result<(), String> {
     let d = HarnessDriver::new();
     let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
-    let start = |reset| StartRequest { reset_user_stop: reset, ..start_req("sess-1", "com.example.notes", Some(42), "fp-v1") };
+    let start =
+        |reset| StartRequest { reset_user_stop: reset, ..start_req("sess-1", "com.example.notes", Some(42), "fp-v1") };
     let first = e.start(&start(false)).map_err(|err| err.message)?;
     let second = e.start(&start(false)).map_err(|err| err.message)?;
     assert_ne!(first.lease_id, second.lease_id);

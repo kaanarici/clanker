@@ -39,6 +39,7 @@ extension LiveCompanionController {
         isLiveCapture = driverHealth.ok
 
         screenLayout = .now
+        KeyboardLayout.follow()
         if screenReconfigObserver == nil {
             screenReconfigObserver = NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main

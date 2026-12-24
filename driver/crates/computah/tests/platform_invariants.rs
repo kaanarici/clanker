@@ -2,10 +2,10 @@
 //! - SkyLight layer > 0 child-window compositing filter (`collect_composited_window_ids`)
 //! - Occluded native spinner filter (`classify_spinner_occlusion`) & OS sharing pill detector
 
+use computah::Rect;
 use computah::platform::planner::{
     WindowOverlayRecord, classify_spinner_occlusion, collect_composited_window_ids, is_sharing_indicator_children,
 };
-use computah::Rect;
 
 #[test]
 fn skylight_compositing_includes_only_same_pid_layer_gt_zero_intersecting_overlays() {

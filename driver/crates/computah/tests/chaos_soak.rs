@@ -15,8 +15,8 @@ use computah::MAX_RETAINED_SNAPSHOTS_PER_WINDOW;
 use computah::diff_trees;
 use computah::{ActionContext, DriverError};
 use computah::{
-    ActionEffect, AppInfo, AxFlags, AxNode, AxTree, CapturedImage, ComputerEngine, NdjsonServer,
-    PermissionStatus, Rect, RefusalCode, RootKind, ServerMessage, SurfaceDriver, TreeRequest, WindowInfo,
+    ActionEffect, AppInfo, AxFlags, AxNode, AxTree, CapturedImage, ComputerEngine, NdjsonServer, PermissionStatus,
+    Rect, RefusalCode, RootKind, ServerMessage, SurfaceDriver, TreeRequest, WindowInfo,
 };
 use computah::{AsyncEvent, ProtocolError};
 use computah::{MAX_LABEL_CHARS, MAX_VALUE_CHARS, project_query, render_tree, summarize_elements};

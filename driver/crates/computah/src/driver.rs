@@ -94,6 +94,8 @@ pub struct ActionContext<'a> {
     pub resolved_point: Option<(f64, f64)>,
     pub secondary_element: Option<&'a ElementSummary>,
     pub secondary_point: Option<(f64, f64)>,
+    /// Where a drag passes through before `secondary_point`.
+    pub via: &'a [(f64, f64)],
     pub fence: &'a RevocationFence,
 }
 
@@ -152,7 +154,12 @@ pub trait SurfaceDriver: Send + Sync {
     fn enter_foreground(&self, foreground_id: &str, reason: &str) -> Result<(), DriverError>;
     /// Bring the leased app/window to the foreground while reservation `foreground_id` remains live.
     /// Errs with the reason when the driver knows the target did not get the foreground.
-    fn activate_foreground_app(&self, _foreground_id: &str, _pid: u32, _window_id: Option<u64>) -> Result<(), &'static str> {
+    fn activate_foreground_app(
+        &self,
+        _foreground_id: &str,
+        _pid: u32,
+        _window_id: Option<u64>,
+    ) -> Result<(), &'static str> {
         Ok(())
     }
     /// Release the OS foreground lock owned by reservation `foreground_id` (no-op for any other id).

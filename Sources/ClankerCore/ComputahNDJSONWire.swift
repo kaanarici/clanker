@@ -121,14 +121,15 @@ public enum ComputahNDJSONWire {
         case .move, .hover:
             kindDict = ["action": "hover", "target": targetDict]
         case .text:
-            var dict: [String: Any] = ["action": "type_text", "text": proposal.payload.text ?? "",
-                                       "newline_mode": proposal.payload.softLineBreaks ? "shift_enter" : "auto"]
+            var dict: [String: Any] = ["action": "type_text", "text": proposal.payload.text ?? "", "soft_line_breaks": proposal.payload.softLineBreaks]
             if let el = resolvedEl {
                 dict["target"] = ["element_id": NSNumber(value: el.elementID), "element_token": el.elementToken]
             }
             kindDict = dict
         case .hotkey:
-            var dict: [String: Any] = ["action": "press_key", "chord": proposal.payload.hotkeyChord ?? "escape"]
+            let chord = proposal.payload.hotkeyChord ?? "escape"
+            var dict: [String: Any] = ["action": "press_key", "chord": chord]
+            dict["key_code"] = chord.split(separator: "+").last.flatMap { KeyboardLayout.latest.keyCode(typing: $0.trimmingCharacters(in: .whitespaces)) }.map { Int($0) }
             if let el = resolvedEl {
                 dict["target"] = ["element_id": NSNumber(value: el.elementID), "element_token": el.elementToken]
             }

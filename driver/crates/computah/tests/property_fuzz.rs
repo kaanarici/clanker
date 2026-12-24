@@ -4,8 +4,8 @@
 use std::collections::BTreeSet;
 
 use computah::policy::{
-    blocked_app_reason, is_clipboard_key_chord, normalize_key_chord, plain_label,
-    refused_key_chord, refused_key_chord_in_mode,
+    blocked_app_reason, is_clipboard_key_chord, normalize_key_chord, plain_label, refused_key_chord,
+    refused_key_chord_in_mode,
 };
 use computah::{AxFlags, AxNode, AxTree, render_tree};
 use computah::{DeliveryMode, Rect, RootKind, TreeOutputMode};
@@ -144,10 +144,7 @@ fn fuzz_key_chord_normalization_idempotence_and_bypass_resistance() {
             continue;
         }
         let raw = format!("{}+{key}", chosen.join("+"));
-        assert!(
-            refused_key_chord(&raw).is_some(),
-            "bypassed global blocked chord with alias permutation: {raw:?}"
-        );
+        assert!(refused_key_chord(&raw).is_some(), "bypassed global blocked chord with alias permutation: {raw:?}");
         assert!(
             refused_key_chord_in_mode(&raw, DeliveryMode::Foreground).is_some(),
             "bypassed foreground blocked chord: {raw:?}"

@@ -17,8 +17,10 @@ use super::ax::{
     check_live_element, copy_ax_bool_or_int, copy_ax_element, copy_ax_f64, copy_ax_string, element_window_id,
     is_attr_settable, read_checked_state, read_element_bounds, set_ax_timeout_secs,
 };
+use super::ax_filters::{
+    CheckedState, ax_element_pid, ax_element_pid_checked, copy_ax_element_array_paged, copy_ax_parent,
+};
 use super::capture::{find_nonnegative_layer_window_by_id, query_above_window_records};
-use super::ax_filters::{CheckedState, ax_element_pid, ax_element_pid_checked, copy_ax_element_array_paged, copy_ax_parent};
 use super::cf_helpers::{cf_array_from_refs, cf_string};
 use super::fence::check_fence;
 use super::ffi::{
@@ -108,7 +110,9 @@ pub(super) fn perform_foreground_menu_press(el: AXUIElementRef, element_id: u32,
     if rc == K_AX_ERROR_INVALID_UI_ELEMENT {
         return Some(ActionEffect::refused(
             RefusalCode::StaleElement,
-            format!("menu element [{element_id}] became invalid before foreground AXPress (kAXErrorInvalidUIElement / AXError {rc})"),
+            format!(
+                "menu element [{element_id}] became invalid before foreground AXPress (kAXErrorInvalidUIElement / AXError {rc})"
+            ),
         ));
     }
     if action_definitely_unrun(rc) {
@@ -211,7 +215,8 @@ fn app_modal_window(pid: u32) -> Option<(u64, String)> {
     // SAFETY: Creates an owned AX application handle for read-only attribute queries.
     let app_el = CfRef::from_owned(unsafe { AXUIElementCreateApplication(pid_i32) })?;
     set_ax_timeout_secs(app_el.as_ptr(), 0.15);
-    let (wid, win) = copy_ax_element_array_paged(app_el.as_ptr(), "AXWindows", 32).into_iter()
+    let (wid, win) = copy_ax_element_array_paged(app_el.as_ptr(), "AXWindows", 32)
+        .into_iter()
         .filter(|win| {
             set_ax_timeout_secs(win.as_ptr(), 0.05);
             copy_ax_bool_or_int(win.as_ptr(), "AXModal") == Some(true)
@@ -326,7 +331,8 @@ pub(super) fn check_element_not_occluded_by_modal(
     // refuse with its exact windowId and title so callers can immediately `read({ windowId })`.
     if let (Some(el_wid), Some(hit_wid)) = (element_window_id(el), element_window_id(hit.as_ptr()))
         && hit_wid != el_wid
-        && !(hit_wid == window_id && ctx.delivery_mode == DeliveryMode::Foreground
+        && !(hit_wid == window_id
+            && ctx.delivery_mode == DeliveryMode::Foreground
             && super::verify::is_panel_child(element, pid, window_id, el_wid, ax_element_pid(el)))
         && u32::try_from(el_wid)
             .ok()
@@ -439,12 +445,18 @@ pub(super) fn try_select_via_parent_selected_children(
         ChildSelection::Skipped => Ok(false),
         ChildSelection::Verified => Ok(true),
         ChildSelection::Unverified(_) => Err(ActionEffect::refused(
-            RefusalCode::SurfaceIdentityUnproven, "Selection could not be verified; keyboard input not sent.",
+            RefusalCode::SurfaceIdentityUnproven,
+            "Selection could not be verified; keyboard input not sent.",
         )),
     }
 }
 
-pub(super) fn try_selection_click(el: AXUIElementRef, element_id: u32, roles: &[&str], hops: usize) -> Option<ActionEffect> {
+pub(super) fn try_selection_click(
+    el: AXUIElementRef,
+    element_id: u32,
+    roles: &[&str],
+    hops: usize,
+) -> Option<ActionEffect> {
     match select_child(el, Some(roles), hops) {
         Ok(ChildSelection::Skipped) => None,
         Ok(ChildSelection::Verified) => Some(ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
@@ -453,7 +465,9 @@ pub(super) fn try_selection_click(el: AXUIElementRef, element_id: u32, roles: &[
             expected_value: Some("selected".to_string()),
         })),
         Ok(ChildSelection::Unverified(rc)) => Some(ActionEffect::Unverifiable {
-            reason: format!("AXSelectedChildren returned {rc}; selection unverified. Check the selection before retrying."),
+            reason: format!(
+                "AXSelectedChildren returned {rc}; selection unverified. Check the selection before retrying."
+            ),
             delivery_uncertain: true,
         }),
         Err(effect) => Some(effect),
@@ -470,8 +484,9 @@ fn select_child(el: AXUIElementRef, roles: Option<&[&str]>, max_hops: usize) -> 
         let Ok(Some(cur)) = copy_ax_parent(parent.as_ref().map_or(el, CfRef::as_ptr), deadline) else {
             break;
         };
-        if roles.is_none_or(|allowed| copy_ax_string(cur.as_ptr(), "AXRole").as_deref().is_some_and(|r| allowed.contains(&r)))
-            && is_attr_settable(cur.as_ptr(), "AXSelectedChildren")
+        if roles.is_none_or(|allowed| {
+            copy_ax_string(cur.as_ptr(), "AXRole").as_deref().is_some_and(|r| allowed.contains(&r))
+        }) && is_attr_settable(cur.as_ptr(), "AXSelectedChildren")
             && let Some(selection) = cf_array_from_refs(&[el])
         {
             check_fence()?;
@@ -565,7 +580,8 @@ pub(super) fn try_semantic_click(el: AXUIElementRef, element_id: u32, role: &str
     if is_background_popup_trigger_role(role) {
         return None;
     }
-    let in_web_pressable = !is_semantic_press_role(role) && matches!(web_area(el), Ok(Some(_))) && element_advertises_press(el);
+    let in_web_pressable =
+        !is_semantic_press_role(role) && matches!(web_area(el), Ok(Some(_))) && element_advertises_press(el);
     if !is_semantic_press_role(role) && !in_web_pressable {
         return None;
     }
@@ -600,7 +616,9 @@ pub(super) fn try_semantic_click(el: AXUIElementRef, element_id: u32, role: &str
         if set_rc == K_AX_ERROR_INVALID_UI_ELEMENT {
             return Some(ActionEffect::refused(
                 RefusalCode::StaleElement,
-                format!("element [{element_id}] became invalid before AXSelected (kAXErrorInvalidUIElement / AXError {set_rc})"),
+                format!(
+                    "element [{element_id}] became invalid before AXSelected (kAXErrorInvalidUIElement / AXError {set_rc})"
+                ),
             ));
         }
         if !action_definitely_unrun(set_rc) && poll_toggle_or_selected_change(el, None, before_selected).1 == Some(true)
@@ -729,12 +747,7 @@ pub(super) fn try_semantic_click(el: AXUIElementRef, element_id: u32, role: &str
     ))
 }
 
-fn perform_ax_set_value(
-    el: AXUIElementRef,
-    element_id: u32,
-    value: &str,
-    mode: DeliveryMode,
-) -> ActionEffect {
+fn perform_ax_set_value(el: AXUIElementRef, element_id: u32, value: &str, mode: DeliveryMode) -> ActionEffect {
     if let Err(eff) = check_live_element(el, mode) {
         return eff;
     }
@@ -758,7 +771,9 @@ fn perform_ax_set_value(
     if rc == K_AX_ERROR_INVALID_UI_ELEMENT {
         return ActionEffect::refused(
             RefusalCode::StaleElement,
-            format!("element [{element_id}] became invalid during AXSetValue (kAXErrorInvalidUIElement / AXError {rc})"),
+            format!(
+                "element [{element_id}] became invalid during AXSetValue (kAXErrorInvalidUIElement / AXError {rc})"
+            ),
         );
     }
     if rc != K_AX_ERROR_SUCCESS && rc != K_AX_ERROR_CANNOT_COMPLETE {
@@ -768,8 +783,7 @@ fn perform_ax_set_value(
         );
     }
     let matches_want = |obs: &str| {
-        obs == value
-            || (before_val.as_deref() != Some(obs) && super::verify::values_format_equivalent(value, obs))
+        obs == value || (before_val.as_deref() != Some(obs) && super::verify::values_format_equivalent(value, obs))
     };
     // A remote renderer can acknowledge AXSetValue before publishing its new accessibility value,
     // or a React controlled input can snap back on its next render frame. Poll up to 120 ms and
@@ -833,7 +847,8 @@ fn web_popup_host(el: AXUIElementRef, role: &str) -> Result<Option<CfRef>, Actio
     if role != "AXPopUpButton" {
         return Ok(None);
     }
-    let unknown = || ActionEffect::refused(RefusalCode::StaleSnapshot, "Cannot identify the dropdown host. Read it again.");
+    let unknown =
+        || ActionEffect::refused(RefusalCode::StaleSnapshot, "Cannot identify the dropdown host. Read it again.");
     let Some(area) = web_area(el).map_err(|()| unknown())? else {
         return Ok(None);
     };
@@ -894,7 +909,10 @@ fn select_web_popup_background(
 ) -> ActionEffect {
     let prefix = web_select_typeahead_prefix(want);
     if prefix.is_empty() || want.chars().any(char::is_control) {
-        return ActionEffect::refused(RefusalCode::InvalidAction, "web dropdown option must start with printable non-space text");
+        return ActionEffect::refused(
+            RefusalCode::InvalidAction,
+            "web dropdown option must start with printable non-space text",
+        );
     }
     if copy_ax_bool_or_int(el, "AXExpanded") == Some(true) {
         return ActionEffect::refused(RefusalCode::BackgroundUnavailable, "Close the existing menu before selecting.");
@@ -928,7 +946,10 @@ fn select_web_popup_background(
         }
         if copy_ax_bool_or_int(el, "AXExpanded") == Some(true) {
             cancel_open_popup(None, el);
-            return ActionEffect::refused(RefusalCode::BackgroundUnavailable, "web dropdown expanded unexpectedly; cancelled");
+            return ActionEffect::refused(
+                RefusalCode::BackgroundUnavailable,
+                "web dropdown expanded unexpectedly; cancelled",
+            );
         }
         if let Err(eff) = check_fence() {
             return eff;
@@ -1038,12 +1059,20 @@ fn select_web_popup_background(
 }
 
 /// Idempotent stateful expand/collapse transition using live `AXExpanded` read-back.
-pub(super) fn perform_set_expanded(el: AXUIElementRef, element_id: u32, desired: bool, mode: DeliveryMode, role: &str) -> ActionEffect {
+pub(super) fn perform_set_expanded(
+    el: AXUIElementRef,
+    element_id: u32,
+    desired: bool,
+    mode: DeliveryMode,
+    role: &str,
+) -> ActionEffect {
     let expected = if desired { "expanded" } else { "collapsed" };
     let Some(before) = copy_ax_bool_or_int(el, "AXExpanded") else {
         let code = if ax_element_pid_checked(el) == Err(K_AX_ERROR_INVALID_UI_ELEMENT) {
             RefusalCode::StaleElement
-        } else { RefusalCode::BackgroundUnavailable };
+        } else {
+            RefusalCode::BackgroundUnavailable
+        };
         return ActionEffect::refused(code, format!("element [{element_id}] exposes no live AXExpanded state"));
     };
     if before == desired {
@@ -1121,9 +1150,11 @@ fn read_option_label(el: AXUIElementRef) -> Option<String> {
 }
 
 fn menu_items(menu: AXUIElementRef, pid: u32) -> Vec<(CfRef, String)> {
-    copy_ax_element_array_paged(menu, "AXChildren", 65).into_iter()
+    copy_ax_element_array_paged(menu, "AXChildren", 65)
+        .into_iter()
         .filter(|item| ax_element_pid(item.as_ptr()) == Some(pid))
-        .filter_map(|item| read_option_label(item.as_ptr()).map(|label| (item, label))).collect()
+        .filter_map(|item| read_option_label(item.as_ptr()).map(|label| (item, label)))
+        .collect()
 }
 
 fn collect_popup_option_items(el: AXUIElementRef, pid: u32) -> (Option<CfRef>, Vec<(CfRef, String)>) {
@@ -1195,20 +1226,27 @@ pub(super) fn perform_select_option(
         Err(eff) => return eff,
     };
     let want = value.trim();
-    let read_value = || copy_ax_string(el, "AXValue").or_else(|| {
-        if role == "AXPopUpButton" { None } else { copy_ax_string(el, "AXTitle") }
-    });
+    let read_value = || {
+        copy_ax_string(el, "AXValue")
+            .or_else(|| if role == "AXPopUpButton" { None } else { copy_ax_string(el, "AXTitle") })
+    };
     let before_val = read_value();
-    if let Some(current) = &before_val && !want.is_empty() && current.trim().eq_ignore_ascii_case(want)
+    if let Some(current) = &before_val
+        && !want.is_empty()
+        && current.trim().eq_ignore_ascii_case(want)
         && copy_ax_bool_or_int(el, "AXExpanded") != Some(true)
     {
         return ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
-            element_id, observed_value: current.clone(), expected_value: Some(value.to_string()),
+            element_id,
+            observed_value: current.clone(),
+            expected_value: Some(value.to_string()),
         });
     }
     if mode == DeliveryMode::Background && role == "AXPopUpButton" {
         match web_area(el) {
-            Ok(Some(_)) => return select_web_popup_background(el, element_id, want, value, before_val.as_deref(), pid, window_id),
+            Ok(Some(_)) => {
+                return select_web_popup_background(el, element_id, want, value, before_val.as_deref(), pid, window_id);
+            }
             Ok(None) => {}
             Err(()) => {
                 let code = if ax_element_pid_checked(el) == Err(K_AX_ERROR_INVALID_UI_ELEMENT) {
@@ -1237,13 +1275,20 @@ pub(super) fn perform_select_option(
     let (mut menu_el, mut items) = collect_popup_option_items(el, pid);
     let mut opener_thread: Option<thread::JoinHandle<bool>> = None;
     if let Some(parent) = &host {
-        let menus = || copy_ax_element_array_paged(parent.as_ptr(), "AXChildren", 8).into_iter().filter(|node| {
-            ax_element_pid(node.as_ptr()) == Some(pid) && copy_ax_string(node.as_ptr(), "AXRole").as_deref() == Some("AXMenu")
-        });
+        let menus = || {
+            copy_ax_element_array_paged(parent.as_ptr(), "AXChildren", 8).into_iter().filter(|node| {
+                ax_element_pid(node.as_ptr()) == Some(pid)
+                    && copy_ax_string(node.as_ptr(), "AXRole").as_deref() == Some("AXMenu")
+            })
+        };
         if menus().next().is_some() || copy_ax_bool_or_int(el, "AXExpanded") != Some(false) {
-            return ActionEffect::refused(RefusalCode::BackgroundUnavailable, "Close the existing menu before selecting.");
+            return ActionEffect::refused(
+                RefusalCode::BackgroundUnavailable,
+                "Close the existing menu before selecting.",
+            );
         }
-        if items.len() != 1 || copy_ax_bool_or_int(items[0].0.as_ptr(), "AXSelected") != Some(true)
+        if items.len() != 1
+            || copy_ax_bool_or_int(items[0].0.as_ptr(), "AXSelected") != Some(true)
             || copy_ax_string(items[0].0.as_ptr(), "AXRole").as_deref() != Some("AXMenuItem")
         {
             return ActionEffect::refused(RefusalCode::BackgroundUnavailable, "Cannot identify the selected option.");
@@ -1258,7 +1303,10 @@ pub(super) fn perform_select_option(
         let labels = collect_popup_option_items(el, pid).1;
         if opened.next().is_some() || !labels.iter().map(|item| &item.1).eq(items.iter().map(|item| &item.1)) {
             cancel_open_popup(menu_el.as_ref(), el);
-            return ActionEffect::refused(RefusalCode::StaleSnapshot, "Popup choices do not match the control. Read it again.");
+            return ActionEffect::refused(
+                RefusalCode::StaleSnapshot,
+                "Popup choices do not match the control. Read it again.",
+            );
         }
     } else if items.is_empty() {
         // AppKit NSPopUpButton enters modal NSMenu tracking synchronously inside AXShowMenu/AXPress.
@@ -1319,11 +1367,15 @@ pub(super) fn perform_select_option(
 
     if items.is_empty() || items.len() > 64 {
         cancel_open_popup(menu_el.as_ref(), el);
-        return ActionEffect::refused(RefusalCode::BackgroundUnavailable, "Could not verify the full menu (1–64 choices).");
+        return ActionEffect::refused(
+            RefusalCode::BackgroundUnavailable,
+            "Could not verify the full menu (1–64 choices).",
+        );
     }
 
     let exact = items.iter().any(|(_, label)| label == want);
-    let mut matches = items.iter().filter(|(_, label)| if exact { label == want } else { label.eq_ignore_ascii_case(want) });
+    let mut matches =
+        items.iter().filter(|(_, label)| if exact { label == want } else { label.eq_ignore_ascii_case(want) });
     let Some((chosen_el, chosen_label)) = matches.next() else {
         cancel_open_popup(menu_el.as_ref(), el);
         let available: Vec<String> = items.iter().take(20).map(|(_, l)| plain_label(l, 48)).collect();
@@ -1338,12 +1390,16 @@ pub(super) fn perform_select_option(
     };
     if matches.next().is_some() {
         cancel_open_popup(menu_el.as_ref(), el);
-        return ActionEffect::refused(RefusalCode::InvalidAction, "Multiple options match that label. Inspect the menu before choosing.");
+        return ActionEffect::refused(
+            RefusalCode::InvalidAction,
+            "Multiple options match that label. Inspect the menu before choosing.",
+        );
     }
     if copy_ax_bool_or_int(chosen_el.as_ptr(), "AXEnabled") == Some(false)
         || read_option_label(chosen_el.as_ptr()).as_ref() != Some(chosen_label)
-        || (host.is_some() && (copy_ax_string(el, "AXValue") != before_val
-            || copy_ax_string(chosen_el.as_ptr(), "AXRole").as_deref() != Some("AXMenuItem")))
+        || (host.is_some()
+            && (copy_ax_string(el, "AXValue") != before_val
+                || copy_ax_string(chosen_el.as_ptr(), "AXRole").as_deref() != Some("AXMenuItem")))
     {
         cancel_open_popup(menu_el.as_ref(), el);
         return ActionEffect::refused(RefusalCode::StaleSnapshot, "Option disabled or selection changed. Read again.");
@@ -1372,7 +1428,9 @@ pub(super) fn perform_select_option(
     if press_rc != K_AX_ERROR_SUCCESS && press_rc != K_AX_ERROR_CANNOT_COMPLETE {
         cancel_open_popup(menu_el.as_ref(), el);
         if !action_definitely_unrun(press_rc) {
-            return ActionEffect::unverifiable(format!("Selection returned AXError {press_rc}. Check the value before continuing."));
+            return ActionEffect::unverifiable(format!(
+                "Selection returned AXError {press_rc}. Check the value before continuing."
+            ));
         }
         return ActionEffect::refused(
             RefusalCode::BackgroundUnavailable,
@@ -1404,7 +1462,9 @@ pub(super) fn perform_select_option(
                     thread::sleep(rem.min(Duration::from_millis(10)));
                 }
                 if host.is_some() && still_open() {
-                    return ActionEffect::unverifiable("Selection dispatched, but menu dismissal could not be verified.");
+                    return ActionEffect::unverifiable(
+                        "Selection dispatched, but menu dismissal could not be verified.",
+                    );
                 }
                 last_observed = read_value();
                 break;
@@ -1424,7 +1484,8 @@ pub(super) fn perform_select_option(
         if observed.trim() != chosen_label {
             return ActionEffect::suspected_noop(format!(
                 "requested option {:?} but the control shows {:?}; inspect it before retrying",
-                plain_label(chosen_label, 48), plain_label(&observed, 48)
+                plain_label(chosen_label, 48),
+                plain_label(&observed, 48)
             ));
         }
         return ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
@@ -1442,8 +1503,7 @@ pub(super) fn perform_select_option(
 #[cfg(test)]
 mod tests {
     use super::{
-        is_background_popup_trigger_role, is_semantic_press_role,
-        web_select_matches_want, web_select_typeahead_prefix,
+        is_background_popup_trigger_role, is_semantic_press_role, web_select_matches_want, web_select_typeahead_prefix,
     };
 
     #[test]

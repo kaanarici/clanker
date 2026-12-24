@@ -20,12 +20,7 @@ fn policy_blocks_sensitive_apps_chords_and_strips_bidi_spoofing() {
     assert!(blocked_app_reason("com.apple.SecurityAgent").is_some());
     assert!(blocked_app_reason("com.apple.keychainaccess").is_some());
     // Passphrase prompts (GnuPG pinentry, ssh-askpass) are blocked like password managers.
-    for prompt in [
-        "pinentry",
-        "pinentry-qt",
-        "org.gpgtools.pinentry-mac",
-        "ssh-askpass",
-    ] {
+    for prompt in ["pinentry", "pinentry-qt", "org.gpgtools.pinentry-mac", "ssh-askpass"] {
         assert!(blocked_app_reason(prompt).is_some(), "{prompt} must be blocked");
     }
     // Normal apps (including System Settings, browsers, editors, terminals) are NOT hard-blocked.

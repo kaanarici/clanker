@@ -17,18 +17,18 @@ use std::time::{Duration, Instant};
 use super::cf_helpers::optional_spis;
 use super::ffi::{
     CFMachPortCreateRunLoopSource, CFMachPortInvalidate, CFRelease, CFRunLoopAddSource, CFRunLoopGetCurrent,
-    CFRunLoopRemoveSource, CFRunLoopRunInMode, CFRunLoopStop, CGEventCreate, CGEventCreateCopy,
-    CGEventGetFlags, CGEventGetIntegerValueField, CGEventPostToPid, CGEventRef, CGEventSetIntegerValueField,
-    CGEventSetType, CGEventTapCreate, CGEventTapCreateForPid, CGEventTapEnable, CfRef, GetProcessForPID,
-    COMPUTAH_SYNTHETIC_EVENT_MAGIC, K_CG_ANNOTATED_SESSION_EVENT_TAP, K_CG_EVENT_APPKIT_DEFINED,
-    K_CG_EVENT_COMPOUND_SUBTYPE, K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_FOCUS_CAUSING_PID,
-    K_CG_EVENT_FOCUS_CHANGE, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_FOCUS_CLAIM, K_CG_EVENT_KEY_UP,
-    K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_DOWN,
-    K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT,
-    K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT, K_CG_EVENT_TAP_OPTION_DEFAULT, K_CG_EVENT_TARGET_UNIX_PROCESS_ID,
-    K_CG_HEAD_INSERT_EVENT_TAP, K_CG_KEYBOARD_EVENT_KEYCODE, K_CG_TAIL_APPEND_EVENT_TAP, K_VK_TAB,
-    ProcessSerialNumber, SUBTYPE_APP_DEACTIVATED, SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST, SUBTYPE_FOCUS_WINDOW_LOST,
-    SUBTYPE_KEY_FOCUS_CLAIM, kCFRunLoopDefaultMode,
+    CFRunLoopRemoveSource, CFRunLoopRunInMode, CFRunLoopStop, CGEventCreate, CGEventCreateCopy, CGEventGetFlags,
+    CGEventGetIntegerValueField, CGEventPostToPid, CGEventRef, CGEventSetIntegerValueField, CGEventSetType,
+    CGEventTapCreate, CGEventTapCreateForPid, CGEventTapEnable, COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef,
+    GetProcessForPID, K_CG_ANNOTATED_SESSION_EVENT_TAP, K_CG_EVENT_APPKIT_DEFINED, K_CG_EVENT_COMPOUND_SUBTYPE,
+    K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_FOCUS_CAUSING_PID, K_CG_EVENT_FOCUS_CHANGE,
+    K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_FOCUS_CLAIM, K_CG_EVENT_KEY_UP, K_CG_EVENT_LEFT_MOUSE_DOWN,
+    K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID,
+    K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT, K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT,
+    K_CG_EVENT_TAP_OPTION_DEFAULT, K_CG_EVENT_TARGET_UNIX_PROCESS_ID, K_CG_HEAD_INSERT_EVENT_TAP,
+    K_CG_KEYBOARD_EVENT_KEYCODE, K_CG_TAIL_APPEND_EVENT_TAP, K_VK_TAB, ProcessSerialNumber, SUBTYPE_APP_DEACTIVATED,
+    SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST, SUBTYPE_FOCUS_WINDOW_LOST, SUBTYPE_KEY_FOCUS_CLAIM,
+    kCFRunLoopDefaultMode,
 };
 use crate::driver::RevocationFence;
 
@@ -251,9 +251,8 @@ extern "C" fn focus_guard_tap_cb(
         }
         if event_type == K_CG_EVENT_KEY_DOWN {
             // SAFETY: `event` is a live key-down CGEventRef.
-            let (keycode, flags) = unsafe {
-                (CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE), CGEventGetFlags(event))
-            };
+            let (keycode, flags) =
+                unsafe { (CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE), CGEventGetFlags(event)) };
             if is_cmd_tab_takeover(event_type, keycode, flags) {
                 ctx.shared.user_took_over.store(true, Ordering::Release);
                 return event;
@@ -599,33 +598,34 @@ impl MutationTap {
                 // Tap 2: optional per-PID target tap swallowing deactivation & focus-loss so the
                 // background target stays synthetically active across consecutive actions.
                 let target_mask: u64 = (1u64 << K_CG_EVENT_APPKIT_DEFINED) | (1u64 << K_CG_EVENT_FOCUS_CHANGE);
-                let (target_tap, target_src) = i32::try_from(target_pid).ok().map_or((ptr::null_mut(), ptr::null_mut()), |t_pid| {
-                    // SAFETY: `ctx_ptr` remains pinned until both taps are invalidated below.
-                    let port = unsafe {
-                        CGEventTapCreateForPid(
-                            t_pid,
-                            K_CG_HEAD_INSERT_EVENT_TAP,
-                            K_CG_EVENT_TAP_OPTION_DEFAULT,
-                            target_mask,
-                            target_pid_tap_cb,
-                            ctx_ptr.cast(),
-                        )
-                    };
-                    if port.is_null() {
-                        return (ptr::null_mut(), ptr::null_mut());
-                    }
-                    // SAFETY: `port` is a live owned CFMachPortRef.
-                    let rls = unsafe { CFMachPortCreateRunLoopSource(ptr::null(), port, 0) };
-                    if rls.is_null() {
-                        // SAFETY: Cleanly invalidates/releases `port` if runloop source fails.
-                        unsafe {
-                            CFMachPortInvalidate(port);
-                            CFRelease(port.cast());
+                let (target_tap, target_src) =
+                    i32::try_from(target_pid).ok().map_or((ptr::null_mut(), ptr::null_mut()), |t_pid| {
+                        // SAFETY: `ctx_ptr` remains pinned until both taps are invalidated below.
+                        let port = unsafe {
+                            CGEventTapCreateForPid(
+                                t_pid,
+                                K_CG_HEAD_INSERT_EVENT_TAP,
+                                K_CG_EVENT_TAP_OPTION_DEFAULT,
+                                target_mask,
+                                target_pid_tap_cb,
+                                ctx_ptr.cast(),
+                            )
+                        };
+                        if port.is_null() {
+                            return (ptr::null_mut(), ptr::null_mut());
                         }
-                        return (ptr::null_mut(), ptr::null_mut());
-                    }
-                    (port, rls)
-                });
+                        // SAFETY: `port` is a live owned CFMachPortRef.
+                        let rls = unsafe { CFMachPortCreateRunLoopSource(ptr::null(), port, 0) };
+                        if rls.is_null() {
+                            // SAFETY: Cleanly invalidates/releases `port` if runloop source fails.
+                            unsafe {
+                                CFMachPortInvalidate(port);
+                                CFRelease(port.cast());
+                            }
+                            return (ptr::null_mut(), ptr::null_mut());
+                        }
+                        (port, rls)
+                    });
 
                 ctx.tap_port.store(tap as usize, Ordering::Release);
                 if !target_tap.is_null() {
@@ -734,13 +734,13 @@ mod tests {
 
     use super::super::ffi::{CGEventSetFlags, SUBTYPE_APP_ACTIVATED};
     use super::{
-        CGEventCreate, CGEventSetIntegerValueField, CGEventSetType, CfRef, FocusTapContext,
-        K_CG_EVENT_APPKIT_DEFINED, K_CG_EVENT_COMPOUND_SUBTYPE, K_CG_EVENT_FLAG_MASK_COMMAND,
-        K_CG_EVENT_FOCUS_CAUSING_PID, K_CG_EVENT_FOCUS_CHANGE, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_LEFT_MOUSE_DOWN,
-        K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_TARGET_UNIX_PROCESS_ID, K_CG_KEYBOARD_EVENT_KEYCODE, K_VK_TAB,
-        MAX_SWALLOWED_FOCUS_EVENTS, NO_RELEASE_STATUS, SUBTYPE_APP_DEACTIVATED, SUBTYPE_FOCUS_GAINED,
-        SUBTYPE_FOCUS_LOST, SUBTYPE_FOCUS_WINDOW_LOST, focus_guard_tap_cb, is_cmd_tab_takeover,
-        should_release_key_focus, should_swallow_target_pid_event,
+        CGEventCreate, CGEventSetIntegerValueField, CGEventSetType, CfRef, FocusTapContext, K_CG_EVENT_APPKIT_DEFINED,
+        K_CG_EVENT_COMPOUND_SUBTYPE, K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FOCUS_CAUSING_PID,
+        K_CG_EVENT_FOCUS_CHANGE, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID,
+        K_CG_EVENT_TARGET_UNIX_PROCESS_ID, K_CG_KEYBOARD_EVENT_KEYCODE, K_VK_TAB, MAX_SWALLOWED_FOCUS_EVENTS,
+        NO_RELEASE_STATUS, SUBTYPE_APP_DEACTIVATED, SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST,
+        SUBTYPE_FOCUS_WINDOW_LOST, focus_guard_tap_cb, is_cmd_tab_takeover, should_release_key_focus,
+        should_swallow_target_pid_event,
     };
 
     #[test]
@@ -760,7 +760,12 @@ mod tests {
     #[test]
     fn target_pid_tap_swallows_only_external_deactivation_and_focus_loss() {
         assert!(should_swallow_target_pid_event(K_CG_EVENT_APPKIT_DEFINED, 0, i64::from(SUBTYPE_APP_DEACTIVATED), 100));
-        assert!(!should_swallow_target_pid_event(K_CG_EVENT_APPKIT_DEFINED, 100, i64::from(SUBTYPE_APP_DEACTIVATED), 100));
+        assert!(!should_swallow_target_pid_event(
+            K_CG_EVENT_APPKIT_DEFINED,
+            100,
+            i64::from(SUBTYPE_APP_DEACTIVATED),
+            100
+        ));
         assert!(!should_swallow_target_pid_event(K_CG_EVENT_APPKIT_DEFINED, 0, i64::from(SUBTYPE_APP_ACTIVATED), 100));
         assert!(should_swallow_target_pid_event(K_CG_EVENT_FOCUS_CHANGE, 0, i64::from(SUBTYPE_FOCUS_LOST), 100));
         assert!(should_swallow_target_pid_event(K_CG_EVENT_FOCUS_CHANGE, 0, i64::from(SUBTYPE_FOCUS_WINDOW_LOST), 100));
@@ -942,11 +947,7 @@ mod tests {
         assert!(!fence.is_revoked(), "sibling agent must not revoke action fence");
 
         // Genuine human click (user_data == 0) in the same target app MUST still revoke immediately:
-        assert!(passes(
-            &context,
-            K_CG_EVENT_LEFT_MOUSE_DOWN,
-            &[(K_CG_EVENT_TARGET_UNIX_PROCESS_ID, TARGET)],
-        ));
+        assert!(passes(&context, K_CG_EVENT_LEFT_MOUSE_DOWN, &[(K_CG_EVENT_TARGET_UNIX_PROCESS_ID, TARGET)],));
         assert!(context.shared.user_took_over.load(Ordering::Acquire));
         assert!(fence.is_revoked());
     }

@@ -8,7 +8,8 @@ use std::sync::atomic::Ordering;
 
 use computah::{
     ActRequest, ActionKind, ComputerEngine, DeliveryMode, ElementTarget, ForegroundRequest, NdjsonServer,
-    ObserveRequest, ObserveResponse, ObserveSurface, RefusalCode, ServerMessage, StartRequest, SurfaceDriver, TreeOutputMode, WindowsRequest,
+    ObserveRequest, ObserveResponse, ObserveSurface, RefusalCode, ServerMessage, StartRequest, SurfaceDriver,
+    TreeOutputMode, WindowsRequest,
 };
 
 use common::{HarnessDriver, start_and_observe, start_req};
@@ -48,6 +49,7 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
         delivery_mode: None,
         tool_call_id: None,
         kind: ActionKind::TypeText {
+            soft_line_breaks: false,
             target: Some(ElementTarget { element_id: pw.element_id, element_token: pw.element_token.clone() }),
             text: "secret".to_string(),
         },
@@ -62,6 +64,7 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
         delivery_mode: None,
         tool_call_id: None,
         kind: ActionKind::TypeText {
+            soft_line_breaks: false,
             target: Some(ElementTarget { element_id: cvv.element_id, element_token: cvv.element_token.clone() }),
             text: "999".to_string(),
         },
@@ -75,7 +78,7 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
         permission_fingerprint: None,
         delivery_mode: None,
         tool_call_id: None,
-        kind: ActionKind::PressKey { chord: "Control_L+Super_L+q".to_string(), target: None },
+        kind: ActionKind::PressKey { key_code: None, chord: "Control_L+Super_L+q".to_string(), target: None },
     });
     assert_eq!(r_chord.effect.refusal_code(), Some(RefusalCode::BlockedKeyChord));
 
@@ -86,7 +89,7 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
         permission_fingerprint: None,
         delivery_mode: Some(DeliveryMode::Foreground),
         tool_call_id: None,
-        kind: ActionKind::TypeText { target: Some(target.clone()), text: "fg".to_string() },
+        kind: ActionKind::TypeText { soft_line_breaks: false, target: Some(target.clone()), text: "fg".to_string() },
     });
     assert_eq!(r_fg.effect.refusal_code(), Some(RefusalCode::ForegroundBusy));
 
@@ -100,7 +103,7 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
         permission_fingerprint: None,
         delivery_mode: None,
         tool_call_id: None,
-        kind: ActionKind::TypeText { target: Some(target.clone()), text: "x".to_string() },
+        kind: ActionKind::TypeText { soft_line_breaks: false, target: Some(target.clone()), text: "x".to_string() },
     });
     assert_eq!(r_sec.effect.refusal_code(), Some(RefusalCode::SecureInput));
 
@@ -115,7 +118,7 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
         permission_fingerprint: None,
         delivery_mode: None,
         tool_call_id: None,
-        kind: ActionKind::TypeText { target: Some(target.clone()), text: "x".to_string() },
+        kind: ActionKind::TypeText { soft_line_breaks: false, target: Some(target.clone()), text: "x".to_string() },
     });
     assert_eq!(r_lock.effect.refusal_code(), Some(RefusalCode::ScreenLocked));
 
@@ -130,7 +133,7 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
         permission_fingerprint: None,
         delivery_mode: None,
         tool_call_id: None,
-        kind: ActionKind::TypeText { target: Some(target), text: "x".to_string() },
+        kind: ActionKind::TypeText { soft_line_breaks: false, target: Some(target), text: "x".to_string() },
     });
     assert_eq!(r_id.effect.refusal_code(), Some(RefusalCode::AppIdentityChanged));
     assert_eq!(driver.dispatched(), 0);
@@ -179,7 +182,11 @@ fn ndjson_stdio_protocol_round_trip_all_commands() -> Result<(), String> {
     let driver = HarnessDriver::new();
     let engine = ComputerEngine::new(Arc::clone(&driver) as Arc<dyn SurfaceDriver>);
     let started = engine
-        .start(&StartRequest { app_id: Some("com.example.notes".to_string()), window_id: Some(42), ..start_req("s1", "", None, "fp") })
+        .start(&StartRequest {
+            app_id: Some("com.example.notes".to_string()),
+            window_id: Some(42),
+            ..start_req("s1", "", None, "fp")
+        })
         .map_err(|e| e.message)?;
     let server = NdjsonServer::new(engine);
 

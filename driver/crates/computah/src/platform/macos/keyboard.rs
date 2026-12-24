@@ -17,13 +17,12 @@ use super::cf_helpers::{cf_string, frontmost_application_pid, is_secure_event_in
 use super::fence::check_fence;
 use super::ffi::{
     AXUIElementCreateApplication, AXUIElementPerformAction, AXUIElementSetAttributeValue, CGEventCreateKeyboardEvent,
-    CGEventKeyboardSetUnicodeString, CGEventPostToPid, CGEventRef, CGEventSetFlags,
-    CGEventSetIntegerValueField, CfRef, COMPUTAH_SYNTHETIC_EVENT_MAGIC,
-    K_AX_ERROR_ACTION_UNSUPPORTED, K_AX_ERROR_ATTRIBUTE_UNSUPPORTED, K_AX_ERROR_CANNOT_COMPLETE,
-    K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_SUCCESS, K_CG_EVENT_FLAG_MASK_ALTERNATE,
+    CGEventKeyboardSetUnicodeString, CGEventPostToPid, CGEventRef, CGEventSetFlags, CGEventSetIntegerValueField,
+    COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef, K_AX_ERROR_ACTION_UNSUPPORTED, K_AX_ERROR_ATTRIBUTE_UNSUPPORTED,
+    K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_SUCCESS, K_CG_EVENT_FLAG_MASK_ALTERNATE,
     K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAG_MASK_CONTROL, K_CG_EVENT_FLAG_MASK_NUMERIC_PAD,
-    K_CG_EVENT_FLAG_MASK_SECONDARY_FN, K_CG_EVENT_FLAG_MASK_SHIFT,
-    K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_WINDOW_ID,
+    K_CG_EVENT_FLAG_MASK_SECONDARY_FN, K_CG_EVENT_FLAG_MASK_SHIFT, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID,
+    K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_WINDOW_ID,
 };
 use super::focus::{BackgroundFocusScope, MakeKeyState};
 use super::input::{create_synthetic_event_source, post_single_background_click};
@@ -72,9 +71,7 @@ impl Drop for SecureInputTestOverride {
 /// is active so we never post keystrokes while a password prompt holds the keyboard.
 pub(super) fn check_secure_event_input() -> Result<(), ActionEffect> {
     #[cfg(test)]
-    let active = SECURE_INPUT_TEST_OVERRIDE
-        .with(std::cell::Cell::get)
-        .unwrap_or_else(is_secure_event_input_enabled);
+    let active = SECURE_INPUT_TEST_OVERRIDE.with(std::cell::Cell::get).unwrap_or_else(is_secure_event_input_enabled);
     #[cfg(not(test))]
     let active = is_secure_event_input_enabled();
     if active {
@@ -189,11 +186,7 @@ fn build_keyboard_event_pair(
                 K_CG_EVENT_SOURCE_UNIX_PROCESS_ID,
                 i64::from(std::process::id()),
             );
-            CGEventSetIntegerValueField(
-                ev.as_mut_ptr(),
-                K_CG_EVENT_SOURCE_USER_DATA,
-                COMPUTAH_SYNTHETIC_EVENT_MAGIC,
-            );
+            CGEventSetIntegerValueField(ev.as_mut_ptr(), K_CG_EVENT_SOURCE_USER_DATA, COMPUTAH_SYNTHETIC_EVENT_MAGIC);
         }
         Ok((down, up))
     }
@@ -241,7 +234,7 @@ enum TextSegment {
     AsciiChar(char),
     /// Batched printable UTF-16 chunk (1..=20 code units, never splitting a surrogate pair).
     UnicodeChunk(Vec<u16>),
-    ControlKey(u16),
+    ControlKey(u16, u64),
 }
 
 /// Map a printable ASCII character (`0x20..=0x7E`) to its US-ANSI macOS virtual keycode and
@@ -369,7 +362,7 @@ pub fn deliver_text_events_for_test(
     mode: DeliveryMode,
     mut on_pair: impl FnMut(CGEventRef, CGEventRef),
 ) -> Result<usize, ActionEffect> {
-    let segments = split_text_segments(text);
+    let segments = split_text_segments(text, false);
     let chunk_delay = if mode == DeliveryMode::Foreground { FG_CHUNK_DELAY } else { BG_CHUNK_DELAY };
     let mut pairs = 0usize;
     for (seg_idx, seg) in segments.iter().enumerate() {
@@ -383,7 +376,7 @@ pub fn deliver_text_events_for_test(
                 build_keyboard_event_pair(keycode, flags, Some(&[*ch as u16]))?
             }
             TextSegment::UnicodeChunk(units) => build_keyboard_event_pair(0, 0, Some(units))?,
-            TextSegment::ControlKey(keycode) => build_keyboard_event_pair(*keycode, 0, None)?,
+            TextSegment::ControlKey(keycode, flags) => build_keyboard_event_pair(*keycode, *flags, None)?,
         };
         on_pair(down.as_mut_ptr(), up.as_mut_ptr());
         pairs += 1;
@@ -398,7 +391,8 @@ pub fn deliver_text_events_for_test(
 /// real Tab (`48`) key event, single-character ASCII runs carry real US-ANSI virtual keycodes +
 /// shift flags, and multi-character printable runs batch up to `UNICODE_CHUNK_UNITS` (20) UTF-16
 /// code units per `CGEventKeyboardSetUnicodeString` event without splitting surrogate pairs.
-fn split_text_segments(text: &str) -> Vec<TextSegment> {
+fn split_text_segments(text: &str, soft_line_breaks: bool) -> Vec<TextSegment> {
+    let line_break = Some((36, if soft_line_breaks { K_CG_EVENT_FLAG_MASK_SHIFT } else { 0 }));
     let mut out = Vec::new();
     let mut run_buf: Vec<u16> = Vec::new();
     let mut single_ascii: Option<char> = None;
@@ -422,15 +416,15 @@ fn split_text_segments(text: &str) -> Vec<TextSegment> {
                 if chars.peek() == Some(&'\n') {
                     chars.next();
                 }
-                Some(36)
+                line_break
             }
-            '\n' => Some(36),
-            '\t' => Some(48),
+            '\n' => line_break,
+            '\t' => Some((48, 0)),
             _ => None,
         };
-        if let Some(keycode) = control {
+        if let Some((keycode, flags)) = control {
             flush(&mut out, &mut run_buf, &mut single_ascii);
-            out.push(TextSegment::ControlKey(keycode));
+            out.push(TextSegment::ControlKey(keycode, flags));
             continue;
         }
         let unit_len = ch.len_utf16();
@@ -487,11 +481,7 @@ fn classify_ax_selected_text_readback(
 fn read_ax_value_without_autocomplete(el: &CfRef) -> Option<String> {
     copy_ax_string(el.as_ptr(), "AXValue").map(|v| {
         let offered = copy_ax_string(el.as_ptr(), "AXSelectedText").unwrap_or_default();
-        if offered.is_empty() {
-            v
-        } else {
-            v.strip_suffix(offered.as_str()).map_or(v.clone(), str::to_string)
-        }
+        if offered.is_empty() { v } else { v.strip_suffix(offered.as_str()).map_or(v.clone(), str::to_string) }
     })
 }
 
@@ -521,11 +511,7 @@ fn can_use_ax_value_tier(text: &str, kept: usize, ax_value_settable: bool) -> bo
 /// Tier 3B transient-paste fallback eligibility: Foreground-only, ONLY when prior delivery proved
 /// 0 characters landed (`after == before`), and only for long/Unicode/non-submit-multiline strings.
 #[must_use]
-fn should_fallback_to_transient_paste(
-    mode: DeliveryMode,
-    text: &str,
-    after_matches_before: bool,
-) -> bool {
+fn should_fallback_to_transient_paste(mode: DeliveryMode, text: &str, after_matches_before: bool) -> bool {
     mode == DeliveryMode::Foreground
         && after_matches_before
         && !text.is_empty()
@@ -559,7 +545,9 @@ fn attempt_ax_attr_insert(
     if rc == K_AX_ERROR_INVALID_UI_ELEMENT {
         return Err(ActionEffect::refused(
             RefusalCode::StaleElement,
-            format!("target element became invalid during {attr_name} insertion (kAXErrorInvalidUIElement / AXError -25202)"),
+            format!(
+                "target element became invalid during {attr_name} insertion (kAXErrorInvalidUIElement / AXError -25202)"
+            ),
         ));
     }
     if action_definitely_unrun(rc) {
@@ -581,10 +569,7 @@ fn attempt_ax_attr_insert(
     let mut observed = loop {
         let sample = read_ax_value_without_autocomplete(el);
         let outcome = classify_ax_selected_text_readback(text, kept, before, sample.as_deref(), element_id);
-        if matches!(outcome, AxInsertOutcome::Confirmed(_))
-            || Instant::now() >= deadline
-            || check_fence().is_err()
-        {
+        if matches!(outcome, AxInsertOutcome::Confirmed(_)) || Instant::now() >= deadline || check_fence().is_err() {
             break sample;
         }
         attempt += 1;
@@ -616,7 +601,9 @@ fn attempt_ax_attr_insert(
                     observed_value: value,
                     expected_value: Some(text.to_string()),
                 }),
-                None => ActionEffect::unverifiable(format!("text inserted via {attr_name} and verified in focused field")),
+                None => {
+                    ActionEffect::unverifiable(format!("text inserted via {attr_name} and verified in focused field"))
+                }
             };
             Ok(Some(eff))
         }
@@ -678,8 +665,7 @@ fn try_ax_selected_text_insert(
     }
 
     if can_use_ax_value_tier(text, kept, value_settable)
-        && let Some(effect) =
-            attempt_ax_attr_insert(el, "AXValue", text, &before, kept, element_id, last_self_input)?
+        && let Some(effect) = attempt_ax_attr_insert(el, "AXValue", text, &before, kept, element_id, last_self_input)?
     {
         return Ok(Some(effect));
     }
@@ -721,11 +707,12 @@ pub(super) fn post_unicode_text_acquired(
     pid: u32,
     window_id: u64,
     text: &str,
+    soft_line_breaks: bool,
     mode: DeliveryMode,
     last_self_input: &Mutex<Option<Instant>>,
     readback_target: Option<(&CfRef, &ElementSummary)>,
 ) -> ActionEffect {
-    let segments = split_text_segments(text);
+    let segments = split_text_segments(text, soft_line_breaks);
     if segments.is_empty() {
         return ActionEffect::suspected_noop("type_text received empty string");
     }
@@ -821,12 +808,12 @@ pub(super) fn post_unicode_text_acquired(
                 used_batched_unicode = true;
                 Ok(())
             })(),
-            TextSegment::ControlKey(keycode) => (|| {
+            TextSegment::ControlKey(keycode, flags) => (|| {
                 check_mid_stream(true, &mut chunks_since_check)?;
                 if delivered > 0 {
                     thread::sleep(chunk_delay);
                 }
-                post_key_pair(pid, window_id, mode, *keycode, 0, None)?;
+                post_key_pair(pid, window_id, mode, *keycode, *flags, None)?;
                 delivered = delivered.saturating_add(1);
                 navigated = true;
                 if seg_idx + 1 < segments.len() {
@@ -918,14 +905,8 @@ pub(super) fn post_unicode_text_acquired(
             && should_fallback_to_transient_paste(mode, text, after == before_val)
             && check_fence().is_ok()
         {
-            let pasted = super::paste::perform_lazy_paste_acquired(
-                pid,
-                window_id,
-                text,
-                mode,
-                last_self_input,
-                readback_target,
-            );
+            let pasted =
+                super::paste::perform_lazy_paste_acquired(pid, window_id, text, mode, last_self_input, readback_target);
             if pasted.refusal_code() != Some(RefusalCode::BackgroundUnavailable) {
                 return pasted;
             }
@@ -941,7 +922,8 @@ pub(super) fn post_unicode_text_acquired(
         let expected_trimmed = text.trim_end_matches(['\r', '\n', '\t']);
         let min_len = before_val.as_ref().map_or(0, String::len) + text.len();
         let landed = |value: &str| value.len() >= min_len && value.contains(text);
-        let equiv = |value: &str| before_val.as_deref() != Some(value) && values_format_equivalent(expected_trimmed, value);
+        let equiv =
+            |value: &str| before_val.as_deref() != Some(value) && values_format_equivalent(expected_trimmed, value);
         let after_val = loop {
             let sample = copy_ax_string(el.as_ptr(), "AXValue");
             stable_ticks = if sample.is_some() && sample == prev_sample { stable_ticks.saturating_add(1) } else { 0 };
@@ -987,6 +969,7 @@ pub(super) fn post_unicode_text(
     window_id: u64,
     win_bounds: Rect,
     text: &str,
+    soft_line_breaks: bool,
     mode: DeliveryMode,
     last_self_input: &Mutex<Option<Instant>>,
     make_key: &MakeKeyState,
@@ -1002,7 +985,7 @@ pub(super) fn post_unicode_text(
             Ok(t) => t,
             Err(eff) => return eff,
         };
-    post_unicode_text_acquired(pid, window_id, text, mode, last_self_input, readback_target)
+    post_unicode_text_acquired(pid, window_id, text, soft_line_breaks, mode, last_self_input, readback_target)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1011,6 +994,7 @@ pub(super) fn post_key_chord(
     window_id: u64,
     win_bounds: Rect,
     normalized: &str,
+    key_code: Option<u16>,
     mode: DeliveryMode,
     last_self_input: &Mutex<Option<Instant>>,
     make_key: &MakeKeyState,
@@ -1020,7 +1004,7 @@ pub(super) fn post_key_chord(
     let Some((key, mods)) = parts.split_last() else {
         return ActionEffect::refused(RefusalCode::InvalidAction, "empty key chord");
     };
-    let Some(keycode) = macos_virtual_keycode(key) else {
+    let Some(keycode) = key_code.or_else(|| macos_virtual_keycode(key)) else {
         return ActionEffect::refused(RefusalCode::InvalidAction, format!("no macOS virtual keycode for \"{key}\""));
     };
     let mod_strings: Vec<String> = mods.iter().map(|s| (*s).to_string()).collect();
@@ -1054,8 +1038,16 @@ pub(super) fn post_key_chord(
                 && chord_allows_window_level_fallback(key, flags)
                 && matches!(eff.refusal_code(), Some(RefusalCode::CoveredTarget | RefusalCode::StaleElement)) =>
         {
-            match acquire_keyboard_target(pid, window_id, win_bounds, mode, last_self_input, make_key, None, "key chords")
-            {
+            match acquire_keyboard_target(
+                pid,
+                window_id,
+                win_bounds,
+                mode,
+                last_self_input,
+                make_key,
+                None,
+                "key chords",
+            ) {
                 Ok(t) => t,
                 Err(fallback_eff) => return fallback_eff,
             }
@@ -1112,8 +1104,7 @@ fn app_is_hidden(pid: u32) -> bool {
 /// (e.g. LibreOffice VCL) still execute Save/Undo/View shortcuts without stealing focus.
 #[must_use]
 fn should_try_background_menu_shortcut(normalized: &str, flags: u64) -> bool {
-    (flags & K_CG_EVENT_FLAG_MASK_COMMAND) != 0
-        && !matches!(normalized, "cmd+a" | "cmd+c" | "cmd+v" | "cmd+x")
+    (flags & K_CG_EVENT_FLAG_MASK_COMMAND) != 0 && !matches!(normalized, "cmd+a" | "cmd+c" | "cmd+v" | "cmd+x")
 }
 
 fn try_dispatch_background_menu_shortcut(
@@ -1124,7 +1115,9 @@ fn try_dispatch_background_menu_shortcut(
 ) -> Option<ActionEffect> {
     let (item, title) = match find_background_menu_shortcut_item(pid, normalized, mode) {
         MenuShortcutLookup::Found { element, title } => (element, title),
-        MenuShortcutLookup::Blocked(reason) => return Some(ActionEffect::refused(RefusalCode::BlockedKeyChord, reason)),
+        MenuShortcutLookup::Blocked(reason) => {
+            return Some(ActionEffect::refused(RefusalCode::BlockedKeyChord, reason));
+        }
         MenuShortcutLookup::None => return None,
     };
     let trimmed = title.trim();
@@ -1366,7 +1359,10 @@ mod tests {
         );
         assert_eq!(typed, 16);
         // "Refused" would invite the same text again, after sixteen letters of it.
-        assert!(matches!(stopped, Err(ActionEffect::Partial { delivered_count, .. }) if delivered_count.get() == 16), "{stopped:?}");
+        assert!(
+            matches!(stopped, Err(ActionEffect::Partial { delivered_count, .. }) if delivered_count.get() == 16),
+            "{stopped:?}"
+        );
         assert_eq!(type_each(&text, || Err(covered()), |_| Ok(())), Err(covered()), "nothing typed is a plain refusal");
     }
 
@@ -1473,26 +1469,28 @@ mod tests {
     fn text_segments_split_ascii_unicode_and_control_keys() {
         let prefix = "東".repeat(super::UNICODE_CHUNK_UNITS - 1);
         assert_eq!(
-            split_text_segments(&format!("{prefix}📦")),
+            split_text_segments(&format!("{prefix}📦"), false),
             [
                 TextSegment::UnicodeChunk(prefix.encode_utf16().collect()),
                 TextSegment::UnicodeChunk("📦".encode_utf16().collect())
             ]
         );
-        let segs = split_text_segments("a\nb\r\nc\td—é");
+        let segs = split_text_segments("a\nb\r\nc\td—é", false);
         assert_eq!(
             segs,
             vec![
                 TextSegment::AsciiChar('a'),
-                TextSegment::ControlKey(36),
+                TextSegment::ControlKey(36, 0),
                 TextSegment::AsciiChar('b'),
-                TextSegment::ControlKey(36),
+                TextSegment::ControlKey(36, 0),
                 TextSegment::AsciiChar('c'),
-                TextSegment::ControlKey(48),
+                TextSegment::ControlKey(48, 0),
                 TextSegment::UnicodeChunk("d—é".encode_utf16().collect()),
             ]
         );
-        let batched = split_text_segments(&"a".repeat(45));
+        let soft = split_text_segments("a\nb", true);
+        assert!(soft.contains(&TextSegment::ControlKey(36, K_CG_EVENT_FLAG_MASK_SHIFT)), "{soft:?}");
+        let batched = split_text_segments(&"a".repeat(45), false);
         assert_eq!(batched.len(), 3);
         assert_eq!(batched[0], TextSegment::UnicodeChunk("a".repeat(20).encode_utf16().collect()));
         assert_eq!(batched[1], TextSegment::UnicodeChunk("a".repeat(20).encode_utf16().collect()));
@@ -1589,12 +1587,9 @@ mod tests {
         let payload = "https://example.com/search?q=hello+world&page=1234567890_".repeat(4);
         let payload = &payload[..200];
         let start = std::time::Instant::now();
-        let pairs = super::deliver_text_events_for_test(
-            payload,
-            crate::protocol::DeliveryMode::Foreground,
-            |_down, _up| {},
-        )
-        .map_err(|e| format!("{e:?}"))?;
+        let pairs =
+            super::deliver_text_events_for_test(payload, crate::protocol::DeliveryMode::Foreground, |_down, _up| {})
+                .map_err(|e| format!("{e:?}"))?;
         let elapsed = start.elapsed();
         assert!(
             pairs <= 12,
@@ -1619,14 +1614,8 @@ mod tests {
         );
         assert_eq!(err.err().and_then(|e| e.refusal_code()), Some(crate::receipt::RefusalCode::SecureInput));
 
-        let key_err = super::post_key_pair(
-            std::process::id(),
-            0,
-            crate::protocol::DeliveryMode::Foreground,
-            123,
-            0,
-            None,
-        );
+        let key_err =
+            super::post_key_pair(std::process::id(), 0, crate::protocol::DeliveryMode::Foreground, 123, 0, None);
         assert_eq!(key_err.err().and_then(|e| e.refusal_code()), Some(crate::receipt::RefusalCode::SecureInput));
     }
 
@@ -1659,35 +1648,21 @@ mod tests {
             "https://example.com/long-path",
             true
         ));
-        assert!(super::should_fallback_to_transient_paste(
-            DeliveryMode::Foreground,
-            "café 🚀",
-            true
-        ));
-        assert!(super::should_fallback_to_transient_paste(
-            DeliveryMode::Foreground,
-            "line 1\nline 2",
-            true
-        ));
-        assert!(!super::should_fallback_to_transient_paste(
-            DeliveryMode::Background,
-            "https://example.com/long-path",
-            true
-        ), "background mode must never touch the user clipboard");
-        assert!(!super::should_fallback_to_transient_paste(
-            DeliveryMode::Foreground,
-            "https://example.com/long-path",
-            false
-        ), "never fall back to paste when after != before");
-        assert!(!super::should_fallback_to_transient_paste(
-            DeliveryMode::Foreground,
-            "short",
-            true
-        ));
-        assert!(!super::should_fallback_to_transient_paste(
-            DeliveryMode::Foreground,
-            "col1\tcol2\tcol3\tcol4",
-            true
-        ));
+        assert!(super::should_fallback_to_transient_paste(DeliveryMode::Foreground, "café 🚀", true));
+        assert!(super::should_fallback_to_transient_paste(DeliveryMode::Foreground, "line 1\nline 2", true));
+        assert!(
+            !super::should_fallback_to_transient_paste(DeliveryMode::Background, "https://example.com/long-path", true),
+            "background mode must never touch the user clipboard"
+        );
+        assert!(
+            !super::should_fallback_to_transient_paste(
+                DeliveryMode::Foreground,
+                "https://example.com/long-path",
+                false
+            ),
+            "never fall back to paste when after != before"
+        );
+        assert!(!super::should_fallback_to_transient_paste(DeliveryMode::Foreground, "short", true));
+        assert!(!super::should_fallback_to_transient_paste(DeliveryMode::Foreground, "col1\tcol2\tcol3\tcol4", true));
     }
 }

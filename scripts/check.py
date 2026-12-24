@@ -116,6 +116,14 @@ def app(args):
         lambda: run("doctest", [sys.executable, "-m", "doctest", "scripts/replay_timings.py"]))
 
 
+def driver():
+    """One after the other: they share a build folder and would only wait for each other."""
+    crate = ["--manifest-path", "driver/Cargo.toml"]
+    return all([run("driver-format", ["cargo", "fmt", *crate, "--check"]),
+                run("driver-lint", ["cargo", "clippy", *crate, "--all-targets", "--", "-D", "warnings"]),
+                run("driver", ["cargo", "test", *crate, "--no-fail-fast"])])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("what", nargs="*", choices=["app", "driver", "release", []], default=["app", "driver"])
@@ -124,7 +132,7 @@ def main():
     args = parser.parse_args()
     LOGS.mkdir(parents=True, exist_ok=True)
     jobs = {"app": lambda: app(args),
-            "driver": lambda: run("driver", ["cargo", "test", "--manifest-path", "driver/Cargo.toml", "-p", "computah", "--no-fail-fast"]),
+            "driver": driver,
             "release": lambda: run("release", ["swift", "build", "-c", "release", "--product", "clanker", *STRICT])}
     what = args.what or ["app", "driver"]
     # Two Swift builds can't share .build at once, so a release build follows the app.

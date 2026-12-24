@@ -265,7 +265,10 @@ fn rect_in_titlebar_band(r: Rect, win_bounds: Rect) -> bool {
 
 fn hits_any_rect_with_margin(pt: (f64, f64), rects: &[Rect], margin: f64) -> bool {
     rects.iter().any(|r| {
-        pt.0 >= r.x - margin && pt.0 <= r.x + r.width + margin && pt.1 >= r.y - margin && pt.1 <= r.y + r.height + margin
+        pt.0 >= r.x - margin
+            && pt.0 <= r.x + r.width + margin
+            && pt.1 >= r.y - margin
+            && pt.1 <= r.y + r.height + margin
     })
 }
 
@@ -688,9 +691,8 @@ pub(super) fn extract_batch_children(el: AXUIElementRef, batch: &CfRef, role: &s
         Ok(Some(array)) => {
             let items = cf_array_to_ax_elements(array);
             // SAFETY: The non-null borrowed value is live while the batch is held. Check the type before using it.
-            let valid = unsafe {
-                CFGetTypeID(array) == CFArrayGetTypeID() && CFArrayGetCount(array) as usize == items.len()
-            };
+            let valid =
+                unsafe { CFGetTypeID(array) == CFArrayGetTypeID() && CFArrayGetCount(array) as usize == items.len() };
             (items, valid)
         }
         Ok(None) => (Vec::new(), true),

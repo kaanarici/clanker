@@ -166,12 +166,7 @@ fn is_alert_or_dialog_window(pid: u32, el: AXUIElementRef, deadline: Instant) ->
     let subrole = copy_ax_string(el, "AXSubrole").unwrap_or_default();
     if matches!(
         subrole.as_str(),
-        "AXDialog"
-            | "AXSystemDialog"
-            | "AXStandardAlert"
-            | "AXAlert"
-            | "AXFloatingWindow"
-            | "AXSystemFloatingWindow"
+        "AXDialog" | "AXSystemDialog" | "AXStandardAlert" | "AXAlert" | "AXFloatingWindow" | "AXSystemFloatingWindow"
     ) {
         return true;
     }
@@ -689,8 +684,7 @@ pub(super) fn resolve_surface_root(
                     if !consume_budget(&mut budget, win.as_ptr(), ctx.deadline) {
                         break;
                     }
-                    if same_pid(win.as_ptr(), ctx.pid)
-                        && is_alert_or_dialog_window(ctx.pid, win.as_ptr(), ctx.deadline)
+                    if same_pid(win.as_ptr(), ctx.pid) && is_alert_or_dialog_window(ctx.pid, win.as_ptr(), ctx.deadline)
                     {
                         let (wid, bounds) = prove_window_target(ctx, win.as_ptr(), None)?;
                         let title = if apply_deadline_timeout(win.as_ptr(), ctx.deadline) {

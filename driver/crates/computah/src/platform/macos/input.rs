@@ -14,12 +14,12 @@ use std::time::{Duration, Instant};
 
 use crate::driver::ActionContext;
 use crate::policy::normalize_key_chord;
-use crate::protocol::{ActionKind, DeliveryMode, ElementSummary, MouseButton, Rect, ScrollDirection};
+use crate::protocol::{ActionKind, DeliveryMode, ElementSummary, HeldKey, MouseButton, Rect, ScrollDirection};
 use crate::receipt::{ActionEffect, ReadbackEvidence, RefusalCode};
 
 use super::ax::{
-    check_live_element, check_live_point_target_hit, copy_ax_bool_or_int, copy_ax_string,
-    read_checked_state, read_element_bounds, rebind_stale_ax_element, set_ax_timeout_secs,
+    check_live_element, check_live_point_target_hit, copy_ax_bool_or_int, copy_ax_string, read_checked_state,
+    read_element_bounds, rebind_stale_ax_element, set_ax_timeout_secs,
 };
 use super::ax_actions::{
     action_definitely_unrun, check_element_not_occluded_by_modal, classify_scroll_readback,
@@ -33,15 +33,15 @@ use super::fence::{check_fence, check_pointer_on_space};
 use super::ffi::{
     AXUIElementPerformAction, CGEventCreateCopy, CGEventCreateMouseEvent, CGEventGetIntegerValueField,
     CGEventPostToPid, CGEventRef, CGEventSetFlags, CGEventSetIntegerValueField, CGEventSetLocation,
-    CGEventSourceCreate, CGPoint, CfRef, K_AX_ERROR_SUCCESS, K_CG_EVENT_LEFT_MOUSE_DOWN,
+    CGEventSourceCreate, CGPoint, COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef, K_AX_ERROR_SUCCESS,
+    K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAG_MASK_SHIFT, K_CG_EVENT_LEFT_MOUSE_DOWN,
     K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_EVENT_MOUSE_ENTERED, K_CG_EVENT_MOUSE_MOVED,
     K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_UP, K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_UP,
     K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA,
-    K_CG_EVENT_WINDOW_ID, COMPUTAH_SYNTHETIC_EVENT_MAGIC,
-    K_CG_MOUSE_BUTTON_CENTER, K_CG_MOUSE_BUTTON_LEFT, K_CG_MOUSE_BUTTON_RIGHT, K_CG_MOUSE_EVENT_BUTTON_NUMBER,
-    K_CG_MOUSE_EVENT_CLICK_STATE, K_CG_MOUSE_EVENT_DELTA_X, K_CG_MOUSE_EVENT_DELTA_Y, K_CG_MOUSE_EVENT_NUMBER,
-    K_CG_MOUSE_EVENT_PAIR_NUMBER, K_CG_MOUSE_EVENT_SUBTYPE, K_CG_MOUSE_EVENT_WINDOW_UNDER_POINTER,
-    K_CG_MOUSE_EVENT_WINDOW_UNDER_POINTER_CAN_HANDLE, K_CG_MOUSE_SUBTYPE_TOUCH,
+    K_CG_EVENT_WINDOW_ID, K_CG_MOUSE_BUTTON_CENTER, K_CG_MOUSE_BUTTON_LEFT, K_CG_MOUSE_BUTTON_RIGHT,
+    K_CG_MOUSE_EVENT_BUTTON_NUMBER, K_CG_MOUSE_EVENT_CLICK_STATE, K_CG_MOUSE_EVENT_DELTA_X, K_CG_MOUSE_EVENT_DELTA_Y,
+    K_CG_MOUSE_EVENT_NUMBER, K_CG_MOUSE_EVENT_PAIR_NUMBER, K_CG_MOUSE_EVENT_SUBTYPE,
+    K_CG_MOUSE_EVENT_WINDOW_UNDER_POINTER, K_CG_MOUSE_EVENT_WINDOW_UNDER_POINTER_CAN_HANDLE, K_CG_MOUSE_SUBTYPE_TOUCH,
 };
 use super::focus::{BackgroundFocusScope, MakeKeyState, restore_user_z_order_if_jumped};
 use super::keyboard::{post_key_chord, post_unicode_text};
@@ -84,6 +84,8 @@ pub struct MouseEventFieldSnapshot {
 }
 
 const FG_MOVE_SETTLE: Duration = Duration::from_millis(4);
+/// Two frames: a page may redraw what the pointer comes to rest on, and a press on the old drawing is lost.
+const BG_MOVE_SETTLE: Duration = Duration::from_millis(35);
 const HOT_CORNER_MARGIN_PT: f64 = 5.0;
 
 /// Pull a foreground pointer target 5 pt away from a display's exact corners so macOS Hot Corners
@@ -91,12 +93,7 @@ const HOT_CORNER_MARGIN_PT: f64 = 5.0;
 /// Points along non-corner edges and explicit menu targets stay untouched, and the adjusted point
 /// is only used when it remains inside `win_bounds`.
 #[must_use]
-fn inset_from_display_hot_corner(
-    pt: (f64, f64),
-    display: Rect,
-    win_bounds: Rect,
-    is_menu_target: bool,
-) -> (f64, f64) {
+fn inset_from_display_hot_corner(pt: (f64, f64), display: Rect, win_bounds: Rect, is_menu_target: bool) -> (f64, f64) {
     if is_menu_target || display.width <= HOT_CORNER_MARGIN_PT * 2.0 || display.height <= HOT_CORNER_MARGIN_PT * 2.0 {
         return pt;
     }
@@ -106,11 +103,7 @@ fn inset_from_display_hot_corner(
     let max_y = display.y + display.height - HOT_CORNER_MARGIN_PT;
     let cx = pt.0.clamp(min_x, max_x);
     let cy = pt.1.clamp(min_y, max_y);
-    if (cx - pt.0).abs() > 0.0 && (cy - pt.1).abs() > 0.0 && win_bounds.contains(cx, cy) {
-        (cx, cy)
-    } else {
-        pt
-    }
+    if (cx - pt.0).abs() > 0.0 && (cy - pt.1).abs() > 0.0 && win_bounds.contains(cx, cy) { (cx, cy) } else { pt }
 }
 
 fn avoid_display_hot_corner(pt: (f64, f64), win_bounds: Rect, mode: DeliveryMode, is_menu_target: bool) -> (f64, f64) {
@@ -125,9 +118,9 @@ fn avoid_display_hot_corner(pt: (f64, f64), win_bounds: Rect, mode: DeliveryMode
 
 fn is_corner_menu_target(ctx: &ActionContext<'_>) -> bool {
     ctx.snapshot.root_kind == crate::protocol::RootKind::Menu
-        || ctx.resolved_element.is_some_and(|s| {
-            crate::policy::is_menu_role(&s.role) || matches!(s.role.as_str(), "AXMenu" | "AXMenuBar")
-        })
+        || ctx
+            .resolved_element
+            .is_some_and(|s| crate::policy::is_menu_role(&s.role) || matches!(s.role.as_str(), "AXMenu" | "AXMenuBar"))
 }
 
 /// Hidden-window test & timing hook: builds the real foreground click `CGEvent` sequence
@@ -167,7 +160,7 @@ pub fn benchmark_foreground_click_release_for_test(
         DeliveryMode::Foreground,
     )?;
     on_event(down.as_mut_ptr());
-    let target = MouseTarget { pid, window_id, win_bounds, mode: DeliveryMode::Foreground };
+    let target = MouseTarget { pid, window_id, win_bounds, mode: DeliveryMode::Foreground, flags: 0 };
     // Simulate foreground MOUSE_UP after MOUSE_DOWN shifted focus/opened a popup: runs the real
     // foreground `release` verification path without posting to the global HID tap.
     let res = verify_mouse_event_target(&target, K_CG_EVENT_LEFT_MOUSE_UP, pt);
@@ -383,14 +376,18 @@ pub(super) fn dispatch_action(
         let (live, role) = resolve_live_or_rebind(pid, window_id, win_bounds, &item.handle, point, summary, mode)?;
         if let Some(expected) = item.table_stamp {
             let table = match role.as_str() {
-                "AXTextField" => super::ax_filters::copy_ax_ui_element(live.as_ptr(), "AXParent")
-                    .filter(|parent| matches!(copy_ax_string(parent.as_ptr(), "AXRole").as_deref(), Some("AXTable" | "AXGrid"))),
+                "AXTextField" => super::ax_filters::copy_ax_ui_element(live.as_ptr(), "AXParent").filter(|parent| {
+                    matches!(copy_ax_string(parent.as_ptr(), "AXRole").as_deref(), Some("AXTable" | "AXGrid"))
+                }),
                 "AXTable" | "AXGrid" => Some(live.clone()),
                 _ => None,
             };
             let title = table.and_then(|parent| copy_ax_string(parent.as_ptr(), "AXTitle"));
             if title.as_deref().map(super::ax::text_stamp) != Some(expected) {
-                return Err(ActionEffect::refused(RefusalCode::StaleElement, "The table changed. Read the current sheet before editing."));
+                return Err(ActionEffect::refused(
+                    RefusalCode::StaleElement,
+                    "The table changed. Read the current sheet before editing.",
+                ));
             }
         }
         Ok((live, role))
@@ -399,10 +396,11 @@ pub(super) fn dispatch_action(
         Ok(target) => target,
         Err(effect) => return effect,
     };
-    let secondary_owned = match secondary.map(|item| resolve(item, ctx.secondary_point, ctx.secondary_element)).transpose() {
-        Ok(target) => target,
-        Err(effect) => return effect,
-    };
+    let secondary_owned =
+        match secondary.map(|item| resolve(item, ctx.secondary_point, ctx.secondary_element)).transpose() {
+            Ok(target) => target,
+            Err(effect) => return effect,
+        };
     let ax_element = primary_owned.as_ref().map(|(handle, _)| handle);
     let live_primary_role = primary_owned.as_ref().map(|(_, role)| role.as_str());
     let secondary_ax_element = secondary_owned.as_ref().map(|(handle, _)| handle);
@@ -421,9 +419,17 @@ pub(super) fn dispatch_action(
     }
 
     let rebind_primary_once = || {
-        if primary.is_some_and(|item| item.table_stamp.is_some()) { return Ok(None); }
+        if primary.is_some_and(|item| item.table_stamp.is_some()) {
+            return Ok(None);
+        }
         try_mid_dispatch_rebind(
-            pid, window_id, win_bounds, ctx.resolved_point, live_primary_bounds, ctx.resolved_element, mode,
+            pid,
+            window_id,
+            win_bounds,
+            ctx.resolved_point,
+            live_primary_bounds,
+            ctx.resolved_element,
+            mode,
         )
     };
 
@@ -446,9 +452,12 @@ pub(super) fn dispatch_action(
                 }
                 at = super::ax_filters::copy_ax_ui_element(el.as_ptr(), "AXParent");
             }
-            ActionEffect::refused(RefusalCode::InvalidAction, "there is no dropdown at that point; click it and look at what opens")
+            ActionEffect::refused(
+                RefusalCode::InvalidAction,
+                "there is no dropdown at that point; click it and look at what opens",
+            )
         }
-        ActionKind::Click { button, click_count, .. } => {
+        ActionKind::Click { button, click_count, held, .. } => {
             if mode == DeliveryMode::Background
                 && let Some(summary) = ctx.resolved_element
                 && is_background_popup_trigger_role(&summary.role)
@@ -465,6 +474,7 @@ pub(super) fn dispatch_action(
             let mut active_el = ax_element.cloned();
             if *button == MouseButton::Left
                 && *click_count == 1
+                && held.is_none()
                 && let (Some(el), Some(summary)) = (active_el.as_ref(), ctx.resolved_element)
             {
                 if mode == DeliveryMode::Background {
@@ -520,13 +530,18 @@ pub(super) fn dispatch_action(
                         if !toggle_or_tab_noop {
                             return effect;
                         }
-                    } else if let Some(ref cur_el) = active_el && primary.is_none_or(|item| item.table_stamp.is_none()) {
+                    } else if let Some(ref cur_el) = active_el
+                        && primary.is_none_or(|item| item.table_stamp.is_none())
+                    {
                         // For non-pressable grid/list items (e.g. virtual spreadsheet cells inside
                         // an AXTable), prefer standard `AXSelectedChildren = [el]` on the direct
                         // container when settable so background selection works even in toolkits
                         // whose pointer handlers read global cursor position.
                         if let Some(effect) = try_selection_click(
-                            cur_el.as_ptr(), summary.element_id, &["AXTable", "AXOutline", "AXList"], 1,
+                            cur_el.as_ptr(),
+                            summary.element_id,
+                            &["AXTable", "AXOutline", "AXList"],
+                            1,
                         ) {
                             return effect;
                         }
@@ -556,7 +571,8 @@ pub(super) fn dispatch_action(
                         if effect.as_ref().and_then(ActionEffect::refusal_code) == Some(RefusalCode::StaleElement) {
                             match rebind_primary_once() {
                                 Ok(Some((fresh, fresh_role))) if crate::policy::is_menu_role(&fresh_role) => {
-                                    effect = perform_foreground_menu_press(fresh.as_ptr(), summary.element_id, &fresh_role);
+                                    effect =
+                                        perform_foreground_menu_press(fresh.as_ptr(), summary.element_id, &fresh_role);
                                 }
                                 Ok(_) => {}
                                 Err(sec_eff) => return sec_eff,
@@ -575,7 +591,12 @@ pub(super) fn dispatch_action(
                 );
             };
             let pt = avoid_display_hot_corner(pt, win_bounds, mode, is_corner_menu_target(ctx));
-            let target = MouseTarget { pid, window_id, win_bounds, mode };
+            let flags = match held {
+                Some(HeldKey::Cmd) => K_CG_EVENT_FLAG_MASK_COMMAND,
+                Some(HeldKey::Shift) => K_CG_EVENT_FLAG_MASK_SHIFT,
+                None => 0,
+            };
+            let target = MouseTarget { pid, window_id, win_bounds, mode, flags };
             perform_pointer_click(
                 &target,
                 pt,
@@ -599,7 +620,7 @@ pub(super) fn dispatch_action(
                 Ok(scope) => scope,
                 Err(eff) => return eff,
             };
-            let target = MouseTarget { pid, window_id, win_bounds, mode };
+            let target = MouseTarget { pid, window_id, win_bounds, mode, flags: 0 };
             if mode == DeliveryMode::Foreground {
                 // Short in-window approach triggers NSTrackingArea.mouseEntered and NSToolTipManager dwell.
                 let approach = foreground_hover_approach(win_bounds, pt)
@@ -688,11 +709,11 @@ pub(super) fn dispatch_action(
                 center
             };
             let pt = avoid_display_hot_corner(pt, win_bounds, mode, false);
-            let target = MouseTarget { pid, window_id, win_bounds, mode };
+            let target = MouseTarget { pid, window_id, win_bounds, mode, flags: 0 };
             post_scroll_event(&target, pt, *direction, *amount, last_self_input, ax_element.zip(ctx.resolved_element))
         }
         // Always the verified keyboard path: never a read-modify-write of `AXValue`.
-        ActionKind::TypeText { text, .. } => {
+        ActionKind::TypeText { text, soft_line_breaks, .. } => {
             if let Some(el) = ax_element
                 && super::verify::element_inside_virtual_table(el)
                 && copy_ax_bool_or_int(el.as_ptr(), "AXSelected") == Some(false)
@@ -706,6 +727,7 @@ pub(super) fn dispatch_action(
                 window_id,
                 win_bounds,
                 text,
+                *soft_line_breaks,
                 mode,
                 last_self_input,
                 make_key,
@@ -719,6 +741,7 @@ pub(super) fn dispatch_action(
                             window_id,
                             win_bounds,
                             text,
+                            *soft_line_breaks,
                             mode,
                             last_self_input,
                             make_key,
@@ -731,12 +754,21 @@ pub(super) fn dispatch_action(
             }
             eff
         }
-        ActionKind::PressKey { chord, .. } => {
+        ActionKind::PressKey { chord, key_code, .. } => {
             let Ok(normalized) = normalize_key_chord(chord) else {
                 return ActionEffect::refused(RefusalCode::BlockedKeyChord, format!("invalid key chord \"{chord}\""));
             };
-            let eff =
-                post_key_chord(pid, window_id, win_bounds, &normalized, mode, last_self_input, make_key, ax_element);
+            let eff = post_key_chord(
+                pid,
+                window_id,
+                win_bounds,
+                &normalized,
+                *key_code,
+                mode,
+                last_self_input,
+                make_key,
+                ax_element,
+            );
             if eff.refusal_code() == Some(RefusalCode::StaleElement) && ax_element.is_some() {
                 match rebind_primary_once() {
                     Ok(Some((fresh, _))) => {
@@ -745,6 +777,7 @@ pub(super) fn dispatch_action(
                             window_id,
                             win_bounds,
                             &normalized,
+                            *key_code,
                             mode,
                             last_self_input,
                             make_key,
@@ -766,8 +799,7 @@ pub(super) fn dispatch_action(
                     "drag requires valid in-window start and end coordinates",
                 );
             };
-            let _scope = if mode == DeliveryMode::Background && optional_spis().cg_event_set_window_location.is_some()
-            {
+            let _scope = if mode == DeliveryMode::Background && optional_spis().cg_event_set_window_location.is_some() {
                 match background_scope(mode, pid, window_id, true) {
                     Ok(scope) => scope,
                     Err(eff) => return eff,
@@ -778,9 +810,12 @@ pub(super) fn dispatch_action(
             let from = avoid_display_hot_corner(from, win_bounds, mode, false);
             let to = avoid_display_hot_corner(to, win_bounds, mode, false);
             let _z_guard = _scope.as_ref().and_then(BackgroundFocusScope::start_popup_z_order_guard);
+            let via: Vec<_> =
+                ctx.via.iter().map(|&stop| avoid_display_hot_corner(stop, win_bounds, mode, false)).collect();
             perform_drag(
-                &MouseTarget { pid, window_id, win_bounds, mode },
+                &MouseTarget { pid, window_id, win_bounds, mode, flags: 0 },
                 from,
+                &via,
                 to,
                 last_self_input,
                 make_key,
@@ -796,6 +831,8 @@ pub(super) struct MouseTarget {
     pub(super) window_id: u64,
     pub(super) win_bounds: Rect,
     pub(super) mode: DeliveryMode,
+    /// Modifier flags every event carries: what the action asked to hold, never what the person holds.
+    pub(super) flags: u64,
 }
 
 impl MouseTarget {
@@ -841,6 +878,8 @@ impl MouseTarget {
             delta,
             self.mode,
         )?;
+        // SAFETY: `ev` is an owned live CGEventRef.
+        unsafe { CGEventSetFlags(ev.as_mut_ptr(), self.flags) };
         #[cfg(test)]
         tests::run_after_preflight();
         // Activation/verification above can take tens of ms: re-check right before the post.
@@ -903,18 +942,12 @@ impl<'a> PressedButton<'a> {
     pub(super) fn release(
         &mut self,
         click_state: i64,
-            last_self_input: &Mutex<Option<Instant>>,
+        last_self_input: &Mutex<Option<Instant>>,
     ) -> Result<(), ActionEffect> {
         // After revocation never re-verify/activate the target; `Drop` sends the raw release instead.
         check_fence()?;
-        let res = self.target.post(
-            self.up_type,
-            self.button,
-            self.at,
-            click_state,
-            Some(self.event_number),
-            last_self_input,
-        );
+        let res =
+            self.target.post(self.up_type, self.button, self.at, click_state, Some(self.event_number), last_self_input);
         self.armed = res.is_err();
         res
     }
@@ -952,7 +985,7 @@ pub(super) fn post_single_background_click(
     click_count: u8,
     last_self_input: &Mutex<Option<Instant>>,
 ) -> Result<(), ActionEffect> {
-    let target = MouseTarget { pid, window_id, win_bounds, mode: DeliveryMode::Background };
+    let target = MouseTarget { pid, window_id, win_bounds, mode: DeliveryMode::Background, flags: 0 };
     target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, None, last_self_input)?;
     thread::sleep(Duration::from_millis(12));
     click_sequence(&target, pt, button, click_count, last_self_input)
@@ -974,9 +1007,12 @@ pub(super) fn post_single_focus_click(
         && (super::ax::ax_focused_window_id(pid) != Some(window_id)
             || !hit.is_some_and(|(el, _)| super::verify::element_matches_or_descends_from(&el, expected)))
     {
-        return Err(ActionEffect::refused(RefusalCode::CoveredTarget, "Selected element is no longer the focus-click target"));
+        return Err(ActionEffect::refused(
+            RefusalCode::CoveredTarget,
+            "Selected element is no longer the focus-click target",
+        ));
     }
-    let target = MouseTarget { pid, window_id, win_bounds, mode };
+    let target = MouseTarget { pid, window_id, win_bounds, mode, flags: 0 };
     target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, None, last_self_input)?;
     thread::sleep(Duration::from_millis(12));
     click_sequence(&target, pt, MouseButton::Left, 1, last_self_input)
@@ -1088,12 +1124,8 @@ fn perform_pointer_click(
     };
     let _z_guard = _scope.as_ref().and_then(BackgroundFocusScope::start_popup_z_order_guard);
     if target.mode == DeliveryMode::Background
-        && let Err(eff) = make_key.make_key_window(
-            target.pid,
-            target.window_id,
-            target.win_bounds,
-            true,
-            |act_pt, btn, count| {
+        && let Err(eff) =
+            make_key.make_key_window(target.pid, target.window_id, target.win_bounds, true, |act_pt, btn, count| {
                 post_single_background_click(
                     target.pid,
                     target.window_id,
@@ -1103,8 +1135,7 @@ fn perform_pointer_click(
                     count,
                     last_self_input,
                 )
-            },
-        )
+            })
     {
         return eff;
     }
@@ -1121,11 +1152,7 @@ fn perform_pointer_click(
     if let Err(eff) = target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, None, last_self_input) {
         return eff;
     }
-    let move_settle = if target.mode == DeliveryMode::Foreground {
-        FG_MOVE_SETTLE
-    } else {
-        Duration::from_millis(8)
-    };
+    let move_settle = if target.mode == DeliveryMode::Foreground { FG_MOVE_SETTLE } else { BG_MOVE_SETTLE };
     thread::sleep(move_settle);
     if let Err(eff) = click_sequence(target, pt, button, click_count, last_self_input) {
         return eff;
@@ -1147,9 +1174,7 @@ fn perform_pointer_click(
                 && check_fence().is_ok()
             {
                 thread::sleep(Duration::from_millis(30));
-                if check_fence().is_ok()
-                    && click_sequence(target, pt, button, 1, last_self_input).is_ok()
-                {
+                if check_fence().is_ok() && click_sequence(target, pt, button, 1, last_self_input).is_ok() {
                     (after_checked, after_selected) =
                         poll_toggle_or_selected_change(el.as_ptr(), before_checked, before_selected);
                 }
@@ -1235,10 +1260,13 @@ fn perform_pointer_click(
             });
         }
     }
-    if target.mode == DeliveryMode::Background && readback_target.is_none()
+    if target.mode == DeliveryMode::Background
+        && readback_target.is_none()
         && verified_hit.is_none_or(|(_, role)| matches!(role.as_str(), "AXWindow" | "AXApplication"))
     {
-        return ActionEffect::unverifiable("Click sent, no control verified. Some apps use the real pointer. Check the screenshot before typing; use foreground() only if allowed.");
+        return ActionEffect::unverifiable(
+            "Click sent, no control verified. Some apps use the real pointer. Check the screenshot before typing; use foreground() only if allowed.",
+        );
     }
     ActionEffect::unverifiable("pointer click sent; observe again to verify the result")
 }
@@ -1456,14 +1484,7 @@ pub(super) fn build_mouse_event(
     unsafe {
         let loc = CGPoint { x: pt.0, y: pt.1 };
         let ev = if mode == DeliveryMode::Background {
-            build_background_mouse_event_via_nsevent(
-                window_id,
-                win_bounds,
-                event_type,
-                pt,
-                click_state,
-                event_number,
-            )
+            build_background_mouse_event_via_nsevent(window_id, win_bounds, event_type, pt, click_state, event_number)
         } else {
             None
         };
@@ -1601,7 +1622,7 @@ mod tests {
     }
 
     fn target(mode: DeliveryMode) -> MouseTarget {
-        MouseTarget { pid: NO_SUCH_PID, window_id: 1, win_bounds: BOUNDS, mode }
+        MouseTarget { pid: NO_SUCH_PID, window_id: 1, win_bounds: BOUNDS, mode, flags: 0 }
     }
 
     #[test]
@@ -1616,11 +1637,18 @@ mod tests {
         {
             let _off = OffSpaceScope::install();
             for event in [K_CG_EVENT_MOUSE_MOVED, K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_UP] {
-                let res = target(DeliveryMode::Background).post(event, K_CG_MOUSE_BUTTON_LEFT, (10.0, 10.0), 1, None, &last);
+                let res =
+                    target(DeliveryMode::Background).post(event, K_CG_MOUSE_BUTTON_LEFT, (10.0, 10.0), 1, None, &last);
                 assert_eq!(res.err().and_then(|e| e.refusal_code()), Some(RefusalCode::OffSpace), "event {event}");
             }
             let click = perform_pointer_click(
-                &target(DeliveryMode::Background), (10.0, 10.0), MouseButton::Left, 1, &last, &MakeKeyState::new(), None,
+                &target(DeliveryMode::Background),
+                (10.0, 10.0),
+                MouseButton::Left,
+                1,
+                &last,
+                &MakeKeyState::new(),
+                None,
             );
             assert_eq!(click.refusal_code(), Some(RefusalCode::OffSpace));
         }
@@ -1767,9 +1795,7 @@ mod tests {
 
     #[test]
     fn background_mouse_entered_event_stamps_self_pid_window_routing_and_location() -> Result<(), String> {
-        use super::super::ffi::{
-            CGEventGetIntegerValueField, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_WINDOW_ID,
-        };
+        use super::super::ffi::{CGEventGetIntegerValueField, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_WINDOW_ID};
         use super::build_background_mouse_entered_event;
 
         let wid = 4242_u64;

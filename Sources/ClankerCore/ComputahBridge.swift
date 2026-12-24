@@ -237,7 +237,7 @@ public protocol ComputahNDJSONTransport: AnyObject, Sendable {
     func terminate()
 }
 
-/// Runs `computah --no-shared-daemon` over stdio pipes without `--disclaim` so the child
+/// Runs `computah` over stdio pipes without `--disclaim` so the child
 /// inherits TCC permissions (Accessibility & Screen Recording) from `Clanker.app`.
 public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unchecked Sendable {
     private let lock = NSLock()
@@ -262,7 +262,7 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
 
         let proc = Process()
         proc.executableURL = binaryURL
-        proc.arguments = ["--no-shared-daemon", "--attended"]
+        proc.arguments = ["--attended"]
 
         var env = ProcessInfo.processInfo.environment
         env.removeValue(forKey: "COMPUTAH_DISCLAIM")

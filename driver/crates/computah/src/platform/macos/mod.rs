@@ -33,16 +33,13 @@ use std::time::Instant;
 
 use crate::driver::{ActionContext, DriverError, FOREGROUND_KEPT, SurfaceDriver, TreeRequest};
 use crate::platform::foreground_lease::CrossAgentForegroundLease;
-use crate::protocol::{
-    ActionKind, AppInfo, CapturedImage, DisplayInfo, PermissionStatus, Rect, WindowInfo,
-};
+use crate::protocol::{ActionKind, AppInfo, CapturedImage, DisplayInfo, PermissionStatus, Rect, WindowInfo};
 use crate::receipt::{ActionEffect, RefusalCode};
 use crate::tree::AxTree;
 
 use self::cf_helpers::{
     bundle_identifier_for_path, bundle_root_from_exec, frontmost_application_pid, is_responsible_self,
-    pid_code_identity, process_path, query_session_security,
-    verify_pid_code_identity,
+    pid_code_identity, process_path, query_session_security, verify_pid_code_identity,
 };
 use self::fence::{FenceScope, OffSpaceScope, check_fence};
 use self::ffi::{AXIsProcessTrusted, CGPreflightListenEventAccess, CGPreflightScreenCaptureAccess};
@@ -51,10 +48,8 @@ use self::foreground::{EscapeCallback, EscapeLatch, ForegroundGuard};
 
 fn action_is_navigation(kind: &ActionKind) -> bool {
     match kind {
-        ActionKind::PressKey { chord, .. } => chord
-            .split(['+', '-'])
-            .map(|part| part.trim().to_ascii_lowercase())
-            .any(|tok| {
+        ActionKind::PressKey { chord, .. } => {
+            chord.split(['+', '-']).map(|part| part.trim().to_ascii_lowercase()).any(|tok| {
                 matches!(
                     tok.as_str(),
                     "cmd"
@@ -79,7 +74,8 @@ fn action_is_navigation(kind: &ActionKind) -> bool {
                         | "end"
                         | "space"
                 )
-            }),
+            })
+        }
         ActionKind::ChooseOption { .. } => true,
         _ => false,
     }
@@ -389,11 +385,16 @@ impl SurfaceDriver for MacOsDriver {
         for pid in cf_helpers::workspace_pids(false).unwrap_or_default() {
             by_pid.entry(pid).or_insert((front == Some(pid), front != Some(pid)));
         }
-        let title_by_pid = by_pid.keys().filter_map(|&pid| representative_window_title(&windows, pid).map(|title| (pid, title))).collect();
+        let title_by_pid = by_pid
+            .keys()
+            .filter_map(|&pid| representative_window_title(&windows, pid).map(|title| (pid, title)))
+            .collect();
         let mut apps = Vec::with_capacity(by_pid.len());
         for (pid, (active, hidden)) in by_pid {
             let exec_path = process_path(pid);
-            if exec_path.is_none() && !windows.iter().any(|win| win.pid == pid) { continue; }
+            if exec_path.is_none() && !windows.iter().any(|win| win.pid == pid) {
+                continue;
+            }
             let bundle_path = exec_path.as_deref().and_then(bundle_root_from_exec);
             let bundle_id = bundle_path.as_deref().and_then(bundle_identifier_for_path);
             let code_info = pid_code_identity(pid);
@@ -445,10 +446,7 @@ impl SurfaceDriver for MacOsDriver {
             }
         }
         windows.sort_by(|a, b| {
-            b.on_screen
-                .cmp(&a.on_screen)
-                .then((b.layer == 0).cmp(&(a.layer == 0)))
-                .then(b.focused.cmp(&a.focused))
+            b.on_screen.cmp(&a.on_screen).then((b.layer == 0).cmp(&(a.layer == 0))).then(b.focused.cmp(&a.focused))
         });
         Ok(windows)
     }
@@ -457,7 +455,8 @@ impl SurfaceDriver for MacOsDriver {
         let Some(win) = capture::find_nonnegative_layer_window_by_id(pid, window_id)? else {
             return Ok(false);
         };
-        Ok(capture::is_supported_cg_window(&win) && (win.on_screen || !cf_helpers::window_is_ordered_out(win.window_id)))
+        Ok(capture::is_supported_cg_window(&win)
+            && (win.on_screen || !cf_helpers::window_is_ordered_out(win.window_id)))
     }
 
     fn is_window_focused(&self, pid: u32, window_id: u64) -> bool {
@@ -572,7 +571,10 @@ impl SurfaceDriver for MacOsDriver {
                 slots.get(&ctx.snapshot.snapshot_id).is_some_and(|snap| snap.elements.contains_key(&summary.element_id))
             });
             if !retained {
-                return Err(DriverError::refused(RefusalCode::StaleElement, missing_keyboard_target(summary.element_id)));
+                return Err(DriverError::refused(
+                    RefusalCode::StaleElement,
+                    missing_keyboard_target(summary.element_id),
+                ));
             }
         }
         Ok(())
@@ -601,8 +603,10 @@ impl SurfaceDriver for MacOsDriver {
             let slots = self.retained_snapshots.lock().ok();
             let snap = slots.as_ref().and_then(|items| items.get(&ctx.snapshot.snapshot_id));
             let get = |id| snap?.elements.get(&id).cloned();
-            (ctx.resolved_element.and_then(|item| get(item.element_id)),
-             ctx.secondary_element.and_then(|item| get(item.element_id)))
+            (
+                ctx.resolved_element.and_then(|item| get(item.element_id)),
+                ctx.secondary_element.and_then(|item| get(item.element_id)),
+            )
         };
         // A targeted keystroke whose retained AX handle is gone can no longer be pinned: refuse.
         if matches!(ctx.kind, ActionKind::TypeText { .. } | ActionKind::PressKey { .. })
@@ -623,7 +627,13 @@ impl SurfaceDriver for MacOsDriver {
         };
         let is_nav = action_is_navigation(ctx.kind);
         self.observers.note_input(ctx.lease.app.pid, is_nav);
-        let effect = input::dispatch_action(ctx, retained_el.as_ref(), secondary_el.as_ref(), &self.last_self_input, &self.make_key);
+        let effect = input::dispatch_action(
+            ctx,
+            retained_el.as_ref(),
+            secondary_el.as_ref(),
+            &self.last_self_input,
+            &self.make_key,
+        );
         self.observers.note_input_finished(ctx.lease.app.pid, !matches!(effect, ActionEffect::Refused { .. }));
         effect
     }
@@ -667,7 +677,12 @@ impl SurfaceDriver for MacOsDriver {
         }
     }
 
-    fn activate_foreground_app(&self, foreground_id: &str, pid: u32, window_id: Option<u64>) -> Result<(), &'static str> {
+    fn activate_foreground_app(
+        &self,
+        foreground_id: &str,
+        pid: u32,
+        window_id: Option<u64>,
+    ) -> Result<(), &'static str> {
         // Real foreground activation sends OS deactivation events to background apps, so any prior
         // background key-window priming must be re-run before the next background mutation.
         focus::clear_all_primed_key_windows();
@@ -789,9 +804,7 @@ mod tests {
             "/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/\
              com.apple.appkit.xpc.openAndSavePanelService.xpc/Contents/MacOS/com.apple.appkit.xpc.openAndSavePanelService"
         ));
-        assert!(is_helper_service_path(
-            "/Applications/Foo.app/Contents/PlugIns/Share.appex/Contents/MacOS/Share"
-        ));
+        assert!(is_helper_service_path("/Applications/Foo.app/Contents/PlugIns/Share.appex/Contents/MacOS/Share"));
         assert!(!is_helper_service_path("/System/Applications/TextEdit.app/Contents/MacOS/TextEdit"));
         assert!(!is_helper_service_path("/Applications/Example.app/Contents/MacOS/Example"));
     }
@@ -880,7 +893,12 @@ mod tests {
             // Normal .app bundles must NEVER be rewritten by window titles
             make_app(301, "com.microsoft.VSCode", "Visual Studio Code", Some("/Applications/Visual Studio Code.app")),
             make_app(302, "com.apple.Notes", "Notes", Some("/System/Applications/Notes.app")),
-            make_app(303, "com.apple.keychainaccess", "Keychain Access", Some("/System/Applications/Utilities/Keychain Access.app")),
+            make_app(
+                303,
+                "com.apple.keychainaccess",
+                "Keychain Access",
+                Some("/System/Applications/Utilities/Keychain Access.app"),
+            ),
         ];
 
         let titles = HashMap::from([

@@ -16,8 +16,7 @@ thread_local! {
     static OFF_SPACE: Cell<bool> = const { Cell::new(false) };
 }
 
-pub(super) const OFF_SPACE_POINTER: &str =
-    "the window is on another macOS Space, where a point can't be proven to land on it; use an element action \
+pub(super) const OFF_SPACE_POINTER: &str = "the window is on another macOS Space, where a point can't be proven to land on it; use an element action \
      (click an element, set_value, or type/press_key with an element target)";
 
 pub(super) struct OffSpaceScope;

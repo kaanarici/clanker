@@ -13,9 +13,8 @@ use computah::platform::planner::should_yield_to_human;
 use computah::policy::{blocked_app_info_reason, blocked_app_reason};
 use computah::{
     ActRequest, ActionContext, ActionEffect, ActionKind, ActionTarget, AppInfo, AsyncEvent, AxFlags, AxNode, AxTree,
-    CapturedImage, ComputerEngine, DeliveryMode, DriverError, ForegroundRequest,
-    ObserveRequest, Rect, RefusalCode, StartRequest, StopRequest,
-    SurfaceDriver, TreeOutputMode, TreeRequest, WindowsRequest,
+    CapturedImage, ComputerEngine, DeliveryMode, DriverError, ForegroundRequest, ObserveRequest, Rect, RefusalCode,
+    StartRequest, StopRequest, SurfaceDriver, TreeOutputMode, TreeRequest, WindowsRequest,
 };
 
 use common::{Events, HarnessDriver, start_and_observe};
@@ -272,7 +271,7 @@ fn failed_observe_keeps_committed_snapshot_handles_and_evicts_cleanly() -> Resul
         permission_fingerprint: None,
         delivery_mode: None,
         tool_call_id: None,
-        kind: ActionKind::TypeText { target: Some(el), text: "x".to_string() },
+        kind: ActionKind::TypeText { soft_line_breaks: false, target: Some(el), text: "x".to_string() },
     });
     assert_eq!(d.acted_on_walk.load(Ordering::SeqCst), 1);
 

@@ -73,15 +73,25 @@ pub enum RefusalCode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "effect", rename_all = "snake_case")]
 pub enum ActionEffect {
-    Confirmed { evidence: [ReadbackEvidence; 1] },
-    Partial { delivered_count: NonZeroU32, reason: String },
+    Confirmed {
+        evidence: [ReadbackEvidence; 1],
+    },
+    Partial {
+        delivered_count: NonZeroU32,
+        reason: String,
+    },
     Unverifiable {
         reason: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         delivery_uncertain: bool,
     },
-    SuspectedNoop { reason: String },
-    Refused { code: RefusalCode, reason: String },
+    SuspectedNoop {
+        reason: String,
+    },
+    Refused {
+        code: RefusalCode,
+        reason: String,
+    },
 }
 
 impl ActionEffect {
@@ -177,8 +187,15 @@ impl Typed<'_> {
             let c: Vec<char> = s.chars().map(style).flat_map(char::to_lowercase).collect();
             let digit = |i: usize| c.get(i).is_some_and(char::is_ascii_digit);
             // Whitespace folds away except where it splits two digit runs.
-            let keep = |i: usize| !c[i].is_whitespace() || (i > 0 && digit(i - 1) && (i + 1..c.len()).find(|&j| !c[j].is_whitespace()).is_some_and(digit));
-            (0..c.len()).filter(|&i| keep(i)).map(|i| if c[i].is_whitespace() { ' ' } else { c[i] }).collect::<String>().replace("--", "-")
+            let keep = |i: usize| {
+                !c[i].is_whitespace()
+                    || (i > 0 && digit(i - 1) && (i + 1..c.len()).find(|&j| !c[j].is_whitespace()).is_some_and(digit))
+            };
+            (0..c.len())
+                .filter(|&i| keep(i))
+                .map(|i| if c[i].is_whitespace() { ' ' } else { c[i] })
+                .collect::<String>()
+                .replace("--", "-")
         };
         let text = fold(self.text);
         observed.chars().count() >= self.kept && !text.is_empty() && fold(observed).contains(&text)
@@ -205,9 +222,15 @@ impl Typed<'_> {
         }
         let holds = format!("the field holds {:?}, not its old text plus {:?}", clip(&o), clip(self.text));
         match self.landed_prefix(&o) {
-            _ if before == Some(o.as_str()) => ActionEffect::suspected_noop(format!("the field did not change; {holds}")),
-            Some(delivered_count) => ActionEffect::Partial { delivered_count, reason: format!("only part of the text landed; {holds}") },
-            None if self.reformatted_in(&o) => ActionEffect::unverifiable(format!("the app reformatted the text; {holds}")),
+            _ if before == Some(o.as_str()) => {
+                ActionEffect::suspected_noop(format!("the field did not change; {holds}"))
+            }
+            Some(delivered_count) => {
+                ActionEffect::Partial { delivered_count, reason: format!("only part of the text landed; {holds}") }
+            }
+            None if self.reformatted_in(&o) => {
+                ActionEffect::unverifiable(format!("the app reformatted the text; {holds}"))
+            }
             None => ActionEffect::suspected_noop(format!("the text did not land as typed; {holds}")),
         }
     }
