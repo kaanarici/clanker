@@ -268,7 +268,7 @@ final class ComputahDriverTests: XCTestCase {
         for token in [nil, "", "el-99-gone"] {
             let byPoint = ValidatedActionProposal(
                 commandID: "cmd-type-pt", toolCallID: "call-type-pt", kind: .text, sourceObservation: obs,
-                validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(), payload: CommandPayload(text: "Hello", elementToken: token),
+                payload: CommandPayload(text: "Hello", elementToken: token),
                 targetPointCG: CGPoint(x: -800, y: 400), approvedByReview: nil)
             XCTAssertNil(ComputahNDJSONWire.resolveElementTarget(proposal: byPoint), "\(token ?? "no token")")
         }
