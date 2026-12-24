@@ -69,13 +69,13 @@ def tests(only, rounds, trace):
     for r in range(rounds):
         began = time.time()
         # Dealt out like cards, so slow neighbours in one class land in different processes.
-        hands = [[n for i, n in enumerate(names) if (i * (2 * r + 1)) % len(names) % count == k] for k in range(count)]
-        logs = [LOGS / f"tests-{r}-{k}.log" for k in range(count)]
+        hands = [h for k in range(count) if (h := [n for i, n in enumerate(names) if (i * (2 * r + 1)) % len(names) % count == k])]
+        logs = [LOGS / f"tests-{r}-{k}.log" for k in range(len(hands))]
         env = {**os.environ, **({"COMPUTAH_REVIEW_TRACE": str(trace)} if trace else {})}
         procs = [subprocess.Popen(["xcrun", "xctest", "-XCTest", ",".join(h), str(bundle)], cwd=ROOT, env=env,
-                                  stdout=l.open("w"), stderr=subprocess.STDOUT) for h, l in zip(hands, logs) if h]
+                                  stdout=l.open("w"), stderr=subprocess.STDOUT) for h, l in zip(hands, logs)]
         codes = [p.wait() for p in procs]
-        text = "\n".join(l.read_text(errors="replace") for l in logs if l.exists())
+        text = "\n".join(l.read_text(errors="replace") for l in logs)
         done = {f"{c}/{m}": (how, float(s)) for c, m, how, s in CASE.findall(text)}
         failed = [n for n, (how, _) in done.items() if how == "failed"]
         missing = [n for n in names if n not in done]
