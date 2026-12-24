@@ -287,7 +287,7 @@ extension LiveCompanionController {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 // Locking halts everything; unlocking lets the next commands through again.
-                self.coordinator.setScreenLockOrSecureInput(locked, reason: .screenLocked)
+                self.coordinator.setScreenLockOrSecureInput(locked)
                 if locked { self.overlayEngine.cancelActiveInProgress(immediateRemove: false) }
                 self.refreshUIState()
             }

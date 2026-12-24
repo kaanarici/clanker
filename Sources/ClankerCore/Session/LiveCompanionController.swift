@@ -249,8 +249,6 @@ public final class LiveCompanionController: ObservableObject {
     @Published public var voiceBands: [Float] = Array(repeating: 0, count: 8)
     @Published public var isUserSpeaking: Bool = false
     @Published public var pendingReview: ActionReviewRequest?
-    @Published public var lastReceipt: ComputahActionReceipt?
-    @Published public var telemetry: LiveTelemetrySnapshot = LiveTelemetrySnapshot()
     @Published public var permissions: PermissionSnapshot = PermissionSnapshot.currentReadOnly()
     @Published public var driverHealth = ComputahHealthSummary(ok: true, protocolVersion: 1, backend: "fixture-computah-driver", detail: "Ready")
     @Published public var practiceDocumentText: String = "Quarterly review notes:\n- Export final deck\n- Confirm Q4 milestones"
@@ -372,8 +370,6 @@ public final class LiveCompanionController: ObservableObject {
 
     /// Confirmation prompt waiting for the user (nil when none waits).
     public internal(set) var activeConfirm: (id: String, anchorCG: CGPoint, label: String)?
-
-    public internal(set) var lastConfirmOutcome: ConfirmToolOutcome?
 
     /// Radius in points around a confirm target where a physical click approves it.
     public var confirmClickApproveRadiusPts: CGFloat = 84.0
@@ -688,36 +684,27 @@ public final class LiveCompanionController: ObservableObject {
     @discardableResult
     public func publishFreshFixtureObservation(signature: String? = nil, jpegData: Data? = nil) -> Observation {
         let sig = signature ?? "practice-\(practiceDocumentText.hashValue)-\(practiceMutationRevision)"
+        let scale: CGFloat = 2
         let frame = capturePipeline.publishFixtureFrame(
-            windowID: targetWindowID,
-            windowBoundsCG: targetWindowBoundsCG,
-            contentSignature: sig,
-            regionRevision: practiceMutationRevision,
-            jpegData: jpegData
-        )
+            width: Int(targetWindowBoundsCG.width * scale), height: Int(targetWindowBoundsCG.height * scale), jpegData: jpegData)
         let obs = Observation(
             frameID: frame.frameID,
             epoch: coordinator.stateEpoch,
             displayGeneration: coordinator.displayGeneration,
-            captureMonotonicNS: frame.captureMonotonicNS,
-            captureNTPMS: frame.captureNTPMS,
-            windowID: frame.windowID,
+            windowID: targetWindowID,
             windowTitle: targetWindowTitle,
-            windowBoundsCG: frame.windowBoundsCG,
+            windowBoundsCG: targetWindowBoundsCG,
             transform: CoordinateTransform(
-                displayGeneration: coordinator.displayGeneration, displayID: frame.displayID,
-                primaryDisplayHeight: primaryDisplayHeight, targetBoundsCG: frame.windowBoundsCG,
-                imagePixelSize: CGSize(width: frame.width, height: frame.height), backingScaleFactor: frame.displayScale
+                displayGeneration: coordinator.displayGeneration, displayID: CGMainDisplayID(),
+                primaryDisplayHeight: primaryDisplayHeight, targetBoundsCG: targetWindowBoundsCG,
+                imagePixelSize: CGSize(width: frame.width, height: frame.height), backingScaleFactor: scale
             ),
             leaseID: leaseID,
             leaseGeneration: 1,
             snapshotID: "snap-\(frame.frameID)",
-            regionRevision: practiceMutationRevision,
-            targetRegionHash: frame.targetCropHash
+            contentID: UInt64(bitPattern: Int64("\(sig)#\(practiceMutationRevision)".hashValue))
         )
         coordinator.registerObservation(obs)
-        let stats = capturePipeline.mailbox.stats()
-        coordinator.recordCaptureStats(captured: stats.captured, dropped: stats.dropped, dispatched: stats.consumed)
         return obs
     }
 
@@ -733,10 +720,8 @@ public final class LiveCompanionController: ObservableObject {
     public var frontAppPID: () -> UInt32? = { NSWorkspace.shared.frontmostApplication?.pid }
 
     public func stepRenderClock(nowSec: Double = LiveClock.monotonicSeconds()) {
-        let startNS = LiveClock.monotonicNanoseconds()
         renderSnapshot = overlayEngine.tick(nowSec: nowSec, reduceMotion: effectiveReduceMotion)
         drainDrawQueue()
-        coordinator.recordRenderFrame(durationMS: LiveClock.elapsedMilliseconds(since: startNS), fps: 60.0)
     }
 
     func updatePhase() {
@@ -746,7 +731,6 @@ public final class LiveCompanionController: ObservableObject {
 
     public func refreshUIState() {
         updatePhase()
-        telemetry = coordinator.snapshotTelemetry()
         pendingReview = coordinator.pendingReview
         redrawOverlay()
         drainDrawQueue()

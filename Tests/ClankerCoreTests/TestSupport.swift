@@ -48,6 +48,15 @@ func laidOutHeight(_ view: some View, width: CGFloat) -> CGFloat {
     NSHostingView(rootView: view.frame(width: width).fixedSize(horizontal: false, vertical: true)).fittingSize.height
 }
 
+extension LiveCompanionController {
+    /// Every action receipt from now on.
+    func receipts() -> TestBox<[ComputahActionReceipt]> {
+        let all = TestBox([ComputahActionReceipt]())
+        onActionReceipt = { receipt in all.mutate { $0.append(receipt) } }
+        return all
+    }
+}
+
 extension FrameChangeDetector {
     /// A picture with a pattern in it; another seed, another picture.
     static func makeSyntheticCGImage(width: Int = 320, height: Int = 200, seed: UInt8 = 42) -> CGImage? {

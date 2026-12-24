@@ -148,7 +148,7 @@ extension LiveCompanionController {
             taskLabel = "Working on it"
             if preloadTask == nil { shownDisplayID = nil }
             refreshUIState()
-            rev = coordinator.steer(instruction: "Spoken task").steeringRevision
+            rev = coordinator.steer()
             timeline.submitNS = timeline.speechEndNS ?? LiveClock.monotonicNanoseconds()
         }
         let live = isLive

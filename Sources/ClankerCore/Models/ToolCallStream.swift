@@ -91,7 +91,6 @@ struct ToolCallStream {
             op: op,
             kind: kind ?? call.kind,
             sourceFrameID: call.ctx.obs?.frameID ?? 0,
-            inputVideoCaptureNTPMilliseconds: call.ctx.obs?.captureNTPMS ?? LiveClock.ntpMilliseconds(),
             steeringRevision: call.ctx.rev,
             displayGeneration: call.ctx.dispGen,
             payload: payload

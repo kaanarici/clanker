@@ -54,8 +54,6 @@ public final class VoiceActivityMeter: @unchecked Sendable {
     private var utteranceF0History: [Float] = []
     private var recentVoicedF0: [Float] = []
     /// Turn-completion probability (0...1) computed at the last turn-end check.
-    public var lastTurnEndProbability: Float { lock.withLock { turnEndProbability } }
-    private var turnEndProbability: Float = 0
 
     public var endSilenceMS: Int {
         get { lock.withLock { _endSilenceMS } }
@@ -407,13 +405,10 @@ public final class VoiceActivityMeter: @unchecked Sendable {
                 let needed: Int
                 if _unfinished {
                     needed = max(_endSilenceMS, _holdSilenceMS)
-                    turnEndProbability = 0
                 } else if _endSilenceMS <= Self.fastEndSilenceMS {
                     needed = _endSilenceMS
-                    turnEndProbability = 1
                 } else {
                     let pComplete = evaluateTurnEndProbabilityLocked()
-                    turnEndProbability = pComplete
                     if pComplete >= 0.60 {
                         let baseFast = pComplete >= 0.75 ? Self.fastEndSilenceMS : Self.moderateEndSilenceMS
                         let cadenceFloor = longestInternalPauseMS > 0 ? Int(longestInternalPauseMS.rounded()) + 200 : 0

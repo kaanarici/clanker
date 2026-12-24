@@ -24,13 +24,13 @@ final class ReviewReadingTimeTests: XCTestCase {
             let id = try XCTUnwrap(c.activeConfirm?.id)
             let prompt = try XCTUnwrap(c.overlayEngine.confirmState(id: id))
             XCTAssertTrue(prompt.text.contains(files))
-            XCTAssertEqual(c.fixtureDriver.totalActionsDispatched, 0)
+            XCTAssertEqual(c.fixtureDriver.executedToolCallIDs.count, 0)
             let expected: ConfirmPromptState.Outcome = waited < 30 ? .approved : .elapsed
             XCTAssertEqual(c.overlayEngine.resolveConfirm(id: id, approved: true, nowSec: prompt.createdAtSec + waited), expected)
             let answered = await waitUntil { c.pendingReview == nil }
             XCTAssertTrue(answered)
             await c.actionTail?.value
-            XCTAssertEqual(c.fixtureDriver.totalActionsDispatched, waited < 30 ? 1 : 0)
+            XCTAssertEqual(c.fixtureDriver.executedToolCallIDs.count, waited < 30 ? 1 : 0)
         }
     }
 

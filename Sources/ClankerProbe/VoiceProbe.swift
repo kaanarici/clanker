@@ -134,10 +134,9 @@ enum VoiceProbe {
             frameID: 1, epoch: 0, displayGeneration: 0, windowID: 1, windowTitle: "Built-in Display", windowBoundsCG: bounds,
             transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 900, targetBoundsCG: bounds,
                                            imagePixelSize: CGSize(width: 1440, height: 900)),
-            snapshotID: "probe", regionRevision: 1, targetRegionHash: 1,
+            snapshotID: "probe", contentID: 1,
             desktopContext: "Displays: Built-in Display (id 1, shown, composer, cursor)\nWindows on Built-in Display: Keynote — \"Q4 Review\"\nRunning apps: Keynote\nFrontmost app: Keynote")
-        let frame = CapturedFrame(frameID: 1, width: 1440, height: 900, windowID: 1, windowBoundsCG: bounds, displayID: 1,
-                                  displayScale: 2, lumaGrid16x16: [], targetCropHash: 1, jpegData: jpeg)
+        let frame = CapturedFrame(frameID: 1, width: 1440, height: 900, jpegData: jpeg)
         return (obs, frame)
     }
 

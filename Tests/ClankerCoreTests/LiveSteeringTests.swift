@@ -33,8 +33,8 @@ final class LiveSteeringTests: XCTestCase {
         return (c, voice, ws, model)
     }
     private let click: (id: String, name: String, args: [String: Any]) = ("c", "click", ["x": 0.9, "y": 0.1])
-    private func clicked(_ c: LiveCompanionController, within s: Double = 5) async -> Bool {
-        await waitUntil(s) { c.fixtureDriver.clickedButtons.count == 1 }
+    private func clicked(_ c: LiveCompanionController, _ id: String = "c", within s: Double = 5) async -> Bool {
+        await waitUntil(s) { c.fixtureDriver.executedToolCallIDs == [id] }
     }
     /// The click has reached its turn and is parked behind the hold; nothing but the hold keeps it from landing.
     private func parked(_ c: LiveCompanionController) async -> Bool { await waitUntil(5) { c.actionsHeldForSpeech == 1 } }
@@ -52,7 +52,7 @@ final class LiveSteeringTests: XCTestCase {
         model.playReply("r1", [click])
         let waiting = await parked(c)
         XCTAssertTrue(waiting)
-        XCTAssertEqual(c.fixtureDriver.clickedButtons.count, 0, "the click must not land mid-correction")
+        XCTAssertTrue(c.fixtureDriver.executedToolCallIDs.isEmpty, "the click must not land mid-correction")
         XCTAssertTrue(c.isSessionRunning, "the task itself keeps going")
         c.taskLabel = "Tidying the list"
         voice.finish("No, the other one.")
@@ -60,14 +60,14 @@ final class LiveSteeringTests: XCTestCase {
         XCTAssertTrue(noted, c.taskLabel)
         let answeredOld = await waitUntil(3) { answered(ws, "c") }
         XCTAssertTrue(answeredOld)
-        XCTAssertEqual(c.fixtureDriver.clickedButtons.count, 0)
+        XCTAssertTrue(c.fixtureDriver.executedToolCallIDs.isEmpty)
         XCTAssertTrue(output(ws, "c")?.contains("changed_by_user") == true, output(ws, "c") ?? "no output")
         let sent = ws.sentMessages
         let words = try XCTUnwrap(sent.firstIndex { $0.contains("the other one") }), result = try XCTUnwrap(sent.firstIndex { $0.contains("corrected the task first") })
         XCTAssertLessThanOrEqual(words, result, "the model hears the correction no later than the dropped step")
         // The next step, planned with the correction, runs normally.
         model.playReply("r2", [("c2", "click", ["x": 0.9, "y": 0.1])])
-        let landed = await clicked(c)
+        let landed = await clicked(c, "c2")
         XCTAssertTrue(landed)
     }
 
@@ -125,7 +125,7 @@ final class LiveSteeringTests: XCTestCase {
         model.playReply("r1", [click], complete: false)
         let waiting = await parked(c)
         XCTAssertTrue(waiting)
-        XCTAssertEqual(c.fixtureDriver.clickedButtons.count, 0)
+        XCTAssertTrue(c.fixtureDriver.executedToolCallIDs.isEmpty)
         voice.hear("go on")
         voice.finish("Go on.")
         let landed = await clicked(c)
@@ -166,7 +166,7 @@ final class LiveSteeringTests: XCTestCase {
         XCTAssertFalse(c.isHeldForSpeech)
         await action?.value
         XCTAssertEqual(c.actionsHeldForSpeech, 0)
-        XCTAssertEqual(c.fixtureDriver.clickedButtons.count, 0)
+        XCTAssertTrue(c.fixtureDriver.executedToolCallIDs.isEmpty)
     }
 
     func testCuesReadTheWayPeopleTalk() {

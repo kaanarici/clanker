@@ -157,7 +157,6 @@ public struct ComputahActionReceipt: Equatable, Codable, Sendable {
     public let effectKind: String?
     /// Sent, but the control doesn't hold what was asked for, or only part of it.
     var readBackDiffers: Bool { effectKind == "suspected_noop" || effectKind == "partial" }
-    public let nonReplayableID: String?
 
     public init(
         ok: Bool,
@@ -168,20 +167,19 @@ public struct ComputahActionReceipt: Equatable, Codable, Sendable {
         refusalCode: String? = nil,
         message: String? = nil,
         typedTextCommitted: String? = nil,
-        effectKind: String? = nil,
-        nonReplayableID: String? = nil
+        effectKind: String? = nil
     ) {
         self.ok = ok; self.commandID = commandID; self.toolCallID = toolCallID
         self.method = method; self.elapsedMS = elapsedMS; self.refusalCode = refusalCode
         self.message = message; self.typedTextCommitted = typedTextCommitted
-        self.effectKind = effectKind; self.nonReplayableID = nonReplayableID
+        self.effectKind = effectKind
     }
 
     /// The same receipt with more to say.
     func saying(_ more: String) -> ComputahActionReceipt {
         ComputahActionReceipt(ok: ok, commandID: commandID, toolCallID: toolCallID, method: method, elapsedMS: elapsedMS, refusalCode: refusalCode,
                               message: [message, more].compactMap { $0 }.joined(separator: " "), typedTextCommitted: typedTextCommitted,
-                              effectKind: effectKind, nonReplayableID: nonReplayableID)
+                              effectKind: effectKind)
     }
 
     /// A refusal of `proposal`, timed from `startNS`.
@@ -388,13 +386,6 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
     private var displayReconfigToken: UInt64?
     private var windowListCache: [WindowListCacheKey: CachedWindowListEntry] = [:]
     private var windowListCacheGeneration: UInt64 = 1
-    private var windowListCacheHits: UInt64 = 0
-    private var windowListCacheMisses: UInt64 = 0
-    private var windowListCacheInvalidations: UInt64 = 0
-
-    public var windowListCacheStats: (hits: UInt64, misses: UInt64, invalidations: UInt64) {
-        lock.withLock { (windowListCacheHits, windowListCacheMisses, windowListCacheInvalidations) }
-    }
 
     public convenience init(binaryURL: URL) {
         self.init(
@@ -487,7 +478,6 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         lock.withLock {
             windowListCacheGeneration &+= 1
             windowListCache.removeAll(keepingCapacity: true)
-            windowListCacheInvalidations += 1
         }
     }
 
@@ -683,15 +673,11 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                    entry.stateFingerprint == fpBefore,
                    nowNS >= entry.capturedNS,
                    nowNS - entry.capturedNS <= ttlNS {
-                    windowListCacheHits += 1
                     return entry.windows
                 }
-                windowListCacheMisses += 1
                 return nil
             }
             if let hit { return hit }
-        } else if !bypassCache && ttlSec > 0 {
-            lock.withLock { windowListCacheMisses += 1 }
         }
 
         let windows: [ComputahWindowInfo] = try await call(prefix: "windows", timeout: 5.0) {
@@ -799,7 +785,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
 
         let startEpoch = coordinator.stateEpoch
         guard !Task.isCancelled else { return refused("cancelled", "Cancelled before dispatch.") }
-        coordinator.markActionDispatched(proposal.commandID, kind: proposal.kind, plannedText: proposal.payload.text)
+        coordinator.markActionDispatched(proposal.commandID, kind: proposal.kind)
 
         do {
             // Typing at a point clicks it first. A field named in a window on another desktop is given the focus instead.
@@ -814,7 +800,6 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                     toolCallID: "\(proposal.toolCallID)-focus",
                     kind: .click,
                     sourceObservation: proposal.sourceObservation,
-                    validatedAtMonotonicNS: proposal.validatedAtMonotonicNS,
                     payload: CommandPayload(points: proposal.payload.points, normalizedCoordinates: proposal.payload.normalizedCoordinates),
                     targetPointCG: ptCG,
                     approvedByReview: proposal.approvedByReview, stayInBackground: proposal.stayInBackground
@@ -828,7 +813,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                     guard !Task.isCancelled, coordinator.stateEpoch == startEpoch else { return refused("cancelled", "Cancelled before typing.") }
                     let selectAll = ValidatedActionProposal(
                         commandID: "\(proposal.commandID)-all", toolCallID: "\(proposal.toolCallID)-all", kind: .hotkey,
-                        sourceObservation: proposal.sourceObservation, validatedAtMonotonicNS: proposal.validatedAtMonotonicNS,
+                        sourceObservation: proposal.sourceObservation,
                         payload: CommandPayload(hotkeyChord: "cmd+a"), targetPointCG: nil,
                         approvedByReview: proposal.approvedByReview, stayInBackground: proposal.stayInBackground)
                     let selected = try await dispatchWithForegroundFallback(selectAll, startEpoch: startEpoch, coordinator: coordinator)
@@ -849,7 +834,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                     payload.hotkeyChord = chord
                     let step = ValidatedActionProposal(
                         commandID: "\(proposal.commandID)-k\(i)", toolCallID: "\(proposal.toolCallID)-k\(i)", kind: .hotkey,
-                        sourceObservation: proposal.sourceObservation, validatedAtMonotonicNS: proposal.validatedAtMonotonicNS,
+                        sourceObservation: proposal.sourceObservation,
                         payload: payload, targetPointCG: nil, approvedByReview: proposal.approvedByReview, stayInBackground: proposal.stayInBackground)
                     let receipt = try await dispatchWithForegroundFallback(step, startEpoch: startEpoch, coordinator: coordinator)
                     last = receipt
@@ -866,7 +851,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                 guard !Task.isCancelled, coordinator.stateEpoch == startEpoch else { return refused("cancelled", "Cancelled before return.") }
                 let submit = ValidatedActionProposal(
                     commandID: "\(proposal.commandID)-submit", toolCallID: "\(proposal.toolCallID)-submit", kind: .hotkey,
-                    sourceObservation: proposal.sourceObservation, validatedAtMonotonicNS: proposal.validatedAtMonotonicNS,
+                    sourceObservation: proposal.sourceObservation,
                     payload: CommandPayload(hotkeyChord: "return"), targetPointCG: nil,
                     approvedByReview: proposal.approvedByReview, stayInBackground: proposal.stayInBackground)
                 let keyReceipt = try await dispatchWithForegroundFallback(submit, startEpoch: startEpoch, coordinator: coordinator)
@@ -981,9 +966,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         let ok: Bool
         if case .refused = driverReceipt.effect { ok = false } else { ok = true }
         if ok {
-            coordinator.markActionCompleted(
-                proposal.commandID, kind: proposal.kind, executionMS: elapsed, sourceObservation: proposal.sourceObservation
-            )
+            coordinator.markActionCompleted(proposal.commandID)
         }
         let unsure = switch driverReceipt.effect { case .partial, .suspectedNoop: true; default: false }
         let messageParts = [driverReceipt.effect.detailMessage, driverReceipt.summary, withheldReturn && unsure ? "return was not pressed" : nil]
@@ -997,8 +980,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
             refusalCode: driverReceipt.effect.refusalCode,
             message: messageParts.isEmpty ? nil : messageParts.joined(separator: "; "),
             typedTextCommitted: (ok && proposal.kind == .text) ? proposal.payload.text : nil,
-            effectKind: driverReceipt.effect.effectName,
-            nonReplayableID: driverReceipt.nonReplayableID
+            effectKind: driverReceipt.effect.effectName
         )
     }
 

@@ -34,9 +34,10 @@ final class ReviewedDeliveryTests: XCTestCase {
                 payload: CommandPayload(points: [CGPoint(x: 0.2, y: 0.3)], requiresReview: true, toolCallID: id)))
             for _ in 0..<100 where c.activeConfirm == nil { try await Task.sleep(for: .milliseconds(5)) }
             XCTAssertEqual(c.activeConfirm?.id, id)
+            let receipts = c.receipts()
             c.approvePendingReview()
-            for _ in 0..<200 where c.lastReceipt == nil { try await Task.sleep(for: .milliseconds(5)) }
-            XCTAssertEqual(c.lastReceipt?.refusalCode, refusal)
+            for _ in 0..<200 where receipts.get().isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertEqual(receipts.get().last?.refusalCode, refusal)
             XCTAssertEqual(driver.sentRequests.filter { $0["method"] as? String == "act" }.count, 1, "\(refusal) foreground=\(foreground)")
             await c.stopLiveSession()
             await adapter.disconnect()

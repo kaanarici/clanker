@@ -10,7 +10,6 @@ public struct OverlayWidgetState: Equatable, Identifiable, Sendable {
     public var size: CGSize
     public var phase: WidgetPhase
     public var createdAtSec: Double
-    public var readyAtSec: Double?
     public var buildingCallID: String?
     public var ownerID: String?
     public var accentColor: AgentColor
@@ -29,7 +28,6 @@ public struct OverlayWidgetState: Equatable, Identifiable, Sendable {
         size: CGSize = OverlayWidgetState.defaultSize,
         phase: WidgetPhase = .building,
         createdAtSec: Double = LiveClock.monotonicSeconds(),
-        readyAtSec: Double? = nil,
         ownerID: String? = nil,
         accentColor: AgentColor = .cobalt,
         pinned: Bool = false
@@ -42,7 +40,6 @@ public struct OverlayWidgetState: Equatable, Identifiable, Sendable {
         self.size = Self.clampedSize(size)
         self.phase = phase
         self.createdAtSec = createdAtSec
-        self.readyAtSec = readyAtSec
         self.ownerID = ownerID
         self.accentColor = accentColor
         self.pinned = pinned

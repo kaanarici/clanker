@@ -48,7 +48,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         Observation(frameID: 1, epoch: 0, displayGeneration: 0, windowID: 1, windowBoundsCG: Self.mainBounds,
                     transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 900, targetBoundsCG: Self.mainBounds,
                                                    imagePixelSize: Self.mainBounds.size),
-                    snapshotID: "s", regionRevision: 1, targetRegionHash: 1)
+                    snapshotID: "s", contentID: 1)
     }
 
     private func makeJPEG() throws -> Data {
@@ -118,12 +118,13 @@ final class MultiProviderAndSafetyTests: XCTestCase {
             ctrl.displayForNewTask = { 1 }
             ctrl.displayScreenshotProvider = { _ in (jpeg, 1440, 900, Self.mainBounds) }
             await ctrl.startLiveSession(driver: ComputahProcessClient(transport: d))
+            let receipts = ctrl.receipts()
             ctrl.submitOrSteerPrompt("Check the message")
             let stopped = await waitUntil { !ctrl.isSessionRunning }
             XCTAssertTrue(stopped)
             XCTAssertEqual(ctrl.issue?.title, "Reply cut short")
             XCTAssertNil(ctrl.overlayEngine.label(id: "assistant-reply"))
-            XCTAssertNil(ctrl.lastReceipt)
+            XCTAssertTrue(receipts.get().isEmpty)
             XCTAssertFalse(d.sentRequests.contains { $0["method"] as? String == "act" })
             XCTAssertFalse(adapter.isBusy)
             ctrl.stopSession()
@@ -510,9 +511,9 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         let obs = Observation(
             frameID: 1, epoch: 0, displayGeneration: 0, windowID: 1, windowBoundsCG: Self.mainBounds,
             transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 900, targetBoundsCG: Self.mainBounds, imagePixelSize: Self.mainBounds.size),
-            snapshotID: "s1", regionRevision: 1, targetRegionHash: 1
+            snapshotID: "s1", contentID: 1
         )
-        let frame = CapturedFrame(frameID: 1, width: 64, height: 40, windowID: 1, windowBoundsCG: Self.mainBounds, displayID: 1, displayScale: 2, lumaGrid16x16: [], targetCropHash: 1, jpegData: jpeg)
+        let frame = CapturedFrame(frameID: 1, width: 64, height: 40, jpegData: jpeg)
         for n in 1...4 {
             await pruneAdapter.submitInstruction("Turn \(n)", observation: obs, frame: frame, deicticCrop: nil, steeringRevision: UInt64(n), displayGeneration: 0, connectionNamespace: 1)
             _ = await waitUntil(2) { pruneTransport.recordedRequests.count == n && !pruneAdapter.isBusy }
@@ -651,7 +652,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
             XCTAssertEqual(outcome, .rejected(commandID: id, reason: .readOnlyModeActive))
             let proposal = ValidatedActionProposal(
                 commandID: id, toolCallID: id, kind: kind, sourceObservation: obs,
-                validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(), payload: CommandPayload(),
+                payload: CommandPayload(),
                 targetPointCG: nil, approvedByReview: nil)
             let result = await controller.executeHelperAction(proposal: proposal, pointsCG: []).receipt
             XCTAssertEqual(result.refusalCode, "guide_only")
@@ -659,7 +660,6 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         controller.preferences.guideOnly = false
         let hotkey = ValidatedActionProposal(
             commandID: "quit", toolCallID: "quit", kind: .hotkey, sourceObservation: obs,
-            validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
             payload: CommandPayload(hotkeyChord: "cmd+q"), targetPointCG: nil, approvedByReview: nil)
         let result = await controller.executeHelperAction(proposal: hotkey, pointsCG: []).receipt
         XCTAssertEqual(result.refusalCode, "review_required")
@@ -670,7 +670,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         let obs = Observation(
             frameID: 1, epoch: 0, displayGeneration: 0, windowID: 10, windowTitle: "Mail", windowBoundsCG: Self.notesRect,
             transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 900, targetBoundsCG: Self.notesRect, imagePixelSize: Self.notesRect.size),
-            snapshotID: "s1", regionRevision: 1, targetRegionHash: 1
+            snapshotID: "s1", contentID: 1
         )
         coordinator.registerObservation(obs)
 
@@ -807,9 +807,9 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         let obs = Observation(
             frameID: 1, epoch: 0, displayGeneration: 0, windowID: 1, windowBoundsCG: Self.mainBounds,
             transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 900, targetBoundsCG: Self.mainBounds, imagePixelSize: Self.mainBounds.size),
-            snapshotID: "s1", regionRevision: 1, targetRegionHash: 1
+            snapshotID: "s1", contentID: 1
         )
-        let frame = CapturedFrame(frameID: 1, width: 64, height: 40, windowID: 1, windowBoundsCG: Self.mainBounds, displayID: 1, displayScale: 2, lumaGrid16x16: [], targetCropHash: 1, jpegData: jpeg)
+        let frame = CapturedFrame(frameID: 1, width: 64, height: 40, jpegData: jpeg)
 
         let started = expectation(description: "tool call is open")
         adapter.onToolCallStarted = { started.fulfill() }

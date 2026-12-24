@@ -24,7 +24,7 @@ private struct ReviewBoard {
         let hash = controls.reduce(UInt64(0)) { $0 * 8 + UInt64(Control.allCases.firstIndex(of: $1)! + 1) }
         let obs = Observation(frameID: frame, epoch: session.stateEpoch, displayGeneration: session.displayGeneration,
             captureNTPMS: 1_000 + Int64(frame), windowID: 12, windowBoundsCG: rect, transform: transform,
-            snapshotID: "board-\(frame)", regionRevision: 1, targetRegionHash: hash)
+            snapshotID: "board-\(frame)", contentID: hash)
         session.registerObservation(obs)
         return obs
     }
@@ -43,16 +43,16 @@ private struct ReviewBoard {
         case .stable: break
         case .reverse: controls.reverse()
         case .popup: controls = [.dismiss, .discard, .send]
-        case .steer: _ = session.steer(instruction: "Keep it as a draft")
+        case .steer: session.steer()
         case .reconnect: session.beginNewConnectionNamespace()
         case .display: session.registerDisplayReconfiguration()
-        case .takeover: _ = session.physicalTakeover(reason: .physicalClick)
+        case .takeover: session.physicalTakeover(reason: .physicalClick)
         case .lock:
-            session.setScreenLockOrSecureInput(true, reason: .screenLocked)
-            session.setScreenLockOrSecureInput(false, reason: .screenLocked)
+            session.setScreenLockOrSecureInput(true)
+            session.setScreenLockOrSecureInput(false)
         case .redirect:
             controls.reverse()
-            _ = session.steer(instruction: "Cancel and start over")
+            session.steer()
             session.beginNewConnectionNamespace()
         }
     }

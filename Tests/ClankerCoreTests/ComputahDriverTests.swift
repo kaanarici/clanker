@@ -193,8 +193,7 @@ final class ComputahDriverTests: XCTestCase {
             leaseID: "lease-textedit",
             leaseGeneration: 3,
             snapshotID: "snap-lease-textedit-g3-1",
-            regionRevision: 1,
-            targetRegionHash: 0x1234,
+            contentID: 0x1234,
             computahElements: [boldEl, editorEl],
             computahScaleX: 800.0 / 1440.0,
             computahScaleY: 600.0 / 1080.0,
@@ -208,7 +207,6 @@ final class ComputahDriverTests: XCTestCase {
             toolCallID: "call-el",
             kind: .click,
             sourceObservation: obs,
-            validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
             payload: CommandPayload(elementToken: "el-14-a1b2c3d4e5f6", targetLabel: "Bold"),
             targetPointCG: CGPoint(x: -970, y: 212),
             approvedByReview: nil
@@ -235,7 +233,6 @@ final class ComputahDriverTests: XCTestCase {
             toolCallID: "call-pt",
             kind: .doubleClick,
             sourceObservation: obs,
-            validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
             payload: CommandPayload(points: [CGPoint(x: 0.5, y: 0.25)]),
             targetPointCG: cgPt,
             approvedByReview: nil
@@ -255,7 +252,6 @@ final class ComputahDriverTests: XCTestCase {
             toolCallID: "call-type",
             kind: .text,
             sourceObservation: obs,
-            validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
             payload: CommandPayload(text: "Hello computah", elementToken: "el-22-9f8e7d6c5b4a"),
             targetPointCG: CGPoint(x: -800, y: 400),
             approvedByReview: nil
@@ -293,7 +289,6 @@ final class ComputahDriverTests: XCTestCase {
         let receipt = try JSONDecoder().decode(ComputahDriverActionReceipt.self, from: try XCTUnwrap(resultData))
         XCTAssertEqual(receipt.effect, .confirmed(evidenceCount: 1))
         XCTAssertTrue(receipt.effect.isAccepted)
-        XCTAssertEqual(receipt.nonReplayableID, "nr-lease-1-g2-9")
 
         // 2. Refused ActionReceipt (stale_snapshot) — note outer ok=true while effect="refused"!
         let refusedLine = """
@@ -396,8 +391,7 @@ final class ComputahDriverTests: XCTestCase {
             leaseID: "lease-1",
             leaseGeneration: 1,
             snapshotID: "snap-1",
-            regionRevision: 1,
-            targetRegionHash: 0xAA
+            contentID: 0xAA
         )
         let newerObs = Observation(
             frameID: 2,
@@ -410,8 +404,7 @@ final class ComputahDriverTests: XCTestCase {
             leaseID: "lease-1",
             leaseGeneration: 1,
             snapshotID: "snap-2",
-            regionRevision: 2,
-            targetRegionHash: 0xBB
+            contentID: 0xBB
         )
         coord.registerObservation(staleObs)
         coord.registerObservation(newerObs)
@@ -421,7 +414,6 @@ final class ComputahDriverTests: XCTestCase {
             toolCallID: "tool-stale",
             kind: .click,
             sourceObservation: staleObs,
-            validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
             payload: CommandPayload(elementToken: "el-5-deadbeef0001", targetLabel: "Bold"),
             targetPointCG: CGPoint(x: 200, y: 200),
             approvedByReview: nil
@@ -449,7 +441,11 @@ final class ComputahDriverTests: XCTestCase {
         XCTAssertEqual(driverRefusal.refusalCode, "stale_snapshot")
         XCTAssertEqual(driverRefusal.effectKind, "refused")
         XCTAssertTrue(driverRefusal.message?.contains("snap-1 is stale") ?? false)
-        XCTAssertEqual(coord.telemetry.executedActions, 0)
+        // It never counted as done, so nothing may play it again on a new connection.
+        coord.beginNewConnectionNamespace()
+        XCTAssertEqual(coord.ingest(CommandUpdate(connectionNamespace: coord.connectionNamespace, sequenceID: 1, commandID: "cmd-stale",
+                                                  op: .ready, kind: .click, sourceFrameID: 2)),
+                       .rejected(commandID: "cmd-stale", reason: .unacknowledgedReconnectReplayBlocked))
         client.terminate()
     }
 
@@ -781,11 +777,10 @@ final class ComputahDriverTests: XCTestCase {
         ])
         _ = await waitUntil(3) { ctrl.hasWaitingConfirm }
         XCTAssertTrue(ctrl.hasWaitingConfirm)
-        XCTAssertEqual(ctrl.fixtureDriver.clickedButtons.count, 0, "the click waits for the confirm")
-        _ = await waitUntil(3) { ctrl.lastConfirmOutcome == .timeout && answered(mockWS, "c_send") }
+        XCTAssertTrue(ctrl.fixtureDriver.executedToolCallIDs.isEmpty, "the click waits for the confirm")
+        _ = await waitUntil(3) { answered(mockWS, "c_send") }
 
-        XCTAssertEqual(ctrl.lastConfirmOutcome, .timeout)
-        XCTAssertEqual(ctrl.fixtureDriver.clickedButtons.count, 0, "timeout cancels; the queued click never runs")
+        XCTAssertTrue(ctrl.fixtureDriver.executedToolCallIDs.isEmpty, "timeout cancels; the queued click never runs")
         let outputs = try XCTUnwrap(mockWS.sentJSONObjects().last?["input"] as? [[String: Any]])
         XCTAssertEqual(outputs.compactMap { $0["call_id"] as? String }, ["c_confirm", "c_send"])
         XCTAssertTrue((outputs[0]["output"] as? String ?? "").contains("\"outcome\":\"timeout\""))
@@ -799,9 +794,10 @@ final class ComputahDriverTests: XCTestCase {
         ])
         _ = await waitUntil(3) { ctrl.hasWaitingConfirm }
         XCTAssertTrue(ctrl.handleConfirmTabKey())
-        _ = await waitUntil(3) { ctrl.lastConfirmOutcome == .approved && ctrl.fixtureDriver.clickedButtons.count == 1 }
-        XCTAssertEqual(ctrl.lastConfirmOutcome, .approved)
-        XCTAssertEqual(ctrl.fixtureDriver.clickedButtons.count, 1)
+        _ = await waitUntil(3) { answered(mockWS, "c_send2") }
+        XCTAssertEqual(ctrl.fixtureDriver.executedToolCallIDs, ["c_send2"])
+        let approved = try XCTUnwrap(mockWS.sentJSONObjects().last?["input"] as? [[String: Any]])
+        XCTAssertTrue((approved[0]["output"] as? String ?? "").contains("\"approved\":true"))
     }
 
     func testBackgroundUnavailableEscalatesToBriefForegroundAndRestoresFocus() async throws {
@@ -852,19 +848,17 @@ final class ComputahDriverTests: XCTestCase {
             frameID: 1, epoch: 0, displayGeneration: 0, windowID: 99, windowTitle: "CanvasApp",
             windowBoundsCG: bounds,
             transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 1080, targetBoundsCG: bounds, imagePixelSize: CGSize(width: 800, height: 600)),
-            leaseID: "lease-1", leaseGeneration: 1, snapshotID: "snap-1", regionRevision: 1, targetRegionHash: 1
+            leaseID: "lease-1", leaseGeneration: 1, snapshotID: "snap-1", contentID: 1
         )
         coord.registerObservation(obs)
         let prop = ValidatedActionProposal(
             commandID: "c-fg", toolCallID: "t-fg", kind: .click, sourceObservation: obs,
-            validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
             payload: CommandPayload(points: [CGPoint(x: 0.5, y: 0.5)]),
             targetPointCG: CGPoint(x: 400, y: 300), approvedByReview: nil
         )
 
         let receipt = await client.execute(proposal: prop, liveObservation: obs, coordinator: coord)
         XCTAssertTrue(receipt.ok)
-        XCTAssertEqual(receipt.nonReplayableID, "nr-fg-1")
 
         let methods = transport.sentRequests.compactMap { $0["method"] as? String }
         XCTAssertEqual(methods, ["act", "foreground", "act", "end_foreground"])
@@ -893,13 +887,12 @@ final class ComputahDriverTests: XCTestCase {
             frameID: 1, epoch: 0, displayGeneration: 0, windowID: 77, windowTitle: "Canvas",
             windowBoundsCG: bounds,
             transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 1080, targetBoundsCG: bounds, imagePixelSize: CGSize(width: 800, height: 600)),
-            leaseID: "lease-1", leaseGeneration: 1, snapshotID: "snap-1", regionRevision: 1, targetRegionHash: 1,
+            leaseID: "lease-1", leaseGeneration: 1, snapshotID: "snap-1", contentID: 1,
             computahElements: []
         )
         coord.registerObservation(obs)
         let prop = ValidatedActionProposal(
             commandID: "c-type-pt", toolCallID: "t-type-pt", kind: .text, sourceObservation: obs,
-            validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
             payload: CommandPayload(points: [CGPoint(x: 0.5, y: 0.5)], text: "hi"),
             targetPointCG: CGPoint(x: 500, y: 400), approvedByReview: nil
         )
@@ -962,7 +955,7 @@ final class ComputahDriverTests: XCTestCase {
         // User presses Stop BEFORE Terra's click completes
         ctrl.triggerPhysicalTakeover(reason: .stopButton)
         let sentAtStop = mockWS.sentJSONObjects().count
-        let actsAtStop = ctrl.fixtureDriver.totalActionsDispatched
+        let actsAtStop = ctrl.fixtureDriver.executedToolCallIDs.count
 
         XCTAssertEqual(ctrl.haltState, .stopped)
         XCTAssertEqual(ctrl.voiceState, .off)
@@ -979,7 +972,7 @@ final class ComputahDriverTests: XCTestCase {
         adapter.handleServerEventJSON("{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\"}}")
         try? await Task.sleep(nanoseconds: 60_000_000)
 
-        XCTAssertEqual(ctrl.fixtureDriver.totalActionsDispatched, actsAtStop, "No driver act may run after Stop")
+        XCTAssertEqual(ctrl.fixtureDriver.executedToolCallIDs.count, actsAtStop, "No driver act may run after Stop")
         XCTAssertEqual(mockWS.sentJSONObjects().count, sentAtStop, "No WebSocket send may leave after Stop")
 
         // Next user prompt resumes cleanly
@@ -997,8 +990,8 @@ final class ComputahDriverTests: XCTestCase {
         {"type":"response.function_call_arguments.done","item_id":"it_save","arguments":"{\\"x\\":0.58,\\"y\\":0.13,\\"target\\":\\"Save Draft\\",\\"source_frame_id\\":\(obs2.frameID)}"}
         """)
         adapter.handleServerEventJSON("{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\"}}")
-        _ = await waitUntil(3) { ctrl.fixtureDriver.clickedButtons == ["point"] && answered(mockWS, "call_save") }
-        XCTAssertEqual(ctrl.fixtureDriver.clickedButtons, ["point"])
+        _ = await waitUntil(3) { answered(mockWS, "call_save") }
+        XCTAssertEqual(ctrl.fixtureDriver.executedToolCallIDs, ["call_save"])
         // Terra answers the click's result with an empty reply: the task is done.
         adapter.playReply("resp_2_done", [])
 
@@ -1015,7 +1008,7 @@ final class ComputahDriverTests: XCTestCase {
 
         ctrl.triggerPhysicalTakeover(reason: .physicalPointerMoved)
         let sentAtTakeover = mockWS.sentJSONObjects().count
-        let actsAtTakeover = ctrl.fixtureDriver.totalActionsDispatched
+        let actsAtTakeover = ctrl.fixtureDriver.executedToolCallIDs.count
 
         XCTAssertEqual(ctrl.haltState, .pausedByTakeover)
         XCTAssertEqual(ctrl.voiceState, .listening, "Physical takeover must leave mic/voice state unchanged")
@@ -1029,7 +1022,7 @@ final class ComputahDriverTests: XCTestCase {
         adapter.handleServerEventJSON("{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_3\"}}")
         try? await Task.sleep(nanoseconds: 60_000_000)
 
-        XCTAssertEqual(ctrl.fixtureDriver.totalActionsDispatched, actsAtTakeover, "No driver act may run after pointer takeover")
+        XCTAssertEqual(ctrl.fixtureDriver.executedToolCallIDs.count, actsAtTakeover, "No driver act may run after pointer takeover")
         XCTAssertEqual(mockWS.sentJSONObjects().count, sentAtTakeover, "No staleEpoch rejection or tool output may send after pointer takeover")
 
         // Next user prompt resumes cleanly again
@@ -1042,20 +1035,20 @@ final class ComputahDriverTests: XCTestCase {
 
     func testMultiMonitorDeskMapCollapsesMirrorsShowsNamesRotationScaleAndRelativePositions() {
         let laptop = ComputahDisplayDescriptor(
-            info: ComputahDisplayInfo(displayID: 1, bounds: ComputahRect(x: 0, y: 0, width: 1728, height: 1117), visibleBounds: ComputahRect(x: 0, y: 25, width: 1728, height: 1092), scale: 2.0, isMain: true),
-            name: "Laptop", rotationDegrees: 0, isBuiltIn: true
+            info: ComputahDisplayInfo(displayID: 1, bounds: ComputahRect(x: 0, y: 0, width: 1728, height: 1117), scale: 2.0, isMain: true),
+            name: "Laptop", rotationDegrees: 0
         )
         let leftPortrait = ComputahDisplayDescriptor(
-            info: ComputahDisplayInfo(displayID: 2, bounds: ComputahRect(x: -1440, y: -200, width: 1440, height: 2560), visibleBounds: ComputahRect(x: -1440, y: -175, width: 1440, height: 2535), scale: 2.0, isMain: false),
-            name: "Dell U2723QE", rotationDegrees: 90, isBuiltIn: false
+            info: ComputahDisplayInfo(displayID: 2, bounds: ComputahRect(x: -1440, y: -200, width: 1440, height: 2560), scale: 2.0, isMain: false),
+            name: "Dell U2723QE", rotationDegrees: 90
         )
         let aboveExternal = ComputahDisplayDescriptor(
-            info: ComputahDisplayInfo(displayID: 3, bounds: ComputahRect(x: 0, y: -1080, width: 1920, height: 1080), visibleBounds: ComputahRect(x: 0, y: -1055, width: 1920, height: 1055), scale: 1.0, isMain: false),
-            name: "Studio Display", rotationDegrees: 0, isBuiltIn: false
+            info: ComputahDisplayInfo(displayID: 3, bounds: ComputahRect(x: 0, y: -1080, width: 1920, height: 1080), scale: 1.0, isMain: false),
+            name: "Studio Display", rotationDegrees: 0
         )
         let mirroredClone = ComputahDisplayDescriptor(
             info: ComputahDisplayInfo(displayID: 4, bounds: ComputahRect(x: 0, y: 0, width: 1728, height: 1117), scale: 2.0, isMain: false),
-            name: "Mirrored Projector", rotationDegrees: 0, isBuiltIn: false, mirrorsDisplayID: 1
+            name: "Mirrored Projector", rotationDegrees: 0, mirrorsDisplayID: 1
         )
 
         let apps = [
@@ -1153,8 +1146,7 @@ final class ComputahDriverTests: XCTestCase {
         // 1. Timeout cancels and tells Terra.
         await startTask(ctrl, "Confirm before sending", on: mockWS)
         adapter.playReply("r1", [("c_timeout", "confirm", ["label": "Send email", "x": 0.5, "y": 0.5])])
-        _ = await waitUntil(3) { ctrl.lastConfirmOutcome == .timeout && latestToolOutput(forCallID: "c_timeout") != nil }
-        XCTAssertEqual(ctrl.lastConfirmOutcome, .timeout)
+        _ = await waitUntil(3) { latestToolOutput(forCallID: "c_timeout") != nil }
         let outTimeout = try XCTUnwrap(latestToolOutput(forCallID: "c_timeout"))
         XCTAssertTrue(outTimeout.contains("\"outcome\":\"timeout\"") && outTimeout.contains("\"approved\":false"), outTimeout)
 
@@ -1165,8 +1157,7 @@ final class ComputahDriverTests: XCTestCase {
         let targetCG = try XCTUnwrap(ctrl.activeConfirm?.anchorCG)
         XCTAssertFalse(ctrl.handleConfirmClick(atCGPoint: CGPoint(x: targetCG.x + 300, y: targetCG.y + 300)))
         XCTAssertTrue(ctrl.handleConfirmClick(atCGPoint: CGPoint(x: targetCG.x + 20, y: targetCG.y - 15)))
-        _ = await waitUntil(3) { ctrl.lastConfirmOutcome == .approved && latestToolOutput(forCallID: "c_click_ok") != nil }
-        XCTAssertEqual(ctrl.lastConfirmOutcome, .approved)
+        _ = await waitUntil(3) { latestToolOutput(forCallID: "c_click_ok") != nil }
         XCTAssertTrue(try XCTUnwrap(latestToolOutput(forCallID: "c_click_ok")).contains("\"approved\":true"))
 
         // 3. A spoken "yes" approves.
@@ -1175,8 +1166,7 @@ final class ComputahDriverTests: XCTestCase {
         XCTAssertTrue(ctrl.hasWaitingConfirm)
         ctrl.handleFinalTranscript(TranscriptUtterance(itemID: "utt-yes", text: "yes", words: [], isFinal: true,
                                                        speechOnsetNS: LiveClock.monotonicNanoseconds(), completedNS: LiveClock.monotonicNanoseconds()))
-        _ = await waitUntil(3) { ctrl.lastConfirmOutcome == .approved && latestToolOutput(forCallID: "c_voice_ok") != nil }
-        XCTAssertEqual(ctrl.lastConfirmOutcome, .approved)
+        _ = await waitUntil(3) { latestToolOutput(forCallID: "c_voice_ok") != nil }
         XCTAssertTrue(try XCTUnwrap(latestToolOutput(forCallID: "c_voice_ok")).contains("\"approved\":true"))
 
         // 4. cancel_confirm withdraws a waiting confirm.
@@ -1184,8 +1174,7 @@ final class ComputahDriverTests: XCTestCase {
         _ = await waitUntil(3) { ctrl.hasWaitingConfirm }
         XCTAssertTrue(ctrl.hasWaitingConfirm)
         adapter.playReply("r5", [("c_do_cancel", "cancel_confirm", [:])])
-        _ = await waitUntil(3) { ctrl.lastConfirmOutcome == .cancelled && latestToolOutput(forCallID: "c_tool_cancel") != nil }
-        XCTAssertEqual(ctrl.lastConfirmOutcome, .cancelled)
+        _ = await waitUntil(3) { latestToolOutput(forCallID: "c_tool_cancel") != nil }
         XCTAssertTrue(try XCTUnwrap(latestToolOutput(forCallID: "c_tool_cancel")).contains("\"outcome\":\"cancelled\""))
 
         // 5. Esc cancels and pauses.

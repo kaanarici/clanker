@@ -149,7 +149,7 @@ extension LiveCompanionController {
         haltState = .active
         isSessionRunning = true
         taskLabel = PillSummarizer.localTaskLabel(for: text)
-        let rev = coordinator.steer(instruction: text).steeringRevision
+        let rev = coordinator.steer()
         let epoch = coordinator.stateEpoch
         let live = isLive
         trackTask { [weak self] in
@@ -159,7 +159,7 @@ extension LiveCompanionController {
                 guard let shot = try? await self.observeScreen() else { return self.handleCaptureFailure() }
                 screen = (shot.observation, shot.frame)
             } else {
-                screen = (self.publishFreshFixtureObservation(), self.capturePipeline.mailbox.peekLatest())
+                screen = (self.publishFreshFixtureObservation(), self.capturePipeline.latestFrame)
             }
             guard self.isCurrent(epoch), self.coordinator.steeringRevision == rev,
                   self.isSessionRunning, self.budget?.allowsMore != false else { return }

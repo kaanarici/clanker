@@ -720,9 +720,8 @@ public final class OverlayStageEngine: @unchecked Sendable {
                 if reduceMotion {
                     strokes[i].revealedCount = strokes[i].samples.count
                 } else {
-                    // ~140 samples/sec (~560 pt/sec) scaled by rasterSpeedMultiplier
-                    let rate = 145.0 * Double(max(0.3, strokes[i].style.speedMultiplier))
-                    strokes[i].revealCarry += rate * dt
+                    // About 145 samples, 580 points, a second.
+                    strokes[i].revealCarry += 145.0 * dt
                     let advance = Int(strokes[i].revealCarry)
                     strokes[i].revealCarry -= Double(advance)
                     strokes[i].revealedCount = min(strokes[i].samples.count, strokes[i].revealedCount + advance)

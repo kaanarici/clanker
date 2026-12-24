@@ -38,7 +38,7 @@ import Foundation
     let sendAt = ms()
     let obs = ctrl.publishFreshFixtureObservation(signature: "probe-task", jpegData: jpeg)
     await adapter.submitInstruction(
-        instruction, observation: obs, frame: ctrl.capturePipeline.mailbox.peekLatest(), deicticCrop: nil,
+        instruction, observation: obs, frame: ctrl.capturePipeline.latestFrame, deicticCrop: nil,
         steeringRevision: ctrl.coordinator.steeringRevision, displayGeneration: ctrl.coordinator.displayGeneration,
         connectionNamespace: ctrl.coordinator.connectionNamespace)
     while !done && ms() < sendAt + 60_000 { try? await Task.sleep(nanoseconds: 5_000_000) }

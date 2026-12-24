@@ -111,12 +111,10 @@ extension LiveCompanionController {
             case .cancelled?: outcome = .cancelled
             case .elapsed?, nil: outcome = .timeout
             }
-            lastConfirmOutcome = outcome
             return outcome
         }
         _ = overlayEngine.resolveConfirm(id: id, approved: false)
         redrawOverlay()
-        lastConfirmOutcome = .cancelled
         return .cancelled
     }
 

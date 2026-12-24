@@ -89,7 +89,7 @@ enum LocalModelCheck {
         fixture.targetWindowBoundsCG = CGRect(origin: .zero, size: size)
         let instruction = "Click the center of the blue rectangle once. Use only the click tool."
         let coordinator = fixture.coordinator
-        let revision = coordinator.steer(instruction: instruction).steeringRevision
+        let revision = coordinator.steer()
         let observation = fixture.publishFreshFixtureObservation(jpegData: jpeg)
         let start = ContinuousClock.now
         let (events, output) = AsyncStream<String>.makeStream()
@@ -113,7 +113,7 @@ enum LocalModelCheck {
             try await Task.sleep(for: .seconds(25))
             output.finish()
         }
-        await adapter.submitInstruction(instruction, observation: observation, frame: fixture.capturePipeline.mailbox.peekLatest(),
+        await adapter.submitInstruction(instruction, observation: observation, frame: fixture.capturePipeline.latestFrame,
                                         deicticCrop: nil, steeringRevision: revision, displayGeneration: coordinator.displayGeneration,
                                         connectionNamespace: coordinator.connectionNamespace)
         var iterator = events.makeAsyncIterator()

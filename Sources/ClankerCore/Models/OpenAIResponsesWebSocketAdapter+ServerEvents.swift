@@ -169,11 +169,6 @@ extension OpenAIResponsesWebSocketAdapter {
                 batches.removeAll { $0.responseID == respID }
             }
 
-        case "response.steer.accepted":
-            if let steerID = (obj["steer"] as? [String: Any])?["id"] as? String {
-                lock.withLock { acceptedSteerIDs.append(steerID) }
-            }
-
         case "response.steer.pending":
             // The steered reply waits for its tool outputs; they go out as soon as all are in.
             if let prev = (obj["steer"] as? [String: Any])?["previous_response_id"] as? String {
@@ -181,15 +176,10 @@ extension OpenAIResponsesWebSocketAdapter {
             }
 
         case "response.steer.failed":
-            let err = obj["error"] as? [String: Any]
-            let info = SteerFailureInfo(
-                code: (err?["code"] as? String) ?? "steer_failed",
-                message: (err?["message"] as? String) ?? "Steering failed"
-            )
-            lock.withLock { lastSteerFailure = info }
-            LiveCompanionController.log("model steer failed: \(info.code)")
+            let code = ((obj["error"] as? [String: Any])?["code"] as? String) ?? "steer_failed"
+            LiveCompanionController.log("model steer failed: \(code)")
             // The server hands the words back and won't use them. Words it calls unusable would only fail again.
-            if info.code != "invalid_input", let words = (obj["steer"] as? [String: Any])?["input"] as? [[String: Any]], !words.isEmpty {
+            if code != "invalid_input", let words = (obj["steer"] as? [String: Any])?["input"] as? [[String: Any]], !words.isEmpty {
                 sayAgain(words)
             }
 
@@ -218,7 +208,6 @@ extension OpenAIResponsesWebSocketAdapter {
                     openPreloads.removeAll()
                     preloadedFrameID = nil
                     isWarmedUp = false
-                    connectionHealth = .reconnecting
                     return onConnectionReset
                 }
                 cb?(code)

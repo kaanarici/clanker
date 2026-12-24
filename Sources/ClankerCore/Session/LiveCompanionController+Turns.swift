@@ -274,7 +274,7 @@ extension LiveCompanionController {
         unsentText = nil
         if timeline.finalTranscriptNS == nil { timeline = TurnTimeline(); timeline.mode = "typed" }
         timeline.submitNS = LiveClock.monotonicNanoseconds()
-        let steerRev = coordinator.steer(instruction: raw).steeringRevision
+        let steerRev = coordinator.steer()
         if !(modelAdapter is LiveModelLifecycle) {
             // The offline rehearsal replays a scripted answer, so a new prompt replaces the old drawing.
             overlayEngine.cancelActiveInProgress(immediateRemove: false)
@@ -319,7 +319,7 @@ extension LiveCompanionController {
                 }
             } else {
                 obs = self.publishFreshFixtureObservation()
-                frame = self.capturePipeline.mailbox.peekLatest()
+                frame = self.capturePipeline.latestFrame
             }
             guard self.isCurrent(epoch), self.coordinator.steeringRevision == steerRev else { return }
             self.refreshUIState()
@@ -436,7 +436,7 @@ extension LiveCompanionController {
         cancelAllInFlightTasks()
         stopAllHelpers()
         modelAdapter.silenceImmediately()
-        _ = coordinator.physicalTakeover(reason: reason)
+        coordinator.physicalTakeover(reason: reason)
         isSessionRunning = false
         pendingReview = nil
         drawQueue.removeAll()

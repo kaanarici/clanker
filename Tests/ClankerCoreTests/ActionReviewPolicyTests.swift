@@ -12,7 +12,7 @@ final class ActionReviewPolicyTests: XCTestCase {
                                             targetBoundsCG: bounds, imagePixelSize: bounds.size)
         let obs = Observation(frameID: frame, epoch: 0, displayGeneration: 0, windowID: 42,
                               windowTitle: title, windowBoundsCG: bounds, transform: transform,
-                              snapshotID: "frame-\(frame)", regionRevision: 1, targetRegionHash: frame)
+                              snapshotID: "frame-\(frame)", contentID: frame)
         session.registerObservation(obs)
         return obs
     }
@@ -34,7 +34,7 @@ final class ActionReviewPolicyTests: XCTestCase {
         let instruction = "close Spotify"
         XCTAssertEqual(NamedAppQuit.match(instruction, running: { [app] })?.pid, app.pid)
         XCTAssertNil(NamedAppQuit.match(instruction, running: { [app, app] }))
-        _ = session.steer(instruction: instruction)
+        session.steer()
         XCTAssertTrue(session.allowsNamedAppQuit)
         XCTAssertNil(session.pendingReview)
         guard case .reviewRequired = try ingest(.key, ["keys": "cmd+q"], on: observe("Spotify")) else {

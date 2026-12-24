@@ -14,9 +14,8 @@ final class ApprovalLiveShapeTests: XCTestCase {
         let obs = Observation(frameID: 7, epoch: 0, displayGeneration: 0, windowID: 1, windowTitle: window, windowBoundsCG: bounds,
                               transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 982,
                                                              targetBoundsCG: bounds, imagePixelSize: bounds.size),
-                              snapshotID: snapshot, regionRevision: 7, targetRegionHash: 7)
-        return ActionReviewRequest(id: id, commandID: "c-\(id)", kind: .hotkey, title: title, summary: summary, targetDescription: "",
-                                   sourceObservation: obs, requestedAtMonotonicNS: 0)
+                              snapshotID: snapshot, contentID: 7)
+        return ActionReviewRequest(id: id, commandID: "c-\(id)", kind: .hotkey, title: title, summary: summary, sourceObservation: obs)
     }
 
     static var shapes: [(String, ActionReviewRequest)] {

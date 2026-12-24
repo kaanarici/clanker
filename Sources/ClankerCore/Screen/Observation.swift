@@ -2,12 +2,11 @@ import CoreGraphics
 import Foundation
 
 /// Immutable local observation bound to a specific capture frame, session epoch, display transform,
-/// Computah lease/snapshot, and target-region pixel hash.
+/// Computah lease/snapshot, and what the picture shows.
 public struct Observation: Equatable, Codable, Sendable {
     public let frameID: UInt64
     public let epoch: UInt64
     public let displayGeneration: UInt64
-    public let captureMonotonicNS: UInt64
     public let captureNTPMS: Int64
     public let windowID: UInt64
     public let windowTitle: String
@@ -16,10 +15,9 @@ public struct Observation: Equatable, Codable, Sendable {
     public let leaseID: String?
     public let leaseGeneration: UInt64?
     public let snapshotID: String
-    public let regionRevision: UInt64
-    /// Fast perceptual hash of the target crop (excluding cursor and companion overlay)
-    /// to catch in-place content changes that window-bounds pinning alone misses.
-    public let targetRegionHash: UInt64
+    /// Two observations with the same number show the same thing. It catches a change in place,
+    /// which window-bounds pinning alone misses.
+    public let contentID: UInt64
     public let elementToken: String?
     /// Accessibility elements returned by `computah` for this snapshot.
     public let computahElements: [ComputahElementSummary]
@@ -35,7 +33,6 @@ public struct Observation: Equatable, Codable, Sendable {
         frameID: UInt64,
         epoch: UInt64,
         displayGeneration: UInt64,
-        captureMonotonicNS: UInt64 = LiveClock.monotonicNanoseconds(),
         captureNTPMS: Int64 = LiveClock.ntpMilliseconds(),
         windowID: UInt64,
         windowTitle: String = "",
@@ -44,8 +41,7 @@ public struct Observation: Equatable, Codable, Sendable {
         leaseID: String? = nil,
         leaseGeneration: UInt64? = nil,
         snapshotID: String,
-        regionRevision: UInt64,
-        targetRegionHash: UInt64,
+        contentID: UInt64,
         elementToken: String? = nil,
         computahElements: [ComputahElementSummary] = [],
         computahScaleX: Double = 1.0,
@@ -57,7 +53,6 @@ public struct Observation: Equatable, Codable, Sendable {
         self.frameID = frameID
         self.epoch = epoch
         self.displayGeneration = displayGeneration
-        self.captureMonotonicNS = captureMonotonicNS
         self.captureNTPMS = captureNTPMS
         self.windowID = windowID
         self.windowTitle = windowTitle
@@ -66,8 +61,7 @@ public struct Observation: Equatable, Codable, Sendable {
         self.leaseID = leaseID
         self.leaseGeneration = leaseGeneration
         self.snapshotID = snapshotID
-        self.regionRevision = regionRevision
-        self.targetRegionHash = targetRegionHash
+        self.contentID = contentID
         self.elementToken = elementToken
         self.computahElements = computahElements
         self.computahScaleX = computahScaleX
@@ -123,8 +117,7 @@ public struct Observation: Equatable, Codable, Sendable {
         guard epoch == live.epoch,
               displayGeneration == live.displayGeneration,
               windowID == live.windowID,
-              regionRevision == live.regionRevision,
-              targetRegionHash == live.targetRegionHash
+              contentID == live.contentID
         else { return false }
 
         if let expectedLease = leaseID, expectedLease != live.leaseID {

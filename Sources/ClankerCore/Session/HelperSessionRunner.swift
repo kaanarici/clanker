@@ -145,7 +145,7 @@ internal final class HelperSessionRunner {
         let rev = controller.coordinator.steeringRevision
         let dispGen = controller.coordinator.displayGeneration
         let ns = controller.coordinator.connectionNamespace
-        controller.updateHelperState(id: id, phase: .thinking, note: direction)
+        controller.updateHelperState(id: id, phase: .thinking)
         submit { runner in
             if let wsAdapter = adapter as? OpenAIResponsesWebSocketAdapter {
                 guard (try? await wsAdapter.ensureConnected()) != nil else { return }
@@ -316,7 +316,6 @@ internal final class HelperSessionRunner {
                 toolCallID: callID,
                 kind: update.kind,
                 sourceObservation: freshObs,
-                validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
                 payload: update.payload,
                 targetPointCG: mappedCG.first,
                 approvedByReview: nil
@@ -353,7 +352,7 @@ internal final class HelperSessionRunner {
     private func widgetCommand(_ update: CommandUpdate, obs: Observation, inkKind: InkPrimitiveKind?,
                                inkStyle: InkStyle, labelText: String?) -> ActivePreviewCommand {
         ActivePreviewCommand(update, commandID: "\(id)-\(update.commandID)", kind: .showWidget, source: obs,
-                             startedMonotonicNS: update.arrivedMonotonicNS, inkKind: inkKind, inkStyle: inkStyle, labelText: labelText)
+                             inkKind: inkKind, inkStyle: inkStyle, labelText: labelText)
     }
 
     private func acknowledge(_ adapter: LiveModelLifecycle, callID: String, json: String, withScreen: Bool = false) async {

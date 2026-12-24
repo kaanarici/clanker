@@ -2,25 +2,22 @@ import AppKit
 import CoreGraphics
 import Foundation
 
-/// A display as the model sees it in the desk map: a readable name, rotation, built-in and mirroring.
+/// A display as the model sees it in the desk map: a readable name, rotation and mirroring.
 public struct ComputahDisplayDescriptor: Equatable, Sendable {
     public let info: ComputahDisplayInfo
     public let name: String
     public let rotationDegrees: Int
-    public let isBuiltIn: Bool
     public let mirrorsDisplayID: UInt32?
 
     public init(
         info: ComputahDisplayInfo,
         name: String,
         rotationDegrees: Int = 0,
-        isBuiltIn: Bool = false,
         mirrorsDisplayID: UInt32? = nil
     ) {
         self.info = info
         self.name = name
         self.rotationDegrees = ((rotationDegrees % 360) + 360) % 360
-        self.isBuiltIn = isBuiltIn
         self.mirrorsDisplayID = mirrorsDisplayID
     }
 }
@@ -44,7 +41,7 @@ public enum ComputahDesktopContext {
             let rot = Int(CGDisplayRotation(d.displayID).rounded())
             let mirror = CGDisplayMirrorsDisplay(d.displayID)
             let mirrorID: UInt32? = (mirror != kCGNullDirectDisplay && mirror != d.displayID) ? mirror : nil
-            return ComputahDisplayDescriptor(info: d, name: name, rotationDegrees: rot, isBuiltIn: builtIn, mirrorsDisplayID: mirrorID)
+            return ComputahDisplayDescriptor(info: d, name: name, rotationDegrees: rot, mirrorsDisplayID: mirrorID)
         })
     }
 

@@ -5,21 +5,6 @@ import Foundation
 import ImageIO
 
 public enum FrameChangeDetector {
-    public static func fingerprint(syntheticLabel: String, revision: UInt64) -> (lumaGrid: [UInt8], cropHash: UInt64) {
-        var hash: UInt64 = 14_695_981_039_346_656_037
-        for byte in syntheticLabel.utf8 {
-            hash ^= UInt64(byte)
-            hash = hash &* 1_099_511_628_211
-        }
-        hash ^= revision
-        hash = hash &* 1_099_511_628_211
-        var grid = [UInt8](repeating: 0, count: 256)
-        for i in 0..<256 {
-            grid[i] = UInt8((hash &>> UInt64(i % 48)) & 0xFF)
-        }
-        return (grid, hash)
-    }
-
     public static func encodeJPEG(
         cgImage: CGImage,
         normalizedCrop: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1),

@@ -235,10 +235,3 @@ public enum ModelSpeedTier: String, Codable, Sendable, CaseIterable, Identifiabl
         }
     }
 }
-
-public enum ConnectionHealth: String, Codable, Sendable {
-    case normal
-    case slow
-    case reconnecting
-    case offlineRehearsal
-}

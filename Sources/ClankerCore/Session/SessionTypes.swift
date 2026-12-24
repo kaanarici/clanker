@@ -21,12 +21,7 @@ public enum InterruptionReason: String, Codable, Sendable {
     case escapeKey = "escape"
     case stopButton = "stop_composer"
     case stopShortcut = "stop_shortcut"
-    case userSteering = "steering"
-    case displayChanged = "display_changed"
-    case screenLocked = "screen_locked"
-    case secureInputActive = "secure_input"
     case permissionRevoked = "permission_revoked"
-    case disconnected = "disconnected"
 }
 
 public enum SessionRejectionReason: String, Codable, Sendable, Error {
@@ -59,13 +54,8 @@ public enum CommandIngestionOutcome: Equatable, Sendable {
 
 public struct ActivePreviewCommand: Equatable, Sendable {
     public let commandID: String
-    public let connectionNamespace: UInt64
-    public let sequenceID: UInt64
     public let kind: CommandKind
     public let sourceObservation: Observation
-    public let steeringRevision: UInt64
-    public let displayGeneration: UInt64
-    public let startedMonotonicNS: UInt64
     public var points: [CGPoint]
     public var inkKind: InkPrimitiveKind?
     public var inkStyle: InkStyle
@@ -76,14 +66,11 @@ public struct ActivePreviewCommand: Equatable, Sendable {
 extension ActivePreviewCommand {
     /// A streamed update as a command grounded on `source`; its points come from `payload`.
     init(_ update: CommandUpdate, commandID: String? = nil, kind: CommandKind? = nil, source: Observation,
-         startedMonotonicNS: UInt64, payload: CommandPayload? = nil, inkKind: InkPrimitiveKind?, inkStyle: InkStyle, labelText: String?) {
+         payload: CommandPayload? = nil, inkKind: InkPrimitiveKind?, inkStyle: InkStyle, labelText: String?) {
         let payload = payload ?? update.payload
         self.init(
-            commandID: commandID ?? update.commandID, connectionNamespace: update.connectionNamespace,
-            sequenceID: update.sequenceID, kind: kind ?? update.kind, sourceObservation: source,
-            steeringRevision: update.steeringRevision, displayGeneration: update.displayGeneration,
-            startedMonotonicNS: startedMonotonicNS, points: payload.points, inkKind: inkKind, inkStyle: inkStyle,
-            labelText: labelText, payload: payload)
+            commandID: commandID ?? update.commandID, kind: kind ?? update.kind, sourceObservation: source,
+            points: payload.points, inkKind: inkKind, inkStyle: inkStyle, labelText: labelText, payload: payload)
     }
 }
 
@@ -92,7 +79,6 @@ public struct ValidatedActionProposal: Equatable, Sendable {
     public let toolCallID: String
     public let kind: CommandKind
     public let sourceObservation: Observation
-    public let validatedAtMonotonicNS: UInt64
     public let payload: CommandPayload
     public let targetPointCG: CGPoint?
     public let approvedByReview: ReviewDecision?
@@ -105,7 +91,6 @@ public struct ValidatedActionProposal: Equatable, Sendable {
         toolCallID: String,
         kind: CommandKind,
         sourceObservation: Observation,
-        validatedAtMonotonicNS: UInt64,
         payload: CommandPayload,
         targetPointCG: CGPoint?,
         approvedByReview: ReviewDecision?,
@@ -115,7 +100,6 @@ public struct ValidatedActionProposal: Equatable, Sendable {
         self.toolCallID = toolCallID
         self.kind = kind
         self.sourceObservation = sourceObservation
-        self.validatedAtMonotonicNS = validatedAtMonotonicNS
         self.payload = payload
         self.targetPointCG = targetPointCG
         self.approvedByReview = approvedByReview
@@ -127,11 +111,10 @@ public struct ValidatedActionProposal: Equatable, Sendable {
 
     /// This action grounded on another observation (a window's own snapshot) with a mapped payload.
     func regrounded(on observation: Observation, payload: CommandPayload, targetPointCG: CGPoint?,
-                    stayInBackground: Bool = false, validatedAtMonotonicNS: UInt64? = nil) -> ValidatedActionProposal {
+                    stayInBackground: Bool = false) -> ValidatedActionProposal {
         ValidatedActionProposal(
             commandID: commandID, toolCallID: toolCallID, kind: kind, sourceObservation: observation,
-            validatedAtMonotonicNS: validatedAtMonotonicNS ?? self.validatedAtMonotonicNS, payload: payload,
-            targetPointCG: targetPointCG, approvedByReview: approvedByReview, stayInBackground: stayInBackground)
+            payload: payload, targetPointCG: targetPointCG, approvedByReview: approvedByReview, stayInBackground: stayInBackground)
     }
 }
 
@@ -141,9 +124,7 @@ public struct ActionReviewRequest: Equatable, Identifiable, Codable, Sendable {
     public let kind: CommandKind
     public let title: String
     public let summary: String
-    public let targetDescription: String
     public let sourceObservation: Observation
-    public let requestedAtMonotonicNS: UInt64
 
     public init(
         id: String = UUID().uuidString,
@@ -151,18 +132,14 @@ public struct ActionReviewRequest: Equatable, Identifiable, Codable, Sendable {
         kind: CommandKind,
         title: String,
         summary: String,
-        targetDescription: String,
-        sourceObservation: Observation,
-        requestedAtMonotonicNS: UInt64 = LiveClock.monotonicNanoseconds()
+        sourceObservation: Observation
     ) {
         self.id = id
         self.commandID = commandID
         self.kind = kind
         self.title = title
         self.summary = summary
-        self.targetDescription = targetDescription
         self.sourceObservation = sourceObservation
-        self.requestedAtMonotonicNS = requestedAtMonotonicNS
     }
 }
 
@@ -176,35 +153,6 @@ public enum ConfirmToolOutcome: String, Codable, Equatable, Sendable {
     case approved
     case cancelled
     case timeout
-}
-
-public struct LiveTypingTracker: Equatable, Codable, Sendable {
-    public let commandID: String
-    public let plannedText: String
-    public private(set) var sentBytes: Int = 0
-    public private(set) var sentCharacters: Int = 0
-    public private(set) var interrupted: Bool = false
-    public private(set) var interruptionReason: InterruptionReason?
-
-    public init(commandID: String, plannedText: String) {
-        self.commandID = commandID
-        self.plannedText = plannedText
-    }
-
-    public mutating func recordChunkSent(_ chunk: String) {
-        guard !interrupted else { return }
-        sentBytes += chunk.utf8.count
-        sentCharacters += chunk.count
-    }
-
-    public mutating func interrupt(reason: InterruptionReason) {
-        interrupted = true
-        interruptionReason = reason
-    }
-
-    public var isComplete: Bool {
-        !interrupted && sentBytes >= plannedText.utf8.count
-    }
 }
 
 /// Prevents macOS automatic double-space-to-period substitution when typing across word boundaries.

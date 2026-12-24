@@ -106,9 +106,6 @@ final class CaptureAndWindowCacheTests: XCTestCase {
         XCTAssertEqual(second, first)
         XCTAssertEqual(third, first)
         XCTAssertEqual(windowsRPCs.get(), 1)
-        let stats = client.windowListCacheStats
-        XCTAssertEqual(stats.hits, 2)
-        XCTAssertEqual(stats.misses, 1)
     }
 
     func testWindowListCacheNeverServesClosedWindow() async throws {
@@ -232,7 +229,7 @@ final class CaptureAndWindowCacheTests: XCTestCase {
         let obs = Observation(frameID: 1, epoch: 0, displayGeneration: 0, windowID: 101, windowBoundsCG: bounds,
                               transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 600,
                                                              targetBoundsCG: bounds, imagePixelSize: bounds.size),
-                              leaseID: "lease-1", leaseGeneration: 1, snapshotID: "s", regionRevision: 1, targetRegionHash: 1)
+                              leaseID: "lease-1", leaseGeneration: 1, snapshotID: "s", contentID: 1)
         act.registerObservation(obs)
         guard case .actionReady(let click) = act.ingest(CommandUpdate(sequenceID: 1, commandID: "c", op: .ready, kind: .click, sourceFrameID: 1,
                                                                       payload: CommandPayload(points: [CGPoint(x: 0.5, y: 0.5)])))

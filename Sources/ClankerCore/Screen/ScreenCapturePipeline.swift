@@ -3,7 +3,6 @@ import Foundation
 import ScreenCaptureKit
 
 public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
-    public let mailbox = LatestFrameMailbox()
     // Immutable so no pending capture or cached stream can cross a change of scope.
     let sharedApplicationID: String?
     let excludedApplicationIDs: [String]
@@ -32,6 +31,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
 
     private var isLocked = false
     private var nextFrameID: UInt64 = 1
+    private var newestFrame: CapturedFrame?
     private var excludedWindowNumbers: Set<CGWindowID> = []
     private var lockChanged: (@Sendable (Bool) -> Void)?
     private var warmStream: WarmDisplayStream?
@@ -54,6 +54,12 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         streamIdleTask?.cancel()
         streamRelaxTask?.cancel()
         warmStream?.stopDetached()
+    }
+
+    /// The newest picture; each one replaces the last.
+    public var latestFrame: CapturedFrame? {
+        get { stateLock.withLock { newestFrame } }
+        set { stateLock.withLock { newestFrame = newValue } }
     }
 
     /// Told whenever the screen is locked or unlocked.
@@ -385,36 +391,14 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         setLocked(false)
     }
 
-    /// Injects a controlled deterministic fixture frame (zero Screen Recording TCC needed).
-    @discardableResult
-    public func publishFixtureFrame(
-        windowID: UInt64,
-        windowBoundsCG: CGRect,
-        contentSignature: String,
-        regionRevision: UInt64,
-        displayScale: CGFloat = 2.0,
-        jpegData: Data? = nil
-    ) -> CapturedFrame {
-        let (grid, hash) = FrameChangeDetector.fingerprint(syntheticLabel: contentSignature, revision: regionRevision)
-        let fid = stateLock.withLock { () -> UInt64 in
-            let id = nextFrameID
+    /// A practice picture, numbered like a captured one (no Screen Recording permission needed).
+    func publishFixtureFrame(width: Int, height: Int, jpegData: Data?) -> CapturedFrame {
+        stateLock.withLock {
+            let frame = CapturedFrame(frameID: nextFrameID, width: width, height: height, jpegData: jpegData)
             nextFrameID += 1
-            return id
+            newestFrame = frame
+            return frame
         }
-        let frame = CapturedFrame(
-            frameID: fid,
-            width: Int(windowBoundsCG.width * displayScale),
-            height: Int(windowBoundsCG.height * displayScale),
-            windowID: windowID,
-            windowBoundsCG: windowBoundsCG,
-            displayID: CGMainDisplayID(),
-            displayScale: displayScale,
-            lumaGrid16x16: grid,
-            targetCropHash: hash,
-            jpegData: jpegData
-        )
-        mailbox.publish(frame)
-        return frame
     }
 
     private func registerScreenLockObservers() {

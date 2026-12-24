@@ -14,7 +14,7 @@ final class OverlayKeyPolicyTests: XCTestCase {
         defer { SystemOverlayKeyboard.testOverride = nil }
         func deliver(_ run: String) async -> ComputahActionReceipt {
             let action = ValidatedActionProposal(commandID: "overlay", toolCallID: "keys", kind: .hotkey,
-                sourceObservation: observation, validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
+                sourceObservation: observation,
                 payload: CommandPayload(hotkeyChord: run), targetPointCG: nil, approvedByReview: nil)
             return await SystemOverlayKeyboard.deliver(proposal: action, expectedPID: 41,
                                                        startNS: LiveClock.monotonicNanoseconds(), focusedPIDProvider: { 41 })

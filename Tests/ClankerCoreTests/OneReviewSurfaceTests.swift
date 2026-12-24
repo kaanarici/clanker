@@ -22,7 +22,7 @@ final class OneReviewSurfaceTests: XCTestCase {
         defer { ConfirmPill.composerShowsCard = saved }
         let c = LiveCompanionController(deltaIntervalMS: 0)
         let review = ActionReviewRequest(commandID: "quit-1", kind: .hotkey, title: Self.title, summary: Self.summary,
-                                         targetDescription: "", sourceObservation: c.publishFreshFixtureObservation())
+                                         sourceObservation: c.publishFreshFixtureObservation())
         c.isSessionRunning = true
         c.pendingReview = review
         c.activeConfirm = (id: review.commandID, anchorCG: .zero, label: Self.summary)
@@ -76,7 +76,7 @@ final class OneReviewSurfaceTests: XCTestCase {
         _ = NSApplication.shared
         let c = LiveCompanionController(deltaIntervalMS: 0)
         let review = ActionReviewRequest(commandID: "quit-1", kind: .hotkey, title: Self.title, summary: Self.summary,
-                                         targetDescription: "", sourceObservation: c.publishFreshFixtureObservation())
+                                         sourceObservation: c.publishFreshFixtureObservation())
         let card = ActionReviewCardView(review: review, onApprove: {}, onCancel: {})
         XCTAssertEqual(card.headline, Self.title)
         XCTAssertEqual(card.detail, Self.summary)

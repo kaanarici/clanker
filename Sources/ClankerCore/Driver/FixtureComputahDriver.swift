@@ -5,9 +5,7 @@ import Foundation
 public final class FixtureComputahDriver: ComputahDriverBridge, @unchecked Sendable {
     private let lock = NSLock()
     public private(set) var documentText: String = "Quarterly review notes:\n- Export final deck"
-    public private(set) var clickedButtons: [String] = []
     public private(set) var executedToolCallIDs: Set<String> = []
-    public private(set) var totalActionsDispatched: Int = 0
 
     public var perCharDelayMS: UInt64 = 12
     public var simulateDisconnectAfterNextDispatch: Bool = false
@@ -20,12 +18,12 @@ public final class FixtureComputahDriver: ComputahDriverBridge, @unchecked Senda
     public func health() async -> ComputahHealthSummary {
         ComputahHealthSummary(
             ok: true, protocolVersion: 1, backend: "fixture-computah-driver",
-            detail: "In-process controlled fixture enforcing lease, snapshot, crop-hash, and idempotency checks"
+            detail: "In-process controlled fixture enforcing lease, snapshot, content, and idempotency checks"
         )
     }
 
     public func resetDocument(_ text: String) {
-        lock.withLock { documentText = text; clickedButtons.removeAll() }
+        lock.withLock { documentText = text }
         onDocumentChanged?(text)
     }
 
@@ -46,12 +44,7 @@ public final class FixtureComputahDriver: ComputahDriverBridge, @unchecked Senda
             )
         }
 
-        let isDuplicate = lock.withLock { () -> Bool in
-            if executedToolCallIDs.contains(proposal.toolCallID) { return true }
-            executedToolCallIDs.insert(proposal.toolCallID)
-            totalActionsDispatched += 1
-            return false
-        }
+        let isDuplicate = lock.withLock { !executedToolCallIDs.insert(proposal.toolCallID).inserted }
         if isDuplicate {
             return ComputahActionReceipt(
                 ok: false, commandID: proposal.commandID, toolCallID: proposal.toolCallID, method: "act",
@@ -60,7 +53,7 @@ public final class FixtureComputahDriver: ComputahDriverBridge, @unchecked Senda
             )
         }
 
-        coordinator.markActionDispatched(proposal.commandID, kind: proposal.kind, plannedText: proposal.payload.text)
+        coordinator.markActionDispatched(proposal.commandID, kind: proposal.kind)
 
         let shouldDisconnect = lock.withLock { () -> Bool in
             guard simulateDisconnectAfterNextDispatch else { return false }
@@ -94,11 +87,11 @@ public final class FixtureComputahDriver: ComputahDriverBridge, @unchecked Senda
                         typedTextCommitted: committed
                     )
                 }
-                guard let safeChunk = coordinator.sanitizeAndRecordTypingChunk(commandID: proposal.commandID, rawChunk: String(ch)) else {
+                guard let safeChunk = coordinator.sanitizeTypingChunk(commandID: proposal.commandID, rawChunk: String(ch)) else {
                     return ComputahActionReceipt(
                         ok: false, commandID: proposal.commandID, toolCallID: proposal.toolCallID, method: "act",
                         elapsedMS: LiveClock.elapsedMilliseconds(since: startNS),
-                        refusalCode: "interrupted_while_typing", message: "Typing tracker marked interrupted.",
+                        refusalCode: "interrupted_while_typing", message: "Typing was interrupted.",
                         typedTextCommitted: committed
                     )
                 }
@@ -112,7 +105,7 @@ public final class FixtureComputahDriver: ComputahDriverBridge, @unchecked Senda
             }
 
             let elapsed = LiveClock.elapsedMilliseconds(since: startNS)
-            coordinator.markActionCompleted(proposal.commandID, kind: .text, executionMS: elapsed, sourceObservation: proposal.sourceObservation)
+            coordinator.markActionCompleted(proposal.commandID)
             return ComputahActionReceipt(
                 ok: true, commandID: proposal.commandID, toolCallID: proposal.toolCallID, method: "act",
                 elapsedMS: elapsed, message: "Typed \(committed.count) chars into fixture document.", typedTextCommitted: committed
@@ -120,10 +113,9 @@ public final class FixtureComputahDriver: ComputahDriverBridge, @unchecked Senda
 
         case .click, .doubleClick, .rightClick:
             let label = proposal.payload.targetLabel ?? proposal.payload.elementToken ?? "point"
-            lock.withLock { clickedButtons.append(label) }
             onButtonClicked?(label)
             let elapsed = LiveClock.elapsedMilliseconds(since: startNS)
-            coordinator.markActionCompleted(proposal.commandID, kind: proposal.kind, executionMS: elapsed, sourceObservation: proposal.sourceObservation)
+            coordinator.markActionCompleted(proposal.commandID)
             return ComputahActionReceipt(
                 ok: true, commandID: proposal.commandID, toolCallID: proposal.toolCallID, method: "act",
                 elapsedMS: elapsed, message: "Clicked \(label)"
@@ -131,7 +123,7 @@ public final class FixtureComputahDriver: ComputahDriverBridge, @unchecked Senda
 
         default:
             let elapsed = LiveClock.elapsedMilliseconds(since: startNS)
-            coordinator.markActionCompleted(proposal.commandID, kind: proposal.kind, executionMS: elapsed, sourceObservation: proposal.sourceObservation)
+            coordinator.markActionCompleted(proposal.commandID)
             return ComputahActionReceipt(
                 ok: true, commandID: proposal.commandID, toolCallID: proposal.toolCallID, method: "act",
                 elapsedMS: elapsed, message: "Executed \(proposal.kind.rawValue)"

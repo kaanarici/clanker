@@ -11,6 +11,7 @@ final class NavigationFeedbackTests: XCTestCase {
             c.instantCallID = "nav"
             let receipt = ComputahActionReceipt(ok: true, commandID: "nav", toolCallID: "nav", method: "act",
                                                 elapsedMS: 5, refusalCode: "suspected_noop", effectKind: "suspected_noop")
+            let receipts = c.receipts()
             await c.replyWithScreen(receipt, callID: "nav", epoch: c.coordinator.stateEpoch, kind: kind.rawValue)
             XCTAssertFalse(c.isSessionRunning)
             XCTAssertNil(c.instantCallID)
@@ -18,7 +19,7 @@ final class NavigationFeedbackTests: XCTestCase {
             XCTAssertNotNil(c.lastProblem)
             XCTAssertNotNil(c.issue)
             XCTAssertEqual(c.issue?.title, c.lastProblem)
-            XCTAssertEqual(c.lastReceipt, receipt)
+            XCTAssertEqual(receipts.get(), [receipt])
         }
     }
 

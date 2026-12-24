@@ -494,9 +494,7 @@ extension LiveCompanionController {
         if coordinator.latestObservation == nil { _ = try? await observeScreen() }
         guard let obs = coordinator.latestObservation, !obs.snapshotID.hasPrefix(Self.offSpacePrefix),
               let shot = try? await captureScreen(obs.transform.displayID) else { return nil }
-        return (obs, CapturedFrame(frameID: obs.frameID, width: shot.width, height: shot.height, windowID: obs.windowID,
-                                   windowBoundsCG: obs.windowBoundsCG, displayID: obs.transform.displayID,
-                                   displayScale: obs.transform.backingScaleFactor, lumaGrid16x16: [], targetCropHash: obs.frameID, jpegData: shot.jpegData))
+        return (obs, CapturedFrame(frameID: obs.frameID, width: shot.width, height: shot.height, jpegData: shot.jpegData))
     }
 
     /// Publishes a screenshot and registers it as the observation the following tool calls are grounded on.
@@ -510,12 +508,8 @@ extension LiveCompanionController {
         reviewScenes.append(ReviewScene(frameID: frameID, windows: windows, grid: lastScreenGrid,
                                         keyboard: keysFollowFocus ? focusedWindow(in: windows) : workWindow(in: windows)))
         latestFrameCGImage = CGImageSourceCreateWithData(jpeg as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
-        let frame = CapturedFrame(
-            frameID: frameID, width: Int(size.width), height: Int(size.height),
-            windowID: windowID, windowBoundsCG: boundsCG, displayID: displayID, displayScale: scale,
-            lumaGrid16x16: [], targetCropHash: frameID, jpegData: jpeg
-        )
-        capturePipeline.mailbox.publish(frame)
+        let frame = CapturedFrame(frameID: frameID, width: Int(size.width), height: Int(size.height), jpegData: jpeg)
+        capturePipeline.latestFrame = frame
         let obs = Observation(
             frameID: frameID, epoch: coordinator.stateEpoch, displayGeneration: coordinator.displayGeneration,
             windowID: windowID, windowTitle: title, windowBoundsCG: boundsCG,
@@ -525,7 +519,7 @@ extension LiveCompanionController {
                 imagePixelSize: size, backingScaleFactor: scale
             ),
             snapshotID: "\(snapshotPrefix)-\(frameID)",
-            regionRevision: frameID, targetRegionHash: frameID,
+            contentID: frameID,
             desktopContext: deskMap(windows: windows, shownDisplayID: deskMapDisplayID)
         )
         coordinator.registerObservation(obs)
@@ -597,7 +591,7 @@ extension LiveCompanionController {
                         targetBoundsCG: bounds, imagePixelSize: bounds.size
                     ),
                     leaseID: resp.leaseID, leaseGeneration: resp.generation, snapshotID: resp.snapshotID,
-                    regionRevision: 0, targetRegionHash: 0,
+                    contentID: 0,
                     computahElements: resp.elements, computahScaleX: resp.scaleX, computahScaleY: resp.scaleY,
                     computahImageWidth: resp.imageWidth, computahImageHeight: resp.imageHeight
                 ), resp.screenshot)

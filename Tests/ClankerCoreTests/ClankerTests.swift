@@ -10,8 +10,7 @@ final class ClankerTests: XCTestCase {
         epoch: UInt64 = 0,
         displayGeneration: UInt64 = 0,
         windowBounds: CGRect = CGRect(x: 100, y: 100, width: 960, height: 600),
-        regionRevision: UInt64 = 1,
-        targetHash: UInt64 = 0xCAFE_BABE,
+        contentID: UInt64 = 0xCAFE_BABE,
         elementToken: String? = "btn-export"
     ) -> Observation {
         let transform = CoordinateTransform(
@@ -33,8 +32,7 @@ final class ClankerTests: XCTestCase {
             leaseID: "lease-1",
             leaseGeneration: 1,
             snapshotID: "snap-\(frameID)",
-            regionRevision: regionRevision,
-            targetRegionHash: targetHash,
+            contentID: contentID,
             elementToken: elementToken
         )
     }
@@ -71,10 +69,10 @@ final class ClankerTests: XCTestCase {
         let revealedBeforeCancel = midSnap.strokes[0].revealedCount
 
         // User steers halfway through: "actually, the other one"
-        let steer = coord.steer(instruction: "Actually, the other one")
+        XCTAssertEqual(Array(coord.activePreviews.keys), ["circle-export"])
+        XCTAssertEqual(coord.steer(), 1)
         stage.cancelActiveInProgress(immediateRemove: false)
-        XCTAssertEqual(steer.steeringRevision, 1)
-        XCTAssertTrue(steer.cancelledIDs.contains("circle-export"))
+        XCTAssertTrue(coord.activePreviews.isEmpty)
 
         // Verify cancelled stroke NEVER reveals even one extra sample
         let afterCancelSnap = stage.tick(nowSec: 0.066)
@@ -178,8 +176,8 @@ final class ClankerTests: XCTestCase {
 
     func testInPlaceContentMutationWithoutWindowMoveRejectsAction() {
         let coord = LiveSessionCoordinator()
-        let before = makeObservation(frameID: 1, regionRevision: 1, targetHash: 0x1111)
-        let after = makeObservation(frameID: 2, regionRevision: 2, targetHash: 0x2222) // Exact same windowBounds!
+        let before = makeObservation(frameID: 1, contentID: 0x1111)
+        let after = makeObservation(frameID: 2, contentID: 0x2222) // Exact same windowBounds!
         coord.registerObservation(before)
         coord.registerObservation(after)
 
@@ -202,7 +200,7 @@ final class ClankerTests: XCTestCase {
 
     func testActionReviewBlocksExternalActionAndRechecksLiveTargetOnApprove() {
         let coord = LiveSessionCoordinator()
-        let obs1 = makeObservation(frameID: 1, regionRevision: 1, targetHash: 0xAAAA)
+        let obs1 = makeObservation(frameID: 1, contentID: 0xAAAA)
         coord.registerObservation(obs1)
 
         let outcome = coord.ingest(
@@ -231,7 +229,7 @@ final class ClankerTests: XCTestCase {
         XCTAssertNotNil(coord.pendingReview)
 
         // If target mutates while review card is open, approving MUST fail safely!
-        let mutated = makeObservation(frameID: 2, regionRevision: 2, targetHash: 0xBBBB)
+        let mutated = makeObservation(frameID: 2, contentID: 0xBBBB)
         let approveMutated = coord.resolvePendingReview(decision: .approved, liveObservation: mutated)
         XCTAssertEqual(approveMutated, .failure(.targetMovedOrContentChanged))
     }
@@ -250,7 +248,6 @@ final class ClankerTests: XCTestCase {
             toolCallID: "tool-type-1",
             kind: .text,
             sourceObservation: obs,
-            validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
             payload: CommandPayload(text: "This long draft sentence should stop partway through."),
             targetPointCG: nil,
             approvedByReview: nil
@@ -260,7 +257,7 @@ final class ClankerTests: XCTestCase {
             await driver.execute(proposal: proposal, liveObservation: obs, coordinator: coord)
         }
         _ = await waitUntil(3) { !driver.documentText.isEmpty }  // typing has started
-        _ = coord.physicalTakeover(reason: .escapeKey)
+        coord.physicalTakeover(reason: .escapeKey)
         let receipt = await typingTask.value
 
         XCTAssertFalse(receipt.ok)
@@ -277,7 +274,6 @@ final class ClankerTests: XCTestCase {
             toolCallID: "tool-orphan-1",
             kind: .click,
             sourceObservation: obs2,
-            validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
             payload: CommandPayload(targetLabel: "Save Draft"),
             targetPointCG: CGPoint(x: 400, y: 120),
             approvedByReview: nil
@@ -363,28 +359,13 @@ final class ClankerTests: XCTestCase {
         XCTAssertLessThan(tailWidth, midWidth)
     }
 
-    func testLatestFrameMailboxDropsSupersededFramesAndAudioVADDetectsSpeech() {
-        let mailbox = LatestFrameMailbox()
+    func testTheNewestFrameReplacesTheLastAndAudioVADDetectsSpeech() {
+        let screen = ScreenCapturePipeline()
         for i in 1...5 {
-            let (grid, hash) = FrameChangeDetector.fingerprint(syntheticLabel: "frame", revision: UInt64(i))
-            mailbox.publish(
-                CapturedFrame(
-                    frameID: UInt64(i),
-                    width: 640,
-                    height: 360,
-                    windowID: 1,
-                    windowBoundsCG: CGRect(x: 0, y: 0, width: 640, height: 360),
-                    lumaGrid16x16: grid,
-                    targetCropHash: hash
-                )
-            )
+            let frame = screen.publishFixtureFrame(width: 640, height: 360, jpegData: Data([UInt8(i)]))
+            XCTAssertEqual(screen.latestFrame?.frameID, frame.frameID)
+            XCTAssertEqual(screen.latestFrame?.jpegData, Data([UInt8(i)]))
         }
-        let latest = mailbox.takeLatest()
-        XCTAssertEqual(latest?.frameID, 5)
-        let stats = mailbox.stats()
-        XCTAssertEqual(stats.captured, 5)
-        XCTAssertEqual(stats.dropped, 4)
-        XCTAssertEqual(stats.consumed, 1)
 
         // Independent audio stream + speech detection
         let audio = AudioVoicePipeline()
@@ -452,10 +433,6 @@ final class ClankerTests: XCTestCase {
             frameID: 7,
             width: 160,
             height: 100,
-            windowID: 42,
-            windowBoundsCG: obs.windowBoundsCG,
-            lumaGrid16x16: Array(repeating: 100, count: 256),
-            targetCropHash: obs.targetRegionHash,
             jpegData: frameJPEG
         )
         let turn1 = terra.buildTurnPayload(
@@ -668,13 +645,13 @@ final class ClankerTests: XCTestCase {
         _ = coord.ingest(beginUpdates[0], liveObservation: obs)
 
         // 3. User steers mid-turn -> coordinator bumps steeringRevision to 1, adapter sends response.steer
-        let steer = coord.steer(instruction: "Actually, the other one")
+        let revision = coord.steer()
         await adapter.submitInstruction(
             "Actually, the other one",
             observation: obs,
             frame: nil,
             deicticCrop: nil,
-            steeringRevision: steer.steeringRevision,
+            steeringRevision: revision,
             displayGeneration: 0,
             connectionNamespace: 1
         )
@@ -684,10 +661,11 @@ final class ClankerTests: XCTestCase {
         XCTAssertNil(sentSteer["stream_id"])
 
         // Server acknowledges steer
-        adapter.handleServerEventJSON("""
+        let sentBefore = mockWS.sentMessages.count
+        XCTAssertTrue(adapter.handleServerEventJSON("""
         {"type":"response.steer.accepted","steer":{"id":"steer_abc","previous_response_id":"resp_1"}}
-        """)
-        XCTAssertEqual(adapter.acceptedSteerIDs, ["steer_abc"])
+        """).isEmpty)
+        XCTAssertEqual(mockWS.sentMessages.count, sentBefore, "accepted words need nothing more")
 
         // Late delta from resp_1 arrives -> tagged steeringRevision 0 -> REJECTED by coordinator!
         let lateDeltas = adapter.handleServerEventJSON("""
@@ -740,15 +718,17 @@ final class ClankerTests: XCTestCase {
 
         // 5. Test response.steer.failed & previous_response_not_found recovery
         adapter.handleServerEventJSON("""
-        {"type":"response.steer.failed","steer":{"id":"steer_bad","previous_response_id":"resp_2"},"error":{"code":"invalid_input","message":"images rejected"}}
+        {"type":"response.steer.failed","steer":{"id":"steer_bad","previous_response_id":"resp_2","input":[{"type":"message","role":"user","content":[]}]},"error":{"code":"invalid_input","message":"images rejected"}}
         """)
-        XCTAssertEqual(adapter.lastSteerFailure?.code, "invalid_input")
+        XCTAssertTrue(adapter.queuedUserItems.isEmpty, "words the server calls unusable are not said again")
 
+        let reset = TestBox<String?>(nil)
+        adapter.onConnectionReset = { reset.set($0) }
         adapter.handleServerEventJSON("""
         {"type":"error","status":400,"error":{"code":"previous_response_not_found","message":"evicted"}}
         """)
         XCTAssertNil(adapter.previousResponseID)
-        XCTAssertEqual(adapter.connectionHealth, .reconnecting)
+        XCTAssertEqual(reset.get(), "previous_response_not_found")
 
         await adapter.disconnect()
     }
@@ -1037,8 +1017,7 @@ final class ClankerTests: XCTestCase {
         adapter.playReply("resp_stale", [("call_stale_click", "click", ["x": 0.72, "y": 0.13])])
         _ = await waitUntil(3) { answered(mockWS, "call_stale_click") }
 
-        XCTAssertEqual(ctrl.fixtureDriver.clickedButtons.count, 0)
-        XCTAssertGreaterThanOrEqual(ctrl.coordinator.telemetry.staleCommandsRejected, 1)
+        XCTAssertTrue(ctrl.fixtureDriver.executedToolCallIDs.isEmpty)
         let toolOutMsg = try XCTUnwrap(mockWS.sentJSONObjects().last)
         XCTAssertEqual(toolOutMsg["type"] as? String, "response.create")
         XCTAssertEqual(toolOutMsg["previous_response_id"] as? String, "resp_stale")
@@ -1205,7 +1184,7 @@ final class ClankerTests: XCTestCase {
         adapter.playReply("resp_act_1", [("call_click_ok", "click", ["x": 0.58, "y": 0.13])])
         _ = await waitUntil(3) { answered(mockWS, "call_click_ok") }
 
-        XCTAssertEqual(ctrl.fixtureDriver.clickedButtons, ["point"])
+        XCTAssertEqual(ctrl.fixtureDriver.executedToolCallIDs, ["call_click_ok"])
         let sent = try XCTUnwrap(mockWS.sentJSONObjects().last)
         XCTAssertEqual(sent["type"] as? String, "response.create")
         XCTAssertEqual(sent["previous_response_id"] as? String, "resp_act_1")
@@ -1223,7 +1202,6 @@ final class ClankerTests: XCTestCase {
             toolCallID: "live-1-1-c-click",
             kind: .click,
             sourceObservation: obs,
-            validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
             payload: CommandPayload(points: [CGPoint(x: 0.7, y: 0.1)], elementToken: "tok-export", targetLabel: "Export"),
             targetPointCG: CGPoint(x: 772, y: 160),
             approvedByReview: nil

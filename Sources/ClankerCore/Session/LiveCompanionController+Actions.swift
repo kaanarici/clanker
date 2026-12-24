@@ -328,7 +328,6 @@ extension LiveCompanionController {
                                  before: LumaGrid? = nil, step stepKey: String? = nil, kind: String? = nil,
                                  observedChange: Bool = false, landedOn: String? = nil, endsReply: Bool = false) async {
         guard isCurrent(epoch) else { return }
-        lastReceipt = receipt
         onActionReceipt?(receipt)
         let json = Self.json(ok: receipt.ok, error: receipt.ok ? nil : [receipt.refusalCode, receipt.message].compactMap { $0 }.joined(separator: ": "))
         if !receipt.ok {
@@ -384,7 +383,7 @@ extension LiveCompanionController {
             let out = stepKey == nil ? json : Self.stepJSON(receipt, changed: changed, repeats: repeats, kind: kind, landedOn: landedOn)
             reply(callID, out, obs: screen?.observation, frame: screen?.frame)
         } else {
-            reply(callID, json, frame: capturePipeline.mailbox.peekLatest())
+            reply(callID, json, frame: capturePipeline.latestFrame)
         }
         refreshUIState()
     }
@@ -577,7 +576,7 @@ extension LiveCompanionController {
                     windowObs = try await observeWindow(target, client: client)
                     windowSnapshots[target.windowID] = windowObs
                     let retry = proposal.regrounded(on: windowObs, payload: finalPayload, targetPointCG: point,
-                                                    stayInBackground: background, validatedAtMonotonicNS: LiveClock.monotonicNanoseconds())
+                                                    stayInBackground: background)
                     receipt = await client.execute(proposal: retry, liveObservation: windowObs, coordinator: coordinator)
                 }
             }

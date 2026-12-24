@@ -83,7 +83,7 @@ final class ConfirmConsistencyTests: XCTestCase {
         let c = LiveCompanionController(deltaIntervalMS: 0)
         func card(_ title: String, _ summary: String) -> ActionReviewCardView {
             ActionReviewCardView(review: ActionReviewRequest(commandID: "k", kind: .hotkey, title: title, summary: summary,
-                                                             targetDescription: "", sourceObservation: c.publishFreshFixtureObservation()),
+                                                             sourceObservation: c.publishFreshFixtureObservation()),
                                  onApprove: {}, onCancel: {})
         }
         XCTAssertEqual(card("Keyboard shortcut", "Quit app (⌘Q)?").lines.primary, "Quit app (⌘Q)?")
