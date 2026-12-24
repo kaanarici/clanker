@@ -50,6 +50,8 @@ class Ask:
             self.out += line
             if "task_start" in line: self.began = time.time()
         run.wait(); stop.cancel()
+        # Nothing after this would reach the model, and a suite of empty runs looks like a bad score.
+        if "spend_limit_exceeded" in self.out or "insufficient_quota" in self.out: sys.exit(f"Stopped at {name}: the key has reached its spending limit. Go on with --resume once it is raised.")
         # A run that never got an answer proves nothing, however things look afterwards.
         self.ran = run.returncode == 0 and "reply 1 " in self.out
         self.said = ("" if self.ran else f"DID NOT RUN (exit {run.returncode}) ") + " / ".join(re.findall(r"on screen: \w+ \S+ (.+)", self.out))
