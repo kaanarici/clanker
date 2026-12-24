@@ -687,36 +687,29 @@ fn try_ax_selected_text_insert(
     Ok(None)
 }
 
-fn post_ascii_chars_fallback(
-    pid: u32,
-    window_id: u64,
+/// Types `text` key by key, asking `check` before every sixteenth whether to go on. Stopped halfway, it says how much
+/// was typed: a refusal would invite the whole text again.
+fn type_each(
     text: &str,
-    mode: DeliveryMode,
-    target_el: Option<&CfRef>,
-) -> Result<u32, ActionEffect> {
-    let background = mode == DeliveryMode::Background;
-    let mut delivered = 0u32;
+    mut check: impl FnMut() -> Result<(), ActionEffect>,
+    mut post: impl FnMut(char) -> Result<(), ActionEffect>,
+) -> Result<(), ActionEffect> {
+    let total = text.chars().count();
     for (idx, ch) in text.chars().enumerate() {
         if idx > 0 {
             thread::sleep(FALLBACK_CHAR_DELAY);
         }
-        if idx % 16 == 0 {
-            if !background && frontmost_application_pid() != Some(pid) {
-                return Err(ActionEffect::refused(
-                    RefusalCode::CoveredTarget,
-                    "frontmost application changed mid-typing; stopped to avoid typing into the wrong app",
-                ));
-            } else if background
-                && let Some(el) = target_el
-            {
-                let _ = check_live_element(el.as_ptr(), mode)?;
-            }
+        let next = if idx % 16 == 0 { check() } else { Ok(()) };
+        if let Err(stopped) = next.and_then(|()| post(ch)) {
+            return Err(match (u32::try_from(idx), stopped) {
+                (Ok(typed @ 1..), ActionEffect::Refused { reason, .. }) => {
+                    ActionEffect::partial(typed, format!("typed {typed} of {total} characters, then stopped: {reason}"))
+                }
+                (_, stopped) => stopped,
+            });
         }
-        let (keycode, flags) = macos_ascii_key(ch).unwrap_or((0, 0));
-        post_key_pair(pid, window_id, mode, keycode, flags, Some(&[ch as u16]))?;
-        delivered = delivered.saturating_add(1);
     }
-    Ok(delivered)
+    Ok(())
 }
 
 /// Deliver text via verified `AXSelectedText` insertion when supported, otherwise batched Unicode
@@ -890,8 +883,16 @@ pub(super) fn post_unicode_text_acquired(
             && text.chars().all(|c| macos_ascii_key(c).is_some())
             && check_fence().is_ok()
         {
-            match post_ascii_chars_fallback(pid, window_id, text, mode, target_el) {
-                Ok(_) => {
+            let typed = type_each(
+                text,
+                || check_mid_stream(true, &mut chunks_since_check),
+                |ch| {
+                    let (keycode, flags) = macos_ascii_key(ch).unwrap_or((0, 0));
+                    post_key_pair(pid, window_id, mode, keycode, flags, Some(&[ch as u16]))
+                },
+            );
+            match typed {
+                Ok(()) => {
                     if let Ok(mut guard) = last_self_input.lock() {
                         *guard = Some(Instant::now());
                     }
@@ -1345,6 +1346,29 @@ mod tests {
         | K_CG_EVENT_FLAG_MASK_CONTROL
         | K_CG_EVENT_FLAG_MASK_ALTERNATE
         | K_CG_EVENT_FLAG_MASK_COMMAND;
+
+    #[test]
+    fn typing_stopped_halfway_never_claims_that_nothing_was_typed() {
+        use super::{ActionEffect, RefusalCode, type_each};
+        let text = "a".repeat(20);
+        let covered = || ActionEffect::refused(RefusalCode::CoveredTarget, "another app came to the front");
+        let (mut checks, mut typed) = (0, 0);
+        let stopped = type_each(
+            &text,
+            || {
+                checks += 1;
+                if checks > 1 { Err(covered()) } else { Ok(()) }
+            },
+            |_| {
+                typed += 1;
+                Ok(())
+            },
+        );
+        assert_eq!(typed, 16);
+        // "Refused" would invite the same text again, after sixteen letters of it.
+        assert!(matches!(stopped, Err(ActionEffect::Partial { delivered_count, .. }) if delivered_count.get() == 16), "{stopped:?}");
+        assert_eq!(type_each(&text, || Err(covered()), |_| Ok(())), Err(covered()), "nothing typed is a plain refusal");
+    }
 
     #[test]
     fn macos_delete_maps_to_backspace_and_forward_delete_only_when_explicit() -> Result<(), String> {
