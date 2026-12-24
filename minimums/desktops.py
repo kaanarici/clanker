@@ -5,7 +5,7 @@
 """
 import os, shutil, subprocess, sys, time
 from model import Script
-from rig import HERE, ID, TMP, allow, front, helper, key, keys, open_app, quit_app, record, shot, until
+from rig import HERE, ID, TMP, allow, front, helper, key, keys, open_app, osa, quit_app, record, shot, until
 
 if not os.environ.get("GITHUB_ACTIONS"): sys.exit("only on GitHub's machines")
 ROUNDS, FILE = int(sys.argv[2]) if len(sys.argv) > 2 else 4, TMP / "left.txt"
@@ -16,10 +16,13 @@ APP, spots = helper("LeftBehind"), []
 
 def press(): return "click", {"x": spots[0], "y": spots[1]}
 def write(): return "type", {"x": spots[2], "y": spots[3], "text": "from afar"}
-def leave(): subprocess.run(["open", "-a", "Finder", "/"]); time.sleep(2.5); shot("desktops left"); return "wait", {"seconds": 1}
+def arrive():
+    """Opening Clanker showed the first desktop, so back to the window's own."""
+    osa('tell application "System Events" to set frontmost of process "LeftBehind" to true'); time.sleep(2.5); return "wait", {"seconds": 1}
+def leave(): subprocess.run(["open", "-a", "Finder", "/"]); time.sleep(2.5); return "wait", {"seconds": 1}
 
 
-model = Script({"press count twice": [press, leave, press, write]})
+model = Script({"press count twice": [arrive, press, leave, press, write]})
 
 
 def one_round(r):
