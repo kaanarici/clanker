@@ -323,6 +323,10 @@ fn regression_blocklist_non_app_binaries_signing_ids_and_privacy_filters() -> Re
         e.list_windows(&WindowsRequest { pid: Some(5002), ..WindowsRequest::default() }).map_err(|err| err.message)?;
     assert!(blocked_wins.is_empty());
 
+    // Without the app list nobody knows whose windows these are: say so rather than show a password manager's titles.
+    d.apps_unreadable.store(true, Ordering::SeqCst);
+    assert!(e.list_windows(&WindowsRequest::default()).is_err());
+
     Ok(())
 }
 

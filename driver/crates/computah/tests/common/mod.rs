@@ -71,6 +71,8 @@ pub struct HarnessDriver {
     pub window_bounds: Mutex<Rect>,
     pub tree: Mutex<AxTree>,
     pub perms: Mutex<PermissionStatus>,
+    /// `list_apps` fails, as it does when the window server does not answer.
+    pub apps_unreadable: AtomicBool,
     pub identity_valid: AtomicBool,
     pub human_active: AtomicBool,
     pub escape_pressed: AtomicBool,
@@ -171,6 +173,7 @@ impl HarnessDriver {
                 secure_input_active: false,
                 responsible_self: true,
             }),
+            apps_unreadable: AtomicBool::new(false),
             identity_valid: AtomicBool::new(true),
             human_active: AtomicBool::new(false),
             escape_pressed: AtomicBool::new(false),
@@ -254,6 +257,9 @@ impl SurfaceDriver for HarnessDriver {
         self.perms.lock().map(|g| g.clone()).unwrap_or_default()
     }
     fn list_apps(&self) -> Result<Vec<AppInfo>, DriverError> {
+        if self.apps_unreadable.load(Ordering::SeqCst) {
+            return Err(DriverError::new("no answer"));
+        }
         self.apps.lock().map(|g| g.clone()).map_err(|_| DriverError::new("lock"))
     }
     fn list_windows(&self, pid: Option<u32>) -> Result<Vec<WindowInfo>, DriverError> {

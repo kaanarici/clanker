@@ -142,7 +142,7 @@ impl ComputerEngine {
     /// List windows, omitting windows belonging to blocked apps so sensitive titles never leak.
     pub fn list_windows(&self, req: &WindowsRequest) -> Result<Vec<WindowInfo>, DriverError> {
         self.inner.touch_activity();
-        let all_apps = self.inner.driver.list_apps().unwrap_or_default();
+        let all_apps = self.inner.driver.list_apps()?;
         let blocked_pids: HashSet<u32> =
             all_apps.iter().filter(|a| blocked_app_info_reason(a).is_some()).map(|a| a.pid).collect();
 
