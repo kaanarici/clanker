@@ -42,7 +42,7 @@ final class LiveBehaviorTests: XCTestCase {
     /// window id, and a window screenshot when asked for one.
     private func driver(displays: [[String: Any]], windows: [Win],
                         offSpace: TestBox<Set<Int>> = TestBox([]), elements: [Int: [[String: Any]]] = [:],
-                        displaysBox: TestBox<[[String: Any]]>? = nil, fields: TestBox<[[String: Any]]>? = nil, closed: TestBox<Set<Int>> = TestBox([]),
+                        displaysBox: TestBox<[[String: Any]]>? = nil, fields: TestBox<[[String: Any]]>? = nil, closed: TestBox<Set<Int>> = TestBox([]), typing: TestBox<Int> = TestBox(0),
                         effect: (@Sendable (String, Int) -> [String: Any]?)? = nil) -> MockComputahNDJSONTransport {
         let actCount = TestBox(0), observeCount = TestBox(0)
         let shot = FrameChangeDetector.makeSyntheticCGImage(width: 64, height: 40).flatMap { FrameChangeDetector.encodeJPEG(cgImage: $0) }
@@ -99,6 +99,9 @@ final class LiveBehaviorTests: XCTestCase {
                                              "evidence": [], "elapsed_ms": 1]
                 if let override = effect?(leaseID, n) { result.merge(override) { $1 } }
                 return ok(result)
+            case "foreground" where typing.mutate({ n -> Int in n -= 1; return n }) >= 0:
+                return [["type": "result", "request_id": reqID, "ok": false,
+                         "error": ["code": "driver_error", "refusal": "user_active", "message": "wait for typing to stop"]]]
             case "foreground":
                 return ok(["foreground_id": "fg-\(leaseID)", "lease_id": leaseID, "active": true])
             case "end_foreground":
@@ -1654,8 +1657,11 @@ final class LiveBehaviorTests: XCTestCase {
         func menu(_ name: String, enabled: Bool = true, shortcut: String? = nil, apple: Bool = false, pid: UInt32 = 101) {
             item.set(OpenMenuItem(name: name, isEnabled: enabled, shortcut: shortcut, isInAppleMenu: apple, pid: pid, press: { pressed.mutate { $0.append(name) }; return true }))
         }
+        // Each a little further down: the same click over and over is refused for that alone.
+        var y = 200
         func click(_ id: String) async -> String {
-            adapter.playReply("r\(id)", [(id, "act", ["script": "click 640 815"])])
+            y += 40
+            adapter.playReply("r\(id)", [(id, "act", ["script": "click 640 \(y)"])])
             _ = await waitUntil(4) { self.outputItem(ws, id) != nil }
             return outputItem(ws, id)?.text ?? ""
         }
@@ -1688,15 +1694,39 @@ final class LiveBehaviorTests: XCTestCase {
         // Asked and approved, it goes, but not if another item is there by then.
         for (n, now) in ["Move to Trash", "Delete Immediately"].enumerated() {
             menu("Move to Trash")
-            adapter.playReply("y\(n)", [("y\(n)", "click", ["x": 640.0 / 1440, "y": 815.0 / 900, "review": "Move draft.txt to the Trash"])])
+            adapter.playReply("y\(n)", [("y\(n)", "click", ["x": 640.0 / 1440, "y": Double(700 + 60 * n) / 900, "review": "Move draft.txt to the Trash"])])
             let asked = await waitUntil(3) { ctrl.pendingReview != nil && ctrl.activeConfirm != nil }
             XCTAssertTrue(asked)
             menu(now)
             ctrl.approvePendingReview()
             _ = await waitUntil(4) { self.outputItem(ws, "y\(n)") != nil }
+            XCTAssertEqual(outputItem(ws, "y\(n)")?.text.contains("The menu closed or changed"), n == 1)
         }
         XCTAssertEqual(pressed.get(), ["Desktop", "Move to Trash"])
         await ctrl.stopLiveSession()
+    }
+
+    /// Tab said yes, and the driver takes no front so soon after a key. What was approved still happens, once.
+    @MainActor
+    func testTheKeyThatSaysYesDoesNotStandInTheWay() async throws {
+        for (busy, goes) in [(3, true), (1_000, false)] {
+            let typing = TestBox(busy)
+            let d = driver(displays: [display(1, Self.page, main: true)], windows: [Self.window], typing: typing) { _, n in
+                n == 1 ? ["effect": "refused", "code": "background_unavailable", "reason": "only takes clicks in the foreground"] : nil
+            }
+            let (ctrl, adapter, ws) = try await live(d)
+            ctrl.displayScreenshotProvider = { _ in (Self.screen([]), 1440, 900, Self.page) }
+            ctrl.systemWindowAt = { _ in Self.window.info }
+            await startTask(ctrl, "Save it", on: ws)
+            adapter.playReply("r", [("s", "click", ["x": 0.4, "y": 0.4, "review": "Replace the old plan"])])
+            let asked = await waitUntil(3) { ctrl.pendingReview != nil && ctrl.activeConfirm != nil }
+            XCTAssertTrue(asked)
+            ctrl.approvePendingReview()
+            let answered = await waitUntil(5) { self.outputItem(ws, "s") != nil }
+            XCTAssertTrue(answered)
+            XCTAssertEqual(acts(d).map(\.mode), goes ? ["background", "foreground"] : ["background"], "someone who goes on typing keeps the keyboard")
+            await ctrl.stopLiveSession()
+        }
     }
 
     /// Replace in the alert about a name that is taken wipes out a file. In a find bar it is an edit like any other.

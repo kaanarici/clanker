@@ -20,7 +20,15 @@ def sh(*cmd, timeout=20):
         return ""
 
 
-def script(text): return sh("osascript", "-e", text)
+def locked(): return '"IOConsoleLocked" = Yes' in sh("ioreg", "-n", "Root", "-d1")
+
+
+def script(text):
+    # Keys and clicks would go to the password field.
+    if locked(): sys.exit("The screen is locked, so nothing was done.")
+    return sh("osascript", "-e", text)
+
+
 def events(text): return script(f'tell application "System Events" to {text}')
 
 
@@ -28,6 +36,7 @@ class Ask:
     """One request to the real controller, driver and model. What came of it is for the caller to check."""
 
     def __init__(self, words, app, logs, name, minutes=1.0, approve=False, speak=False):
+        if locked(): sys.exit("The screen is locked, so nothing was asked.")
         self.log = logs / f"{name}.txt"
         env = dict(os.environ, COMPUTAH_BINARY=str(app / "Contents/Helpers/computah"), COMPUTAH_LIVE_LOG=str(logs / "live.log"))
         cmd = [ROOT / ".build/release/clanker-probe", "--preset", "terra", "--live", "--transcriber", "gptLiveTranscribe",

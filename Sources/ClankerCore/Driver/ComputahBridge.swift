@@ -935,15 +935,23 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         else { return initial }
 
         let fg: ComputahForegroundResponse
-        do {
-            fg = try await foreground(
-                leaseID: leaseID,
-                windowID: proposal.sourceObservation.windowID,
-                reason: "\(code) fallback for \(proposal.kind.rawValue)",
-                maxDurationMS: 5_000
-            )
-        } catch {
-            return initial
+        // The driver takes no front within half a second of a key press, and the yes to this very action may have been one.
+        let giveUp = ContinuousClock.now + .milliseconds(1_200)
+        while true {
+            do {
+                fg = try await foreground(
+                    leaseID: leaseID,
+                    windowID: proposal.sourceObservation.windowID,
+                    reason: "\(code) fallback for \(proposal.kind.rawValue)",
+                    maxDurationMS: 5_000
+                )
+                break
+            } catch let ComputahClientError.driverError(why) where (why.refusal ?? why.code) == "user_active" && ContinuousClock.now < giveUp {
+                try await Task.sleep(for: .milliseconds(100))
+                guard coordinator.stateEpoch == startEpoch else { return initial }
+            } catch {
+                return initial
+            }
         }
 
         lock.withLock { _holdingForeground = true }

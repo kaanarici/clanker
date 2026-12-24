@@ -24,7 +24,9 @@ MINIMUMS = [
     ("typing left alone", "It never takes typing meant for another app", 1.0, "share", 12, "launch"),
     ("follow-up", "The next request can be typed without a click", 1.0, "share", 8, "task"),
     ("asks first", "Nothing is sent without a yes, or after a no", 1.0, "share", 24, "task"),
-    ("one yes", "One yes is enough", 0.95, "share", 8, "task"),
+    ("one yes", "One yes is enough", 0.95, "share", 8, "task panels"),
+    ("keeps files", "A file is never replaced without a yes, or after a no", 1.0, "share", 8, "panels"),
+    ("other folder", "It can save into another folder", 0.95, "share", 6, "panels"),
     ("stops", "Esc stops it before its next step", 1.0, "share", 6, "task"),
     ("page hears", "Text typed into a web page reaches the page", 1.0, "share", 20, "page"),
     ("request leaves", "A typed request is on its way at once", 1000, "ms", 8, "task"),
@@ -69,7 +71,8 @@ def plan(ref):
     sys.path.insert(0, str(ROOT / "scripts")); import faults
     planted = [f for f in faults.FAULTS if f[1] in files]
     # Every release gets the first number; the parts that changed get the second.
-    machines = {"launch": 3 if "box" in parts else 1, "task": 4 if parts & {"approvals", "driver", "box"} else 2, "page": 3 if "driver" in parts else 1}
+    machines = {"launch": 3 if "box" in parts else 1, "task": 4 if parts & {"approvals", "driver", "box"} else 2, "page": 3 if "driver" in parts else 1,
+                "panels": 3 if parts & {"approvals", "driver"} else 1}
     jobs = [{"name": f"{check} {i + 1}", "run": f"minimums/{check}.py build/Clanker.app"} for check, n in machines.items() for i in range(n)]
     jobs += [{"name": what, "run": f"scripts/check.py {what}"} for what in ("app", "driver")]
     if "voice" in parts:

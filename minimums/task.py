@@ -5,8 +5,8 @@
 
 No key and no network. Screen Recording has to be allowed; the first launches answer macOS's question about it.
 """
-import json, shutil, subprocess, sys, threading, time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import shutil, subprocess, sys, time
+from model import Script
 from rig import HERE, ID, TMP, front, helper, key, keys, open_app, osa, pid, quit_app, record, shot, until
 
 ROUNDS = int(sys.argv[2]) if len(sys.argv) > 2 else 6
@@ -21,44 +21,13 @@ PLANS = {  # what the model does for a request containing these words
     "pause": [("wait", {"seconds": 1})],
     "in the chat": [("type", CHAT), ("key", {"keys": "return"}), ("key", {"keys": "return", "review": REVIEW})],
     "press send": [("click", {"x": SEND_X, "y": SEND_Y, "review": "Send the test message to nobody"})],
-    "take your time": [("look", {"display": 1}), ("type", {**CHAT, "text": "Too late"})],  # thinks for three seconds in between
+    "take your time": [("look", {"display": 1}), lambda: time.sleep(3) or ("type", {**CHAT, "text": "Too late"})],  # thinks in between
 }
-log = []  # (time, what the model was asked or told)
-
-
-class Model(BaseHTTPRequestHandler):
-    def log_message(self, *a): pass
-    def do_GET(self): self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
-
-    def do_POST(self):
-        messages = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"]
-        def words(m): return m["content"] if isinstance(m.get("content"), str) else " ".join(p.get("text", "") for p in m.get("content") or [])
-        start = max(i for i, m in enumerate(messages) if m["role"] == "user" and any(k in words(m).lower() for k in PLANS))
-        name = next(k for k in PLANS if k in words(messages[start]).lower())
-        answers = [words(m) for m in messages[start:] if m["role"] == "tool"]
-        log.append((time.time(), f"answer {answers[-1]}" if answers else "request"))
-        if name == "take your time" and answers: time.sleep(3)
-        if len(answers) < len(PLANS[name]):
-            tool, args = PLANS[name][len(answers)]
-            log.append((time.time(), f"asks {tool} {args.get('review', '')}"))
-            delta = {"tool_calls": [{"index": 0, "id": f"c{time.time_ns()}", "type": "function", "function": {"name": tool, "arguments": json.dumps(args)}}]}
-        else:
-            delta = {"content": "OK"}; log.append((time.time(), "end"))
-        try: self.stream(delta)
-        except OSError: pass   # stopped by Esc, it no longer listens
-
-    def stream(self, delta):
-        self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
-        for part in ({"choices": [{"delta": delta}]}, {"choices": [{"delta": {}, "finish_reason": "stop"}]}, None):
-            self.wfile.write(b"data: " + (json.dumps(part).encode() if part else b"[DONE]") + b"\n\n")
-
-
-threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", 8977), Model).serve_forever, daemon=True).start()
+model = Script(PLANS); log, seen = model.log, model.seen
 
 
 def state(ask="state"): desk.stdin.write(ask + "\n"); sent, top, text = desk.stdout.readline().rstrip("\n").split("|", 2); return int(sent), top == "true", text
 def sent(): return state()[0]
-def seen(at, what): return any(what in w for _, w in log[at:])
 
 
 def say(words):

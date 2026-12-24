@@ -6,6 +6,8 @@ ID, HERE = "io.github.kaanarici.computah-live", Path(__file__).resolve().parent
 if not (os.environ.get("CI") or os.environ.get("CLANKER_ON_SCREEN")):
     sys.exit("This takes over the screen, the keyboard and any running Clanker, so it runs on GitHub's machines\n"
              "(or with CLANKER_ON_SCREEN=1 on a Mac nobody is using).")
+if '"IOConsoleLocked" = Yes' in subprocess.run(["ioreg", "-n", "Root", "-d1"], capture_output=True, text=True).stdout:
+    sys.exit("The screen is locked: every key would go to the password field.")
 APP, TMP = Path(sys.argv[1]).resolve(), Path(tempfile.mkdtemp())
 SHOTS, RESULTS = HERE.parent / ".build/check", HERE.parent / ".build/minimums"
 for d in (SHOTS, RESULTS): d.mkdir(parents=True, exist_ok=True)

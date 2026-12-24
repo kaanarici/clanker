@@ -57,7 +57,7 @@ Live probes use your API key and cost money. Each has its own spending cap.
 
 ## Before a release
 
-`minimums/minimums.py list` prints the least Clanker has to do before a version goes out: it opens every time, typed words land where they belong, nothing is sent without a yes, one yes is enough, Esc stops it, and so on, each with a limit.
+`minimums/minimums.py list` prints the least Clanker has to do before a version goes out: it opens every time, typed words land where they belong, nothing is sent and no file replaced without a yes, one yes is enough, Esc stops it, and so on, each with a limit.
 
 Pushing a version tag builds the app, compares it with the last release, and checks the parts that changed harder than the rest. A file nobody has listed counts as a change to everything. The checks run in the real app, on the very build that would ship. One miss and nothing is published. To try it before tagging, run the Release workflow by hand on your branch.
 
