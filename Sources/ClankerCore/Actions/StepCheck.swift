@@ -29,6 +29,18 @@ public struct LumaGrid: Equatable, Sendable {
 
     /// How many cells of the window look different; nil when none of it is on this display.
     func changedCells(_ other: LumaGrid, inside window: CGRect, on display: CGRect) -> Int? {
+        changes(to: other, inside: window, on: display)?.count
+    }
+
+    /// Whether every change since then is where the window is moving by itself, like a video, or right beside it.
+    func moved(to last: LumaGrid, onlyIn moving: Set<Int>, inside window: CGRect, on display: CGRect) -> Bool {
+        changes(to: last, inside: window, on: display)?.allSatisfy { i in
+            (-2...2).contains { row in (-2...2).contains { moving.contains(i + row * Self.columns + $0) } }
+        } == true
+    }
+
+    /// The cells of the window that look different.
+    func changes(to other: LumaGrid, inside window: CGRect, on display: CGRect) -> Set<Int>? {
         let area = window.intersection(display)
         guard !area.isEmpty else { return nil }
         let sx = CGFloat(Self.columns) / display.width, sy = CGFloat(Self.rows) / display.height
@@ -36,11 +48,11 @@ public struct LumaGrid: Equatable, Sendable {
         let right = min(Self.columns, Int(ceil((area.maxX - display.minX) * sx)))
         let top = max(0, Int(floor((area.minY - display.minY) * sy)))
         let bottom = min(Self.rows, Int(ceil((area.maxY - display.minY) * sy)))
-        var changed = 0
+        var changed = Set<Int>()
         for row in top..<bottom {
             for column in left..<right {
                 let i = row * Self.columns + column
-                if abs(Int(cells[i]) - Int(other.cells[i])) > 12 { changed += 1 }
+                if abs(Int(cells[i]) - Int(other.cells[i])) > 12 { changed.insert(i) }
             }
         }
         return changed

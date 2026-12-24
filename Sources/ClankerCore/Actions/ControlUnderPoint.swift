@@ -91,8 +91,10 @@ public struct ControlUnderPoint: Equatable, Sendable {
         // A spreadsheet is a table as well, but its selection is cells, and clearing those is ordinary work.
         let isList = ["AXTable", "AXOutline", "AXList"].contains(focused?.role) && focused?.elements(kAXSelectedCellsAttribute).isEmpty == true
         let hasRows = isList && [kAXSelectedRowsAttribute, kAXSelectedChildrenAttribute].contains { focused?.elements($0).isEmpty == false }
+        // Some web lists put the focus on the row itself.
+        let onRow = focused?.role == "AXRow"
         return UnderKeys(focused: focused.flatMap { textRoles.contains($0.role) ? nil : named($0) },
-                         byDefault: window?.element(kAXDefaultButtonAttribute).map(named), hasSelectedRows: hasRows)
+                         byDefault: window?.element(kAXDefaultButtonAttribute).map(named), hasSelectedRows: hasRows || onRow)
     }
 
     private static func element(_ name: String, of pid: UInt32) -> AXUIElement? {

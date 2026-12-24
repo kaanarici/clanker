@@ -1617,8 +1617,8 @@ final class LiveBehaviorTests: XCTestCase {
     /// A card waits. Whatever the person does meanwhile, their yes was about the app and the window it asked about.
     @MainActor
     func testAYesToAMenuCommandIsOnlyForWhatItAskedAbout() async throws {
-        for change in ["app", "content", "nothing"] {
-            let screen = TestBox(Self.screen([]))
+        for change in ["app", "content", "video", "nothing"] {
+            let screen = TestBox(Self.screen([])), frames = TestBox(0)
             let (ctrl, adapter, ws, _) = try await scripted(screen: screen)
             let runs = TestBox(0), front = TestBox<UInt32>(101)
             ctrl.frontAppPID = { front.get() }
@@ -1627,12 +1627,20 @@ final class LiveBehaviorTests: XCTestCase {
             let asked = await waitUntil(3) { ctrl.pendingReview != nil && ctrl.activeConfirm != nil }
             XCTAssertTrue(asked)
             if change == "app" { front.set(555) }
+            // Moving by itself is no change to what they said yes to.
+            if change == "video" {
+                ctrl.displayScreenshotProvider = { _ in
+                    let n = frames.mutate { n -> Int in n += 1; return n }
+                    return (Self.screen([CGRect(x: 300 + 60 * (n % 5), y: 200, width: 100, height: 90)]), 1440, 900, Self.page)
+                }
+            }
             if change == "content" { screen.set(Self.screen([CGRect(x: 200, y: 200, width: 500, height: 400)])) }
             ctrl.approvePendingReview()
             let answered = await waitUntil(5) { self.outputItem(ws, "s") != nil }
             XCTAssertTrue(answered)
-            XCTAssertEqual(runs.get(), change == "nothing" ? 1 : 0, change)
-            XCTAssertEqual(outputItem(ws, "s")?.text.contains("target_moved_or_content_changed"), change != "nothing", change)
+            let goesAhead = ["nothing", "video"].contains(change)
+            XCTAssertEqual(runs.get(), goesAhead ? 1 : 0, change)
+            XCTAssertEqual(outputItem(ws, "s")?.text.contains("target_moved_or_content_changed"), !goesAhead, change)
             await ctrl.stopLiveSession()
         }
     }

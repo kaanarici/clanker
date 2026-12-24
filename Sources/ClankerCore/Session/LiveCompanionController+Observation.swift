@@ -201,7 +201,8 @@ extension LiveCompanionController {
             guard let here = at, ![kAXSheetRole, kAXWindowRole].contains(here.role) else { break }
             at = here.parent
         }
-        return WindowHit(pid: UInt32(pid), frame: (at ?? hit.element(kAXWindowAttribute))?.frame)
+        if at.map({ [kAXSheetRole, kAXWindowRole].contains($0.role) }) != true { at = hit.element(kAXWindowAttribute) }
+        return WindowHit(pid: UInt32(pid), frame: at?.frame)
     }
 
     private func listedWindow(at pointCG: CGPoint, in windows: [ComputahWindowInfo]) -> ComputahWindowInfo? {
@@ -282,13 +283,22 @@ extension LiveCompanionController {
         return snapshot
     }
 
-    /// Whether a window on the screen shows what it showed in the picture `source` came with.
+    /// Whether a window shows what it showed in the picture `source` came with, apart from what moves by itself: a
+    /// video, an advert, a text cursor. True for one that wasn't in that picture, on another display or desktop.
     func looksUnchanged(_ target: ComputahWindowInfo, since source: Observation) async throws -> Bool {
+        let window = target.bounds.cgRect, display = source.windowBoundsCG
+        guard !target.offSpace, !source.snapshotID.hasPrefix(Self.offSpacePrefix), window.intersects(display) else { return true }
         guard let before = reviewScenes.last(where: { $0.frameID == source.frameID })?.grid else { return false }
-        let shot = try await captureScreen(source.transform.displayID, minFrameNS: LiveClock.monotonicNanoseconds())
-        guard let after = LumaGrid(jpeg: shot.jpegData) else { return false }
-        if before.matches(after, inside: target.bounds.cgRect, on: source.windowBoundsCG) { return true }
-        return try await looksTheSameWithinABlink(since: source, before: before, after: after, target: target)
+        var last: LumaGrid?, moving = Set<Int>()
+        for look in 0..<8 {
+            if look > 0 { try await Task.sleep(for: .milliseconds(100)) }
+            let shot = try await captureScreen(source.transform.displayID, minFrameNS: LiveClock.monotonicNanoseconds())
+            guard let now = LumaGrid(jpeg: shot.jpegData) else { return false }
+            if before.matches(now, inside: window, on: display) { return true }
+            if let last { moving.formUnion(last.changes(to: now, inside: window, on: display) ?? []) }
+            last = now
+        }
+        return last.map { before.moved(to: $0, onlyIn: moving, inside: window, on: display) } == true
     }
 
     func control(of window: ComputahWindowInfo, at point: CGPoint) async -> ControlUnderPoint? {
