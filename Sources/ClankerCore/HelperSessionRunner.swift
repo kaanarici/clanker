@@ -296,7 +296,7 @@ internal final class HelperSessionRunner {
             controller.updateHelperState(id: id, phase: .thinking)
             await acknowledge(adapter, callID: callID, json: "{\"approved\":\(outcome == .approved),\"outcome\":\"\(outcome.rawValue)\"}")
 
-        case .click, .doubleClick, .rightClick, .drag, .scroll, .text, .hotkey:
+        case .hover, .click, .doubleClick, .rightClick, .drag, .scroll, .text, .hotkey:
             let needsForeground = update.payload.activateTarget || update.kind == .hotkey || update.kind == .text
             if needsForeground {
                 controller.updateHelperState(id: id, phase: .waitingForQueue)
