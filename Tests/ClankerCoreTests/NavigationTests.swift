@@ -107,8 +107,7 @@ final class NavigationTests: XCTestCase {
                 return ok([
                     "snapshot_id": "snap-\(wid)-\(n)", "lease_id": leaseID, "generation": 1, "window_id": wid,
                     "title": window?.title ?? "", "bounds": ["x": r.minX, "y": r.minY, "width": r.width, "height": r.height],
-                    "scale_x": 1.0, "scale_y": 1.0, "root_kind": "window", "output_mode": "full", "tree_markdown": "",
-                    "traversal_complete": true, "truncated": false, "total_nodes": 0, "shown_nodes": 0,
+                    "scale_x": 1.0, "scale_y": 1.0, "root_kind": "window",
                     "elements": [], "elapsed_ms": 1
                 ])
             case "foreground":

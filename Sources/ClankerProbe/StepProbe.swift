@@ -189,8 +189,7 @@ final class MockBrowser: @unchecked Sendable {
             case "observe":
                 return ["snapshot_id": "snap-\(UUID().uuidString.prefix(6))", "lease_id": lease, "generation": 1, "window_id": 10,
                         "title": w.title, "bounds": win["bounds"]!, "scale_x": 1.0, "scale_y": 1.0, "root_kind": "window",
-                        "output_mode": "full", "tree_markdown": "", "traversal_complete": true, "truncated": false,
-                        "total_nodes": 0, "shown_nodes": 0, "elements": [], "elapsed_ms": 30]
+                        "elements": [], "elapsed_ms": 30]
             case "act":
                 self.act(params["kind"] as? [String: Any] ?? [:])
                 return ["snapshot_id": params["snapshot_id"] ?? "", "lease_id": lease, "generation": 1,

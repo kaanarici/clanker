@@ -84,8 +84,7 @@ final class LiveBehaviorTests: XCTestCase {
                 var result: [String: Any] = [
                     "snapshot_id": "snap-\(wid)-\(n)", "lease_id": leaseID, "generation": 1, "window_id": wid,
                     "title": window?["title"] ?? "", "bounds": bounds,
-                    "scale_x": 1.0, "scale_y": 1.0, "root_kind": "window", "output_mode": "full", "tree_markdown": "",
-                    "traversal_complete": true, "truncated": false, "total_nodes": 0, "shown_nodes": 0,
+                    "scale_x": 1.0, "scale_y": 1.0, "root_kind": "window",
                     "elements": fields?.get() ?? elements[Int(wid)] ?? [], "elapsed_ms": 1]
                 if (params["include_screenshot"] as? Bool) == true, let shot {
                     result["screenshot"] = ["data_url": "data:image/jpeg;base64,\(shot.base64EncodedString())", "width": 600, "height": 500,

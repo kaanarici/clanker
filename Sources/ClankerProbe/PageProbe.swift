@@ -193,8 +193,7 @@ final class PageDesktop: NSObject, WKNavigationDelegate, ComputahNDJSONTransport
         case "start": return ["lease_id": "lease-10", "generation": 1, "window_id": 10, "delivery_mode": "background", "app": app]
         case "observe":
             return ["snapshot_id": "snap-\(UUID().uuidString.prefix(6))", "lease_id": lease, "generation": 1, "window_id": 10, "title": "Harbor Admin",
-                    "bounds": box, "scale_x": 1.0, "scale_y": 1.0, "root_kind": "window", "output_mode": "full", "tree_markdown": "",
-                    "traversal_complete": true, "truncated": false, "total_nodes": 0, "shown_nodes": 0,
+                    "bounds": box, "scale_x": 1.0, "scale_y": 1.0, "root_kind": "window",
                     "elements": await eval(Self.controlList) ?? [], "elapsed_ms": 30]
         case "act":
             actions += 1

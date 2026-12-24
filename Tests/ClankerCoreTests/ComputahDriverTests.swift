@@ -480,8 +480,7 @@ final class ComputahDriverTests: XCTestCase {
                 let bounds = window?["bounds"] ?? ["x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0]
                 return ok(["snapshot_id": "snap-\(wid)-\(n)", "lease_id": leaseID, "generation": 1, "window_id": wid,
                            "title": window?["title"] ?? "", "bounds": bounds, "scale_x": scale, "scale_y": scale,
-                           "root_kind": "window", "output_mode": "full", "tree_markdown": "", "traversal_complete": true,
-                           "truncated": false, "total_nodes": 0, "shown_nodes": 0, "elements": [], "elapsed_ms": 1])
+                           "root_kind": "window", "elements": [], "elapsed_ms": 1])
             case "act":
                 return ok(["snapshot_id": params["snapshot_id"] ?? "", "lease_id": leaseID, "generation": 1,
                            "delivery_mode": "foreground", "effect": "confirmed", "evidence": [], "elapsed_ms": 1])

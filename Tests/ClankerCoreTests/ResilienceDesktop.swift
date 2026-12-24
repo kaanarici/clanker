@@ -125,8 +125,7 @@ struct ResilienceDesktop {
             snapshots[snap] = lease
             return ok(["snapshot_id": snap, "lease_id": lease, "generation": 1, "window_id": id + 10,
                        "title": window(id)["title"]!, "bounds": bounds(id), "scale_x": 1, "scale_y": 1,
-                       "root_kind": "window", "output_mode": "full", "tree_markdown": "", "traversal_complete": true,
-                       "truncated": false, "total_nodes": 0, "shown_nodes": 0, "elements": [], "elapsed_ms": 1])
+                       "root_kind": "window", "elements": [], "elapsed_ms": 1])
         case "act":
             let receipt = ok(act(p))
             guard holdNextAction else { return receipt }

@@ -331,12 +331,8 @@ public struct ComputahObserveRequest: Equatable, Sendable {
     public let permissionFingerprint: String?
     public let windowID: UInt64?
     public let surface: ComputahObserveSurface
-    public let query: String?
     public let whole: Bool
-    public let disableDiffing: Bool
-    public let skipDiffBaseline: Bool
     public let includeScreenshot: Bool
-    public let maxChars: Int?
 
     public init(
         leaseID: String,
@@ -344,17 +340,12 @@ public struct ComputahObserveRequest: Equatable, Sendable {
         permissionFingerprint: String? = nil,
         windowID: UInt64? = nil,
         surface: ComputahObserveSurface = .window,
-        query: String? = nil,
         whole: Bool = false,
-        disableDiffing: Bool = true,
-        skipDiffBaseline: Bool = false,
-        includeScreenshot: Bool = true,
-        maxChars: Int? = nil
+        includeScreenshot: Bool = true
     ) {
         self.leaseID = leaseID; self.generation = generation; self.permissionFingerprint = permissionFingerprint
-        self.windowID = windowID; self.surface = surface; self.query = query; self.whole = whole
-        self.disableDiffing = disableDiffing; self.skipDiffBaseline = skipDiffBaseline
-        self.includeScreenshot = includeScreenshot; self.maxChars = maxChars
+        self.windowID = windowID; self.surface = surface; self.whole = whole
+        self.includeScreenshot = includeScreenshot
     }
 }
 
@@ -483,18 +474,12 @@ public struct ComputahObserveResponse: Equatable, Codable, Sendable {
     public let imageWidth: UInt32?
     public let imageHeight: UInt32?
     public let rootKind: String
-    public let outputMode: String
-    public let treeMarkdown: String
-    public let traversalComplete: Bool
-    public let truncated: Bool
-    public let totalNodes: Int
-    public let shownNodes: Int
     public let elements: [ComputahElementSummary]
     public let screenshot: ComputahCapturedImage?
     public let elapsedMS: UInt64
 
     enum CodingKeys: String, CodingKey {
-        case generation, title, bounds, truncated, elements, screenshot
+        case generation, title, bounds, elements, screenshot
         case snapshotID = "snapshot_id"
         case leaseID = "lease_id"
         case windowID = "window_id"
@@ -503,11 +488,6 @@ public struct ComputahObserveResponse: Equatable, Codable, Sendable {
         case imageWidth = "image_width"
         case imageHeight = "image_height"
         case rootKind = "root_kind"
-        case outputMode = "output_mode"
-        case treeMarkdown = "tree_markdown"
-        case traversalComplete = "traversal_complete"
-        case totalNodes = "total_nodes"
-        case shownNodes = "shown_nodes"
         case elapsedMS = "elapsed_ms"
     }
 
@@ -515,16 +495,12 @@ public struct ComputahObserveResponse: Equatable, Codable, Sendable {
         snapshotID: String, leaseID: String, generation: UInt64, windowID: UInt64,
         title: String, bounds: ComputahRect, scaleX: Double = 1.0, scaleY: Double = 1.0,
         imageWidth: UInt32? = nil, imageHeight: UInt32? = nil, rootKind: String = "window",
-        outputMode: String = "full", treeMarkdown: String = "", traversalComplete: Bool = true,
-        truncated: Bool = false, totalNodes: Int = 0, shownNodes: Int = 0,
         elements: [ComputahElementSummary] = [], screenshot: ComputahCapturedImage? = nil, elapsedMS: UInt64 = 0
     ) {
         self.snapshotID = snapshotID; self.leaseID = leaseID; self.generation = generation
         self.windowID = windowID; self.title = title; self.bounds = bounds
         self.scaleX = scaleX; self.scaleY = scaleY; self.imageWidth = imageWidth; self.imageHeight = imageHeight
-        self.rootKind = rootKind; self.outputMode = outputMode; self.treeMarkdown = treeMarkdown
-        self.traversalComplete = traversalComplete; self.truncated = truncated
-        self.totalNodes = totalNodes; self.shownNodes = shownNodes
+        self.rootKind = rootKind
         self.elements = elements; self.screenshot = screenshot; self.elapsedMS = elapsedMS
     }
 
@@ -541,12 +517,6 @@ public struct ComputahObserveResponse: Equatable, Codable, Sendable {
         imageWidth = try c.decodeIfPresent(UInt32.self, forKey: .imageWidth)
         imageHeight = try c.decodeIfPresent(UInt32.self, forKey: .imageHeight)
         rootKind = try c.decodeIfPresent(String.self, forKey: .rootKind) ?? "window"
-        outputMode = try c.decodeIfPresent(String.self, forKey: .outputMode) ?? "full"
-        treeMarkdown = try c.decodeIfPresent(String.self, forKey: .treeMarkdown) ?? ""
-        traversalComplete = try c.decodeIfPresent(Bool.self, forKey: .traversalComplete) ?? true
-        truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
-        totalNodes = try c.decodeIfPresent(Int.self, forKey: .totalNodes) ?? 0
-        shownNodes = try c.decodeIfPresent(Int.self, forKey: .shownNodes) ?? 0
         elements = try c.decodeIfPresent([ComputahElementSummary].self, forKey: .elements) ?? []
         screenshot = try c.decodeIfPresent(ComputahCapturedImage.self, forKey: .screenshot)
         elapsedMS = try c.decodeIfPresent(UInt64.self, forKey: .elapsedMS) ?? 0
@@ -560,10 +530,7 @@ public struct ComputahObserveResponse: Equatable, Codable, Sendable {
         try c.encode(title, forKey: .title); try c.encode(bounds, forKey: .bounds)
         try c.encode(scaleX, forKey: .scaleX); try c.encode(scaleY, forKey: .scaleY)
         try c.encodeIfPresent(imageWidth, forKey: .imageWidth); try c.encodeIfPresent(imageHeight, forKey: .imageHeight)
-        try c.encode(rootKind, forKey: .rootKind); try c.encode(outputMode, forKey: .outputMode)
-        try c.encode(treeMarkdown, forKey: .treeMarkdown)
-        try c.encode(traversalComplete, forKey: .traversalComplete); try c.encode(truncated, forKey: .truncated)
-        try c.encode(totalNodes, forKey: .totalNodes); try c.encode(shownNodes, forKey: .shownNodes)
+        try c.encode(rootKind, forKey: .rootKind)
         try c.encode(elements, forKey: .elements); try c.encodeIfPresent(screenshot, forKey: .screenshot)
         try c.encode(elapsedMS, forKey: .elapsedMS)
     }

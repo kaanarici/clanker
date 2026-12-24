@@ -584,7 +584,7 @@ extension LiveCompanionController {
                     leases[w.windowID] = lease
                 }
                 let resp = try await client.observe(ComputahObserveRequest(
-                    leaseID: lease.leaseID, generation: lease.generation, windowID: w.windowID, disableDiffing: true, includeScreenshot: screenshot
+                    leaseID: lease.leaseID, generation: lease.generation, windowID: w.windowID, includeScreenshot: screenshot
                 ))
                 let bounds = resp.bounds.cgRect
                 return (Observation(

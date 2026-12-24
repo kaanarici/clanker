@@ -61,15 +61,11 @@ public enum ComputahNDJSONWire {
             "lease_id": request.leaseID,
             "surface": request.surface.rawValue,
             "whole": request.whole,
-            "disable_diffing": request.disableDiffing,
-            "skip_diff_baseline": request.skipDiffBaseline,
             "include_screenshot": request.includeScreenshot
         ]
         if let gen = request.generation { params["generation"] = NSNumber(value: gen) }
         if let fp = request.permissionFingerprint { params["permission_fingerprint"] = fp }
         if let wid = request.windowID { params["window_id"] = ComputahWindowIDWire.jsonValue(wid) }
-        if let q = request.query { params["query"] = q }
-        if let maxChars = request.maxChars { params["max_chars"] = maxChars }
         return try encodeEnvelope(requestID: requestID, method: "observe", params: params)
     }
 

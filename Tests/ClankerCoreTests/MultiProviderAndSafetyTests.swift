@@ -80,8 +80,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
             case "observe":
                 return ok(["snapshot_id": "snap-10-1", "lease_id": "lease-10", "generation": 1, "window_id": 10,
                            "title": appName, "bounds": rectDict(bounds), "scale_x": 1.0, "scale_y": 1.0,
-                           "root_kind": "window", "output_mode": "full", "tree_markdown": "", "traversal_complete": true,
-                           "truncated": false, "total_nodes": 0, "shown_nodes": 0, "elements": [], "elapsed_ms": 1])
+                           "root_kind": "window", "elements": [], "elapsed_ms": 1])
             case "act":
                 return ok(["snapshot_id": params["snapshot_id"] ?? "", "lease_id": "lease-10", "generation": 1,
                            "delivery_mode": params["delivery_mode"] ?? "background", "effect": "confirmed",

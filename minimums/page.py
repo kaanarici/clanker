@@ -46,7 +46,7 @@ class Driver:
 
     def act(self, **kind):
         for _ in range(30):   # while Chrome is stuck, as on a slow machine it can be, the driver says so and does nothing
-            seen = self.call("observe", **self.lease, window_id=self.w["window_id"], disable_diffing=True, include_screenshot=False)
+            seen = self.call("observe", **self.lease, window_id=self.w["window_id"], include_screenshot=False)
             if "result" in seen: break
             print("could not look yet:", json.dumps(seen)[:300], flush=True); time.sleep(.5)
         seen = seen["result"]
