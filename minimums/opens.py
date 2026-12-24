@@ -47,6 +47,7 @@ def one(how):
     ok = got == "I got here" and ahead == EDIT
     if not ok: shot(f"opens {how}")
     said = " > ".join(w[:200] for _, w in model.log[begun:] if w.startswith("answer"))
+    if "full screen" in how: fill("false")   # or it opens that way from now on
     quit_app(); return ok, f"{how} | {got[-60:]!r}, {ahead} in front" + ("" if ok else f" | {said}")
 
 
