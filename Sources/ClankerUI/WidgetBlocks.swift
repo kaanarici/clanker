@@ -229,13 +229,16 @@ struct NativeWidgetBlocksView: View {
                         .contentTransition(.numericText())
                         .foregroundStyle(accentText)
                 }
-                if let step, step > 0 {
-                    Slider(value: binding, in: minV...maxV, step: step)
-                        .tint(accent)
-                } else {
-                    Slider(value: binding, in: minV...maxV)
-                        .tint(accent)
+                Group {
+                    if let step, step > 0 {
+                        Slider(value: binding, in: minV...maxV, step: step) { Text(label) }
+                    } else {
+                        Slider(value: binding, in: minV...maxV) { Text(label) }
+                    }
                 }
+                .labelsHidden()
+                .tint(accent)
+                .accessibilityValue(WidgetExpression.format(binding.wrappedValue, style: format))
             }
 
         case .toggle(let id, let label, let initial):
@@ -263,7 +266,8 @@ struct NativeWidgetBlocksView: View {
                         ForEach(options, id: \.self) { Text($0).tag($0) }
                     }.pickerStyle(.menu).labelsHidden()
                 } else {
-                    GlassSegmentedPicker(options: options, selection: binding, accent: accent, reduceMotion: reduceMotion)
+                    GlassSegmentedPicker(options: options, selection: binding, reduceMotion: reduceMotion)
+                        .accessibilityElement(children: .contain)
                         .accessibilityLabel(label ?? "Select")
                 }
             }
@@ -288,6 +292,7 @@ struct NativeWidgetBlocksView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityRepresentation { Toggle(item.text, isOn: Binding(get: { isDone }, set: { checks[item.id] = $0 })) }
                 }
             }
 
@@ -405,23 +410,26 @@ private struct LiveSwitchStyle: ToggleStyle {
     let reduceMotion: Bool
 
     func makeBody(configuration: Configuration) -> some View {
-        HStack {
-            configuration.label
-            Spacer(minLength: 12)
-            Capsule()
-                .fill(configuration.isOn ? AnyShapeStyle(accent) : AnyShapeStyle(Color.primary.opacity(0.14)))
-                .overlay(Capsule().strokeBorder(.black.opacity(configuration.isOn ? 0.06 : 0.08), lineWidth: 0.5))
-                .frame(width: 38, height: 22)
-                .overlay(alignment: configuration.isOn ? .trailing : .leading) {
-                    Circle()
-                        .fill(.white)
-                        .shadow(color: .black.opacity(0.22), radius: 1.5, y: 1)
-                        .padding(2)
-                }
-                .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.8), value: configuration.isOn)
-                .onTapGesture { configuration.isOn.toggle() }
-                .accessibilityAddTraits(.isButton)
+        Button { configuration.isOn.toggle() } label: {
+            HStack {
+                configuration.label
+                Spacer(minLength: 12)
+                Capsule()
+                    .fill(configuration.isOn ? AnyShapeStyle(accent) : AnyShapeStyle(Color.primary.opacity(0.14)))
+                    .overlay(Capsule().strokeBorder(.black.opacity(configuration.isOn ? 0.06 : 0.08), lineWidth: 0.5))
+                    .frame(width: 38, height: 22)
+                    .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+                        Circle()
+                            .fill(.white)
+                            .shadow(color: .black.opacity(0.22), radius: 1.5, y: 1)
+                            .padding(2)
+                    }
+                    .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.8), value: configuration.isOn)
+            }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label } }
     }
 }
 
@@ -430,7 +438,6 @@ private struct LiveSwitchStyle: ToggleStyle {
 private struct GlassSegmentedPicker: View {
     let options: [String]
     @Binding var selection: String
-    let accent: Color
     let reduceMotion: Bool
     @Namespace private var thumb
     @Environment(\.colorScheme) private var colorScheme
@@ -439,25 +446,27 @@ private struct GlassSegmentedPicker: View {
         HStack(spacing: 0) {
             ForEach(options, id: \.self) { opt in
                 let selected = opt == selection
-                Text(opt)
-                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 28)
-                    .background {
-                        if selected {
-                            Capsule()
-                                .fill(colorScheme == .dark ? Color(white: 0.42) : .white)
-                                .shadow(color: .black.opacity(colorScheme == .dark ? 0.3 : 0.14), radius: 1.5, y: 0.5)
-                                .matchedGeometryEffect(id: "thumb", in: thumb)
+                Button {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.82)) { selection = opt }
+                } label: {
+                    Text(opt)
+                        .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 28)
+                        .background {
+                            if selected {
+                                Capsule()
+                                    .fill(colorScheme == .dark ? Color(white: 0.42) : .white)
+                                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.3 : 0.14), radius: 1.5, y: 0.5)
+                                    .matchedGeometryEffect(id: "thumb", in: thumb)
+                            }
                         }
-                    }
-                    .contentShape(Capsule())
-                    .onTapGesture {
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.82)) { selection = opt }
-                    }
-                    .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
         .padding(3)
