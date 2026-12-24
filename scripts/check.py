@@ -95,20 +95,20 @@ def tests(only, rounds, trace):
 
 def driver_binary():
     """The app's tests talk to the real driver too, so it is built beside them, unless this very one was built last."""
-    about = subprocess.run(["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", "driver/Cargo.toml"],
-                           cwd=ROOT, capture_output=True, text=True).stdout
-    binary, stamp = Path(json.loads(about)["target_directory"]) / "debug/computah", LOGS / "driver.stamp"
-    os.environ["COMPUTAH_BINARY"] = str(binary)
-    source = hashlib.sha256()
+    source, stamp = hashlib.sha256(), LOGS / "driver.stamp"
     for f in sorted(p for p in (ROOT / "driver").rglob("*") if p.is_file() and "target" not in p.relative_to(ROOT).parts):
         source.update(str(f).encode() + f.read_bytes())
-    # Other checkouts may build into the same place, so the binary has to be the one built here.
-    now = lambda: f"{source.hexdigest()} {binary.stat().st_mtime_ns}" if binary.exists() else ""
-    if stamp.exists() and stamp.read_text() == now():
-        return True
-    good = run("driver-build", ["cargo", "build", "--manifest-path", "driver/Cargo.toml", "-p", "computah"])
-    if good: stamp.write_text(now())
-    return good
+    # Checkouts can share a build folder, so the binary has to be the one built here.
+    def seal(binary): return f"{source.hexdigest()} {binary.stat().st_mtime_ns} {binary}"
+    last = Path(stamp.read_text().split(" ", 2)[2]) if stamp.exists() else None
+    if not (last and last.exists() and stamp.read_text() == seal(last)):
+        if not run("driver-build", ["cargo", "build", "--manifest-path", "driver/Cargo.toml", "-p", "computah", "--message-format=json-render-diagnostics"]):
+            return False
+        built = [json.loads(l) for l in (LOGS / "driver-build.log").read_text().splitlines() if l.startswith("{")]
+        last = Path([b["executable"] for b in built if b.get("executable")][-1])
+        stamp.write_text(seal(last))
+    os.environ["COMPUTAH_BINARY"] = str(last)
+    return True
 
 
 def app(args):

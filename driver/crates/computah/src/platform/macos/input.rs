@@ -84,8 +84,6 @@ pub struct MouseEventFieldSnapshot {
 }
 
 const FG_MOVE_SETTLE: Duration = Duration::from_millis(4);
-/// Two frames: a page may redraw what the pointer comes to rest on, and a press on the old drawing is lost.
-const BG_MOVE_SETTLE: Duration = Duration::from_millis(35);
 const HOT_CORNER_MARGIN_PT: f64 = 5.0;
 
 /// Pull a foreground pointer target 5 pt away from a display's exact corners so macOS Hot Corners
@@ -1152,7 +1150,7 @@ fn perform_pointer_click(
     if let Err(eff) = target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, None, last_self_input) {
         return eff;
     }
-    let move_settle = if target.mode == DeliveryMode::Foreground { FG_MOVE_SETTLE } else { BG_MOVE_SETTLE };
+    let move_settle = if target.mode == DeliveryMode::Foreground { FG_MOVE_SETTLE } else { Duration::from_millis(8) };
     thread::sleep(move_settle);
     if let Err(eff) = click_sequence(target, pt, button, click_count, last_self_input) {
         return eff;

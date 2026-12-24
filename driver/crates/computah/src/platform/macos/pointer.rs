@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::platform::planner::{WindowOverlayRecord, drag_duration_secs, smootherstep};
-use crate::protocol::{DeliveryMode, ElementSummary, ScrollDirection};
+use crate::protocol::{DeliveryMode, ElementSummary, Rect, ScrollDirection};
 use crate::receipt::{ActionEffect, ReadbackEvidence, RefusalCode};
 
 use super::ax::{check_live_point_target, check_live_point_target_hit, copy_ax_string, read_element_bounds};
@@ -43,6 +43,7 @@ const DRAG_HYSTERESIS_BREAKOUT_PT: f64 = 6.0;
 const DRAG_IMAGE_LAYER: i32 = 500;
 const DRAG_SURFACE_STEPS: u32 = 12;
 const DRAG_TRACE_STEP_PT: f64 = 12.0;
+const DRAG_PAST_PT: f64 = 6.0;
 const DRAG_SURFACE_STEP: Duration = Duration::from_millis(9);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -416,6 +417,18 @@ pub(super) fn perform_drag(
         return eff;
     }
 
+    let draws =
+        !via.is_empty() || from_hit.as_ref().is_some_and(|(_, role)| matches!(role.as_str(), "AXCanvas" | "AXImage"));
+    if !draws && let Some(past) = just_past(from, to, target.win_bounds) {
+        let through = if watch_native_drag {
+            background_drag_motion(target, &mut pressed, past, ev_num, on_surface, last_self_input)
+        } else {
+            foreground_drag_motion(target, &mut pressed, past, ev_num, last_self_input)
+        };
+        if let Err(eff) = through {
+            return eff;
+        }
+    }
     let motion = if watch_native_drag {
         background_drag_motion(target, &mut pressed, to, ev_num, on_surface, last_self_input)
     } else {
@@ -572,6 +585,16 @@ fn trace_through(
     Ok(())
 }
 
+/// Lists that make room for what is dragged count it only once it is past the middle of its place. A hand goes a
+/// little too far and comes back; stopping dead on the middle would drop it where it was.
+fn just_past(from: (f64, f64), to: (f64, f64), bounds: Rect) -> Option<(f64, f64)> {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let far = dx.hypot(dy);
+    (far >= DRAG_PAST_PT * 4.0)
+        .then(|| (to.0 + dx / far * DRAG_PAST_PT, to.1 + dy / far * DRAG_PAST_PT))
+        .and_then(|past| bounds.contained_point(past))
+}
+
 fn background_drag_motion(
     target: &MouseTarget,
     pressed: &mut PressedButton<'_>,
@@ -666,7 +689,7 @@ mod tests {
 
     use super::{
         K_CG_EVENT_LEFT_MOUSE_UP, K_CG_MOUSE_BUTTON_LEFT, MouseTarget, PressedButton, background_drag_motion,
-        trace_through,
+        just_past, trace_through,
     };
     use crate::driver::RevocationFence;
     use crate::protocol::{DeliveryMode, Rect};
@@ -685,6 +708,14 @@ mod tests {
         // SAFETY: `ev` is a live owned CGEventRef.
         assert_eq!(unsafe { CGEventGetFlags(ev.as_mut_ptr()) }, 0);
         Ok(())
+    }
+
+    #[test]
+    fn a_drag_goes_a_touch_too_far_inside_the_window_and_only_when_it_goes_somewhere() {
+        let window = Rect { x: 0.0, y: 0.0, width: 400.0, height: 300.0 };
+        assert_eq!(just_past((200.0, 50.0), (100.0, 50.0), window), Some((94.0, 50.0)));
+        assert_eq!(just_past((200.0, 50.0), (198.0, 50.0), window), None, "a nudge stays a nudge");
+        assert_eq!(just_past((200.0, 50.0), (2.0, 50.0), window), None, "never out of the window");
     }
 
     #[test]

@@ -405,7 +405,7 @@ extension LiveCompanionController {
             lines.append("Guide-only mode is active: explain, point, circle, spotlight, label, or show widgets only; never open apps, click, drag, scroll, type, or press keys.")
         }
         if systemPrompts?().isEmpty == false {
-            lines.append("macOS is asking the user for a permission or password. Only they may answer: never click it. Do the task around it as if it weren't there.")
+            lines.append("macOS is asking the user for a permission or password. Only they may answer: never click it. Do the task around it as if it weren't there, and mention it only if it covers what you need.")
         }
         if let drawings = drawingsSummary() { lines.append(drawings) }
         return lines.joined(separator: "\n")

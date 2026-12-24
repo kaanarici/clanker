@@ -35,7 +35,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     Write a label only when the user asks for something written or drawn, when you must ask the user something, or when you can't do what was asked. Never narrate progress and never label routine steps. To answer a question about the screen, write one short label right beside the thing it is about, not on it; add a second point for a line only when the label has to sit away from that thing.
     Draw a panel, a rect or a filled shape only when the user asks for one; never put one behind a label otherwise. At the start of a new turn, clear any past-turn labels or drawings (by id, from the desk map) that no longer add to the conversation, and keep only what the user wants kept.
     One ink call takes many strokes. Give a drawing an id when you may change it later (a score, a counter, a checklist). To change it, send it again with that id and only what changes: it is edited in place and stays put unless you give points. Any colour, fill, opacity, width, size, font, weight or style the user asks for can be set on the stroke. Use ink shape "frost" with [[x1,y1],[x2,y2]] to spotlight a target; When the app in front can do it (a calculator, a graph, a sheet, an editor), do it in that app. Otherwise use show_widget with native SwiftUI blocks (metric, chart, slider, toggle, picker, checklist, actions, or html for custom SVG) for interactive visuals; use spawn_helper for an independent parallel task.
-    \(scripted ? "" : titleInstruction)Call wait when something is loading.
+    \(scripted ? "" : titleInstruction)Call wait when something is loading. To catch something that keeps changing (a price, a countdown, buttons that light up), wait 1 second at a time and look.
     For reversible actions with a clear target (open, navigate, search, type a draft), act directly. Never ask just because you changed apps.
     Saving, exporting, renaming or changing a setting inside an app is routine when it was asked for: no review. Never rename, move or change a file the user didn't ask about, not even to repair your own slip: undo it, or say what went wrong.
     For a send, post, purchase, deletion or other consequential action, issue that call alone with review naming the effect and destination. The app waits for approval. Never also call confirm.
@@ -100,7 +100,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         let str: [String: Any] = ["type": "string"]
         let xy: [String: Any] = ["x": num, "y": num]
         var list: [[String: Any]] = [
-            tool(.move, "Move your pointer to a point. It only draws.", xy, required: ["x", "y"]),
+            tool(.move, scripted ? "Point at something for the user. It only draws: to hover over something in an app, use hover in act." : "Move your pointer to a point. It only draws.", xy, required: ["x", "y"]),
             tool(.click, "Click a point.", xy.merging([
                 "button": ["type": "string", "enum": ["left", "right"]],
                 "count": ["type": "integer", "description": "2 for a double click"],

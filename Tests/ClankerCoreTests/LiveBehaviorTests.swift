@@ -1703,8 +1703,9 @@ final class LiveBehaviorTests: XCTestCase {
         let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
         let asked = TestBox(0), button = CGRect(x: 600, y: 300, width: 80, height: 30)
         ctrl.controlAt = { _, _ in
-            let first = asked.mutate { n -> Bool in n += 1; return n == 1 }
-            return first ? ControlUnderPoint(role: "AXHeading", name: "Your message", frame: button, isControl: false, answersLate: true)
+            // Once when the script is written, once when its turn comes.
+            let early = asked.mutate { n -> Bool in n += 1; return n <= 2 }
+            return early ? ControlUnderPoint(role: "AXHeading", name: "Your message", frame: button, isControl: false, answersLate: true)
                 : ControlUnderPoint(role: "AXButton", name: "Send", frame: button, isControl: true, answersLate: true)
         }
         adapter.playReply("r1", [("s1", "act", ["script": "click 640 315"])])
