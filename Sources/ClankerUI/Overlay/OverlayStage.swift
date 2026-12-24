@@ -10,6 +10,7 @@ import SwiftUI
 public final class OverlayStageManager {
     private let controller: LiveCompanionController
     private var panelsByDisplayID: [CGDirectDisplayID: NSPanel] = [:]
+    private var builtFor: ScreenLayout?
     private var ticker: FrameTicker?
     private var screenObserver: NSObjectProtocol?
     private var recordingObserver: NSObjectProtocol?
@@ -32,8 +33,9 @@ public final class OverlayStageManager {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.controller.coordinator.registerDisplayReconfiguration()
-                self?.rebuildDisplayPanels()
+                // macOS posts this for a resized Dock or a dimmed screen too. What is under way is the controller's to stop.
+                guard let self, self.builtFor != ScreenLayout.now else { return }
+                self.rebuildDisplayPanels()
             }
         }
 
@@ -180,6 +182,7 @@ public final class OverlayStageManager {
             panel.orderOut(nil)
         }
         panelsByDisplayID.removeAll()
+        builtFor = .now
 
         let screens = NSScreen.screens
         let primaryHeight = screens.first?.frame.height ?? 1080

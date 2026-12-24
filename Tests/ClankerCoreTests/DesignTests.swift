@@ -643,6 +643,20 @@ final class DesignTests: XCTestCase {
         XCTAssertTrue(manager.panelSharingTypes.allSatisfy { $0 == .none })
     }
 
+    /// Opening a minimized window resizes the Dock, and macOS then says the screens changed though they are the same.
+    @MainActor
+    func testAScreenMessageWithoutAChangeStopsNothing() async {
+        let controller = LiveCompanionController(deltaIntervalMS: 0), manager = OverlayStageManager(controller: controller)
+        manager.start()
+        defer { manager.stop() }
+        let epoch = controller.coordinator.stateEpoch, panels = controller.capturePipeline.currentExcludedWindowNumbers
+        XCTAssertFalse(panels.isEmpty)
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        for _ in 0..<20 { try? await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(controller.coordinator.stateEpoch, epoch, "a step under way goes on")
+        XCTAssertEqual(controller.capturePipeline.currentExcludedWindowNumbers, panels, "the drawing layer is not rebuilt")
+    }
+
     // MARK: Cursor retirement and hover close
 
     func testCursorRetiresOnlyWhenTheTaskHasEndedAndDrawingIsDone() {
