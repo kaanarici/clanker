@@ -1538,9 +1538,9 @@ final class LiveBehaviorTests: XCTestCase {
     func testAMenuPathIsFollowedByNameAndNothingFinalHappensUnasked() {
         let bar = MenuItem("bar", [MenuItem("File", [MenuItem("Export To", [MenuItem("PDF…")]), MenuItem("Close"), MenuItem("Print…", enabled: false), MenuItem("Move to Trash")]),
                                     MenuItem("Safari", [MenuItem("Safari’dan Çık")])])
-        func run(_ path: String...) -> (MenuCommand.Outcome, [String]) {
+        func run(_ path: String..., reviewed: Bool = false) -> (MenuCommand.Outcome, [String]) {
             var pressed: [String] = []
-            let outcome = MenuCommand.follow(path, from: bar, items: { $0.inside.map { ($0.name, $0.enabled, $0) } },
+            let outcome = MenuCommand.follow(path, from: bar, reviewed: reviewed, items: { $0.inside.map { ($0.name, $0.enabled, $0) } },
                                              shortcut: { $0.name.hasSuffix("Çık") ? "cmd+q" : nil }, press: { pressed.append($0.name); return true })
             return (outcome, pressed)
         }
@@ -1550,6 +1550,7 @@ final class LiveBehaviorTests: XCTestCase {
         XCTAssertTrue(run("File", "Print") == (.disabled("Print…"), []))
         for name in ["Close", "Move to Trash"] { XCTAssertTrue(run("File", name) == (.needsReview(name), []), name) }
         XCTAssertTrue(run("Safari", "Safari’dan Çık") == (.needsReview("Safari’dan Çık"), []), "a shortcut says it in every language")
+        XCTAssertTrue(run("File", "Close", reviewed: true) == (.done, ["Close"]), "the person said yes")
         XCTAssertEqual(MenuCommand.shortcut(key: "Q", code: nil, modifiers: 0), "cmd+q")
         XCTAssertEqual(MenuCommand.shortcut(key: "", code: 51, modifiers: 1), "cmd+shift+backspace")
         XCTAssertNil(MenuCommand.shortcut(key: "D", code: nil, modifiers: 1), "Send in Mail, Desktop in Finder")
@@ -1566,7 +1567,7 @@ final class LiveBehaviorTests: XCTestCase {
         let (ctrl, adapter, ws) = try await live(d)
         await startTask(ctrl, "Tidy up", on: ws)
         let asked = TestBox<[UInt32]>([]), moved = TestBox<[String]>([])
-        ctrl.runMenu = { _, pid, _ in asked.mutate { $0.append(pid) }; return .done }
+        ctrl.runMenu = { _, pid, _, _ in asked.mutate { $0.append(pid) }; return .done }
         ctrl.placeWindow = { window, _ in moved.mutate { $0.append(window.title) }; return true }
         func run(_ id: String, _ line: String) async {
             adapter.playReply("r\(id)", [(id, "act", ["script": line])])
@@ -1592,6 +1593,44 @@ final class LiveBehaviorTests: XCTestCase {
         await ctrl.stopLiveSession()
     }
 
+    @MainActor
+    func testAMenuCommandThatClosesRunsAfterAYes() async throws {
+        let (ctrl, adapter, ws, _) = try await scripted(screen: TestBox(Self.screen([])))
+        let runs = TestBox<[String]>([])
+        ctrl.runMenu = { path, _, reviewed, _ in runs.mutate { $0.append("\(path.joined(separator: "/")) \(reviewed)") }; return reviewed ? .done : .needsReview("Close") }
+        adapter.playReply("r1", [("s1", "act", ["script": "click 360 225\nmenu File > Close"])])
+        let told = await waitUntil(4) { self.outputItem(ws, "s1") != nil }
+        XCTAssertTrue(told)
+        XCTAssertTrue(outputItem(ws, "s1")?.text.contains("needs_review") == true)
+        adapter.playReply("r2", [("s2", "act", ["script": "menu File > Close ! closes the draft"])])
+        let asked = await waitUntil(3) { ctrl.pendingReview != nil && ctrl.activeConfirm != nil }
+        XCTAssertTrue(asked)
+        XCTAssertEqual(ctrl.pendingReview?.title, "File > Close")
+        XCTAssertEqual(ctrl.pendingReview?.summary, "closes the draft")
+        XCTAssertEqual(runs.get(), ["File/Close false"], "nothing before the yes")
+        ctrl.approvePendingReview()
+        let closed = await waitUntil(3) { runs.get().last == "File/Close true" }
+        XCTAssertTrue(closed)
+        await ctrl.stopLiveSession()
+    }
+
+    /// The last task was in Shop. A new one from the same place goes on there; from another app it starts there.
+    @MainActor
+    func testANewTaskFromAnotherAppLeavesTheLastOnesWindow() async throws {
+        for moved in [false, true] {
+            let (ctrl, adapter, _, _) = try await scripted(screen: TestBox(Self.screen([])))
+            ctrl.frontAppPID = { 300 }
+            ctrl.keyboardTarget = Self.window.info
+            adapter.playReply("end", [])
+            let ended = await waitUntil(3) { !ctrl.isSessionRunning }
+            XCTAssertTrue(ended)
+            if moved { ctrl.frontAppPID = { 555 } }
+            ctrl.submitOrSteerPrompt("Open a new window")
+            XCTAssertEqual(ctrl.keyboardTarget?.windowID, moved ? nil : 10)
+            await ctrl.stopLiveSession()
+        }
+    }
+
     /// Finding the item takes a busy app seconds. Stop counts until the very end, and there is no second try after it.
     @MainActor
     func testAMenuCommandEndsWithStop() async throws {
@@ -1600,7 +1639,7 @@ final class LiveBehaviorTests: XCTestCase {
             let runs = TestBox(0), pressed = TestBox(false)
             ctrl.frontAppPID = { 555 }
             ctrl.bringForward = { _ in ctrl.stopSession() }
-            ctrl.runMenu = { _, _, mayPress in
+            ctrl.runMenu = { _, _, _, mayPress in
                 runs.mutate { $0 += 1 }
                 if slow { DispatchQueue.main.sync { ctrl.stopSession() }; pressed.set(mayPress()) }
                 return .disabled("Undo")
@@ -1636,6 +1675,33 @@ final class LiveBehaviorTests: XCTestCase {
             XCTAssertEqual(acts(d).dropFirst(before).map(\.chord), sent, "\(at ?? "-") \(offered ?? "-") \(keys)")
             XCTAssertEqual(outputItem(ws, "k\(n)")?.text.contains("needs_review"), sent.last != keys.split(separator: ",").last.map(String.init))
         }
+        focused.set(nil); byDefault.set(nil)
+        func says(_ id: String, _ script: String) async -> String {
+            adapter.playReply("r-\(id)", [(id, "act", ["script": script])])
+            _ = await waitUntil(3) { self.outputItem(ws, id) != nil }
+            return outputItem(ws, id)?.text ?? ""
+        }
+        // The first Return of a run counts too, and what is said afterwards names only the keys that are left.
+        ctrl.focusedField = { _ in ControlUnderPoint(role: "AXTextArea", name: "Message Ada", frame: .zero, isControl: true, value: "Lunch?") }
+        var before = acts(d).count
+        let chat = await says("c1", "key return,tab,return")
+        XCTAssertTrue(chat.contains("needs_review"), chat)
+        XCTAssertEqual(acts(d).count, before)
+        ctrl.focusedField = { _ in nil }
+        focused.set(button("Send"))
+        let half = await says("c2", "key tab,return")
+        XCTAssertTrue(half.contains("Already pressed: tab. Only return is left"), half)
+        // Delete in a list of mails.
+        focused.set(ControlUnderPoint(role: "AXTable", name: "Messages", frame: .zero, isControl: true))
+        before = acts(d).count
+        let mail = await says("c3", "key delete")
+        XCTAssertTrue(mail.contains("needs_review"), mail)
+        // An address and Return in a dialog that offers Send.
+        focused.set(nil); byDefault.set(button("Send"))
+        ctrl.controlAt = { _, _ in ControlUnderPoint(role: "AXTextField", name: "Email", frame: Self.page, isControl: true) }
+        let form = await says("c4", "fill 360 225 ann@x.org\\n")
+        XCTAssertTrue(form.contains("needs_review"), form)
+        XCTAssertEqual(acts(d).count, before)
         await ctrl.stopLiveSession()
     }
 
@@ -1661,17 +1727,24 @@ final class LiveBehaviorTests: XCTestCase {
     /// The app that opened covers what the picture showed.
     @MainActor
     func testAClickPlannedBeforeAnAppOpenedDoesNotLandInIt() async throws {
-        let button = CGRect(x: 600, y: 300, width: 80, height: 30), screen = TestBox(Self.screen([button]))
-        let (ctrl, adapter, ws, d) = try await scripted(screen: screen)
-        ctrl.frontAppPID = { 101 }
-        ctrl.systemFrontWindow = { _ in Self.window.info }
-        ctrl.launchApp = { _ in screen.set(Self.screen([CGRect(x: 100, y: 100, width: 900, height: 600)])); return 101 }
-        adapter.playReply("r", [("s", "act", ["script": "open Shop\nclick 640 315"])])
-        let answered = await waitUntil(5) { self.outputItem(ws, "s") != nil }
-        XCTAssertTrue(answered)
-        XCTAssertTrue(acts(d).isEmpty)
-        XCTAssertTrue(outputItem(ws, "s")?.text.contains("screen_moved_on") == true, outputItem(ws, "s")?.text ?? "")
-        await ctrl.stopLiveSession()
+        // It was in front already and moved, or it came to the front and is just as white at that point.
+        for wasInFront in [true, false] {
+            let button = CGRect(x: 600, y: 300, width: 80, height: 30), screen = TestBox(Self.screen([button])), front = TestBox<UInt32>(wasInFront ? 101 : 555)
+            let (ctrl, adapter, ws, d) = try await scripted(screen: screen)
+            ctrl.frontAppPID = { front.get() }
+            ctrl.systemFrontWindow = { _ in Self.window.info }
+            ctrl.launchApp = { _ in
+                front.set(101)
+                if wasInFront { screen.set(Self.screen([CGRect(x: 100, y: 100, width: 900, height: 600)])) }
+                return 101
+            }
+            adapter.playReply("r", [("s", "act", ["script": "open Shop\nclick 640 315"])])
+            let answered = await waitUntil(5) { self.outputItem(ws, "s") != nil }
+            XCTAssertTrue(answered)
+            XCTAssertTrue(acts(d).isEmpty)
+            XCTAssertTrue(outputItem(ws, "s")?.text.contains("screen_moved_on") == true, outputItem(ws, "s")?.text ?? "")
+            await ctrl.stopLiveSession()
+        }
     }
 
     /// Half a message, then Return, is half a message sent.
@@ -1693,7 +1766,7 @@ final class LiveBehaviorTests: XCTestCase {
         let (ctrl, adapter, ws, _) = try await scripted(screen: TestBox(Self.screen([])))
         let forward = TestBox<[UInt32]>([])
         ctrl.bringForward = { pid in forward.mutate { $0.append(pid) } }
-        ctrl.runMenu = { path, _, _ in path == ["Edit", "Undo"] && !forward.get().isEmpty ? .done : .disabled("Undo") }
+        ctrl.runMenu = { path, _, _, _ in path == ["Edit", "Undo"] && !forward.get().isEmpty ? .done : .disabled("Undo") }
         adapter.playReply("r1", [("s1", "act", ["script": "click 360 225\nmenu Edit > Undo"])])
         let answered = await waitUntil(4) { self.outputItem(ws, "s1") != nil }
         XCTAssertTrue(answered)
@@ -3499,7 +3572,7 @@ extension LiveBehaviorTests {
         var pressed = 0
         for (n, (name, value, keys, asks)) in [("Message #general", "Lunch?", "return", true), ("Write a reply", "ok", "cmd+return", true), ("Mesaj yaz", "selam", "enter", true),
                                               ("Message #general", "", "return", false), ("Search messages", "Bob", "return", false), ("Message Body", "Dear Sam,", "return", false),
-                                              ("Message Body", "Dear Sam,", "cmd+return", true), ("Subject", "Hi", "cmd+return", true), ("To recipients", "Ann", "enter", false),
+                                              ("Message Body", "Dear Sam,", "cmd+return", true), ("Subject", "Hi", "cmd+return", true), ("Subject", "Hi", "super+return", true), ("To recipients", "Ann", "enter", false),
                                               ("Address and search bar", "example.com", "enter", false), ("Message #general", "Lunch?", "shift+return", false)].enumerated() {
             field.set(ControlUnderPoint(role: "AXTextArea", name: name, frame: .zero, isControl: true, value: value))
             adapter.playReply("r\(n + 1)", [("k\(n)", "act", ["script": "key \(keys)"])])

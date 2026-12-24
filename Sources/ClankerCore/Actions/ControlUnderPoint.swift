@@ -48,7 +48,9 @@ public struct ControlUnderPoint: Equatable, Sendable {
             var actions: CFArray?
             AXUIElementCopyActionNames(element, &actions)
             if controls.contains(role) || (actions as? [String])?.contains(kAXPressAction) == true {
-                let label = element.text(kAXTitleAttribute, kAXDescriptionAttribute)
+                // The red one in the corner has no name of its own.
+                let closes = role == "AXButton" && element.text(kAXSubroleAttribute) == kAXCloseButtonSubrole
+                let label = closes ? "Close window" : element.text(kAXTitleAttribute, kAXDescriptionAttribute)
                 let name = textRoles.contains(role) ? fieldName(element) : label.isEmpty ? words : label
                 return ControlUnderPoint(role: role, name: name, frame: element.frame ?? .zero, isControl: true,
                                          value: oneLine.contains(role) || role == "AXPopUpButton" ? held(element) : "", answersLate: late)
@@ -67,16 +69,15 @@ public struct ControlUnderPoint: Equatable, Sendable {
         return ControlUnderPoint(role: role, name: fieldName(field), frame: .zero, isControl: true, value: field.text(kAXValueAttribute))
     }
 
-    /// The buttons keys press now: Space the one with the focus, Return that one or, outside a page of text, the
-    /// window's default.
+    /// What keys press now: Space the control with the focus, Return that one or, outside a page of text, the window's
+    /// default button.
     public static func buttonsForKeys(pid: UInt32) -> (focused: ControlUnderPoint?, byDefault: ControlUnderPoint?) {
         func named(_ e: AXUIElement) -> ControlUnderPoint {
             ControlUnderPoint(role: e.role, name: e.text(kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute), frame: .zero, isControl: true)
         }
         let focused = focus(in: pid)
         let window = AXUIElementCreateApplication(pid_t(pid)).element(kAXFocusedWindowAttribute)
-        let byDefault = focused?.role == "AXTextArea" ? nil : window?.element(kAXDefaultButtonAttribute)
-        return (focused.flatMap { textRoles.contains($0.role) ? nil : named($0) }, byDefault.map(named))
+        return (focused.flatMap { textRoles.contains($0.role) ? nil : named($0) }, window?.element(kAXDefaultButtonAttribute).map(named))
     }
 
     private static func focus(in pid: UInt32) -> AXUIElement? {
@@ -108,6 +109,9 @@ public struct ControlUnderPoint: Equatable, Sendable {
         }
         return names.joined(separator: " ")
     }
+
+    /// Mails, notes, files, reminders: Delete takes away what is selected.
+    var isList: Bool { ["AXTable", "AXOutline", "AXList", "AXRow"].contains(role) }
 
     /// The same control in the same place, whatever colour it has now or what it holds.
     func isSame(as other: ControlUnderPoint) -> Bool {

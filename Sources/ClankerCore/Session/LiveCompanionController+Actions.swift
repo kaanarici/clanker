@@ -179,9 +179,10 @@ extension LiveCompanionController {
             + "so \(typed ? "nothing was typed" : "it was not pressed"). If the user asked to send, call the key tool with return and review naming the message and who gets it."))
     }
 
-    static func keyNeedsReview(_ name: String) -> ComputahClientError {
-        .driverError(ComputahProtocolError(code: "needs_review", message: "That key would press “\(name.prefix(40))”, so it was not sent. "
-            + "If the user asked for it, call the key tool again with review naming the effect."))
+    static func keyNeedsReview(_ effect: String, typed: Bool) -> ComputahClientError {
+        .driverError(ComputahProtocolError(code: "needs_review", message: "\(typed ? "Return" : "That key") would \(effect), "
+            + (typed ? "so nothing was typed. Type it without return or a new line. If the user asked for the rest, then call the key tool with return and review naming the effect."
+                : "so it was not pressed. If the user asked for it, call the key tool with that key and review naming the effect.")))
     }
 
     /// Turns a point action grounded on the off-Space window's screenshot into an element action on its
@@ -491,7 +492,9 @@ extension LiveCompanionController {
         lastVoiceSubmit?.hasVisibleAction = true
         inOrder(proposal.toolCallID) { [weak self] in
             guard let self else { return }
-            await (self.isLive ? self.executeLiveAction(proposal) : self.executePracticeAction(proposal))
+            if !self.isLive { await self.executePracticeAction(proposal) }
+            else if proposal.kind == .menuCommand { await self.executeMenuCommand(proposal) }
+            else { await self.executeLiveAction(proposal) }
         }
     }
 
@@ -548,6 +551,10 @@ extension LiveCompanionController {
             let offSpace = reachableOffSpace(target), background = offSpace || !preferences.preferForegroundControl
             let finalPayload: CommandPayload
             do {
+                // It can't look in between the way the main task does.
+                guard Self.stepsToPress(proposal.payload.hotkeyChord).count < 2 else {
+                    return refused("one_at_a_time", "Send the keys before return or space first, on their own.")
+                }
                 let fitted = try await fittedToField(proposal.payload.mapped(to: pointsCG), of: proposal, in: target, at: anchor)
                 finalPayload = try offSpacePayload(fitted, offSpace: offSpace, proposal: proposal, obs: windowObs)
             } catch let ComputahClientError.driverError(err) {

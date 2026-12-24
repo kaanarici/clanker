@@ -27,7 +27,7 @@ enum MenuCommand {
     }
 
     /// Follows `path` down from the menu bar. `items` lists a menu's named items; `press` does what one does.
-    static func follow<Item>(_ path: [String], from bar: Item, items: (Item) -> [(name: String, enabled: Bool, item: Item)],
+    static func follow<Item>(_ path: [String], from bar: Item, reviewed: Bool = false, items: (Item) -> [(name: String, enabled: Bool, item: Item)],
                              shortcut: (Item) -> String?, press: (Item) -> Bool) -> Outcome {
         var at = bar
         for (depth, name) in path.enumerated() {
@@ -38,7 +38,7 @@ enum MenuCommand {
             guard depth == path.count - 1 else { at = next.item; continue }
             let inside = items(next.item)
             guard inside.isEmpty else { return .missing("", after: path, found: inside.map(\.name)) }
-            if asksFirst(next.name, shortcut: shortcut(next.item)) { return .needsReview(next.name) }
+            if !reviewed, asksFirst(next.name, shortcut: shortcut(next.item)) { return .needsReview(next.name) }
             guard next.enabled, press(next.item) else { return .disabled(next.name) }
         }
         return .done
@@ -46,11 +46,11 @@ enum MenuCommand {
 
     /// Runs it in the app itself. The Apple menu, with its Sleep, Restart and Log Out, isn't on offer.
     /// `mayPress` is asked right before: a busy app takes seconds to find the item in, and the person may stop meanwhile.
-    static func run(_ path: [String], pid: UInt32, mayPress: () -> Bool) -> Outcome {
+    static func run(_ path: [String], pid: UInt32, reviewed: Bool, mayPress: () -> Bool) -> Outcome {
         let app = AXUIElementCreateApplication(pid_t(pid))
         AXUIElementSetMessagingTimeout(app, 1)
         guard let bar = app.element(kAXMenuBarAttribute) else { return .missing(path.first ?? "", after: [], found: []) }
-        return follow(path, from: bar, items: { parent in
+        return follow(path, from: bar, reviewed: reviewed, items: { parent in
             let menu = parent.role == kAXMenuBarRole ? parent : parent.elements(kAXChildrenAttribute).first { $0.role == kAXMenuRole }
             return (menu?.elements(kAXChildrenAttribute) ?? []).compactMap { item in
                 let name = item.text(kAXTitleAttribute)
@@ -104,15 +104,15 @@ extension LiveCompanionController {
         } else if let (window, pid) = target, !path.isEmpty {
             if let window { baseline = await actionBaseline(for: window) }
             guard isCurrent(epoch) else { return }
-            let run = runMenu
+            let run = runMenu, reviewed = proposal.approvedByReview != nil
             let mayPress: @Sendable () -> Bool = { [weak self] in DispatchQueue.main.sync { self?.isCurrent(epoch) == true } }
-            var outcome = await Task.detached { run(path, pid, mayPress) }.value
+            var outcome = await Task.detached { run(path, pid, reviewed, mayPress) }.value
             // Apps grey out commands while another app is in front.
             if case .disabled = outcome, preferences.preferForegroundControl, frontAppPID() != pid, isCurrent(epoch) {
                 bringForward(pid)
                 try? await Task.sleep(for: .milliseconds(400))
                 guard isCurrent(epoch) else { return }
-                outcome = await Task.detached { run(path, pid, mayPress) }.value
+                outcome = await Task.detached { run(path, pid, reviewed, mayPress) }.value
             }
             switch outcome {
             case .done: break
@@ -121,7 +121,7 @@ extension LiveCompanionController {
                 receipt = refused("no_such_menu", (name.isEmpty ? "\(place) opens a menu. " : "\(place) has no “\(name.prefix(40))”. ")
                     + "It has: \(found.prefix(45).joined(separator: ", ")).")
             case .disabled(let name): receipt = refused("menu_disabled", "“\(name.prefix(40))” is greyed out right now. It may need something selected first.")
-            case .needsReview(let name): receipt = refused("needs_review", "“\(name.prefix(40))” needs the user's yes, so nothing happened. If they asked for it, use its button or shortcut with the click or key tool and review naming the effect.")
+            case .needsReview(let name): receipt = refused("needs_review", "“\(name.prefix(40))” needs the user's yes, so nothing happened. If they asked for it, say the same line with \" ! \" and what it does after it.")
             }
         } else if target == nil {
             receipt = refused("no_app", "There is no app to run that in. Open the one you mean first.")

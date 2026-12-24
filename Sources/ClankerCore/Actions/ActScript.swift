@@ -16,7 +16,7 @@ enum ActScript {
     drag X Y TO_X TO_Y  (more points after these draw one curved stroke through all of them)
     hover X Y  (rest the pointer there: opens hover menus and tooltips)
     open APP
-    menu File > Export  (a command from the app's menu bar by its path; stop part of the way to be told what is there)
+    menu File > Export  (a command from the app's menu bar by its path; stop part of the way to be told what is there. One that sends, closes or deletes asks the user first; say what it does after " ! ": menu File > Close ! closes the draft)
     window left|right|top|bottom|fill|center|minimize|fullscreen  (places the window you work in; fullscreen again leaves it)
     wait SECONDS
     TEXT runs to the end of the line; write \\n for a new line.
@@ -59,7 +59,10 @@ enum ActScript {
             return at(["to_x": points.last![0], "to_y": points.last![1]].merging(through) { $1 }).map { (.drag, $0) }
         case "hover": return at(["hover": true]).map { (.move, $0) }
         case "open": return words.count > 1 ? (.open, ["app": text(after: 0)]) : nil
-        case "menu": return words.count > 1 ? (.menu, ["path": text(after: 0)]) : nil
+        case "menu":
+            let parts = text(after: 0).components(separatedBy: " ! ")
+            guard !parts[0].isEmpty else { return nil }
+            return (.menu, parts.count > 1 ? ["path": parts[0], "review": parts[1...].joined(separator: " ! ")] : ["path": parts[0]])
         case "window": return words.count == 2 ? (.window, ["place": words[1].lowercased()]) : nil
         case "wait": return (.wait, ["seconds": numbers.first ?? 1])
         default: return nil

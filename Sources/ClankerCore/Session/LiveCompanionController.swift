@@ -574,7 +574,9 @@ public final class LiveCompanionController: ObservableObject {
     var screenLayout = ScreenLayout.now
     /// The dropdown the model was last told to pick from by name; a second click on it opens it.
     var dropdownHint: String?
-    var runMenu: @Sendable ([String], UInt32, _ mayPress: @Sendable () -> Bool) -> MenuCommand.Outcome = { MenuCommand.run($0, pid: $1, mayPress: $2) }
+    var runMenu: @Sendable ([String], UInt32, _ reviewed: Bool, _ mayPress: @Sendable () -> Bool) -> MenuCommand.Outcome = {
+        MenuCommand.run($0, pid: $1, reviewed: $2, mayPress: $3)
+    }
     var bringForward: (UInt32) -> Void = { NSRunningApplication(processIdentifier: pid_t($0))?.activate() }
     var placeWindow: @MainActor (ComputahWindowInfo, WindowPlacement) async -> Bool = { await $1.apply(to: $0, area: WindowPlacement.area(around: $0.bounds.cgRect)) }
     /// Where macOS is asking the person for a permission or a password right now.
@@ -619,6 +621,8 @@ public final class LiveCompanionController: ObservableObject {
     }
     /// An app `open` started that shows no window to work in. Its menus can still be used; keys have nowhere to go.
     var openedApp: UInt32?
+    /// The app in front when the last task ended.
+    var frontAtRest: UInt32?
     /// The window of the same app the agent worked in before this one, for when this one was a question it just answered.
     var windowBefore: ComputahWindowInfo?
 

@@ -298,6 +298,7 @@ struct ToolCallStream {
             p.text = str("place")
         case .menu:
             p.text = str("path")
+            p.targetLabel = p.text
         case .clear:
             p.clearIDs = (args["ids"] as? [String]).map { $0.map { $0.trimmingCharacters(in: .whitespaces) } }
             p.clearAll = args["all"] as? Bool ?? false
@@ -332,7 +333,7 @@ struct ToolCallStream {
         // Bind the decision to the final call; streamed deltas can only preview it.
         // A nullable tool field can be present even when no review was requested.
         // Keep blank or malformed requests guarded. Local shortcut checks run independently.
-        if [.click, .type, .key, .drag].contains(call.tool), let review = args["review"], !(review is NSNull) {
+        if [.click, .type, .key, .drag, .menu].contains(call.tool), let review = args["review"], !(review is NSNull) {
             p.requiresReview = true
             p.reviewSummary = str("review")
         }

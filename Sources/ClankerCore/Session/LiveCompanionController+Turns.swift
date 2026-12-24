@@ -21,6 +21,7 @@ extension LiveCompanionController {
         if waitForDialogIfBlocked() { return }
         priorDialogContext = nil
         isSessionRunning = false
+        frontAtRest = frontAppPID()
         taskLabel = "Done"
         // It gave up after a step that didn't work. Coming quietly to rest would look like success.
         if let lastProblem { showBriefly(LiveIssue(kind: .notFinished, title: "This may not be finished", detail: lastProblem, dismissible: true), seconds: 8) }
@@ -29,6 +30,16 @@ extension LiveCompanionController {
         }
         refreshUIState()
         flushHelperReportsIfIdle()
+    }
+
+    /// A new request is about the last one's window, unless the person has gone to another app since.
+    func leaveWorkBehind() {
+        guard let rest = frontAtRest, let front = frontAppPID(), front != rest, front != keyboardTarget?.pid ?? openedApp,
+              front != UInt32(ProcessInfo.processInfo.processIdentifier) else { return }
+        keyboardTarget = nil
+        openedApp = nil
+        offSpaceWorkWindow = nil
+        keysFollowFocus = false
     }
 
     /// Sets an immediate crisp 1–3 word pill label and refines it asynchronously via `gpt-6-luna` in live mode.
@@ -210,6 +221,7 @@ extension LiveCompanionController {
         let instant = canNavigate ? InstantCommand(raw) : nil
         let quit = canNavigate && activeConfirm == nil && !preferences.guideOnly && !preferences.useOfflinePractice
             ? NamedAppQuit.match(raw, running: quitTargets) : nil
+        if !isSessionRunning { leaveWorkBehind() }
         isSessionRunning = true
         if busy, StatusTitle.isSet(taskLabel) {
             noteSteer(SpokenCue.read(raw) == .correct || speechHoldUntilNS == .max ? "Changing that" : "Adding that")
@@ -592,7 +604,6 @@ extension LiveCompanionController {
             case .look: reply(proposal.toolCallID, Self.json(ok: false, error: "look needs the live driver"))
             case .openApp where isLive: inOrder(proposal.toolCallID) { [weak self] in await self?.executeOpenApp(proposal) }
             case .placeWindow where isLive: inOrder(proposal.toolCallID) { [weak self] in await self?.executePlaceWindow(proposal) }
-            case .menuCommand where isLive: inOrder(proposal.toolCallID) { [weak self] in await self?.executeMenuCommand(proposal) }
             case .openApp: reply(proposal.toolCallID, Self.json(ok: false, error: "open needs the live driver"))
             default: execute(proposal)
             }

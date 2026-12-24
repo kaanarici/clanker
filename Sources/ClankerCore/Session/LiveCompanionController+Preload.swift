@@ -142,6 +142,7 @@ extension LiveCompanionController {
             lastProblem = nil
             // Its words were only heard by the model, so there is nothing to resume from later.
             taskText = nil
+            leaveWorkBehind()
             isSessionRunning = true
             taskLabel = "Working on it"
             if preloadTask == nil { shownDisplayID = nil }

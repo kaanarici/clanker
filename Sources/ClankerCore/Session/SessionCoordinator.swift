@@ -65,6 +65,9 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     ]
     /// Words that are harmless apart.
     private static let guardedPhrases = ["place order", "place your order", "order now", "confirm order", "complete order", "don't save", "don’t save"]
+    /// Names that are the whole button. "Close" alone is not one: it puts away popups and panels all day.
+    private static let guardedNames: Set<String> = [
+        "quit", "quit anyway", "force quit", "close window", "çık", "beenden", "quitter", "salir", "sair", "esci", "終了", "退出", "종료"]
     // Written without spaces, so any place in the name counts.
     private static let guardedParts = ["发送", "刪除", "删除", "购买", "支付", "发布", "送信", "削除", "購入", "投稿", "보내기", "삭제", "구매", "결제"]
 
@@ -665,30 +668,29 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
         return false
     }
 
+    /// A run's chords by the spellings the driver's normalize_key_chord accepts.
+    private static func chords(in run: String?) -> [(mods: Set<String>, key: String)] {
+        (run ?? "").split(separator: ",").compactMap { step in
+            let tokens = step.lowercased().filter { !$0.isWhitespace }.split(separator: "+").map { token -> String in
+                switch String(token) {
+                case "command", "meta", "super", "super_l", "super_r", "win", "⌘": "cmd"
+                case "option", "alt", "alt_l", "alt_r", "⌥": "opt"
+                case "control", "control_l", "control_r", "⌃": "ctrl"
+                case "shift_l", "shift_r", "⇧": "shift"
+                case "delete", "del", "⌫", "forward_delete": "backspace"
+                case "escape", "⎋": "esc"
+                case "enter", "numpadenter", "kp_enter": "return"
+                default: String(token)
+                }
+            }
+            return tokens.last.map { (Set(tokens.dropLast()), $0) }
+        }
+    }
+
     /// Returns a human-readable confirmation prompt when a key chord (or any step in a comma-separated run)
     /// quits an app, closes a window/tab, deletes/empties Trash, or triggers a send shortcut.
     public static func guardedHotkeySummary(for chordRun: String) -> String? {
-        for rawStep in chordRun.split(separator: ",") {
-            // Match the modifier spellings and whitespace accepted by the driver's normalize_key_chord.
-            let tokens = rawStep
-                .lowercased()
-                .filter { !$0.isWhitespace }
-                .split(separator: "+")
-                .map { token -> String in
-                    switch String(token) {
-                    case "command", "meta", "super", "super_l", "super_r", "win", "⌘": return "cmd"
-                    case "option", "alt", "alt_l", "alt_r", "⌥": return "opt"
-                    case "control", "control_l", "control_r", "⌃": return "ctrl"
-                    case "shift", "shift_l", "shift_r", "⇧": return "shift"
-                    case "backspace", "delete", "del", "⌫": return "backspace"
-                    case "escape", "esc", "⎋": return "esc"
-                    default: return String(token)
-                    }
-                }
-            guard !tokens.isEmpty else { continue }
-            let mods = Set(tokens.dropLast())
-            let key = tokens.last ?? ""
-            guard mods.contains("cmd") else { continue }
+        for (mods, key) in chords(in: chordRun) where mods.contains("cmd") {
             // With Option too: ⌥⌘Q quits, ⌥⌘W closes every window. ⌃⌘Q locks the screen, and the driver never sends it.
             if key == "q" && !mods.contains("ctrl") {
                 return "Quit app (⌘Q)?"
@@ -716,6 +718,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     /// or a message that happens to use the word, not the button that does it.
     static func isConsequential(label: String) -> Bool {
         let words = label.lowercased().split { !$0.isLetter }.map(String.init)
+        if guardedNames.contains(label.lowercased()) { return true }
         return words.count <= 5 && (words.contains { guardedKeywords.contains($0) } || guardedPhrases.contains(where: label.lowercased().contains)) || label.count <= 12 && guardedParts.contains(where: label.contains)
     }
 
@@ -723,19 +726,12 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
 
     /// How a run of chords presses Return: alone or with ⌘ or ⌃, which is how most apps send. Nil when it doesn't.
     static func returnKey(in chordRun: String?) -> ReturnKey? {
-        let found = (chordRun ?? "").lowercased().split(separator: ",").compactMap { step -> ReturnKey? in
-            let keys = step.split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }
-            guard ["return", "enter", "numpadenter", "kp_enter"].contains(keys.last ?? ""),
-                  Set(keys.dropLast()).isSubset(of: ["cmd", "command", "meta", "ctrl", "control"]) else { return nil }
-            return keys.count == 1 ? .plain : .withCommand
-        }
-        return found.contains(.withCommand) ? .withCommand : found.first
+        let found = chords(in: chordRun).filter { $0.key == "return" && $0.mods.isSubset(of: ["cmd", "ctrl"]) }
+        return found.isEmpty ? nil : found.allSatisfy(\.mods.isEmpty) ? .plain : .withCommand
     }
 
-    /// Whether a run presses Space, which presses the button that has the focus.
-    static func pressesSpace(in chordRun: String?) -> Bool {
-        (chordRun ?? "").lowercased().split(separator: ",").contains { $0.trimmingCharacters(in: .whitespaces) == "space" }
-    }
+    /// Whether a run presses this key with nothing held: Space, or Delete.
+    static func presses(_ key: String, in chordRun: String?) -> Bool { chords(in: chordRun).contains { $0.key == key && $0.mods.isEmpty } }
 
     private static let messageWords: Set<String> = [
         "message", "messages", "imessage", "reply", "comment", "chat", "tweet", "mesaj", "yanıt", "yanıtla", "yorum", "sohbet",

@@ -159,7 +159,7 @@ extension LiveCompanionController {
 
     private var changedWhileDeciding: ComputahClientError {
         refusal("target_moved_or_content_changed", "The window changed while the user was deciding, so nothing was pressed or sent yet. "
-            + "If the new screenshot still shows what they approved, do it again now with the same review.")
+            + "They still want it. If something is in the way, such as a name that opened for renaming, close it with escape. Then do it again with the same review.")
     }
 
     /// Search and other system panels have the keyboard without being a window anyone can lease.
@@ -199,17 +199,17 @@ extension LiveCompanionController {
 
         let nudged = try await aimAtControl(action, in: target, offSpace: offSpace)
         noteFirstInput(from: action.source)
-        // "tab,return" presses whatever Tab leads to. Go there first, then see what it is.
-        let steps = action.reviewed ? nil : Self.splitAfterTab(action.proposal.payload.hotkeyChord)
-        if let steps {
-            var first = action.proposal.payload
-            first.hotkeyChord = steps.first
-            let (receipt, _) = try await send(action, Delivery(target: target, observation: observation, payload: first, offSpace: offSpace, point: nil))
+        let points = nudged.map { [$0] } ?? action.points
+        // Return and Space press whatever has the focus, and the keys before them move it. Go there first, then see what it is.
+        let steps = action.reviewed ? [] : Self.stepsToPress(action.proposal.payload.hotkeyChord)
+        for (n, keys) in steps.dropLast().enumerated() {
+            let part = try await fitted(action, to: target, points: points, keys: keys, after: steps[..<n])
+            let (receipt, _) = try await send(action, Delivery(target: target, observation: observation, payload: part, offSpace: offSpace, point: nil))
             try check(action)
             guard receipt.ok else { return receipt }
             try? await Task.sleep(for: .milliseconds(80))
         }
-        let payload = try await fitted(action, to: target, points: nudged.map { [$0] } ?? action.points, keys: steps?.rest)
+        let payload = try await fitted(action, to: target, points: points, keys: steps.last, after: steps.dropLast())
         if !action.reviewed && !offSpace { action.baseline = await actionBaseline(for: target, checkWebPage: checksWebPage) }
         try check(action)
 
@@ -257,53 +257,58 @@ extension LiveCompanionController {
         return nudged
     }
 
-    /// The payload as this window needs it.
-    private func fitted(_ action: LiveAction, to target: ComputahWindowInfo, points: [CGPoint], keys: String?) async throws -> CommandPayload {
+    /// The payload as this window needs it. `keys` are the part of a run that goes now, `sent` the parts before it.
+    private func fitted(_ action: LiveAction, to target: ComputahWindowInfo, points: [CGPoint], keys: String?, after sent: ArraySlice<String>) async throws -> CommandPayload {
         var payload = action.proposal.payload.mapped(to: points)
         if let keys { payload.hotkeyChord = keys }
-        payload = try await fittedToField(payload, of: action.proposal, in: target, at: action.anchor)
+        do {
+            payload = try await fittedToField(payload, of: action.proposal, in: target, at: action.anchor)
+        } catch let ComputahClientError.driverError(why) where !sent.isEmpty {
+            // Said again whole, a run that is half done would press something else.
+            throw refusal(why.code, "\(why.message) Already pressed: \(sent.joined(separator: ",")). Only \(keys ?? "") is left, so send just that.")
+        }
         try check(action)
         payload.onFullScreenBar = action.isClick && pageWindow(under: target, in: action.windows) != nil
         return payload
     }
 
-    /// A run up to its last Tab, and the Return or Space after it. Nil when no key follows Tab that could press something.
-    nonisolated static func splitAfterTab(_ chordRun: String?) -> (first: String, rest: String)? {
-        let run = ComputahProcessClient.keyRun(chordRun)
-        guard run.count > 1, let tab = run.lastIndex(where: { ["tab", "shift+tab"].contains(normalizedChord($0)) }), tab + 1 < run.count else { return nil }
-        let rest = run[(tab + 1)...].joined(separator: ",")
-        guard LiveSessionCoordinator.returnKey(in: rest) != nil || LiveSessionCoordinator.pressesSpace(in: rest) else { return nil }
-        return (run[...tab].joined(separator: ","), rest)
+    /// A run in parts, each starting at a Return or Space that other keys come before. One part when there is no such key.
+    nonisolated static func stepsToPress(_ chordRun: String?) -> [String] {
+        var parts: [[String]] = []
+        for chord in ComputahProcessClient.keyRun(chordRun) {
+            let presses = LiveSessionCoordinator.returnKey(in: chord) != nil || LiveSessionCoordinator.presses("space", in: chord)
+            if parts.isEmpty || presses { parts.append([chord]) } else { parts[parts.count - 1].append(chord) }
+        }
+        return parts.map { $0.joined(separator: ",") }
     }
 
-    /// Typing and keys as the field they go to needs them, and a last look at whether a Return would send something
-    /// nobody approved. Throws `needs_review` when it would.
+    /// Typing and keys as the field they go to needs them, and a last look at whether they would send or delete
+    /// something nobody approved. Throws `needs_review` when they would.
     func fittedToField(_ original: CommandPayload, of proposal: ValidatedActionProposal, in target: ComputahWindowInfo, at anchor: CGPoint?) async throws -> CommandPayload {
         var payload = original
-        let isText = proposal.kind == .text, reviewed = proposal.approvedByReview != nil
+        let isText = proposal.kind == .text, reviewed = proposal.approvedByReview != nil, pid = target.pid
         guard isText || proposal.kind == .hotkey else { return payload }
         var field = if isText, let anchor { await control(of: target, at: anchor) } else { ControlUnderPoint?.none }
         payload.replacesField = field?.isFilledOneLineField == true
         let hasLineBreaks = isText && payload.text?.contains(where: \.isNewline) == true
         let returnKey = isText ? payload.submitAfterTyping ? .plain : nil : LiveSessionCoordinator.returnKey(in: payload.hotkeyChord)
-        let pid = target.pid
-        if !isText, !reviewed, let buttonsForKeys, returnKey != nil || LiveSessionCoordinator.pressesSpace(in: payload.hotkeyChord) {
-            if Self.splitAfterTab(payload.hotkeyChord) != nil {
-                throw refusal("tab_first", "Press tab on its own first, then look at what return or space would press.")
-            }
-            let buttons = await Task.detached { buttonsForKeys(pid) }.value
-            if let name = buttons.focused?.needsYes() ?? (returnKey == nil ? nil : buttons.byDefault?.needsYes()) { throw Self.keyNeedsReview(name) }
-        }
-        guard returnKey != nil && !reviewed || hasLineBreaks else { return payload }
+        let deletes = LiveSessionCoordinator.presses("backspace", in: payload.hotkeyChord)
+        let presses = returnKey != nil || hasLineBreaks || LiveSessionCoordinator.presses("space", in: payload.hotkeyChord)
+        guard presses && !reviewed || deletes && !reviewed || hasLineBreaks else { return payload }
         if anchor == nil || !isText, let focusedField {
             field = await Task.detached { focusedField(pid) }.value
+        }
+        if !reviewed, let buttonsForKeys {
+            let (focused, byDefault) = await Task.detached { buttonsForKeys(pid) }.value
+            if deletes, focused?.isList == true { throw Self.keyNeedsReview("remove what is selected in this list", typed: false) }
+            // In a page of text Return is a new line, whatever button the window has.
+            let offered = (returnKey != nil || hasLineBreaks) && field?.role != "AXTextArea" ? byDefault : nil
+            if let name = (isText || !presses ? nil : focused?.needsYes()) ?? offered?.needsYes() { throw Self.keyNeedsReview("press “\(name.prefix(40))”", typed: isText) }
         }
         guard let field, LiveSessionCoordinator.returnSends(from: field.name, by: returnKey ?? .plain) else { return payload }
         payload.softLineBreaks = hasLineBreaks
         // An empty box has nothing to send.
-        if returnKey != nil, !reviewed, isText || !field.value.isEmpty {
-            throw Self.returnNeedsReview(field.name, typed: isText)
-        }
+        if returnKey != nil, !reviewed, isText || !field.value.isEmpty { throw Self.returnNeedsReview(field.name, typed: isText) }
         return payload
     }
 
