@@ -113,6 +113,9 @@ fn copy_app_ax_window_checked(
 pub const DEFAULT_WALK_DEADLINE_SECS: f64 = 1.5;
 pub const WHOLE_WALK_DEADLINE_SECS: f64 = 3.0;
 pub const MAX_WALK_NODES: usize = 1_500;
+/// The walk stops once roles, labels and values come to about this many characters.
+pub const MAX_WALK_CHARS: usize = 32_768;
+pub const WHOLE_MAX_WALK_CHARS: usize = 65_536;
 pub const MAX_WALK_DEPTH: usize = 48;
 pub const LONG_TEXT_THRESHOLD: i64 = 4_096;
 pub const MAX_WEB_PREDICATE_RESULTS: i32 = 2_500;
@@ -127,7 +130,7 @@ struct IdTableEntry {
 
 /// Persistent cross-read `(AXUIElementRef -> u32)` identity table per `(pid, window_id)` so
 /// unchanged elements retain stable `[N]` IDs and element tokens across consecutive `read()` and
-/// `screenshot()` walks (enabling compact ID-keyed tree diffs and surviving refs).
+/// `screenshot()` walks, so refs survive.
 pub(super) struct WindowElementIdTable {
     next_id: u32,
     access_seq: u64,
@@ -419,16 +422,7 @@ pub(super) fn revert_chromium_ax(pid: u32, attrs: &[&'static str]) {
 
 /// Walk the accessibility tree for a specific `ObserveSurface` of `(pid, window_id)`.
 pub(super) fn walk_surface(
-    &TreeRequest {
-        pid,
-        window_id: requested_window_id,
-        explicit_window,
-        surface,
-        whole,
-        max_chars,
-        query,
-        ..
-    }: &TreeRequest<'_>,
+    &TreeRequest { pid, window_id: requested_window_id, explicit_window, surface, whole, .. }: &TreeRequest<'_>,
     check_open_menu: bool,
     is_live: &dyn Fn() -> bool,
     mut take_id_table: impl FnMut((u32, u64)) -> Result<WindowElementIdTable, DriverError>,
@@ -524,9 +518,6 @@ pub(super) fn walk_surface(
     let mut id_table = take_id_table(table_key)?;
     let mut used_ids = HashSet::with_capacity(256);
 
-    let clean_query = query.map(str::trim).filter(|s| !s.is_empty());
-    let walk_max_nodes = if clean_query.is_some() { MAX_WALK_NODES * 2 } else { MAX_WALK_NODES };
-    let walk_max_chars = if clean_query.is_some() { max_chars.saturating_mul(4) } else { max_chars };
     let mut walker = AxWalker {
         app_el: app_el.as_ptr(),
         chromium_ax_enabled,
@@ -534,18 +525,16 @@ pub(super) fn walk_surface(
         is_live,
         on_chromium_ax: &mut on_chromium_ax,
         deadline,
-        max_nodes: walk_max_nodes,
-        max_chars: walk_max_chars,
+        max_nodes: MAX_WALK_NODES,
+        max_chars: if whole { WHOLE_MAX_WALK_CHARS } else { MAX_WALK_CHARS },
         estimated_chars: 0,
         whole,
-        query: clean_query,
         id_table: &mut id_table,
         used_ids: &mut used_ids,
         nodes: Vec::with_capacity(256),
         elements: HashMap::with_capacity(256),
         visited: HashMap::with_capacity(256),
         traversal_complete: true,
-        incomplete_reason: None,
         exhausted: false,
         saw_web_area: false,
         web_area_populated: false,
@@ -556,7 +545,7 @@ pub(super) fn walk_surface(
         batch_keys,
     };
 
-    walker.visit(&root.element, None, 0, false);
+    walker.visit(&root.element);
 
     // Same-PID popups, tooltips and floating panels stacked over the window are part of what the
     // user sees there; a window read that skips them hides their controls from `find`.
@@ -565,7 +554,7 @@ pub(super) fn walk_surface(
             if walker.exhausted {
                 break;
             }
-            walker.visit(&overlay, None, 0, false);
+            walker.visit(&overlay);
         }
     }
 
@@ -581,27 +570,24 @@ pub(super) fn walk_surface(
         && ax_element_pid_checked(bar.as_ptr()) == Ok(pid)
     {
         walker.menubar_top_level_only = true;
-        walker.visit(&bar, None, 0, false);
+        walker.visit(&bar);
         walker.menubar_top_level_only = false;
     }
 
     // If this is a Chromium/Electron window whose AX bridge was just toggled on (or is still
     // initializing its renderer accessibility tree) and no populated `AXWebArea` appeared yet,
-    // mark the read incomplete so the engine/`open()` retries cleanly instead of handing back an
-    // empty browser-chrome-only snapshot.
+    // mark the read incomplete so the ids of its web content are kept.
     if window_root
-        && clean_query.is_none()
         && (walker.chromium_toggled || walker.chromium_ax_enabled)
         && (!walker.saw_web_area || !walker.web_area_populated)
     {
-        walker.mark_incomplete("web content still loading");
+        walker.traversal_complete = false;
     }
 
-    let AxWalker { mut nodes, elements, traversal_complete, incomplete_reason, .. } = walker;
+    let AxWalker { mut nodes, elements, traversal_complete, .. } = walker;
     let mut focused = nodes.iter().filter(|node| node.flags.focused);
-    let mut focused_id = focused.next().map(|node| node.id);
-    if focused.next().is_some() {
-        focused_id = apply_deadline_timeout(app_el.as_ptr(), deadline)
+    if focused.nth(1).is_some() {
+        let focused_id = apply_deadline_timeout(app_el.as_ptr(), deadline)
             .then(|| copy_ax_ui_element(app_el.as_ptr(), "AXFocusedUIElement"))
             .flatten()
             .and_then(|target| {
@@ -629,9 +615,6 @@ pub(super) fn walk_surface(
             title: plain_label(&root.title, MAX_LABEL_CHARS),
             bounds: root.bounds,
             nodes,
-            focused_id,
-            traversal_complete,
-            incomplete_reason,
         },
         elements,
     })
@@ -1087,14 +1070,12 @@ struct AxWalker<'a> {
     max_chars: usize,
     estimated_chars: usize,
     whole: bool,
-    query: Option<&'a str>,
     id_table: &'a mut WindowElementIdTable,
     used_ids: &'a mut HashSet<u32>,
     nodes: Vec<AxNode>,
     elements: HashMap<u32, RetainedElement>,
     visited: HashMap<usize, Vec<CfRef>>,
     traversal_complete: bool,
-    incomplete_reason: Option<String>,
     exhausted: bool,
     saw_web_area: bool,
     web_area_populated: bool,
@@ -1120,10 +1101,16 @@ impl AxWalker<'_> {
         true
     }
 
-    fn visit(&mut self, el: &CfRef, parent_id: Option<u32>, depth: usize, parent_is_menubar: bool) -> Option<u32> {
-        let mut out = Vec::with_capacity(1);
-        self.visit_into(el, parent_id, depth, 0, parent_is_menubar, false, &mut out);
-        out.into_iter().next()
+    fn visit(&mut self, el: &CfRef) {
+        self.visit_into(el, None, 0, 0, false, false);
+    }
+
+    fn web_area_nodes(&self, web_area: &CfRef, limit: i32) -> Vec<CfRef> {
+        if self.whole {
+            web_area_search_predicate(web_area.as_ptr(), limit, false, None)
+        } else {
+            select_web_area_nodes(web_area.as_ptr(), limit)
+        }
     }
 
     #[allow(clippy::too_many_arguments, reason = "internal recursive AX walker state")]
@@ -1135,44 +1122,43 @@ impl AxWalker<'_> {
         raw_depth: usize,
         parent_is_menubar: bool,
         in_web_area: bool,
-        out_ids: &mut Vec<u32>,
     ) {
         if !self.mark_visited(el) {
             return;
         }
         if !(self.is_live)() {
             self.exhausted = true;
-            self.mark_incomplete("lease revoked during walk");
+            self.traversal_complete = false;
             return;
         }
         if self.nodes.len() >= self.max_nodes {
             self.exhausted = true;
-            self.mark_incomplete("node budget (1500) reached");
+            self.traversal_complete = false;
             return;
         }
         if self.estimated_chars >= self.max_chars {
             self.exhausted = true;
-            self.mark_incomplete("character budget reached");
+            self.traversal_complete = false;
             return;
         }
         if Instant::now() >= self.deadline {
             self.exhausted = true;
-            self.mark_incomplete("walk wall-clock deadline reached");
+            self.traversal_complete = false;
             return;
         }
         if depth > MAX_WALK_DEPTH || raw_depth > MAX_WALK_DEPTH * 2 {
-            self.mark_incomplete("maximum depth reached");
+            self.traversal_complete = false;
             return;
         }
 
         if !apply_deadline_timeout(el.as_ptr(), self.deadline) {
             self.exhausted = true;
-            self.mark_incomplete("walk wall-clock deadline reached");
+            self.traversal_complete = false;
             return;
         }
 
         let Some(batch) = copy_multiple_attributes(el.as_ptr(), self.batch_keys.as_ptr()) else {
-            self.mark_incomplete("accessibility attributes unavailable");
+            self.traversal_complete = false;
             return;
         };
         let (raw_role, subrole, role_unclassified, secure) = classify_batch_role_security(&batch);
@@ -1272,15 +1258,15 @@ impl AxWalker<'_> {
         }
 
         // Read value lazily AFTER proving non-secure and non-sensitive so secrets/giant buffers are never pulled.
-        let (value, value_total_chars, checked) = if secure || sensitive {
-            (None, None, None)
+        let (value, checked) = if secure || sensitive {
+            (None, None)
         } else if role == "AXCheckBox" || role == "AXRadioButton" {
             let ck = match copy_ax_checked_state(el.as_ptr()) {
                 Some(CheckedState::Checked) => Some(true),
                 Some(CheckedState::Unchecked) => Some(false),
                 Some(CheckedState::Mixed) | None => None,
             };
-            (None, None, ck)
+            (None, ck)
         } else if let Some(total) = num_chars
             && total > LONG_TEXT_THRESHOLD
         {
@@ -1289,13 +1275,11 @@ impl AxWalker<'_> {
                     .then(|| copy_ax_string(el.as_ptr(), "AXValue"))
                     .flatten()
             });
-            (slice, usize::try_from(total).ok(), None)
+            (slice, None)
         } else if is_value_bearing_role(&role) {
-            let val = copy_ax_string(el.as_ptr(), "AXValue");
-            let total = val.as_ref().map(|s| s.chars().count());
-            (val, total, None)
+            (copy_ax_string(el.as_ptr(), "AXValue"), None)
         } else {
-            (None, None, None)
+            (None, None)
         };
 
         let bounds = match (pos, size) {
@@ -1389,10 +1373,10 @@ impl AxWalker<'_> {
             if !dup_parent_static_text {
                 let (child_elements, children_complete) = extract_batch_children(el.as_ptr(), &batch, &role);
                 if !children_complete {
-                    self.mark_incomplete("accessibility child coverage incomplete");
+                    self.traversal_complete = false;
                 }
                 for child in child_elements {
-                    self.visit_into(&child, parent_id, depth, raw_depth + 1, false, in_web_area, out_ids);
+                    self.visit_into(&child, parent_id, depth, raw_depth + 1, false, in_web_area);
                     if self.exhausted {
                         break;
                     }
@@ -1410,7 +1394,6 @@ impl AxWalker<'_> {
             "AXTextField" => parent_id.and_then(|parent| self.elements.get(&parent)?.table_stamp),
             _ => None,
         };
-        let node_idx = self.nodes.len();
         self.nodes.push(AxNode {
             id,
             parent_id,
@@ -1418,7 +1401,6 @@ impl AxWalker<'_> {
             role: role.clone(),
             label,
             value,
-            value_total_chars,
             bounds,
             flags: AxFlags {
                 enabled,
@@ -1434,38 +1416,14 @@ impl AxWalker<'_> {
             },
             shortcut,
             secondary_actions,
-            children: Vec::new(),
         });
         self.elements.insert(id, RetainedElement { handle: el.clone(), table_stamp });
 
         let (mut child_elements, children_complete) = if role == "AXWebArea" {
             self.saw_web_area = true;
             let limit = if self.nodes.len() < self.max_nodes { MAX_WEB_PREDICATE_RESULTS } else { 0 };
-            let query_mode = self.query.is_some();
-            let mut via_predicate = if limit > 0 {
-                if let Some(q) = self.query {
-                    let hits = web_area_search_predicate(el.as_ptr(), 250, false, Some(q));
-                    // Pull each hit's immediate parent container (e.g. its AXRow/AXGroup) first so
-                    // sibling action buttons (Edit/Delete/Approve) alongside matched text stay visible.
-                    let mut expanded = Vec::with_capacity(hits.len() * 2);
-                    for hit in hits {
-                        if let Some(parent) = copy_ax_ui_element(hit.as_ptr(), "AXParent")
-                            && copy_ax_string(parent.as_ptr(), "AXRole").as_deref() != Some("AXWebArea")
-                        {
-                            expanded.push(parent);
-                        }
-                        expanded.push(hit);
-                    }
-                    expanded
-                } else if !self.whole {
-                    select_web_area_nodes(el.as_ptr(), limit)
-                } else {
-                    web_area_search_predicate(el.as_ptr(), limit, false, None)
-                }
-            } else {
-                Vec::new()
-            };
-            let mut fallback_children = if via_predicate.is_empty() && !query_mode {
+            let mut via_predicate = self.web_area_nodes(el, limit);
+            let mut fallback_children = if via_predicate.is_empty() {
                 extract_batch_children(el.as_ptr(), &batch, &role)
             } else {
                 (Vec::new(), true)
@@ -1481,16 +1439,8 @@ impl AxWalker<'_> {
                 self.chromium_ax_enabled = true;
                 self.chromium_toggled = true;
                 enable_chromium_ax_attrs(self.app_el, self.deadline, self.is_live, self.on_chromium_ax);
-                if limit > 0 {
-                    via_predicate = if let Some(q) = self.query {
-                        web_area_search_predicate(el.as_ptr(), 250, false, Some(q))
-                    } else if !self.whole {
-                        select_web_area_nodes(el.as_ptr(), limit)
-                    } else {
-                        web_area_search_predicate(el.as_ptr(), limit, false, None)
-                    };
-                }
-                if via_predicate.is_empty() && !query_mode {
+                via_predicate = self.web_area_nodes(el, limit);
+                if via_predicate.is_empty() {
                     fallback_children = (copy_ax_element_array_paged(el.as_ptr(), "AXChildren", 64), true);
                 }
             }
@@ -1511,7 +1461,7 @@ impl AxWalker<'_> {
             extract_batch_children(el.as_ptr(), &batch, &role)
         };
         if !children_complete {
-            self.mark_incomplete("accessibility child coverage incomplete");
+            self.traversal_complete = false;
         }
         if role == "AXMenuBar" && !child_elements.is_empty() {
             // Child 0 of every macOS AXMenuBar is the Apple system menu; always skip it.
@@ -1520,23 +1470,11 @@ impl AxWalker<'_> {
 
         let child_is_menubar = role == "AXMenuBar";
         let child_in_web = in_web_area || role == "AXWebArea";
-        let mut child_ids = Vec::with_capacity(child_elements.len());
         for child in child_elements {
-            self.visit_into(&child, Some(id), depth + 1, raw_depth + 1, child_is_menubar, child_in_web, &mut child_ids);
+            self.visit_into(&child, Some(id), depth + 1, raw_depth + 1, child_is_menubar, child_in_web);
             if self.exhausted {
                 break;
             }
-        }
-        if let Some(node) = self.nodes.get_mut(node_idx) {
-            node.children = child_ids;
-        }
-        out_ids.push(id);
-    }
-
-    fn mark_incomplete(&mut self, reason: &str) {
-        if self.traversal_complete {
-            self.traversal_complete = false;
-            self.incomplete_reason = Some(reason.to_string());
         }
     }
 }
@@ -1834,14 +1772,12 @@ mod tests {
             max_chars: 1000,
             estimated_chars: 0,
             whole: false,
-            query: None,
             id_table: &mut id_table,
             used_ids: &mut used_ids,
             nodes: Vec::new(),
             elements: HashMap::new(),
             visited: HashMap::new(),
             traversal_complete: true,
-            incomplete_reason: None,
             exhausted: false,
             saw_web_area: false,
             web_area_populated: false,
@@ -1851,9 +1787,9 @@ mod tests {
             window_bounds: Rect::default(),
             batch_keys: build_batch_attr_array(false, false).ok_or("batch attr array")?,
         };
-        assert_eq!(walker.visit(&dead, None, 0, false), None);
+        walker.visit(&dead);
+        assert!(walker.nodes.is_empty());
         assert!(!walker.traversal_complete);
-        assert!(walker.incomplete_reason.is_some());
         Ok(())
     }
 

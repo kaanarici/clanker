@@ -110,11 +110,8 @@ pub struct TreeRequest<'a> {
     pub explicit_window: bool,
     pub surface: ObserveSurface,
     pub whole: bool,
-    pub max_chars: usize,
     /// Native element handles are kept under this id until `release_snapshot`.
     pub snapshot_id: &'a str,
-    /// Look for this beyond what the walk's budget reaches.
-    pub query: Option<&'a str>,
 }
 
 /// What the engine needs from the desktop. `MacOsDriver` is the real one; tests bring their own.

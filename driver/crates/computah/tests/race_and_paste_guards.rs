@@ -8,8 +8,7 @@ use std::sync::{Arc, Mutex};
 use computah::platform::planner::clipboard_restore_allowed;
 use computah::{
     ActRequest, ActionKind, ActionTarget, AxTree, ComputerEngine, DeliveryMode, DriverError, ForegroundRequest,
-    ObserveRequest, ObserveSurface, RefusalCode, RootKind, StartRequest, StopRequest, SurfaceDriver, TreeOutputMode,
-    TreeRequest,
+    ObserveRequest, ObserveSurface, RefusalCode, RootKind, StartRequest, StopRequest, SurfaceDriver, TreeRequest,
 };
 
 use common::{HarnessDriver, start_and_observe, start_req};
@@ -158,7 +157,7 @@ impl SurfaceDriver for SurfaceCaptureDriver {
 }
 
 #[test]
-fn observe_surface_deserializes_forwards_and_isolates_diff_baselines() -> Result<(), String> {
+fn observe_surface_deserializes_and_forwards() -> Result<(), String> {
     for (raw, expected) in [
         ("window", ObserveSurface::Window),
         ("focused", ObserveSurface::Focused),
@@ -189,11 +188,10 @@ fn observe_surface_deserializes_forwards_and_isolates_diff_baselines() -> Result
         })
         .map_err(|e| e.message)?;
     assert_eq!(win_obs.root_kind, RootKind::Window);
-    assert_eq!(win_obs.output_mode, TreeOutputMode::Full);
 
-    let bar_first = engine
+    let bar_obs = engine
         .observe(&ObserveRequest {
-            lease_id: started.lease_id.clone(),
+            lease_id: started.lease_id,
             generation: Some(started.generation),
             permission_fingerprint: Some("fp-v1".to_string()),
             surface: ObserveSurface::Menubar,
@@ -201,22 +199,10 @@ fn observe_surface_deserializes_forwards_and_isolates_diff_baselines() -> Result
             ..ObserveRequest::default()
         })
         .map_err(|e| e.message)?;
-    assert_eq!(bar_first.root_kind, RootKind::Menu);
-    assert_eq!(bar_first.output_mode, TreeOutputMode::Full, "distinct surface must not diff against window baseline");
-
-    let bar_second = engine
-        .observe(&ObserveRequest {
-            lease_id: started.lease_id,
-            generation: Some(started.generation),
-            permission_fingerprint: Some("fp-v1".to_string()),
-            surface: ObserveSurface::Menubar,
-            ..ObserveRequest::default()
-        })
-        .map_err(|e| e.message)?;
-    assert_eq!(bar_second.output_mode, TreeOutputMode::Unchanged, "same surface keeps its own diff baseline");
+    assert_eq!(bar_obs.root_kind, RootKind::Menu);
     assert_eq!(
         driver.surfaces.lock().map(|g| g.clone()).unwrap_or_default(),
-        vec![ObserveSurface::Window, ObserveSurface::Menubar, ObserveSurface::Menubar]
+        vec![ObserveSurface::Window, ObserveSurface::Menubar]
     );
     Ok(())
 }

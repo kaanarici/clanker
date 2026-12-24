@@ -8,13 +8,12 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use computah::format_node_line;
 use computah::platform::planner::should_yield_to_human;
 use computah::policy::{blocked_app_info_reason, blocked_app_reason};
 use computah::{
     ActRequest, ActionContext, ActionEffect, ActionKind, ActionTarget, AppInfo, AsyncEvent, AxFlags, AxNode, AxTree,
     CapturedImage, ComputerEngine, DeliveryMode, DriverError, ForegroundRequest, ObserveRequest, Rect, RefusalCode,
-    StartRequest, StopRequest, SurfaceDriver, TreeOutputMode, TreeRequest, WindowsRequest,
+    RootKind, StartRequest, StopRequest, SurfaceDriver, TreeRequest, WindowsRequest, summarize_elements,
 };
 
 use common::{Events, HarnessDriver, start_and_observe};
@@ -29,73 +28,6 @@ fn start(session: &str, app_id: &str, window_id: Option<u64>) -> StartRequest {
         delivery_mode: DeliveryMode::Background,
         reset_user_stop: false,
     }
-}
-
-/// Query-projection observes MUST NEVER overwrite the full diff baseline.
-#[test]
-fn query_projection_never_poisons_diff_baseline() -> Result<(), String> {
-    let d = HarnessDriver::new();
-    let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
-    let st = e.start(&start("s", "com.example.notes", Some(42))).map_err(|err| err.message)?;
-
-    // First look is a query projection ("Title").
-    let q = e
-        .observe(&ObserveRequest {
-            lease_id: st.lease_id.clone(),
-            query: Some("Title".to_string()),
-            ..ObserveRequest::default()
-        })
-        .map_err(|err| err.message)?;
-    assert_eq!(q.output_mode, TreeOutputMode::QueryProjection);
-
-    // Next default observe: model has NEVER seen the full tree, so mode MUST be Full!
-    let full = e
-        .observe(&ObserveRequest { lease_id: st.lease_id.clone(), ..ObserveRequest::default() })
-        .map_err(|err| err.message)?;
-    assert_eq!(full.output_mode, TreeOutputMode::Full);
-    assert!(full.tree_markdown.contains("Master Password"));
-
-    // Following identical default observe MUST now be Unchanged.
-    let same = e
-        .observe(&ObserveRequest { lease_id: st.lease_id.clone(), ..ObserveRequest::default() })
-        .map_err(|err| err.message)?;
-    assert_eq!(same.output_mode, TreeOutputMode::Unchanged);
-
-    // Mutate tree, perform a query projection, then default observe MUST still diff against `full`!
-    if let Ok(mut t) = d.tree.lock()
-        && let Some(node) = t.nodes.iter_mut().find(|n| n.id == 2)
-    {
-        node.value = Some("Revised Draft".to_string());
-    }
-    let q2 = e
-        .observe(&ObserveRequest {
-            lease_id: st.lease_id.clone(),
-            query: Some("Revised".to_string()),
-            ..ObserveRequest::default()
-        })
-        .map_err(|err| err.message)?;
-    assert_eq!(q2.output_mode, TreeOutputMode::QueryProjection);
-
-    let after_q2 = e
-        .observe(&ObserveRequest { lease_id: st.lease_id.clone(), ..ObserveRequest::default() })
-        .map_err(|err| err.message)?;
-    assert_eq!(after_q2.output_mode, TreeOutputMode::Diff);
-    assert!(after_q2.tree_markdown.contains("Revised Draft"));
-
-    // The service consumes this observation for a predicate without giving its tree to the model.
-    d.tree.lock().map_err(|e| e.to_string())?.nodes[1].value = Some("Saved Draft".to_string());
-    let probe: ObserveRequest = serde_json::from_value(serde_json::json!({
-        "lease_id": st.lease_id,
-        "skip_diff_baseline": true,
-    }))
-    .map_err(|e| e.to_string())?;
-    e.observe(&probe).map_err(|err| err.message)?;
-    let after_probe = e
-        .observe(&ObserveRequest { lease_id: probe.lease_id, ..ObserveRequest::default() })
-        .map_err(|err| err.message)?;
-    assert_eq!(after_probe.output_mode, TreeOutputMode::Diff, "a hidden probe cannot consume a model-visible change");
-    assert!(after_probe.tree_markdown.contains("Saved Draft"));
-    Ok(())
 }
 
 /// Escape while lease A holds foreground stops lease A (NOT unrelated lease B)
@@ -353,16 +285,22 @@ fn scoped_yield_sanitization_and_preflight() -> Result<(), String> {
         role: format!("AXButton\n\u{202E}Injected{}", "x".repeat(120)),
         label: "OK".to_string(),
         value: None,
-        value_total_chars: None,
         bounds: None,
         flags: AxFlags { enabled: true, ..AxFlags::default() },
         shortcut: None,
         secondary_actions: vec![format!("AXShow\n\u{202E}Menu{}", "y".repeat(120))],
-        children: Vec::new(),
     };
-    let line = format_node_line(&nasty_node);
-    assert!(!line.contains('\n'), "role/action newlines must be stripped");
-    assert!(!line.contains('\u{202E}'), "BiDi RLO must be stripped");
+    let nasty = AxTree {
+        root_kind: RootKind::Window,
+        window_id: 42,
+        title: String::new(),
+        bounds: win_bounds,
+        nodes: vec![nasty_node],
+    };
+    let element = summarize_elements(&nasty).remove(0);
+    assert!(element.role.starts_with("AXButton") && element.role.chars().count() <= 48, "{:?}", element.role);
+    assert!(!element.role.contains(['\n', '\u{202E}']), "role newlines and BiDi RLO must be stripped");
+    assert!(element.secondary_actions.is_empty(), "an action whose name would have to change is not offered");
 
     // Pre-dispatch refusal: an action `preflight_action` refuses allocates no marker.
     struct PreflightRefuseDriver(Arc<HarnessDriver>);

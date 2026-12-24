@@ -776,16 +776,11 @@ mod tests {
                     role: "AXButton".to_string(),
                     label: "Go".to_string(),
                     value: None,
-                    value_total_chars: None,
                     bounds: Some(Rect { x: 100.0, y: 100.0, width: 80.0, height: 30.0 }),
                     flags: AxFlags { enabled: true, ..AxFlags::default() },
                     shortcut: None,
                     secondary_actions: Vec::new(),
-                    children: Vec::new(),
                 }],
-                focused_id: None,
-                traversal_complete: true,
-                incomplete_reason: None,
             })
         }
 
@@ -1205,35 +1200,6 @@ mod tests {
         }
         drop(input);
         server_thread.join().map_err(|_| "server panicked".to_string())?.map_err(|e| e.to_string())
-    }
-
-    #[test]
-    fn repeated_query_projections_keep_full_window_refs() -> Result<(), String> {
-        use crate::protocol::{ObserveRequest, TreeOutputMode};
-        let server = NdjsonServer::new(ComputerEngine::new(Arc::new(BlockingActionDriver::new())));
-        let lease = server
-            .engine
-            .start(
-                &parse(serde_json::json!({
-                    "app_id": "com.example.slow"
-                }))
-                .map_err(|e| e.message)?,
-            )
-            .map_err(|e| e.message)?;
-        let mut req = ObserveRequest { lease_id: lease.lease_id, ..ObserveRequest::default() };
-        let full = server.engine.observe(&req).map_err(|e| e.message)?;
-        assert_eq!(full.output_mode, TreeOutputMode::Full);
-        req.query = Some("Go".to_string());
-        for _ in 0..crate::lease::MAX_RETAINED_SNAPSHOTS_PER_WINDOW + 2 {
-            let projection = server.engine.observe(&req).map_err(|e| e.message)?;
-            assert_eq!(projection.output_mode, TreeOutputMode::QueryProjection);
-        }
-        let receipt = server.engine.act(&serde_json::from_value(serde_json::json!({
-            "lease_id": req.lease_id, "snapshot_id": full.snapshot_id,
-            "kind": {"action": "click", "target": {"kind": "element", "element_id": 1, "element_token": "wrong-token"}}
-        })).map_err(|e| e.to_string())?);
-        assert_eq!(serde_json::to_value(receipt).map_err(|e| e.to_string())?["code"], "stale_element");
-        Ok(())
     }
 
     #[test]

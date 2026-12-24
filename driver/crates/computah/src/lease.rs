@@ -8,7 +8,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::driver::RevocationFence;
 use crate::protocol::{AppInfo, DeliveryMode, ElementSummary, ObserveSurface, Rect, RootKind};
 use crate::receipt::RefusalCode;
-use crate::tree::RenderedTree;
 
 /// Tolerance (logical points) before a window bounds drift triggers `WindowMoved`.
 /// Allows 1–2 pt OS chrome/shadow border settling (e.g. macOS Tahoe AX vs CG frame delta) while
@@ -85,7 +84,7 @@ pub struct LeaseStart {
     pub released_foreground: Option<ForegroundLock>,
 }
 
-/// Pinned snapshot state cached per lease for deterministic `act` validation and diffing.
+/// Pinned snapshot state cached per lease for deterministic `act` validation.
 #[derive(Debug, Clone)]
 pub struct SnapshotRecord {
     pub snapshot_id: String,
@@ -99,19 +98,6 @@ pub struct SnapshotRecord {
     pub image_height: Option<u32>,
     pub observed_at_ms: u64,
     pub elements: HashMap<u32, ElementSummary>,
-}
-
-struct RetainedSnapshot {
-    record: Arc<SnapshotRecord>,
-    is_query_projection: bool,
-}
-
-impl std::ops::Deref for RetainedSnapshot {
-    type Target = SnapshotRecord;
-
-    fn deref(&self) -> &Self::Target {
-        &self.record
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,9 +126,7 @@ pub struct LeaseManager {
     /// Bounded ring of recent snapshots per lease (oldest -> newest) so `read -> screenshot -> click`
     /// and sequential script actions do not self-invalidate while window bounds remain unchanged.
     /// Wrapped in `Arc` so `validate_snapshot` bumps a refcount instead of deep-cloning 1,500+ nodes.
-    snapshots: HashMap<String, VecDeque<RetainedSnapshot>>,
-    /// Diff baselines keyed by `(lease_id, window_id, options_key)`.
-    diff_baselines: HashMap<(String, u64, String), RenderedTree>,
+    snapshots: HashMap<String, VecDeque<Arc<SnapshotRecord>>>,
     /// `(session_id, canonical_app_id)` pairs stopped by user action until next user turn.
     user_stopped: HashSet<(String, String)>,
     foreground: Option<ForegroundSlot>,
@@ -173,7 +157,6 @@ impl LeaseManager {
             stop_generation: 0,
             leases: HashMap::new(),
             snapshots: HashMap::new(),
-            diff_baselines: HashMap::new(),
             user_stopped: HashSet::new(),
             foreground: None,
             ended_foregrounds: VecDeque::new(),
@@ -552,9 +535,6 @@ impl LeaseManager {
         scale_y: f64,
         image_dims: Option<(u32, u32)>,
         elements: &[ElementSummary],
-        // The options and rendering the next diff compares against.
-        diff_baseline: Option<(String, RenderedTree)>,
-        is_query_projection: bool,
     ) -> Result<(Arc<SnapshotRecord>, Vec<String>), LeaseViolation> {
         self.validate_lease(lease_id, None, None)?;
         let mut element_map = HashMap::with_capacity(elements.len());
@@ -578,33 +558,19 @@ impl LeaseManager {
         if rebind_window && let Some(lease) = self.leases.get_mut(lease_id) {
             lease.window_id = Some(window_id);
         }
-        if let Some((options_key, rendered)) = diff_baseline {
-            self.diff_baselines.insert((lease_id.to_string(), window_id, options_key), rendered);
-        }
         let ring = self.snapshots.entry(lease_id.to_string()).or_default();
-        ring.push_back(RetainedSnapshot { record: Arc::clone(&record), is_query_projection });
+        ring.push_back(Arc::clone(&record));
         let mut evicted = Vec::new();
-        let latest_full = ring.iter().rposition(|s| s.window_id == window_id && !s.is_query_projection);
         if ring.iter().filter(|s| s.window_id == window_id).count() > MAX_RETAINED_SNAPSHOTS_PER_WINDOW
-            && let Some(pos) =
-                ring.iter().enumerate().position(|(i, s)| s.window_id == window_id && Some(i) != latest_full)
+            && let Some(pos) = ring.iter().position(|s| s.window_id == window_id)
             && let Some(old) = ring.remove(pos)
         {
             evicted.push(old.snapshot_id.clone());
         }
         if ring.len() > MAX_RETAINED_SNAPSHOTS_PER_LEASE {
-            let older = ring.iter().take(ring.len() - 1).enumerate();
-            let pos = older
-                .clone()
-                .find(|(i, s)| {
-                    s.is_query_projection
-                        || ring
-                            .iter()
-                            .skip(i + 1)
-                            .any(|newer| newer.window_id == s.window_id && !newer.is_query_projection)
-                })
-                .or_else(|| older.into_iter().find(|(_, s)| s.window_id != window_id))
-                .map_or(0, |(i, _)| i);
+            // The oldest one whose window has been seen again since, or else simply the oldest.
+            let seen_again = |i: &usize| ring.iter().skip(i + 1).any(|newer| newer.window_id == ring[*i].window_id);
+            let pos = (0..ring.len()).find(seen_again).unwrap_or(0);
             if let Some(old) = ring.remove(pos) {
                 evicted.push(old.snapshot_id.clone());
             }
@@ -613,13 +579,8 @@ impl LeaseManager {
     }
 
     #[must_use]
-    pub fn previous_baseline(&self, lease_id: &str, window_id: u64, options_key: &str) -> Option<&RenderedTree> {
-        self.diff_baselines.get(&(lease_id.to_string(), window_id, options_key.to_string()))
-    }
-
-    #[must_use]
     pub fn latest_snapshot(&self, lease_id: &str) -> Option<&SnapshotRecord> {
-        self.snapshots.get(lease_id).and_then(VecDeque::back).map(|s| s.record.as_ref())
+        self.snapshots.get(lease_id).and_then(VecDeque::back).map(Arc::as_ref)
     }
 
     #[must_use]
@@ -634,7 +595,7 @@ impl LeaseManager {
             .iter()
             .rev()
             .find(|s| s.window_id == window_id && s.surface == surface)
-            .map(|s| s.record.as_ref())
+            .map(Arc::as_ref)
     }
 
     #[must_use]
@@ -651,7 +612,7 @@ impl LeaseManager {
             .find(|s| {
                 s.window_id == window_id && s.surface == surface && s.image_width.is_some() && s.image_height.is_some()
             })
-            .map(|s| s.record.as_ref())
+            .map(Arc::as_ref)
     }
 
     /// Validate that an `act` cites a retained snapshot in the ring for a live lease.
@@ -677,7 +638,7 @@ impl LeaseManager {
                 format!("snapshot {snapshot_id} is stale; latest snapshot is {latest}"),
             )
         })?;
-        Ok((lease, Arc::clone(&snapshot.record)))
+        Ok((lease, Arc::clone(snapshot)))
     }
 
     /// Validate an element reference exists and matches its pinned token in `snapshot`.
@@ -755,7 +716,6 @@ impl LeaseManager {
             .remove(lease_id)
             .map(|ring| ring.into_iter().map(|s| s.snapshot_id.clone()).collect())
             .unwrap_or_default();
-        self.diff_baselines.retain(|(id, _, _), _| id != lease_id);
         let released_fg = if self.foreground_lock().is_some_and(|lock| lock.lease_id == lease_id) {
             self.take_foreground()
         } else {

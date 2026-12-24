@@ -114,21 +114,18 @@ pub struct HarnessDriver {
 impl HarnessDriver {
     pub fn new() -> Arc<Self> {
         let bounds = Rect { x: 100.0, y: 100.0, width: 800.0, height: 600.0 };
-        let node =
-            |id, parent_id, depth, role: &str, label: &str, value: Option<&str>, bounds, flags, children| AxNode {
-                id,
-                parent_id,
-                depth,
-                role: role.to_string(),
-                label: label.to_string(),
-                value: value.map(ToString::to_string),
-                value_total_chars: value.map(|v| v.chars().count()),
-                bounds: Some(bounds),
-                flags,
-                shortcut: None,
-                secondary_actions: Vec::new(),
-                children,
-            };
+        let node = |id, parent_id, depth, role: &str, label: &str, value: Option<&str>, bounds, flags| AxNode {
+            id,
+            parent_id,
+            depth,
+            role: role.to_string(),
+            label: label.to_string(),
+            value: value.map(ToString::to_string),
+            bounds: Some(bounds),
+            flags,
+            shortcut: None,
+            secondary_actions: Vec::new(),
+        };
         let tree = AxTree {
             root_kind: RootKind::Window,
             window_id: 42,
@@ -144,7 +141,6 @@ impl HarnessDriver {
                     None,
                     bounds,
                     AxFlags { enabled: true, ..Default::default() },
-                    vec![2, 3, 4],
                 ),
                 node(
                     2,
@@ -155,7 +151,6 @@ impl HarnessDriver {
                     Some("Draft"),
                     Rect { x: 140.0, y: 180.0, width: 240.0, height: 30.0 },
                     AxFlags { enabled: true, settable: true, ..Default::default() },
-                    vec![],
                 ),
                 node(
                     3,
@@ -166,7 +161,6 @@ impl HarnessDriver {
                     None,
                     Rect { x: 140.0, y: 230.0, width: 240.0, height: 30.0 },
                     AxFlags { enabled: true, secure: true, ..Default::default() },
-                    vec![],
                 ),
                 node(
                     4,
@@ -177,12 +171,8 @@ impl HarnessDriver {
                     None,
                     Rect { x: 140.0, y: 280.0, width: 120.0, height: 30.0 },
                     AxFlags { enabled: true, settable: true, ..Default::default() },
-                    vec![],
                 ),
             ],
-            focused_id: Some(2),
-            traversal_complete: true,
-            incomplete_reason: None,
         };
         let app =
             |app_id: &str, name: &str, pid, bundle_path: Option<&str>, code_identity: Option<&str>, active| AppInfo {

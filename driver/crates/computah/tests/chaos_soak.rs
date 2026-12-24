@@ -12,14 +12,13 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use computah::MAX_RETAINED_SNAPSHOTS_PER_WINDOW;
-use computah::diff_trees;
 use computah::{ActionContext, DriverError};
 use computah::{
     ActionEffect, AppInfo, AxFlags, AxNode, AxTree, CapturedImage, ComputerEngine, NdjsonServer, PermissionStatus,
     Rect, RefusalCode, RootKind, ServerMessage, SurfaceDriver, TreeRequest, WindowInfo,
 };
 use computah::{AsyncEvent, ProtocolError};
-use computah::{MAX_LABEL_CHARS, MAX_VALUE_CHARS, project_query, render_tree, summarize_elements};
+use computah::{MAX_LABEL_CHARS, MAX_VALUE_CHARS, summarize_elements};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -44,26 +43,15 @@ fn node(id: u32, role: &str, label: &str) -> AxNode {
         role: role.into(),
         label: label.into(),
         value: None,
-        value_total_chars: None,
         bounds: Some(BOUNDS),
         flags: AxFlags { enabled: true, ..AxFlags::default() },
         shortcut: None,
         secondary_actions: vec![],
-        children: vec![],
     }
 }
 
 fn tree(nodes: Vec<AxNode>) -> AxTree {
-    AxTree {
-        root_kind: RootKind::Window,
-        window_id: WINDOW,
-        title: "Chaos fixture".into(),
-        bounds: BOUNDS,
-        nodes,
-        focused_id: None,
-        traversal_complete: true,
-        incomplete_reason: None,
-    }
+    AxTree { root_kind: RootKind::Window, window_id: WINDOW, title: "Chaos fixture".into(), bounds: BOUNDS, nodes }
 }
 
 struct Pause {
@@ -472,16 +460,10 @@ fn live_mixed_rpc_soak_bounds_snapshots_and_fds() {
 
         let steps_per_cycle = MAX_RETAINED_SNAPSHOTS_PER_WINDOW + 2;
         for step in 0..steps_per_cycle {
-            let (options, mode) = match step {
-                0 => (json!({"disable_diffing": true}), "full"),
-                1..=6 => (json!({}), "diff"),
-                7 => (json!({"query": "Editor"}), "query_projection"),
-                8 => (json!({"include_screenshot": true, "disable_diffing": true}), "full"),
-                _ => (json!({}), "unchanged"),
-            };
-            let snap = live.call("observe", observe(&lease, options));
+            let snap = live.call("observe", observe(&lease, json!({"include_screenshot": step == 8})));
             assert_eq!(snap["lease_id"], lease["lease_id"]);
-            assert_eq!(snap["output_mode"], mode, "cycle {cycle}, observe {step}");
+            let typed = format!("edit {}", driver.actions.load(Relaxed));
+            assert_eq!(snap["elements"][0]["value"], typed, "cycle {cycle}, observe {step}");
             if step == 8 {
                 assert_eq!(snap["screenshot"]["data_url"], PNG);
             }
@@ -724,39 +706,15 @@ fn shutdown_follows_completed_data_receipts_and_waits_for_in_flight_work() {
 }
 
 #[test]
-fn deep_cyclic_trees_render_diff_project_and_summarize_within_limits() {
-    let mut graph = tree(
-        (1..=10_000)
-            .map(|id| {
-                let label = if id == 10_000 || id == 1 { "Needle" } else { "Context" };
-                let mut entry = node(id, "AXGroup", label);
-                entry.parent_id = Some(if id == 1 { 10_000 } else { id - 1 });
-                entry.children = vec![if id == 10_000 { 1 } else { id + 1 }];
-                entry.depth = id as usize - 1;
-                entry
-            })
-            .collect(),
-    );
-    const BUDGET: usize = 4096;
-    let before = render_tree(&graph, BUDGET);
-    assert!(before.truncated);
-    assert_eq!(before.total_nodes, 10_000);
-    assert!((1..10_000).contains(&before.shown_nodes));
-    assert!(before.markdown.len() <= BUDGET && before.markdown.chars().count() <= BUDGET);
-    let query = project_query(&graph, "needle", BUDGET);
-    assert_eq!(query.matched_nodes, 2);
-    assert!((2..=2 + 2 * (128 + 8)).contains(&query.shown_nodes));
-    assert!(query.markdown.len() <= BUDGET && query.markdown.chars().count() <= BUDGET);
-    let elements = summarize_elements(&graph);
+fn a_deep_tree_that_loops_back_lists_every_element_once() {
+    let nodes = (1..=10_000).map(|id| AxNode {
+        parent_id: Some(if id == 1 { 10_000 } else { id - 1 }),
+        depth: id as usize - 1,
+        ..node(id, "AXGroup", "Context")
+    });
+    let elements = summarize_elements(&tree(nodes.collect()));
     assert_eq!(elements.len(), 10_000);
     assert_eq!(elements.last().map(|el| el.depth), Some(9_999));
-
-    graph.nodes[0].label.push_str(" changed");
-    let after = render_tree(&graph, BUDGET);
-    let diff = diff_trees(&before, &after);
-    assert_eq!(diff.stats.changed_lines, 1);
-    assert!(diff.text.contains("Needle changed"));
-    assert!(diff.text.len() <= BUDGET && diff.text.chars().count() <= BUDGET);
 }
 
 #[test]
@@ -792,8 +750,7 @@ fn hostile_labels_values_and_credential_fields_are_sanitized_and_redacted() {
     };
     let popup = AxNode { secondary_actions: vec!["AXShowMenu".into()], ..node(10, "AXPopUpButton", "Priority") };
     nodes.extend([checkbox, popup]);
-    let mut input = tree(nodes);
-    let elements = summarize_elements(&input);
+    let elements = summarize_elements(&tree(nodes));
     assert_eq!(elements.len(), 10);
     assert!(elements[0].label.starts_with("Marker"));
     assert_eq!(elements[0].label.chars().count(), MAX_LABEL_CHARS);
@@ -808,27 +765,6 @@ fn hostile_labels_values_and_credential_fields_are_sanitized_and_redacted() {
     for el in &elements[1..8] {
         assert_eq!(el.value.as_deref(), Some("[redacted]"), "unredacted field id {}", el.element_id);
         assert!(el.verbs.is_empty(), "credential field {} advertises an action", el.element_id);
-    }
-    let full = render_tree(&input, 4096);
-    let projected = project_query(&input, "[redacted]", 4096);
-    input.nodes[0].label.insert_str(0, "updated ");
-    let diff = diff_trees(&full, &render_tree(&input, 4096));
-    for text in [&full.markdown, &projected.markdown, &diff.text] {
-        assert!(!text.contains("secret-value-"));
-        assert!(!text.contains(spoofs));
-        assert!(text.len() <= 4096 && text.chars().count() <= 4096);
-    }
-    assert_eq!(full.markdown.matches("[redacted]").count(), 7);
-    assert_eq!(projected.matched_nodes, 7);
-    assert_eq!(projected.markdown.matches("[redacted]").count(), 8, "one header and seven redacted values");
-
-    // The smallest budget holds on multibyte input for render, projection and diff-from-empty.
-    let min = computah::resolve_char_budget(false, Some(1));
-    let full = render_tree(&input, min);
-    let small =
-        [project_query(&input, "textfield", min).markdown, diff_trees(&render_tree(&tree(vec![]), min), &full).text];
-    for text in small.iter().chain([&full.markdown]) {
-        assert!(text.len() <= min && text.chars().count() <= min, "{min}-byte budget exceeded: {}", text.len());
     }
 }
 

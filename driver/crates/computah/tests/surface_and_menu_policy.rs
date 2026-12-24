@@ -16,7 +16,7 @@ use computah::{
     DriverError, ElementSummary, ElementTarget, ForegroundRequest, MouseButton, ObserveRequest, ObserveSurface, Rect,
     RefusalCode, RootKind, StartRequest, SurfaceDriver, TreeRequest,
 };
-use computah::{AxFlags, AxNode, format_node_line, summarize_elements};
+use computah::{AxFlags, AxNode, summarize_elements};
 
 use common::HarnessDriver;
 
@@ -69,12 +69,10 @@ fn ax_node(id: u32, parent_id: Option<u32>, depth: usize, role: &str, label: &st
         role: role.to_string(),
         label: label.to_string(),
         value: None,
-        value_total_chars: None,
         bounds: None,
         flags: AxFlags { enabled: true, ..AxFlags::default() },
         shortcut: None,
         secondary_actions: Vec::new(),
-        children: Vec::new(),
     }
 }
 
@@ -125,9 +123,6 @@ impl SurfaceDriver for MenuAndSurfaceDriver {
                 title: "Save Sheet".to_string(),
                 bounds: Rect { x: 40.0, y: 40.0, width: 400.0, height: 240.0 },
                 nodes: vec![ax_node(1, None, 0, "AXSheet", "Save Sheet")],
-                focused_id: None,
-                traversal_complete: true,
-                incomplete_reason: None,
             }),
             ObserveSurface::Menubar => Ok(AxTree {
                 root_kind: RootKind::Menu,
@@ -135,7 +130,7 @@ impl SurfaceDriver for MenuAndSurfaceDriver {
                 title: "Menu Bar".to_string(),
                 bounds: Rect { x: 100.0, y: 100.0, width: 800.0, height: 600.0 },
                 nodes: vec![
-                    AxNode { children: vec![2, 3, 4, 5, 6, 7], ..ax_node(1, None, 0, "AXMenuBar", "Menu Bar") },
+                    ax_node(1, None, 0, "AXMenuBar", "Menu Bar"),
                     menu_item(2, "Lock Screen", Some("Control_L+Super_L+Q")),
                     menu_item(3, "Copy", None),
                     menu_item(4, "Empty Trash", None),
@@ -143,9 +138,6 @@ impl SurfaceDriver for MenuAndSurfaceDriver {
                     menu_item(6, "Lock Screen", None),
                     menu_item(7, "Save As…", Some("Shift_L+Super_L+S")),
                 ],
-                focused_id: None,
-                traversal_complete: true,
-                incomplete_reason: None,
             }),
             other => Err(DriverError::refused(RefusalCode::SurfaceIdentityUnproven, format!("unsupported {other:?}"))),
         }
@@ -179,7 +171,6 @@ fn element_verbs_table() {
             ax_node(3, None, 0, "AXMenuItem", "Export PDF"),
             AxNode {
                 value: Some("998877".to_string()),
-                value_total_chars: Some(6),
                 flags: AxFlags { enabled: true, settable: true, ..AxFlags::default() },
                 ..ax_node(4, None, 0, "AXTextField", &long_sensitive)
             },
@@ -197,9 +188,6 @@ fn element_verbs_table() {
                 ..ax_node(7, None, 0, "AXButton", "Disabled Menu")
             },
         ],
-        focused_id: None,
-        traversal_complete: true,
-        incomplete_reason: None,
     };
 
     let summaries = summarize_elements(&tree);
@@ -211,11 +199,9 @@ fn element_verbs_table() {
     assert!(summaries[3].sensitive, "sensitive suffix past char 120 must still classify sensitive before clipping");
     assert_eq!(summaries[3].value.as_deref(), Some("[redacted]"));
     assert!(summaries[3].verbs.is_empty(), "sensitive fields must advertise zero verbs");
-    assert!(!format_node_line(&tree.nodes[3]).contains("998877"));
     assert_eq!(summaries[4].secondary_actions, vec!["AXShowMenu".to_string()], "modified action names must be omitted");
     assert!(summaries[5].verbs.contains(&"type".to_string()), "settable control must advertise type");
     assert!(summaries[6].secondary_actions.is_empty(), "disabled node must not advertise secondary actions");
-    assert!(!format_node_line(&tree.nodes[6]).contains("Secondary Actions:"), "markdown must hide disabled actions");
 
     let on = || AxFlags { enabled: true, ..AxFlags::default() };
     let rows: Vec<VerbRow> = vec![

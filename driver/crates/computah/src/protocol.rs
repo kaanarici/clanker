@@ -6,8 +6,6 @@ use crate::receipt::RefusalCode;
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_OBSERVE_SCREENSHOT_SIDE: u32 = 1440;
 pub const OBSERVE_JPEG_QUALITY: f64 = 0.80;
-pub const DEFAULT_TREE_CHAR_BUDGET: usize = 32_768;
-pub const WHOLE_TREE_CHAR_BUDGET: usize = 65_536;
 pub const DEFAULT_IDLE_EXIT_SECS: u64 = 300;
 pub const HEARTBEAT_TIMEOUT_SECS: u64 = 35;
 pub const DEFAULT_FOREGROUND_DURATION_MS: u64 = 60_000;
@@ -333,17 +331,9 @@ pub struct ObserveRequest {
     #[serde(default)]
     pub surface: ObserveSurface,
     #[serde(default)]
-    pub query: Option<String>,
-    #[serde(default)]
     pub whole: bool,
     #[serde(default)]
-    pub disable_diffing: bool,
-    #[serde(default)]
-    pub skip_diff_baseline: bool,
-    #[serde(default)]
     pub include_screenshot: bool,
-    #[serde(default)]
-    pub max_chars: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -351,16 +341,6 @@ pub struct ObserveRequest {
 pub enum RootKind {
     Window,
     Menu,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TreeOutputMode {
-    Full,
-    Diff,
-    Unchanged,
-    FullFallback,
-    QueryProjection,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -422,12 +402,6 @@ pub struct ObserveResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_height: Option<u32>,
     pub root_kind: RootKind,
-    pub output_mode: TreeOutputMode,
-    pub tree_markdown: String,
-    pub traversal_complete: bool,
-    pub truncated: bool,
-    pub total_nodes: usize,
-    pub shown_nodes: usize,
     pub elements: Vec<ElementSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screenshot: Option<CapturedImage>,

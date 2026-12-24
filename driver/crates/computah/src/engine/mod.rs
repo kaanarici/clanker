@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use crate::diff::diff_trees;
 use crate::driver::{DriverError, SurfaceDriver, TreeRequest};
 use crate::lease::{ForegroundAcquisition, ForegroundCommit, LeaseManager, LeaseRecord, WINDOW_MOVED_TOLERANCE_PT};
 use crate::policy::blocked_app_info_reason;
@@ -17,10 +16,10 @@ use crate::protocol::{
     AppInfo, AsyncEvent, CapturedImage, DEFAULT_FOREGROUND_DURATION_MS, DisplayInfo, EndForegroundRequest,
     EndForegroundResponse, ForegroundRequest, ForegroundResponse, MAX_FOREGROUND_DURATION_MS, ObserveRequest,
     ObserveResponse, ObserveSurface, PermissionStatus, StartRequest, StartResponse, StopRequest, StopResponse,
-    TreeOutputMode, WindowInfo, WindowsRequest,
+    WindowInfo, WindowsRequest,
 };
 use crate::receipt::RefusalCode;
-use crate::tree::{AxTree, NEEDS_RESTART_NOTICE, project_query, render_tree, resolve_char_budget, summarize_elements};
+use crate::tree::{AxTree, summarize_elements};
 
 use self::state::EngineInner;
 use self::validate::{elapsed_ms, resolve_app, violation_to_error};
@@ -392,7 +391,6 @@ impl ComputerEngine {
         }
         self.verify_lease_app_identity(&lease.app)?;
 
-        let max_chars = resolve_char_budget(req.whole, req.max_chars);
         // RAII guard ensures native snapshot handles are released on ANY error OR panic unwind
         // (and strictly after any inner `leases` lock guard drops).
         struct UncommittedSnapshotGuard<'a> {
@@ -412,7 +410,7 @@ impl ComputerEngine {
             snapshot_id: snapshot_id.clone(),
             committed: false,
         };
-        let (tree, screenshot) = self.observe_pinned(&lease, req, max_chars, &snapshot_id, speculative_wid)?;
+        let (tree, screenshot) = self.observe_pinned(&lease, req, &snapshot_id, speculative_wid)?;
         let (scale_x, scale_y, image_dims) = match &screenshot {
             Some(img) => (img.scale_x, img.scale_y, Some((img.width, img.height))),
             None => self
@@ -465,37 +463,6 @@ impl ComputerEngine {
         if let Some(prev_snap_id) = inherited_from_snap {
             self.inner.driver.inherit_snapshot_handles(&prev_snap_id, &snapshot_id);
         }
-        let rendered = render_tree(&tree, max_chars);
-        let options_key = format!("surface={:?};whole={};max={max_chars}", req.surface, req.whole);
-        let is_query_projection = req.query.as_deref().is_some_and(|q| !q.trim().is_empty());
-
-        let (output_mode, tree_markdown, shown_nodes, truncated) = if let Some(query) = &req.query
-            && !query.trim().is_empty()
-        {
-            let proj = project_query(&tree, query, max_chars);
-            (TreeOutputMode::QueryProjection, proj.markdown, proj.shown_nodes, proj.truncated)
-        } else if !req.disable_diffing && !req.skip_diff_baseline {
-            let prev = self
-                .inner
-                .leases
-                .lock()
-                .ok()
-                .and_then(|g| g.previous_baseline(&lease.lease_id, tree.window_id, &options_key).cloned());
-            match prev {
-                Some(previous) => {
-                    let diff = diff_trees(&previous, &rendered);
-                    (diff.mode, diff.text, rendered.shown_nodes, rendered.truncated)
-                }
-                None => (TreeOutputMode::Full, rendered.markdown.clone(), rendered.shown_nodes, rendered.truncated),
-            }
-        } else {
-            (TreeOutputMode::Full, rendered.markdown.clone(), rendered.shown_nodes, rendered.truncated)
-        };
-
-        let rebind_window = req.surface == ObserveSurface::Window;
-        let updates_baseline = !(is_query_projection
-            || req.skip_diff_baseline
-            || (rebind_window && tree.root_kind == crate::protocol::RootKind::Menu));
         let (snapshot, evicted_snapshots) = {
             let mut guard = self.lock_leases()?;
             guard
@@ -510,8 +477,6 @@ impl ComputerEngine {
                     scale_y,
                     image_dims,
                     &elements,
-                    updates_baseline.then(|| (options_key, rendered.clone())),
-                    is_query_projection,
                 )
                 .map_err(violation_to_error)?
         };
@@ -532,12 +497,6 @@ impl ComputerEngine {
             image_width: image_dims.map(|(w, _)| w),
             image_height: image_dims.map(|(_, h)| h),
             root_kind: tree.root_kind,
-            output_mode,
-            tree_markdown,
-            traversal_complete: rendered.traversal_complete,
-            truncated,
-            total_nodes: rendered.total_nodes,
-            shown_nodes,
             elements,
             screenshot,
             elapsed_ms: elapsed_ms(started),
@@ -550,7 +509,6 @@ impl ComputerEngine {
         &self,
         lease: &LeaseRecord,
         req: &ObserveRequest,
-        max_chars: usize,
         snapshot_id: &str,
         speculative_wid: Option<u64>,
     ) -> Result<(AxTree, Option<CapturedImage>), DriverError> {
@@ -563,17 +521,11 @@ impl ComputerEngine {
                 explicit_window: req.window_id.is_some(),
                 surface: req.surface,
                 whole: req.whole,
-                max_chars,
                 snapshot_id,
-                query: req.query.as_deref(),
             })
         };
         if !req.include_screenshot {
-            let tree = walk()?;
-            if tree.incomplete_reason.as_deref() == Some(NEEDS_RESTART_NOTICE) {
-                return Err(DriverError::new(NEEDS_RESTART_NOTICE));
-            }
-            return Ok((tree, None));
+            return Ok((walk()?, None));
         }
         let mut moved = String::new();
         for attempt in 0..2 {

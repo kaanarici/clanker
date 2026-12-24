@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use computah::{
     ActRequest, ActionKind, ComputerEngine, DeliveryMode, ElementTarget, ForegroundRequest, NdjsonServer,
     ObserveRequest, ObserveResponse, ObserveSurface, RefusalCode, ServerMessage, StartRequest, SurfaceDriver,
-    TreeOutputMode, WindowsRequest,
+    WindowsRequest,
 };
 
 use common::{HarnessDriver, start_and_observe, start_req};
@@ -152,12 +152,8 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
             permission_fingerprint: Some("fp-v1".to_string()),
             window_id: None,
             surface: ObserveSurface::Window,
-            query: None,
-            max_chars: None,
             whole: false,
             include_screenshot: false,
-            disable_diffing: false,
-            skip_diff_baseline: false,
         })
         .err()
         .ok_or("expected observe refusal when target pid exited/changed")?;
@@ -238,7 +234,7 @@ fn ndjson_stdio_protocol_round_trip_all_commands() -> Result<(), String> {
         let obs: ObserveResponse =
             serde_json::from_value(result.clone().ok_or_else(|| "missing observe result".to_string())?)
                 .map_err(|e| e.to_string())?;
-        assert_eq!(obs.output_mode, TreeOutputMode::Unchanged);
+        assert_eq!(obs.elements.len(), 4, "a second look lists everything again");
     } else {
         return Err("expected Result for observe #2".to_string());
     }
