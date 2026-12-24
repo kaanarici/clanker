@@ -733,6 +733,12 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
         return found.isEmpty ? nil : found.allSatisfy(\.mods.isEmpty) ? .plain : .withCommand
     }
 
+    /// Whether a run ends on a shortcut that brings up an Open or Save panel, or the folder box in one.
+    static func opensPanel(_ chordRun: String?) -> Bool {
+        guard let last = chords(in: chordRun).last else { return false }
+        return last.mods == ["cmd"] && ["o", "s"].contains(last.key) || last.mods == ["cmd", "shift"] && ["s", "g"].contains(last.key)
+    }
+
     /// Whether a run presses this key with nothing held: Space, or Delete.
     static func presses(_ key: String, in chordRun: String?) -> Bool { chords(in: chordRun).contains { $0.key == key && $0.mods.isEmpty } }
 

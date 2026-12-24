@@ -165,7 +165,26 @@ public enum AppLaunch {
             resolution = resolveApp(query: raw, running: runningCandidates, installed: installedCandidates)
         }
 
+        /// Opens it, or wakes the one macOS put to sleep. The process is known a moment later.
+        func launch(_ url: URL) async -> UInt32? {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            do {
+                let app = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
+                for _ in 0..<20 where app.pid == nil { try? await Task.sleep(for: .milliseconds(100)) }
+                if let pid = app.pid { return pid }
+                recentLaunchFailure = (query, .launchFailed("it didn't start"), LiveClock.monotonicNanoseconds())
+            } catch {
+                recentLaunchFailure = (query, .launchFailed(error.localizedDescription), LiveClock.monotonicNanoseconds())
+            }
+            return nil
+        }
+
         switch resolution {
+        // macOS ends idle apps on its own and goes on listing them as running.
+        case .running(let hit) where hit.pid == nil && hit.bundleURL != nil:
+            return await launch(hit.bundleURL!)
+
         case .running(let hit):
             guard let pid = hit.pid,
                   let app = regularApps.first(where: { $0.pid == pid && !$0.isTerminated }) else {
@@ -180,15 +199,7 @@ public enum AppLaunch {
                 recentLaunchFailure = (query, .notFound, LiveClock.monotonicNanoseconds())
                 return nil
             }
-            let config = NSWorkspace.OpenConfiguration()
-            config.activates = true
-            do {
-                let launched = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
-                return launched.pid
-            } catch {
-                recentLaunchFailure = (query, .launchFailed(error.localizedDescription), LiveClock.monotonicNanoseconds())
-                return nil
-            }
+            return await launch(url)
 
         case .ambiguous(let names):
             recentLaunchFailure = (query, .ambiguous(names), LiveClock.monotonicNanoseconds())
@@ -196,11 +207,7 @@ public enum AppLaunch {
 
         case .notFound:
             if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: raw) {
-                let config = NSWorkspace.OpenConfiguration()
-                config.activates = true
-                if let launched = try? await NSWorkspace.shared.openApplication(at: url, configuration: config) {
-                    return launched.pid
-                }
+                return await launch(url)
             }
             recentLaunchFailure = (query, .notFound, LiveClock.monotonicNanoseconds())
             return nil

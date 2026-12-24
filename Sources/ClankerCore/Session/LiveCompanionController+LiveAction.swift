@@ -222,7 +222,7 @@ extension LiveCompanionController {
         if !action.reviewed && !offSpace { action.baseline = await actionBaseline(for: target, checkWebPage: checksWebPage) }
         try check(action)
 
-        if action.kind == .hotkey, Self.opensPanel.contains(Self.normalizedChord(payload.hotkeyChord) ?? ""), let focusedField {
+        if action.kind == .hotkey, LiveSessionCoordinator.opensPanel(payload.hotkeyChord), let focusedField {
             let pid = target.pid
             action.fieldBefore = .some(await Task.detached { focusedField(pid) }.value)
             try check(action)
@@ -414,8 +414,6 @@ extension LiveCompanionController {
     }
 
     // MARK: - After it
-
-    nonisolated private static let opensPanel: Set<String> = ["cmd+o", "cmd+s", "cmd+shift+s", "cmd+shift+g"]
 
     /// A panel takes a moment to come up, and a name typed meanwhile goes into the document or the field behind it.
     private func waitForPanel(after before: ControlUnderPoint?, pid: UInt32, epoch: UInt64) async {
