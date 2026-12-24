@@ -27,7 +27,7 @@ final class ApprovalCardDisclosureTests: XCTestCase {
     @MainActor func testShortDecisionStaysOneQuietRowWithoutDisclosure() throws {
         let c = LiveCompanionController(deltaIntervalMS: 0)
         let review = ActionReviewRequest(commandID: "c", kind: .hotkey, title: "Keyboard shortcut", summary: "Quit app (⌘Q)?",
-                                         targetDescription: "cmd+q", sourceObservation: c.publishFreshFixtureObservation())
+                                         sourceObservation: c.publishFreshFixtureObservation())
         let card = ActionReviewCardView(review: review, onApprove: {}, onCancel: {})
         XCTAssertFalse(card.overflows, "\(card.shown)")
     }

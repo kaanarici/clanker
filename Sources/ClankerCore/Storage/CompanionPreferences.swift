@@ -18,8 +18,6 @@ public struct CompanionPreferences: Equatable, Codable, Sendable {
     public var pointerQuietPeriodMS: Int = 250
     public var keyboardQuietPeriodMS: Int = 350
     public var clickQuietPeriodMS: Int = 200
-    public var rasterSmoothing: CGFloat = 0.42
-    public var rasterSpeedMultiplier: CGFloat = 1.0
     public var voiceCuesEnabled: Bool = true
     /// The command-line override lasts one launch. Only the user's setting persists.
     public var readOnlyGuidanceOnly: Bool = false

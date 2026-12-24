@@ -5,8 +5,6 @@ import Foundation
 
 public protocol LiveModelAdapter: AnyObject, Sendable {
     var configuration: ModelConfiguration { get }
-    var connectionHealth: ConnectionHealth { get }
-
 
     func setUpdateHandler(_ handler: @escaping @Sendable (CommandUpdate) -> Void)
     func warmUp() async
@@ -37,7 +35,7 @@ public extension LiveModelAdapter {
     func silenceImmediately() {}
 }
 
-/// Shared lifecycle, telemetry, and recovery surface adopted by all live network model adapters
+/// Shared lifecycle and recovery surface adopted by all live network model adapters
 /// (persistent OpenAI Responses WebSocket and streaming HTTP providers).
 public protocol LiveModelLifecycle: LiveModelAdapter {
     var isBusy: Bool { get }

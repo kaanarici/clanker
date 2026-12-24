@@ -13,7 +13,6 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     public private(set) var connectionNamespace: UInt64 = 1
 
     public private(set) var preferences: CompanionPreferences
-    public private(set) var activeTaskLabel: String = "Ready"
     public private(set) var isPausedForLockOrSecureInput: Bool = false
 
     // Frame submission fence & bounded observation ledger
@@ -40,18 +39,14 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     public var pendingReviewTargetPointCG: CGPoint? {
         withLock { pendingReviewPayload?.targetPointCG }
     }
-    public private(set) var activeTyping: LiveTypingTracker?
+    /// The command whose text is being typed; nil once anything interrupts it.
+    private var typingCommandID: String?
     private var periodGuard = PeriodSubstitutionGuard()
 
     // Physical input quiet-period timestamps (monotonic ns)
     private var lastPhysicalPointerNS: UInt64 = 0
     private var lastPhysicalKeyboardNS: UInt64 = 0
     private var lastPhysicalClickNS: UInt64 = 0
-
-    // Telemetry & diagnostics log
-    public private(set) var telemetry = LiveTelemetrySnapshot()
-    public private(set) var recentEvents: [SessionEventRecord] = []
-    private let maxRecentEvents = 120
 
     // Labels of controls whose click is destructive or external and always requires Action Review.
     private static let guardedKeywords: [String] = [
@@ -91,13 +86,6 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
         return body()
     }
 
-    private func recordEventLocked(_ category: String, _ summary: String) {
-        recentEvents.append(SessionEventRecord(category: category, summary: summary))
-        if recentEvents.count > maxRecentEvents {
-            recentEvents.removeFirst(recentEvents.count - maxRecentEvents)
-        }
-    }
-
     // MARK: - Preferences & Environment State
 
     public func updatePreferences(_ newPrefs: CompanionPreferences) {
@@ -106,20 +94,17 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
         }
     }
 
-    public func setScreenLockOrSecureInput(_ active: Bool, reason: InterruptionReason) {
+    public func setScreenLockOrSecureInput(_ active: Bool) {
         withLock {
             isPausedForLockOrSecureInput = active
-            if active {
-                invalidateLocked(reason: reason, bumpEpoch: true, bumpSteering: false)
-            }
+            if active { invalidateLocked(bumpEpoch: true) }
         }
     }
 
     public func registerDisplayReconfiguration() {
         withLock {
             displayGeneration += 1
-            invalidateLocked(reason: .displayChanged, bumpEpoch: true, bumpSteering: false)
-            recordEventLocked("display", "Display generation bumped to \(displayGeneration)")
+            invalidateLocked(bumpEpoch: true)
         }
     }
 
@@ -133,10 +118,9 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
             }
             inFlightDispatchedCommandIDs.removeAll()
             // A pending approval belongs to the connection that requested it.
-            invalidateLocked(reason: .disconnected, bumpEpoch: false, bumpSteering: false)
+            invalidateLocked(bumpEpoch: false)
             connectionNamespace += 1
             lastSequence.removeAll()
-            recordEventLocked("connection", "Started connection namespace \(connectionNamespace)")
             return connectionNamespace
         }
     }
@@ -160,30 +144,18 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     /// Triggered synchronously when the user speaks/types a steering instruction (e.g. "actually, the other one").
     /// Cancels active previews and bumps `steeringRevision` BEFORE any network cancellation.
     @discardableResult
-    public func steer(instruction: String) -> (steeringRevision: UInt64, cancelledIDs: [String], cancelLatencyMS: Double) {
-        let startNS = LiveClock.monotonicNanoseconds()
-        return withLock {
+    public func steer() -> UInt64 {
+        withLock {
             steeringRevision += 1
-            let cancelled = Array(activePreviews.keys)
-            invalidateLocked(reason: .userSteering, bumpEpoch: false, bumpSteering: false)
-            activeTaskLabel = instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? "Steering..."
-                : instruction
-            telemetry.steeringInterruptions += 1
-            let latencyMS = LiveClock.elapsedMilliseconds(since: startNS)
-            telemetry.lastSteeringCancelMS = latencyMS
-            telemetry.steeringCancelSamplesMS.append(latencyMS)
-            recordEventLocked("steer", "Steered rev=\(steeringRevision): \(activeTaskLabel) (cancelled \(cancelled.count))")
-            return (steeringRevision, cancelled, latencyMS)
+            invalidateLocked(bumpEpoch: false)
+            return steeringRevision
         }
     }
 
     /// Triggered synchronously by physical mouse move, click, keystroke, Escape, or Stop button.
     /// Immediately halts strokes, releases held inputs, interrupts typing, and requires a fresh observation.
-    @discardableResult
-    public func physicalTakeover(reason: InterruptionReason) -> (epoch: UInt64, cancelledIDs: [String], cancelLatencyMS: Double) {
-        let startNS = LiveClock.monotonicNanoseconds()
-        return withLock {
+    public func physicalTakeover(reason: InterruptionReason) {
+        withLock {
             let nowNS = inputClock()
             switch reason {
             case .physicalPointerMoved:
@@ -197,38 +169,22 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                 break
             }
 
-            let cancelled = Array(activePreviews.keys)
-            invalidateLocked(reason: reason, bumpEpoch: true, bumpSteering: true)
-            telemetry.physicalTakeovers += 1
-            activeTaskLabel = "Stopped"
-            let latencyMS = LiveClock.elapsedMilliseconds(since: startNS)
-            telemetry.lastSteeringCancelMS = latencyMS
-            telemetry.steeringCancelSamplesMS.append(latencyMS)
-            recordEventLocked("takeover", "Physical takeover (\(reason.rawValue)) -> epoch=\(stateEpoch)")
-            return (stateEpoch, cancelled, latencyMS)
+            steeringRevision += 1
+            invalidateLocked(bumpEpoch: true)
         }
     }
 
-    private func invalidateLocked(reason: InterruptionReason, bumpEpoch: Bool, bumpSteering: Bool) {
+    private func invalidateLocked(bumpEpoch: Bool) {
         if bumpEpoch {
             stateEpoch += 1
             if let latest = latestObservation {
                 retiredCaptureNTPBefore = max(retiredCaptureNTPBefore, latest.captureNTPMS + 1)
             }
         }
-        if bumpSteering {
-            steeringRevision += 1
-        }
         activePreviews.removeAll()
-        if let review = pendingReview {
-            recordEventLocked("review", "Dismissed pending review \(review.commandID) due to \(reason.rawValue)")
-            pendingReview = nil
-            pendingReviewPayload = nil
-        }
-        if var typing = activeTyping, !typing.isComplete {
-            typing.interrupt(reason: reason)
-            activeTyping = typing
-        }
+        pendingReview = nil
+        pendingReviewPayload = nil
+        typingCommandID = nil
         periodGuard.reset()
     }
 
@@ -247,53 +203,38 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     // One local action per steering revision. It must never consume the provider's next sequence ID.
     func ingest(_ update: CommandUpdate, liveObservation: Observation?, origin: Origin) -> CommandIngestionOutcome {
         withLock {
-            let nowNS = LiveClock.monotonicNanoseconds()
-
             // 1. Namespace isolation (reject anything from old WebSocket/WebRTC connections)
             guard update.connectionNamespace == connectionNamespace else {
-                telemetry.staleCommandsRejected += 1
-                recordEventLocked("reject", "[\(update.commandID)] stale connection ns \(update.connectionNamespace) != \(connectionNamespace)")
                 return .rejected(commandID: update.commandID, reason: .staleConnectionNamespace)
             }
 
             // 2. Orphaned unacknowledged side effect guard after reconnect
             if orphanedCommandIDsAfterDisconnect.contains(update.commandID) {
-                telemetry.duplicateCompletionsRejected += 1
-                recordEventLocked("reject", "[\(update.commandID)] blocked unacknowledged replay after reconnect")
                 return .rejected(commandID: update.commandID, reason: .unacknowledgedReconnectReplayBlocked)
             }
 
             // 3. Duplicate completion guard
             if consumedCommandIDs.contains(update.commandID) {
-                telemetry.duplicateCompletionsRejected += 1
-                recordEventLocked("reject", "[\(update.commandID)] duplicate completion rejected")
                 return .rejected(commandID: update.commandID, reason: .duplicateOrOutOfOrderSequence)
             }
 
             // 4. Pause guard for screen lock / secure input
             if isPausedForLockOrSecureInput {
-                telemetry.staleCommandsRejected += 1
                 return .rejected(commandID: update.commandID, reason: .secureInputOrLocked)
             }
 
             // 5. Monotonic sequence check within current connection namespace
             let lastSeq = lastSequence[origin] ?? 0
             if update.sequenceID <= lastSeq {
-                telemetry.staleCommandsRejected += 1
-                recordEventLocked("reject", "[\(update.commandID)] out-of-order seq \(update.sequenceID) <= \(lastSeq)")
                 return .rejected(commandID: update.commandID, reason: .duplicateOrOutOfOrderSequence)
             }
 
             // 6. Steering revision & display generation checks
             if update.steeringRevision != steeringRevision {
-                telemetry.staleCommandsRejected += 1
-                recordEventLocked("reject", "[\(update.commandID)] stale steering rev \(update.steeringRevision) != \(steeringRevision)")
                 return .rejected(commandID: update.commandID, reason: .staleSteeringRevision)
             }
 
             if update.displayGeneration != displayGeneration {
-                telemetry.staleCommandsRejected += 1
-                recordEventLocked("reject", "[\(update.commandID)] stale display gen \(update.displayGeneration) != \(displayGeneration)")
                 return .rejected(commandID: update.commandID, reason: .staleDisplayGeneration)
             }
 
@@ -307,7 +248,6 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
 
             if update.kind == .task, let title = update.payload.taskTitle, !title.isEmpty {
                 lastSequence[origin] = update.sequenceID
-                activeTaskLabel = title
                 if update.op == .ready { consumedCommandIDs.insert(update.commandID) }
                 return .taskStatusUpdated(title)
             }
@@ -334,50 +274,30 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
 
             // 9. Resolve immutable source observation & verify epoch
             guard let sourceObs = observationsByFrameID[update.sourceFrameID] else {
-                telemetry.staleCommandsRejected += 1
-                recordEventLocked("reject", "[\(update.commandID)] unknown source frame \(update.sourceFrameID)")
                 return .rejected(commandID: update.commandID, reason: .unknownSourceObservation)
             }
 
             guard sourceObs.epoch == stateEpoch,
                   sourceObs.captureNTPMS >= retiredCaptureNTPBefore
             else {
-                telemetry.staleCommandsRejected += 1
-                recordEventLocked("reject", "[\(update.commandID)] stale epoch \(sourceObs.epoch) != \(stateEpoch)")
                 return .rejected(commandID: update.commandID, reason: .staleEpoch)
             }
 
             guard sourceObs.displayGeneration == displayGeneration else {
-                telemetry.staleCommandsRejected += 1
                 return .rejected(commandID: update.commandID, reason: .staleDisplayGeneration)
             }
 
             // Sequence accepted
             lastSequence[origin] = update.sequenceID
-            telemetry.acceptedCommands += 1
-
-            let pictureAgeMS = LiveClock.elapsedMilliseconds(since: sourceObs.captureMonotonicNS, now: nowNS)
-            telemetry.lastPictureAgeMS = pictureAgeMS
 
             switch update.op {
             case .begin:
-                let active = ActivePreviewCommand(
-                    update, source: sourceObs, startedMonotonicNS: nowNS, inkKind: update.payload.inkKind,
-                    inkStyle: update.payload.inkStyle ?? InkStyle(smoothing: preferences.rasterSmoothing,
-                                                                  speedMultiplier: preferences.rasterSpeedMultiplier),
-                    labelText: update.payload.labelText)
-                activePreviews[update.commandID] = active
-                telemetry.lastFirstVisibleMarkMS = LiveClock.elapsedMilliseconds(since: update.arrivedMonotonicNS, now: nowNS)
-                return .previewUpdated(active)
+                return .previewUpdated(beginPreviewLocked(update, source: sourceObs))
 
             case .delta:
                 guard var existing = activePreviews[update.commandID] else {
                     // Treat delta without begin as implicit begin for resilience on partial SSE chunks
-                    let active = ActivePreviewCommand(
-                        update, source: sourceObs, startedMonotonicNS: nowNS, inkKind: update.payload.inkKind,
-                        inkStyle: update.payload.inkStyle ?? InkStyle(), labelText: update.payload.labelText)
-                    activePreviews[update.commandID] = active
-                    return .previewUpdated(active)
+                    return .previewUpdated(beginPreviewLocked(update, source: sourceObs))
                 }
                 if update.kind == .showWidget {
                     existing.payload = update.payload
@@ -424,53 +344,35 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                 mergedPayload.beginsTyping = update.payload.beginsTyping || (prior?.beginsTyping ?? false)
 
                 let finalized = ActivePreviewCommand(
-                    update, source: sourceObs, startedMonotonicNS: existing?.startedMonotonicNS ?? nowNS, payload: mergedPayload,
+                    update, source: sourceObs, payload: mergedPayload,
                     inkKind: mergedPayload.inkKind ?? existing?.inkKind,
                     inkStyle: mergedPayload.inkStyle ?? existing?.inkStyle ?? InkStyle(),
                     labelText: mergedPayload.labelText ?? existing?.labelText)
 
                 // Annotation-only commands commit cleanly to local overlay without touching OS input
-                if update.kind.isAnnotationOnly {
-                    let timing = CommandTimingSample(
-                        commandID: update.commandID,
-                        kind: update.kind,
-                        captureToReadyMS: pictureAgeMS,
-                        readyToStartMS: LiveClock.elapsedMilliseconds(since: update.arrivedMonotonicNS, now: nowNS),
-                        executionMS: 0,
-                        pictureAgeAtResponseMS: pictureAgeMS
-                    )
-                    telemetry.timingSamples.append(timing)
-                    return .annotationCommitted(finalized)
-                }
+                if update.kind.isAnnotationOnly { return .annotationCommitted(finalized) }
 
                 // Read-only guidance mode blocks OS input injection
                 if preferences.guideOnly && update.kind.actsInApps {
-                    telemetry.staleCommandsRejected += 1
-                    recordEventLocked("reject", "[\(update.commandID)] blocked by read-only guidance mode")
                     return .rejected(commandID: update.commandID, reason: .readOnlyModeActive)
                 }
 
                 // Pending Action Review blocks further OS actions (except explicit cancelConfirmation)
                 if pendingReview != nil && update.kind != .cancelConfirmation {
-                    telemetry.staleCommandsRejected += 1
                     return .rejected(commandID: update.commandID, reason: .pendingReviewBlocksExecution)
                 }
 
                 // Quiet period check against recent physical user input
                 if isInsideQuietPeriodLocked(for: update.kind, nowNS: inputClock()) {
-                    telemetry.staleCommandsRejected += 1
-                    recordEventLocked("reject", "[\(update.commandID)] blocked by physical input quiet period")
                     return .rejected(commandID: update.commandID, reason: .quietPeriodActive)
                 }
 
-                // Mandatory live observation re-validation (window bounds + target crop hash + lease + AX token)
+                // Mandatory live observation re-validation (window bounds + what it shows + lease + AX token)
                 let currentLive = liveObservation ?? latestObservation
                 guard let currentLive,
                       currentLive.epoch == stateEpoch,
                       sourceObs.matchesLiveTarget(currentLive)
                 else {
-                    telemetry.staleCommandsRejected += 1
-                    recordEventLocked("reject", "[\(update.commandID)] Skipped command: stale input context (target changed)")
                     return .rejected(commandID: update.commandID, reason: .targetMovedOrContentChanged)
                 }
 
@@ -497,13 +399,10 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                         kind: update.kind,
                         title: mergedPayload.targetLabel ?? (hotkeySummary != nil ? "Keyboard shortcut" : update.kind.rawValue.capitalized),
                         summary: summary ?? "Review before executing \(update.kind.rawValue) on \(mergedPayload.targetLabel ?? sourceObs.windowTitle)",
-                        targetDescription: mergedPayload.targetLabel ?? mergedPayload.hotkeyChord ?? sourceObs.windowTitle,
                         sourceObservation: sourceObs
                     )
                     pendingReview = review
                     pendingReviewPayload = (finalized, targetCG)
-                    activeTaskLabel = "Review required"
-                    recordEventLocked("review", "Action review requested for \(update.kind.rawValue) [\(update.commandID)]")
                     return .reviewRequired(review)
                 }
 
@@ -512,7 +411,6 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                     toolCallID: mergedPayload.toolCallID ?? "live-\(connectionNamespace)-\(update.sequenceID)-\(update.commandID)",
                     kind: update.kind,
                     sourceObservation: sourceObs,
-                    validatedAtMonotonicNS: nowNS,
                     payload: mergedPayload,
                     targetPointCG: targetCG,
                     approvedByReview: nil
@@ -523,6 +421,13 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                 return .cancelled(commandID: update.commandID)
             }
         }
+    }
+
+    private func beginPreviewLocked(_ update: CommandUpdate, source: Observation) -> ActivePreviewCommand {
+        let active = ActivePreviewCommand(update, source: source, inkKind: update.payload.inkKind,
+                                          inkStyle: update.payload.inkStyle ?? InkStyle(), labelText: update.payload.labelText)
+        activePreviews[update.commandID] = active
+        return active
     }
 
     // MARK: - Action Review Resolution
@@ -539,7 +444,6 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
             pendingReviewPayload = nil
 
             guard decision == .approved || decision == .approvedWithVoice else {
-                recordEventLocked("review", "User \(decision.rawValue) action \(review.commandID)")
                 return .failure(.cancelled)
             }
 
@@ -548,8 +452,6 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                   currentLive.epoch == stateEpoch,
                   review.sourceObservation.matchesLiveTarget(currentLive)
             else {
-                telemetry.staleCommandsRejected += 1
-                recordEventLocked("reject", "[\(review.commandID)] target changed during review")
                 return .failure(.targetMovedOrContentChanged)
             }
 
@@ -558,90 +460,33 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
                 toolCallID: stashed.command.payload.toolCallID ?? "live-reviewed-\(connectionNamespace)-\(review.commandID)",
                 kind: stashed.command.kind,
                 sourceObservation: review.sourceObservation,
-                validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
                 payload: stashed.command.payload,
                 targetPointCG: stashed.targetPointCG,
                 approvedByReview: decision
             )
-            recordEventLocked("review", "Approved (\(decision.rawValue)) \(review.commandID)")
             return .success(proposal)
         }
     }
 
-    // MARK: - Dispatch Lifecycle & Typing Tracking
+    // MARK: - Dispatch Lifecycle & Typing
 
-    public func markActionDispatched(_ commandID: String, kind: CommandKind, plannedText: String? = nil) {
+    public func markActionDispatched(_ commandID: String, kind: CommandKind) {
         withLock {
             inFlightDispatchedCommandIDs.insert(commandID)
-            if kind == .text, let plannedText {
-                activeTyping = LiveTypingTracker(commandID: commandID, plannedText: plannedText)
+            if kind == .text {
+                typingCommandID = commandID
                 periodGuard.reset()
             }
         }
     }
 
-    public func sanitizeAndRecordTypingChunk(commandID: String, rawChunk: String) -> String? {
-        withLock {
-            guard var tracker = activeTyping, tracker.commandID == commandID, !tracker.interrupted else {
-                return nil
-            }
-            let safe = periodGuard.sanitizeChunk(rawChunk)
-            tracker.recordChunkSent(safe)
-            activeTyping = tracker
-            telemetry.charactersTyped += UInt64(safe.count)
-            return safe
-        }
+    /// The chunk as it may be typed, or nil once that command's typing was interrupted.
+    public func sanitizeTypingChunk(commandID: String, rawChunk: String) -> String? {
+        withLock { typingCommandID == commandID ? periodGuard.sanitizeChunk(rawChunk) : nil }
     }
 
-    public func markActionCompleted(
-        _ commandID: String,
-        kind: CommandKind,
-        executionMS: Double,
-        sourceObservation: Observation
-    ) {
-        withLock {
-            inFlightDispatchedCommandIDs.remove(commandID)
-            telemetry.executedActions += 1
-            if kind == .click || kind == .doubleClick || kind == .rightClick {
-                telemetry.clicks += 1
-            } else if kind == .hotkey {
-                telemetry.keyPresses += 1
-            }
-            let nowNS = LiveClock.monotonicNanoseconds()
-            let pictureAgeMS = LiveClock.elapsedMilliseconds(since: sourceObservation.captureMonotonicNS, now: nowNS)
-            telemetry.timingSamples.append(
-                CommandTimingSample(
-                    commandID: commandID,
-                    kind: kind,
-                    captureToReadyMS: pictureAgeMS,
-                    readyToStartMS: 0,
-                    executionMS: executionMS,
-                    pictureAgeAtResponseMS: pictureAgeMS
-                )
-            )
-        }
-    }
-
-    public func recordRenderFrame(durationMS: Double, fps: Double) {
-        withLock {
-            telemetry.renderFPS = fps
-            telemetry.renderFrameSamplesMS.append(durationMS)
-            if telemetry.renderFrameSamplesMS.count > 240 {
-                telemetry.renderFrameSamplesMS.removeFirst()
-            }
-        }
-    }
-
-    public func recordCaptureStats(captured: UInt64, dropped: UInt64, dispatched: UInt64) {
-        withLock {
-            telemetry.capturedFrames = captured
-            telemetry.droppedFrames = dropped
-            telemetry.dispatchedFrames = dispatched
-        }
-    }
-
-    public func snapshotTelemetry() -> LiveTelemetrySnapshot {
-        withLock { telemetry }
+    public func markActionCompleted(_ commandID: String) {
+        withLock { _ = inFlightDispatchedCommandIDs.remove(commandID) }
     }
 
     // MARK: - Helpers

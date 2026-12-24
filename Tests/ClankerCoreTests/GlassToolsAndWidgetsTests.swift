@@ -315,9 +315,8 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
             p.widgetTitle = title
             p.widgetBlocks = [.text(body: "Hello", icon: nil)]
             return ActivePreviewCommand(
-                commandID: id, connectionNamespace: 1, sequenceID: 1, kind: .showWidget,
-                sourceObservation: obs, steeringRevision: 0, displayGeneration: 0,
-                startedMonotonicNS: 0, points: p.points, inkKind: nil, inkStyle: InkStyle(), labelText: nil, payload: p
+                commandID: id, kind: .showWidget,
+                sourceObservation: obs, points: p.points, inkKind: nil, inkStyle: InkStyle(), labelText: nil, payload: p
             )
         }
 
@@ -411,8 +410,8 @@ extension GlassToolsAndWidgetsTests {
             p.widgetBlocks = [.text(body: title, icon: nil)]
             p.drawingID = "comparison"
             p.widgetTitle = title
-            return ActivePreviewCommand(commandID: call, connectionNamespace: 1, sequenceID: 1, kind: .showWidget,
-                sourceObservation: obs, steeringRevision: 0, displayGeneration: 0, startedMonotonicNS: 0,
+            return ActivePreviewCommand(commandID: call, kind: .showWidget,
+                sourceObservation: obs,
                 points: p.points, inkKind: nil, inkStyle: InkStyle(), labelText: nil, payload: p)
         }
         let original = command("one", title: "Prices")
@@ -437,8 +436,8 @@ extension GlassToolsAndWidgetsTests {
             p.widgetBlocks = [.text(body: "Price", icon: nil)]
             p.drawingID = id
             if id != nil { p.widgetTitle = "Breakdown" }
-            return ActivePreviewCommand(commandID: "one", connectionNamespace: 1, sequenceID: 1, kind: .showWidget,
-                sourceObservation: obs, steeringRevision: 0, displayGeneration: 0, startedMonotonicNS: 0,
+            return ActivePreviewCommand(commandID: "one", kind: .showWidget,
+                sourceObservation: obs,
                 points: p.points, inkKind: nil, inkStyle: InkStyle(), labelText: nil, payload: p)
         }
         ctrl.previewWidgetBuilding(from: command(nil))
@@ -458,8 +457,8 @@ extension GlassToolsAndWidgetsTests {
         p.drawingID = "stuck-card"
         p.widgetTitle = "Summary"
         let cmd = ActivePreviewCommand(
-            commandID: "w_err", connectionNamespace: 1, sequenceID: 1, kind: .showWidget,
-            sourceObservation: obs, steeringRevision: 0, displayGeneration: 0, startedMonotonicNS: 0,
+            commandID: "w_err", kind: .showWidget,
+            sourceObservation: obs,
             points: p.points, inkKind: nil, inkStyle: InkStyle(), labelText: nil, payload: p
         )
         ctrl.previewWidgetBuilding(from: cmd)

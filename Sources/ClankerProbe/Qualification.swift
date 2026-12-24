@@ -53,9 +53,10 @@ enum QualificationRunner {
                 ctrl.stepRenderClock(nowSec: Double(iter) + 0.016)
 
                 // Steer mid-stroke
-                let steer = ctrl.coordinator.steer(instruction: "Actually, the other one")
+                let steered = LiveClock.monotonicNanoseconds()
+                ctrl.coordinator.steer()
+                cancelTimesMS.append(LiveClock.elapsedMilliseconds(since: steered))
                 ctrl.overlayEngine.cancelActiveInProgress(immediateRemove: true)
-                cancelTimesMS.append(steer.cancelLatencyMS)
 
                 // Late delta from the old Export stroke arrives AFTER steering -> MUST be rejected!
                 let lateOutcome = ctrl.coordinator.ingest(
@@ -79,8 +80,8 @@ enum QualificationRunner {
                 }
             }
 
-            metrics["steering_cancel_p50_ms"] = LiveTelemetrySnapshot.percentile(cancelTimesMS, p: 0.50)
-            metrics["steering_cancel_p95_ms"] = LiveTelemetrySnapshot.percentile(cancelTimesMS, p: 0.95)
+            metrics["steering_cancel_p50_ms"] = percentile(cancelTimesMS, p: 0.50)
+            metrics["steering_cancel_p95_ms"] = percentile(cancelTimesMS, p: 0.95)
             metrics["steering_cancel_max_ms"] = cancelTimesMS.max() ?? 0
             passed["mid_stroke_steering_zero_stale_bleed"] = zeroBleed && (metrics["steering_cancel_p95_ms"] ?? 99) < 2.0
         }
@@ -146,7 +147,6 @@ enum QualificationRunner {
                 toolCallID: "tool-type-1",
                 kind: .text,
                 sourceObservation: obs,
-                validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
                 payload: CommandPayload(text: "Hello from Clanker companion — should halt mid-stream!"),
                 targetPointCG: nil,
                 approvedByReview: nil
@@ -172,7 +172,6 @@ enum QualificationRunner {
                 toolCallID: "tool-click-orphan",
                 kind: .click,
                 sourceObservation: obs2,
-                validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
                 payload: CommandPayload(targetLabel: "Save Draft"),
                 targetPointCG: CGPoint(x: 400, y: 80),
                 approvedByReview: nil
@@ -217,8 +216,8 @@ enum QualificationRunner {
                 _ = engine.tick(nowSec: Double(f) * (1.0 / 120.0))
                 frameTimesMS.append(LiveClock.elapsedMilliseconds(since: t0))
             }
-            metrics["overlay_tick_p50_ms"] = LiveTelemetrySnapshot.percentile(frameTimesMS, p: 0.50)
-            metrics["overlay_tick_p95_ms"] = LiveTelemetrySnapshot.percentile(frameTimesMS, p: 0.95)
+            metrics["overlay_tick_p50_ms"] = percentile(frameTimesMS, p: 0.50)
+            metrics["overlay_tick_p95_ms"] = percentile(frameTimesMS, p: 0.95)
             passed["render_engine_120hz_budget"] = (metrics["overlay_tick_p95_ms"] ?? 99) < 1.0
         }
 
@@ -272,4 +271,10 @@ enum QualificationRunner {
         try reportData.write(to: reportURL, options: .atomic)
         return report
     }
+}
+
+private func percentile(_ values: [Double], p: Double) -> Double {
+    guard !values.isEmpty else { return 0 }
+    let sorted = values.sorted()
+    return sorted[min(sorted.count - 1, max(0, Int(ceil(p * Double(sorted.count))) - 1))]
 }

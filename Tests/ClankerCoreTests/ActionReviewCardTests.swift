@@ -9,8 +9,7 @@ final class ActionReviewCardTests: XCTestCase {
     static let long = "Press Command-Shift-Option-Escape to force quit the frontmost application and every one of its open windows without saving"
 
     @MainActor func review(title: String, summary: String, commandID: String = "cmd-1", in c: LiveCompanionController) -> ActionReviewRequest {
-        ActionReviewRequest(commandID: commandID, kind: .hotkey, title: title, summary: summary, targetDescription: "",
-                            sourceObservation: c.publishFreshFixtureObservation())
+        ActionReviewRequest(commandID: commandID, kind: .hotkey, title: title, summary: summary, sourceObservation: c.publishFreshFixtureObservation())
     }
 
     @MainActor func testSummaryOnlyAddsALineWhenItSaysMore() {

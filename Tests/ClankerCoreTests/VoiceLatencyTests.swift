@@ -26,9 +26,8 @@ final class VoiceLatencyTests: XCTestCase {
             frameID: frameID, epoch: 1, displayGeneration: 1, windowID: 1, windowTitle: "Built-in", windowBoundsCG: bounds,
             transform: CoordinateTransform(displayGeneration: 1, displayID: 1, primaryDisplayHeight: 900, targetBoundsCG: bounds,
                                            imagePixelSize: CGSize(width: 64, height: 40)),
-            snapshotID: "screen-1-\(frameID)", regionRevision: frameID, targetRegionHash: frameID, desktopContext: map)
-        let frame = CapturedFrame(frameID: frameID, width: 64, height: 40, windowID: 1, windowBoundsCG: bounds, displayID: 1,
-                                  displayScale: 2, lumaGrid16x16: [], targetCropHash: frameID, jpegData: data)
+            snapshotID: "screen-1-\(frameID)", contentID: frameID, desktopContext: map)
+        let frame = CapturedFrame(frameID: frameID, width: 64, height: 40, jpegData: data)
         return (obs, frame)
     }
 

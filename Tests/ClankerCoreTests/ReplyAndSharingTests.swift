@@ -121,12 +121,13 @@ final class ReplyAndSharingTests: XCTestCase {
         let voice = RecordedVoice()
         c.replySpeech = voice
         c.preferences.speakReplies = true
+        let receipts = c.receipts()
         c.submitOrSteerPrompt("Which price?")
         let done = await waitUntil { !c.isSessionRunning && http.recordedRequests.count == 1 }
         XCTAssertTrue(done)
         XCTAssertEqual(c.overlayEngine.label(id: "assistant-reply")?.fullText, "The blue row costs $42.")
         XCTAssertEqual(voice.spoken, ["en-US The blue row costs $42."])
-        XCTAssertNil(c.lastReceipt)
+        XCTAssertTrue(receipts.get().isEmpty)
         c.stopSession()
     }
 }

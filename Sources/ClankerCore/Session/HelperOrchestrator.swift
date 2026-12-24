@@ -87,22 +87,19 @@ public struct HelperSummary: Equatable, Identifiable, Sendable {
     public var task: String
     public var color: AgentColor
     public var phase: HelperPhase
-    public var statusNote: String?
 
     public init(
         id: String,
         name: String,
         task: String,
         color: AgentColor,
-        phase: HelperPhase = .spawning,
-        statusNote: String? = nil
+        phase: HelperPhase = .spawning
     ) {
         self.id = id
         self.name = name
         self.task = task
         self.color = color
         self.phase = phase
-        self.statusNote = statusNote
     }
 }
 

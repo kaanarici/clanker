@@ -35,7 +35,6 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
     public let dialect: HTTPProviderDialect
     public let allowHelpers: Bool
     public let instructions: String
-    public internal(set) var connectionHealth: ConnectionHealth = .normal
 
     let runtimeAPIKey: String?
     private let transport: LiveHTTPStreamTransport
@@ -305,7 +304,6 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             stream.reset()
             activeResponseID = nil
             awaitingResponse = false
-            connectionHealth = .normal
         }
         return (try? validateRequestPreconditions()) != nil
     }

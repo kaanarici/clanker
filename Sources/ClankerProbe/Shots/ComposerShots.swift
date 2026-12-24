@@ -96,8 +96,7 @@ extension Shots {
                      ("place", "Keyboard shortcut", "Send the message (Return)?"),
                      ("long", "Send email", "Send the reply with 3 attachments to all 37 recipients of the thread, including partners-emea@acme-distribution.example and everyone on the launch list")]
         return cases.map { name, title, summary in
-            let review = ActionReviewRequest(commandID: name, kind: .click, title: title, summary: summary, targetDescription: "",
-                                             sourceObservation: c.publishFreshFixtureObservation())
+            let review = ActionReviewRequest(commandID: name, kind: .click, title: title, summary: summary, sourceObservation: c.publishFreshFixtureObservation())
             return ("card_\(name)_\(look)", CGSize(width: 460, height: 260), AnyView(dock(controller(running), editing: true, light: look.isLight)
                 .overlay(alignment: .top) {
                     ActionReviewCardView(review: review, initialDetail: .fullWhenClipped, onApprove: {}, onCancel: {}).padding(.top, 145)

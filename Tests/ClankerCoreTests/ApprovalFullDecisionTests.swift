@@ -28,7 +28,7 @@ final class ApprovalFullDecisionTests: XCTestCase {
                                             targetBoundsCG: bounds, imagePixelSize: bounds.size)
         let obs = Observation(frameID: 1, epoch: 0, displayGeneration: 0, windowID: 42, windowTitle: window,
                               windowBoundsCG: bounds, transform: transform, snapshotID: "frame-1",
-                              regionRevision: 1, targetRegionHash: 1)
+                              contentID: 1)
         session.registerObservation(obs)
         let id = UUID().uuidString
         let context = TurnContext(rev: session.steeringRevision, obs: obs)

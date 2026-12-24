@@ -116,7 +116,6 @@ extension LiveCompanionController {
             next.size = OverlayWidgetState.fittedSize(cmd.payload.widgetSize ?? next.size, blocks: blocks)
             next.phase = .ready
             next.buildingCallID = nil
-            next.readyAtSec = now
             next.ownerID = ownerID ?? next.ownerID
             next.accentColor = accentColor
             activeWidgets[idx] = next
@@ -132,7 +131,6 @@ extension LiveCompanionController {
                 size: size,
                 phase: .ready,
                 createdAtSec: now,
-                readyAtSec: now,
                 ownerID: ownerID,
                 accentColor: accentColor
             ))
@@ -153,7 +151,6 @@ extension LiveCompanionController {
         ownerID: String? = nil,
         accentColor: AgentColor = .cobalt
     ) -> String {
-        let now = LiveClock.monotonicSeconds()
         let widget = OverlayWidgetState(
             id: id,
             title: title,
@@ -162,8 +159,6 @@ extension LiveCompanionController {
             anchorCG: anchorCG,
             size: size,
             phase: phase,
-            createdAtSec: now,
-            readyAtSec: phase == .ready ? now : nil,
             ownerID: ownerID,
             accentColor: accentColor
         )

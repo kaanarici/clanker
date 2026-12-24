@@ -69,34 +69,26 @@ public enum ComputahDeliveryMode: String, Equatable, Codable, Sendable {
 public struct ComputahPermissionStatus: Equatable, Codable, Sendable {
     public let accessibilityTrusted: Bool
     public let screenRecordingTrusted: Bool
-    public let inputMonitoringTrusted: Bool
     public let screenLocked: Bool
     public let secureInputActive: Bool
-    public let responsibleSelf: Bool
 
     enum CodingKeys: String, CodingKey {
         case accessibilityTrusted = "accessibility_trusted"
         case screenRecordingTrusted = "screen_recording_trusted"
-        case inputMonitoringTrusted = "input_monitoring_trusted"
         case screenLocked = "screen_locked"
         case secureInputActive = "secure_input_active"
-        case responsibleSelf = "responsible_self"
     }
 
     public init(
         accessibilityTrusted: Bool = false,
         screenRecordingTrusted: Bool = false,
-        inputMonitoringTrusted: Bool = false,
         screenLocked: Bool = false,
-        secureInputActive: Bool = false,
-        responsibleSelf: Bool = false
+        secureInputActive: Bool = false
     ) {
         self.accessibilityTrusted = accessibilityTrusted
         self.screenRecordingTrusted = screenRecordingTrusted
-        self.inputMonitoringTrusted = inputMonitoringTrusted
         self.screenLocked = screenLocked
         self.secureInputActive = secureInputActive
-        self.responsibleSelf = responsibleSelf
     }
 }
 
@@ -104,7 +96,6 @@ public struct ComputahHealthReport: Equatable, Codable, Sendable {
     public let ok: Bool
     public let protocolVersion: Int
     public let pid: UInt32
-    public let uptimeMS: UInt64
     public let activeLeases: Int
     public let idle: Bool
     public let permissions: ComputahPermissionStatus
@@ -112,7 +103,6 @@ public struct ComputahHealthReport: Equatable, Codable, Sendable {
     enum CodingKeys: String, CodingKey {
         case ok, pid, idle, permissions
         case protocolVersion = "protocol_version"
-        case uptimeMS = "uptime_ms"
         case activeLeases = "active_leases"
     }
 
@@ -120,33 +110,30 @@ public struct ComputahHealthReport: Equatable, Codable, Sendable {
         ok: Bool,
         protocolVersion: Int = 1,
         pid: UInt32 = 0,
-        uptimeMS: UInt64 = 0,
         activeLeases: Int = 0,
         idle: Bool = true,
         permissions: ComputahPermissionStatus = ComputahPermissionStatus()
     ) {
         self.ok = ok; self.protocolVersion = protocolVersion; self.pid = pid
-        self.uptimeMS = uptimeMS; self.activeLeases = activeLeases; self.idle = idle; self.permissions = permissions
+        self.activeLeases = activeLeases; self.idle = idle; self.permissions = permissions
     }
 }
 
 public struct ComputahDisplayInfo: Equatable, Codable, Sendable {
     public let displayID: UInt32
     public let bounds: ComputahRect
-    public let visibleBounds: ComputahRect
     public let scale: Double
     public let isMain: Bool
 
     enum CodingKeys: String, CodingKey {
         case bounds, scale
         case displayID = "display_id"
-        case visibleBounds = "visible_bounds"
         case isMain = "is_main"
     }
 
-    public init(displayID: UInt32, bounds: ComputahRect, visibleBounds: ComputahRect? = nil, scale: Double = 2.0, isMain: Bool) {
+    public init(displayID: UInt32, bounds: ComputahRect, scale: Double = 2.0, isMain: Bool) {
         self.displayID = displayID; self.bounds = bounds
-        self.visibleBounds = visibleBounds ?? bounds; self.scale = scale; self.isMain = isMain
+        self.scale = scale; self.isMain = isMain
     }
 }
 
@@ -155,7 +142,6 @@ public struct ComputahAppInfo: Equatable, Codable, Sendable {
     public let name: String
     public let pid: UInt32
     public let bundlePath: String?
-    public let codeIdentity: String?
     public let active: Bool
     public let hidden: Bool
 
@@ -163,12 +149,11 @@ public struct ComputahAppInfo: Equatable, Codable, Sendable {
         case name, pid, active, hidden
         case appID = "app_id"
         case bundlePath = "bundle_path"
-        case codeIdentity = "code_identity"
     }
 
-    public init(appID: String, name: String, pid: UInt32, bundlePath: String? = nil, codeIdentity: String? = nil, active: Bool = false, hidden: Bool = false) {
+    public init(appID: String, name: String, pid: UInt32, bundlePath: String? = nil, active: Bool = false, hidden: Bool = false) {
         self.appID = appID; self.name = name; self.pid = pid
-        self.bundlePath = bundlePath; self.codeIdentity = codeIdentity; self.active = active; self.hidden = hidden
+        self.bundlePath = bundlePath; self.active = active; self.hidden = hidden
     }
 }
 
@@ -290,12 +275,10 @@ public struct ComputahStartResponse: Equatable, Codable, Sendable {
 public struct ComputahStopResponse: Equatable, Codable, Sendable {
     public let stopped: Bool
     public let leaseID: String
-    public let stopGeneration: UInt64
 
     enum CodingKeys: String, CodingKey {
         case stopped
         case leaseID = "lease_id"
-        case stopGeneration = "stop_generation"
     }
 }
 
@@ -403,30 +386,23 @@ public struct ComputahCapturedImage: Equatable, Codable, Sendable {
     public let scaleY: Double
     public let windowID: UInt64
     public let capturedBounds: ComputahRect
-    public let captureBackend: String?
-    public let frameHash: String?
-    public let unchanged: Bool
 
     enum CodingKeys: String, CodingKey {
-        case width, height, unchanged
+        case width, height
         case dataURL = "data_url"
         case scaleX = "scale_x"
         case scaleY = "scale_y"
         case windowID = "window_id"
         case capturedBounds = "captured_bounds"
-        case captureBackend = "capture_backend"
-        case frameHash = "frame_hash"
     }
 
     public init(
         dataURL: String, width: UInt32, height: UInt32, scaleX: Double, scaleY: Double,
-        windowID: UInt64, capturedBounds: ComputahRect, captureBackend: String? = nil,
-        frameHash: String? = nil, unchanged: Bool = false
+        windowID: UInt64, capturedBounds: ComputahRect
     ) {
         self.dataURL = dataURL; self.width = width; self.height = height
         self.scaleX = scaleX; self.scaleY = scaleY; self.windowID = windowID
-        self.capturedBounds = capturedBounds; self.captureBackend = captureBackend
-        self.frameHash = frameHash; self.unchanged = unchanged
+        self.capturedBounds = capturedBounds
     }
 
     public init(from decoder: Decoder) throws {
@@ -438,9 +414,6 @@ public struct ComputahCapturedImage: Equatable, Codable, Sendable {
         scaleY = try c.decode(Double.self, forKey: .scaleY)
         windowID = try ComputahWindowIDWire.decode(from: c, forKey: .windowID)
         capturedBounds = try c.decode(ComputahRect.self, forKey: .capturedBounds)
-        captureBackend = try c.decodeIfPresent(String.self, forKey: .captureBackend)
-        frameHash = try c.decodeIfPresent(String.self, forKey: .frameHash)
-        unchanged = try c.decodeIfPresent(Bool.self, forKey: .unchanged) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -450,9 +423,6 @@ public struct ComputahCapturedImage: Equatable, Codable, Sendable {
         try c.encode(scaleY, forKey: .scaleY)
         try ComputahWindowIDWire.encode(windowID, to: &c, forKey: .windowID)
         try c.encode(capturedBounds, forKey: .capturedBounds)
-        try c.encodeIfPresent(captureBackend, forKey: .captureBackend)
-        try c.encodeIfPresent(frameHash, forKey: .frameHash)
-        if unchanged { try c.encode(unchanged, forKey: .unchanged) }
     }
 }
 
@@ -470,7 +440,6 @@ public struct ComputahObserveResponse: Equatable, Codable, Sendable {
     public let rootKind: String
     public let elements: [ComputahElementSummary]
     public let screenshot: ComputahCapturedImage?
-    public let elapsedMS: UInt64
 
     enum CodingKeys: String, CodingKey {
         case generation, title, bounds, elements, screenshot
@@ -482,20 +451,19 @@ public struct ComputahObserveResponse: Equatable, Codable, Sendable {
         case imageWidth = "image_width"
         case imageHeight = "image_height"
         case rootKind = "root_kind"
-        case elapsedMS = "elapsed_ms"
     }
 
     public init(
         snapshotID: String, leaseID: String, generation: UInt64, windowID: UInt64,
         title: String, bounds: ComputahRect, scaleX: Double = 1.0, scaleY: Double = 1.0,
         imageWidth: UInt32? = nil, imageHeight: UInt32? = nil, rootKind: String = "window",
-        elements: [ComputahElementSummary] = [], screenshot: ComputahCapturedImage? = nil, elapsedMS: UInt64 = 0
+        elements: [ComputahElementSummary] = [], screenshot: ComputahCapturedImage? = nil
     ) {
         self.snapshotID = snapshotID; self.leaseID = leaseID; self.generation = generation
         self.windowID = windowID; self.title = title; self.bounds = bounds
         self.scaleX = scaleX; self.scaleY = scaleY; self.imageWidth = imageWidth; self.imageHeight = imageHeight
         self.rootKind = rootKind
-        self.elements = elements; self.screenshot = screenshot; self.elapsedMS = elapsedMS
+        self.elements = elements; self.screenshot = screenshot
     }
 
     public init(from decoder: Decoder) throws {
@@ -513,7 +481,6 @@ public struct ComputahObserveResponse: Equatable, Codable, Sendable {
         rootKind = try c.decodeIfPresent(String.self, forKey: .rootKind) ?? "window"
         elements = try c.decodeIfPresent([ComputahElementSummary].self, forKey: .elements) ?? []
         screenshot = try c.decodeIfPresent(ComputahCapturedImage.self, forKey: .screenshot)
-        elapsedMS = try c.decodeIfPresent(UInt64.self, forKey: .elapsedMS) ?? 0
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -526,7 +493,6 @@ public struct ComputahObserveResponse: Equatable, Codable, Sendable {
         try c.encodeIfPresent(imageWidth, forKey: .imageWidth); try c.encodeIfPresent(imageHeight, forKey: .imageHeight)
         try c.encode(rootKind, forKey: .rootKind)
         try c.encode(elements, forKey: .elements); try c.encodeIfPresent(screenshot, forKey: .screenshot)
-        try c.encode(elapsedMS, forKey: .elapsedMS)
     }
 }
 
@@ -594,9 +560,7 @@ public struct ComputahDriverActionReceipt: Equatable, Decodable, Sendable {
     public let generation: UInt64
     public let deliveryMode: ComputahDeliveryMode
     public let effect: ComputahActionEffect
-    public let nonReplayableID: String?
     public let summary: String?
-    public let elapsedMS: UInt64
 
     enum CodingKeys: String, CodingKey {
         case generation, effect, evidence, reason, code, summary
@@ -605,8 +569,6 @@ public struct ComputahDriverActionReceipt: Equatable, Decodable, Sendable {
         case deliveryMode = "delivery_mode"
         case deliveredCount = "delivered_count"
         case deliveryUncertain = "delivery_uncertain"
-        case nonReplayableID = "non_replayable_id"
-        case elapsedMS = "elapsed_ms"
     }
 
     private struct AnyEvidenceItem: Decodable {}
@@ -617,9 +579,7 @@ public struct ComputahDriverActionReceipt: Equatable, Decodable, Sendable {
         leaseID = try c.decode(String.self, forKey: .leaseID)
         generation = try c.decode(UInt64.self, forKey: .generation)
         deliveryMode = try c.decode(ComputahDeliveryMode.self, forKey: .deliveryMode)
-        nonReplayableID = try c.decodeIfPresent(String.self, forKey: .nonReplayableID)
         summary = try c.decodeIfPresent(String.self, forKey: .summary)
-        elapsedMS = try c.decodeIfPresent(UInt64.self, forKey: .elapsedMS) ?? 0
 
         let tag = try c.decode(String.self, forKey: .effect)
         switch tag {

@@ -283,7 +283,6 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
         let category: String
         let turns: Int
         let endpointMS: Int?
-        let turnEndProb: Float
     }
 
     private static func loadWAV(_ url: URL) throws -> (sampleRate: Double, samples: [Float]) {
@@ -319,7 +318,6 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
 
         var turns = 0
         var lastEndMS: Int?
-        var lastProb: Float = 0
         var appliedPartial = false
 
         for start in stride(from: 0, to: all.count, by: step) {
@@ -332,10 +330,9 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
             if res.speechEnd {
                 turns += 1
                 lastEndMS = meter.lastEndSilenceMS
-                lastProb = meter.lastTurnEndProbability
             }
         }
-        return ClipResult(label: label, category: category, turns: turns, endpointMS: lastEndMS, turnEndProb: lastProb)
+        return ClipResult(label: label, category: category, turns: turns, endpointMS: lastEndMS)
     }
 
     /// Speaks every phrase. Starting `say` costs far more than a phrase, so each voice and rate runs once with a

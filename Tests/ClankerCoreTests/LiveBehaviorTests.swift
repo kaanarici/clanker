@@ -1052,12 +1052,11 @@ final class LiveBehaviorTests: XCTestCase {
         let obs = Observation(
             frameID: 1, epoch: 0, displayGeneration: 0, windowID: 77, windowTitle: "Web form", windowBoundsCG: bounds,
             transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 1080, targetBoundsCG: bounds, imagePixelSize: bounds.size),
-            leaseID: "lease-1", leaseGeneration: 1, snapshotID: "snap-1", regionRevision: 1, targetRegionHash: 1, computahElements: []
+            leaseID: "lease-1", leaseGeneration: 1, snapshotID: "snap-1", contentID: 1, computahElements: []
         )
         coord.registerObservation(obs)
         let prop = ValidatedActionProposal(
             commandID: "c-type", toolCallID: "t-type", kind: .text, sourceObservation: obs,
-            validatedAtMonotonicNS: LiveClock.monotonicNanoseconds(),
             payload: CommandPayload(points: [CGPoint(x: 0.5, y: 0.5)], text: "hi"),
             targetPointCG: CGPoint(x: 500, y: 400), approvedByReview: nil
         )

@@ -69,24 +69,19 @@ final class ResilienceTests: XCTestCase {
         ctrl.frontAppPID = ctrl.systemFocusedPID!
         await ctrl.startLiveSession(driver: ComputahProcessClient(transport: driver))
         XCTAssertTrue(ctrl.isLiveCapture)
-        let receipts = TestBox([String]())
-        ctrl.onActionReceipt = { receipt in
-            receipts.mutate { $0.append("\(receipt.toolCallID):\(receipt.ok ? "ok" : receipt.refusalCode ?? "error")") }
-        }
+        let receipts = ctrl.receipts()
         do {
-            try await exercise(fault, expected, desktop, ctrl, adapter, socket)
+            try await exercise(fault, expected, desktop, ctrl, receipts, adapter, socket)
         } catch {
             await ctrl.stopLiveSession()
             await adapter.disconnect()
             throw error
         }
         let d = desktop.get()
-        print("RESULT \(fault.rawValue) attempts=\(d.attempts.count) effects=\(d.effects.count) receipts=\(receipts.get())")
+        print("RESULT \(fault.rawValue) attempts=\(d.attempts.count) effects=\(d.effects.count) receipts=\(receipts.get().map { "\($0.toolCallID):\($0.ok ? "ok" : $0.refusalCode ?? "error")" })")
         print("DRIVER \(fault.rawValue) \(d.attempts)")
         print("EFFECTS \(fault.rawValue) \(d.effects)")
         print("FIELDS \(fault.rawValue) \(d.fields)")
-        let rejects = ctrl.coordinator.recentEvents.filter { $0.category == "reject" }.map(\.summary)
-        print("REJECTS \(fault.rawValue) \(rejects)")
         XCTAssertEqual(d.fields, expected)
         let actions = fault == .delayedStop ? 23 : 24
         XCTAssertEqual(d.attempts.count, actions + (fault == .sheet ? 1 : 0))
@@ -110,7 +105,7 @@ final class ResilienceTests: XCTestCase {
 
     @MainActor
     private func exercise(_ fault: Fault, _ expected: [[String]], _ desktop: TestBox<ResilienceDesktop>,
-                          _ ctrl: LiveCompanionController, _ adapter: OpenAIResponsesWebSocketAdapter,
+                          _ ctrl: LiveCompanionController, _ receipts: TestBox<[ComputahActionReceipt]>, _ adapter: OpenAIResponsesWebSocketAdapter,
                           _ socket: MockLiveWebSocketTransport) async throws {
         func wait(_ description: String, _ ready: () -> Bool) async throws {
             let deadline = ContinuousClock.now + .seconds(4)
@@ -127,7 +122,7 @@ final class ResilienceTests: XCTestCase {
             XCTAssertTrue(ctrl.isSessionRunning, id)
             adapter.playReply("response_\(id)", [(id, name, args)])
             try await wait(id) { answered(socket, id) }
-            let r = try XCTUnwrap(ctrl.lastReceipt)
+            let r = try XCTUnwrap(receipts.get().last)
             XCTAssertEqual(r.toolCallID, id)
             XCTAssertEqual(r.ok, refusal == nil, id)
             XCTAssertEqual(r.refusalCode, refusal, id)
@@ -193,7 +188,7 @@ final class ResilienceTests: XCTestCase {
                         await oldAction?.value
                         XCTAssertTrue(desktop.get().delayed.isEmpty)
                         XCTAssertNil(ctrl.agentWorkPID, "The late receipt restored the old work window")
-                        XCTAssertNotEqual(ctrl.lastReceipt?.toolCallID, "held")
+                        XCTAssertFalse(receipts.get().contains { $0.toolCallID == "held" })
                     }
                     try await tool("unanchored", "type", ["text": value], refusal: "no_focused_window")
                     XCTAssertEqual(desktop.get().attempts.count, oldAttempts, "Old form received a write before a fresh selection")
@@ -210,13 +205,13 @@ final class ResilienceTests: XCTestCase {
                 }
                 if stopping || fault == .sheet {
                     XCTAssertGreaterThan(coord.steeringRevision, rev)
-                    let stale = coord.telemetry.staleCommandsRejected
                     let label = ctrl.taskLabel
-                    ctrl.handleIncomingUpdate(CommandUpdate(connectionNamespace: coord.connectionNamespace,
+                    let old = CommandUpdate(connectionNamespace: coord.connectionNamespace,
                         sequenceID: 500, commandID: "oldText", op: .ready, kind: .text, sourceFrameID: prior.frameID,
                         steeringRevision: rev, displayGeneration: prior.displayGeneration,
-                        payload: CommandPayload(text: "obsolete", toolCallID: "oldText")))
-                    XCTAssertEqual(coord.telemetry.staleCommandsRejected, stale + 1)
+                        payload: CommandPayload(text: "obsolete", toolCallID: "oldText"))
+                    XCTAssertEqual(coord.ingest(old), .rejected(commandID: "oldText", reason: .staleSteeringRevision))
+                    ctrl.handleIncomingUpdate(old)
                     XCTAssertEqual(label, ctrl.taskLabel)
                     XCTAssertFalse(answered(socket, "oldText"))
                 }
@@ -227,12 +222,12 @@ final class ResilienceTests: XCTestCase {
                 print("INTERRUPT switchApp effects=\(desktop.get().effects.count) epoch=\(coord.stateEpoch) revision=\(rev)")
                 desktop.mutate { $0.front = 1 }
                 XCTAssertNotEqual(ctrl.agentWorkPID, ctrl.systemFocusedPID?())
-                let duplicates = coord.telemetry.duplicateCompletionsRejected
-                ctrl.handleIncomingUpdate(CommandUpdate(connectionNamespace: coord.connectionNamespace,
+                let again = CommandUpdate(connectionNamespace: coord.connectionNamespace,
                     sequenceID: 500, commandID: "select6", op: .ready, kind: .click, sourceFrameID: prior.frameID,
                     steeringRevision: rev, displayGeneration: prior.displayGeneration,
-                    payload: CommandPayload(points: [.init(x: 0.21, y: 300.0 / 540)], toolCallID: "select6")))
-                XCTAssertEqual(coord.telemetry.duplicateCompletionsRejected, duplicates + 1)
+                    payload: CommandPayload(points: [.init(x: 0.21, y: 300.0 / 540)], toolCallID: "select6"))
+                XCTAssertEqual(coord.ingest(again), .rejected(commandID: "select6", reason: .duplicateOrOutOfOrderSequence))
+                ctrl.handleIncomingUpdate(again)
             }
             try await tool("write\(index)", "type", ["text": value])
             XCTAssertEqual(desktop.get().fields[app][row], value)

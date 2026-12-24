@@ -11,8 +11,8 @@ final class ComposerApprovalInitialDetailTests: XCTestCase {
         let obs = c.publishFreshFixtureObservation()
         let o = Observation(frameID: obs.frameID, epoch: obs.epoch, displayGeneration: obs.displayGeneration, windowID: obs.windowID,
                             windowTitle: window, windowBoundsCG: obs.windowBoundsCG, transform: obs.transform,
-                            snapshotID: "frame-1", regionRevision: obs.regionRevision, targetRegionHash: obs.targetRegionHash)
-        return ActionReviewRequest(commandID: "c", kind: .hotkey, title: title, summary: summary, targetDescription: "", sourceObservation: o)
+                            snapshotID: "frame-1", contentID: obs.contentID)
+        return ActionReviewRequest(commandID: "c", kind: .hotkey, title: title, summary: summary, sourceObservation: o)
     }
 
     @MainActor private func height(_ r: ActionReviewRequest, _ detail: ActionReviewCardView.InitialDetail) -> CGFloat {

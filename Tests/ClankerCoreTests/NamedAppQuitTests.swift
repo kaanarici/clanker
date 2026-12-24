@@ -122,7 +122,7 @@ final class NamedAppQuitTests: XCTestCase {
         c.setModelAdapter(adapter)
         try await adapter.ensureConnected()
         let obs = c.publishFreshFixtureObservation()
-        c.preloadedScreen = (obs, try XCTUnwrap(c.capturePipeline.mailbox.peekLatest()))
+        c.preloadedScreen = (obs, try XCTUnwrap(c.capturePipeline.latestFrame))
         var sent = false
         c.quitTargets = { [NamedAppQuit(name: "Ledger", pid: 45, request: { sent = true; return true }, exited: { sent })] }
         let before = ws.sentJSONObjects().count

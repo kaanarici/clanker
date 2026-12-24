@@ -23,7 +23,6 @@ public enum PracticeFixtureTargets {
 public final class RehearsalScriptAdapter: LiveModelAdapter, @unchecked Sendable {
     private let lock = NSLock()
     public private(set) var configuration: ModelConfiguration
-    public private(set) var connectionHealth: ConnectionHealth = .offlineRehearsal
 
     private var onUpdate: (@Sendable (CommandUpdate) -> Void)?
     private var activeTask: Task<Void, Never>?
@@ -88,8 +87,7 @@ public final class RehearsalScriptAdapter: LiveModelAdapter, @unchecked Sendable
                 self.emit(CommandUpdate(
                     connectionNamespace: connectionNamespace, sequenceID: self.takeSeq(), commandID: id,
                     op: op, kind: kind, sourceFrameID: observation.frameID,
-                    inputVideoCaptureNTPMilliseconds: observation.captureNTPMS, steeringRevision: steeringRevision,
-                    displayGeneration: displayGeneration, payload: payload
+                    steeringRevision: steeringRevision, displayGeneration: displayGeneration, payload: payload
                 ))
             }
 
@@ -99,7 +97,7 @@ public final class RehearsalScriptAdapter: LiveModelAdapter, @unchecked Sendable
 
             func circle(_ id: String, rect: CGRect, color: String, label: String) async {
                 let points = PracticeFixtureTargets.circlePoints(around: rect, padding: 0.015, segments: 32)
-                let style = InkStyle(colorHex: color, strokeWidth: 4.2, opacity: 0.94, smoothing: 0.44, speedMultiplier: 1.0)
+                let style = InkStyle(colorHex: color, strokeWidth: 4.2, opacity: 0.94, smoothing: 0.44)
                 let chunk = 5
                 for start in stride(from: 0, to: points.count, by: chunk) {
                     if start > 0 && self.deltaIntervalMS > 0 {

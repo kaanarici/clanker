@@ -33,7 +33,7 @@ final class SpokenAnswerTests: XCTestCase {
                 let settled = await waitUntil { c.pendingReview == nil }
                 XCTAssertTrue(settled)
                 await c.actionTail?.value
-                XCTAssertEqual(c.fixtureDriver.totalActionsDispatched, outcome == .approved ? 1 : 0, words)
+                XCTAssertEqual(c.fixtureDriver.executedToolCallIDs.count, outcome == .approved ? 1 : 0, words)
             }
         }
     }
@@ -57,7 +57,7 @@ final class SpokenAnswerTests: XCTestCase {
                 let settled = await waitUntil { c.pendingReview == nil }
                 XCTAssertTrue(settled, words)
                 await c.actionTail?.value
-                XCTAssertEqual(c.fixtureDriver.totalActionsDispatched, acts ? 1 : 0, words)
+                XCTAssertEqual(c.fixtureDriver.executedToolCallIDs.count, acts ? 1 : 0, words)
             }
         }
     }
@@ -76,7 +76,7 @@ final class SpokenAnswerTests: XCTestCase {
             XCTAssertTrue(settled)
             try await Task.sleep(for: .milliseconds(80))
             XCTAssertTrue(heard.get().contains("Yeah that one works hang on"))
-            XCTAssertEqual(c.fixtureDriver.totalActionsDispatched, 0)
+            XCTAssertEqual(c.fixtureDriver.executedToolCallIDs.count, 0)
         }
     }
 

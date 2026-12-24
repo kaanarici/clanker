@@ -63,8 +63,9 @@ final class ReviewedTargetTests: XCTestCase {
         case .oneLetter: speck.mutate { $0 = (CGSize(width: 7, height: 11), .max) }
         case .none, .lateSheet: break
         }
+        let receipts = c.receipts()
         XCTAssertTrue(c.handleConfirmTabKey(), id)
-        for _ in 0..<600 where c.lastReceipt == nil { try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<600 where receipts.get().isEmpty { try await Task.sleep(for: .milliseconds(5)) }
         let actions = driver.sentRequests.filter { $0["method"] as? String == "act" }
         if [.none, .focus, .otherEdit, .caretBlinks].contains(change) {
             XCTAssertEqual(actions.count, 1, id)
@@ -73,7 +74,7 @@ final class ReviewedTargetTests: XCTestCase {
             XCTAssertEqual(desktop.get().leases[lease], 0, id)
         } else {
             XCTAssertEqual(actions.count, 0, id)
-            XCTAssertEqual(c.lastReceipt?.refusalCode, "target_moved_or_content_changed", id)
+            XCTAssertEqual(receipts.get().last?.refusalCode, "target_moved_or_content_changed", id)
         }
         await c.stopLiveSession()
         await adapter.disconnect()

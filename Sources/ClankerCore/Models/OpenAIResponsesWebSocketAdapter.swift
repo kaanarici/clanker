@@ -5,11 +5,6 @@ import Foundation
 /// `previous_response_id`, streams tool arguments into `CommandUpdate`s, and steers with `response.steer`.
 /// Terra never sees frame ids: every call is stamped with the screenshot it was grounded on.
 public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @unchecked Sendable {
-    public struct SteerFailureInfo: Equatable, Sendable {
-        public let code: String
-        public let message: String
-    }
-
     /// One response's function calls. Their outputs go back together in one `response.create`.
     typealias Batch = ToolCallBatch<[String: Any]>
 
@@ -187,7 +182,6 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     public let allowHelpers: Bool
     /// The model writes `act` scripts and gives positions in pixels.
     private let scripted: Bool
-    public internal(set) var connectionHealth: ConnectionHealth = .normal
 
     let runtimeAPIKey: String?
     private let transport: LiveWebSocketTransport
@@ -231,8 +225,6 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     public internal(set) var previousResponseID: String?
     public internal(set) var activeResponseID: String?
     var supersededResponses: Set<String> = []
-    public internal(set) var lastSteerFailure: SteerFailureInfo?
-    public internal(set) var acceptedSteerIDs: [String] = []
 
     /// Context of the last thing we sent; a newly created response (including a steered successor) adopts it.
     var lastSent = TurnContext()
@@ -437,7 +429,6 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         lock.withLock {
             isConnected = true
             closingOnPurpose = false
-            connectionHealth = .normal
         }
         let reader = Task { [weak self] in
             guard let self else { return }
@@ -448,10 +439,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
                     self.handleServerEventJSON(event)
                 } catch {
                     guard !Task.isCancelled else { return }
-                    self.lock.withLock {
-                        self.isConnected = false
-                        self.connectionHealth = .reconnecting
-                    }
+                    self.lock.withLock { self.isConnected = false }
                     let onPurpose = self.lock.withLock { self.closingOnPurpose }
                     if self.transport.handshakeStatus == 401 { self.onAuthRejected?() }
                     else if !onPurpose { self.onDisconnected?() }

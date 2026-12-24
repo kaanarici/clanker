@@ -40,7 +40,7 @@ public enum CommandUpdateOp: String, Codable, Sendable {
 }
 
 /// Incremental command update with a begin/delta/ready/cancelled streaming lifecycle,
-/// tagged with connection namespace, source observation NTP timestamp, and steering revision.
+/// tagged with connection namespace, source frame, and steering revision.
 public struct CommandUpdate: Equatable, Codable, Sendable {
     public let connectionNamespace: UInt64
     public let sequenceID: UInt64
@@ -48,11 +48,9 @@ public struct CommandUpdate: Equatable, Codable, Sendable {
     public let op: CommandUpdateOp
     public let kind: CommandKind
     public let sourceFrameID: UInt64
-    public let inputVideoCaptureNTPMilliseconds: Int64
     public let steeringRevision: UInt64
     public let displayGeneration: UInt64
     public let payload: CommandPayload
-    public let arrivedMonotonicNS: UInt64
 
     public init(
         connectionNamespace: UInt64 = 1,
@@ -61,11 +59,9 @@ public struct CommandUpdate: Equatable, Codable, Sendable {
         op: CommandUpdateOp,
         kind: CommandKind,
         sourceFrameID: UInt64,
-        inputVideoCaptureNTPMilliseconds: Int64 = LiveClock.ntpMilliseconds(),
         steeringRevision: UInt64 = 0,
         displayGeneration: UInt64 = 0,
-        payload: CommandPayload = CommandPayload(),
-        arrivedMonotonicNS: UInt64 = LiveClock.monotonicNanoseconds()
+        payload: CommandPayload = CommandPayload()
     ) {
         self.connectionNamespace = connectionNamespace
         self.sequenceID = sequenceID
@@ -73,11 +69,9 @@ public struct CommandUpdate: Equatable, Codable, Sendable {
         self.op = op
         self.kind = kind
         self.sourceFrameID = sourceFrameID
-        self.inputVideoCaptureNTPMilliseconds = inputVideoCaptureNTPMilliseconds
         self.steeringRevision = steeringRevision
         self.displayGeneration = displayGeneration
         self.payload = payload
-        self.arrivedMonotonicNS = arrivedMonotonicNS
     }
 }
 
@@ -224,7 +218,6 @@ public struct InkStyle: Equatable, Codable, Sendable {
     public var strokeWidth: CGFloat
     public var opacity: CGFloat
     public var smoothing: CGFloat
-    public var speedMultiplier: CGFloat
     public var dash: InkDash = .solid
 
     public init(
@@ -232,7 +225,6 @@ public struct InkStyle: Equatable, Codable, Sendable {
         strokeWidth: CGFloat = 4.0,
         opacity: CGFloat = 0.94,
         smoothing: CGFloat = 0.42,
-        speedMultiplier: CGFloat = 1.0,
         dash: InkDash = .solid
     ) {
         self.dash = dash
@@ -240,7 +232,6 @@ public struct InkStyle: Equatable, Codable, Sendable {
         self.strokeWidth = strokeWidth
         self.opacity = opacity
         self.smoothing = smoothing
-        self.speedMultiplier = speedMultiplier
     }
 }
 

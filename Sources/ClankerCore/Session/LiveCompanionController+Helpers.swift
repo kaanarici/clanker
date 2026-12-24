@@ -122,10 +122,9 @@ extension LiveCompanionController {
         activeHelpers.removeAll()
     }
 
-    internal func updateHelperState(id: String, phase: HelperPhase, note: String? = nil) {
+    internal func updateHelperState(id: String, phase: HelperPhase) {
         if let idx = activeHelpers.firstIndex(where: { $0.id == id }) {
             activeHelpers[idx].phase = phase
-            if let note { activeHelpers[idx].statusNote = note }
         }
         overlayEngine.setHelperPhase(id: id, phase: phase)
         redrawOverlay()
@@ -140,7 +139,7 @@ extension LiveCompanionController {
     }
 
     internal func helperDidFinish(id: String, name: String, summary: String) {
-        updateHelperState(id: id, phase: .done, note: summary)
+        updateHelperState(id: id, phase: .done)
         helperRunners.removeValue(forKey: id)
         enqueueHelperReport(name: name, summary: summary)
         Task { @MainActor [weak self] in

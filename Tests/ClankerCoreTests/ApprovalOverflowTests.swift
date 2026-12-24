@@ -11,8 +11,7 @@ final class ApprovalOverflowTests: XCTestCase {
         controller.targetWindowTitle = "Finder — Receipts"
         let files = (1...200).map { "receipt-\($0).pdf" }.joined(separator: ", ")
         let review = ActionReviewRequest(commandID: "move", kind: .hotkey, title: "Move to Trash",
-                                         summary: files, targetDescription: "",
-                                         sourceObservation: controller.publishFreshFixtureObservation())
+                                         summary: files, sourceObservation: controller.publishFreshFixtureObservation())
         let card = ActionReviewCardView(review: review, initialDetail: .fullWhenClipped, onApprove: {}, onCancel: {})
         let host = NSHostingView(rootView: card)
         host.frame = NSRect(x: 0, y: 0, width: 380, height: 240)
