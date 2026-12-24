@@ -113,7 +113,7 @@ public enum ComputahNDJSONWire {
         switch proposal.kind {
         case .click:
             kindDict = proposal.payload.option.map { ["action": "choose_option", "target": targetDict, "value": $0] }
-                ?? ["action": "click", "target": targetDict, "button": "left", "click_count": 1]
+                ?? ["action": "click", "target": targetDict, "button": "left", "click_count": 1].merging(proposal.payload.heldKey.map { ["held": $0] } ?? [:]) { $1 }
         case .doubleClick:
             kindDict = ["action": "click", "target": targetDict, "button": "left", "click_count": 2]
         case .rightClick:

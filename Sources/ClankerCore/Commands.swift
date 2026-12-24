@@ -105,6 +105,8 @@ public struct CommandPayload: Equatable, Codable, Sendable {
     public var targetLabel: String?
     /// For a click on a dropdown: the option to pick instead of opening it.
     public var option: String?
+    /// For a click: "cmd" adds to a selection, "shift" extends it.
+    public var heldKey: String?
     /// Typing at a point: the field has one line and already holds something, which the new text takes the place of.
     public var replacesField = false
     /// Line breaks go in as Shift-Return: in a chat box plain Return would send what is there so far.

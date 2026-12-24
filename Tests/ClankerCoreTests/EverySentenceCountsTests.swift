@@ -164,4 +164,25 @@ final class EverySentenceCountsTests: XCTestCase {
         XCTAssertTrue(told)
         XCTAssertEqual(c.voiceState, .unavailable)
     }
+
+    func testAMicrophoneThatStopsDeliveringIsOpenedAgainAndThenReported() async throws {
+        let c = LiveCompanionController(deltaIntervalMS: 0, transcriber: OfflineStubTranscriber())
+        defer { c.stopSession() }
+        let mic = Headset()
+        c.audioPipeline.makeSource = { mic }
+        c.audioPipeline.mayListen = { true }
+        c.audioPipeline.silentDeathSec = 0.1
+        try c.audioPipeline.startMicrophone(playCue: false)
+        c.voiceState = .listening
+        // A quiet room is not a dead microphone.
+        for _ in 0..<15 {
+            mic.onSamples?([Float](repeating: 0, count: 480))
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(mic.starts.get(), 1)
+        let again = await waitUntil { mic.starts.get() == 3 }
+        XCTAssertTrue(again, "nothing arrives, so it is opened again")
+        let told = await waitUntil { c.issue?.title == "Microphone disconnected" }
+        XCTAssertTrue(told)
+    }
 }

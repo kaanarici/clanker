@@ -521,7 +521,7 @@ extension LiveCompanionController {
         let p = proposal.payload
         let points = pointsCG.map { "\(Int(($0.x / 12).rounded())),\(Int(($0.y / 12).rounded()))" }.joined(separator: ";")
         return [proposal.kind.rawValue, points, p.text ?? "", normalizedChord(p.hotkeyChord) ?? "", p.scrollDirection ?? "",
-                p.scrollAmount.map { "\($0)" } ?? ""].joined(separator: "|")
+                p.scrollAmount.map { "\($0)" } ?? "", p.heldKey ?? ""].joined(separator: "|")
     }
 
     /// The tool output for a step: whether it worked, whether the screen changed, and whether it is looping.

@@ -60,6 +60,7 @@ FAULTS = [
     ("copy and paste refused", CORE + "ComputahBridge.swift", " || code == \"blocked_key_chord\" && reason.contains(\"clipboard\")", "", "LiveBehaviorTests/testCopying"),
     ("a line break sends half a message", CORE + "LiveCompanionController+Actions.swift", "payload.softLineBreaks = sends && hasLineBreaks", "payload.softLineBreaks = false", "LiveBehaviorTests/testLineBreaks"),
     ("a nod becomes an instruction", CORE + "LiveCompanionController+LiveSteering.swift", "case .none where speechHoldUntilNS == nil && SpokenCue.isNod(words):", "case .none where false:", "LiveSteeringTests"),
+    ("a dead microphone goes unnoticed", CORE + "AudioVoicePipeline.swift", "        watch(mic, deaths: 0)\n        if playCue", "        if playCue", "EverySentenceCountsTests/testAMicrophone"),
     ("Return sends unasked", CORE + "LiveCompanionController+Actions.swift", "LiveSessionCoordinator.returnSends(from: field.name), ", "false, ", "LiveBehaviorTests/testReturnThatWouldSend"),
     ("a failed ending looks like success", CORE + "LiveCompanionController+Turns.swift", "        if let lastProblem { showBriefly(", "        if false, let lastProblem { showBriefly(", "LiveBehaviorTests/testATaskThatEnds"),
     ("dead spot under a see-through window", CORE + "LiveCompanionController+Observation.swift", "[document.pid, UInt32(ProcessInfo.processInfo.processIdentifier)].contains(systemFocusedPID?())", "document.pid == systemFocusedPID?()", "FloatingInputTests"),

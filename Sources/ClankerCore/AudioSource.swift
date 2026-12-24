@@ -28,8 +28,10 @@ public final class Microphone: AudioSource, @unchecked Sendable {
         stop()
         let audioEngine = AVAudioEngine()
         let input = audioEngine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0,
+        // The device's own format. The node's output format can carry the speaker's rate, and a tap at a rate the
+        // microphone doesn't have ends the app.
+        let format = input.inputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0,
               let converter = AVAudioConverter(from: format, to: AudioVoicePipeline.speechFormat) else { throw NoInput() }
         input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(format.sampleRate * 0.02), format: format) { [weak self] buffer, _ in
             let samples = AudioVoicePipeline.convert(buffer, with: converter)

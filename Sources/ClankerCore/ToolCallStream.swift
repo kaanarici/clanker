@@ -269,6 +269,7 @@ struct ToolCallStream {
             kind = str("button") == "right" ? .rightClick : ((num("count") ?? 1) >= 2 ? .doubleClick : .click)
             p.activateTarget = args["focus"] as? Bool ?? false
             p.option = str("option")
+            p.heldKey = str("held")
         case .drag:
             let unit = self.unit(call.ctx)
             points += ((args["via"] as? [[Double]]) ?? []).map { CGPoint(x: $0[0] / unit.width, y: $0[1] / unit.height) }

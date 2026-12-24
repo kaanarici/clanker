@@ -7,6 +7,7 @@ enum ActScript {
     click X Y
     double X Y
     right X Y
+    cmd+click X Y  (adds to a selection; shift+click extends it)
     fill X Y TEXT  (click that field, then type; in a one-line field it replaces what is there)
     type TEXT  (into the field that has focus)
     choose X Y OPTION  (a dropdown list: picks the option by its words, without opening it)
@@ -36,6 +37,7 @@ enum ActScript {
         }
         switch verb {
         case "click": return at().map { (.click, $0) }
+        case "cmd+click", "shift+click": return at(["held": String(verb.dropLast(6))]).map { (.click, $0) }
         case "double": return at(["count": 2]).map { (.click, $0) }
         case "right": return at(["button": "right"]).map { (.click, $0) }
         case "fill": return at(["text": text(after: 2)]).map { (.type, $0) }

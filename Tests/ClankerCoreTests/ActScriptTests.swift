@@ -12,6 +12,8 @@ final class ActScriptTests: XCTestCase {
             ("click 415 148", "click x=415.0 y=148.0"),
             ("  double 3 4 ", "click count=2 x=3.0 y=4.0"),
             ("right 3 4", "click button=right x=3.0 y=4.0"),
+            ("cmd+click 3 4", "click held=cmd x=3.0 y=4.0"),
+            ("shift+click 3 4", "click held=shift x=3.0 y=4.0"),
             ("fill 10 20 Ada  Moss", "type text=Ada  Moss x=10.0 y=20.0"),
             ("fill 10 20 14 May", "type text=14 May x=10.0 y=20.0"),
             ("type 42", "type text=42"),

@@ -22,6 +22,9 @@ public final class AudioVoicePipeline: @unchecked Sendable {
     var mayListen: () -> Bool = { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
     /// How long a new device gets to settle, try by try.
     var restartDelays = [0.1, 0.4, 1, 2]
+    /// A microphone that delivers nothing for this long has died without a word. A quiet room still delivers.
+    var silentDeathSec = 2.0
+    private var lastDeliveryNS: UInt64 = 0
     /// The microphone went away and none took its place.
     public var onLost: (@Sendable () -> Void)?
     private var sequence: UInt64 = 0
@@ -40,6 +43,7 @@ public final class AudioVoicePipeline: @unchecked Sendable {
         lock.withLock { state = .starting }
         let mic = makeSource()
         mic.onSamples = { [weak self] samples in
+            self?.lock.withLock { self?.lastDeliveryNS = LiveClock.monotonicNanoseconds() }
             // macOS delivers 100 ms or longer buffers; 20 ms slices keep the end-of-speech timer fine-grained.
             for start in stride(from: 0, to: samples.count, by: 480) {
                 self?.ingestFloatSamples(Array(samples[start..<min(samples.count, start + 480)]), sampleRate: Self.speechFormat.sampleRate)
@@ -54,7 +58,22 @@ public final class AudioVoicePipeline: @unchecked Sendable {
             source = mic
             state = .listening
         }
+        watch(mic, deaths: 0)
         if playCue { cueSynth.playCue(isStart: true) }
+    }
+
+    /// Opens the microphone again when it stops delivering, and gives up after three such deaths in a row.
+    private func watch(_ mic: AudioSource, deaths: Int) {
+        nonisolated(unsafe) let mic = mic
+        let since = LiveClock.monotonicNanoseconds()
+        Self.restarts.asyncAfter(deadline: .now() + silentDeathSec) { [weak self] in
+            guard let self, self.lock.withLock({ self.source === mic }) else { return }
+            guard self.lock.withLock({ self.lastDeliveryNS }) < since else { return self.watch(mic, deaths: 0) }
+            LiveCompanionController.log("voice: microphone went silent")
+            guard deaths < 2 else { self.onLost?(); return }
+            try? mic.start()
+            self.watch(mic, deaths: deaths + 1)
+        }
     }
 
     private static let restarts = DispatchQueue(label: "clanker.microphone")
