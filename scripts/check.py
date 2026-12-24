@@ -113,6 +113,7 @@ def app(args):
     return together(
         lambda: tests([], args.repeat, trace) and run("review-trace", [sys.executable, "scripts/review_benchmark.py", "--check", str(trace)]),
         lambda: run("qualification", ["swift", "run", "--skip-build", "clanker-probe", "--qualify", str(LOGS / "qualification")]),
+        lambda: run("faults-match", [sys.executable, "scripts/faults.py", "--stale"]),
         lambda: run("doctest", [sys.executable, "-m", "doctest", "scripts/replay_timings.py"]))
 
 

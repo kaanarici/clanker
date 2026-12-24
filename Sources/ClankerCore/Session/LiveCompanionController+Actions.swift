@@ -244,7 +244,8 @@ extension LiveCompanionController {
                 throw ComputahClientError.driverError(ComputahProtocolError(
                     code: "stale_input_context", message: "The screen changed after this action was issued; use the new screenshot."))
             }
-            if usesPointer, let spot = proposal.payload.points.first, await movedAway(from: spot, in: source) {
+            let aim = aims.removeValue(forKey: proposal.toolCallID)
+            if usesPointer, let spot = proposal.payload.points.first, await movedAway(from: spot, in: source, aim: aim, at: pointsCG.first) {
                 throw ComputahClientError.driverError(ComputahProtocolError(
                     code: "screen_moved_on", message: "An earlier action in this reply changed what is at this point, so nothing was sent. Aim again from the new screenshot."))
             }
@@ -397,6 +398,7 @@ extension LiveCompanionController {
                             + "so \(proposal.kind == .text ? "nothing was typed" : "it was not pressed"). If the user asked to send, call the key tool with return and review naming the message and who gets it."))
                     }
                 }
+                if firstInput?.frameID != source.frameID { firstInput = (source.frameID, LiveClock.monotonicNanoseconds()) }
                 func run(on obs: Observation, _ payload: CommandPayload, background: Bool) async -> ComputahActionReceipt {
                     await client.execute(proposal: proposal.regrounded(on: obs, payload: payload, targetPointCG: point, stayInBackground: background),
                                          liveObservation: obs, coordinator: coordinator)
@@ -516,13 +518,30 @@ extension LiveCompanionController {
 
     /// Several actions can be aimed from one screenshot. Once the first has run, the next goes ahead only if its
     /// target still looks the way it did: a menu that opened or a list that moved would take the click instead.
-    private func movedAway(from spot: CGPoint, in source: Observation) async -> Bool {
+    /// A highlight or a focus ring beside it changes the picture and moves nothing, so the app has the last word: the
+    /// same control in the same place is still the target.
+    private func movedAway(from spot: CGPoint, in source: Observation, aim: Task<(control: ControlUnderPoint, readNS: UInt64)?, Never>?, at point: CGPoint?) async -> Bool {
         guard let last = lastInput, last.frameID == source.frameID,
               let seen = reviewScenes.last(where: { $0.frameID == source.frameID })?.grid else { return false }
         let ready = last.doneNS + Self.settleBeforeAimNS, now = LiveClock.monotonicNanoseconds()
         if ready > now { try? await Task.sleep(nanoseconds: ready - now) }
         guard let shot = try? await captureScreen(source.transform.displayID, minFrameNS: last.doneNS), let grid = LumaGrid(jpeg: shot.jpegData) else { return true }
-        return !seen.matches(grid, around: spot)
+        guard !seen.matches(grid, around: spot) else { return false }
+        guard let before = await aim?.value, let first = firstInput, first.frameID == source.frameID, before.readNS < first.startNS,
+              let point, let pid = systemWindowAt?(point)?.pid, let controlAt,
+              let now = await Task.detached(operation: { ControlUnderPoint.settled(point) { controlAt(pid, $0) } }).value else { return true }
+        return !now.isSame(as: before.control)
+    }
+
+    /// Reads what a line of a script aims at while the screen still is as the model saw it.
+    private func noteAim(_ proposal: ValidatedActionProposal) {
+        guard isLive, proposal.usesPointer, firstInput?.frameID != proposal.sourceObservation.frameID, let controlAt,
+              let point = proposal.targetPointCG, let pid = systemWindowAt?(point)?.pid else { return }
+        if aims.count > 60 { aims.removeAll() }
+        aims[proposal.toolCallID] = Task.detached {
+            guard let control = controlAt(pid, point), control.isControl else { return nil }
+            return (control, LiveClock.monotonicNanoseconds())
+        }
     }
 
     /// What an action does, coarse enough that the same click a few points off counts as the same step.
@@ -747,6 +766,7 @@ extension LiveCompanionController {
 
     func execute(_ proposal: ValidatedActionProposal) {
         guard !stoppedByUser else { return }
+        noteAim(proposal)
         lastVoiceSubmit?.hasVisibleAction = true
         inOrder(proposal.toolCallID) { [weak self] in
             guard let self else { return }

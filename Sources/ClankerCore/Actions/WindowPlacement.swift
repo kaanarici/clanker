@@ -23,39 +23,48 @@ enum WindowPlacement: String, CaseIterable {
     @MainActor func apply(to window: ComputahWindowInfo) async -> Bool {
         let app = AXUIElementCreateApplication(pid_t(window.pid))
         AXUIElementSetMessagingTimeout(app, 1)
-        func value(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
-            var v: CFTypeRef?
-            return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
-        }
-        func frame(_ e: AXUIElement) -> CGRect {
-            var r = CGRect.zero
-            if let v = value(e, "AXFrame"), CFGetTypeID(v) == AXValueGetTypeID() { AXValueGetValue(v as! AXValue, .cgRect, &r) }
-            return r
-        }
-        let all = value(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
-        let box = window.bounds.cgRect
-        guard let target = all.first(where: { abs(frame($0).midX - box.midX) < 40 && frame($0).intersects(box) && (value($0, kAXTitleAttribute) as? String ?? "") == window.title })
-            ?? all.first(where: { frame($0) == box }) else { return false }
-        let isFull = value(target, "AXFullScreen") as? Bool == true
+        let box = window.bounds.cgRect, all = app.elements(kAXWindowsAttribute)
+        guard let target = all.first(where: { w in w.frame.map { abs($0.midX - box.midX) < 40 && $0.intersects(box) } == true && w.text(kAXTitleAttribute) == window.title })
+            ?? all.first(where: { $0.frame == box }) else { return false }
+        let isFull = target.isTrue("AXFullScreen")
         func set(_ name: String, _ v: CFTypeRef) -> Bool { AXUIElementSetAttributeValue(target, name as CFString, v) == .success }
-        if self == .fullscreen { return set("AXFullScreen", (isFull ? kCFBooleanFalse : kCFBooleanTrue)!) }
+        /// True once `done` is, looked at for as long as macOS takes over its window animations.
+        func settles(_ done: () -> Bool) async -> Bool {
+            for _ in 0..<40 {
+                if done() { return true }
+                try? await Task.sleep(for: .milliseconds(75))
+            }
+            return done()
+        }
+        if self == .fullscreen {
+            let sent = set("AXFullScreen", (isFull ? kCFBooleanFalse : kCFBooleanTrue)!)
+            return sent ? await settles { target.isTrue("AXFullScreen") != isFull } : false
+        }
         if isFull {
             guard set("AXFullScreen", kCFBooleanFalse) else { return false }
-            try? await Task.sleep(for: .milliseconds(1_200))
+            // The attribute changes when the animation starts; until it ends the window ignores being moved.
+            var last: CGRect?
+            _ = await settles { defer { last = target.frame }; return !target.isTrue("AXFullScreen") && target.frame == last && last != box }
+            try? await Task.sleep(for: .milliseconds(300))
         }
-        if self == .minimize { return set(kAXMinimizedAttribute, kCFBooleanTrue) }
+        if self == .minimize {
+            return await settles { set(kAXMinimizedAttribute, kCFBooleanTrue) && target.isTrue(kAXMinimizedAttribute) }
+        }
         guard let primary = NSScreen.screens.first?.frame.height,
               let screen = NSScreen.screens.first(where: { CGRect(x: $0.frame.minX, y: primary - $0.frame.maxY, width: $0.frame.width, height: $0.frame.height).contains(CGPoint(x: box.midX, y: box.midY)) }) ?? NSScreen.main
         else { return false }
         let area = CGRect(x: screen.visibleFrame.minX, y: primary - screen.visibleFrame.maxY, width: screen.visibleFrame.width, height: screen.visibleFrame.height)
-        guard let wanted = self.frame(in: area, size: frame(target).size) else { return false }
+        guard let wanted = frame(in: area, size: target.frame?.size ?? box.size) else { return false }
         var origin = wanted.origin, size = wanted.size
         guard let place = AXValueCreate(.cgPoint, &origin), let extent = AXValueCreate(.cgSize, &size) else { return false }
         // Size first so it fits where it goes, and again because an app may have cut it to the old screen edge.
-        _ = set(kAXSizeAttribute, extent)
-        let moved = set(kAXPositionAttribute, place)
-        _ = set(kAXSizeAttribute, extent)
-        return moved
+        return await settles {
+            _ = set(kAXSizeAttribute, extent)
+            let moved = set(kAXPositionAttribute, place)
+            _ = set(kAXSizeAttribute, extent)
+            guard moved, let now = target.frame else { return false }
+            return abs(now.minX - origin.x) < 2 && abs(now.minY - origin.y) < 2
+        }
     }
 }
 

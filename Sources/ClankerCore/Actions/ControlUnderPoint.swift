@@ -23,7 +23,8 @@ public struct ControlUnderPoint: Equatable, Sendable {
                                                 "AXRadioButton", "AXTextField", "AXTextArea", "AXComboBox", "AXSlider", "AXDisclosureTriangle",
                                                 "AXRow", "AXCell", "AXTab", "AXIncrementor", "AXColorWell", "AXImage", "AXCanvas"]
 
-    private static let oneLine: Set<String> = ["AXTextField", "AXComboBox", "AXSearchField"]
+    /// A number box in a web page is an incrementor.
+    private static let oneLine: Set<String> = ["AXTextField", "AXComboBox", "AXSearchField", "AXIncrementor"]
 
     /// A name, a search, an address: typing into it means this instead of what is there. A page of text is added to.
     var isFilledOneLineField: Bool { Self.oneLine.contains(role) && !value.isEmpty }
@@ -34,60 +35,51 @@ public struct ControlUnderPoint: Equatable, Sendable {
         AXUIElementSetMessagingTimeout(app, 0.15)
         var hit: AXUIElement?
         guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, let deepest = hit else { return nil }
-        func text(_ e: AXUIElement, _ names: String...) -> String {
-            for n in names {
-                var v: CFTypeRef?
-                if AXUIElementCopyAttributeValue(e, n as CFString, &v) == .success, let s = v as? String, !s.isEmpty { return s }
-            }
-            return ""
+        /// What it holds, unless it is the day in a date: typing there replaces it anyway, and select-all would leave it.
+        func held(_ e: AXUIElement) -> String {
+            guard !["AXDateField", "AXTimeField"].contains(e.parent?.role), let v = e.value(kAXValueAttribute) else { return "" }
+            return v as? String ?? (v as? NSNumber)?.stringValue ?? ""
         }
-        func frame(_ e: AXUIElement) -> CGRect {
-            var v: CFTypeRef?, r = CGRect.zero
-            if AXUIElementCopyAttributeValue(e, "AXFrame" as CFString, &v) == .success, let v, CFGetTypeID(v) == AXValueGetTypeID() {
-                AXValueGetValue(v as! AXValue, .cgRect, &r)
-            }
-            return r
-        }
-        var id: CFTypeRef?
-        let late = AXUIElementCopyAttributeValue(deepest, "ChromeAXNodeId" as CFString, &id) == .success
+        let late = deepest.value("ChromeAXNodeId") != nil
         // The words of a button are often a label inside it.
         var element = deepest
-        let words = text(deepest, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute)
+        let words = deepest.text(kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute)
         for _ in 0..<4 {
-            let role = text(element, kAXRoleAttribute)
+            let role = element.role
             if ["AXWindow", "AXApplication", "AXWebArea", "AXSheet"].contains(role) { break }
             var actions: CFArray?
             AXUIElementCopyActionNames(element, &actions)
             if controls.contains(role) || (actions as? [String])?.contains(kAXPressAction) == true {
-                let name = text(element, kAXTitleAttribute, kAXDescriptionAttribute)
-                return ControlUnderPoint(role: role, name: name.isEmpty ? words : name, frame: frame(element), isControl: true,
-                                         value: oneLine.contains(role) || role == "AXPopUpButton" ? text(element, kAXValueAttribute) : "", answersLate: late)
+                let name = element.text(kAXTitleAttribute, kAXDescriptionAttribute)
+                return ControlUnderPoint(role: role, name: name.isEmpty ? words : name, frame: element.frame ?? .zero, isControl: true,
+                                         value: oneLine.contains(role) || role == "AXPopUpButton" ? held(element) : "", answersLate: late)
             }
-            var parent: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &parent) == .success,
-                  let parent, CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
-            element = parent as! AXUIElement
+            guard let parent = element.parent else { break }
+            element = parent
         }
-        return ControlUnderPoint(role: text(deepest, kAXRoleAttribute), name: words, frame: frame(deepest), isControl: false, answersLate: late)
+        return ControlUnderPoint(role: deepest.role, name: words, frame: deepest.frame ?? .zero, isControl: false, answersLate: late)
     }
 
     /// The field an app's keys go to, named by its title, description and hint. Nil for anything that isn't text.
     public static func focused(pid: UInt32) -> ControlUnderPoint? {
         let app = AXUIElementCreateApplication(pid_t(pid))
         AXUIElementSetMessagingTimeout(app, 0.15)
-        func value(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
-            var v: CFTypeRef?
-            return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
-        }
-        guard let v = value(app, kAXFocusedUIElementAttribute), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
-        let field = v as! AXUIElement, role = value(field, kAXRoleAttribute) as? String ?? ""
+        guard let field = app.element(kAXFocusedUIElementAttribute) else { return nil }
+        let role = field.role
         guard ["AXTextArea", "AXTextField", "AXComboBox"].contains(role) else { return nil }
         var names: [String] = []
         for n in [kAXTitleAttribute, kAXDescriptionAttribute, "AXPlaceholderValue", kAXHelpAttribute] {
-            if let s = value(field, n) as? String, !s.isEmpty, !names.contains(s) { names.append(s) }
+            let s = field.text(n)
+            if !s.isEmpty, !names.contains(s) { names.append(s) }
         }
         let name = names.joined(separator: " ")
-        return ControlUnderPoint(role: role, name: name, frame: .zero, isControl: true, value: value(field, kAXValueAttribute) as? String ?? "")
+        return ControlUnderPoint(role: role, name: name, frame: .zero, isControl: true, value: field.text(kAXValueAttribute))
+    }
+
+    /// The same control in the same place, whatever colour it has now or what it holds.
+    func isSame(as other: ControlUnderPoint) -> Bool {
+        isControl && role == other.role && name == other.name
+            && abs(frame.midX - other.frame.midX) < 3 && abs(frame.midY - other.frame.midY) < 3
     }
 
     /// For the model: which control its click landed on. Nil when that says nothing the picture doesn't.

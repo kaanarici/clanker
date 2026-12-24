@@ -210,7 +210,7 @@ final class ProductionTests: XCTestCase {
     func testLogLinesNeverCarryTextOrMessages() throws {
         let dir = URL(fileURLWithPath: #filePath.replacingOccurrences(of: "Tests/ClankerCoreTests/ProductionTests.swift",
                                                                    with: "Sources/ClankerCore"))
-        let sources = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        let sources = try (FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? [])
             .filter { $0.pathExtension == "swift" }
             .map { try String(contentsOf: $0, encoding: .utf8) }
             .joined(separator: "\n")

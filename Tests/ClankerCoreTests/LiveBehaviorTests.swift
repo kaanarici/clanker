@@ -1523,6 +1523,39 @@ final class LiveBehaviorTests: XCTestCase {
         }
     }
 
+    /// "4" typed into a number box that says 1 must not make it 14.
+    @MainActor
+    func testFillingAFieldThatHoldsSomethingReplacesIt() async throws {
+        for (role, value, replaces) in [("AXTextField", "old", true), ("AXIncrementor", "1", true), ("AXTextField", "", false), ("AXTextArea", "a page of text", false)] {
+            let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
+            ctrl.controlAt = { _, _ in ControlUnderPoint(role: role, name: "People", frame: CGRect(x: 300, y: 200, width: 200, height: 40), isControl: true, value: value) }
+            adapter.playReply("r", [("s1", "act", ["script": "fill 360 225 4"])])
+            let answered = await waitUntil(4) { self.outputItem(ws, "s1") != nil }
+            XCTAssertTrue(answered)
+            XCTAssertEqual(acts(d).map(\.action), replaces ? ["click", "press_key", "type_text"] : ["click", "type_text"], "\(role) \(value)")
+            await ctrl.stopLiveSession()
+        }
+    }
+
+    /// Selecting a row lights up the one beside it. The picture changed; the target didn't go anywhere.
+    @MainActor
+    func testAHighlightBesideTheTargetDoesNotStopTheScript() async throws {
+        let first = CGRect(x: 200, y: 200, width: 90, height: 40), second = CGRect(x: 500, y: 200, width: 90, height: 40)
+        for same in [true, false] {
+            let screen = TestBox(Self.screen([first, second])), name = TestBox("two.pdf")
+            let (ctrl, adapter, ws, d) = try await scripted(screen: screen) { _, n in
+                if n == 1 { screen.set(Self.screen([first, second.insetBy(dx: 32, dy: 12)])); if !same { name.set("three.pdf") } }
+                return nil
+            }
+            ctrl.controlAt = { _, _ in ControlUnderPoint(role: "AXRow", name: name.get(), frame: second, isControl: true) }
+            adapter.playReply("r", [("s1", "act", ["script": "click 245 220\ncmd+click 545 220"])])
+            let answered = await waitUntil(4) { self.outputItem(ws, "s1") != nil }
+            XCTAssertTrue(answered)
+            XCTAssertEqual(acts(d).count, same ? 2 : 1, same ? "the same row is still there" : "another row has taken its place")
+            await ctrl.stopLiveSession()
+        }
+    }
+
     /// Return on a form whose field stayed empty would send it like that.
     @MainActor
     func testNothingFollowsTextThatIsNotInTheField() async throws {

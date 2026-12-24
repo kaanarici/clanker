@@ -33,13 +33,13 @@ PARTS = [
     (r"\.md$|^docs/|^LICENSE|^Tests/|^bench/|^scripts/(?!bundle)|^\.gitignore|^Sources/ClankerProbe/|/tests/", ""),
     (r"^minimums/|^\.github/", "box approvals driver"),
     (r"^driver/", "driver approvals"),
-    (r"Updater|UpdateFlow", "updates"),
-    (r"Voice|Audio|MediaPipelines|Transcription|WakeWord|ReplySpeech|Spoken(?!Answer)", "voice"),
-    (r"ClankerApp/|ClankerUI/(Composer|Expanded|GlobalShortcut|Onboarding|Permission|CursorHome|OrbFlight|Dock)", "box"),
-    (r"\+(Actions|Confirm|Observation|Navigation)|SpokenAnswer|ConfirmPill|SessionCoordinator|ControlUnderPoint|PhysicalInput|StepCheck|ActScript", "approvals"),
-    (r"Computah(Bridge|NDJSON|Protocol|Desktop)", "driver approvals box"),
-    (r"Adapter|HTTP|OpenAI|ToolCallStream|\+(Turns|Recovery|Preload|LiveSteering|Wiring)|LiveCompanionController\.swift|Models\.swift", "approvals box"),
-    (r"^Sources/ClankerUI/|^Resources/", "looks"),
+    (r"/Updater\.|/UpdateFlow\.", "updates"),
+    (r"ClankerCore/(Actions|Screen)/|/SpokenAnswer\.|/ConfirmPill\.|/PhysicalInputMonitor\.|/SessionCoordinator\.|\+(Actions|Confirm|Observation|Outcome)\.", "approvals"),
+    (r"ClankerCore/Voice/", "voice"),
+    (r"ClankerCore/Driver/", "driver approvals box"),
+    (r"ClankerCore/(Models|Session|Storage)/", "approvals box"),
+    (r"^Sources/ClankerApp/|ClankerUI/(Composer|Orb|Setup)/", "box"),
+    (r"^Sources/Clanker(Core/Drawing|UI)/|^Resources/", "looks"),
 ]
 EVERYTHING = {"box", "approvals", "driver", "voice", "updates", "looks"}
 

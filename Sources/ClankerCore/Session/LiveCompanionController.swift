@@ -589,6 +589,10 @@ public final class LiveCompanionController: ObservableObject {
     var lastScreenGrid: LumaGrid?
     /// The latest input sent, and the screenshot it was aimed from.
     var lastInput: (frameID: UInt64, doneNS: UInt64)?
+    /// When the first input planned on a screenshot went out, and what each later line of the same script aims at,
+    /// read before then: the control as it was in the picture.
+    var firstInput: (frameID: UInt64, startNS: UInt64)?
+    var aims: [String: Task<(control: ControlUnderPoint, readNS: UInt64)?, Never>] = [:]
     // Speech preloading can reuse the preceding frame after comparing the latest one.
     var reviewScenes: [ReviewScene] = []
     var reviewedControl: ReviewedControl?

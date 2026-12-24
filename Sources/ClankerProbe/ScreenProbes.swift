@@ -75,8 +75,8 @@ import Foundation
         ctrl.systemWindowAt = { p in
             guard let window = LiveCompanionController.windowServerTopmost(at: p, ownVisible: []) else { return nil }
             let owner = NSRunningApplication(processIdentifier: pid_t(window.pid))?.localizedName?.lowercased() ?? ""
-            // No process has the number 0, so the driver refuses whatever is aimed there.
-            return only.contains(where: owner.contains) ? window : ComputahWindowInfo(windowID: window.windowID, pid: 0, title: window.title, bounds: window.bounds)
+            // Save and Open panels belong to a nameless service. No process has the number 0, so the driver refuses whatever is aimed there.
+            return owner.isEmpty || only.contains(where: owner.contains) ? window : ComputahWindowInfo(windowID: window.windowID, pid: 0, title: window.title, bounds: window.bounds, layer: window.layer)
         }
     }
     ctrl.preferencesFile = nil
