@@ -94,6 +94,20 @@ public struct ComposerDockView: View {
         return showsOrb ? move : move.delay(still ? 0.18 : 0.1)
     }
 
+    /// The bar and the pill trading places: the new one comes into focus a beat late, so a melting orb is gone
+    /// before anything takes its spot. With Reduce Motion one fades out, then the other in.
+    private var swap: AnyTransition {
+        if still {
+            return .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.18).delay(0.16)),
+                               removal: .opacity.animation(.easeOut(duration: 0.1)))
+        }
+        return .asymmetric(
+            insertion: .modifier(active: Emerge(scale: 0.85, blur: 6, offsetY: -14, anchor: .top), identity: Emerge.identity)
+                .animation(.spring(response: 0.42, dampingFraction: 0.8).delay(0.1)),
+            removal: .modifier(active: Emerge(scale: 0.9, blur: 6, offsetY: -10, anchor: .top), identity: Emerge.identity)
+                .animation(.easeIn(duration: 0.12)))
+    }
+
     public var body: some View {
         VStack(spacing: 12) {
             // No glass container: the shell morphs on its own, and the orb must stay a separate
@@ -107,13 +121,7 @@ public struct ComposerDockView: View {
                             .padding(.top, editing ? VoiceOrb.editorDrop : 0)
                             .modifier(Emerge(scale: 0.7 + 0.3 * a, blur: 6 * (1 - a),
                                              offsetY: -14 * (1 - a), anchor: .top, opacity: Double(a)))
-                            .transition(.asymmetric(
-                                // A beat late, so a melting orb is gone before the bar takes its spot.
-                                insertion: .modifier(active: Emerge(scale: 0.85, blur: 6, offsetY: -14, anchor: .top), identity: Emerge.identity)
-                                    .animation(.spring(response: 0.42, dampingFraction: 0.8).delay(0.1)),
-                                removal: .modifier(active: Emerge(scale: 0.9, blur: 6, offsetY: -10, anchor: .top), identity: Emerge.identity)
-                                    .animation(.easeIn(duration: 0.12))
-                            ))
+                            .transition(swap)
                         if controller.isSessionRunning && flight.progress > 0.9 { statusPill }
                     } else {
                         dockedPill
@@ -122,13 +130,7 @@ public struct ComposerDockView: View {
                             // Typed, like the bar, it waits for the orb from the Dock to go.
                             .modifier(Emerge(scale: 0.7 + 0.3 * barArrival, blur: 6 * (1 - barArrival),
                                              offsetY: -14 * (1 - barArrival), anchor: .top, opacity: Double(barArrival)))
-                            // The pill slides out from under the orb a beat later, coming into focus.
-                            .transition(.asymmetric(
-                                insertion: .modifier(active: Emerge(scale: 0.85, blur: 6, offsetY: -14, anchor: .top), identity: Emerge.identity)
-                                    .animation(.spring(response: 0.42, dampingFraction: 0.8).delay(0.1)),
-                                removal: .modifier(active: Emerge(scale: 0.9, blur: 6, offsetY: -10, anchor: .top), identity: Emerge.identity)
-                                    .animation(.easeIn(duration: 0.12))
-                            ))
+                            .transition(swap)
                     }
                 }
                 .padding(.top, VoiceOrb.contentTop(orb: showsOrb, expanded: mode == .expanded))
@@ -346,7 +348,6 @@ public struct ComposerDockView: View {
         }
     }
 
-    /// The focus ring: shown only while the field really has the keyboard.
     private var menuAnchor: some View {
         ComposerMenuAnchor {
             Button("Settings…") { showSettingsPopover = true }
@@ -366,13 +367,13 @@ public struct ComposerDockView: View {
         }
     }
 
+    /// The focus ring: shown only while the field really has the keyboard.
     private var showsHalo: Bool { isOpen && !editorMounted && fieldFocused }
 
     /// The field, as its own capsule of glass. One measure, empty or full: a longer request wraps onto
     /// whole new lines (the glass steps with the text, like a native field, so no line is ever half shown)
     /// and the caret and both edges stay put.
     private var composerWidth: CGFloat { VoiceOrb.barWidth }
-
 
     /// Three lines is a lot for the bar: offer the expanded editor, in the right-hand column above the mic.
     /// Only once the editor has fully folded away, so the expand and collapse controls are never both shown.
