@@ -159,10 +159,11 @@ extension LiveCompanionController {
             }
             // The app can't be asked what is under a point over there; the window's own snapshot names it.
             if proposal.approvedByReview == nil, let el = obs.computahElements.first(where: { $0.elementToken == p.elementToken && p.elementToken != nil }),
-               [.click, .doubleClick, .rightClick].contains(proposal.kind),
-               let name = ControlUnderPoint(role: el.role.hasPrefix("AX") ? el.role : "AX\(el.role)", name: el.label, frame: .zero, isControl: true)
-                .needsYes(picking: payload.option) {
-                throw Self.needsReview(name)
+               [.click, .doubleClick, .rightClick].contains(proposal.kind) {
+                var control = ControlUnderPoint(role: el.role.hasPrefix("AX") ? el.role : "AX\(el.role)", name: el.label, frame: .zero, isControl: true)
+                // What is beside it isn't known here, so any Replace may be the one that wipes out a file.
+                control.overwrites = control.role == "AXButton" && ControlUnderPoint.saysReplace(el.label)
+                if let name = control.needsYes(picking: payload.option) { throw Self.needsReview(name) }
             }
             return p
         case .failure(let err): throw ComputahClientError.driverError(err)
@@ -463,9 +464,11 @@ extension LiveCompanionController {
     /// is not approved, `body` is refused instead: Terra issued it before it could see the outcome.
     func inOrder(_ callID: String, _ body: @escaping @MainActor () async -> Void) {
         let previous = actionTail
+        actionsAhead += 1
         let denialsAtIssue = confirmDenials
         let correctionsAtIssue = speechCorrections
         actionTail = trackTask { [weak self] in
+            defer { self?.actionsAhead -= 1 }
             await previous?.value
             await self?.waitWhileHeldForSpeech()
             guard let self, !self.stoppedByUser, !Task.isCancelled else { return }

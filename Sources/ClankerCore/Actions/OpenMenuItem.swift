@@ -9,6 +9,8 @@ public struct OpenMenuItem: Sendable {
     /// Opens another menu beside it.
     var opensMore = false
     var shortcut: String?
+    /// Sleep, Restart, Log Out: not on offer, like in `menu`.
+    var isInAppleMenu = false
     var pid: UInt32
     var press: @Sendable () -> Bool
 
@@ -26,33 +28,42 @@ public struct OpenMenuItem: Sendable {
               let item = hit, item.role == kAXMenuItemRole, AXUIElementGetPid(item, &pid) == .success else { return nil }
         AXUIElementSetMessagingTimeout(item, 1)
         nonisolated(unsafe) let element = item
+        var above = item.parent, isInAppleMenu = false
+        for _ in 0..<12 {
+            guard let here = above else { break }
+            if here.role == kAXMenuBarItemRole { isInAppleMenu = here.text(kAXTitleAttribute) == "Apple"; break }
+            above = here.parent
+        }
         return OpenMenuItem(name: item.text(kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute), isEnabled: item.isTrue(kAXEnabledAttribute),
                             opensMore: item.elements(kAXChildrenAttribute).contains { $0.role == kAXMenuRole },
-                            shortcut: MenuCommand.shortcut(of: item), pid: UInt32(pid),
+                            shortcut: MenuCommand.shortcut(of: item), isInAppleMenu: isInAppleMenu, pid: UInt32(pid),
                             press: { MenuCommand.wasSent(AXUIElementPerformAction(element, kAXPressAction as CFString)) })
     }
 }
 
 extension LiveCompanionController {
     /// A click on an open menu's item.
-    func press(_ item: OpenMenuItem, for action: LiveAction, in windows: [ComputahWindowInfo]) async throws -> ComputahActionReceipt {
-        guard item.pid == keyboardTarget?.pid ?? frontAppPID() else {
-            return action.refused("menu_open", "The menu open there belongs to another app, so it was left alone.")
+    func press(_ item: OpenMenuItem, for action: LiveAction) async throws -> ComputahActionReceipt {
+        // Also keeps it out of the apps the driver may not touch.
+        let target = await commandTarget(in: action.windows, client: action.client)
+        guard let target, item.pid == target.pid, !item.isInAppleMenu else {
+            return action.refused("menu_open", "The menu open there is not one of the app you work in, so it was left alone.")
         }
         guard item.isEnabled else { return action.refused("menu_disabled", "“\(item.name.prefix(40))” is greyed out right now.") }
         if action.reviewed {
             guard let asked = reviewedItem, asked.frameID == action.source.frameID, asked.name == item.name else {
-                return action.refused("target_moved_or_content_changed", "The menu changed while the user was deciding, so nothing was pressed yet. "
-                    + "They still want it: open it again if it closed, and do it again with the same review.")
+                return action.refused("target_moved_or_content_changed", "The menu closed or changed while the user was deciding, so nothing was pressed yet. "
+                    + "They still want it, and answering closes a menu. Use the menu line with \" ! \" and what it does, or its shortcut with the key tool and review.")
             }
         } else if MenuCommand.asksFirst(item.name, shortcut: item.shortcut) {
             return action.refused("needs_review", "“\(item.name.prefix(40))” needs the user's yes, so nothing was pressed. If they asked for it, press escape "
                 + "and use the menu line with \" ! \" and what it does, or its shortcut with the key tool and review.")
         }
-        if let window = workWindow(in: windows) { action.baseline = await actionBaseline(for: window) }
+        if let window = target.window { action.baseline = await actionBaseline(for: window) }
         guard isCurrent(action.epoch) else { throw CancellationError() }
         action.opensMenu = item.opensMore
         action.landedOn = "the menu item “\(item.name.prefix(40))”"
+        noteFirstInput(from: action.source)
         let press = item.press
         guard await Task.detached(operation: { press() }).value else { return action.refused("menu_open", "The menu closed before that could be pressed. Look again.") }
         // What the item did may show anywhere: nothing seen before still holds.

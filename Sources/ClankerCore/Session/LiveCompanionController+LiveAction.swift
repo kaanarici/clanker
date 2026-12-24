@@ -120,7 +120,7 @@ extension LiveCompanionController {
         if action.kind == .click, !action.source.snapshotID.hasPrefix(Self.offSpacePrefix), proposal.payload.option == nil,
            let point = action.anchor, let openMenuItem, let item = await Task.detached(operation: { openMenuItem(point) }).value {
             try check(action)
-            return try await press(item, for: action, in: windows)
+            return try await press(item, for: action)
         }
         // Grounded on the off-Space window's own screenshot: act on that window, never on whatever
         // window sits at the same coordinates on the user's current desktop.
@@ -291,12 +291,14 @@ extension LiveCompanionController {
         }
     }
 
-    /// A run in parts, each starting at a Return, Space or Delete that other keys come before. One part when there is no such key.
+    /// A run in parts, each starting at a Return, Space, Delete or guarded shortcut that other keys come before. One part
+    /// when there is no such key.
     nonisolated static func stepsToPress(_ chordRun: String?) -> [String] {
         var parts: [[String]] = []
         for chord in ComputahProcessClient.keyRun(chordRun) {
             let deletes = LiveSessionCoordinator.presses("backspace", in: chord)
             let acts = deletes || LiveSessionCoordinator.returnKey(in: chord) != nil || LiveSessionCoordinator.presses("space", in: chord)
+                || LiveSessionCoordinator.guardedHotkeySummary(for: chord) != nil
             // Deleting one letter after another moves the focus nowhere.
             let goesOn = deletes && LiveSessionCoordinator.presses("backspace", in: parts.last?.last)
             if parts.isEmpty || acts && !goesOn { parts.append([chord]) } else { parts[parts.count - 1].append(chord) }

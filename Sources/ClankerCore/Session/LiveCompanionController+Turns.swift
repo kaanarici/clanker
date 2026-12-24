@@ -537,9 +537,10 @@ extension LiveCompanionController {
     private func handleIncomingUpdate(_ update: CommandUpdate, origin: LiveSessionCoordinator.Origin) {
         // After Stop or takeover nothing draws, moves, acts, or goes back to Terra.
         if stoppedByUser { return }
-        // Only so that no card comes up for it. `fittedToField` looks again when the key is about to go.
+        // Only so that no card comes up for it. `fittedToField` looks again when the key is about to go: a line before
+        // this one may be opening the panel, or closing it.
         if let chord = update.payload.hotkeyChord, LiveSessionCoordinator.guardedHotkeySummary(for: chord) != nil {
-            coordinator.inFilePanel = (keyboardTarget?.pid ?? frontAppPID()).flatMap { inFilePanel?($0) } == true
+            coordinator.inFilePanel = actionsAhead > 0 || (keyboardTarget?.pid ?? frontAppPID()).flatMap { inFilePanel?($0) } == true
         }
         defer { coordinator.inFilePanel = false }
         let outcome = coordinator.ingest(update, liveObservation: coordinator.latestObservation, origin: origin)

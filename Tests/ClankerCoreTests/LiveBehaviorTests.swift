@@ -1651,8 +1651,8 @@ final class LiveBehaviorTests: XCTestCase {
         let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
         let pressed = TestBox<[String]>([]), item = TestBox<OpenMenuItem?>(nil)
         ctrl.openMenuItem = { _ in item.get() }
-        func menu(_ name: String, enabled: Bool = true, shortcut: String? = nil, pid: UInt32 = 101) {
-            item.set(OpenMenuItem(name: name, isEnabled: enabled, shortcut: shortcut, pid: pid, press: { pressed.mutate { $0.append(name) }; return true }))
+        func menu(_ name: String, enabled: Bool = true, shortcut: String? = nil, apple: Bool = false, pid: UInt32 = 101) {
+            item.set(OpenMenuItem(name: name, isEnabled: enabled, shortcut: shortcut, isInAppleMenu: apple, pid: pid, press: { pressed.mutate { $0.append(name) }; return true }))
         }
         func click(_ id: String) async -> String {
             adapter.playReply("r\(id)", [(id, "act", ["script": "click 640 815"])])
@@ -1673,6 +1673,18 @@ final class LiveBehaviorTests: XCTestCase {
             XCTAssertTrue(told.contains(code), told)
         }
         XCTAssertEqual(pressed.get(), ["Desktop"])
+        menu("Restart…", apple: true)
+        let restart = await click("apple")
+        XCTAssertTrue(restart.contains("menu_open"), restart)
+        // Before any work the app in front counts, unless the driver may not touch it: a password manager.
+        let work = ctrl.keyboardTarget
+        ctrl.keyboardTarget = nil
+        ctrl.frontAppPID = { 777 }
+        menu("Copy Password", pid: 777)
+        let secret = await click("secret")
+        XCTAssertTrue(secret.contains("menu_open"), secret)
+        ctrl.keyboardTarget = work
+        XCTAssertEqual(pressed.get(), ["Desktop"])
         // Asked and approved, it goes, but not if another item is there by then.
         for (n, now) in ["Move to Trash", "Delete Immediately"].enumerated() {
             menu("Move to Trash")
@@ -1690,9 +1702,10 @@ final class LiveBehaviorTests: XCTestCase {
     /// Replace in the alert about a name that is taken wipes out a file. In a find bar it is an edit like any other.
     @MainActor
     func testReplacingAFileAsksFirst() async throws {
-        XCTAssertTrue(ControlUnderPoint.replacesFile(beside: ["AXImage", "AXStaticText", "AXStaticText", "AXButton", "AXButton"]))
-        XCTAssertFalse(ControlUnderPoint.replacesFile(beside: ["AXTextField", "AXTextField", "AXButton", "AXButton", "AXButton"]), "find and replace")
-        XCTAssertFalse(ControlUnderPoint.replacesFile(beside: ["AXImage", "AXButton"]), "no way out beside it")
+        XCTAssertTrue(ControlUnderPoint.replacesFile(in: "AXSheet", beside: ["AXImage", "AXStaticText", "AXStaticText", "AXButton", "AXButton"]))
+        XCTAssertFalse(ControlUnderPoint.replacesFile(in: "AXWindow", beside: ["AXTextField", "AXTextField", "AXButton", "AXButton", "AXButton"]), "find and replace")
+        XCTAssertFalse(ControlUnderPoint.replacesFile(in: "AXGroup", beside: ["AXButton", "AXButton"]), "a find bar with its fields elsewhere")
+        XCTAssertFalse(ControlUnderPoint.replacesFile(in: "AXSheet", beside: ["AXImage", "AXButton"]), "no way out beside it")
         for (overwrites, script) in [(true, "click 640 315"), (false, "click 640 315"), (true, "key space")] {
             let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([])))
             var replace = ControlUnderPoint(role: "AXButton", name: "Replace", frame: CGRect(x: 600, y: 300, width: 80, height: 30), isControl: true)
@@ -1732,20 +1745,25 @@ final class LiveBehaviorTests: XCTestCase {
         }
     }
 
-    /// Both lines arrive while the panel is open. Escape closes it, and what is behind it is a mail.
+    /// Every key arrives while the panel is as it was. One before may close it, with a mail behind it, or open it.
     @MainActor
-    func testTheDesktopShortcutAfterThePanelClosedDoesNotSend() async throws {
-        let open = TestBox(true)
-        let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([]))) { _, n in if n == 1 { open.set(false) }; return nil }
-        ctrl.keyboardTarget = Self.window.info
-        ctrl.inFilePanel = { _ in open.get() }
-        adapter.playReply("r", [("s", "act", ["script": "key escape\nkey cmd+shift+d"])])
-        let answered = await waitUntil(4) { self.outputItem(ws, "s") != nil }
-        XCTAssertTrue(answered)
-        XCTAssertEqual(acts(d).map(\.chord), ["escape"])
-        XCTAssertTrue(outputItem(ws, "s")?.text.contains("needs_review") == true)
-        XCTAssertFalse(ctrl.coordinator.inFilePanel, "nothing is left over for a helper")
-        await ctrl.stopLiveSession()
+    func testTheDesktopShortcutIsJudgedWhenItGoes() async throws {
+        for (script, before, after, sent) in [("key escape\nkey cmd+shift+d", true, false, ["escape"]), ("key escape,cmd+shift+d", true, false, ["escape"]),
+                                              ("key cmd+s\nkey cmd+shift+d", false, true, ["cmd+s", "cmd+shift+d"])] {
+            let open = TestBox(before)
+            let (ctrl, adapter, ws, d) = try await scripted(screen: TestBox(Self.screen([]))) { _, n in if n == 1 { open.set(after) }; return nil }
+            ctrl.keyboardTarget = Self.window.info
+            ctrl.inFilePanel = { _ in open.get() }
+            adapter.playReply("r", [("s", "act", ["script": script])])
+            let answered = await waitUntil(4) { self.outputItem(ws, "s") != nil || ctrl.pendingReview != nil }
+            XCTAssertTrue(answered)
+            XCTAssertNil(ctrl.pendingReview, script)
+            XCTAssertEqual(acts(d).map(\.chord), sent, script)
+            XCTAssertEqual(outputItem(ws, "s")?.text.contains("needs_review"), !after, script)
+            XCTAssertFalse(ctrl.coordinator.inFilePanel, "nothing is left over for a helper")
+            await ctrl.stopLiveSession()
+            XCTAssertEqual(ctrl.actionsAhead, 0)
+        }
     }
 
     /// The last task was in Shop. A new one from the same place goes on there; from another app it starts there.
@@ -3501,6 +3519,7 @@ extension LiveBehaviorTests {
         let away = TestBox<Set<Int>>([])
         let d = driver(displays: [display(1, Self.main, main: true)], windows: [Self.notes], offSpace: away,
                        elements: [10: [Self.element(2, "AXButton", "Send", CGRect(x: 150, y: 150, width: 80, height: 30)),
+                                       Self.element(4, "AXButton", "Replace", CGRect(x: 300, y: 150, width: 80, height: 30)),
                                        Self.element(3, "AXTextArea", "Reply", CGRect(x: 150, y: 400, width: 300, height: 40), verbs: ["type"])]])
         let (ctrl, adapter, ws) = try await live(d)
         ctrl.systemWindowAt = { p in away.get().isEmpty && Self.notes.rect.contains(p) ? Self.notes.info : nil }
@@ -3511,6 +3530,8 @@ extension LiveBehaviorTests {
         let n = acts(d).count
         let send = try await receipt(ctrl, adapter, "c_send", "click", Self.norm(190, 165, in: Self.notes.rect))
         XCTAssertEqual(send.refusalCode, "needs_review")
+        let replace = try await receipt(ctrl, adapter, "c_replace", "click", Self.norm(340, 165, in: Self.notes.rect))
+        XCTAssertEqual(replace.refusalCode, "needs_review", "it may be about a file")
         var reply = Self.norm(190, 415, in: Self.notes.rect)
         reply["text"] = "hello"; reply["submit"] = true
         let typed = try await receipt(ctrl, adapter, "c_reply", "type", reply)

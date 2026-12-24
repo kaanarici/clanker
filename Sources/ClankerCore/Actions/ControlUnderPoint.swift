@@ -109,13 +109,16 @@ public struct ControlUnderPoint: Equatable, Sendable {
                                                "remplacer", "ersetzen", "sostituisci", "置き換える", "替换", "取代", "대치"]
 
     private static func overwrites(_ button: AXUIElement, named name: String) -> Bool {
-        // Asked only of a button with that name: reading its neighbours takes a moment.
-        replace.contains(name.lowercased()) && replacesFile(beside: button.parent?.elements(kAXChildrenAttribute).map(\.role) ?? [])
+        guard saysReplace(name), let parent = button.parent else { return false }
+        return replacesFile(in: parent.role, beside: parent.elements(kAXChildrenAttribute).map(\.role))
     }
 
-    /// An alert offers a way out beside it. Find and Replace has fields to type in, and can be undone.
-    static func replacesFile(beside roles: [String]) -> Bool {
-        roles.count { $0 == "AXButton" } > 1 && textRoles.isDisjoint(with: roles)
+    static func saysReplace(_ name: String) -> Bool { replace.contains(name.lowercased()) }
+
+    /// An alert is a sheet or a window of its own with a way out beside it. Find and Replace sits in a bar or has
+    /// fields to type in, and can be undone.
+    static func replacesFile(in parent: String, beside roles: [String]) -> Bool {
+        ["AXSheet", "AXWindow"].contains(parent) && roles.count { $0 == "AXButton" } > 1 && textRoles.isDisjoint(with: roles)
     }
 
     /// Whether an Open or Save panel has the keyboard. Its shortcuts are its own: ⇧⌘D is the Desktop.

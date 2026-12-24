@@ -610,6 +610,8 @@ public final class LiveCompanionController: ObservableObject {
     var reviewedControl: ReviewedControl?
     /// Where the menu command a card asks about would go.
     var reviewedMenu: (commandID: String, window: ComputahWindowInfo?, pid: UInt32)?
+    /// Actions asked for and not done yet.
+    var actionsAhead = 0
     /// The item of an open menu a card asks about.
     var reviewedItem: (frameID: UInt64, name: String)?
     var loopGuard = ActionLoopGuard()
