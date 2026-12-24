@@ -33,8 +33,8 @@ final class LiveSteeringTests: XCTestCase {
         return (c, voice, ws, model)
     }
     private let click: (id: String, name: String, args: [String: Any]) = ("c", "click", ["x": 0.9, "y": 0.1])
-    private func clicked(_ c: LiveCompanionController, within s: Double = 5) async -> Bool {
-        await waitUntil(s) { c.fixtureDriver.executedToolCallIDs == ["c"] }
+    private func clicked(_ c: LiveCompanionController, _ id: String = "c", within s: Double = 5) async -> Bool {
+        await waitUntil(s) { c.fixtureDriver.executedToolCallIDs == [id] }
     }
     /// The click has reached its turn and is parked behind the hold; nothing but the hold keeps it from landing.
     private func parked(_ c: LiveCompanionController) async -> Bool { await waitUntil(5) { c.actionsHeldForSpeech == 1 } }
@@ -67,7 +67,7 @@ final class LiveSteeringTests: XCTestCase {
         XCTAssertLessThanOrEqual(words, result, "the model hears the correction no later than the dropped step")
         // The next step, planned with the correction, runs normally.
         model.playReply("r2", [("c2", "click", ["x": 0.9, "y": 0.1])])
-        let landed = await clicked(c)
+        let landed = await clicked(c, "c2")
         XCTAssertTrue(landed)
     }
 
