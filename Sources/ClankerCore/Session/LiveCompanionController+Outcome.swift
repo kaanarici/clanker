@@ -122,13 +122,13 @@ extension LiveCompanionController {
     /// frame is the result. Web content gets a longer window, since a link's page starts loading a moment
     /// after the click lands, and is done once it is no longer busy and its pixels have held still (its last image
     /// paints a moment after). Never longer than `motionCapMS` of motion without a page load (video, spinners)
-    /// or `loadCapMS` in all.
-    static let clickQuietMS = 120.0
+    /// or `loadCapMS` in all. Where the pointer rests, the item lights up at once but its menu opens a third of a second later.
+    static let clickQuietMS = 120.0, hoverMS = 500.0
 
     @discardableResult
-    func awaitActionOutcome(_ baseline: ActionBaseline, doneNS: UInt64, epoch: UInt64, click: Bool = false) async -> Bool {
+    func awaitActionOutcome(_ baseline: ActionBaseline, doneNS: UInt64, epoch: UInt64, click: Bool = false, hover: Bool = false) async -> Bool {
         let web = baseline.page != nil
-        let startMS = web ? 400.0 : 110.0, quietMS = click ? Self.clickQuietMS : web ? 24.0 : 0, loadedQuietMS = 100.0, motionCapMS = 1_500.0, loadCapMS = 6_000.0
+        let startMS = hover ? Self.hoverMS : web ? 400.0 : 110.0, quietMS = click ? Self.clickQuietMS : web ? 24.0 : 0, loadedQuietMS = 100.0, motionCapMS = 1_500.0, loadCapMS = 6_000.0
         var began = false, loading = false, busy = false, last: [UInt8]? = baseline.grid, lastChangeNS = doneNS
         var lastPagePollNS: UInt64 = 0
         var cachedPage: PageState? = baseline.page
@@ -155,7 +155,7 @@ extension LiveCompanionController {
                 trace.append(String(format: "began@%.0f", t))
             }
             let still = t - ms(lastChangeNS) >= (loading ? loadedQuietMS : quietMS)
-            let mayStillStart = web && !loading && !navigated && t < startMS
+            let mayStillStart = (web || hover) && !loading && !navigated && t < startMS
             if began, !busy, still, !mayStillStart { break }
             if !began, t >= startMS { break }
             if t >= (loading ? loadCapMS : motionCapMS) { trace.append("cap"); break }

@@ -37,6 +37,7 @@ FAULTS = [
     ("a conditional yes approves", CORE + "Voice/SpokenAnswer.swift", "reading == .yes && (said", "false && (said", "SpokenAnswerTests"),
     ("an old yes approves a new card", CORE + "Voice/SpokenAnswer.swift", "if let card, sawCard { settle(card.id, approved: true) }", "if let card { settle(card.id, approved: true) }", "SpokenAnswerTests"),
     ("an answer is acted on mid-sentence", CORE + "Voice/SpokenAnswer.swift", "{ said = earlier.said.joined(with: utterance) }", "{ _ = earlier }", "SpokenAnswerTests"),
+    ("a look before the hover menu opens", CORE + "Session/LiveCompanionController+Outcome.swift", "hover ? Self.hoverMS : web", "web", "LiveOutcomeTests/testAHover"),
     ("a wait ignores a loading page", CORE + "Session/LiveCompanionController+Actions.swift", "{ read?()?.busy != true }", "{ true }", "LiveOutcomeTests/testAWaitEnds"),
     ("Tab approves mid-typing", UI + "Composer/PhysicalInputMonitor.swift", "setActive(cardWaits && left <= .zero)", "setActive(cardWaits)", "TabWhileTypingTests"),
     ("words taken back still act", CORE + "Session/LiveCompanionController+Turns.swift", "guard utterance.speechOnsetNS >= speechWithdrawnNS else {", "guard true else {", "EverySentenceCountsTests/testWords"),

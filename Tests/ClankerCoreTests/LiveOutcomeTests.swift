@@ -7,9 +7,9 @@ import XCTest
 final class LiveOutcomeTests: LiveTestCase {
     nonisolated private static func frame(_ seed: UInt8) -> Data { FrameChangeDetector.makeSyntheticJPEG(width: 160, height: 100, seed: seed) }
 
-    /// Clicks once on a screen played by `screen(ms since the click landed)` and a page reported by
+    /// Clicks once, or only rests the pointer there, on a screen played by `screen(ms since the click landed)` and a page reported by
     /// `page(ms)`. Returns the screenshot sent back, and how long the capture waited.
-    private func clickAndWatch(screen: @escaping @Sendable (Double?) -> Data, page: (@Sendable (Double) -> PageState?)?) async throws -> (sent: Data?, waitedMS: Double) {
+    private func clickAndWatch(screen: @escaping @Sendable (Double?) -> Data, page: (@Sendable (Double) -> PageState?)? = nil, hover: Bool = false) async throws -> (sent: Data?, waitedMS: Double) {
         let clickedAt = TestBox<UInt64?>(nil)
         try await live(driver([Self.notes], effect: { _, _ in clickedAt.set(LiveClock.monotonicNanoseconds()); return nil }), on: [Self.notes])
         let since = { @Sendable in clickedAt.get().map { Double(LiveClock.monotonicNanoseconds() - $0) / 1e6 } }
@@ -25,10 +25,17 @@ final class LiveOutcomeTests: LiveTestCase {
             }
         }
         await start("Open the link")
-        let click = try await call("c1", "click", at(400, 350))
+        let click = try await call("c1", hover ? "move" : "click", at(400, 350).merging(hover ? ["hover": true] : [:]) { $1 })
         XCTAssertTrue(click.ok)
         let step = try XCTUnwrap(ctrl.pendingStep)
         return (outputItem("c1")?.jpeg, Double((step.capturedNS ?? 0) - step.doneNS) / 1e6)
+    }
+
+    /// The item under the pointer lights up at once; its menu opens a third of a second later.
+    func testAHoverWaitsForTheMenuItOpens() async throws {
+        let (item, lit, menu) = (Self.frame(20), Self.frame(120), Self.frame(220))
+        let step = try await clickAndWatch(screen: { ms in ms.map { $0 < 40 ? item : $0 < 330 ? lit : menu } ?? item }, hover: true)
+        XCTAssertEqual(step.sent, menu)
     }
 
     func testUnchangedScrollDoesNotClaimTheListMoved() async throws {

@@ -461,8 +461,9 @@ extension LiveCompanionController {
         // An action with more following in the same reply gets no screenshot, and an off-Space window has no live
         // baseline: those keep a short pause.
         var settleNS: UInt64 = 0, observedChange = false
-        if let baseline = action.baseline, receipt.ok, later.isEmpty || lookFirst {
-            observedChange = await awaitActionOutcome(baseline, doneNS: doneNS, epoch: action.epoch, click: action.usesPointer && action.kind != .scroll)
+        if let baseline = action.baseline, receipt.ok, later.isEmpty || lookFirst || action.kind == .hover {
+            observedChange = await awaitActionOutcome(baseline, doneNS: doneNS, epoch: action.epoch, click: action.usesPointer && action.kind != .scroll,
+                                                         hover: action.kind == .hover)
             guard isCurrent(action.epoch) else { return }
         } else if receipt.ok, let before = action.fieldBefore, let pid = keyboardTarget?.pid ?? frontAppPID() {
             await waitForPanel(after: before, pid: pid, epoch: action.epoch)
