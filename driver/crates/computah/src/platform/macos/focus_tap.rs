@@ -43,10 +43,6 @@ const RELEASE_KEY_FOCUS_DEDUP_MS: i64 = 5;
 const NO_RELEASE_STATUS: i64 = i64::MIN;
 /// `kCFRunLoopRunHandledSource`
 const K_CF_RUN_LOOP_RUN_HANDLED_SOURCE: i32 = 4;
-/// Marks a person's key this driver has handed back, so that no tap takes it up again.
-const HANDED_BACK_KEY: i64 = 0x4b45_5942;
-/// A key handed back takes the longer way. Those that follow it this closely go the same way, or they would overtake it.
-const HANDED_BACK_TAIL_MS: i64 = 100;
 
 fn monotonic_ms() -> i64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -186,8 +182,6 @@ struct FocusTapContext {
     target_tap_port: AtomicUsize,
     last_released_claim: AtomicU32,
     last_release_ms: AtomicI64,
-    /// When a key was last handed back to the person's app.
-    last_handed_back_ms: AtomicI64,
     /// Status of the last `CPSReleaseKeyFocus` the callback actually issued.
     last_release_status: AtomicI64,
     shared: Arc<FocusShared>,
@@ -200,17 +194,6 @@ pub(super) fn release_key_focus(claim: u32) -> Option<i32> {
     let psn = ProcessSerialNumber { high_long_of_psn: 0, low_long_of_psn: claim };
     // SAFETY: `psn` is a live stack `ProcessSerialNumber` matching the SPI's pointer argument.
     Some(unsafe { release_fn(&raw const psn) })
-}
-
-/// Sends a person's key to their own app instead of on its way.
-fn hand_back(ctx: &FocusTapContext, user_pid: i32, event: CGEventRef) -> CGEventRef {
-    ctx.last_handed_back_ms.store(monotonic_ms(), Ordering::Release);
-    // SAFETY: `event` is the live key event the tap was called with; posting copies it.
-    unsafe {
-        CGEventSetIntegerValueField(event, K_CG_EVENT_SOURCE_USER_DATA, HANDED_BACK_KEY);
-        CGEventPostToPid(user_pid, event);
-    }
-    ptr::null_mut()
 }
 
 extern "C" fn focus_guard_tap_cb(
@@ -252,10 +235,6 @@ extern "C" fn focus_guard_tap_cb(
         )
     };
 
-    if user_data == HANDED_BACK_KEY {
-        return event;
-    }
-
     // Pass sibling `computah` synthetic events straight through so concurrent agents never
     // mistake each other for human input or revoke each other's action fences.
     if source_pid != ctx.self_pid && user_data == COMPUTAH_SYNTHETIC_EVENT_MAGIC {
@@ -296,14 +275,6 @@ extern "C" fn focus_guard_tap_cb(
                 }
                 _ => {}
             }
-        }
-        if matches!(event_type, K_CG_EVENT_KEY_DOWN | K_CG_EVENT_KEY_UP | K_CG_EVENT_FLAGS_CHANGED)
-            && target_pid_field == ctx.user_pid
-            && !ctx.shared.user_took_over.load(Ordering::Acquire)
-            && monotonic_ms() - ctx.last_handed_back_ms.load(Ordering::Acquire) < HANDED_BACK_TAIL_MS
-            && let Ok(user_pid) = i32::try_from(ctx.user_pid)
-        {
-            return hand_back(ctx, user_pid, event);
         }
         // The human is driving now, or no background action is actively executing: never redirect
         // keys, swallow focus events, or release key focus while idle between actions.
@@ -357,7 +328,9 @@ extern "C" fn focus_guard_tap_cb(
             if ctx.shared.active_scopes.load(Ordering::Acquire) == 0 {
                 return event;
             }
-            hand_back(ctx, user_pid, event)
+            // SAFETY: Redirects stray user keystroke back to the user's frontmost app during an active mutation.
+            unsafe { CGEventPostToPid(user_pid, event) };
+            ptr::null_mut()
         }
         FocusTapDecision::ReleaseKeyFocus { claim } => {
             let now_ms = monotonic_ms();
@@ -469,7 +442,6 @@ pub fn drive_key_focus_claim_for_test() -> Option<(bool, Option<i32>)> {
         target_tap_port: AtomicUsize::new(0),
         last_released_claim: AtomicU32::new(claim.wrapping_add(1)),
         last_release_ms: AtomicI64::new(0),
-        last_handed_back_ms: AtomicI64::new(-HANDED_BACK_TAIL_MS),
         last_release_status: AtomicI64::new(NO_RELEASE_STATUS),
         shared,
     });
@@ -567,7 +539,6 @@ impl MutationTap {
                     target_tap_port: AtomicUsize::new(0),
                     last_released_claim: AtomicU32::new(0),
                     last_release_ms: AtomicI64::new(0),
-                    last_handed_back_ms: AtomicI64::new(-HANDED_BACK_TAIL_MS),
                     last_release_status: AtomicI64::new(NO_RELEASE_STATUS),
                     shared: Arc::clone(&shared_bg),
                 });
@@ -684,8 +655,8 @@ impl MutationTap {
                         }
                     }
 
-                    // Quartz holds a person's key until this thread answers for it, and one may have come in during the last
-                    // idle check. Take no new ones, then answer for those before letting go, or they are lost.
+                    // Quartz holds a person's key until this thread answers for it, and one may have come in during the
+                    // last idle check. Take no new ones, then answer for those before letting go, or they are lost.
                     // From here on a stop from outside must not cut that short, nor a notice turn a tap back on.
                     stop_bg.store(true, Ordering::Release);
                     if let Ok(mut g) = rl_bg.lock() {
@@ -772,13 +743,13 @@ mod tests {
 
     use super::super::ffi::{CGEventSetFlags, SUBTYPE_APP_ACTIVATED};
     use super::{
-        CGEventCreate, CGEventSetIntegerValueField, CGEventSetType, CfRef, FocusTapContext, HANDED_BACK_KEY,
-        HANDED_BACK_TAIL_MS, K_CG_EVENT_APPKIT_DEFINED, K_CG_EVENT_COMPOUND_SUBTYPE, K_CG_EVENT_FLAG_MASK_COMMAND,
-        K_CG_EVENT_FOCUS_CAUSING_PID, K_CG_EVENT_FOCUS_CHANGE, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_LEFT_MOUSE_DOWN,
-        K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_TARGET_UNIX_PROCESS_ID,
-        K_CG_KEYBOARD_EVENT_KEYCODE, K_VK_TAB, MAX_SWALLOWED_FOCUS_EVENTS, NO_RELEASE_STATUS, SUBTYPE_APP_DEACTIVATED,
-        SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST, SUBTYPE_FOCUS_WINDOW_LOST, focus_guard_tap_cb, is_cmd_tab_takeover,
-        monotonic_ms, should_release_key_focus, should_swallow_target_pid_event,
+        CGEventCreate, CGEventSetIntegerValueField, CGEventSetType, CfRef, FocusTapContext, K_CG_EVENT_APPKIT_DEFINED,
+        K_CG_EVENT_COMPOUND_SUBTYPE, K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FOCUS_CAUSING_PID,
+        K_CG_EVENT_FOCUS_CHANGE, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID,
+        K_CG_EVENT_TARGET_UNIX_PROCESS_ID, K_CG_KEYBOARD_EVENT_KEYCODE, K_VK_TAB, MAX_SWALLOWED_FOCUS_EVENTS,
+        NO_RELEASE_STATUS, SUBTYPE_APP_DEACTIVATED, SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST,
+        SUBTYPE_FOCUS_WINDOW_LOST, focus_guard_tap_cb, is_cmd_tab_takeover, should_release_key_focus,
+        should_swallow_target_pid_event,
     };
 
     #[test]
@@ -855,7 +826,6 @@ mod tests {
             target_tap_port: AtomicUsize::new(0),
             last_released_claim: AtomicU32::new(0),
             last_release_ms: AtomicI64::new(0),
-            last_handed_back_ms: AtomicI64::new(-HANDED_BACK_TAIL_MS),
             last_release_status: AtomicI64::new(NO_RELEASE_STATUS),
             shared,
         })
@@ -951,21 +921,6 @@ mod tests {
             passes(&c, K_CG_EVENT_KEY_DOWN, &[(K_CG_EVENT_TARGET_UNIX_PROCESS_ID, TARGET)]),
             "keys aimed at the target are no longer redirected"
         );
-    }
-
-    #[test]
-    fn keys_close_behind_one_handed_back_go_the_same_way_and_keep_their_order() {
-        let c = ctx();
-        let key = |fields: &[(u32, i64)]| passes(&c, K_CG_EVENT_KEY_DOWN, fields);
-        assert!(key(&[(K_CG_EVENT_TARGET_UNIX_PROCESS_ID, USER)]), "a person's keys are left alone");
-        assert!(!key(&[(K_CG_EVENT_TARGET_UNIX_PROCESS_ID, TARGET)]), "a stray one is handed back");
-        assert!(!key(&[(K_CG_EVENT_TARGET_UNIX_PROCESS_ID, USER)]), "the next one must not overtake it");
-        assert!(
-            key(&[(K_CG_EVENT_TARGET_UNIX_PROCESS_ID, USER), (K_CG_EVENT_SOURCE_USER_DATA, HANDED_BACK_KEY)]),
-            "one handed back is not taken up again"
-        );
-        c.last_handed_back_ms.store(monotonic_ms() - HANDED_BACK_TAIL_MS, Ordering::Release);
-        assert!(key(&[(K_CG_EVENT_TARGET_UNIX_PROCESS_ID, USER)]), "a tenth of a second later all is as before");
     }
 
     #[test]
