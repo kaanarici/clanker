@@ -655,18 +655,22 @@ impl MutationTap {
                         }
                     }
 
-                    // Quartz holds a person's key until this thread answers for it, and one may have come in during the
-                    // last idle check. Take no new ones, then answer for those before letting go, or they are lost.
-                    // From here on a stop from outside must not cut that short, nor a notice turn a tap back on.
+                    // Quartz holds a person's key until this thread answers for it. Those that came in during the last idle
+                    // check go first, while it still listens, or the next key lands before them. One that slips in while it
+                    // stops is answered too, or it is lost. Nothing from outside may cut this short or turn a tap back on.
+                    let answer_for_waiting_keys = || {
+                        while CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, 1) == K_CF_RUN_LOOP_RUN_HANDLED_SOURCE {}
+                    };
                     stop_bg.store(true, Ordering::Release);
                     if let Ok(mut g) = rl_bg.lock() {
                         *g = None;
                     }
+                    answer_for_waiting_keys();
                     CGEventTapEnable(tap, 0);
                     if !target_tap.is_null() {
                         CGEventTapEnable(target_tap, 0);
                     }
-                    while CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, 1) == K_CF_RUN_LOOP_RUN_HANDLED_SOURCE {}
+                    answer_for_waiting_keys();
 
                     if !target_tap.is_null() && !target_src.is_null() {
                         CFRunLoopRemoveSource(rl, target_src, kCFRunLoopDefaultMode);
