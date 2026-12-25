@@ -21,13 +21,15 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
     private let permissions = PermissionsWindowController()
     private let updates = UpdateFlow()
 
-    init(preferences: CompanionPreferences) {
+    /// The app in front when Clanker was opened over a full screen one.
+    private let openedOver: pid_t?
+
+    init(preferences: CompanionPreferences, openedOver: pid_t?) {
+        self.openedOver = openedOver
         self.controller = AppLaunch.makeController(preferences, key: resolvedAPIKey, openAIKey: resolvedOpenAIKey)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.regular)
-
         let overlays = OverlayStageManager(controller: controller)
         overlays.start()
         self.overlayManager = overlays
@@ -45,6 +47,8 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
         }
         composer.show()
         self.composerController = composer
+        // Asked while Clanker is still starting, macOS would switch desktops after all.
+        if let openedOver { DispatchQueue.main.async { [weak self] in self?.comeForward(over: openedOver) } }
 
         // Exclude our composer + overlays + floating widgets from ScreenCaptureKit capture
         // across launch, display reconfiguration, and widget open/close.
@@ -158,6 +162,18 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
                 await controller.checkComputahHealth()
             }
         }
+    }
+
+    /// Comes forward as if opened once more, which leaves the full screen app in view. Not if the person has moved on.
+    private func comeForward(over opened: pid_t) {
+        NSApp.setActivationPolicy(.regular)
+        guard let front = NSWorkspace.shared.frontmostApplication, front == .current || front.processIdentifier == opened else { return }
+        let how = NSWorkspace.OpenConfiguration()
+        // Without an event of its own it would be the one for a click on the Dock icon, which folds the composer away.
+        how.appleEvent = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEOpenApplication),
+                                                targetDescriptor: nil, returnID: AEReturnID(kAutoGenerateReturnID),
+                                                transactionID: AETransactionID(kAnyTransactionID))
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: how)
     }
 
     private func watchCursor() {
@@ -312,7 +328,16 @@ let prefs = AppLaunch.parsePreferences(
 )
 MainActor.assumeIsolated {
     let app = NSApplication.shared
-    let delegate = ClankerAppDelegate(preferences: prefs)
+    // A normal app that opens over a full screen one takes the person to the first desktop. One without a Dock icon doesn't.
+    // Over a full screen app there is no menu bar.
+    let onScreen = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+    let menuBarShows = onScreen.contains {
+        $0[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.mainMenuWindow)) && $0[kCGWindowOwnerName as String] as? String == "Window Server"
+    }
+    // Its owner is asked for by its window: macOS names us as the front app already.
+    let openedOver = menuBarShows ? nil : onScreen.first { $0[kCGWindowLayer as String] as? Int == 0 }?[kCGWindowOwnerPID as String] as? pid_t
+    app.setActivationPolicy(openedOver == nil ? .regular : .accessory)
+    let delegate = ClankerAppDelegate(preferences: prefs, openedOver: openedOver)
     app.delegate = delegate
     app.run()
 }

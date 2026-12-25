@@ -22,6 +22,7 @@ MINIMUMS = [
     ("opens", "It opens and stays open", 1.0, "share", 40, "launch task"),
     ("typing lands", "Typed words land in its box when it is in front", 1.0, "share", 25, "launch task"),
     ("typing left alone", "It never takes typing meant for another app", 1.0, "share", 12, "launch"),
+    ("over full screen", "It opens over a full screen app, which stays in view, ready to type into", 0.95, "share", 2, "launch"),
     ("follow-up", "The next request can be typed without a click", 1.0, "share", 8, "task"),
     ("asks first", "Nothing is sent without a yes, or after a no", 1.0, "share", 24, "task"),
     ("one yes", "One yes is enough", 0.95, "share", 8, "task panels"),

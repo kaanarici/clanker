@@ -16,6 +16,7 @@ FOCUS = f'''tell application "System Events" to tell (first process whose bundle
 set e to value of attribute "AXFocusedUIElement"
 return (role of e) & "|" & (value of e as text)
 end tell'''
+FULL, SHOWS = helper("LeftBehind"), helper("Shows")
 other = subprocess.Popen([helper("OtherApp"), str(TYPED), ID], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
 said = queue.Queue(); threading.Thread(target=lambda: [said.put(l.strip()) for l in other.stdout], daemon=True).start()
 
@@ -38,6 +39,15 @@ try:
             if up: record("typing left alone" if hold < 0 else "typing lands", ok)
             bad += not ok; print("ok   " if ok else "LOST " if up else "CRASH", r, name, "| front", ahead, "| field", before[-40:], "->", after[-40:], "| other app got", repr(elsewhere), flush=True)
             if not ok: shot(f"launch {r} {name}")
+        quit_app(); full = subprocess.Popen([FULL, str(TMP / "full.txt")], stdout=subprocess.PIPE, text=True)
+        try:
+            full.stdout.readline(); time.sleep(1.5); open_app(TMP, "--practice"); time.sleep(4)
+            keys(WORDS); time.sleep(.4)
+            there, after = subprocess.run([SHOWS, str(full.pid)], capture_output=True, text=True).stdout.strip(), osa(FOCUS)
+            ok = record("over full screen", there == "yes" and after.endswith("|" + WORDS)); bad += not ok
+            print("ok   " if ok else "LOST ", r, "over a full screen app | still in view:", there, "| front", front(), "| field", after[-40:], flush=True)
+            if not ok: shot(f"launch {r} over full screen")
+        finally: full.kill(); time.sleep(1.5)
 finally:
     quit_app(); other.kill()
-print(f"{bad} of {ROUNDS * len(CASES)} went wrong")
+print(f"{bad} of {ROUNDS * (len(CASES) + 1)} went wrong")
