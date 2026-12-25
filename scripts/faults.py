@@ -152,6 +152,9 @@ FAULTS = [
     ("Stop leaves a drag running", CORE + "Drawing/CursorMotionEngine.swift", "        legs.removeAll()\n        state.holding = false\n        targetPointCG = state.positionCG", "        targetPointCG = state.positionCG", "CursorJumpTests/testStopEnds"),
     ("a finished drawing is redrawn forever", CORE + "Drawing/CursorMotionEngine.swift", "if drewSinceTick { drewSinceTick = false } else { state.velocityCG = .zero }", "", "CursorJumpTests/testThePointerRests"),
     ("a drawing made again fades away", CORE + "Drawing/OverlayStageEngine.swift", "        strokes.removeAll { $0.id == id && $0.isCancelled }", "", "CursorJumpTests/testADrawingMadeAgain"),
+    ("a driver that died ends the app", CORE + "Driver/ComputahBridge.swift", "        _ = fcntl(inPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)\n", "", "HostileInputTests/testWriting"),
+    ("infinity gets into a call", CORE + "SafeJSON.swift", "magnitude <= limit ? self : nil", "self", "HostileInputTests/testNoToolCall"),
+    ("infinity is written as JSON", CORE + "SafeJSON.swift", "JSONSerialization.isValidJSONObject(value) ? try?", "true ? try?", "HostileInputTests/testNoDriverReply"),
 ]
 
 

@@ -26,7 +26,8 @@ extension AXUIElement {
 
     var frame: CGRect? {
         var r = CGRect.zero
-        guard let v = value("AXFrame"), CFGetTypeID(v) == AXValueGetTypeID(), AXValueGetValue(v as! AXValue, .cgRect, &r) else { return nil }
+        guard let v = value("AXFrame"), CFGetTypeID(v) == AXValueGetTypeID(), AXValueGetValue(v as! AXValue, .cgRect, &r),
+              [r.origin.x, r.origin.y, r.width, r.height].allSatisfy({ $0.within(1e9) != nil }) else { return nil }
         return r
     }
 }

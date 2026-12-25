@@ -43,6 +43,9 @@ public enum InkPenPhysics {
     /// of display refresh rate and model point density.
     public static func resampleByDistance(_ points: [CGPoint], step: CGFloat = 4.0) -> [CGPoint] {
         guard points.count >= 2, step > 0.25 else { return points }
+        // However long the line, no more samples than can be drawn.
+        guard let length = zip(points, points.dropFirst()).reduce(0, { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) }).within(1e9) else { return [] }
+        let step = max(step, length / 20_000)
         var out: [CGPoint] = [points[0]]
         var carry: CGFloat = 0
 

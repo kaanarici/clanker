@@ -208,6 +208,6 @@ public final class RealtimeDialectTransport: LiveWebSocketTransport, @unchecked 
     }
 
     static func encode(_ obj: [String: Any]) -> String {
-        (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        SafeJSON.data(obj, options: [.sortedKeys]).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }
 }

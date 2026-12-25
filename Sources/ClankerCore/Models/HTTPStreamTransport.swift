@@ -32,6 +32,8 @@ private final class DirectRequest: NSObject, URLSessionTaskDelegate {
 public final class URLSessionLiveHTTPStreamTransport: LiveHTTPStreamTransport, @unchecked Sendable {
     private let remoteSession: URLSession
     private let localSession: URLSession
+    /// Far beyond any reply. A server that never stops sending would fill the memory.
+    var longestReply = 16 << 20
 
     public init(session: URLSession? = nil) {
         if let session {
@@ -59,12 +61,15 @@ public final class URLSessionLiveHTTPStreamTransport: LiveHTTPStreamTransport, @
         guard let http = response as? HTTPURLResponse else {
             throw LiveHTTPStreamTransportError.invalidResponse
         }
+        let longestReply = longestReply
         let lineStream = AsyncThrowingStream<String, Error> { continuation in
             let task = Task {
                 do {
-                    var buffer = Data()
+                    var buffer = Data(), read = 0
                     for try await byte in bytes {
                         if Task.isCancelled { break }
+                        read += 1
+                        guard read <= longestReply else { throw LiveHTTPStreamTransportError.invalidResponse }
                         if byte == 0x0A { // '\n'
                             if buffer.last == 0x0D { buffer.removeLast() }
                             continuation.yield(String(decoding: buffer, as: UTF8.self))

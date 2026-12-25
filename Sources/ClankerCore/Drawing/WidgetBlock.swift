@@ -15,24 +15,44 @@ public enum WidgetBlock: Equatable, Codable, Sendable {
     case actions(buttons: [WidgetActionButton])
     case html(source: String, height: Double?)
 
+    /// More rows, points or steps than this take seconds to lay out, and far more never finish.
+    static let mostItems = 500, mostSteps = 2_000.0
+
+    static func decode(all raw: [[String: Any]]) -> [WidgetBlock] {
+        var room = 2_000
+        return raw.prefix(mostItems).compactMap(decode(from:)).prefix { room -= $0.weight; return room >= 0 }
+    }
+
+    /// Roughly how long a block takes to lay out, counted in chart points.
+    private var weight: Int {
+        switch self {
+        case .chart(_, let points, _, _): 60 + points.count
+        case .checklist(let items): items.count
+        case .actions(let buttons): buttons.count
+        case .picker(_, _, let options, _): options.count
+        case .slider(_, _, let min, let max, let step?, _, _): 1 + Int((max - min) / step / 10)
+        case .html: 20
+        default: 1
+        }
+    }
+
     /// Parses one JSON object emitted by Terra into a typed native SwiftUI block.
     /// Forgiving on key aliases (`kind`/`type`, `text`/`body`/`content`, `label`/`title`, string-array items)
     /// so model variations always render real native UI instead of stalling on a loading skeleton.
     public static func decode(from dict: [String: Any]) -> WidgetBlock? {
         let kind = ((dict["kind"] as? String) ?? (dict["type"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         func num(_ k: String) -> Double? {
-            if let n = dict[k] as? NSNumber { return n.doubleValue }
-            if let s = dict[k] as? String { return Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
-            return nil
+            let n = (dict[k] as? NSNumber)?.doubleValue ?? (dict[k] as? String).flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            return n?.within(WidgetExpression.largest)
         }
         func str(_ k: String) -> String? {
-            if let s = (dict[k] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return s }
+            if let s = (dict[k] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return String(s.prefix(20_000)) }
             if let n = dict[k] as? NSNumber { return n.stringValue }
             return nil
         }
         func parseChecklistItems(_ rawAny: Any?) -> [WidgetChecklistItem] {
             if let rawObjs = rawAny as? [[String: Any]] {
-                return rawObjs.enumerated().compactMap { i, item in
+                return rawObjs.prefix(mostItems).enumerated().compactMap { i, item in
                     let text = ((item["text"] as? String) ?? (item["label"] as? String) ?? (item["title"] as? String) ?? (item["name"] as? String))?
                         .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     guard !text.isEmpty else { return nil }
@@ -41,7 +61,7 @@ public enum WidgetBlock: Equatable, Codable, Sendable {
                 }
             }
             if let rawStrings = rawAny as? [String] {
-                return rawStrings.enumerated().compactMap { i, raw in
+                return rawStrings.prefix(mostItems).enumerated().compactMap { i, raw in
                     let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !text.isEmpty else { return nil }
                     return WidgetChecklistItem(id: "item-\(i)", text: text, done: false)
@@ -68,16 +88,21 @@ public enum WidgetBlock: Equatable, Codable, Sendable {
         case "chart", "graph":
             let style = str("style") ?? "area"
             let rawPts = (dict["points"] as? [[String: Any]]) ?? (dict["data"] as? [[String: Any]]) ?? []
-            let pts = rawPts.compactMap { p -> WidgetChartPoint? in
-                guard let y = (p["y"] as? NSNumber)?.doubleValue ?? (p["value"] as? NSNumber)?.doubleValue else { return nil }
+            let all = rawPts.compactMap { p -> WidgetChartPoint? in
+                guard let y = (p["y"] as? NSNumber)?.doubleValue ?? (p["value"] as? NSNumber)?.doubleValue, y.within(WidgetExpression.largest) != nil else { return nil }
                 let x = (p["x"] as? String) ?? (p["label"] as? String) ?? (p["x"] as? NSNumber)?.stringValue ?? ""
                 return WidgetChartPoint(x: x, y: y)
             }
+            let every = (all.count + mostItems - 1) / mostItems
+            let pts = every > 1 ? stride(from: 0, to: all.count, by: every).map { all[$0] } : all
             var formula: WidgetChartFormula?
             if let f = dict["formula"] as? [String: Any], let expr = (f["expr"] as? String), !expr.isEmpty {
+                // The axis is labelled in whole numbers.
+                guard let minX = ((f["min_x"] ?? f["minX"]) as? NSNumber ?? 0).doubleValue.within(1e15),
+                      let maxX = ((f["max_x"] ?? f["maxX"]) as? NSNumber ?? 20).doubleValue.within(1e15) else { return nil }
                 formula = WidgetChartFormula(
-                    minX: (f["min_x"] as? NSNumber)?.doubleValue ?? (f["minX"] as? NSNumber)?.doubleValue ?? 0,
-                    maxX: (f["max_x"] as? NSNumber)?.doubleValue ?? (f["maxX"] as? NSNumber)?.doubleValue ?? 20,
+                    minX: minX,
+                    maxX: maxX,
                     steps: (f["steps"] as? NSNumber)?.intValue ?? 20,
                     expr: expr,
                     baselineExpr: (f["baseline_expr"] as? String) ?? (f["baselineExpr"] as? String),
@@ -93,13 +118,17 @@ public enum WidgetBlock: Equatable, Codable, Sendable {
             else { return nil }
             let id = str("id") ?? str("name") ?? label.lowercased().replacingOccurrences(of: " ", with: "_")
             let val = min(maxV, max(minV, num("value") ?? minV))
-            return .slider(id: id, label: label, min: minV, max: maxV, step: num("step"), value: val, format: str("format"))
+            // A step longer than the slider ends the app, and it takes seconds to place ten thousand of them.
+            let range = maxV - minV
+            let step = num("step").flatMap { $0 > 0 && $0 <= range ? $0 * max(1, (range / $0 / mostSteps).rounded(.up)) : nil }
+                .flatMap { $0 <= range ? $0 : nil }
+            return .slider(id: id, label: label, min: minV, max: maxV, step: step, value: val, format: str("format"))
         case "toggle", "switch", "checkbox":
             guard let label = str("label") ?? str("title") else { return nil }
             let id = str("id") ?? str("name") ?? label.lowercased().replacingOccurrences(of: " ", with: "_")
             return .toggle(id: id, label: label, value: (dict["value"] as? Bool) ?? (dict["checked"] as? Bool) ?? false)
         case "picker", "segmented", "select":
-            guard let opts = (dict["options"] as? [String]) ?? (dict["values"] as? [String]), !opts.isEmpty else { return nil }
+            guard let opts = (dict["options"] as? [String]) ?? (dict["values"] as? [String]), !opts.isEmpty, opts.count <= mostItems else { return nil }
             let label = str("label") ?? str("title")
             let id = str("id") ?? str("name") ?? (label ?? "picker").lowercased().replacingOccurrences(of: " ", with: "_")
             let index = (dict["value"] as? Int).flatMap { opts.indices.contains($0) ? $0 : nil }
@@ -115,7 +144,7 @@ public enum WidgetBlock: Equatable, Codable, Sendable {
             return .text(body: body, icon: str("icon"))
         case "actions", "buttons":
             let raw = (dict["buttons"] as? [[String: Any]]) ?? (dict["actions"] as? [[String: Any]]) ?? (dict["items"] as? [[String: Any]]) ?? []
-            let buttons = raw.enumerated().compactMap { i, b -> WidgetActionButton? in
+            let buttons = raw.prefix(mostItems).enumerated().compactMap { i, b -> WidgetActionButton? in
                 let label = ((b["label"] as? String) ?? (b["title"] as? String) ?? (b["text"] as? String))?
                     .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 guard !label.isEmpty else { return nil }

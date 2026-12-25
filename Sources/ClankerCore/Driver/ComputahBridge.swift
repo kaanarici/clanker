@@ -54,7 +54,7 @@ public enum WindowServerStateFingerprint {
             mix(&h, UInt64(r.pid))
             mix(&h, UInt64(UInt32(bitPattern: r.layer)))
             mix(&h, r.onScreen ? 1 : 0)
-            mix(&h, UInt64(bitPattern: Int64((r.alpha * 1000.0).rounded())))
+            mix(&h, (r.alpha * 1000.0).rounded().bitPattern)
             mix(&h, Double(r.bounds.origin.x).bitPattern)
             mix(&h, Double(r.bounds.origin.y).bitPattern)
             mix(&h, Double(r.bounds.size.width).bitPattern)
@@ -248,6 +248,8 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
     private let lock = NSLock()
     private let writeLock = NSLock()
     public let binaryURL: URL
+    /// No reply is this long. A driver that never ends its line would fill the memory.
+    var longestLine = 64 << 20
     private var process: Process?
     private var stdinPipe: Pipe?
     private var generation: UInt64 = 0
@@ -276,6 +278,8 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
 
         let inPipe = Pipe()
         let outPipe = Pipe()
+        // Writing to a driver that just died is an error to report. By default it ends the app.
+        _ = fcntl(inPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         proc.standardInput = inPipe
         proc.standardOutput = outPipe
         proc.standardError = FileHandle.nullDevice
@@ -291,18 +295,21 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
         try? prevIn?.fileHandleForWriting.close()
 
         // Only the reader closes its end, once the driver is gone: closed under it, `availableData` ends the app.
-        let readHandle = outPipe.fileHandleForReading
+        let readHandle = outPipe.fileHandleForReading, longestLine = longestLine
         let thread = Thread { [weak self] in
             var buffer = Data()
             while true {
                 let chunk = readHandle.availableData
                 if chunk.isEmpty { break }
-                buffer.append(chunk)
-                while let nl = buffer.firstIndex(of: 0x0A) {
-                    let line = Data(buffer[buffer.startIndex..<nl])
-                    buffer.removeSubrange(buffer.startIndex...nl)
-                    if !line.isEmpty { onLine(line) }
+                var rest = chunk[...]
+                while let nl = rest.firstIndex(of: 0x0A) {
+                    buffer.append(rest[..<nl])
+                    rest = rest[(nl + 1)...]
+                    if !buffer.isEmpty { onLine(buffer) }
+                    buffer = Data()
                 }
+                buffer.append(rest)
+                if buffer.count > longestLine { proc.terminate(); buffer = Data(); break }
             }
             if !buffer.isEmpty { onLine(buffer) }
             try? readHandle.close()
@@ -347,6 +354,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
     private var started = false
     private var requestCounter: UInt64 = 1
     private var pending: [String: CheckedContinuation<ComputahServerMessage, Error>] = [:]
+    private let writes = DispatchQueue(label: "clanker.driver.writes", qos: .userInitiated)
     public var onAsyncEvent: (@Sendable (ComputahAsyncEvent) -> Void)?
     public var defaultTimeoutSeconds: Double = 15.0
     /// Take the driver's foreground lock only for the instant of each action, then release it.
@@ -604,10 +612,13 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                     timedOut?.resume(throwing: ComputahClientError.timeout(requestID))
                 }
             }
-            do {
-                try transport.writeLine(wireData)
-            } catch {
-                lock.withLock { pending.removeValue(forKey: requestID) }?.resume(throwing: error)
+            // A driver that has stopped reading blocks whoever writes to it, and the request would outlive its timeout.
+            writes.async { [self] in
+                do {
+                    try transport.writeLine(wireData)
+                } catch {
+                    lock.withLock { pending.removeValue(forKey: requestID) }?.resume(throwing: error)
+                }
             }
         }
         switch msg {

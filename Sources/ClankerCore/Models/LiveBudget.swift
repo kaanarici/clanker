@@ -68,16 +68,16 @@ public final class LiveBudget: @unchecked Sendable {
 
     @discardableResult
     public func record(usage: [String: Any], model: String, tier: ModelSpeedTier, isLocal: Bool = false) -> Double {
-        let input = (usage["input_tokens"] as? Int) ?? 0
+        let input = SafeJSON.tokens(usage["input_tokens"]) ?? 0
         let details = usage["input_tokens_details"] as? [String: Any]
-        let cached = (details?["cached_tokens"] as? Int) ?? 0
-        let output = (usage["output_tokens"] as? Int) ?? 0
+        let cached = SafeJSON.tokens(details?["cached_tokens"]) ?? 0
+        let output = SafeJSON.tokens(usage["output_tokens"]) ?? 0
         let r = Self.rates(model: model, tier: tier, isLocal: isLocal)
         // Realtime splits fresh input into audio and image tokens; priced as fresh (cache hits cost far less).
-        let audio = r.audioInput > 0 ? (details?["audio_tokens"] as? Int) ?? 0 : 0
-        let image = r.imageInput > 0 ? (details?["image_tokens"] as? Int) ?? 0 : 0
+        let audio = r.audioInput > 0 ? SafeJSON.tokens(details?["audio_tokens"]) ?? 0 : 0
+        let image = r.imageInput > 0 ? SafeJSON.tokens(details?["image_tokens"]) ?? 0 : 0
         // Cache writes bill at 1.25× input (30-minute lifetime).
-        let writes = (details?["cache_write_tokens"] as? Int) ?? 0
+        let writes = SafeJSON.tokens(details?["cache_write_tokens"]) ?? 0
         let text = max(0, input - cached - writes - audio - image)
         let cost = (Double(text) * r.input + Double(writes) * r.input * 1.25 + Double(cached) * r.cachedInput
                     + Double(audio) * r.audioInput + Double(image) * r.imageInput + Double(output) * r.output) / 1_000_000

@@ -16,9 +16,9 @@ extension HTTPStreamingModelAdapter {
             switch type {
             case "message_start":
                 if let msg = obj["message"] as? [String: Any], let usage = msg["usage"] as? [String: Any] {
-                    inputTokens = (usage["input_tokens"] as? Int) ?? inputTokens
-                    cachedRead = (usage["cache_read_input_tokens"] as? Int) ?? cachedRead
-                    cacheWrite = (usage["cache_creation_input_tokens"] as? Int) ?? cacheWrite
+                    inputTokens = SafeJSON.tokens(usage["input_tokens"]) ?? inputTokens
+                    cachedRead = SafeJSON.tokens(usage["cache_read_input_tokens"]) ?? cachedRead
+                    cacheWrite = SafeJSON.tokens(usage["cache_creation_input_tokens"]) ?? cacheWrite
                 }
 
             case "content_block_start":
@@ -61,7 +61,7 @@ extension HTTPStreamingModelAdapter {
             case "message_delta":
                 if (obj["delta"] as? [String: Any])?["stop_reason"] as? String == "max_tokens" { truncated = true }
                 if let usage = obj["usage"] as? [String: Any] {
-                    outputTokens = (usage["output_tokens"] as? Int) ?? outputTokens
+                    outputTokens = SafeJSON.tokens(usage["output_tokens"]) ?? outputTokens
                 }
 
             case "error":
@@ -84,10 +84,10 @@ extension HTTPStreamingModelAdapter {
             markFirstOutput()
             truncated = obj["stop_reason"] as? String == "max_tokens"
             if let usage = obj["usage"] as? [String: Any] {
-                inputTokens = (usage["input_tokens"] as? Int) ?? 0
-                cachedRead = (usage["cache_read_input_tokens"] as? Int) ?? 0
-                cacheWrite = (usage["cache_creation_input_tokens"] as? Int) ?? 0
-                outputTokens = (usage["output_tokens"] as? Int) ?? 0
+                inputTokens = SafeJSON.tokens(usage["input_tokens"]) ?? 0
+                cachedRead = SafeJSON.tokens(usage["cache_read_input_tokens"]) ?? 0
+                cacheWrite = SafeJSON.tokens(usage["cache_creation_input_tokens"]) ?? 0
+                outputTokens = SafeJSON.tokens(usage["output_tokens"]) ?? 0
             }
             for (idx, block) in ((obj["content"] as? [[String: Any]]) ?? []).enumerated() {
                 if (block["type"] as? String) == "text", let text = block["text"] as? String {
@@ -122,10 +122,10 @@ extension HTTPStreamingModelAdapter {
 
         func ingestGeminiObject(_ obj: [String: Any]) {
             if let usage = obj["usageMetadata"] as? [String: Any] {
-                promptTokens = (usage["promptTokenCount"] as? Int) ?? promptTokens
-                cachedTokens = (usage["cachedContentTokenCount"] as? Int) ?? cachedTokens
+                promptTokens = SafeJSON.tokens(usage["promptTokenCount"]) ?? promptTokens
+                cachedTokens = SafeJSON.tokens(usage["cachedContentTokenCount"]) ?? cachedTokens
                 // Thinking is billed as output and counted apart.
-                if let said = usage["candidatesTokenCount"] as? Int { outputTokens = said + (usage["thoughtsTokenCount"] as? Int ?? 0) }
+                if let said = SafeJSON.tokens(usage["candidatesTokenCount"]) { outputTokens = said + (SafeJSON.tokens(usage["thoughtsTokenCount"]) ?? 0) }
             }
             let candidate = (obj["candidates"] as? [[String: Any]])?.first
             if candidate?["finishReason"] as? String == "MAX_TOKENS" { truncated = true }
@@ -202,10 +202,10 @@ extension HTTPStreamingModelAdapter {
             }
 
             if let usage = obj["usage"] as? [String: Any] {
-                promptTokens = (usage["prompt_tokens"] as? Int) ?? promptTokens
-                completionTokens = (usage["completion_tokens"] as? Int) ?? completionTokens
+                promptTokens = SafeJSON.tokens(usage["prompt_tokens"]) ?? promptTokens
+                completionTokens = SafeJSON.tokens(usage["completion_tokens"]) ?? completionTokens
                 let details = usage["prompt_tokens_details"] as? [String: Any]
-                cachedTokens = (details?["cached_tokens"] as? Int) ?? cachedTokens
+                cachedTokens = SafeJSON.tokens(details?["cached_tokens"]) ?? cachedTokens
             }
 
             guard let choice = (obj["choices"] as? [[String: Any]])?.first else { return true }
@@ -260,10 +260,10 @@ extension HTTPStreamingModelAdapter {
         if let data = plainBody, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             markFirstOutput()
             if let usage = obj["usage"] as? [String: Any] {
-                promptTokens = (usage["prompt_tokens"] as? Int) ?? 0
-                completionTokens = (usage["completion_tokens"] as? Int) ?? 0
+                promptTokens = SafeJSON.tokens(usage["prompt_tokens"]) ?? 0
+                completionTokens = SafeJSON.tokens(usage["completion_tokens"]) ?? 0
                 let details = usage["prompt_tokens_details"] as? [String: Any]
-                cachedTokens = (details?["cached_tokens"] as? Int) ?? 0
+                cachedTokens = SafeJSON.tokens(details?["cached_tokens"]) ?? 0
             }
             let choice = (obj["choices"] as? [[String: Any]])?.first
             truncated = choice?["finish_reason"] as? String == "length"
@@ -359,8 +359,9 @@ extension HTTPStreamingModelAdapter {
                        model: configuration.modelID, tier: configuration.speedTier, isLocal: configuration.isLocalEndpoint)
     }
 
+    /// "null" is no call's arguments, so a call that can't be written down never runs.
     static func jsonString(_ object: [String: Any]) -> String {
-        (try? JSONSerialization.data(withJSONObject: object)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        SafeJSON.data(object).flatMap { String(data: $0, encoding: .utf8) } ?? "null"
     }
 
     static func extractHTTPError(statusCode: Int, body: String) -> (code: String, message: String) {

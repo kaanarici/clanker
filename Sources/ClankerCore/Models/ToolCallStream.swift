@@ -54,6 +54,20 @@ struct ToolCallStream {
         return size
     }
 
+    /// No position, size or count a model means is larger.
+    static let largest = 1_000_000.0
+
+    /// A position as a fraction of the screenshot. Nil a hundred screens away: a line there takes forever to draw.
+    private func place(_ x: Double, _ y: Double, _ ctx: TurnContext) -> CGPoint? {
+        let unit = self.unit(ctx)
+        guard let x = (x / unit.width).within(100), let y = (y / unit.height).within(100) else { return nil }
+        return CGPoint(x: x, y: y)
+    }
+
+    private func places(_ raw: Any?, _ ctx: TurnContext) -> [CGPoint] {
+        ((raw as? [[NSNumber]]) ?? []).compactMap { $0.count >= 2 ? place($0[0].doubleValue, $0[1].doubleValue, ctx) : nil }
+    }
+
     struct OpenCall {
         let callID: String
         let tool: TerraToolName
@@ -61,11 +75,23 @@ struct ToolCallStream {
         let ctx: TurnContext
         var kind: CommandKind
         var args = ""
+        /// Each look at `args` reads all of it. From 32 KB on it has to grow by a sixteenth first; the finished call is read whole anyway.
+        var nextLook = 0
         var emittedPoints = 0
         var emittedText = 0
         var emittedStrokes = 0
         /// A line of its script that is no action. Nothing after it runs.
         var stopped = false
+
+        /// Takes in what arrived; false while a look at it would be too soon.
+        mutating func add(_ delta: String) -> Bool {
+            guard args.utf8.count < 8 << 20 else { return false }   // Endless, it would fill the memory.
+            args += delta
+            let size = args.utf8.count
+            guard size >= nextLook else { return false }
+            nextLook = size < 32_768 ? 0 : size + size / 16
+            return true
+        }
     }
 
     /// One line of a script: an action, or the reason there is none.
@@ -107,19 +133,19 @@ struct ToolCallStream {
 
     mutating func ingest(itemID: String, delta: String) -> [CommandUpdate] {
         guard var call = openCalls[itemID], call.tool != .act else { return [] }
-        call.args += delta
         defer { openCalls[itemID] = call }
+        guard call.add(delta) else { return [] }
         switch call.tool {
         case .ink:
             return newStrokes(&call, PartialToolArgumentExtractor.extractCompletedObjects(named: "strokes", from: call.args))
         case .move, .click, .drag, .scroll:
             guard call.emittedPoints == 0,
                   let x = PartialToolArgumentExtractor.extractNumber(named: "x", from: call.args),
-                  let y = PartialToolArgumentExtractor.extractNumber(named: "y", from: call.args)
+                  let y = PartialToolArgumentExtractor.extractNumber(named: "y", from: call.args),
+                  let at = place(x, y, call.ctx)
             else { return [] }
             call.emittedPoints = 1
-            let unit = self.unit(call.ctx)
-            return [update(call, .delta, payload: CommandPayload(points: [CGPoint(x: x / unit.width, y: y / unit.height)]))]
+            return [update(call, .delta, payload: CommandPayload(points: [at]))]
         case .type:
             guard let text = PartialToolArgumentExtractor.extractPartialString(named: "text", from: call.args),
                   text.value.count > call.emittedText
@@ -132,7 +158,7 @@ struct ToolCallStream {
             let titleField = PartialToolArgumentExtractor.extractPartialString(named: "title", from: call.args)
             let title = titleField?.isComplete == true ? titleField?.value : nil
             let rawBlocks = PartialToolArgumentExtractor.extractCompletedObjects(named: "blocks", from: call.args)
-            let parsedBlocks = rawBlocks.compactMap(WidgetBlock.decode(from:))
+            let parsedBlocks = WidgetBlock.decode(all: rawBlocks)
             let positioned = call.args.contains("\"blocks\"") || call.args.contains("\"html\"")
             let hasNewTitle = call.emittedPoints == 0 && positioned && (title?.isEmpty == false)
             let hasNewBlocks = parsedBlocks.count > call.emittedStrokes
@@ -141,8 +167,8 @@ struct ToolCallStream {
             let y = PartialToolArgumentExtractor.extractNumber(named: "y", from: call.args)
             call.emittedPoints = 1
             call.emittedStrokes = parsedBlocks.count
-            let unit = self.unit(call.ctx)
-            var p = CommandPayload(points: (x != nil && y != nil) ? [CGPoint(x: x! / unit.width, y: y! / unit.height)] : [CGPoint(x: 0.5, y: 0.5)])
+            let at = x.flatMap { x in y.flatMap { place(x, $0, call.ctx) } }
+            var p = CommandPayload(points: [at ?? CGPoint(x: 0.5, y: 0.5)])
             p.widgetTitle = title
             if !parsedBlocks.isEmpty { p.widgetBlocks = parsedBlocks }
             // A nested control id is never a panel identity.
@@ -165,17 +191,15 @@ struct ToolCallStream {
         guard strokes.count > call.emittedStrokes else { return [] }
         let fresh = strokes[call.emittedStrokes...].enumerated().map { offset, stroke -> CommandUpdate in
             let shape = (stroke["shape"] as? String)?.lowercased()
-            let unit = self.unit(call.ctx)
-            let points = ((stroke["points"] as? [[NSNumber]]) ?? []).compactMap {
-                $0.count >= 2 ? CGPoint(x: $0[0].doubleValue / unit.width, y: $0[1].doubleValue / unit.height) : nil
-            }
-            func num(_ key: String) -> CGFloat? { (stroke[key] as? NSNumber).map { CGFloat($0.doubleValue) } }
+            let points = places(stroke["points"], call.ctx)
+            func num(_ key: String) -> CGFloat? { (stroke[key] as? NSNumber)?.doubleValue.within(Self.largest).map { CGFloat($0) } }
             let color = InkColor.normalize(stroke["color"] as? String)
             let highlight = shape == "highlight"
             // A highlighter is a broad translucent yellow marker unless told otherwise.
             var style = InkStyle(colorHex: color ?? (highlight ? InkColor.named["yellow"]! : InkStyle().colorHex))
             if highlight { style.strokeWidth = 18; style.opacity = 0.45 }
-            if let w = num("width"), w > 0 { style.strokeWidth = w }
+            // Dashes are as long as the line is wide: a hair of a line has too many to draw.
+            if let w = num("width"), w > 0 { style.strokeWidth = max(0.25, w) }
             let opacity = num("opacity").map { min(1, max(0, $0)) }
             if let opacity { style.opacity = opacity }
             let styleName = stroke["style"] as? String
@@ -187,9 +211,9 @@ struct ToolCallStream {
             p.requestedOpacity = opacity
             p.labelStyle = styleName.flatMap(LabelStyle.init(rawValue:))
             p.fillHex = InkColor.normalize(stroke["fill"] as? String)
-            p.labelText = stroke["text"] as? String
-            // Below 6 pt no display renders text that can be read.
-            p.labelFontSize = num("size").map { max(6, $0) }
+            p.labelText = (stroke["text"] as? String).map { String($0.prefix(4_000)) }
+            // Below 6 pt no display renders text that can be read; far above, a panel tries every size down to one that fits.
+            p.labelFontSize = num("size").map { min(400, max(6, $0)) }
             p.labelFontName = (stroke["font"] as? String)?.trimmingCharacters(in: .whitespaces).nilIfEmpty
             p.labelWeight = (stroke["weight"] as? String).flatMap(LabelWeight.init(rawValue:))
             p.cornerRadius = num("radius").map { max(0, $0) }
@@ -204,9 +228,8 @@ struct ToolCallStream {
     /// The lines of an `act` script completed since last asked, each as a call of its own.
     mutating func newLines(itemID: String, delta: String) -> [ScriptStep] {
         guard var call = openCalls[itemID], call.tool == .act else { return [] }
-        call.args += delta
         defer { openCalls[itemID] = call }
-        guard let script = PartialToolArgumentExtractor.extractPartialString(named: "script", from: call.args) else { return [] }
+        guard call.add(delta), let script = PartialToolArgumentExtractor.extractPartialString(named: "script", from: call.args) else { return [] }
         return Self.lines(&call, script.value, finished: script.isComplete)
     }
 
@@ -239,15 +262,16 @@ struct ToolCallStream {
 
     mutating func finish(_ input: OpenCall, args: [String: Any]) -> [CommandUpdate] {
         var call = input
-        func num(_ key: String) -> Double? { (args[key] as? NSNumber)?.doubleValue }
+        func num(_ key: String) -> Double? { (args[key] as? NSNumber)?.doubleValue.within(Self.largest) }
+        /// A display's ID can be larger than any other number here.
+        func display() -> UInt32? { (args["display"] as? NSNumber).flatMap { UInt32(exactly: $0.doubleValue.rounded()) } }
         func str(_ key: String) -> String? {
             guard let s = (args[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
             return s
         }
         func point(_ xKey: String, _ yKey: String) -> CGPoint? {
             guard let x = num(xKey), let y = num(yKey) else { return nil }
-            let unit = self.unit(input.ctx)
-            return CGPoint(x: x / unit.width, y: y / unit.height)
+            return place(x, y, input.ctx)
         }
 
         var kind = call.kind
@@ -270,8 +294,7 @@ struct ToolCallStream {
             p.option = str("option")
             p.heldKey = str("held")
         case .drag:
-            let unit = self.unit(call.ctx)
-            points += ((args["via"] as? [[Double]]) ?? []).map { CGPoint(x: $0[0] / unit.width, y: $0[1] / unit.height) }
+            points += places(args["via"], call.ctx)
             points += [point("to_x", "to_y")].compactMap { $0 }
         case .scroll:
             p.scrollDirection = str("direction")
@@ -288,7 +311,7 @@ struct ToolCallStream {
             strokes = newStrokes(&call, (args["strokes"] as? [[String: Any]]) ?? [])
             points = []
         case .look:
-            p.targetDisplayID = num("display").flatMap { UInt32(exactly: $0.rounded()) }
+            p.targetDisplayID = display()
         case .wait:
             p.durationMS = Int(min(30, max(0, num("seconds") ?? 1)) * 1000)
         case .open:
@@ -301,7 +324,7 @@ struct ToolCallStream {
         case .clear:
             p.clearIDs = (args["ids"] as? [String]).map { $0.map { $0.trimmingCharacters(in: .whitespaces) } }
             p.clearAll = args["all"] as? Bool ?? false
-            p.targetDisplayID = num("display").flatMap { UInt32(exactly: $0.rounded()) }
+            p.targetDisplayID = display()
         case .status:
             p.taskTitle = str("title")
         case .cancelConfirm:
@@ -310,7 +333,7 @@ struct ToolCallStream {
             p.drawingID = str("id")
             p.widgetTitle = str("title") ?? "Interactive view"
             let rawBlocks = (args["blocks"] as? [[String: Any]]) ?? []
-            let decodedBlocks = rawBlocks.compactMap(WidgetBlock.decode(from:))
+            let decodedBlocks = WidgetBlock.decode(all: rawBlocks)
             if !decodedBlocks.isEmpty { p.widgetBlocks = decodedBlocks }
             p.widgetHTML = args["html"] as? String ?? ""
             if let w = num("width"), let h = num("height") {

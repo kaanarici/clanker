@@ -7,12 +7,16 @@ public enum WidgetExpression {
         case number(Double), ident(String), op(Character), lparen, rparen, comma
     }
 
+    /// Near the largest number there is, a chart can't work out its axis.
+    static let largest = 1e100
+
     public static func evaluate(_ input: String, env: [String: Double]) -> Double? {
         let tokens = tokenize(input)
-        guard !tokens.isEmpty else { return nil }
+        // Every bracket goes a few calls deeper, and the stack ends before a long run of them does.
+        guard (1...500).contains(tokens.count) else { return nil }
         var parser = Parser(tokens: tokens, env: env)
-        guard let value = parser.parseExpression(), parser.index == tokens.count, value.isFinite else { return nil }
-        return value
+        guard let value = parser.parseExpression(), parser.index == tokens.count else { return nil }
+        return value.within(largest)
     }
 
     /// Formats a computed number using compact descriptors (`currency`, `percent`, `integer`, `decimal`, or prefix/suffix like `"$%.0f"`).

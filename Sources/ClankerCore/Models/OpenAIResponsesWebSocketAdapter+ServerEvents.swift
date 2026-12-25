@@ -179,7 +179,8 @@ extension OpenAIResponsesWebSocketAdapter {
             let code = ((obj["error"] as? [String: Any])?["code"] as? String) ?? "steer_failed"
             LiveCompanionController.log("model steer failed: \(code)")
             // The server hands the words back and won't use them. Words it calls unusable would only fail again.
-            if code != "invalid_input", let words = (obj["steer"] as? [String: Any])?["input"] as? [[String: Any]], !words.isEmpty {
+            if code != "invalid_input", let words = (obj["steer"] as? [String: Any])?["input"] as? [[String: Any]], !words.isEmpty,
+               JSONSerialization.isValidJSONObject(words) {
                 sayAgain(words)
             }
 
@@ -273,19 +274,24 @@ extension OpenAIResponsesWebSocketAdapter {
     private func finishCallLocked(itemID: String, arguments: String) -> [CommandUpdate] {
         guard var call = stream.take(itemID) else { return [] }
         onToolCallReady?(call.tool.rawValue)
-        guard let data = arguments.data(using: .utf8),
-              let args = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return [stream.update(call, .cancelled)] }
+        guard let args = SafeJSON.object(Data(arguments.utf8)) else {
+            refuseUnlessBegun(call, "The arguments were not valid JSON.")
+            return [stream.update(call, .cancelled)]
+        }
         if call.tool == .act {
             let rest = ToolCallStream.lines(&call, args["script"] as? String ?? "", finished: true).flatMap(runLineLocked)
-            // Nothing in it could run: say so, or the model would wait for an answer that never comes.
-            if !batches.contains(where: { $0.batch.lines[call.callID] != nil }) {
-                batches[register(call)].batch.outputs[call.callID] = Self.output(call.callID, "{\"ok\":false,\"error\":\"No line was an action.\"}")
-            }
+            refuseUnlessBegun(call, "No line was an action.")
             return rest
         }
         register(call)
         return stream.finish(call, args: args)
+    }
+
+    /// Nothing in the call could run: say so, or the model would wait for an answer that never comes. Lines of a script
+    /// that already ran are its answer.
+    private func refuseUnlessBegun(_ call: ToolCallStream.OpenCall, _ why: String) {
+        guard !batches.contains(where: { $0.batch.lines[call.callID] != nil }) else { return }
+        batches[register(call)].batch.outputs[call.callID] = Self.output(call.callID, "{\"ok\":false,\"error\":\"\(why)\"}")
     }
 
     /// Adds a call to its reply's batch; returns which batch that is.

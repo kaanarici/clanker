@@ -336,7 +336,7 @@ public final class ComposerPanelController: NSObject {
     }
 
     private func makePanel() {
-        openOrigin = Self.openOrigin(on: Self.screenUnderPointer().visibleFrame, size: size)
+        openOrigin = Self.openOrigin(on: Self.screenUnderPointer()?.visibleFrame ?? .zero, size: size)
         CursorSpeedSetting.restore(into: controller)
         // macOS caches Dock icons per bundle path, so a rebuilt icon can keep showing the old art.
         // Set the Dock icon from the bundled file so the running app always shows the current one.
@@ -446,7 +446,7 @@ public final class ComposerPanelController: NSObject {
     /// From hidden, on the display under the pointer: the orb goes exactly over the tile's own, which changes
     /// nothing to look at. `leave` does the rest once it is really on screen, however long a busy Mac takes.
     private func appear(_ panel: NSPanel) {
-        openOrigin = Self.openOrigin(on: Self.screenUnderPointer().visibleFrame, size: size)
+        openOrigin = Self.openOrigin(on: Self.screenUnderPointer()?.visibleFrame ?? .zero, size: size)
         flight.progress = 0
         flight.velocity = 0
         layout()
@@ -559,9 +559,10 @@ public final class ComposerPanelController: NSObject {
     }
 
     /// The display the user is working on: the one under the mouse pointer.
-    static func screenUnderPointer() -> NSScreen {
+    /// There is none while the last one is unplugged; the panel is placed again once one is back.
+    static func screenUnderPointer() -> NSScreen? {
         let mouse = NSEvent.mouseLocation
-        return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens[0]
+        return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens.first
     }
 
     /// Top-centre of a display, 12 pt below its menu bar / safe area (the panel adds 18 pt of padding).

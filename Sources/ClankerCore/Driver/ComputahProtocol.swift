@@ -19,6 +19,13 @@ public struct ComputahRect: Equatable, Codable, Sendable {
         self.init(x: Double(cgRect.origin.x), y: Double(cgRect.origin.y), width: Double(cgRect.width), height: Double(cgRect.height))
     }
 
+    /// An app can put its window anywhere. What no screen reaches is kept where `Int()` can still count it.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func side(_ key: CodingKeys) throws -> Double { min(1e9, max(-1e9, try c.decode(Double.self, forKey: key))) }
+        self.init(x: try side(.x), y: try side(.y), width: try side(.width), height: try side(.height))
+    }
+
     public var cgRect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
     public var center: CGPoint { CGPoint(x: x + width * 0.5, y: y + height * 0.5) }
     public var area: Double { max(0, width) * max(0, height) }
@@ -32,6 +39,15 @@ public struct ComputahRect: Equatable, Codable, Sendable {
         let x1 = max(x, other.x), y1 = max(y, other.y)
         let x2 = min(x + width, other.x + other.width), y2 = min(y + height, other.y + other.height)
         return (x2 > x1 && y2 > y1) ? ComputahRect(x: x1, y: y1, width: x2 - x1, height: y2 - y1) : nil
+    }
+}
+
+extension KeyedDecodingContainer {
+    /// macOS numbers its processes in 31 bits, and `pid_t()` ends the app on more.
+    func decodePID(forKey key: Key) throws -> UInt32 {
+        let pid = try decode(UInt32.self, forKey: key)
+        guard pid <= Int32.max else { throw DecodingError.dataCorruptedError(forKey: key, in: self, debugDescription: "Invalid pid: \(pid)") }
+        return pid
     }
 }
 
@@ -155,6 +171,13 @@ public struct ComputahAppInfo: Equatable, Codable, Sendable {
         self.appID = appID; self.name = name; self.pid = pid
         self.bundlePath = bundlePath; self.active = active; self.hidden = hidden
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(appID: try c.decode(String.self, forKey: .appID), name: try c.decode(String.self, forKey: .name), pid: try c.decodePID(forKey: .pid),
+                  bundlePath: try c.decodeIfPresent(String.self, forKey: .bundlePath), active: try c.decode(Bool.self, forKey: .active),
+                  hidden: try c.decode(Bool.self, forKey: .hidden))
+    }
 }
 
 public struct ComputahWindowInfo: Equatable, Codable, Sendable {
@@ -189,7 +212,7 @@ public struct ComputahWindowInfo: Equatable, Codable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         windowID = try ComputahWindowIDWire.decode(from: c, forKey: .windowID)
-        pid = try c.decode(UInt32.self, forKey: .pid)
+        pid = try c.decodePID(forKey: .pid)
         title = try c.decode(String.self, forKey: .title)
         bounds = try c.decode(ComputahRect.self, forKey: .bounds)
         focused = try c.decode(Bool.self, forKey: .focused)
