@@ -1,176 +1,114 @@
-//! macOS Accessibility filters & low-level attribute readers: occluded-spinner hit-test filter
-//! (`is_hidden_spinner`), OS sharing pill detector (`is_sharing_indicator`), `AXActivationPoint`,
-//! and safe CF/AX value copy helpers.
+//! Reading and writing accessibility attributes, one at a time or in batches, each call bounded by a timeout.
 
 #![allow(unsafe_code, reason = "isolated macOS Accessibility attribute/hit-test FFI")]
 
+use std::collections::HashMap;
 use std::ptr;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use crate::platform::planner::{classify_spinner_occlusion, is_sharing_indicator_children};
+use crate::platform::planner::is_sharing_indicator_children;
 use crate::policy::plain_label;
 use crate::protocol::Rect;
 use crate::tree::MAX_LABEL_CHARS;
 
 use super::cf_helpers::{
-    ax_error_code, ax_is_error_sentinel, ax_value_point, ax_value_size, ax_window_id, cf_bool, cf_is_null,
-    cf_number_f64, cf_number_i64, cf_string, cf_string_to_rust,
+    ax_error_code, ax_value_point, ax_value_size, cf_array_from_refs, cf_bool, cf_is_null, cf_number_f64,
+    cf_number_i64, cf_string, cf_string_to_rust,
 };
 use super::ffi::{
-    AXUIElementCopyActionNames, AXUIElementCopyAttributeValue, AXUIElementCopyAttributeValues,
-    AXUIElementCopyElementAtPosition, AXUIElementCreateApplication, AXUIElementGetPid, AXUIElementGetTypeID,
-    AXUIElementIsAttributeSettable, AXUIElementRef, AXUIElementSetMessagingTimeout, CFArrayGetCount, CFArrayGetTypeID,
-    CFArrayGetValueAtIndex, CFEqual, CFGetTypeID, CFTypeRef, CfRef, K_AX_ERROR_ATTRIBUTE_UNSUPPORTED,
+    AXUIElementCopyAttributeValue, AXUIElementCopyAttributeValues, AXUIElementCopyElementAtPosition,
+    AXUIElementCopyMultipleAttributeValues, AXUIElementCreateApplication, AXUIElementGetPid, AXUIElementGetTypeID,
+    AXUIElementIsAttributeSettable, AXUIElementPerformAction, AXUIElementRef, AXUIElementSetAttributeValue,
+    AXUIElementSetMessagingTimeout, CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex, CFEqual, CFGetTypeID,
+    CFHash, CFTypeRef, CfRef, K_AX_ERROR_ACTION_UNSUPPORTED, K_AX_ERROR_ATTRIBUTE_UNSUPPORTED,
     K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_FAILURE, K_AX_ERROR_NO_VALUE, K_AX_ERROR_NOT_IMPLEMENTED,
-    K_AX_ERROR_SUCCESS,
+    K_AX_ERROR_SUCCESS, kCFBooleanTrue,
 };
 
-const SPINNER_HIT_TEST_TIMEOUT_SECS: f32 = 0.1;
-const MAX_SPINNER_PARENT_HOPS: usize = 32;
+const PARENT_TIMEOUT_SECS: f32 = 0.1;
 
-/// Detect an occluded native `AXBusyIndicator` so hidden background-tab/sheet spinners never stall `observe`.
-///
-/// Hit-tests the spinner's visible center via `AXUIElementCopyElementAtPosition` and walks up to
-/// `32` `AXParent` hops, every AX call bounded by `min(0.1 s, time left before deadline)`; ignores
-/// the spinner ONLY when occluded by an unrelated same-window native view (never dismissing
-/// spinners inside an `AXWebArea`). Running out of time or of ancestor role evidence keeps it visible.
-#[must_use]
-pub(super) fn is_hidden_spinner(spinner: AXUIElementRef, window_bounds: Rect, deadline: Instant) -> bool {
-    // A degenerate window frame proves nothing about visibility.
-    if window_bounds.width <= 0.0 || window_bounds.height <= 0.0 {
-        return false;
-    }
-    let mut pid: i32 = 0;
-    // SAFETY: `spinner` is a live AXUIElementRef.
-    if unsafe { AXUIElementGetPid(spinner, &mut pid) } != K_AX_ERROR_SUCCESS || pid <= 0 {
-        return false;
-    }
-    let Some(timeout) = spinner_call_timeout(deadline) else {
-        return false;
-    };
-    // SAFETY: `spinner` is a live AXUIElementRef; bounds its `AXWindow` and geometry IPC below.
-    unsafe {
-        let _ = AXUIElementSetMessagingTimeout(spinner, timeout);
-    }
-    let Some(win_id) = ax_window_id(spinner) else {
-        return false;
-    };
-    let Some(timeout) = spinner_call_timeout(deadline) else {
-        return false;
-    };
-    // SAFETY: `spinner` is a live AXUIElementRef.
-    unsafe {
-        let _ = AXUIElementSetMessagingTimeout(spinner, timeout);
-    }
-    let Some(spinner_bounds) = read_element_bounds(spinner) else {
-        return false;
-    };
-    // Spinner frame lies wholly outside its own (non-degenerate) window: it cannot be on screen.
-    let Some(visible) = spinner_bounds.intersection(&window_bounds) else {
-        return spinner_bounds.width > 0.0 && spinner_bounds.height > 0.0;
-    };
-    let (cx, cy) = visible.center();
-
-    // SAFETY: Creates owned AX application handle with 0.1 s timeout and hit-tests `(cx, cy)`.
-    let Some(app_el) = CfRef::from_owned(unsafe { AXUIElementCreateApplication(pid) }) else {
-        return false;
-    };
-    let Some(timeout) = spinner_call_timeout(deadline) else {
-        return false;
-    };
-    // SAFETY: `app_el` is a live AXUIElementRef.
-    unsafe {
-        let _ = AXUIElementSetMessagingTimeout(app_el.as_ptr(), timeout);
-    }
-    let mut hit_raw: AXUIElementRef = ptr::null();
-    // SAFETY: `app_el` is live and `hit_raw` receives an owned (+1) AXUIElementRef on success.
-    let rc = unsafe { AXUIElementCopyElementAtPosition(app_el.as_ptr(), cx as f32, cy as f32, &mut hit_raw) };
-    if rc != K_AX_ERROR_SUCCESS {
-        return false;
-    }
-    let Some(hit) = CfRef::from_owned(hit_raw) else {
-        return false;
-    };
-    let Some(timeout) = spinner_call_timeout(deadline) else {
-        return false;
-    };
-    // SAFETY: `hit` is a live AXUIElementRef; bounds its `AXWindow` read below.
-    unsafe {
-        let _ = AXUIElementSetMessagingTimeout(hit.as_ptr(), timeout);
-    }
-
-    // SAFETY: Both `hit` and `spinner` are live CF objects.
-    let same_element = unsafe { CFEqual(hit.as_ptr(), spinner) != 0 };
-    if same_element {
-        return false;
-    }
-    let same_window = ax_window_id(hit.as_ptr()) == Some(win_id);
-    if !same_window {
-        return false;
-    }
-
-    let mut ancestors: Vec<(Option<String>, bool)> = Vec::with_capacity(MAX_SPINNER_PARENT_HOPS);
-    let mut reached_root = false;
-    let mut cur = match copy_ax_parent(spinner, deadline) {
-        Ok(Some(parent)) => parent,
-        // AX error or deadline: the chain is unproven, so the spinner stays visible.
-        Ok(None) | Err(_) => return false,
-    };
-    for _ in 0..MAX_SPINNER_PARENT_HOPS {
-        // SAFETY: Both `cur` and `hit` are live CF objects.
-        let is_hit = unsafe { CFEqual(cur.as_ptr(), hit.as_ptr()) != 0 };
-        let Some(timeout) = spinner_call_timeout(deadline) else {
-            return false;
-        };
-        // SAFETY: `cur` is a live AXUIElementRef; bounds its `AXRole` IPC strictly within `deadline`.
-        unsafe {
-            let _ = AXUIElementSetMessagingTimeout(cur.as_ptr(), timeout);
-        }
-        let Some(role) = copy_ax_string(cur.as_ptr(), "AXRole") else {
-            return false;
-        };
-        let stop_early = is_hit || role == "AXWebArea";
-        ancestors.push((Some(role), is_hit));
-        if stop_early {
-            break;
-        }
-        match copy_ax_parent(cur.as_ptr(), deadline) {
-            Ok(Some(parent)) => cur = parent,
-            Ok(None) => {
-                reached_root = true;
-                break;
-            }
-            Err(_) => break,
-        }
-    }
-
-    let borrowed: Vec<(Option<&str>, bool)> = ancestors.iter().map(|(r, is_hit)| (r.as_deref(), *is_hit)).collect();
-    classify_spinner_occlusion(same_element, same_window, &borrowed, reached_root)
+/// The accessibility element of the app `pid`, whose calls give up after `timeout_secs`.
+pub(super) fn ax_app(pid: u32, timeout_secs: f32) -> Option<CfRef> {
+    let pid = i32::try_from(pid).ok()?;
+    // SAFETY: Returns an owned (+1) application element; nothing is asked of the app yet.
+    let app = CfRef::from_owned(unsafe { AXUIElementCreateApplication(pid) })?;
+    set_ax_timeout_secs(app.as_ptr(), timeout_secs);
+    Some(app)
 }
 
-/// Per-call AX timeout for the spinner probe: `min(0.1 s, time left)`, `None` once out of time.
-fn spinner_call_timeout(deadline: Instant) -> Option<f32> {
+/// What the app says is at `pt`. `Ok(None)` when it says nothing is.
+pub(super) fn ax_hit(scope: &CfRef, pt: (f64, f64)) -> Result<Option<CfRef>, i32> {
+    let mut raw = ptr::null();
+    // SAFETY: `scope` is a live AX element; `raw` receives one owned reference on success.
+    match unsafe { AXUIElementCopyElementAtPosition(scope.as_ptr(), pt.0 as f32, pt.1 as f32, &mut raw) } {
+        K_AX_ERROR_SUCCESS => CfRef::from_owned(raw).map(Some).ok_or(K_AX_ERROR_CANNOT_COMPLETE),
+        K_AX_ERROR_NO_VALUE => Ok(None),
+        err => Err(err),
+    }
+}
+
+/// Writes an attribute and returns the `AXError`. Callers check the fence first.
+pub(super) fn set_ax_attr(el: AXUIElementRef, attr: &str, value: CFTypeRef) -> i32 {
+    let Some(attr) = cf_string(attr) else { return K_AX_ERROR_ATTRIBUTE_UNSUPPORTED };
+    // SAFETY: `el`, `attr` and `value` are live CF objects.
+    unsafe { AXUIElementSetAttributeValue(el, attr.as_ptr(), value) }
+}
+
+pub(super) fn set_ax_true(el: AXUIElementRef, attr: &str) -> i32 {
+    // SAFETY: `kCFBooleanTrue` is a process-lifetime constant.
+    set_ax_attr(el, attr, unsafe { kCFBooleanTrue })
+}
+
+/// Performs an accessibility action and returns the `AXError`. Callers check the fence first.
+pub(super) fn ax_perform(el: AXUIElementRef, action: &str) -> i32 {
+    let Some(action) = cf_string(action) else { return K_AX_ERROR_ACTION_UNSUPPORTED };
+    // SAFETY: `el` and `action` are live CF objects.
+    unsafe { AXUIElementPerformAction(el, action.as_ptr()) }
+}
+
+pub(super) fn is_same(a: AXUIElementRef, b: AXUIElementRef) -> bool {
+    // SAFETY: Both are live AX elements.
+    unsafe { CFEqual(a, b) != 0 }
+}
+
+/// The elements a walk has been to.
+#[derive(Default)]
+pub(super) struct Visited(HashMap<usize, Vec<CfRef>>);
+
+impl Visited {
+    /// True the first time.
+    pub(super) fn insert(&mut self, el: &CfRef) -> bool {
+        // SAFETY: `el` is a live AX element.
+        let bucket = self.0.entry(unsafe { CFHash(el.as_ptr()) }).or_default();
+        let new = !bucket.iter().any(|seen| is_same(seen.as_ptr(), el.as_ptr()));
+        if new {
+            bucket.push(el.clone());
+        }
+        new
+    }
+}
+
+/// `min(0.1 s, time left)`, or `None` once out of time.
+fn parent_timeout(deadline: Instant) -> Option<f32> {
     let left = deadline.saturating_duration_since(Instant::now()).as_secs_f32();
-    (left > 0.001).then(|| left.min(SPINNER_HIT_TEST_TIMEOUT_SECS))
+    (left > 0.001).then(|| left.min(PARENT_TIMEOUT_SECS))
 }
 
-/// Read `AXParent` with a deadline-bounded timeout: `Ok(None)` is a genuine root (`NoValue` or
-/// `AttributeUnsupported` for spinner occlusion).
+/// Reads `AXParent` before `deadline`. `Ok(None)` is a real root.
 pub(super) fn copy_ax_parent(el: AXUIElementRef, deadline: Instant) -> Result<Option<CfRef>, i32> {
-    let timeout = spinner_call_timeout(deadline).ok_or(K_AX_ERROR_CANNOT_COMPLETE)?;
-    // SAFETY: `el` is a live AXUIElementRef; bounds the IPC so hung apps cannot stall `observe`.
-    unsafe {
-        let _ = AXUIElementSetMessagingTimeout(el, timeout);
-    }
+    set_ax_timeout_secs(el, parent_timeout(deadline).ok_or(K_AX_ERROR_CANNOT_COMPLETE)?);
     let parent = copy_ax_raw(el, "AXParent")?;
-    if let Some(p) = parent.as_ref() {
-        let t = spinner_call_timeout(deadline).ok_or(K_AX_ERROR_CANNOT_COMPLETE)?;
-        // SAFETY: `p` is a live AXUIElementRef; bounds its upcoming `AXRole` read.
-        unsafe {
-            let _ = AXUIElementSetMessagingTimeout(p.as_ptr(), t);
-        }
+    if let Some(p) = &parent {
+        set_ax_timeout_secs(p.as_ptr(), parent_timeout(deadline).ok_or(K_AX_ERROR_CANNOT_COMPLETE)?);
     }
     Ok(parent)
+}
+
+/// What `el` is inside of, nearest first, as far as it can be read before `deadline`.
+pub(super) fn ancestors(el: AXUIElementRef, deadline: Instant) -> impl Iterator<Item = CfRef> {
+    let up = move |el: AXUIElementRef| copy_ax_parent(el, deadline).ok().flatten();
+    std::iter::successors(up(el), move |cur| up(cur.as_ptr()))
 }
 
 /// Set an explicit per-element AX messaging timeout (used at dispatch time so late walk deadlines never linger).
@@ -189,10 +127,7 @@ pub(super) fn apply_deadline_timeout(el: AXUIElementRef, deadline: Instant) -> b
         return false;
     }
     let clamped = (remaining * 0.25).clamp(0.001, 0.15).min(remaining);
-    // SAFETY: `el` is a valid AXUIElementRef.
-    unsafe {
-        let _ = AXUIElementSetMessagingTimeout(el, clamped);
-    }
+    set_ax_timeout_secs(el, clamped);
     true
 }
 
@@ -200,14 +135,10 @@ pub(super) fn apply_deadline_timeout(el: AXUIElementRef, deadline: Instant) -> b
 pub(super) fn ax_element_pid_checked(el: AXUIElementRef) -> Result<u32, i32> {
     let mut pid: i32 = 0;
     // SAFETY: `el` is a valid AXUIElementRef.
-    let rc = unsafe { AXUIElementGetPid(el, &mut pid) };
-    if rc != K_AX_ERROR_SUCCESS {
-        return Err(rc);
+    match unsafe { AXUIElementGetPid(el, &mut pid) } {
+        K_AX_ERROR_SUCCESS => u32::try_from(pid).ok().filter(|&pid| pid != 0).ok_or(K_AX_ERROR_NO_VALUE),
+        err => Err(err),
     }
-    if pid <= 0 {
-        return Err(K_AX_ERROR_NO_VALUE);
-    }
-    u32::try_from(pid).map_err(|_| K_AX_ERROR_NO_VALUE)
 }
 
 /// Read the owning PID of an `AXUIElementRef`.
@@ -216,26 +147,16 @@ pub(super) fn ax_element_pid(el: AXUIElementRef) -> Option<u32> {
     ax_element_pid_checked(el).ok()
 }
 
-/// Returns `true` if `el` is macOS's native OS window-sharing pill (`WindowSharingSessionButton`).
-/// Pages at most 2 children and bounds every IPC call to `deadline` when provided.
+/// True if `el` is the pill macOS shows on a shared window (`WindowSharingSessionButton`).
 #[must_use]
-pub(super) fn is_sharing_indicator(el: AXUIElementRef, deadline: Option<Instant>) -> bool {
-    if let Some(dl) = deadline
-        && !apply_deadline_timeout(el, dl)
-    {
+pub(super) fn is_sharing_indicator(el: AXUIElementRef, deadline: Instant) -> bool {
+    if !apply_deadline_timeout(el, deadline) {
         return false;
     }
     let children = copy_ax_element_array_paged(el, "AXChildren", 2);
-    if children.len() != 1 {
-        return false;
-    }
-    if let Some(dl) = deadline
-        && !apply_deadline_timeout(children[0].as_ptr(), dl)
-    {
-        return false;
-    }
-    let title = copy_ax_string(children[0].as_ptr(), "AXTitle");
-    is_sharing_indicator_children(&[title.as_deref()])
+    let [only] = children.as_slice() else { return false };
+    apply_deadline_timeout(only.as_ptr(), deadline)
+        && is_sharing_indicator_children(&[copy_ax_string(only.as_ptr(), "AXTitle").as_deref()])
 }
 
 const TITLEBAR_BAND_MAX_HEIGHT: f64 = 64.0;
@@ -243,15 +164,8 @@ const TRAFFIC_LIGHT_MARGIN: f64 = 4.0;
 const TRAFFIC_LIGHT_CLEARANCE: f64 = 16.0;
 
 fn read_rect(el: AXUIElementRef) -> Option<Rect> {
-    let pos = copy_ax_element(el, "AXPosition").and_then(|v| ax_value_point(v.as_ptr()))?;
-    let sz = copy_ax_element(el, "AXSize").and_then(|v| ax_value_size(v.as_ptr()))?;
-    if !pos.x.is_finite() || !pos.y.is_finite() || !sz.width.is_finite() || !sz.height.is_finite() {
-        return None;
-    }
-    if sz.width <= 0.0 || sz.height <= 0.0 {
-        return None;
-    }
-    Some(Rect { x: pos.x, y: pos.y, width: sz.width, height: sz.height })
+    read_element_bounds(el)
+        .filter(|r| [r.x, r.y, r.width, r.height].iter().all(|v| v.is_finite()) && r.width > 0.0 && r.height > 0.0)
 }
 
 fn rect_in_titlebar_band(r: Rect, win_bounds: Rect) -> bool {
@@ -360,30 +274,12 @@ pub(super) fn read_activation_point(pid: u32, win_el: AXUIElementRef, win_bounds
     if plan.strip_candidates.is_empty() {
         return None;
     }
-
-    let pid_i32 = i32::try_from(pid).ok()?;
-    // SAFETY: Creates an owned AX application handle with a short timeout to verify each strip point.
-    let app_el = CfRef::from_owned(unsafe { AXUIElementCreateApplication(pid_i32) })?;
-    // SAFETY: `app_el` is a live AXUIElementRef.
-    unsafe {
-        let _ = AXUIElementSetMessagingTimeout(app_el.as_ptr(), 0.08);
-    }
-    for pt in plan.strip_candidates {
-        let mut hit_raw: AXUIElementRef = ptr::null();
-        // SAFETY: `app_el` is live and `hit_raw` receives an owned (+1) AXUIElementRef on success.
-        if unsafe { AXUIElementCopyElementAtPosition(app_el.as_ptr(), pt.0 as f32, pt.1 as f32, &mut hit_raw) }
-            != K_AX_ERROR_SUCCESS
-        {
-            continue;
-        }
-        let Some(hit) = CfRef::from_owned(hit_raw) else {
-            continue;
-        };
-        if copy_ax_string(hit.as_ptr(), "AXRole").as_deref().is_some_and(is_inert_titlebar_hit_role) {
-            return Some(pt);
-        }
-    }
-    None
+    let app = ax_app(pid, 0.08)?;
+    plan.strip_candidates.into_iter().find(|&pt| {
+        ax_hit(&app, pt).ok().flatten().is_some_and(|hit| {
+            copy_ax_string(hit.as_ptr(), "AXRole").as_deref().is_some_and(is_inert_titlebar_hit_role)
+        })
+    })
 }
 
 pub(super) fn cf_array_to_ax_elements(arr: CFTypeRef) -> Vec<CfRef> {
@@ -412,15 +308,7 @@ pub(super) fn cf_array_to_ax_elements(arr: CFTypeRef) -> Vec<CfRef> {
 }
 
 pub(super) fn copy_ax_string(el: AXUIElementRef, attr: &str) -> Option<String> {
-    let cf_attr = cf_string(attr)?;
-    let mut out: CFTypeRef = ptr::null();
-    // SAFETY: `el` and `cf_attr` are valid live CF objects.
-    let rc = unsafe { AXUIElementCopyAttributeValue(el, cf_attr.as_ptr(), &mut out) };
-    if rc != K_AX_ERROR_SUCCESS {
-        return None;
-    }
-    let val = CfRef::from_owned(out)?;
-    cf_string_to_rust(val.as_ptr())
+    copy_ax_element(el, attr).and_then(|val| cf_string_to_rust(val.as_ptr()))
 }
 
 /// Copy an attribute distinguishing "absent" (`Ok(None)`: no value / unsupported) from AX failures
@@ -446,58 +334,27 @@ pub(super) enum CheckedState {
 }
 
 pub(super) fn copy_ax_checked_state(el: AXUIElementRef) -> Option<CheckedState> {
-    let cf_attr = cf_string("AXValue")?;
-    let mut out: CFTypeRef = ptr::null();
-    // SAFETY: `el` and `cf_attr` are valid live CF objects.
-    let rc = unsafe { AXUIElementCopyAttributeValue(el, cf_attr.as_ptr(), &mut out) };
-    if rc != K_AX_ERROR_SUCCESS {
-        return None;
-    }
-    let val = CfRef::from_owned(out)?;
-    if let Some(b) = cf_bool(val.as_ptr()) {
-        return Some(if b { CheckedState::Checked } else { CheckedState::Unchecked });
-    }
-    match cf_number_i64(val.as_ptr()) {
-        Some(0) => Some(CheckedState::Unchecked),
-        Some(1) => Some(CheckedState::Checked),
-        Some(2) => Some(CheckedState::Mixed),
+    let val = copy_ax_element(el, "AXValue")?;
+    match cf_bool(val.as_ptr()).map(i64::from).or_else(|| cf_number_i64(val.as_ptr()))? {
+        0 => Some(CheckedState::Unchecked),
+        1 => Some(CheckedState::Checked),
+        2 => Some(CheckedState::Mixed),
         _ => None,
     }
 }
 
 pub(super) fn copy_ax_bool_or_int(el: AXUIElementRef, attr: &str) -> Option<bool> {
-    let cf_attr = cf_string(attr)?;
-    let mut out: CFTypeRef = ptr::null();
-    // SAFETY: `el` and `cf_attr` are valid live CF objects.
-    let rc = unsafe { AXUIElementCopyAttributeValue(el, cf_attr.as_ptr(), &mut out) };
-    if rc != K_AX_ERROR_SUCCESS {
-        return None;
-    }
-    let val = CfRef::from_owned(out)?;
+    let val = copy_ax_element(el, attr)?;
     cf_bool(val.as_ptr()).or_else(|| cf_number_i64(val.as_ptr()).map(|n| n != 0))
 }
 
 pub(super) fn copy_ax_f64(el: AXUIElementRef, attr: &str) -> Option<f64> {
-    let cf_attr = cf_string(attr)?;
-    let mut out: CFTypeRef = ptr::null();
-    // SAFETY: `el` and `cf_attr` are valid live CF objects.
-    let rc = unsafe { AXUIElementCopyAttributeValue(el, cf_attr.as_ptr(), &mut out) };
-    if rc != K_AX_ERROR_SUCCESS {
-        return None;
-    }
-    let val = CfRef::from_owned(out)?;
+    let val = copy_ax_element(el, attr)?;
     cf_number_f64(val.as_ptr()).or_else(|| cf_number_i64(val.as_ptr()).map(|n| n as f64))
 }
 
 pub(super) fn copy_ax_element(el: AXUIElementRef, attr: &str) -> Option<CfRef> {
-    let cf_attr = cf_string(attr)?;
-    let mut out: CFTypeRef = ptr::null();
-    // SAFETY: `el` and `cf_attr` are valid live CF objects.
-    let rc = unsafe { AXUIElementCopyAttributeValue(el, cf_attr.as_ptr(), &mut out) };
-    if rc != K_AX_ERROR_SUCCESS {
-        return None;
-    }
-    CfRef::from_owned(out)
+    copy_ax_raw(el, attr).ok().flatten()
 }
 
 /// Copy an attribute strictly verified to be a CoreFoundation `AXUIElementRef` (`AXUIElementGetTypeID()`).
@@ -509,13 +366,7 @@ pub(super) fn copy_ax_ui_element(el: AXUIElementRef, attr: &str) -> Option<CfRef
 
 /// Page up to `max_items` `AXUIElementRef` items from an AX array attribute without bulk-copying.
 pub(super) fn copy_ax_element_array_paged(el: AXUIElementRef, attr: &str, max_items: usize) -> Vec<CfRef> {
-    if max_items == 0 {
-        return Vec::new();
-    }
-    let Some(cf_attr) = cf_string(attr) else {
-        return Vec::new();
-    };
-    let Ok(limit) = isize::try_from(max_items) else {
+    let (Some(cf_attr), Ok(limit)) = (cf_string(attr), isize::try_from(max_items)) else {
         return Vec::new();
     };
     let mut out: CFTypeRef = ptr::null();
@@ -524,10 +375,7 @@ pub(super) fn copy_ax_element_array_paged(el: AXUIElementRef, attr: &str, max_it
     if rc != K_AX_ERROR_SUCCESS {
         return Vec::new();
     }
-    let Some(arr) = CfRef::from_owned(out) else {
-        return Vec::new();
-    };
-    cf_array_to_ax_elements(arr.as_ptr())
+    CfRef::from_owned(out).map(|arr| cf_array_to_ax_elements(arr.as_ptr())).unwrap_or_default()
 }
 
 pub(super) fn read_element_bounds(el: AXUIElementRef) -> Option<Rect> {
@@ -548,18 +396,39 @@ pub(super) fn is_attr_settable(el: AXUIElementRef, attr: &str) -> bool {
     rc == K_AX_ERROR_SUCCESS && settable != 0
 }
 
-pub(super) fn batch_ref(batch: &CfRef, idx: isize) -> Option<CFTypeRef> {
-    // SAFETY: `batch` is a CFArray returned by AXUIElementCopyMultipleAttributeValues.
-    unsafe {
-        if CFGetTypeID(batch.as_ptr()) != CFArrayGetTypeID() {
-            return None;
+/// A `CFArray` of attribute names.
+pub(super) fn attr_array(names: &[&str]) -> Option<CfRef> {
+    let owned: Vec<CfRef> = names.iter().map(|name| cf_string(name)).collect::<Option<_>>()?;
+    let refs: Vec<CFTypeRef> = owned.iter().map(CfRef::as_ptr).collect();
+    cf_array_from_refs(&refs)
+}
+
+/// Reads all of `names` in one call. The array of names is made once.
+pub(super) fn copy_attrs(el: AXUIElementRef, names: &'static [&'static str]) -> Result<CfRef, i32> {
+    static ARRAYS: OnceLock<Mutex<HashMap<&'static [&'static str], CfRef>>> = OnceLock::new();
+    let made = || {
+        let mut arrays = ARRAYS.get_or_init(Mutex::default).lock().ok()?;
+        if let Some(known) = arrays.get(names) {
+            return Some(known.clone());
         }
-        if idx < 0 || idx >= CFArrayGetCount(batch.as_ptr()) {
-            return None;
-        }
-        let val = CFArrayGetValueAtIndex(batch.as_ptr(), idx);
-        if ax_is_error_sentinel(val) { None } else { Some(val) }
+        let array = attr_array(names)?;
+        arrays.insert(names, array.clone());
+        Some(array)
+    };
+    copy_batch(el, &made().ok_or(K_AX_ERROR_CANNOT_COMPLETE)?)
+}
+
+pub(super) fn copy_batch(el: AXUIElementRef, attrs: &CfRef) -> Result<CfRef, i32> {
+    let mut out: CFTypeRef = ptr::null();
+    // SAFETY: `el` and `attrs` are live CF objects; `out` receives an owned CFArrayRef on success.
+    match unsafe { AXUIElementCopyMultipleAttributeValues(el, attrs.as_ptr(), 0, &mut out) } {
+        K_AX_ERROR_SUCCESS => CfRef::from_owned(out).ok_or(K_AX_ERROR_CANNOT_COMPLETE),
+        err => Err(err),
     }
+}
+
+pub(super) fn batch_ref(batch: &CfRef, idx: isize) -> Option<CFTypeRef> {
+    batch_ref_checked(batch, idx, false).ok().flatten()
 }
 
 /// Distinguish benignly absent batch attributes (`kCFNull` / `kAXErrorNoValue` / `kAXErrorAttributeUnsupported`)
@@ -598,7 +467,7 @@ fn is_benign_batch_absence(code: i32, allow_appkit_label_absence: bool) -> bool 
 /// where AppKit (e.g. macOS 27 `AXToolbar` `AXButton`s) can return `kAXErrorFailure (-25200)` or
 /// `kAXErrorNotImplemented (-25208)` for `AXSubrole` even while `AXRole` succeeds cleanly.
 #[must_use]
-pub(super) fn allows_appkit_subrole_absence(role: &str) -> bool {
+fn allows_appkit_subrole_absence(role: &str) -> bool {
     matches!(
         role,
         "AXButton"
@@ -646,83 +515,18 @@ pub(super) fn batch_i64_checked(batch: &CfRef, idx: isize) -> Result<Option<i64>
     batch_ref_checked(batch, idx, false)?.map(|val| cf_number_i64(val).ok_or(-1)).transpose()
 }
 
-pub(super) fn extract_batch_children(el: AXUIElementRef, batch: &CfRef, role: &str) -> (Vec<CfRef>, bool) {
-    // Only query virtualized visibility arrays (`AXVisibleRows` / `AXVisibleChildren`) on roles
-    // that actually virtualize children; regular buttons/groups/windows read `AXChildren` directly
-    // from the already-fetched batch without forcing target-app visibility rect computation.
-    if matches!(role, "AXOutline" | "AXTable") {
-        let rows = copy_ax_element_array_paged(el, "AXVisibleRows", 512);
-        if !rows.is_empty() {
-            return (rows, true);
-        }
-        let visible = copy_ax_element_array_paged(el, "AXVisibleChildren", 512);
-        if !visible.is_empty() {
-            return (visible, true);
-        }
-    } else if matches!(role, "AXScrollArea" | "AXList" | "AXGrid" | "AXCollectionView") {
-        let visible = copy_ax_element_array_paged(el, "AXVisibleChildren", 512);
-        if !visible.is_empty() {
-            return (visible, true);
-        }
-    }
-    match batch_ref_checked(batch, 7, false) {
-        Ok(Some(array)) => {
-            let items = cf_array_to_ax_elements(array);
-            // SAFETY: The non-null borrowed value is live while the batch is held. Check the type before using it.
-            let valid =
-                unsafe { CFGetTypeID(array) == CFArrayGetTypeID() && CFArrayGetCount(array) as usize == items.len() };
-            (items, valid)
-        }
-        Ok(None) => (Vec::new(), true),
-        Err(_) => (Vec::new(), false),
-    }
-}
-
-pub(super) fn should_read_secondary_actions(role: &str, subrole: Option<&str>, in_web_area: bool) -> bool {
-    match role {
-        "AXButton" => matches!(subrole, Some("AXMenuButton" | "AXFullScreenButton" | "AXZoomButton")),
-        "AXPopUpButton"
-        | "AXMenuButton"
-        | "AXComboBox"
-        | "AXStepper"
-        | "AXIncrementor"
-        | "AXSlider"
-        | "AXDisclosureTriangle" => true,
-        // Chromium/Electron attach generic `AXShowMenu`/`AXScrollToVisible` to every web row and
-        // cell; skip per-cell IPC inside web areas so empty structural rows/cells collapse cleanly.
-        "AXRow" | "AXCell" => !in_web_area,
-        _ => false,
-    }
-}
-
-pub(super) fn read_secondary_actions(el: AXUIElementRef, role: &str) -> Vec<String> {
-    let mut names: CFTypeRef = ptr::null();
-    // SAFETY: `el` is a valid AXUIElementRef; `names` receives an owned CFArrayRef on success.
-    let rc = unsafe { AXUIElementCopyActionNames(el, &mut names) };
-    if rc != K_AX_ERROR_SUCCESS {
-        return Vec::new();
-    }
-    let Some(arr) = CfRef::from_owned(names) else {
-        return Vec::new();
+/// The children to walk into: only the visible ones of a list or table, which can hold thousands.
+pub(super) fn extract_batch_children(el: AXUIElementRef, batch: &CfRef, role: &str) -> Vec<CfRef> {
+    let visible: &[&str] = match role {
+        "AXOutline" | "AXTable" => &["AXVisibleRows", "AXVisibleChildren"],
+        "AXScrollArea" | "AXList" | "AXGrid" | "AXCollectionView" => &["AXVisibleChildren"],
+        _ => &[],
     };
-    let keep_show_menu = matches!(role, "AXPopUpButton" | "AXMenuButton" | "AXComboBox");
-    // SAFETY: `arr` is an owned CFArrayRef of CFString action names.
-    unsafe {
-        let count = CFArrayGetCount(arr.as_ptr());
-        let mut out = Vec::new();
-        for i in 0..count {
-            if let Some(name) = cf_string_to_rust(CFArrayGetValueAtIndex(arr.as_ptr(), i))
-                && !matches!(
-                    name.as_str(),
-                    "AXPress" | "AXConfirm" | "AXScrollToVisible" | "AXShowDefaultUI" | "AXShowAlternateUI"
-                )
-                && (keep_show_menu || name != "AXShowMenu")
-            {
-                out.push(name);
-            }
-        }
-        out
-    }
+    visible
+        .iter()
+        .map(|attr| copy_ax_element_array_paged(el, attr, 512))
+        .find(|found| !found.is_empty())
+        .unwrap_or_else(|| batch_ref(batch, 7).map(cf_array_to_ax_elements).unwrap_or_default())
 }
 
 pub(super) fn choose_label(
@@ -777,21 +581,5 @@ mod tests {
         assert!(!is_inert_titlebar_hit_role("AXButton"));
         assert!(!is_inert_titlebar_hit_role("AXRadioButton"));
         assert!(!is_inert_titlebar_hit_role("AXWebArea"));
-    }
-
-    #[test]
-    fn plain_ax_button_skips_secondary_actions_while_menu_and_zoom_buttons_keep_them() {
-        use super::should_read_secondary_actions;
-        assert!(!should_read_secondary_actions("AXButton", None, false));
-        assert!(!should_read_secondary_actions("AXButton", Some("AXCloseButton"), false));
-        assert!(should_read_secondary_actions("AXButton", Some("AXMenuButton"), false));
-        assert!(should_read_secondary_actions("AXButton", Some("AXFullScreenButton"), false));
-        assert!(should_read_secondary_actions("AXButton", Some("AXZoomButton"), false));
-        assert!(should_read_secondary_actions("AXPopUpButton", None, false));
-        assert!(should_read_secondary_actions("AXDisclosureTriangle", None, false));
-        assert!(!should_read_secondary_actions("AXStaticText", None, false));
-        assert!(should_read_secondary_actions("AXRow", None, false));
-        assert!(!should_read_secondary_actions("AXRow", None, true));
-        assert!(!should_read_secondary_actions("AXCell", None, true));
     }
 }

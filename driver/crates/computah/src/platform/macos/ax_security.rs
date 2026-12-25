@@ -1,12 +1,10 @@
-//! Live macOS Accessibility security verification & menu-shortcut decoding:
-//! fail-closed element/ancestor checks, pointer hit-tests, Apple menu-bar filtering, and
-//! Carbon virtual-key/glyph shortcut resolution.
+//! What has to hold before anything is pressed or typed: the element at a point or behind a handle is read again, and
+//! password fields, card and code fields, blocked menu items, other windows and unreadable elements are refused.
 
 #![allow(unsafe_code, reason = "isolated macOS Accessibility security hit-test and CFTypeID FFI")]
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::ptr;
-use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,22 +18,20 @@ use crate::receipt::{ActionEffect, RefusalCode};
 
 use super::ax::{attached_sheet_window_ids, copy_ax_bool_or_int, element_window_id, find_ax_window};
 use super::ax_filters::{
-    apply_deadline_timeout, ax_element_pid_checked, batch_bool, batch_i64, batch_i64_checked,
-    batch_optional_label_checked, batch_string_checked, batch_subrole_checked, copy_ax_element_array_paged,
-    copy_ax_raw, copy_ax_string, copy_ax_ui_element, is_attr_settable, read_element_bounds,
+    Visited, apply_deadline_timeout, ax_app, ax_element_pid_checked, ax_hit, batch_bool, batch_i64, batch_i64_checked,
+    batch_optional_label_checked, batch_string_checked, batch_subrole_checked, cf_array_to_ax_elements, copy_attrs,
+    copy_ax_element_array_paged, copy_ax_raw, copy_ax_string, copy_ax_ui_element, is_attr_settable,
+    read_element_bounds, set_ax_attr, set_ax_timeout_secs,
 };
 use super::capture::{find_nonnegative_layer_window_by_id, find_window_by_id, query_above_window_records};
 use super::cf_helpers::{
-    ax_window_id, cf_array_from_refs, cf_string, cf_string_to_rust, frontmost_application_pid, query_session_security,
+    ax_window_id, cf_string, cf_string_to_rust, frontmost_application_pid, query_session_security,
 };
 use super::fence::check_fence;
 use super::ffi::{
-    AXUIElementCopyAttributeValue, AXUIElementCopyElementAtPosition, AXUIElementCopyMultipleAttributeValues,
-    AXUIElementCreateApplication, AXUIElementGetTypeID, AXUIElementRef, AXUIElementSetAttributeValue,
-    AXUIElementSetMessagingTimeout, CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex, CFEqual, CFGetTypeID,
-    CFHash, CFTypeRef, CfRef, K_AX_ERROR_ATTRIBUTE_UNSUPPORTED, K_AX_ERROR_CANNOT_COMPLETE,
-    K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_NO_VALUE, K_AX_ERROR_NOT_IMPLEMENTED, K_AX_ERROR_SUCCESS,
-    kCFBooleanFalse,
+    AXUIElementCopyAttributeValue, AXUIElementGetTypeID, AXUIElementRef, CFArrayGetTypeID, CFGetTypeID, CFTypeRef,
+    CfRef, K_AX_ERROR_ATTRIBUTE_UNSUPPORTED, K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_INVALID_UI_ELEMENT,
+    K_AX_ERROR_NO_VALUE, K_AX_ERROR_NOT_IMPLEMENTED, K_AX_ERROR_SUCCESS, kCFBooleanFalse,
 };
 
 const HIT_PARENT_TIMEOUT_SECS: f32 = 0.35;
@@ -44,66 +40,11 @@ const MAX_REBIND_PARENT_HOPS: usize = 12;
 const MAX_REBIND_WINDOW_NODES: usize = 1200;
 const MAX_FALLBACK_SCAN_NODES: usize = 256;
 
-fn build_static_attr_array(names: &[&str]) -> Option<CfRef> {
-    let mut owned = Vec::with_capacity(names.len());
-    for name in names {
-        owned.push(cf_string(name)?);
-    }
-    let ptrs: Vec<CFTypeRef> = owned.iter().map(CfRef::as_ptr).collect();
-    cf_array_from_refs(&ptrs)
-}
-
-fn live_element_attr_array() -> Option<&'static CfRef> {
-    static ATTRS: OnceLock<Option<CfRef>> = OnceLock::new();
-    ATTRS
-        .get_or_init(|| {
-            build_static_attr_array(&[
-                "AXRole",
-                "AXSubrole",
-                "AXTitle",
-                "AXDescription",
-                "AXHelp",
-                "AXPlaceholderValue",
-            ])
-        })
-        .as_ref()
-}
-
-fn ancestor_role_attr_array() -> Option<&'static CfRef> {
-    static ATTRS: OnceLock<Option<CfRef>> = OnceLock::new();
-    ATTRS.get_or_init(|| build_static_attr_array(&["AXRole", "AXSubrole"])).as_ref()
-}
-
-fn menu_shortcut_attr_array() -> Option<&'static CfRef> {
-    static ATTRS: OnceLock<Option<CfRef>> = OnceLock::new();
-    ATTRS
-        .get_or_init(|| {
-            build_static_attr_array(&[
-                "AXMenuItemCmdChar",
-                "AXMenuItemCmdModifiers",
-                "AXMenuItemCmdVirtualKey",
-                "AXMenuItemCmdGlyph",
-            ])
-        })
-        .as_ref()
-}
-
-fn menu_labels_attr_array() -> Option<&'static CfRef> {
-    static ATTRS: OnceLock<Option<CfRef>> = OnceLock::new();
-    ATTRS
-        .get_or_init(|| build_static_attr_array(&["AXTitle", "AXDescription", "AXHelp", "AXPlaceholderValue"]))
-        .as_ref()
-}
-
-fn copy_batch(el: AXUIElementRef, attrs: &CfRef) -> Result<CfRef, i32> {
-    let mut out: CFTypeRef = ptr::null();
-    // SAFETY: `el` and `attrs` are live CF objects; `out` receives an owned CFArrayRef on success.
-    let rc = unsafe { AXUIElementCopyMultipleAttributeValues(el, attrs.as_ptr(), 0, &mut out) };
-    if rc != K_AX_ERROR_SUCCESS {
-        return Err(rc);
-    }
-    CfRef::from_owned(out).ok_or(K_AX_ERROR_CANNOT_COMPLETE)
-}
+const LIVE_ATTRS: &[&str] = &["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXHelp", "AXPlaceholderValue"];
+const ROLE_ATTRS: &[&str] = &["AXRole", "AXSubrole"];
+const LABEL_ATTRS: &[&str] = &["AXTitle", "AXDescription", "AXHelp", "AXPlaceholderValue"];
+pub(super) const MENU_SHORTCUT_ATTRS: &[&str] =
+    &["AXMenuItemCmdChar", "AXMenuItemCmdModifiers", "AXMenuItemCmdVirtualKey", "AXMenuItemCmdGlyph"];
 
 fn call_timeout(deadline: Instant) -> Option<f32> {
     let left = deadline.saturating_duration_since(Instant::now()).as_secs_f32();
@@ -142,50 +83,36 @@ pub(super) fn classify_menubar_item(el: AXUIElementRef, deadline: Instant) -> (O
     (title, skip)
 }
 
-/// Strict typed `AXParent` read for security ancestor walks: treats `AttributeUnsupported` as an
-/// error (fail-closed) and verifies the returned CF object is an `AXUIElementRef`.
-fn copy_ax_parent_strict(el: AXUIElementRef, deadline: Instant) -> Result<Option<CfRef>, i32> {
-    let timeout = call_timeout(deadline).ok_or(K_AX_ERROR_CANNOT_COMPLETE)?;
-    // SAFETY: `el` is a live AXUIElementRef.
-    unsafe {
-        let _ = AXUIElementSetMessagingTimeout(el, timeout);
-    }
-    let cf_attr = cf_string("AXParent").ok_or(K_AX_ERROR_NO_VALUE)?;
+/// An attribute read before `deadline`; `Ok(None)` only for "no value".
+fn copy_strict(el: AXUIElementRef, attr: &str, deadline: Instant) -> Result<Option<CfRef>, i32> {
+    set_ax_timeout_secs(el, call_timeout(deadline).ok_or(K_AX_ERROR_CANNOT_COMPLETE)?);
+    let attr = cf_string(attr).ok_or(K_AX_ERROR_CANNOT_COMPLETE)?;
     let mut out: CFTypeRef = ptr::null();
-    // SAFETY: `el` and `cf_attr` are valid live CF objects.
-    let rc = unsafe { AXUIElementCopyAttributeValue(el, cf_attr.as_ptr(), &mut out) };
-    match rc {
+    // SAFETY: `el` and `attr` are valid live CF objects.
+    match unsafe { AXUIElementCopyAttributeValue(el, attr.as_ptr(), &mut out) } {
         K_AX_ERROR_NO_VALUE => Ok(None),
-        K_AX_ERROR_SUCCESS => {
-            let val = CfRef::from_owned(out).ok_or(K_AX_ERROR_CANNOT_COMPLETE)?;
-            // SAFETY: Verifies CFTypeID is AXUIElementRef before returning.
-            if unsafe { CFGetTypeID(val.as_ptr()) != AXUIElementGetTypeID() } {
-                return Err(K_AX_ERROR_CANNOT_COMPLETE);
-            }
-            let t = call_timeout(deadline).ok_or(K_AX_ERROR_CANNOT_COMPLETE)?;
-            // SAFETY: `val` is a live AXUIElementRef.
-            unsafe {
-                let _ = AXUIElementSetMessagingTimeout(val.as_ptr(), t);
-            }
-            Ok(Some(val))
-        }
+        K_AX_ERROR_SUCCESS => CfRef::from_owned(out).map(Some).ok_or(K_AX_ERROR_CANNOT_COMPLETE),
         err => Err(err),
     }
 }
 
+/// `AXParent` for the security walks: an app that does not support it, or answers with something else, is an error.
+fn copy_ax_parent_strict(el: AXUIElementRef, deadline: Instant) -> Result<Option<CfRef>, i32> {
+    let Some(parent) = copy_strict(el, "AXParent", deadline)? else { return Ok(None) };
+    // SAFETY: `parent` is a live CF object.
+    if unsafe { CFGetTypeID(parent.as_ptr()) != AXUIElementGetTypeID() } {
+        return Err(K_AX_ERROR_CANNOT_COMPLETE);
+    }
+    set_ax_timeout_secs(parent.as_ptr(), call_timeout(deadline).ok_or(K_AX_ERROR_CANNOT_COMPLETE)?);
+    Ok(Some(parent))
+}
+
+/// The hit test before `deadline`. The flag on an error says the app sat out the whole timeout.
 fn timed_point_hit(scope: &CfRef, pt: (f64, f64), deadline: Instant) -> Result<Option<CfRef>, (i32, bool)> {
     let timeout = call_timeout(deadline).ok_or((K_AX_ERROR_CANNOT_COMPLETE, false))?;
-    let mut raw = ptr::null();
     let started = Instant::now();
-    // SAFETY: scope is a live AX object; on success raw receives one owned reference.
-    unsafe {
-        let _ = AXUIElementSetMessagingTimeout(scope.as_ptr(), timeout);
-        match AXUIElementCopyElementAtPosition(scope.as_ptr(), pt.0 as f32, pt.1 as f32, &mut raw) {
-            K_AX_ERROR_SUCCESS => CfRef::from_owned(raw).map(Some).ok_or((K_AX_ERROR_CANNOT_COMPLETE, false)),
-            K_AX_ERROR_NO_VALUE => Ok(None),
-            err => Err((err, super::ax::waited_out_timeout(err, started.elapsed(), timeout))),
-        }
-    }
+    set_ax_timeout_secs(scope.as_ptr(), timeout);
+    ax_hit(scope, pt).map_err(|err| (err, super::ax::waited_out_timeout(err, started.elapsed(), timeout)))
 }
 
 const POINT_PROBE_BUDGET: Duration = Duration::from_millis(600);
@@ -266,58 +193,17 @@ fn verify_point_with_recovery(
     }
 }
 
-/// Strict checked `AXChildren` read for exhaustive fallback security scans:
-/// - `NoValue` / `AttributeUnsupported` / `NotImplemented` => leaf node (`Ok(Vec::new())`)
-/// - Any transport/invalid-element error (`-25204`, `-25202`, etc.) => `Err(code)` (fail-closed)
+/// `AXChildren` for the exhaustive scan: a leaf has none, anything unreadable is an error.
 fn copy_ax_children_strict(el: AXUIElementRef, deadline: Instant) -> Result<Vec<CfRef>, i32> {
-    let timeout = call_timeout(deadline).ok_or(K_AX_ERROR_CANNOT_COMPLETE)?;
-    // SAFETY: `el` is a live AXUIElementRef.
-    unsafe {
-        let _ = AXUIElementSetMessagingTimeout(el, timeout);
-    }
-    let cf_attr = cf_string("AXChildren").ok_or(K_AX_ERROR_CANNOT_COMPLETE)?;
-    let mut out: CFTypeRef = ptr::null();
-    // SAFETY: `el` and `cf_attr` are valid live CF objects.
-    let rc = unsafe { AXUIElementCopyAttributeValue(el, cf_attr.as_ptr(), &mut out) };
-    match rc {
-        K_AX_ERROR_NO_VALUE | K_AX_ERROR_ATTRIBUTE_UNSUPPORTED | K_AX_ERROR_NOT_IMPLEMENTED => Ok(Vec::new()),
-        K_AX_ERROR_SUCCESS => {
-            let arr = CfRef::from_owned(out).ok_or(K_AX_ERROR_CANNOT_COMPLETE)?;
-            // SAFETY: `arr` is an owned CF object; verify CFArray type and retain child AXUIElementRefs.
-            unsafe {
-                if CFGetTypeID(arr.as_ptr()) != CFArrayGetTypeID() {
-                    return Err(K_AX_ERROR_CANNOT_COMPLETE);
-                }
-                let count = CFArrayGetCount(arr.as_ptr());
-                let mut children = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
-                for i in 0..count {
-                    let raw = CFArrayGetValueAtIndex(arr.as_ptr(), i);
-                    if raw.is_null() || CFGetTypeID(raw) != AXUIElementGetTypeID() {
-                        continue;
-                    }
-                    if let Some(child) = CfRef::retain_borrowed(raw) {
-                        children.push(child);
-                    }
-                }
-                Ok(children)
-            }
+    match copy_strict(el, "AXChildren", deadline) {
+        Ok(None) | Err(K_AX_ERROR_ATTRIBUTE_UNSUPPORTED | K_AX_ERROR_NOT_IMPLEMENTED) => Ok(Vec::new()),
+        // SAFETY: `found` is a live CF object.
+        Ok(Some(found)) if unsafe { CFGetTypeID(found.as_ptr()) == CFArrayGetTypeID() } => {
+            Ok(cf_array_to_ax_elements(found.as_ptr()))
         }
-        err => Err(err),
+        Ok(Some(_)) => Err(K_AX_ERROR_CANNOT_COMPLETE),
+        Err(err) => Err(err),
     }
-}
-
-fn mark_cf_visited(visited: &mut HashMap<usize, Vec<CfRef>>, el: &CfRef) -> bool {
-    // SAFETY: `el` is a live AXUIElementRef supporting `CFHash` and `CFEqual`.
-    let hash = unsafe { CFHash(el.as_ptr()) };
-    let bucket = visited.entry(hash).or_default();
-    for existing in bucket.iter() {
-        // SAFETY: Both `existing` and `el` are live CF objects.
-        if unsafe { CFEqual(existing.as_ptr(), el.as_ptr()) != 0 } {
-            return false;
-        }
-    }
-    bucket.push(el.clone());
-    true
 }
 
 /// Fail-closed fallback when `AXUIElementCopyElementAtPosition` persistently returns
@@ -384,9 +270,9 @@ fn verify_point_via_exhaustive_window_scan(
         return Err(original_err);
     }
     let deadline = Instant::now() + Duration::from_millis(250);
-    let mut visited: HashMap<usize, Vec<CfRef>> = HashMap::new();
+    let mut visited = Visited::default();
     let mut queue = VecDeque::new();
-    mark_cf_visited(&mut visited, &win_el);
+    visited.insert(&win_el);
     queue.push_back(win_el);
     let mut scanned = 0usize;
 
@@ -428,7 +314,7 @@ fn verify_point_via_exhaustive_window_scan(
             return Err(original_err);
         };
         for child in children {
-            if mark_cf_visited(&mut visited, &child) {
+            if visited.insert(&child) {
                 queue.push_back(child);
             }
         }
@@ -436,39 +322,19 @@ fn verify_point_via_exhaustive_window_scan(
     Ok(())
 }
 
-/// Hit-test a pointer coordinate against `pid`'s live AX tree and verify the hit element, its
-/// window identity (for non-menu hits), and up to 24 `AXParent` hops (checking password roles and
-/// menu-item policy on ancestors without falsely blocking whole windows for sensitive page titles).
 /// Unhide a Cmd+H-hidden macOS app (`AXHidden = false`) behind the user's frontmost window so
 /// background pointer/keyboard verification can resolve its windows without stealing focus.
 fn unhide_hidden_app_in_background(pid: u32, expected_window_id: u64) -> bool {
-    if check_fence().is_err() {
-        return false;
-    }
-    let Ok(pid_i32) = i32::try_from(pid) else {
+    let Some(app_el) = ax_app(pid, HIT_PARENT_TIMEOUT_SECS) else {
         return false;
     };
-    // SAFETY: Creates owned AX application handle for `pid`.
-    let Some(app_el) = CfRef::from_owned(unsafe { AXUIElementCreateApplication(pid_i32) }) else {
-        return false;
-    };
-    // SAFETY: Bounds the AXHidden probe and write.
-    unsafe {
-        let _ = AXUIElementSetMessagingTimeout(app_el.as_ptr(), HIT_PARENT_TIMEOUT_SECS);
-    }
     if copy_ax_bool_or_int(app_el.as_ptr(), "AXHidden") != Some(true) {
         return false;
     }
     let user_pid = frontmost_application_pid().filter(|&u| u != pid && u != std::process::id());
-    let Some(attr) = cf_string("AXHidden") else {
-        return false;
-    };
-    if check_fence().is_err() {
-        return false;
-    }
-    // SAFETY: `app_el`, `attr`, and `kCFBooleanFalse` are valid live CF objects.
-    let rc = unsafe { AXUIElementSetAttributeValue(app_el.as_ptr(), attr.as_ptr(), kCFBooleanFalse) };
-    if rc != K_AX_ERROR_SUCCESS {
+    // SAFETY: `kCFBooleanFalse` is a process-lifetime constant.
+    let off = unsafe { kCFBooleanFalse };
+    if check_fence().is_err() || set_ax_attr(app_el.as_ptr(), "AXHidden", off) != K_AX_ERROR_SUCCESS {
         return false;
     }
     thread::sleep(Duration::from_millis(80));
@@ -487,37 +353,21 @@ pub(super) fn check_live_point_target(
     check_live_point_target_hit(pid, expected_window_id, pt, mode).map(|_| ())
 }
 
+/// Hit-tests a point against the live window and checks what is there and everything it is inside of: the process, the
+/// window, password fields and blocked menu items. Returns the element, or `None` when the app says nothing is there.
 pub(super) fn check_live_point_target_hit(
     pid: u32,
     expected_window_id: u64,
     pt: (f64, f64),
     mode: DeliveryMode,
 ) -> Result<Option<(CfRef, String)>, ActionEffect> {
-    let mut terminal_hit_cannot_complete = false;
-    let mut verified_hit: Option<(CfRef, String)> = None;
-    let mut res = verify_point_with_recovery(
-        |deadline| {
-            verified_hit = None;
-            let outcome = check_live_point_target_once(pid, expected_window_id, pt, mode, deadline, &mut verified_hit);
-            terminal_hit_cannot_complete = matches!(
-                outcome,
-                Err(PointProbeError::Ax("hit-test", K_AX_ERROR_CANNOT_COMPLETE | K_AX_ERROR_NOT_IMPLEMENTED))
-            );
-            outcome
-        },
-        check_fence,
-    );
-    if res.as_ref().err().and_then(ActionEffect::refusal_code) == Some(RefusalCode::CoveredTarget)
-        && mode == DeliveryMode::Background
-        && unhide_hidden_app_in_background(pid, expected_window_id)
-    {
-        terminal_hit_cannot_complete = false;
-        res = verify_point_with_recovery(
+    let check = || {
+        let (mut hit, mut hit_test_failed) = (None, false);
+        let checked = verify_point_with_recovery(
             |deadline| {
-                verified_hit = None;
-                let outcome =
-                    check_live_point_target_once(pid, expected_window_id, pt, mode, deadline, &mut verified_hit);
-                terminal_hit_cannot_complete = matches!(
+                hit = None;
+                let outcome = check_live_point_target_once(pid, expected_window_id, pt, mode, deadline, &mut hit);
+                hit_test_failed = matches!(
                     outcome,
                     Err(PointProbeError::Ax("hit-test", K_AX_ERROR_CANNOT_COMPLETE | K_AX_ERROR_NOT_IMPLEMENTED))
                 );
@@ -525,13 +375,20 @@ pub(super) fn check_live_point_target_hit(
             },
             check_fence,
         );
+        (checked.map(|()| hit), hit_test_failed)
+    };
+    let (mut found, mut hit_test_failed) = check();
+    if found.as_ref().err().and_then(ActionEffect::refusal_code) == Some(RefusalCode::CoveredTarget)
+        && mode == DeliveryMode::Background
+        && unhide_hidden_app_in_background(pid, expected_window_id)
+    {
+        (found, hit_test_failed) = check();
     }
-    match res {
-        Ok(()) => Ok(verified_hit),
-        Err(eff) if terminal_hit_cannot_complete => {
+    match found {
+        Err(eff) if hit_test_failed => {
             verify_point_via_exhaustive_window_scan(pid, expected_window_id, pt, mode, eff).map(|()| None)
         }
-        Err(eff) => Err(eff),
+        found => found,
     }
 }
 
@@ -559,6 +416,14 @@ fn same_frame(a: Rect, b: Rect) -> bool {
     !a.moved_beyond(&b, 3.0)
 }
 
+fn check_same_process(el: &CfRef, pid: u32, stage: &'static str, refusal: &str) -> Result<(), PointProbeError> {
+    match ax_element_pid_checked(el.as_ptr()) {
+        Ok(actual) if actual == pid => Ok(()),
+        Err(K_AX_ERROR_INVALID_UI_ELEMENT) => Err(PointProbeError::Ax(stage, K_AX_ERROR_INVALID_UI_ELEMENT)),
+        _ => Err(ActionEffect::refused(RefusalCode::CoveredTarget, refusal).into()),
+    }
+}
+
 fn check_live_point_target_once(
     pid: u32,
     expected_window_id: u64,
@@ -567,17 +432,12 @@ fn check_live_point_target_once(
     deadline: Instant,
     verified_hit: &mut Option<(CfRef, String)>,
 ) -> Result<PointProbe, PointProbeError> {
-    let Ok(pid_i32) = i32::try_from(pid) else {
-        return Err(ActionEffect::refused(RefusalCode::InvalidAction, "invalid target pid for hit-test").into());
-    };
-    // SAFETY: Creates an owned AX application handle for `pid`.
-    let Some(app_el) = CfRef::from_owned(unsafe { AXUIElementCreateApplication(pid_i32) }) else {
-        return Err(ActionEffect::refused(
+    let app_el = ax_app(pid, HIT_PARENT_TIMEOUT_SECS).ok_or_else(|| {
+        ActionEffect::refused(
             RefusalCode::SurfaceIdentityUnproven,
             "failed to create AX application handle for live pointer security check",
         )
-        .into());
-    };
+    })?;
     let hit = match timed_point_hit(&app_el, pt, deadline) {
         Ok(Some(hit)) => hit,
         Ok(None) => return Ok(PointProbe::NoHit),
@@ -593,23 +453,8 @@ fn check_live_point_target_once(
         Err((rc, false)) => return Err(PointProbeError::Ax("hit-test", rc)),
     };
     let timeout = call_timeout(deadline).ok_or(PointProbeError::Ax("hit-test", K_AX_ERROR_CANNOT_COMPLETE))?;
-    match ax_element_pid_checked(hit.as_ptr()) {
-        Ok(actual) if actual == pid => {}
-        Err(K_AX_ERROR_INVALID_UI_ELEMENT) => {
-            return Err(PointProbeError::Ax("PID verification", K_AX_ERROR_INVALID_UI_ELEMENT));
-        }
-        Ok(_) | Err(_) => {
-            return Err(ActionEffect::refused(
-                RefusalCode::CoveredTarget,
-                "live pointer hit-test failed PID verification",
-            )
-            .into());
-        }
-    }
-    // SAFETY: hit owns a live AX element.
-    unsafe {
-        let _ = AXUIElementSetMessagingTimeout(hit.as_ptr(), timeout);
-    }
+    check_same_process(&hit, pid, "PID verification", "live pointer hit-test failed PID verification")?;
+    set_ax_timeout_secs(hit.as_ptr(), timeout);
     let hit_role = check_live_element_probe(hit.as_ptr(), mode)?;
     let mut saw_menu = is_menu_role(&hit_role) || hit_role == "AXMenu";
     let mut saw_attached_overlay = matches!(hit_role.as_str(), "AXSheet" | "AXPopover");
@@ -620,22 +465,12 @@ fn check_live_point_target_once(
             match copy_ax_parent_strict(cur.as_ptr(), deadline) {
                 Ok(None) => break,
                 Ok(Some(parent)) => {
-                    match ax_element_pid_checked(parent.as_ptr()) {
-                        Ok(actual) if actual == pid => {}
-                        Err(K_AX_ERROR_INVALID_UI_ELEMENT) => {
-                            return Err(PointProbeError::Ax(
-                                "ancestor PID verification",
-                                K_AX_ERROR_INVALID_UI_ELEMENT,
-                            ));
-                        }
-                        Ok(_) | Err(_) => {
-                            return Err(ActionEffect::refused(
-                                RefusalCode::CoveredTarget,
-                                "live pointer ancestor belongs to a different process",
-                            )
-                            .into());
-                        }
-                    }
+                    check_same_process(
+                        &parent,
+                        pid,
+                        "ancestor PID verification",
+                        "live pointer ancestor belongs to a different process",
+                    )?;
                     let role = check_live_ancestor_element_probe(parent.as_ptr(), mode)?;
                     if is_menu_role(&role) || role == "AXMenu" {
                         saw_menu = true;
@@ -729,26 +564,14 @@ fn check_live_point_target_once(
             if !overlay_ok {
                 let detail = match resolved_wid {
                     None => format!(
-                        "live pointer hit-test resolved window None, not leased window {expected_window_id} \
-                         (window may be covered by a dialog or on an inactive macOS Space; call listWindows() or \
-                         setFrame({{ displayId }}))"
+                        "live pointer hit-test found no window, not leased window {expected_window_id}; a dialog may cover it"
                     ),
-                    Some(other_wid) => {
-                        let title = find_ax_window(pid, other_wid)
-                            .and_then(|w| copy_ax_raw(w.as_ptr(), "AXTitle").ok().flatten())
-                            .and_then(|v| cf_string_to_rust(v.as_ptr()))
-                            .map(|t| t.trim().to_string())
-                            .filter(|t| !t.is_empty());
-                        match title {
-                            Some(t) => format!(
-                                "live pointer hit-test resolved same-app window {other_wid} “{t}”, not leased \
-                                 window {expected_window_id} (pass {{ windowId: {other_wid} }} to inspect or close it)"
-                            ),
-                            None => format!(
-                                "live pointer hit-test resolved same-app window {other_wid}, not leased window \
-                                 {expected_window_id} (pass {{ windowId: {other_wid} }} to inspect or close it)"
-                            ),
-                        }
+                    Some(other) => {
+                        let title = find_ax_window(pid, other).and_then(|w| copy_ax_string(w.as_ptr(), "AXTitle"));
+                        format!(
+                            "live pointer hit-test resolved same-app window {other} “{}”, not leased window {expected_window_id}",
+                            title.as_deref().unwrap_or_default().trim()
+                        )
                     }
                 };
                 return Err(ActionEffect::refused(RefusalCode::CoveredTarget, detail).into());
@@ -798,104 +621,76 @@ fn check_live_menu_item_probe(
     labels: &[String],
     mode: DeliveryMode,
 ) -> Result<(), PointProbeError> {
-    let attrs = menu_shortcut_attr_array().ok_or(PointProbeError::Ax("menu shortcut", K_AX_ERROR_CANNOT_COMPLETE))?;
-    let batch = copy_batch(el, attrs).map_err(|rc| PointProbeError::Ax("menu shortcut", rc))?;
-    let cmd_char = batch_string_checked(&batch, 0).map_err(|rc| PointProbeError::Ax("AXMenuItemCmdChar", rc))?;
-    let cmd_mods = batch_i64_checked(&batch, 1).map_err(|rc| PointProbeError::Ax("AXMenuItemCmdModifiers", rc))?;
-    let cmd_vk = batch_i64_checked(&batch, 2).map_err(|rc| PointProbeError::Ax("AXMenuItemCmdVirtualKey", rc))?;
-    let cmd_glyph = batch_i64_checked(&batch, 3).map_err(|rc| PointProbeError::Ax("AXMenuItemCmdGlyph", rc))?;
-    for sc in menu_shortcut_candidates(cmd_char.as_deref(), cmd_mods, cmd_vk, cmd_glyph) {
-        if let Some(reason) = blocked_menu_item_reason_in_mode(role, "", Some(&sc), mode) {
-            return Err(ActionEffect::refused(RefusalCode::BlockedKeyChord, reason).into());
-        }
+    let key = copy_attrs(el, MENU_SHORTCUT_ATTRS)
+        .and_then(|batch| MenuKey::read(&batch, 0))
+        .map_err(|rc| PointProbeError::Ax("menu shortcut", rc))?;
+    let shortcuts = key.candidates();
+    let reasons = shortcuts.iter().map(|sc| blocked_menu_item_reason_in_mode(role, "", Some(sc), mode));
+    let named = labels.iter().map(|label| blocked_menu_item_reason_in_mode(role, label, None, mode));
+    match reasons.chain(named).flatten().next() {
+        Some(reason) => Err(ActionEffect::refused(RefusalCode::BlockedKeyChord, reason).into()),
+        None => Ok(()),
     }
-    for label in labels {
-        if let Some(reason) = blocked_menu_item_reason_in_mode(role, label, None, mode) {
-            return Err(ActionEffect::refused(RefusalCode::BlockedKeyChord, reason).into());
-        }
-    }
-    Ok(())
 }
 
-/// Batched live dispatch-time security check for `AXParent` ancestors during pointer hit-tests:
-/// enforces password/secure roles and menu-item rules in 1 IPC without blocking ordinary windows
-/// for sensitive titles.
-fn check_live_ancestor_element_probe(el: AXUIElementRef, mode: DeliveryMode) -> Result<String, PointProbeError> {
-    let attrs = ancestor_role_attr_array().ok_or(PointProbeError::Ax("ancestor batch", K_AX_ERROR_CANNOT_COMPLETE))?;
-    let batch = copy_batch(el, attrs).map_err(|rc| PointProbeError::Ax("ancestor batch", rc))?;
-    let role = batch_string_checked(&batch, 0)
-        .map_err(|rc| PointProbeError::Ax("ancestor AXRole", rc))?
-        .filter(|r| !r.trim().is_empty())
-        .ok_or_else(|| {
-            ActionEffect::refused(
-                RefusalCode::StaleElement,
-                "AXRole of the ancestor element was empty; refusing fail-closed",
-            )
-        })?;
-    let subrole = batch_subrole_checked(&batch, 1, Some(role.trim()))
-        .map_err(|rc| PointProbeError::Ax("ancestor AXSubrole", rc))?;
-    if is_password_node(&role, false) || subrole.as_deref().is_some_and(|s| is_password_node(s, false)) {
-        return Err(ActionEffect::refused(RefusalCode::PasswordField, "ancestor is a secure/password field").into());
-    }
-    if is_menu_role(&role) {
-        let label_attrs =
-            menu_labels_attr_array().ok_or(PointProbeError::Ax("ancestor menu labels", K_AX_ERROR_CANNOT_COMPLETE))?;
-        let label_batch = copy_batch(el, label_attrs).map_err(|rc| PointProbeError::Ax("ancestor menu labels", rc))?;
-        let mut labels = Vec::with_capacity(4);
-        for idx in 0..4 {
-            if let Some(label) = batch_optional_label_checked(&label_batch, idx)
-                .map_err(|rc| PointProbeError::Ax("ancestor menu label", rc))?
-            {
-                labels.push(label);
-            }
-        }
-        check_live_menu_item_probe(el, &role, &labels, mode)?;
-    }
-    Ok(role)
-}
-
-/// Batched live dispatch-time security check that fails closed in a single AX IPC:
-/// re-reads `AXRole`, `AXSubrole`, and label attributes (`AXTitle`, `AXDescription`, `AXHelp`,
-/// `AXPlaceholderValue`). Refuses secure fields (`PasswordField`), sensitive labels
-/// (`SensitiveField`), blocked menu items (`BlockedKeyChord`), and transient AX failures
-/// (`StaleElement` — never falsely reporting `PasswordField` or `BlockedKeyChord` on timeouts).
-fn check_live_element_probe(el: AXUIElementRef, mode: DeliveryMode) -> Result<String, PointProbeError> {
-    let attrs = live_element_attr_array().ok_or(PointProbeError::Ax("attribute batch", K_AX_ERROR_CANNOT_COMPLETE))?;
-    let batch = copy_batch(el, attrs).map_err(|rc| PointProbeError::Ax("attribute batch", rc))?;
-    let role = batch_string_checked(&batch, 0)
+/// The role in a batch that starts with [`ROLE_ATTRS`]. Unreadable ones and password fields are refused.
+fn check_role(batch: &CfRef, what: &str) -> Result<String, PointProbeError> {
+    let role = batch_string_checked(batch, 0)
         .map_err(|rc| PointProbeError::Ax("AXRole", rc))?
         .filter(|r| !r.trim().is_empty())
         .ok_or_else(|| {
             ActionEffect::refused(
                 RefusalCode::StaleElement,
-                "AXRole of the target element was empty; refusing fail-closed",
+                format!("AXRole of the {what} was empty; refusing fail-closed"),
             )
         })?;
     let subrole =
-        batch_subrole_checked(&batch, 1, Some(role.trim())).map_err(|rc| PointProbeError::Ax("AXSubrole", rc))?;
+        batch_subrole_checked(batch, 1, Some(role.trim())).map_err(|rc| PointProbeError::Ax("AXSubrole", rc))?;
     if is_password_node(&role, false) || subrole.as_deref().is_some_and(|s| is_password_node(s, false)) {
-        return Err(ActionEffect::refused(RefusalCode::PasswordField, "element is a secure/password field").into());
+        let refusal = format!("{what} is a secure/password field");
+        return Err(ActionEffect::refused(RefusalCode::PasswordField, refusal).into());
     }
-    let check_sensitive = is_text_input_role(&role) || is_attr_settable(el, "AXValue");
-    let label_names = ["AXTitle", "AXDescription", "AXHelp", "AXPlaceholderValue"];
-    let mut live_labels = Vec::with_capacity(4);
-    for (offset, attr_name) in label_names.iter().enumerate() {
-        let idx = isize::try_from(offset + 2).unwrap_or(2);
-        if let Some(label) =
-            batch_optional_label_checked(&batch, idx).map_err(|rc| PointProbeError::Ax(attr_name, rc))?
-        {
-            if check_sensitive && is_sensitive_field_label(&label) {
-                return Err(ActionEffect::refused(
-                    RefusalCode::SensitiveField,
-                    format!("live {attr_name} marks the element as a payment/OTP/secret field"),
-                )
-                .into());
-            }
-            live_labels.push(label);
+    Ok(role)
+}
+
+/// The [`LABEL_ATTRS`] in `batch` from `first` on, each with its attribute's name.
+fn live_labels(batch: &CfRef, first: isize) -> Result<Vec<(&'static str, String)>, PointProbeError> {
+    let mut labels = Vec::with_capacity(LABEL_ATTRS.len());
+    for (idx, attr) in (first..).zip(LABEL_ATTRS) {
+        if let Some(label) = batch_optional_label_checked(batch, idx).map_err(|rc| PointProbeError::Ax(attr, rc))? {
+            labels.push((*attr, label));
         }
     }
+    Ok(labels)
+}
+
+/// What a pointer target is inside of may not be a password field or a blocked menu item. A window whose title only
+/// sounds sensitive is fine.
+fn check_live_ancestor_element_probe(el: AXUIElementRef, mode: DeliveryMode) -> Result<String, PointProbeError> {
+    let batch = copy_attrs(el, ROLE_ATTRS).map_err(|rc| PointProbeError::Ax("ancestor batch", rc))?;
+    let role = check_role(&batch, "ancestor element")?;
     if is_menu_role(&role) {
-        check_live_menu_item_probe(el, &role, &live_labels, mode)?;
+        let batch = copy_attrs(el, LABEL_ATTRS).map_err(|rc| PointProbeError::Ax("ancestor menu labels", rc))?;
+        let labels: Vec<String> = live_labels(&batch, 0)?.into_iter().map(|(_, label)| label).collect();
+        check_live_menu_item_probe(el, &role, &labels, mode)?;
+    }
+    Ok(role)
+}
+
+/// Reads the element again, in one call, and refuses password fields, card and code fields and blocked menu items. One
+/// that can't be read is stale, never a password field.
+fn check_live_element_probe(el: AXUIElementRef, mode: DeliveryMode) -> Result<String, PointProbeError> {
+    let batch = copy_attrs(el, LIVE_ATTRS).map_err(|rc| PointProbeError::Ax("attribute batch", rc))?;
+    let role = check_role(&batch, "target element")?;
+    let check_sensitive = is_text_input_role(&role) || is_attr_settable(el, "AXValue");
+    let labels = live_labels(&batch, 2)?;
+    if let Some((attr, _)) = labels.iter().find(|(_, label)| check_sensitive && is_sensitive_field_label(label)) {
+        let refusal = format!("live {attr} marks the element as a payment/OTP/secret field");
+        return Err(ActionEffect::refused(RefusalCode::SensitiveField, refusal).into());
+    }
+    if is_menu_role(&role) {
+        let labels: Vec<String> = labels.into_iter().map(|(_, label)| label).collect();
+        check_live_menu_item_probe(el, &role, &labels, mode)?;
     }
     Ok(role)
 }
@@ -947,25 +742,15 @@ fn labels_match_exact(candidate: &str, expected: &str) -> bool {
     false
 }
 
-#[must_use]
-fn rebind_search_query(expected_label: &str) -> &str {
-    let trimmed = expected_label.trim().trim_end_matches('…').trim();
-    if trimmed.chars().count() <= 64 {
-        return trimmed;
-    }
-    let end = trimmed.char_indices().nth(64).map_or(trimmed.len(), |(idx, _)| idx);
-    trimmed[..end].trim()
+/// What to search a page for: the start of the label.
+fn rebind_search_query(expected_label: &str) -> String {
+    expected_label.trim().trim_end_matches('…').trim().chars().take(64).collect::<String>().trim().to_string()
 }
 
-#[must_use]
-fn rebind_short_search_query(search_q: &str) -> Option<&str> {
-    let mut words = search_q.split_whitespace();
-    let _first = words.next()?;
-    let second = words.next()?;
-    let _third = words.next()?;
-    let end = (second.as_ptr() as usize + second.len()).saturating_sub(search_q.as_ptr() as usize);
-    let prefix = search_q.get(..end)?.trim();
-    (prefix.chars().count() >= 4 && prefix.len() < search_q.len()).then_some(prefix)
+/// The first two words, for a row whose label was put together from several texts.
+fn rebind_short_search_query(query: &str) -> Option<String> {
+    let words: Vec<&str> = query.split_whitespace().collect();
+    (words.len() > 2).then(|| words[..2].join(" ")).filter(|short| short.chars().count() >= 4)
 }
 
 fn collect_nested_static_text(el: AXUIElementRef, depth: u8, expected: &str, out: &mut Vec<String>) -> bool {
@@ -977,12 +762,10 @@ fn collect_nested_static_text(el: AXUIElementRef, depth: u8, expected: &str, out
         if out.len() >= MAX_LEAVES {
             break;
         }
-        let role = copy_ax_raw(child.as_ptr(), "AXRole").ok().flatten().and_then(|r| cf_string_to_rust(r.as_ptr()));
+        let role = copy_ax_string(child.as_ptr(), "AXRole");
         if role.as_deref() == Some("AXStaticText") {
             for attr in ["AXValue", "AXTitle", "AXDescription"] {
-                if let Ok(Some(raw)) = copy_ax_raw(child.as_ptr(), attr)
-                    && let Some(val) = cf_string_to_rust(raw.as_ptr())
-                {
+                if let Some(val) = copy_ax_string(child.as_ptr(), attr) {
                     let trimmed = val.trim();
                     if !trimmed.is_empty() {
                         if labels_match_exact(trimmed, expected) {
@@ -1004,13 +787,9 @@ fn live_label_matches_exact(el: AXUIElementRef, expected_label: &str) -> bool {
     if normalize_rebind_label(expected_label).is_empty() {
         return false;
     }
-    for attr in ["AXTitle", "AXDescription", "AXHelp", "AXPlaceholderValue", "AXValue"] {
-        if let Ok(Some(raw)) = copy_ax_raw(el, attr)
-            && let Some(val) = cf_string_to_rust(raw.as_ptr())
-            && labels_match_exact(&val, expected_label)
-        {
-            return true;
-        }
+    let own = LABEL_ATTRS.iter().chain(&["AXValue"]).filter_map(|attr| copy_ax_string(el, attr));
+    if own.into_iter().any(|val| labels_match_exact(&val, expected_label)) {
+        return true;
     }
     // Chromium/Electron controls and multi-child rows (e.g. `AXCheckBox -> AXGroup -> AXStaticText`)
     // often expose visible text via nested `AXStaticText` descendants while leaving direct attributes
@@ -1022,38 +801,14 @@ fn live_label_matches_exact(el: AXUIElementRef, expected_label: &str) -> bool {
     !parts.is_empty() && labels_match_exact(&parts.join(" "), expected_label)
 }
 
-fn live_label_matches_tier1(el: AXUIElementRef, expected_label: &str) -> bool {
-    if expected_label.trim().is_empty() {
-        return true;
-    }
-    live_label_matches_exact(el, expected_label)
-}
-
-/// Verify that a rebound candidate's live screen geometry is consistent with the snapshot's known
-/// `expected_bounds` or `pt` so rebinding never jumps to an unrelated sibling or outer container.
+/// Whether a control found again is where the snapshot had it: overlapping, or moved by a list row or so.
 #[must_use]
-fn rebind_bounds_match(expected_bounds: Option<Rect>, pt: Option<(f64, f64)>, live_bounds: Option<Rect>) -> bool {
-    match (expected_bounds, pt, live_bounds) {
-        (Some(exp), _, Some(live)) => {
-            if exp.intersects(&live) {
-                return true;
-            }
-            let (ec_x, ec_y) = exp.center();
-            let (lc_x, lc_y) = live.center();
-            let dist = (ec_x - lc_x).hypot(ec_y - lc_y);
-            let max_shift = (exp.width.max(exp.height) * 1.5).clamp(48.0, 160.0);
-            dist <= max_shift
-        }
-        (None, Some((px, py)), Some(live)) => {
-            let pad = 24.0;
-            px >= live.x - pad
-                && px <= live.x + live.width + pad
-                && py >= live.y - pad
-                && py <= live.y + live.height + pad
-        }
-        (None, None, _) => true,
-        (_, _, None) => false,
-    }
+fn rebind_bounds_match(expected: Rect, live: Option<Rect>) -> bool {
+    live.is_some_and(|live| {
+        let ((ex, ey), (lx, ly)) = (expected.center(), live.center());
+        let max_shift = (expected.width.max(expected.height) * 1.5).clamp(48.0, 160.0);
+        expected.intersects(&live) || (ex - lx).hypot(ey - ly) <= max_shift
+    })
 }
 
 /// Verify all remaining `AXParent` ancestors up to `AXWindow`/`AXApplication` belong to `pid` and
@@ -1084,190 +839,133 @@ fn verify_rebind_ancestors(el: &CfRef, pid: u32, mode: DeliveryMode, deadline: I
     Ok(true)
 }
 
-/// Safely rebind an invalidated (`kAXErrorInvalidUIElement` / `-25202`) element handle in dynamic
-/// web/Electron/GTK/AppKit UIs.
+/// Finds again a control whose handle the app threw away (`kAXErrorInvalidUIElement`), as pages do when they redraw.
 ///
-/// 1. When a verified in-window coordinate or snapshot bounds are available, hit-test `pt` and walk
-///    up to 12 ancestors checking PID, `expected_window_id`, live element & ancestor security
-///    policy (immediately propagating `PasswordField`/`SensitiveField`/`BlockedKeyChord`), role,
-///    label, and bounds proximity.
-/// 2. If hit-test did not resolve (e.g., default `whole=false` observe without cached bounds, or a
-///    slightly shifted dynamic list row) and `expected_label` is non-empty, perform a bounded
-///    same-window BFS of `find_ax_window(pid, expected_window_id)` and accept ONLY a unique match
-///    that passes identical PID, window, security, role, label, and bounds checks (failing closed
-///    if 0 or >= 2 candidates match or if traversal did not complete when no coordinates exist).
+/// First at the point `pt` and in what is around it, then through the whole window by name. It has to be the same
+/// process, window, role and label, in about the same place `expected`, and pass every live check; in the window it
+/// also has to be the only one. A refusal by those checks (a text field that became a password field) is passed on.
 pub(super) fn rebind_stale_ax_element(
     pid: u32,
-    expected_window_id: u64,
-    pt: Option<(f64, f64)>,
-    expected_bounds: Option<Rect>,
+    window_id: u64,
+    pt: (f64, f64),
+    expected: Rect,
     expected_role: &str,
     expected_label: &str,
     mode: DeliveryMode,
 ) -> Result<Option<(CfRef, String)>, ActionEffect> {
     check_fence()?;
-    let Ok(pid_i32) = i32::try_from(pid) else {
-        return Ok(None);
-    };
     let deadline = Instant::now() + Duration::from_millis(300);
-    let effective_pt = pt.or_else(|| expected_bounds.map(|r| r.center()));
-
-    // Tier 1: Live hit-test at verified snapshot coordinate / bounds center.
-    if let Some(hit_pt) = effective_pt {
-        // SAFETY: Creates an owned AX application handle for `pid`.
-        let app_el_opt = CfRef::from_owned(unsafe { AXUIElementCreateApplication(pid_i32) });
-        if let Some(app_el) = app_el_opt {
-            let hit = match timed_point_hit(&app_el, hit_pt, deadline) {
-                Ok(found) => found,
-                Err((_, true)) => return Ok(None),
-                Err((K_AX_ERROR_CANNOT_COMPLETE, false)) if Instant::now() < deadline => {
-                    thread::sleep(LIVE_ELEMENT_RETRY_SETTLE);
-                    check_fence()?;
-                    timed_point_hit(&app_el, hit_pt, deadline).ok().flatten()
-                }
-                Err(_) => None,
-            };
-            if let Some(hit_el) = hit {
-                let mut cur = hit_el.clone();
-                for hop in 0..MAX_REBIND_PARENT_HOPS {
-                    check_fence()?;
-                    if ax_element_pid_checked(cur.as_ptr()).ok() != Some(pid) {
-                        break;
-                    }
-                    let live_role = match check_live_element_probe(cur.as_ptr(), mode) {
-                        Ok(role) => role,
-                        // Never mask a security refusal (e.g. a text field swapped for a password field).
-                        Err(PointProbeError::Refusal(sec_eff)) => return Err(sec_eff),
-                        Err(PointProbeError::Ax(..)) => break,
-                    };
-                    if element_window_id(cur.as_ptr()) == Some(expected_window_id)
-                        && roles_match_ax(&live_role, expected_role)
-                        && (live_label_matches_tier1(cur.as_ptr(), expected_label)
-                            || (hop > 0 && live_label_matches_tier1(hit_el.as_ptr(), expected_label)))
-                        && rebind_bounds_match(expected_bounds, effective_pt, read_element_bounds(cur.as_ptr()))
-                        && verify_rebind_ancestors(&cur, pid, mode, deadline)?
-                    {
-                        return Ok(Some((cur, live_role)));
-                    }
-                    match copy_ax_parent_strict(cur.as_ptr(), deadline) {
-                        Ok(Some(parent)) => cur = parent,
-                        _ => break,
-                    }
-                }
-            }
-        }
-    }
-
-    // Tier 2: Bounded same-window BFS when a non-empty label can uniquely identify the replacement
-    // node (covers fast `whole=false` observes with no cached bounds and slightly shifted rows).
-    if expected_label.trim().is_empty() || Instant::now() >= deadline {
-        return Ok(None);
-    }
-    let Some(win_el) = find_ax_window(pid, expected_window_id) else {
-        return Ok(None);
+    let Some(app) = ax_app(pid, HIT_PARENT_TIMEOUT_SECS) else { return Ok(None) };
+    let in_place = |el: &CfRef| -> Result<bool, ActionEffect> {
+        Ok(element_window_id(el.as_ptr()) == Some(window_id)
+            && rebind_bounds_match(expected, read_element_bounds(el.as_ptr()))
+            && verify_rebind_ancestors(el, pid, mode, deadline)?)
     };
-    if ax_element_pid_checked(win_el.as_ptr()).ok() != Some(pid)
-        || ax_window_id(win_el.as_ptr()) != Some(expected_window_id)
-    {
-        return Ok(None);
-    }
+    let nameless = expected_label.trim().is_empty();
+    let named = |el: &CfRef| nameless || live_label_matches_exact(el.as_ptr(), expected_label);
 
-    let mut visited: HashMap<usize, Vec<CfRef>> = HashMap::new();
-    let mut queue = VecDeque::new();
-    mark_cf_visited(&mut visited, &win_el);
-    queue.push_back(win_el);
-    let mut visited_count = 0usize;
-    let mut complete = true;
-    let mut exact_matches: Vec<(CfRef, String)> = Vec::new();
-
-    while let Some(cur) = queue.pop_front() {
+    let hit = match timed_point_hit(&app, pt, deadline) {
+        Ok(found) => found,
+        Err((_, true)) => return Ok(None),
+        Err((K_AX_ERROR_CANNOT_COMPLETE, false)) if Instant::now() < deadline => {
+            thread::sleep(LIVE_ELEMENT_RETRY_SETTLE);
+            check_fence()?;
+            timed_point_hit(&app, pt, deadline).ok().flatten()
+        }
+        Err(_) => None,
+    };
+    let mut around = hit.clone();
+    for hop in 0..MAX_REBIND_PARENT_HOPS {
+        let Some(cur) = around else { break };
         check_fence()?;
-        if visited_count >= MAX_REBIND_WINDOW_NODES || !apply_deadline_timeout(cur.as_ptr(), deadline) {
-            complete = false;
+        if ax_element_pid_checked(cur.as_ptr()) != Ok(pid) {
             break;
         }
-        visited_count += 1;
-        if ax_element_pid_checked(cur.as_ptr()).ok() != Some(pid) {
-            continue;
-        }
-        let cur_role = copy_ax_raw(cur.as_ptr(), "AXRole").ok().flatten().and_then(|v| cf_string_to_rust(v.as_ptr()));
-        if let Some(ref role) = cur_role
-            && roles_match_ax(role, expected_role)
-            && live_label_matches_exact(cur.as_ptr(), expected_label)
+        let role = match check_live_element_probe(cur.as_ptr(), mode) {
+            Ok(role) => role,
+            Err(PointProbeError::Refusal(refusal)) => return Err(refusal),
+            Err(PointProbeError::Ax(..)) => break,
+        };
+        if roles_match_ax(&role, expected_role)
+            && (named(&cur) || (hop > 0 && hit.as_ref().is_some_and(named)))
+            && in_place(&cur)?
         {
-            let live_role = match check_live_element_probe(cur.as_ptr(), mode) {
-                Ok(r) => r,
-                Err(PointProbeError::Refusal(sec_eff)) => return Err(sec_eff),
-                Err(PointProbeError::Ax(..)) => continue,
-            };
-            if element_window_id(cur.as_ptr()) == Some(expected_window_id)
-                && rebind_bounds_match(expected_bounds, effective_pt, read_element_bounds(cur.as_ptr()))
-                && verify_rebind_ancestors(&cur, pid, mode, deadline)?
-            {
-                exact_matches.push((cur.clone(), live_role));
-                if exact_matches.len() > 1 {
-                    return Ok(None);
-                }
-            }
+            return Ok(Some((cur, role)));
         }
-        if cur_role.as_deref() == Some("AXWebArea") {
-            // Fast single-IPC Chromium/Electron search avoids burning the 300 ms rebind budget on
-            // deep DOM wrapper groups when rebinding stale buttons/checkboxes on compact reads.
-            let search_q = rebind_search_query(expected_label);
-            let mut hits = if search_q.is_empty() {
-                Vec::new()
-            } else {
-                super::ax::web_area_search_predicate(cur.as_ptr(), 32, false, Some(search_q))
-            };
-            // Multi-child web rows (e.g. `AXCheckBox` combining name + date + subject `AXStaticText`
-            // children) do not match a concatenated full-label `AXSearchText` query; fall back to
-            // the leading 2-word token so Chromium locates the leaf child and enqueues its parent.
-            if hits.is_empty()
-                && let Some(short_q) = rebind_short_search_query(search_q)
-            {
-                hits = super::ax::web_area_search_predicate(cur.as_ptr(), 32, false, Some(short_q));
-            }
-            if !hits.is_empty() {
-                for hit in hits {
-                    let mut anc = hit.clone();
-                    for _ in 0..4 {
-                        let Ok(Some(parent)) = copy_ax_parent_strict(anc.as_ptr(), deadline) else {
-                            break;
-                        };
-                        let parent_role = copy_ax_raw(parent.as_ptr(), "AXRole")
-                            .ok()
-                            .flatten()
-                            .and_then(|v| cf_string_to_rust(v.as_ptr()));
-                        if matches!(parent_role.as_deref(), Some("AXWebArea" | "AXWindow" | "AXApplication")) {
-                            break;
-                        }
-                        if mark_cf_visited(&mut visited, &parent) {
-                            queue.push_back(parent.clone());
-                        }
-                        anc = parent;
-                    }
-                    if mark_cf_visited(&mut visited, &hit) {
-                        queue.push_back(hit);
-                    }
-                }
-                continue;
-            }
-        }
-        for child in copy_ax_element_array_paged(cur.as_ptr(), "AXChildren", 64) {
-            if mark_cf_visited(&mut visited, &child) {
-                queue.push_back(child);
-            }
-        }
+        around = copy_ax_parent_strict(cur.as_ptr(), deadline).ok().flatten();
     }
 
-    if !complete && effective_pt.is_none() {
-        // Without coordinates, require full-window uniqueness proof before rebinding.
+    if nameless || Instant::now() >= deadline {
         return Ok(None);
     }
-    if exact_matches.len() == 1 {
-        return Ok(exact_matches.pop());
+    let Some(window) = find_ax_window(pid, window_id)
+        .filter(|win| ax_element_pid_checked(win.as_ptr()) == Ok(pid) && ax_window_id(win.as_ptr()) == Some(window_id))
+    else {
+        return Ok(None);
+    };
+    let mut visited = Visited::default();
+    visited.insert(&window);
+    let mut queue = VecDeque::from([window]);
+    let mut found: Option<(CfRef, String)> = None;
+    for _ in 0..MAX_REBIND_WINDOW_NODES {
+        let Some(cur) = queue.pop_front() else { break };
+        check_fence()?;
+        if !apply_deadline_timeout(cur.as_ptr(), deadline) {
+            break;
+        }
+        if ax_element_pid_checked(cur.as_ptr()) != Ok(pid) {
+            continue;
+        }
+        let role = copy_ax_string(cur.as_ptr(), "AXRole").unwrap_or_default();
+        if roles_match_ax(&role, expected_role) && named(&cur) {
+            let role = match check_live_element_probe(cur.as_ptr(), mode) {
+                Ok(role) => role,
+                Err(PointProbeError::Refusal(refusal)) => return Err(refusal),
+                Err(PointProbeError::Ax(..)) => continue,
+            };
+            if in_place(&cur)? && found.replace((cur.clone(), role)).is_some() {
+                return Ok(None);
+            }
+        }
+        // Asking a page for the label is one call; walking its groups would use up the time.
+        let hits = if role == "AXWebArea" { search_page(&cur, expected_label) } else { Vec::new() };
+        if hits.is_empty() {
+            queue.extend(
+                copy_ax_element_array_paged(cur.as_ptr(), "AXChildren", 64).into_iter().filter(|c| visited.insert(c)),
+            );
+        }
+        for hit in hits {
+            let mut up = copy_ax_parent_strict(hit.as_ptr(), deadline).ok().flatten();
+            for _ in 0..4 {
+                let Some(parent) = up else { break };
+                let role = copy_ax_string(parent.as_ptr(), "AXRole");
+                if matches!(role.as_deref(), Some("AXWebArea" | "AXWindow" | "AXApplication")) {
+                    break;
+                }
+                up = copy_ax_parent_strict(parent.as_ptr(), deadline).ok().flatten();
+                if visited.insert(&parent) {
+                    queue.push_back(parent);
+                }
+            }
+            if visited.insert(&hit) {
+                queue.push_back(hit);
+            }
+        }
     }
-    Ok(None)
+    Ok(found)
+}
+
+fn search_page(page: &CfRef, label: &str) -> Vec<CfRef> {
+    let search = |query: &str| super::ax::web_area_search_predicate(page.as_ptr(), 32, false, Some(query));
+    let query = rebind_search_query(label);
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let hits = search(&query);
+    match rebind_short_search_query(&query).filter(|_| hits.is_empty()) {
+        Some(short) => search(&short),
+        None => hits,
+    }
 }
 
 fn map_special_virtual_key(vk: i64) -> Option<&'static str> {
@@ -1356,96 +1054,73 @@ fn join_shortcut(key: &str, mods: Option<i64>) -> String {
     parts.join("+")
 }
 
-/// Decode `AXMenuItemCmdChar`, `AXMenuItemCmdVirtualKey`, and `AXMenuItemCmdGlyph` independently
-/// so a printable `CmdChar` never masks a blocked virtual key or glyph while benign punctuation
-/// shortcuts (`⌘,`, `⌘=`) are never falsely flagged opaque.
-pub(super) fn menu_shortcut_candidates(
-    cmd_char: Option<&str>,
+/// A menu item's shortcut as macOS stores it: a character, a key code or a glyph, any of which may be set.
+#[derive(Debug, Default)]
+pub(super) struct MenuKey {
+    cmd_char: Option<String>,
     mods: Option<i64>,
-    cmd_vk: Option<i64>,
-    cmd_glyph: Option<i64>,
-) -> Vec<String> {
-    let mut out = Vec::with_capacity(3);
-    let has_usable_char = if let Some(raw) = cmd_char.filter(|s| !s.is_empty()) {
-        let mapped = match raw {
+    virtual_key: Option<i64>,
+    glyph: Option<i64>,
+}
+
+impl MenuKey {
+    /// From a batch that has the [`MENU_SHORTCUT_ATTRS`] from `first` on.
+    pub(super) fn read(batch: &CfRef, first: isize) -> Result<Self, i32> {
+        Ok(Self {
+            cmd_char: batch_string_checked(batch, first)?,
+            mods: batch_i64_checked(batch, first + 1)?,
+            virtual_key: batch_i64_checked(batch, first + 2)?,
+            glyph: batch_i64_checked(batch, first + 3)?,
+        })
+    }
+
+    /// Every chord the item may answer to. They are decoded apart, so a harmless character never hides a blocked key;
+    /// a key without a name counts only when there is no character.
+    fn candidates(&self) -> Vec<String> {
+        let mut out = Vec::with_capacity(3);
+        let char_key = self.cmd_char.as_deref().and_then(|raw| match raw {
             " " => Some("space"),
             "\u{1b}" => Some("escape"),
             "\u{08}" => Some("backspace"),
             "\u{7f}" => Some("delete"),
             "\t" => Some("tab"),
             "\r" | "\n" => Some("return"),
-            other => {
-                let trimmed = other.trim();
-                (!trimmed.is_empty()).then_some(trimmed)
-            }
-        };
-        if let Some(k) = mapped {
-            out.push(join_shortcut(k, mods));
-            true
-        } else {
-            false
+            other => Some(other.trim()).filter(|k| !k.is_empty()),
+        });
+        out.extend(char_key.map(|k| join_shortcut(k, self.mods)));
+        if let Some(vk) = self.virtual_key.filter(|&v| v != 0) {
+            let key = map_special_virtual_key(vk).or(char_key.is_none().then_some("\u{E000}"));
+            out.extend(key.map(|k| join_shortcut(k, self.mods)));
         }
-    } else {
-        false
-    };
-    if let Some(vk) = cmd_vk.filter(|&v| v != 0) {
-        if let Some(k) = map_special_virtual_key(vk) {
-            out.push(join_shortcut(k, mods));
-        } else if !has_usable_char {
-            out.push(join_shortcut("\u{E000}", mods));
+        if let Some(glyph) = self.glyph.filter(|&v| v != 0) {
+            let key = map_special_menu_glyph(glyph).or(out.is_empty().then_some("\u{E000}"));
+            out.extend(key.map(|k| join_shortcut(k, self.mods)));
         }
+        out
     }
-    if let Some(g) = cmd_glyph.filter(|&v| v != 0) {
-        if let Some(k) = map_special_menu_glyph(g) {
-            out.push(join_shortcut(k, mods));
-        } else if !has_usable_char && out.is_empty() {
-            out.push(join_shortcut("\u{E000}", mods));
-        }
-    }
-    out
 }
 
-/// Choose the canonical menu shortcut string: globally blocked candidates win over background-only
-/// clipboard candidates, which in turn win over benign printable shortcuts.
-pub(super) fn select_menu_shortcut(
-    role: &str,
-    cmd_char: Option<&str>,
-    mods: Option<i64>,
-    cmd_vk: Option<i64>,
-    cmd_glyph: Option<i64>,
-) -> Option<String> {
-    let candidates = menu_shortcut_candidates(cmd_char, mods, cmd_vk, cmd_glyph);
-    if let Some(globally_blocked) = candidates
-        .iter()
-        .find(|sc| blocked_menu_item_reason_in_mode(role, "", Some(sc), DeliveryMode::Foreground).is_some())
-    {
-        return Some(globally_blocked.clone());
-    }
-    if let Some(bg_blocked) = candidates
-        .iter()
-        .find(|sc| blocked_menu_item_reason_in_mode(role, "", Some(sc), DeliveryMode::Background).is_some())
-    {
-        return Some(bg_blocked.clone());
-    }
-    candidates.into_iter().next()
-}
-
-fn menu_shortcut_dispatch_attr_array() -> Option<&'static CfRef> {
-    static ATTRS: OnceLock<Option<CfRef>> = OnceLock::new();
-    ATTRS
-        .get_or_init(|| {
-            build_static_attr_array(&[
-                "AXRole",
-                "AXTitle",
-                "AXEnabled",
-                "AXMenuItemCmdChar",
-                "AXMenuItemCmdModifiers",
-                "AXMenuItemCmdVirtualKey",
-                "AXMenuItemCmdGlyph",
-            ])
+/// The one shortcut to show: a chord that is always blocked, else one blocked in the background, else the first.
+pub(super) fn select_menu_shortcut(key: &MenuKey) -> Option<String> {
+    let candidates = key.candidates();
+    [DeliveryMode::Foreground, DeliveryMode::Background]
+        .into_iter()
+        .find_map(|mode| {
+            candidates.iter().find(|sc| blocked_menu_item_reason_in_mode("AXMenuItem", "", Some(sc), mode).is_some())
         })
-        .as_ref()
+        .or(candidates.first())
+        .cloned()
 }
+
+const MENU_ITEM_ATTRS: &[&str] = &[
+    "AXRole",
+    "AXTitle",
+    "AXEnabled",
+    "AXMenuItemCmdChar",
+    "AXMenuItemCmdModifiers",
+    "AXMenuItemCmdVirtualKey",
+    "AXMenuItemCmdGlyph",
+];
 
 /// Outcome of scanning an application's `AXMenuBar` for a background `Cmd+<key>` menu shortcut.
 pub(super) enum MenuShortcutLookup {
@@ -1461,17 +1136,11 @@ const MAX_MENU_SHORTCUT_DEPTH: usize = 4;
 /// Pure matcher verifying a menu item's decoded shortcut matches `target_normalized` without
 /// conflating `Fn`/Globe (`1 << 4`) modifiers with plain Command shortcuts.
 #[must_use]
-pub(super) fn menu_item_matches_shortcut(
-    target_normalized: &str,
-    cmd_char: Option<&str>,
-    cmd_mods: Option<i64>,
-    cmd_vk: Option<i64>,
-    cmd_glyph: Option<i64>,
-) -> Option<String> {
-    if cmd_mods.is_some_and(|m| (m & (1 << 4)) != 0) {
+fn menu_item_matches_shortcut(target_normalized: &str, key: &MenuKey) -> Option<String> {
+    if key.mods.is_some_and(|m| (m & (1 << 4)) != 0) {
         return None;
     }
-    let raw = select_menu_shortcut("AXMenuItem", cmd_char, cmd_mods, cmd_vk, cmd_glyph)?;
+    let raw = select_menu_shortcut(key)?;
     let norm = normalize_key_chord(&raw).ok()?;
     let canon = |s: &str| {
         s.strip_suffix("+delete").map_or_else(
@@ -1490,15 +1159,8 @@ pub(super) fn menu_item_matches_shortcut(
 /// `menuNeedsUpdate:` across unrelated later menus (e.g. LibreOffice's 12 top-level menus)
 /// before reaching `File > Save` or `Edit > Undo`. Enforces menu policy blocks fail-closed.
 pub(super) fn find_background_menu_shortcut_item(pid: u32, normalized: &str, mode: DeliveryMode) -> MenuShortcutLookup {
-    let Ok(pid_i32) = i32::try_from(pid) else {
-        return MenuShortcutLookup::None;
-    };
-    let Some(attrs) = menu_shortcut_dispatch_attr_array() else {
-        return MenuShortcutLookup::None;
-    };
     let deadline = Instant::now() + MENU_SHORTCUT_LOOKUP_BUDGET;
-    // SAFETY: Creates an owned (+1) AX application handle for `pid`.
-    let Some(app_el) = CfRef::from_owned(unsafe { AXUIElementCreateApplication(pid_i32) }) else {
+    let Some(app_el) = ax_app(pid, HIT_PARENT_TIMEOUT_SECS) else {
         return MenuShortcutLookup::None;
     };
     if !apply_deadline_timeout(app_el.as_ptr(), deadline) {
@@ -1541,18 +1203,18 @@ pub(super) fn find_background_menu_shortcut_item(pid: u32, normalized: &str, mod
             break;
         }
         if depth >= 3
-            && let Ok(batch) = copy_batch(el.as_ptr(), attrs)
+            && let Ok(batch) = copy_attrs(el.as_ptr(), MENU_ITEM_ATTRS)
             && batch_string_checked(&batch, 0).ok().flatten().as_deref() == Some("AXMenuItem")
         {
             let title = batch_string_checked(&batch, 1).ok().flatten().unwrap_or_default();
             let enabled = batch_bool(&batch, 2);
-            let cmd_char = batch_string_checked(&batch, 3).ok().flatten();
-            let cmd_mods = batch_i64(&batch, 4);
-            let cmd_vk = batch_i64(&batch, 5);
-            let cmd_glyph = batch_i64(&batch, 6);
-            if let Some(raw_sc) =
-                menu_item_matches_shortcut(normalized, cmd_char.as_deref(), cmd_mods, cmd_vk, cmd_glyph)
-            {
+            let key = MenuKey {
+                cmd_char: batch_string_checked(&batch, 3).ok().flatten(),
+                mods: batch_i64(&batch, 4),
+                virtual_key: batch_i64(&batch, 5),
+                glyph: batch_i64(&batch, 6),
+            };
+            if let Some(raw_sc) = menu_item_matches_shortcut(normalized, &key) {
                 if ax_element_pid_checked(el.as_ptr()).ok() != Some(pid) {
                     continue;
                 }
@@ -1590,6 +1252,10 @@ pub(super) fn find_background_menu_shortcut_item(pid: u32, normalized: &str, mod
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn key(cmd_char: &str, mods: i64, virtual_key: Option<i64>) -> MenuKey {
+        MenuKey { cmd_char: Some(cmd_char.into()), mods: Some(mods), virtual_key, glyph: None }
+    }
 
     #[test]
     fn a_sheet_is_recognized_only_by_its_exact_frame() {
@@ -1678,11 +1344,24 @@ mod tests {
     #[test]
     fn blocked_virtual_key_beats_benign_printable_cmd_char() {
         // CmdChar = "a" (benign), CmdVirtualKey = 0x0C (ANSI 'q'), mods = 4 (Control+Cmd+Q = Lock Screen)
-        let selected = select_menu_shortcut("AXMenuItem", Some("a"), Some(4), Some(0x0C), None);
+        let selected = select_menu_shortcut(&key("a", 4, Some(0x0C)));
         assert_eq!(selected.as_deref(), Some("Control_L+Super_L+q"));
         // Globally blocked Empty Trash (shift+cmd+backspace, vk=0x33, mods=1) beats clipboard-only shift+cmd+v
-        let trash = select_menu_shortcut("AXMenuItem", Some("v"), Some(1), Some(0x33), None);
+        let trash = select_menu_shortcut(&key("v", 1, Some(0x33)));
         assert_eq!(trash.as_deref(), Some("Shift_L+Super_L+backspace"));
+    }
+
+    #[test]
+    fn a_key_nobody_can_name_is_blocked_unless_the_item_also_has_a_character() {
+        let blocked = |key: &MenuKey| {
+            select_menu_shortcut(key).is_some_and(|sc| {
+                blocked_menu_item_reason_in_mode("AXMenuItem", "", Some(&sc), DeliveryMode::Foreground).is_some()
+            })
+        };
+        assert!(blocked(&MenuKey { virtual_key: Some(0x7F), ..MenuKey::default() }));
+        assert!(blocked(&MenuKey { glyph: Some(0x01), ..MenuKey::default() }));
+        assert!(!blocked(&key(",", 0, Some(0x7F))));
+        assert!(!blocked(&MenuKey::default()), "most items have no shortcut");
     }
 
     #[test]
@@ -1741,21 +1420,11 @@ mod tests {
     #[test]
     fn rebind_bounds_match_checks_overlap_shift_tolerance_and_rejects_distant_nodes() {
         let exp = Rect { x: 100.0, y: 200.0, width: 120.0, height: 30.0 };
-        // Exact same / overlapping bounds pass.
-        assert!(rebind_bounds_match(Some(exp), Some((160.0, 215.0)), Some(exp)));
-        // Slightly shifted dynamic list row passes (40 pt shift <= max_shift 160).
-        let shifted = Rect { x: 100.0, y: 240.0, width: 120.0, height: 30.0 };
-        assert!(rebind_bounds_match(Some(exp), Some((160.0, 215.0)), Some(shifted)));
-        // Distant unrelated button (400 pt away) is rejected.
-        let distant = Rect { x: 520.0, y: 600.0, width: 120.0, height: 30.0 };
-        assert!(!rebind_bounds_match(Some(exp), Some((160.0, 215.0)), Some(distant)));
-        // Point-only rebind requires live bounds covering or immediately adjacent to point.
-        assert!(rebind_bounds_match(None, Some((150.0, 210.0)), Some(exp)));
-        assert!(!rebind_bounds_match(None, Some((150.0, 210.0)), Some(distant)));
-        // Missing live bounds fails closed when expected geometry is known.
-        assert!(!rebind_bounds_match(Some(exp), Some((160.0, 215.0)), None));
-        // Point-less rebind (fast `whole=false` observe) defers to unique window-wide match.
-        assert!(rebind_bounds_match(None, None, Some(distant)));
+        assert!(rebind_bounds_match(exp, Some(exp)));
+        // A list row that slid by 40 points is still the one; a button 400 points away is not.
+        assert!(rebind_bounds_match(exp, Some(Rect { y: 240.0, ..exp })));
+        assert!(!rebind_bounds_match(exp, Some(Rect { x: 520.0, y: 600.0, ..exp })));
+        assert!(!rebind_bounds_match(exp, None), "without a place it can't be proven");
     }
 
     #[test]
@@ -1784,18 +1453,18 @@ mod tests {
         assert!(!labels_match_exact("Don't Save changes", "Save…"));
         assert!(!labels_match_exact("Actual Prefix Text here", "Other Prefix Text…"));
         assert_eq!(rebind_search_query("Ione Pell Oct 10, 4:08 PM…"), "Ione Pell Oct 10, 4:08 PM");
-        assert_eq!(rebind_short_search_query("Ione Pell Oct 10, 4:08 PM"), Some("Ione Pell"));
+        assert_eq!(rebind_short_search_query("Ione Pell Oct 10, 4:08 PM"), Some("Ione Pell".to_string()));
         assert_eq!(rebind_short_search_query("Ione Pell"), None);
     }
 
     #[test]
     fn menu_item_shortcut_matching_respects_modifiers_and_fn_bit() {
-        assert!(menu_item_matches_shortcut("cmd+s", Some("S"), Some(0), None, None).is_some());
-        assert!(menu_item_matches_shortcut("cmd+z", Some("Z"), Some(0), None, None).is_some());
-        assert!(menu_item_matches_shortcut("shift+cmd+z", Some("Z"), Some(1), None, None).is_some());
-        assert!(menu_item_matches_shortcut("cmd+s", Some("S"), Some(1), None, None).is_none());
-        assert!(menu_item_matches_shortcut("cmd+s", Some("S"), Some(1 << 3), None, None).is_none());
-        assert!(menu_item_matches_shortcut("cmd+c", Some("C"), Some(1 << 4), None, None).is_none());
+        assert!(menu_item_matches_shortcut("cmd+s", &key("S", 0, None)).is_some());
+        assert!(menu_item_matches_shortcut("cmd+z", &key("Z", 0, None)).is_some());
+        assert!(menu_item_matches_shortcut("shift+cmd+z", &key("Z", 1, None)).is_some());
+        assert!(menu_item_matches_shortcut("cmd+s", &key("S", 1, None)).is_none());
+        assert!(menu_item_matches_shortcut("cmd+s", &key("S", 1 << 3, None)).is_none());
+        assert!(menu_item_matches_shortcut("cmd+c", &key("C", 1 << 4, None)).is_none());
     }
 
     #[test]

@@ -1,13 +1,12 @@
-//! macOS foreground z-order/frontmost verification, background keyboard focus verification,
-//! and readback-verified AX window operations. Every AX mutation (activation,
-//! raise, focus, window op) passes the in-flight revocation fence immediately before it is issued.
+//! Bringing an app to the front, and proof of where the pointer and the keyboard would land before either is used. Every
+//! change passes the fence first.
 
 #![allow(unsafe_code, reason = "isolated macOS Accessibility & WindowServer verification FFI")]
 
 use std::ffi::c_void;
 use std::process::{Command, Stdio};
+use std::thread;
 use std::time::{Duration, Instant};
-use std::{ptr, thread};
 
 use crate::platform::foreground_lease::{ForegroundNow, foreground_held};
 use crate::platform::planner::is_same_pid_foreground_target;
@@ -15,23 +14,24 @@ use crate::protocol::DeliveryMode;
 use crate::receipt::{ActionEffect, RefusalCode};
 
 use super::ax::{
-    APP_MESSAGING_TIMEOUT_SECS, attached_sheet_window_ids, check_live_element, copy_ax_element, copy_ax_string,
-    element_window_id, find_ax_window,
+    APP_MESSAGING_TIMEOUT_SECS, attached_sheet_window_ids, copy_ax_element, copy_ax_string, element_window_id,
+    find_ax_window,
 };
 use super::ax_actions::try_select_via_parent_selected_children;
-use super::ax_filters::copy_ax_parent;
+use super::ax_filters::{
+    ancestors, ax_app, ax_element_pid, ax_hit, ax_perform, is_same, set_ax_timeout_secs, set_ax_true,
+};
+use super::ax_security::check_live_element;
 use super::capture::{
     SystemBackdropKind, find_nonnegative_layer_window_by_id, foreground_window_hits, query_above_window_records,
 };
 use super::cf_helpers::{
-    ax_window_id, bundle_identifier_for_path, bundle_root_from_exec, cf_string, frontmost_application_pid,
-    optional_spis, process_path, query_session_security,
+    ax_window_id, bundle_identifier_for_path, bundle_root_from_exec, frontmost_application_pid, optional_spis,
+    process_path, query_session_security,
 };
 use super::fence::check_fence;
 use super::ffi::{
-    AXUIElementCopyElementAtPosition, AXUIElementCreateApplication, AXUIElementCreateSystemWide, AXUIElementGetPid,
-    AXUIElementPerformAction, AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, CFEqual, CfRef,
-    GetProcessForPID, K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_SUCCESS, ProcessSerialNumber, kCFBooleanTrue,
+    AXUIElementCreateSystemWide, CfRef, GetProcessForPID, K_AX_ERROR_INVALID_UI_ELEMENT, ProcessSerialNumber,
 };
 use super::objc_rt::{AutoreleasePool, ensure_appkit_loaded, objc_class, objc_msgSend, objc_sel};
 
@@ -94,33 +94,17 @@ fn activate_app_and_raise_window_inner(pid: u32, window_id: Option<u64>, fenced:
         return Ok(());
     };
     activate_via_set_front_process(pid_i32);
-    // SAFETY: Creates owned AX application handle and requests frontmost + window raise.
-    if let Some(app_el) = CfRef::from_owned(unsafe { AXUIElementCreateApplication(pid_i32) }) {
-        // SAFETY: `app_el` is a live AXUIElementRef.
-        unsafe {
-            let _ = AXUIElementSetMessagingTimeout(app_el.as_ptr(), APP_MESSAGING_TIMEOUT_SECS);
-        }
-        if let Some(attr) = cf_string("AXFrontmost") {
-            if fenced {
-                check_fence()?;
-            }
-            // SAFETY: `app_el`, `attr`, and `kCFBooleanTrue` are live CF objects.
-            unsafe {
-                let _ = AXUIElementSetAttributeValue(app_el.as_ptr(), attr.as_ptr(), kCFBooleanTrue);
-            }
-        }
-    }
-    if let Some(wid) = window_id
-        && let Some(win_el) = find_ax_window(pid, wid)
-        && let Some(raise) = cf_string("AXRaise")
-    {
+    if let Some(app) = ax_app(pid, APP_MESSAGING_TIMEOUT_SECS) {
         if fenced {
             check_fence()?;
         }
-        // SAFETY: `win_el` and `raise` are live CF objects.
-        unsafe {
-            let _ = AXUIElementPerformAction(win_el.as_ptr(), raise.as_ptr());
+        let _ = set_ax_true(app.as_ptr(), "AXFrontmost");
+    }
+    if let Some(window) = window_id.and_then(|wid| find_ax_window(pid, wid)) {
+        if fenced {
+            check_fence()?;
         }
+        let _ = ax_perform(window.as_ptr(), "AXRaise");
     }
     // Off the main thread `activateWithOptions:` blocks for a second, so it is only for when the calls above did nothing.
     let deadline = Instant::now() + Duration::from_millis(100);
@@ -188,14 +172,8 @@ pub(super) fn activate_foreground_app(pid: u32, window_id: Option<u64>, is_live:
         return true;
     }
     if frontmost_application_pid() == Some(pid) {
-        if let Some(wid) = window_id
-            && let Some(win_el) = find_ax_window(pid, wid)
-            && let Some(raise) = cf_string("AXRaise")
-        {
-            // SAFETY: `win_el` and `raise` are live CF objects.
-            unsafe {
-                let _ = AXUIElementPerformAction(win_el.as_ptr(), raise.as_ptr());
-            }
+        if let Some(window) = window_id.and_then(|wid| find_ax_window(pid, wid)) {
+            let _ = ax_perform(window.as_ptr(), "AXRaise");
         }
         return true;
     }
@@ -324,25 +302,16 @@ fn should_skip_system_backdrop(
     }
 }
 
+/// The system-wide accessibility element, answering within the usual timeout.
+fn system_wide() -> Option<CfRef> {
+    // SAFETY: Returns an owned (+1) system-wide AX element.
+    let system = CfRef::from_owned(unsafe { AXUIElementCreateSystemWide() })?;
+    set_ax_timeout_secs(system.as_ptr(), APP_MESSAGING_TIMEOUT_SECS);
+    Some(system)
+}
+
 fn system_ax_hit_pid(pt: (f64, f64)) -> Option<u32> {
-    // SAFETY: Create an owned system-wide AX object; the out pointer takes one owned AX object on success.
-    let hit = unsafe {
-        let system = CfRef::from_owned(AXUIElementCreateSystemWide())?;
-        let mut raw = ptr::null();
-        if AXUIElementSetMessagingTimeout(system.as_ptr(), APP_MESSAGING_TIMEOUT_SECS) != K_AX_ERROR_SUCCESS
-            || AXUIElementCopyElementAtPosition(system.as_ptr(), pt.0 as f32, pt.1 as f32, &mut raw)
-                != K_AX_ERROR_SUCCESS
-        {
-            return None;
-        }
-        CfRef::from_owned(raw)?
-    };
-    let mut pid = 0;
-    // SAFETY: The hit is an owned AX element and the out pointer is a writable process ID.
-    if unsafe { AXUIElementGetPid(hit.as_ptr(), &mut pid) } != K_AX_ERROR_SUCCESS {
-        return None;
-    }
-    u32::try_from(pid).ok()
+    ax_element_pid(ax_hit(&system_wide()?, pt).ok()??.as_ptr())
 }
 
 /// Before EVERY foreground keyboard event: activate the leased app/window, then verify frontmost
@@ -488,14 +457,7 @@ pub(super) fn keyboard_focus(pid: u32, mode: DeliveryMode) -> Option<CfRef> {
 }
 
 fn app_focused_element(pid: u32) -> Option<CfRef> {
-    let pid_i32 = i32::try_from(pid).ok()?;
-    // SAFETY: Creates owned AX application handle for `pid`.
-    let app_el = CfRef::from_owned(unsafe { AXUIElementCreateApplication(pid_i32) })?;
-    // SAFETY: `app_el` is a live AXUIElementRef.
-    unsafe {
-        let _ = AXUIElementSetMessagingTimeout(app_el.as_ptr(), APP_MESSAGING_TIMEOUT_SECS);
-    }
-    copy_ax_element(app_el.as_ptr(), "AXFocusedUIElement")
+    copy_ax_element(ax_app(pid, APP_MESSAGING_TIMEOUT_SECS)?.as_ptr(), "AXFocusedUIElement")
 }
 
 /// A sheet can have a distinct CG window while AX focus stays on its document.
@@ -553,17 +515,9 @@ fn verify_window_level_keyboard_focus(pid: u32, window_id: u64, target: Option<&
             "OS Secure Event Input is active; keyboard input refused",
         ));
     }
-    let Ok(pid_i32) = i32::try_from(pid) else {
-        return Err(ActionEffect::refused(RefusalCode::InvalidAction, "invalid pid"));
-    };
-    // SAFETY: Creates owned AX application handle for `pid`.
-    let Some(app_el) = CfRef::from_owned(unsafe { AXUIElementCreateApplication(pid_i32) }) else {
+    let Some(app_el) = ax_app(pid, APP_MESSAGING_TIMEOUT_SECS) else {
         return Err(ActionEffect::refused(RefusalCode::CoveredTarget, "failed to open AX app handle"));
     };
-    // SAFETY: `app_el` is a live AXUIElementRef.
-    unsafe {
-        let _ = AXUIElementSetMessagingTimeout(app_el.as_ptr(), APP_MESSAGING_TIMEOUT_SECS);
-    }
     for attr in ["AXFocusedWindow", "AXMainWindow"] {
         if let Some(win) = copy_ax_element(app_el.as_ptr(), attr)
             && let Some(id) = ax_window_id(win.as_ptr())
@@ -621,7 +575,7 @@ fn attended_keystroke_target_allowed(focused_pid: u32, focused: &CfRef) -> bool 
             .unwrap_or_default();
         crate::policy::blocked_app_reason(exe).is_some() || crate::policy::blocked_app_reason(bundle).is_some()
     });
-    !blocked && super::ax_security::check_live_element(focused.as_ptr(), DeliveryMode::Foreground).is_ok()
+    !blocked && check_live_element(focused.as_ptr(), DeliveryMode::Foreground).is_ok()
 }
 
 fn verify_focused_element(
@@ -637,10 +591,7 @@ fn verify_focused_element(
             "OS Secure Event Input is active; finish the password prompt before keyboard input",
         ));
     }
-    let mut focused_pid_raw: i32 = 0;
-    // SAFETY: `focused` is a live AXUIElementRef.
-    let rc = unsafe { AXUIElementGetPid(focused.as_ptr(), &mut focused_pid_raw) };
-    let focused_pid = (rc == K_AX_ERROR_SUCCESS).then(|| u32::try_from(focused_pid_raw).ok()).flatten();
+    let focused_pid = ax_element_pid(focused.as_ptr());
     let focused_window = element_window_id(focused.as_ptr());
     let is_remote_panel = mode == DeliveryMode::Foreground
         && focused_window.is_some_and(|proxy| is_panel_child(focused, pid, window_id, proxy, focused_pid));
@@ -659,7 +610,7 @@ fn verify_focused_element(
     if focused_pid != Some(pid) && !is_remote_panel {
         return Err(ActionEffect::refused(
             RefusalCode::CoveredTarget,
-            format!("AXFocusedUIElement belongs to pid {focused_pid_raw}, not leased pid {pid}"),
+            format!("AXFocusedUIElement belongs to pid {focused_pid:?}, not leased pid {pid}"),
         ));
     }
     if !is_remote_panel {
@@ -729,75 +680,36 @@ pub(super) fn element_inside_virtual_table(expected: &CfRef) -> bool {
         return false;
     }
     let deadline = Instant::now() + Duration::from_millis(50);
-    let mut cur = expected.clone();
-    for _ in 0..2 {
-        match copy_ax_parent(cur.as_ptr(), deadline) {
-            Ok(Some(parent)) => {
-                if copy_ax_string(parent.as_ptr(), "AXRole")
-                    .is_some_and(|role| matches!(role.as_str(), "AXTable" | "AXOutline" | "AXGrid"))
-                {
-                    return true;
-                }
-                cur = parent;
-            }
-            _ => break,
-        }
-    }
-    false
-}
-
-pub(super) fn same_element(a: &CfRef, b: &CfRef) -> bool {
-    // SAFETY: Both are live AXUIElementRefs.
-    unsafe { CFEqual(a.as_ptr(), b.as_ptr()) != 0 }
+    ancestors(expected.as_ptr(), deadline)
+        .take(2)
+        .any(|up| matches!(copy_ax_string(up.as_ptr(), "AXRole").as_deref(), Some("AXTable" | "AXOutline" | "AXGrid")))
 }
 
 /// Returns true when `focused` equals `expected` OR is a descendant of `expected` within
 /// `MAX_FOCUS_DESCENDANT_HOPS` `AXParent` steps (handles `AXComboBox` -> inner `AXTextField`,
 /// `AXSearchField`, `AXWebArea` child focus, etc.).
 pub(super) fn element_matches_or_descends_from(focused: &CfRef, expected: &CfRef) -> bool {
-    if same_element(focused, expected) {
+    let is_it = |el: &CfRef| is_same(el.as_ptr(), expected.as_ptr());
+    if is_it(focused) {
         return true;
     }
-    super::ax_filters::set_ax_timeout_secs(focused.as_ptr(), 0.35);
-    if super::ax_filters::copy_ax_element(focused.as_ptr(), "AXWindow").is_some_and(|win| same_element(&win, expected))
-    {
-        return true;
-    }
-    let deadline = Instant::now() + Duration::from_millis(500);
-    let mut cur = focused.clone();
-    for _ in 0..MAX_FOCUS_DESCENDANT_HOPS {
-        match copy_ax_parent(cur.as_ptr(), deadline) {
-            Ok(Some(parent)) => {
-                if same_element(&parent, expected) {
-                    return true;
-                }
-                cur = parent;
-            }
-            _ => break,
-        }
-    }
-    false
+    set_ax_timeout_secs(focused.as_ptr(), 0.35);
+    copy_ax_element(focused.as_ptr(), "AXWindow").is_some_and(|window| is_it(&window))
+        || ancestors(focused.as_ptr(), Instant::now() + Duration::from_millis(500))
+            .take(MAX_FOCUS_DESCENDANT_HOPS)
+            .any(|up| is_it(&up))
 }
 
 fn focus_element(el: &CfRef) -> Result<(), ActionEffect> {
-    if let Some(attr) = cf_string("AXFocused") {
-        check_fence()?;
-        // SAFETY: Focuses `el` inside its own app without activating the app system-wide.
-        let rc = unsafe { AXUIElementSetAttributeValue(el.as_ptr(), attr.as_ptr(), kCFBooleanTrue) };
-        if rc == K_AX_ERROR_INVALID_UI_ELEMENT {
-            return Err(ActionEffect::refused(
-                RefusalCode::StaleElement,
-                "target element became invalid before AXFocused assignment (kAXErrorInvalidUIElement / AXError -25202)",
-            ));
-        }
+    check_fence()?;
+    if set_ax_true(el.as_ptr(), "AXFocused") == K_AX_ERROR_INVALID_UI_ELEMENT {
+        return Err(ActionEffect::refused(RefusalCode::StaleElement, "the field was replaced before it got the focus"));
     }
     Ok(())
 }
 
 fn system_focused_element() -> Option<CfRef> {
-    // SAFETY: System-wide AX element handle owned (+1).
-    let sys = CfRef::from_owned(unsafe { AXUIElementCreateSystemWide() })?;
-    copy_ax_element(sys.as_ptr(), "AXFocusedUIElement")
+    copy_ax_element(system_wide()?.as_ptr(), "AXFocusedUIElement")
 }
 
 /// True when `observed` is a standard app-reformatted form of `expected` (whitespace, leading

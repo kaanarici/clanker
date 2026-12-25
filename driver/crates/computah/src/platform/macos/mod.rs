@@ -84,18 +84,10 @@ fn is_helper_service_path(exec_path: &str) -> bool {
     exec_path.contains(".xpc/") || exec_path.contains(".appex/")
 }
 
-/// The app the user had frontmost when a foreground reservation began, and the app it activated.
-struct ReturnFocus {
-    foreground_id: String,
-    user_pid: u32,
-    target_pid: Option<u32>,
-}
-
 #[derive(Default)]
 struct ForegroundSlot {
     active: Option<(String, ForegroundGuard)>,
     retired: VecDeque<String>,
-    return_focus: Option<ReturnFocus>,
 }
 
 impl ForegroundSlot {
@@ -434,7 +426,6 @@ impl SurfaceDriver for MacOsDriver {
     fn list_windows(&self, pid: Option<u32>) -> Result<Vec<WindowInfo>, DriverError> {
         let mut windows = capture::list_windows(pid)?;
         if let Some(target_pid) = pid {
-            ax::classify_offscreen_windows(target_pid, &mut windows);
             capture::mark_focused_window(&mut windows, ax::ax_focused_window_id(target_pid));
         }
         // WindowServer knows which Spaces each window is on; AX classification can't see other Spaces.
@@ -617,7 +608,6 @@ impl SurfaceDriver for MacOsDriver {
 
     fn enter_foreground(&self, foreground_id: &str, _reason: &str) -> Result<(), DriverError> {
         focus::stop_idle_sessions();
-        let user_pid = frontmost_application_pid().filter(|&p| p != std::process::id());
         let cross_agent = CrossAgentForegroundLease::acquire_shared(foreground_id)?;
         let on_escape = self.escape_callback.lock().ok().and_then(|g| g.clone());
         let guard = ForegroundGuard::engage(foreground_id, Arc::clone(&self.escaped), on_escape, cross_agent)?;
@@ -626,10 +616,6 @@ impl SurfaceDriver for MacOsDriver {
                 if slot.retired.iter().any(|id| id == foreground_id) {
                     Err(guard)
                 } else {
-                    if let Some(user_pid) = user_pid.filter(|_| !crate::policy::attended()) {
-                        slot.return_focus =
-                            Some(ReturnFocus { foreground_id: foreground_id.to_string(), user_pid, target_pid: None });
-                    }
                     Ok(slot.active.replace((foreground_id.to_string(), guard)))
                 }
             }
@@ -663,11 +649,6 @@ impl SurfaceDriver for MacOsDriver {
         // Real foreground activation sends OS deactivation events to background apps, so any prior
         // background key-window priming must be re-run before the next background mutation.
         focus::clear_all_primed_key_windows();
-        if let Ok(mut slot) = self.foreground.lock()
-            && let Some(ret) = slot.return_focus.as_mut().filter(|r| r.foreground_id == foreground_id)
-        {
-            ret.target_pid = Some(pid);
-        }
         // Attended: the app that already has keyboard focus (a search panel, a popover) keeps it;
         // re-activating would dismiss transient UI before the next keystroke lands.
         if crate::policy::attended() && cf_helpers::focused_element_pid() == Some(pid) {
@@ -685,21 +666,9 @@ impl SurfaceDriver for MacOsDriver {
     /// Tear down only the native lock owned by `foreground_id`; any other id is a no-op, so a late
     /// release for an old reservation can never drop a newer tap (and an unowned tap never lingers).
     fn leave_foreground(&self, foreground_id: &str) {
-        let (owned, return_focus) = self.foreground.lock().map_or((None, None), |mut slot| {
-            let owned = slot.retire(foreground_id);
-            let ret = slot.return_focus.take_if(|r| r.foreground_id == foreground_id);
-            (owned, ret)
-        });
+        let owned = self.foreground.lock().ok().and_then(|mut slot| slot.retire(foreground_id));
         if let Some(mut guard) = owned {
             guard.release();
-        }
-        // Hand focus back only while the app we activated is still frontmost: if the user switched
-        // elsewhere meanwhile, their choice wins.
-        if let Some(ReturnFocus { user_pid, target_pid: Some(target), .. }) = return_focus
-            && user_pid != target
-            && frontmost_application_pid() == Some(target)
-        {
-            focus::restore_user_z_order_if_jumped(user_pid, target, 0);
         }
     }
 

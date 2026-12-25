@@ -427,20 +427,12 @@ impl LeaseManager {
 
     /// Release foreground control if held by `lease_id` (or whichever lease holds it when `lease_id` is empty).
     pub fn release_foreground(&mut self, lease_id: &str) -> Option<ForegroundLock> {
-        let matches = self.foreground_lock().is_some_and(|lock| lease_id.is_empty() || lock.lease_id == lease_id);
-        if !matches {
-            return None;
-        }
+        self.foreground_lock().filter(|lock| lease_id.is_empty() || lock.lease_id == lease_id)?;
         self.release_foreground_any()
     }
 
-    /// Release whichever lease currently holds foreground control.
+    /// End the reservation, whoever has it: remember its owner, then trip every fence armed under it.
     pub fn release_foreground_any(&mut self) -> Option<ForegroundLock> {
-        self.take_foreground()
-    }
-
-    /// End the reservation: remember its owner, then trip every fence armed under it.
-    fn take_foreground(&mut self) -> Option<ForegroundLock> {
         let lock = self.foreground.take()?.lock;
         if self.ended_foregrounds.len() >= ENDED_FOREGROUND_MEMORY {
             self.ended_foregrounds.pop_front();
@@ -506,11 +498,7 @@ impl LeaseManager {
 
     /// Release foreground control only if its `foreground_id` still matches (watchdog safety).
     pub fn release_foreground_matching(&mut self, foreground_id: &str) -> Option<ForegroundLock> {
-        let matches = self.foreground_lock().is_some_and(|lock| lock.foreground_id == foreground_id);
-        if !matches {
-            return None;
-        }
-        self.release_foreground_any()
+        self.foreground_is_live(foreground_id).then(|| self.release_foreground_any()).flatten()
     }
 
     /// Allocate a unique snapshot ID before calling the driver so retained element handles are
@@ -696,7 +684,7 @@ impl LeaseManager {
             .map(|ring| ring.into_iter().map(|s| s.snapshot_id.clone()).collect())
             .unwrap_or_default();
         let released_fg = if self.foreground_lock().is_some_and(|lock| lock.lease_id == lease_id) {
-            self.take_foreground()
+            self.release_foreground_any()
         } else {
             None
         };

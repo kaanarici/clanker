@@ -185,11 +185,9 @@ const INTERNED_CF_STRINGS: &[&str] = &[
     "AXActivationPoint",
     "AXAnyTypeSearchKey",
     "AXChildren",
-    "AXConfirm",
     "AXDescription",
     "AXDirection",
     "AXDirectionNext",
-    "AXElementBusy",
     "AXEnabled",
     "AXEnhancedUserInterface",
     "AXExpanded",
@@ -203,8 +201,6 @@ const INTERNED_CF_STRINGS: &[&str] = &[
     "AXHorizontalScrollBar",
     "AXIdentifier",
     "AXImmediateDescendantsOnly",
-    "AXLoaded",
-    "AXMain",
     "AXMainWindow",
     "AXManualAccessibility",
     "AXMenuBar",
@@ -222,8 +218,6 @@ const INTERNED_CF_STRINGS: &[&str] = &[
     "AXRaise",
     "AXResultsLimit",
     "AXRole",
-    "AXRoleDescription",
-    "AXRows",
     "AXSearchKey",
     "AXSelected",
     "AXSelectedText",
@@ -238,7 +232,6 @@ const INTERNED_CF_STRINGS: &[&str] = &[
     "AXVerticalScrollBar",
     "AXVisibleCharacterRange",
     "AXVisibleChildren",
-    "AXVisibleColumns",
     "AXVisibleRows",
     "AXWindow",
     "AXWindows",
@@ -316,34 +309,23 @@ pub(super) fn cf_bool(cf: CFTypeRef) -> Option<bool> {
     unsafe { (CFGetTypeID(cf) == CFBooleanGetTypeID()).then(|| CFBooleanGetValue(cf) != 0) }
 }
 
+/// A `CFNumber` as `T`, which has to be what `kind` says.
+fn cf_number<T: Default>(cf: CFTypeRef, kind: isize) -> Option<T> {
+    let mut out = T::default();
+    // SAFETY: The type is checked before the value is copied into `out`, which `kind` describes.
+    let read = !cf.is_null()
+        && unsafe { CFGetTypeID(cf) == CFNumberGetTypeID() && CFNumberGetValue(cf, kind, (&raw mut out).cast()) != 0 };
+    read.then_some(out)
+}
+
 #[must_use]
 pub(super) fn cf_number_i64(cf: CFTypeRef) -> Option<i64> {
-    if cf.is_null() {
-        return None;
-    }
-    // SAFETY: Verifies CFNumber type ID before copying into `out`.
-    unsafe {
-        if CFGetTypeID(cf) != CFNumberGetTypeID() {
-            return None;
-        }
-        let mut out: i64 = 0;
-        (CFNumberGetValue(cf, K_CF_NUMBER_SINT64_TYPE, (&raw mut out).cast()) != 0).then_some(out)
-    }
+    cf_number(cf, K_CF_NUMBER_SINT64_TYPE)
 }
 
 #[must_use]
 pub(super) fn cf_number_f64(cf: CFTypeRef) -> Option<f64> {
-    if cf.is_null() {
-        return None;
-    }
-    // SAFETY: Verifies CFNumber type ID before copying into `out`.
-    unsafe {
-        if CFGetTypeID(cf) != CFNumberGetTypeID() {
-            return None;
-        }
-        let mut out: f64 = 0.0;
-        (CFNumberGetValue(cf, K_CF_NUMBER_FLOAT64_TYPE, (&raw mut out).cast()) != 0).then_some(out)
-    }
+    cf_number(cf, K_CF_NUMBER_FLOAT64_TYPE)
 }
 
 #[must_use]
@@ -390,70 +372,38 @@ pub(super) fn cf_is_null(cf: CFTypeRef) -> bool {
     unsafe { CFGetTypeID(cf) == CFNullGetTypeID() }
 }
 
-/// Extract the wrapped `AXError` code when `cf` is an `AXValue` error sentinel from a batched read.
-#[must_use]
-pub(super) fn ax_error_code(cf: CFTypeRef) -> Option<i32> {
-    if cf.is_null() {
-        return None;
-    }
-    // SAFETY: Checks AXValue type ID and kind before reading the `i32` AXError payload.
-    unsafe {
-        if CFGetTypeID(cf) != AXValueGetTypeID() || AXValueGetType(cf) != K_AX_VALUE_AXERROR_TYPE {
-            return None;
-        }
-        let mut code: i32 = 0;
-        (AXValueGetValue(cf, K_AX_VALUE_AXERROR_TYPE, (&raw mut code).cast()) != 0).then_some(code)
-    }
+/// What an `AXValue` of `kind` holds, as the `T` that kind describes.
+fn ax_value<T: Default>(cf: CFTypeRef, kind: u32) -> Option<T> {
+    let mut out = T::default();
+    // SAFETY: Type and kind are checked before the value is copied into `out`, which `kind` describes.
+    let read = !cf.is_null()
+        && unsafe {
+            CFGetTypeID(cf) == AXValueGetTypeID()
+                && AXValueGetType(cf) == kind
+                && AXValueGetValue(cf, kind, (&raw mut out).cast()) != 0
+        };
+    read.then_some(out)
 }
 
+/// The `AXError` a batched read put where a value would be.
 #[must_use]
-pub(super) fn ax_is_error_sentinel(cf: CFTypeRef) -> bool {
-    cf_is_null(cf) || ax_error_code(cf).is_some()
+pub(super) fn ax_error_code(cf: CFTypeRef) -> Option<i32> {
+    ax_value(cf, K_AX_VALUE_AXERROR_TYPE)
 }
 
 #[must_use]
 pub(super) fn ax_value_point(cf: CFTypeRef) -> Option<CGPoint> {
-    if cf.is_null() {
-        return None;
-    }
-    // SAFETY: Verifies AXValue type equals CGPoint before reading into `pt`.
-    unsafe {
-        if CFGetTypeID(cf) != AXValueGetTypeID() || AXValueGetType(cf) != K_AX_VALUE_CGPOINT_TYPE {
-            return None;
-        }
-        let mut pt = CGPoint::default();
-        (AXValueGetValue(cf, K_AX_VALUE_CGPOINT_TYPE, (&raw mut pt).cast()) != 0).then_some(pt)
-    }
+    ax_value(cf, K_AX_VALUE_CGPOINT_TYPE)
 }
 
 #[must_use]
 pub(super) fn ax_value_size(cf: CFTypeRef) -> Option<CGSize> {
-    if cf.is_null() {
-        return None;
-    }
-    // SAFETY: Verifies AXValue type equals CGSize before reading into `sz`.
-    unsafe {
-        if CFGetTypeID(cf) != AXValueGetTypeID() || AXValueGetType(cf) != K_AX_VALUE_CGSIZE_TYPE {
-            return None;
-        }
-        let mut sz = CGSize::default();
-        (AXValueGetValue(cf, K_AX_VALUE_CGSIZE_TYPE, (&raw mut sz).cast()) != 0).then_some(sz)
-    }
+    ax_value(cf, K_AX_VALUE_CGSIZE_TYPE)
 }
 
 #[must_use]
 pub(super) fn ax_value_range(cf: CFTypeRef) -> Option<CFRange> {
-    if cf.is_null() {
-        return None;
-    }
-    // SAFETY: Verifies AXValue type equals CFRange before reading into `range`.
-    unsafe {
-        if CFGetTypeID(cf) != AXValueGetTypeID() || AXValueGetType(cf) != K_AX_VALUE_CFRANGE_TYPE {
-            return None;
-        }
-        let mut range = CFRange::default();
-        (AXValueGetValue(cf, K_AX_VALUE_CFRANGE_TYPE, (&raw mut range).cast()) != 0).then_some(range)
-    }
+    ax_value(cf, K_AX_VALUE_CFRANGE_TYPE)
 }
 
 #[must_use]
@@ -531,43 +481,35 @@ pub(super) fn frontmost_application_pid() -> Option<u32> {
             }
         }
     }
-    // SAFETY: AXUIElementCreateSystemWide returns an owned (+1) AXUIElementRef.
-    if let Some(sys) = CfRef::from_owned(unsafe { AXUIElementCreateSystemWide() })
-        && let Some(attr) = cf_string("AXFocusedApplication")
-    {
-        let mut app_raw: CFTypeRef = ptr::null();
-        // SAFETY: `sys` and `attr` are live CF objects.
-        let rc = unsafe { AXUIElementCopyAttributeValue(sys.as_ptr(), attr.as_ptr(), &mut app_raw) };
-        if rc == K_AX_ERROR_SUCCESS
-            && let Some(app) = CfRef::from_owned(app_raw)
-        {
-            let mut pid: i32 = 0;
-            // SAFETY: `app` is a live AXUIElementRef.
-            if unsafe { AXUIElementGetPid(app.as_ptr(), &mut pid) } == K_AX_ERROR_SUCCESS && pid > 0 {
-                return u32::try_from(pid).ok();
-            }
-        }
+    if let Some(pid) = system_wide_pid("AXFocusedApplication") {
+        return Some(pid);
     }
     workspace_pids(true)?.pop()
 }
 
-/// PID owning the system-wide focused UI element (where keystrokes land right now).
+/// The process owning the element the whole system names under `attr`.
+fn system_wide_pid(attr: &str) -> Option<u32> {
+    let attr = cf_string(attr)?;
+    let mut raw: CFTypeRef = ptr::null();
+    let mut pid: i32 = 0;
+    // SAFETY: The system-wide element and `attr` are live, and on success `raw` receives one owned AX element.
+    unsafe {
+        let system = CfRef::from_owned(AXUIElementCreateSystemWide())?;
+        if AXUIElementCopyAttributeValue(system.as_ptr(), attr.as_ptr(), &mut raw) != K_AX_ERROR_SUCCESS {
+            return None;
+        }
+        let found = CfRef::from_owned(raw)?;
+        (AXUIElementGetPid(found.as_ptr(), &mut pid) == K_AX_ERROR_SUCCESS)
+            .then(|| u32::try_from(pid).ok())
+            .flatten()
+            .filter(|&pid| pid != 0)
+    }
+}
+
+/// Whose element has the keyboard right now.
 #[must_use]
 pub(super) fn focused_element_pid() -> Option<u32> {
-    // SAFETY: AXUIElementCreateSystemWide returns an owned (+1) AXUIElementRef.
-    let sys = CfRef::from_owned(unsafe { AXUIElementCreateSystemWide() })?;
-    let attr = cf_string("AXFocusedUIElement")?;
-    let mut raw: CFTypeRef = ptr::null();
-    // SAFETY: `sys` and `attr` are live CF objects.
-    if unsafe { AXUIElementCopyAttributeValue(sys.as_ptr(), attr.as_ptr(), &mut raw) } != K_AX_ERROR_SUCCESS {
-        return None;
-    }
-    let el = CfRef::from_owned(raw)?;
-    let mut pid: i32 = 0;
-    // SAFETY: `el` is a live AXUIElementRef.
-    (unsafe { AXUIElementGetPid(el.as_ptr(), &mut pid) } == K_AX_ERROR_SUCCESS && pid > 0)
-        .then(|| u32::try_from(pid).ok())
-        .flatten()
+    system_wide_pid("AXFocusedUIElement")
 }
 
 /// Read the kernel-recorded start timestamp `(sec, usec)` of `pid` to key caches safely against PID reuse.
