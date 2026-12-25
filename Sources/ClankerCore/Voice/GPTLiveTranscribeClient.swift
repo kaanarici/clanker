@@ -461,8 +461,8 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
             // Ends the turn with whatever words did arrive, never in silence.
             LiveCompanionController.log("voice: transcription failed \((obj["error"] as? [String: Any])?["code"] as? String ?? "")")
             guard let itemID = obj["item_id"] as? String else { return nil }
-            return handleServerEventJSON(#"{"type":"conversation.item.input_audio_transcription.completed","item_id":"\#(itemID)","transcript":""}"#,
-                                         receivedAtMonotonicNS: receivedAtMonotonicNS)
+            let ended = ["type": "conversation.item.input_audio_transcription.completed", "item_id": itemID, "transcript": ""]
+            return SafeJSON.data(ended).flatMap { handleServerEventJSON(String(decoding: $0, as: UTF8.self), receivedAtMonotonicNS: receivedAtMonotonicNS) }
 
         case "error":
             LiveCompanionController.log("voice: error \((obj["error"] as? [String: Any])?["code"] as? String ?? "unknown")")

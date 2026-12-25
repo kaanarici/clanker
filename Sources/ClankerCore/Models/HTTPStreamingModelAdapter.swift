@@ -539,9 +539,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         lock.withLock {
             guard let call = stream.take(itemID), !stoppedByUser, activeResponseID == call.responseID else { return ([], nil) }
             onToolCallReady?(call.tool.rawValue)
-            guard let data = arguments.data(using: .utf8),
-                  let args = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { return ([stream.update(call, .cancelled)], nil) }
+            guard let args = SafeJSON.object(Data(arguments.utf8)) else { return ([stream.update(call, .cancelled)], nil) }
 
             if let i = batches.firstIndex(where: { $0.responseID == call.responseID }) {
                 batches[i].batch.callIDs.append(call.callID)

@@ -1,0 +1,342 @@
+import AppKit
+import AVFoundation
+import SwiftUI
+import XCTest
+@testable import ClankerCore
+@testable import ClankerUI
+
+/// What comes from outside may be wrong, broken or meant to hurt. None of it may end the app or keep it busy for good:
+/// a crash here takes the whole test process along. Random cases come from a fixed seed, so a failure comes back.
+final class HostileInputTests: XCTestCase {
+    private struct Dice: RandomNumberGenerator {
+        var state: UInt64 = 0x2545_F491_4F6C_DD1D
+        mutating func next() -> UInt64 { state ^= state << 13; state ^= state >> 7; state ^= state << 17; return state }
+        mutating func pick<T>(_ from: [T]) -> T { from[Int(next() % UInt64(from.count))] }
+    }
+
+    private static let values = ["-1e999", "1e999", "1e308", "-1e308", "1e300", "9223372036854775808", "-9223372036854775808", "1e-320", "0", "-1", "0.5", "640",
+                                 "2", "\"\"", "\"nan\"", "\"x\"", "null", "true", "[]", "[[]]", "[[1]]", "[[0.1,0.2],[3]]", "[[0,0],[1e300,1]]", "[[-1e999,1],[1,1]]",
+                                 "[[0.1,0.1],[0.9,0.8]]", "{}", "[{}]", "[\"a\",\"a\"]"]
+
+    private static func object(_ keys: [String], _ dice: inout Dice, extra: String = "") -> String {
+        let fields = (0..<Int.random(in: 1...8, using: &dice)).map { _ in "\"\(dice.pick(keys))\":\(dice.pick(values))" }
+        return "{" + ([extra] + fields).filter { !$0.isEmpty }.joined(separator: ",") + "}"
+    }
+
+    private static func quoted(_ text: String) -> String { String(decoding: try! JSONEncoder().encode(text), as: UTF8.self) }
+
+    /// Plays one reply with one call, its arguments in pieces, and hands on what the app makes of it.
+    private func play(_ tool: String, _ arguments: String, on adapter: OpenAIResponsesWebSocketAdapter, _ n: Int, _ dice: inout Dice) -> [CommandUpdate] {
+        var out = adapter.handleServerEventJSON(#"{"type":"response.created","response":{"id":"r\#(n)"}}"#)
+        out += adapter.handleServerEventJSON(#"{"type":"response.output_item.added","response_id":"r\#(n)","item":{"id":"i\#(n)","type":"function_call","call_id":"c\#(n)","name":"\#(tool)"}}"#)
+        var rest = Substring(arguments)
+        while !rest.isEmpty {
+            let piece = rest.prefix(Int.random(in: 1...max(40, arguments.count / 8), using: &dice))
+            rest = rest.dropFirst(piece.count)
+            out += adapter.handleServerEventJSON(#"{"type":"response.function_call_arguments.delta","response_id":"r\#(n)","item_id":"i\#(n)","delta":\#(Self.quoted(String(piece)))}"#)
+        }
+        out += adapter.handleServerEventJSON(#"{"type":"response.function_call_arguments.done","response_id":"r\#(n)","item_id":"i\#(n)","arguments":\#(Self.quoted(arguments))}"#)
+        return out + adapter.handleServerEventJSON(#"{"type":"response.completed","response":{"id":"r\#(n)"}}"#)
+    }
+
+    private func adapter(_ socket: MockLiveWebSocketTransport = MockLiveWebSocketTransport()) -> OpenAIResponsesWebSocketAdapter {
+        OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, runtimeAPIKey: "sk-test-fake", transport: socket)
+    }
+
+    // MARK: The model
+
+    @MainActor
+    func testNoToolCallEndsTheApp() throws {
+        var dice = Dice(), model = adapter()
+        let seen = LiveCompanionController().publishFreshFixtureObservation()
+        let keys = ["x", "y", "to_x", "to_y", "via", "count", "amount", "seconds", "display", "width", "height", "size", "opacity", "radius", "points", "ids", "all",
+                    "text", "keys", "app", "label", "review", "blocks", "strokes", "title", "html", "id"]
+        var calls = [("drag", #"{"x":0.1,"y":0.1,"to_x":0.5,"to_y":0.5,"via":[[0.2]]}"#), ("drag", #"{"x":0.1,"y":0.1,"to_x":0.5,"to_y":0.5,"via":[[]]}"#),
+                     ("click", #"{"x":1e300,"y":1e300}"#), ("click", #"{"x":-1e999,"y":1}"#), ("scroll", #"{"x":0.5,"y":0.5,"amount":-1e999}"#),
+                     ("act", #"{"script":"click nan inf\ndrag 1 2 nan 4\nscroll 1 2 down inf\nwait nan\nclick 1e300 5\n"}"#)]
+        let words = ["nan", "inf", "-infinity", "1e300", "0x1p1023", "-0", "3", "400", "up", "down", "", "…"]
+        for _ in 0..<700 {
+            let tool = dice.pick(TerraToolName.allCases)
+            if tool == .act {
+                let lines = (0..<4).map { _ in ([dice.pick(["click", "double", "fill", "choose", "scroll", "drag", "hover", "wait", "key", "menu", "window"])]
+                    + (0..<Int.random(in: 0...7, using: &dice)).map { _ in dice.pick(words) }).joined(separator: " ") }
+                calls.append(("act", "{\"script\":\(Self.quoted(lines.joined(separator: "\n")))}"))
+            } else {
+                let strokes = (0..<2).map { _ in Self.object(keys, &dice, extra: "\"shape\":\"\(dice.pick(["circle", "arrow", "eraser", "label", "frost", "panel", "?"]))\"") }
+                calls.append((tool.rawValue, Self.object(keys, &dice, extra: tool == .ink ? "\"strokes\":[\(strokes.joined(separator: ","))]" : "")))
+            }
+        }
+        for (n, (tool, arguments)) in calls.enumerated() {
+            if n % 50 == 0 { model = adapter() }
+            for update in play(tool, arguments, on: model, n, &dice) {
+                let points = update.payload.points.map(seen.transform.normalizedToCGDesktop)
+                XCTAssertTrue(points.allSatisfy { abs($0.x) < 1e9 && abs($0.y) < 1e9 }, "\(tool) \(arguments)")
+                let action = ValidatedActionProposal(commandID: "c", toolCallID: "t", kind: update.kind, sourceObservation: seen, payload: update.payload,
+                                                     targetPointCG: points.last, approvedByReview: nil)
+                _ = LiveCompanionController.stepSignature(action, pointsCG: points)
+                _ = try ComputahNDJSONWire.encodeActEnvelope(requestID: "r", proposal: action)
+            }
+        }
+    }
+
+    /// The call never ran and nobody told the model, so both waited for each other for good.
+    func testACallThatCannotBeReadIsAnswered() async {
+        for tool in ["click", "act"] {
+            let socket = MockLiveWebSocketTransport(), model = adapter(socket)
+            var dice = Dice()
+            _ = play(tool, #"{"x":0.5,"y":"#, on: model, 1, &dice)
+            let told = await waitUntil(3) { answered(socket, "c1") }
+            XCTAssertTrue(told, tool)
+        }
+    }
+
+    /// 400,000 characters in small pieces, each of which had the app read everything again.
+    func testALongCallKeepsUp() {
+        let model = adapter(), began = Date()
+        _ = model.handleServerEventJSON(#"{"type":"response.created","response":{"id":"r"}}"#)
+        _ = model.handleServerEventJSON(#"{"type":"response.output_item.added","response_id":"r","item":{"id":"i","type":"function_call","call_id":"c","name":"type"}}"#)
+        let text = String(repeating: "word ", count: 80_000), piece = String(repeating: "word ", count: 20)
+        _ = model.ingestDelta(itemID: "i", delta: "{\"text\":\"")
+        for _ in 0..<4_000 where Date().timeIntervalSince(began) < 20 { _ = model.ingestDelta(itemID: "i", delta: piece) }
+        let done = model.finishCall(itemID: "i", arguments: "{\"text\":\"\(text)\"}")
+        XCTAssertEqual(done.last?.payload.text, text)
+        XCTAssertLessThan(Date().timeIntervalSince(began), 15)
+    }
+
+    // MARK: What the model puts on screen
+
+    @MainActor
+    private func show(_ view: some View) {
+        let host = NSHostingView(rootView: view)
+        host.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+        host.layoutSubtreeIfNeeded()
+        if let picture = host.bitmapImageRepForCachingDisplay(in: host.bounds) { host.cacheDisplay(in: host.bounds, to: picture) }
+    }
+
+    @MainActor
+    func testNoWidgetEndsOrHangsTheApp() {
+        var dice = Dice()
+        let points = { (n: Int) in "[" + (0..<n).map { "{\"x\":\"\($0)\",\"y\":\($0)}" }.joined(separator: ",") + "]" }
+        let deep = String(repeating: "(", count: 100_000)
+        var widgets = [#"{"kind":"slider","label":"a","min":0,"max":1,"step":5}"#, #"{"kind":"slider","label":"a","min":0,"max":1000000000,"step":1}"#,
+                       #"{"kind":"slider","label":"a","min":0,"max":1,"step":1e-300}"#, #"{"kind":"slider","label":"a","min":"-inf","max":"inf","value":"nan"}"#,
+                       #"{"kind":"chart","points":[{"x":"a","y":1.7e308},{"x":"b","y":-1.7e308}]}"#, #"{"kind":"chart","formula":{"expr":"x","min_x":0,"max_x":1e300}}"#,
+                       #"{"kind":"chart","formula":{"expr":"x*10^307","min_x":-9,"max_x":9,"steps":-5}}"#, "{\"kind\":\"chart\",\"points\":\(points(20_000))}",
+                       "{\"kind\":\"metric\",\"label\":\"a\",\"expr\":\"\(deep)\"}", "{\"kind\":\"metric\",\"label\":\"a\",\"expr\":\"\(deep.replacingOccurrences(of: "(", with: "-"))1\"}",
+                       "{\"kind\":\"checklist\",\"items\":[\(Array(repeating: "\"a\"", count: 20_000).joined(separator: ","))]}"]
+        let keys = ["label", "min", "max", "step", "value", "expr", "height", "points", "data", "formula", "items", "options", "id", "format", "text", "buttons"]
+        for _ in 0..<150 {
+            widgets.append(Self.object(keys, &dice, extra: "\"kind\":\"\(dice.pick(["slider", "chart", "metric", "picker", "checklist", "actions", "text", "toggle", "?"]))\",\"label\":\"a\""))
+        }
+        for widget in widgets {
+            let began = Date()
+            for update in play("show_widget", "{\"title\":\"t\",\"blocks\":[\(widget)]}", on: adapter(), 1, &dice) where update.op == .ready {
+                let blocks = update.payload.widgetBlocks ?? []
+                _ = OverlayWidgetState.fittedSize(CGSize(width: 390, height: 300), blocks: blocks)
+                show(NativeWidgetBlocksView(blocks: blocks, accent: .blue, accentHex: "#0000FF", title: "t", isStreaming: false, reduceMotion: true) { _ in })
+            }
+            XCTAssertLessThan(Date().timeIntervalSince(began), 10, String(widget.prefix(80)))
+        }
+    }
+
+    /// Up to the limits, a widget is what the model asked for.
+    func testAnOrdinaryWidgetIsLeftAlone() {
+        let points = (0..<365).map { ["x": "\($0)", "y": Double($0)] as [String: Any] }
+        guard case .chart(_, let kept, _, _) = WidgetBlock.decode(from: ["kind": "chart", "points": points]) else { return XCTFail("no chart") }
+        XCTAssertEqual(kept.count, 365)
+        for (range, step) in [(1.0, 0.1), (100, 1), (2_000, 1), (1, 1)] {
+            guard case .slider(_, _, _, _, let got, _, _) = WidgetBlock.decode(from: ["kind": "slider", "label": "a", "min": 0, "max": range, "step": step]) else { return XCTFail("no slider") }
+            XCTAssertEqual(got, step)
+        }
+    }
+
+    @MainActor
+    func testNoDrawingHangsTheApp() {
+        var dice = Dice()
+        let seen = LiveCompanionController().publishFreshFixtureObservation()
+        for (points, look) in [("[[0,0],[1e300,1]]", ""), ("[[0,0],[90,90],[0,90],[90,0]]", #","style":"dotted","width":1e-300"#), ("[[0,0],[1,1]]", #","size":1e300,"shape":"panel","text":"a""#)] {
+            let engine = OverlayStageEngine(), began = Date()
+            for update in play("ink", "{\"strokes\":[{\"points\":\(points)\(look)}]}", on: adapter(), 1, &dice) where !update.payload.points.isEmpty {
+                let places = update.payload.points.map(seen.transform.normalizedToCGDesktop)
+                engine.upsertStroke(id: "s", kind: .polyline, pointsCG: places, style: update.payload.inkStyle ?? InkStyle(), isFinalized: true, reduceMotion: true)
+                if let size = update.payload.labelFontSize {
+                    engine.upsertLabel(id: "l", anchorCG: .zero, text: "a", fontSize: size, platterRect: CGRect(x: 0, y: 0, width: 200, height: 60), reduceMotion: true)
+                }
+            }
+            show(OverlayCanvasView(snapshot: engine.tick(), reduceMotion: true))
+            XCTAssertLessThan(Date().timeIntervalSince(began), 8, points + look)
+        }
+    }
+
+    // MARK: Servers
+
+    func testNoServerReplyEndsTheApp() async {
+        let budget = LiveBudget(capUSD: 30, fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("hostile-\(UUID()).json"))
+        let most = Int.max, least = Int.min
+        budget.record(usage: ["input_tokens": least, "input_tokens_details": ["cached_tokens": most, "cache_write_tokens": most]], model: "terra", tier: .fast)
+        let usage = "\"input_tokens\":\(most),\"cache_read_input_tokens\":\(most),\"cache_creation_input_tokens\":\(most)"
+        let bad = #"{"x":-1e999,"y":1}"#
+        for (provider, lines) in [
+            (ModelProviderKind.anthropic, ["{\"type\":\"message_start\",\"message\":{\"usage\":{\(usage)}}}", #"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"a","name":"click"}}"#,
+                                              "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\(Self.quoted(bad))}}", #"{"type":"content_block_stop","index":0}"#]),
+            (.gemini, ["{\"usageMetadata\":{\"candidatesTokenCount\":\(most),\"thoughtsTokenCount\":\(most)},\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"click\",\"args\":\(bad)}}]}}]}"]),
+            (.openRouter, ["{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"function\":{\"name\":\"click\",\"arguments\":\(Self.quoted(bad))}}]}}]}"]),
+        ] {
+            let server = MockLiveHTTPStreamTransport(), failed = expectation(description: provider.rawValue)
+            failed.assertForOverFulfill = false
+            server.enqueue(.init(lines: lines.map { "data: " + $0 }))
+            let model = HTTPStreamingModelAdapter(configuration: .defaultConfiguration(for: provider), runtimeAPIKey: "k", transport: server)
+            model.budget = budget
+            model.onServerError = { _, _ in failed.fulfill() }
+            let seen = await MainActor.run { LiveCompanionController().publishFreshFixtureObservation() }
+            await model.submitInstruction("go", observation: seen, frame: nil, deicticCrop: nil, steeringRevision: 1, displayGeneration: 1, connectionNamespace: 1)
+            await fulfillment(of: [failed], timeout: 5)
+        }
+        XCTAssertTrue(budget.allowsMore, "counts nobody can have used are not billed")
+        for line in ["{\"type\":\"response.done\",\"response\":{\"status\":\"completed\",\"x\":-1e999}}", "{\"type\":\"response.done\",\"response\":5}", "[]", "\u{0}"] { _ = RealtimeDialectTransport.mapIncoming(line) }
+        let model = adapter()
+        _ = model.handleServerEventJSON(#"{"type":"response.steer.failed","error":{"code":"x"},"steer":{"input":[{"a":-1e999}]}}"#)
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+
+    /// A server that uses one call ID in two scripts.
+    func testACallIDUsedTwiceEndsNothing() {
+        var batch = ToolCallBatch<[String: Any]>()
+        batch.callIDs = ["a/1"]
+        batch.lines = ["a": ["a/1"], "b": ["a/1"]]
+        XCTAssertEqual(OpenAIResponsesWebSocketAdapter.answers(batch).count, 1)
+    }
+
+    private final class Endless: URLProtocol {
+        private var stopped = false
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func startLoading() {
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+            nonisolated(unsafe) let me = self
+            DispatchQueue.global().async {
+                for _ in 0..<48 where !me.stopped { me.client?.urlProtocol(me, didLoad: Data(repeating: 65, count: 1 << 20)) }
+            }
+        }
+        override func stopLoading() { stopped = true }
+    }
+
+    func testAReplyWithoutEndIsCutOff() async throws {
+        let setup = URLSessionConfiguration.ephemeral
+        setup.protocolClasses = [Endless.self]
+        let reply = try await URLSessionLiveHTTPStreamTransport(session: URLSession(configuration: setup)).stream(request: URLRequest(url: URL(string: "https://example.invalid")!))
+        let cut = expectation(description: "cut off")
+        let reader = Task { do { for try await _ in reply.lines {} } catch is LiveHTTPStreamTransportError { cut.fulfill() } }
+        await fulfillment(of: [cut], timeout: 30)
+        reader.cancel()
+    }
+
+    // MARK: The driver and other apps
+
+    func testNoDriverReplyEndsTheApp() {
+        for line in [#"{"type":"result","request_id":"a","ok":true,"result":5}"#, #"{"type":"result","request_id":"a","ok":true,"result":"x"}"#, #"{"type":"result","request_id":"a","ok":true,"result":{"a":-1e999}}"#,
+                     #"{"type":"result","request_id":"a","ok":false,"error":5}"#, #"{"type":"result","request_id":"a","ok":false,"error":{"code":-1e999}}"#, "[]", "5", "", "{", "\u{0}"] {
+            _ = try? ComputahNDJSONWire.decodeServerMessage(lineData: Data(line.utf8))
+        }
+        let window = { (pid: String, x: String) in
+            Data("""
+            {"window_id":1,"pid":\(pid),"title":"a","bounds":{"x":\(x),"y":0,"width":1e300,"height":0},"focused":true,"selectable":true,"minimized":false,"on_screen":true,"layer":0}
+            """.utf8)
+        }
+        XCTAssertNil(try? JSONDecoder().decode(ComputahWindowInfo.self, from: window("4294967295", "0")), "no process has that number")
+        for x in ["1e300", "-1e300"] {
+            guard let far = try? JSONDecoder().decode(ComputahWindowInfo.self, from: window("7", x)) else { return XCTFail("a far window is a window") }
+            XCTAssertLessThanOrEqual(abs(far.bounds.x), 1e9)
+            XCTAssertLessThanOrEqual(far.bounds.width, 1e9)
+        }
+        for alpha in [Double.nan, .infinity, -1e300] {
+            let window = WindowServerWindowRecord(windowID: 1, pid: 1, layer: 0, onScreen: true, alpha: alpha, bounds: .null, title: "")
+            _ = WindowServerStateFingerprint.compute(records: [window], frontmostPID: 1)
+        }
+    }
+
+    private func driver(_ script: String) throws -> ComputahStdioProcessTransport {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("hostile-driver-\(UUID())")
+        XCTAssertTrue(FileManager.default.createFile(atPath: file.path, contents: Data("#!/bin/sh\n\(script)\n".utf8), attributes: [.posixPermissions: 0o700]))
+        addTeardownBlock { try? FileManager.default.removeItem(at: file) }
+        return ComputahStdioProcessTransport(binaryURL: file)
+    }
+
+    func testWritingToADriverThatDiedIsAnError() throws {
+        let died = expectation(description: "died")
+        let transport = try driver("exit 1")
+        try transport.start(onLine: { _ in }, onClosed: { _ in died.fulfill() })
+        wait(for: [died], timeout: 10)
+        XCTAssertThrowsError(try transport.writeLine(Data("{}\n".utf8)))
+    }
+
+    func testADriverThatStopsReadingTimesOut() async throws {
+        let client = ComputahProcessClient(transport: try driver("exec sleep 60")), gaveUp = expectation(description: "gave up")
+        Task.detached {
+            _ = try? await client.sendRawRequest(requestID: "a", wireData: Data(repeating: 65, count: 1 << 20), timeoutSeconds: 0.3)
+            gaveUp.fulfill()
+        }
+        await fulfillment(of: [gaveUp], timeout: 5)
+        client.terminate()
+    }
+
+    func testADriverLineWithoutEndIsCutOff() throws {
+        let closed = expectation(description: "closed")
+        let transport = try driver("exec cat /dev/zero")
+        try transport.start(onLine: { _ in }, onClosed: { _ in closed.fulfill() })
+        wait(for: [closed], timeout: 15)
+        transport.terminate()
+    }
+
+    /// A display unplugged mid-task has no size, and what was aimed at on it no place.
+    func testAPointOnADisplayThatIsGone() throws {
+        let picture = try XCTUnwrap(FrameChangeDetector.encodeJPEG(cgImage: try XCTUnwrap(FrameChangeDetector.makeSyntheticCGImage(width: 64, height: 40, seed: 1))))
+        let screen = try XCTUnwrap(LumaGrid(jpeg: picture))
+        for point in [CGPoint(x: 0.5 / 0.0, y: 0), CGPoint(x: CGFloat.nan, y: 0)] { XCTAssertFalse(screen.matches(screen, around: point)) }
+        for point in [CGPoint(x: 2, y: 0.5), CGPoint(x: -3, y: 9), CGPoint(x: 1, y: 1), .zero] { XCTAssertTrue(screen.matches(screen, around: point)) }
+    }
+
+    // MARK: Files
+
+    func testNoSavedFileEndsTheApp() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("hostile-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data(#"{"spendCapUSD":-1e999,"speakReplies":true,"endOfSpeechHoldMS":1e300,"model":5,"wakeWords":[1]}"#.utf8).write(to: file)
+        let prefs = try XCTUnwrap(PreferencesStore.load(from: file))
+        XCTAssertTrue(prefs.speakReplies, "what is still good is kept")
+        XCTAssertEqual(prefs.spendCapUSD, CompanionPreferences().spendCapUSD)
+        var dice = Dice()
+        let whole = try JSONEncoder().encode(CompanionPreferences())
+        for _ in 0..<300 {
+            var damaged = whole
+            for _ in 0..<3 { damaged[Int.random(in: 0..<damaged.count, using: &dice)] = UInt8.random(in: 0...255, using: &dice) }
+            try damaged.prefix(Int.random(in: 0...damaged.count * 2, using: &dice)).write(to: file)
+            _ = PreferencesStore.load(from: file)
+            _ = AppNotesStore.load(from: file)
+            _ = LiveBudget(capUSD: 1, fileURL: file).allowsMore
+            _ = APIKeyStore.load(from: file)
+        }
+        let key = LiveShortcut.defaultsKey, before = UserDefaults.standard.data(forKey: key)
+        defer { UserDefaults.standard.set(before, forKey: key) }
+        UserDefaults.standard.set(Data(#"{"keyCode":4294967295,"modifiers":0}"#.utf8), forKey: key)
+        XCTAssertFalse(LiveShortcut.saved.keycaps.isEmpty)
+    }
+
+    // MARK: Voice
+
+    func testABrokenSampleIsSilence() throws {
+        let format = AudioVoicePipeline.speechFormat, to = AudioVoicePipeline.speechFormat
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480))
+        buffer.frameLength = 480
+        for i in 0..<480 { buffer.floatChannelData![0][i] = i % 7 == 0 ? .nan : i % 5 == 0 ? .infinity : 0.1 }
+        let samples = AudioVoicePipeline.convert(buffer, with: try XCTUnwrap(AVAudioConverter(from: format, to: to)))
+        XCTAssertFalse(samples.isEmpty)
+        XCTAssertTrue(samples.allSatisfy(\.isFinite))
+    }
+
+    /// The failure of a turn whose ID has a quote in it was never heard, and the turn never ended.
+    func testAFailedTranscriptionAlwaysEndsTheTurn() {
+        let client = GPTLiveTranscribeClient(transport: MockLiveWebSocketTransport())
+        XCTAssertEqual(client.handleServerEventJSON(#"{"type":"conversation.item.input_audio_transcription.failed","item_id":"a\"b"}"#)?.isFinal, true)
+    }
+}

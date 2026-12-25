@@ -25,7 +25,7 @@ public enum PreferencesStore {
     }
 
     private static func decode(_ settings: [String: Any]) -> CompanionPreferences? {
-        try? JSONDecoder().decode(CompanionPreferences.self, from: JSONSerialization.data(withJSONObject: settings))
+        SafeJSON.data(settings).flatMap { try? JSONDecoder().decode(CompanionPreferences.self, from: $0) }
     }
 
     public static func save(_ prefs: CompanionPreferences, to url: URL = fileURL) {

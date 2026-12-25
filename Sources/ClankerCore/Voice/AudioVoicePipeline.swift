@@ -143,7 +143,8 @@ public final class AudioVoicePipeline: @unchecked Sendable {
             return buffer
         }
         guard error == nil, let channel = out.floatChannelData?[0] else { return [] }
-        return Array(UnsafeBufferPointer(start: channel, count: Int(out.frameLength)))
+        // One sample that is no number would stay in the meter's filters, and no word be heard again.
+        return UnsafeBufferPointer(start: channel, count: Int(out.frameLength)).map { $0.isFinite ? $0 : 0 }
     }
 
     /// Feeds PCM float samples (either from live AVAudioEngine tap or synthetic offline rehearsal tests).

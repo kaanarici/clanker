@@ -73,9 +73,11 @@ public struct LumaGrid: Equatable, Sendable {
 
     /// Whether what surrounds `point` (0 to 1) still looks the same: about 50 by 30 px, a button's worth.
     func matches(_ other: LumaGrid, around point: CGPoint) -> Bool {
-        let column = Int(point.x * CGFloat(Self.columns)), row = Int(point.y * CGFloat(Self.rows))
-        for r in max(0, row - 1)...min(Self.rows - 1, max(0, row + 1)) {
-            for c in max(0, column - 2)...min(Self.columns - 1, max(0, column + 2)) {
+        // A display that is gone has no size, and a point on it no place.
+        guard let x = point.x.within(100), let y = point.y.within(100) else { return false }
+        let column = Int(x * CGFloat(Self.columns)), row = Int(y * CGFloat(Self.rows))
+        for r in min(Self.rows - 1, max(0, row - 1))...min(Self.rows - 1, max(0, row + 1)) {
+            for c in min(Self.columns - 1, max(0, column - 2))...min(Self.columns - 1, max(0, column + 2)) {
                 if abs(Int(cells[r * Self.columns + c]) - Int(other.cells[r * Self.columns + c])) > 12 { return false }
             }
         }

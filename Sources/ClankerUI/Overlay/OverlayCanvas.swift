@@ -208,7 +208,9 @@ public struct OverlayCanvasView: View {
         guard !runs.isEmpty else { return }
         let color = LiveVisualTokens.color(fromHex: stroke.style.colorHex)
         let width = stroke.style.strokeWidth
+        // The dashes of a line across many screens are too many to draw.
         let dash: [CGFloat] = switch stroke.style.dash {
+        case _ where stroke.samples.count > 5_000: []
         case .solid: []
         case .dashed: [width * 3, width * 2.2]
         case .dotted: [0.001, width * 2]

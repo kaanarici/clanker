@@ -27,7 +27,9 @@ enum ActScript {
         let line = String(raw.drop { $0 == " " || $0 == "\t" }).trimmingCharacters(in: ["\r"])
         let words = line.split(separator: " ", omittingEmptySubsequences: true)
         guard let verb = words.first?.lowercased() else { return nil }
-        let numbers = words.dropFirst().prefix { Double($0) != nil }.compactMap { Double($0) }
+        // "nan", "inf" and 1e300 read as numbers too.
+        func number(_ word: Substring) -> Double? { Double(word)?.within(ToolCallStream.largest) }
+        let numbers = words.dropFirst().prefix { number($0) != nil }.compactMap(number)
         /// What follows the verb and `count` more words, spacing kept.
         func text(after count: Int) -> String {
             var rest = line[...]
@@ -50,10 +52,10 @@ enum ActScript {
         case "key": return words.count > 1 ? (.key, ["keys": text(after: 0)]) : nil
         case "scroll":
             guard words.count > 3, var args = at(["direction": words[3].lowercased()]) else { return nil }
-            if words.count > 4, let amount = Double(words[4]) { args["amount"] = amount }
+            if words.count > 4, let amount = number(words[4]) { args["amount"] = amount }
             return (.scroll, args)
         case "drag":
-            guard numbers.count >= 4, numbers.count.isMultiple(of: 2) else { return nil }
+            guard numbers.count >= 4, numbers.count.isMultiple(of: 2), words.count == numbers.count + 1 || Double(words[numbers.count + 1]) == nil else { return nil }
             let points = stride(from: 0, to: numbers.count, by: 2).map { [numbers[$0], numbers[$0 + 1]] }
             let through = points.count > 2 ? ["via": Array(points[1..<(points.count - 1)])] : [:]
             return at(["to_x": points.last![0], "to_y": points.last![1]].merging(through) { $1 }).map { (.drag, $0) }

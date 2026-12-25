@@ -774,7 +774,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
 
     /// One output per call the model made: the results of a script go back together, with the last screenshot.
     static func answers(_ batch: Batch) -> [[String: Any]] {
-        let owner = Dictionary(uniqueKeysWithValues: batch.lines.flatMap { outer, ids in ids.map { ($0, outer) } })
+        let owner = Dictionary(batch.lines.flatMap { outer, ids in ids.map { ($0, outer) } }) { $1 }   // A server can use a call ID twice.
         var done: Set<String> = []
         return batch.callIDs.compactMap { id in
             guard let outer = owner[id] else { return batch.outputs[id] }

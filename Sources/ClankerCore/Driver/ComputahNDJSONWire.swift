@@ -150,9 +150,9 @@ public enum ComputahNDJSONWire {
             guard let requestID = obj["request_id"] as? String, let ok = obj["ok"] as? Bool else {
                 throw ComputahClientError.invalidResponse("Result frame missing request_id or ok")
             }
-            let resultData = (obj["result"].flatMap { $0 is NSNull ? nil : $0 }).flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+            let resultData = obj["result"].flatMap { SafeJSON.data($0) }
             let protoErr: ComputahProtocolError? = try (obj["error"].flatMap { $0 is NSNull ? nil : $0 }).map {
-                try JSONDecoder().decode(ComputahProtocolError.self, from: JSONSerialization.data(withJSONObject: $0))
+                try JSONDecoder().decode(ComputahProtocolError.self, from: SafeJSON.data($0) ?? Data())
             }
             return .result(requestID: requestID, ok: ok, resultData: resultData, error: protoErr)
 

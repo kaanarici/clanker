@@ -71,7 +71,7 @@ public struct LiveShortcut: Equatable, Codable, Sendable {
     public static var saved: LiveShortcut {
         get {
             guard let data = UserDefaults.standard.data(forKey: defaultsKey),
-                  let value = try? JSONDecoder().decode(LiveShortcut.self, from: data) else { return .defaultCall }
+                  let value = try? JSONDecoder().decode(LiveShortcut.self, from: data), value.keyCode <= UInt16.max else { return .defaultCall }
             return value
         }
         set {

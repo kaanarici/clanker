@@ -11,7 +11,7 @@ package enum AppDisplay {
     /// The composer's current frame while it is on screen, provided by the composer controller.
     static var composerFrame: () -> CGRect? = { nil }
 
-    static func target() -> NSScreen {
+    static func target() -> NSScreen? {
         let screens = NSScreen.screens
         let visible = pick(composerFrame: composerFrame(), pointer: NSEvent.mouseLocation,
                            visibleFrames: screens.map(\.visibleFrame))
@@ -38,7 +38,7 @@ package enum AppDisplay {
 
     /// Move `window` onto the composer's display.
     static func place(_ window: NSWindow, fromTop: CGFloat? = nil) {
-        let visible = target().visibleFrame
+        guard let visible = target()?.visibleFrame else { return }
         window.setFrameOrigin(origin(for: window.frame.size, in: visible, fromTop: fromTop))
     }
 }

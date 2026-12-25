@@ -165,7 +165,7 @@ public enum PartialToolArgumentExtractor {
             } else if ch == "}" {
                 depth -= 1
                 if depth == 0, let s = start,
-                   let obj = try? JSONSerialization.jsonObject(with: Data(partialJSON[s...idx].utf8)) as? [String: Any] {
+                   let obj = SafeJSON.object(Data(partialJSON[s...idx].utf8)) {
                     objects.append(obj)
                 }
             } else if ch == "]" && depth == 0 {
@@ -186,7 +186,7 @@ public enum PartialToolArgumentExtractor {
             if ch.isNumber || "-+.eE".contains(ch) {
                 numStr.append(ch)
             } else if ",}]".contains(ch) || ch.isWhitespace {
-                return Double(numStr)
+                return Double(numStr)?.within(ToolCallStream.largest)
             } else {
                 return nil
             }
