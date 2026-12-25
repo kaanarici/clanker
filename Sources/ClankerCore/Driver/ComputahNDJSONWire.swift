@@ -113,9 +113,11 @@ public enum ComputahNDJSONWire {
             let dir = ["up", "down", "left", "right"].contains(rawDir) ? rawDir : "down"
             kindDict = ["action": "scroll", "target": targetDict, "direction": dir, "amount": max(1.0, proposal.payload.scrollAmount ?? 4.5)]
         case .drag:
-            let pts = proposal.payload.points
-            let start = pts.first ?? .zero
-            let stops = (pts.count < 2 ? [start, start] : pts).map { p -> [String: Any] in
+            guard proposal.payload.points.count > 1 else {
+                // Pressed and let go where it starts, it would be a click.
+                throw ComputahClientError.driverError(ComputahProtocolError(code: "no_end_point", message: "That drag doesn't say where to let go, so nothing was pressed. Give to_x and to_y."))
+            }
+            let stops = proposal.payload.points.map { p -> [String: Any] in
                 let shot = obs.screenshotPoint(fromCGDesktopPoint: proposal.payload.normalizedCoordinates ? obs.transform.normalizedToCGDesktop(p) : p)
                 return ["kind": "point", "x": Double(shot.x), "y": Double(shot.y)]
             }

@@ -1172,6 +1172,11 @@ final class LiveBehaviorTests: XCTestCase {
         away.set([])
         try await receipt(ctrl, adapter, "c_back", "click", Self.norm(400, 350, in: Self.main))
         XCTAssertEqual(acts(d).last?.target?["kind"] as? String, "point")
+
+        // A drag that never says where to let go would be a click where it starts.
+        let sent = acts(d).count, nowhere = try await receipt(ctrl, adapter, "d_nowhere", "drag", Self.norm(400, 350, in: Self.main))
+        XCTAssertEqual(nowhere.refusalCode, "no_end_point")
+        XCTAssertEqual(acts(d).count, sent)
         assertCleanLabels()
         await ctrl.stopLiveSession()
     }
