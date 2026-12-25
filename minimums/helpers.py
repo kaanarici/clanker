@@ -18,7 +18,8 @@ TYPED, spots = "the quick brown fox jumps over the lazy dog and then it runs bac
 
 def type_out(words, pace):
     """Letter by letter. Nobody keeps up 30 ms a letter, about 400 words a minute, but two keys in a row do come that close."""
-    osa(f'tell application "System Events"\nrepeat with letter in characters of "{words} "\nkeystroke letter\ndelay {pace}\nend repeat\nend tell')
+    for word in words.split(" "):
+        osa(f'tell application "System Events"\nrepeat with letter in characters of "{word} "\nkeystroke letter\ndelay {pace}\nend repeat\nend tell')
 
 
 def work(side):
