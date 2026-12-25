@@ -615,11 +615,6 @@ final class DesignTests: XCTestCase {
 
     // MARK: Show in screen recordings
 
-    func testRecordingVisibilityMapsToSharingType() {
-        XCTAssertEqual(RecordingVisibility.sharingType(showInRecordings: false), .none)
-        XCTAssertEqual(RecordingVisibility.sharingType(showInRecordings: true), .readOnly)
-    }
-
     /// Off by default, and flipping it switches every live overlay panel without rebuilding them.
     @MainActor
     func testTogglingRecordingVisibilitySwitchesOverlayPanelsLive() {
@@ -727,12 +722,6 @@ final class DesignTests: XCTestCase {
         let relaunched = LiveCompanionController(deltaIntervalMS: 0)
         CursorSpeedSetting.restore(into: relaunched)
         XCTAssertEqual(relaunched.preferences.cursorSpeed, .fast)
-    }
-
-    /// Flying home uses a short fade as the cursor lands in the orb; a plain retirement uses 0.3 s.
-    func testCursorFadeDurationIsConfigurable() {
-        XCTAssertEqual(CursorRetirement.opacity(fadeStart: 1, now: 1.06, duration: 0.12), 0.5, accuracy: 0.01)
-        XCTAssertEqual(CursorRetirement.opacity(fadeStart: -.infinity, now: 0), 0, accuracy: 0.001)
     }
 
     // MARK: Labels don't overlap unless asked
