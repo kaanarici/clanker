@@ -15,35 +15,30 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     public private(set) var preferences: CompanionPreferences
     public private(set) var isPausedForLockOrSecureInput: Bool = false
 
-    // Frame submission fence & bounded observation ledger
-    private var observationsByFrameID: [UInt64: Observation] = [:]
-    private var observationOrder: [UInt64] = []
+    /// The screenshots a command may still be grounded on, oldest first.
+    private var observations: [Observation] = []
     private let maxRetainedObservations = 2048
     private var retiredCaptureNTPBefore: Int64 = 0
     public private(set) var latestObservation: Observation?
 
     // Ordering & deduplication per connection namespace
-    enum Origin { case provider, instant }
+    public enum Origin: Sendable { case provider, instant }
     private var lastSequence: [Origin: UInt64] = [:]
     private var consumedCommandIDs: Set<String> = []
     private var inFlightDispatchedCommandIDs: Set<String> = []
     private var orphanedCommandIDsAfterDisconnect: Set<String> = []
 
-    // Separate queues: active preview/write vs. pending guarded action/review
     public private(set) var activePreviews: [String: ActivePreviewCommand] = [:]
-    public private(set) var pendingReview: ActionReviewRequest?
-    private var pendingReviewPayload: (command: ActivePreviewCommand, targetPointCG: CGPoint?)?
-    var pendingReviewToolCallID: String? {
-        withLock { pendingReviewPayload?.command.payload.toolCallID ?? pendingReview?.commandID }
-    }
-    public var pendingReviewTargetPointCG: CGPoint? {
-        withLock { pendingReviewPayload?.targetPointCG }
-    }
+    /// The one question waiting for the person, and the action their yes lets go.
+    private var waiting: (review: ActionReviewRequest, action: ValidatedActionProposal)?
+    public var pendingReview: ActionReviewRequest? { waiting?.review }
+    var pendingReviewToolCallID: String? { withLock { waiting.map { $0.action.payload.toolCallID ?? $0.review.commandID } } }
+    public var pendingReviewTargetPointCG: CGPoint? { withLock { waiting?.action.targetPointCG } }
     /// The command whose text is being typed; nil once anything interrupts it.
     private var typingCommandID: String?
     private var periodGuard = PeriodSubstitutionGuard()
 
-    // Physical input quiet-period timestamps (monotonic ns)
+    // When the person last used the mouse or keyboard themselves.
     private var lastPhysicalPointerNS: UInt64 = 0
     private var lastPhysicalKeyboardNS: UInt64 = 0
     private var lastPhysicalClickNS: UInt64 = 0
@@ -89,22 +84,20 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     // MARK: - Preferences & Environment State
 
     public func updatePreferences(_ newPrefs: CompanionPreferences) {
-        withLock {
-            self.preferences = newPrefs
-        }
+        withLock { preferences = newPrefs }
     }
 
     public func setScreenLockOrSecureInput(_ active: Bool) {
         withLock {
             isPausedForLockOrSecureInput = active
-            if active { invalidateLocked(bumpEpoch: true) }
+            if active { retireEpochLocked() }
         }
     }
 
     public func registerDisplayReconfiguration() {
         withLock {
             displayGeneration += 1
-            invalidateLocked(bumpEpoch: true)
+            retireEpochLocked()
         }
     }
 
@@ -113,29 +106,21 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     @discardableResult
     public func beginNewConnectionNamespace() -> UInt64 {
         withLock {
-            for cmdID in inFlightDispatchedCommandIDs {
-                orphanedCommandIDsAfterDisconnect.insert(cmdID)
-            }
+            orphanedCommandIDsAfterDisconnect.formUnion(inFlightDispatchedCommandIDs)
             inFlightDispatchedCommandIDs.removeAll()
             // A pending approval belongs to the connection that requested it.
-            invalidateLocked(bumpEpoch: false)
+            dropUnfinishedLocked()
             connectionNamespace += 1
             lastSequence.removeAll()
             return connectionNamespace
         }
     }
 
-    // MARK: - Observation Registration
-
     public func registerObservation(_ observation: Observation) {
         withLock {
             latestObservation = observation
-            observationsByFrameID[observation.frameID] = observation
-            observationOrder.append(observation.frameID)
-            if observationOrder.count > maxRetainedObservations {
-                let evicted = observationOrder.removeFirst()
-                observationsByFrameID.removeValue(forKey: evicted)
-            }
+            observations.append(observation)
+            if observations.count > maxRetainedObservations { observations.removeFirst() }
         }
     }
 
@@ -147,7 +132,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     public func steer() -> UInt64 {
         withLock {
             steeringRevision += 1
-            invalidateLocked(bumpEpoch: false)
+            dropUnfinishedLocked()
             return steeringRevision
         }
     }
@@ -158,32 +143,26 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
         withLock {
             let nowNS = inputClock()
             switch reason {
-            case .physicalPointerMoved:
-                lastPhysicalPointerNS = nowNS
-            case .physicalClick:
-                lastPhysicalClickNS = nowNS
-                lastPhysicalPointerNS = nowNS
-            case .physicalKeystroke, .escapeKey, .stopShortcut:
-                lastPhysicalKeyboardNS = nowNS
-            default:
-                break
+            case .physicalPointerMoved: lastPhysicalPointerNS = nowNS
+            case .physicalClick: (lastPhysicalClickNS, lastPhysicalPointerNS) = (nowNS, nowNS)
+            case .physicalKeystroke, .escapeKey, .stopShortcut: lastPhysicalKeyboardNS = nowNS
+            default: break
             }
-
             steeringRevision += 1
-            invalidateLocked(bumpEpoch: true)
+            retireEpochLocked()
         }
     }
 
-    private func invalidateLocked(bumpEpoch: Bool) {
-        if bumpEpoch {
-            stateEpoch += 1
-            if let latest = latestObservation {
-                retiredCaptureNTPBefore = max(retiredCaptureNTPBefore, latest.captureNTPMS + 1)
-            }
-        }
+    /// Nothing planned on a screenshot taken before now goes ahead.
+    private func retireEpochLocked() {
+        stateEpoch += 1
+        if let latestObservation { retiredCaptureNTPBefore = max(retiredCaptureNTPBefore, latestObservation.captureNTPMS + 1) }
+        dropUnfinishedLocked()
+    }
+
+    private func dropUnfinishedLocked() {
         activePreviews.removeAll()
-        pendingReview = nil
-        pendingReviewPayload = nil
+        waiting = nil
         typingCommandID = nil
         periodGuard.reset()
     }
@@ -193,278 +172,126 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     /// Ingests an incremental `CommandUpdate` (`begin`, `delta`, `ready`, `cancelled`).
     /// Note: `begin` and `delta` NEVER dispatch OS input; only `ready` can produce a `ValidatedActionProposal`
     /// and only after re-validating against `liveObservation`.
-    public func ingest(
-        _ update: CommandUpdate,
-        liveObservation: Observation? = nil
-    ) -> CommandIngestionOutcome {
-        ingest(update, liveObservation: liveObservation, origin: .provider)
-    }
-
-    // One local action per steering revision. It must never consume the provider's next sequence ID.
-    func ingest(_ update: CommandUpdate, liveObservation: Observation?, origin: Origin) -> CommandIngestionOutcome {
+    /// A local action (`.instant`) counts by itself, so it never consumes the provider's next sequence ID.
+    public func ingest(_ update: CommandUpdate, liveObservation: Observation? = nil, origin: Origin = .provider) -> CommandIngestionOutcome {
         withLock {
-            // 1. Namespace isolation (reject anything from old WebSocket/WebRTC connections)
-            guard update.connectionNamespace == connectionNamespace else {
-                return .rejected(commandID: update.commandID, reason: .staleConnectionNamespace)
-            }
+            if let reason = whyOutOfDateLocked(update, origin: origin) { return .rejected(commandID: update.commandID, reason: reason) }
+            let isReady = update.op == .ready
 
-            // 2. Orphaned unacknowledged side effect guard after reconnect
-            if orphanedCommandIDsAfterDisconnect.contains(update.commandID) {
-                return .rejected(commandID: update.commandID, reason: .unacknowledgedReconnectReplayBlocked)
-            }
-
-            // 3. Duplicate completion guard
-            if consumedCommandIDs.contains(update.commandID) {
-                return .rejected(commandID: update.commandID, reason: .duplicateOrOutOfOrderSequence)
-            }
-
-            // 4. Pause guard for screen lock / secure input
-            if isPausedForLockOrSecureInput {
-                return .rejected(commandID: update.commandID, reason: .secureInputOrLocked)
-            }
-
-            // 5. Monotonic sequence check within current connection namespace
-            let lastSeq = lastSequence[origin] ?? 0
-            if update.sequenceID <= lastSeq {
-                return .rejected(commandID: update.commandID, reason: .duplicateOrOutOfOrderSequence)
-            }
-
-            // 6. Steering revision & display generation checks
-            if update.steeringRevision != steeringRevision {
-                return .rejected(commandID: update.commandID, reason: .staleSteeringRevision)
-            }
-
-            if update.displayGeneration != displayGeneration {
-                return .rejected(commandID: update.commandID, reason: .staleDisplayGeneration)
-            }
-
-            // 7. Handle immediate session/control commands
-            if update.kind == .clearAnnotations && update.op == .ready {
-                lastSequence[origin] = update.sequenceID
-                consumedCommandIDs.insert(update.commandID)
+            // Session commands need no screenshot.
+            var outcome: CommandIngestionOutcome?
+            if update.kind == .clearAnnotations, isReady {
                 activePreviews.removeAll()
-                return .annotationsCleared(update.payload)
-            }
-
-            if update.kind == .task, let title = update.payload.taskTitle, !title.isEmpty {
-                lastSequence[origin] = update.sequenceID
-                if update.op == .ready { consumedCommandIDs.insert(update.commandID) }
-                return .taskStatusUpdated(title)
-            }
-
-            if update.kind == .cancelConfirmation {
-                lastSequence[origin] = update.sequenceID
-                if update.op == .ready {
-                    consumedCommandIDs.insert(update.commandID)
-                    let cancelledID = pendingReview?.commandID ?? update.commandID
-                    pendingReview = nil
-                    pendingReviewPayload = nil
-                    return .reviewCancelled(cancelledID)
-                }
-                return .taskStatusUpdated("Cancelling confirmation")
-            }
-
-            // 8. Handle cancellation of an in-progress command
-            if update.op == .cancelled {
-                lastSequence[origin] = update.sequenceID
-                activePreviews.removeValue(forKey: update.commandID)
+                outcome = .annotationsCleared(update.payload)
+            } else if update.kind == .task, let title = update.payload.taskTitle, !title.isEmpty {
+                outcome = .taskStatusUpdated(title)
+            } else if update.kind == .cancelConfirmation {
+                outcome = isReady ? .reviewCancelled(pendingReview?.commandID ?? update.commandID) : .taskStatusUpdated("Cancelling confirmation")
+                if isReady { waiting = nil }
+            } else if update.op == .cancelled {
+                activePreviews[update.commandID] = nil
                 consumedCommandIDs.insert(update.commandID)
-                return .cancelled(commandID: update.commandID)
+                outcome = .cancelled(commandID: update.commandID)
             }
+            if outcome == nil, let reason = whyUngroundedLocked(update) { return .rejected(commandID: update.commandID, reason: reason) }
 
-            // 9. Resolve immutable source observation & verify epoch
-            guard let sourceObs = observationsByFrameID[update.sourceFrameID] else {
-                return .rejected(commandID: update.commandID, reason: .unknownSourceObservation)
-            }
-
-            guard sourceObs.epoch == stateEpoch,
-                  sourceObs.captureNTPMS >= retiredCaptureNTPBefore
-            else {
-                return .rejected(commandID: update.commandID, reason: .staleEpoch)
-            }
-
-            guard sourceObs.displayGeneration == displayGeneration else {
-                return .rejected(commandID: update.commandID, reason: .staleDisplayGeneration)
-            }
-
-            // Sequence accepted
             lastSequence[origin] = update.sequenceID
-
-            switch update.op {
-            case .begin:
-                return .previewUpdated(beginPreviewLocked(update, source: sourceObs))
-
-            case .delta:
-                guard var existing = activePreviews[update.commandID] else {
-                    // Treat delta without begin as implicit begin for resilience on partial SSE chunks
-                    return .previewUpdated(beginPreviewLocked(update, source: sourceObs))
-                }
-                if update.kind == .showWidget {
-                    existing.payload = update.payload
-                    existing.points = update.payload.points
-                } else if !update.payload.points.isEmpty {
-                    existing.points.append(contentsOf: update.payload.points)
-                    existing.payload.points = existing.points
-                }
-                if let inkKind = update.payload.inkKind {
-                    existing.inkKind = inkKind
-                    existing.payload.inkKind = inkKind
-                }
-                if let inkStyle = update.payload.inkStyle {
-                    existing.inkStyle = inkStyle
-                    existing.payload.inkStyle = inkStyle
-                }
-                if let appendedLabel = update.payload.labelText {
-                    existing.labelText = (existing.labelText ?? "") + appendedLabel
-                }
-                if let appendedText = update.payload.text {
-                    existing.payload.text = (existing.payload.text ?? "") + appendedText
-                }
-                activePreviews[update.commandID] = existing
-                return .previewUpdated(existing)
-
-            case .ready:
-                // Consume once even if downstream validation fails!
-                let existing = activePreviews.removeValue(forKey: update.commandID)
-                consumedCommandIDs.insert(update.commandID)
-
-                // The ready payload is complete; the streamed preview contributes points and partial text.
-                let prior = existing?.payload
-                var mergedPayload = update.payload
-                mergedPayload.points = update.kind == .showWidget ? update.payload.points : (existing?.points ?? []) + update.payload.points
-                mergedPayload.inkKind = update.payload.inkKind ?? prior?.inkKind
-                mergedPayload.inkStyle = update.payload.inkStyle ?? prior?.inkStyle
-                mergedPayload.text = update.payload.text.flatMap { $0.isEmpty ? nil : $0 } ?? prior?.text
-                mergedPayload.labelText = update.payload.labelText.flatMap { $0.isEmpty ? nil : $0 } ?? prior?.labelText
-                mergedPayload.elementToken = update.payload.elementToken ?? prior?.elementToken
-                mergedPayload.targetLabel = update.payload.targetLabel ?? prior?.targetLabel
-                mergedPayload.toolCallID = update.payload.toolCallID ?? prior?.toolCallID
-                mergedPayload.highlighter = update.payload.highlighter || (prior?.highlighter ?? false)
-                mergedPayload.requiresReview = update.payload.requiresReview || (prior?.requiresReview ?? false)
-                mergedPayload.beginsTyping = update.payload.beginsTyping || (prior?.beginsTyping ?? false)
-
-                let finalized = ActivePreviewCommand(
-                    update, source: sourceObs, payload: mergedPayload,
-                    inkKind: mergedPayload.inkKind ?? existing?.inkKind,
-                    inkStyle: mergedPayload.inkStyle ?? existing?.inkStyle ?? InkStyle(),
-                    labelText: mergedPayload.labelText ?? existing?.labelText)
-
-                // Annotation-only commands commit cleanly to local overlay without touching OS input
-                if update.kind.isAnnotationOnly { return .annotationCommitted(finalized) }
-
-                // Read-only guidance mode blocks OS input injection
-                if preferences.guideOnly && update.kind.actsInApps {
-                    return .rejected(commandID: update.commandID, reason: .readOnlyModeActive)
-                }
-
-                // Pending Action Review blocks further OS actions (except explicit cancelConfirmation)
-                if pendingReview != nil && update.kind != .cancelConfirmation {
-                    return .rejected(commandID: update.commandID, reason: .pendingReviewBlocksExecution)
-                }
-
-                // Quiet period check against recent physical user input
-                if isInsideQuietPeriodLocked(for: update.kind, nowNS: inputClock()) {
-                    return .rejected(commandID: update.commandID, reason: .quietPeriodActive)
-                }
-
-                // Mandatory live observation re-validation (window bounds + what it shows + lease + AX token)
-                let currentLive = liveObservation ?? latestObservation
-                guard let currentLive,
-                      currentLive.epoch == stateEpoch,
-                      sourceObs.matchesLiveTarget(currentLive)
-                else {
-                    return .rejected(commandID: update.commandID, reason: .targetMovedOrContentChanged)
-                }
-
-                // Map target point in CoreGraphics desktop coordinates (falling back to AX element center)
-                let targetCG: CGPoint? = mergedPayload.points.last.map { pt in
-                    mergedPayload.normalizedCoordinates
-                        ? sourceObs.transform.normalizedToCGDesktop(pt)
-                        : pt
-                } ?? mergedPayload.elementToken.flatMap { sourceObs.elementCenterCG(forToken: $0) }
-
-                // Check Action Review policy for external/destructive clicks and guarded keyboard shortcuts
-                if shouldRequireActionReview(kind: update.kind, payload: mergedPayload) {
-                    let hotkeySummary = update.kind == .hotkey
-                        ? mergedPayload.hotkeyChord.flatMap { Self.guardedHotkeySummary(for: $0, inFilePanel: inFilePanel) }
-                        : nil
-                    // Keep the local warning first. The call may also name recipients or affected files.
-                    var summary = hotkeySummary ?? mergedPayload.reviewSummary
-                    if let warning = hotkeySummary, let detail = mergedPayload.reviewSummary,
-                       !detail.isEmpty, detail != warning {
-                        summary = "\(warning) \(detail)"
-                    }
-                    let review = ActionReviewRequest(
-                        commandID: update.commandID,
-                        kind: update.kind,
-                        title: mergedPayload.targetLabel ?? (hotkeySummary != nil ? "Keyboard shortcut" : update.kind.rawValue.capitalized),
-                        summary: summary ?? "Review before executing \(update.kind.rawValue) on \(mergedPayload.targetLabel ?? sourceObs.windowTitle)",
-                        sourceObservation: sourceObs
-                    )
-                    pendingReview = review
-                    pendingReviewPayload = (finalized, targetCG)
-                    return .reviewRequired(review)
-                }
-
-                let proposal = ValidatedActionProposal(
-                    commandID: update.commandID,
-                    toolCallID: mergedPayload.toolCallID ?? "live-\(connectionNamespace)-\(update.sequenceID)-\(update.commandID)",
-                    kind: update.kind,
-                    sourceObservation: sourceObs,
-                    payload: mergedPayload,
-                    targetPointCG: targetCG,
-                    approvedByReview: nil
-                )
-                return .actionReady(proposal)
-
-            case .cancelled:
-                return .cancelled(commandID: update.commandID)
-            }
+            // Consumed once, even if what follows refuses it.
+            if isReady { consumedCommandIDs.insert(update.commandID) }
+            if let outcome { return outcome }
+            guard let source = sourceLocked(update) else { return .rejected(commandID: update.commandID, reason: .unknownSourceObservation) }
+            return isReady ? finishLocked(update, source: source, liveObservation: liveObservation) : .previewUpdated(previewLocked(update, source: source))
         }
     }
 
-    private func beginPreviewLocked(_ update: CommandUpdate, source: Observation) -> ActivePreviewCommand {
-        let active = ActivePreviewCommand(update, source: source, inkKind: update.payload.inkKind,
-                                          inkStyle: update.payload.inkStyle ?? InkStyle(), labelText: update.payload.labelText)
-        activePreviews[update.commandID] = active
-        return active
+    private func sourceLocked(_ update: CommandUpdate) -> Observation? { observations.last { $0.frameID == update.sourceFrameID } }
+
+    /// From an old connection, a replay, or an instruction or screen layout that no longer holds.
+    private func whyOutOfDateLocked(_ update: CommandUpdate, origin: Origin) -> SessionRejectionReason? {
+        if update.connectionNamespace != connectionNamespace { return .staleConnectionNamespace }
+        if orphanedCommandIDsAfterDisconnect.contains(update.commandID) { return .unacknowledgedReconnectReplayBlocked }
+        if consumedCommandIDs.contains(update.commandID) { return .duplicateOrOutOfOrderSequence }
+        if isPausedForLockOrSecureInput { return .secureInputOrLocked }
+        if update.sequenceID <= lastSequence[origin] ?? 0 { return .duplicateOrOutOfOrderSequence }
+        if update.steeringRevision != steeringRevision { return .staleSteeringRevision }
+        return update.displayGeneration != displayGeneration ? .staleDisplayGeneration : nil
+    }
+
+    private func whyUngroundedLocked(_ update: CommandUpdate) -> SessionRejectionReason? {
+        guard let source = sourceLocked(update) else { return .unknownSourceObservation }
+        if source.epoch != stateEpoch || source.captureNTPMS < retiredCaptureNTPBefore { return .staleEpoch }
+        return source.displayGeneration != displayGeneration ? .staleDisplayGeneration : nil
+    }
+
+    /// What has streamed in so far. A delta may come without its beginning.
+    private func previewLocked(_ update: CommandUpdate, source: Observation) -> ActivePreviewCommand {
+        let next = update.payload
+        var preview = ActivePreviewCommand(commandID: update.commandID, kind: update.kind, sourceObservation: source, payload: next)
+        if update.op == .delta, let earlier = activePreviews[update.commandID] {
+            preview = earlier
+            if update.kind == .showWidget {
+                preview.payload = next
+            } else {
+                preview.payload.points += next.points
+                preview.payload.inkKind = next.inkKind ?? earlier.payload.inkKind
+                preview.payload.inkStyle = next.inkStyle ?? earlier.payload.inkStyle
+                if let more = next.labelText { preview.payload.labelText = (earlier.payload.labelText ?? "") + more }
+                if let more = next.text { preview.payload.text = (earlier.payload.text ?? "") + more }
+            }
+        }
+        activePreviews[update.commandID] = preview
+        return preview
+    }
+
+    private func finishLocked(_ update: CommandUpdate, source: Observation, liveObservation: Observation?) -> CommandIngestionOutcome {
+        let kind = update.kind
+        let streamed = activePreviews.removeValue(forKey: update.commandID)?.payload
+        let payload = update.payload.completing(streamed, keepingItsPoints: kind != .showWidget)
+        if kind.isAnnotationOnly {
+            return .annotationCommitted(ActivePreviewCommand(commandID: update.commandID, kind: kind, sourceObservation: source, payload: payload))
+        }
+        func refused(_ reason: SessionRejectionReason) -> CommandIngestionOutcome { .rejected(commandID: update.commandID, reason: reason) }
+        if preferences.guideOnly && kind.actsInApps { return refused(.readOnlyModeActive) }
+        if waiting != nil { return refused(.pendingReviewBlocksExecution) }
+        if isInsideQuietPeriodLocked(for: kind) { return refused(.quietPeriodActive) }
+        guard stillShowsLocked(source, in: liveObservation) else { return refused(.targetMovedOrContentChanged) }
+
+        let action = ValidatedActionProposal(
+            commandID: update.commandID, toolCallID: payload.toolCallID ?? "live-\(connectionNamespace)-\(update.sequenceID)-\(update.commandID)",
+            kind: kind, sourceObservation: source, payload: payload,
+            targetPointCG: payload.pointsCG(on: source).last ?? payload.elementToken.flatMap { source.elementCenterCG(forToken: $0) },
+            approvedByReview: nil)
+        guard shouldRequireActionReview(kind: kind, payload: payload) else { return .actionReady(action) }
+
+        let warning = kind == .hotkey ? payload.hotkeyChord.flatMap { Self.guardedHotkeySummary(for: $0, inFilePanel: inFilePanel) } : nil
+        // Keep the local warning first. The call may also name recipients or affected files.
+        let detail = payload.reviewSummary.flatMap { warning != nil && ($0.isEmpty || $0 == warning) ? nil : $0 }
+        let said = [warning, detail].compactMap { $0 }
+        let review = ActionReviewRequest(
+            commandID: update.commandID, kind: kind,
+            title: payload.targetLabel ?? (warning != nil ? "Keyboard shortcut" : kind.rawValue.capitalized),
+            summary: said.isEmpty ? "Review before executing \(kind.rawValue) on \(payload.targetLabel ?? source.windowTitle)" : said.joined(separator: " "),
+            sourceObservation: source)
+        waiting = (review, action)
+        return .reviewRequired(review)
+    }
+
+    /// Whether the window it was planned on is where it was, showing what it showed.
+    private func stillShowsLocked(_ source: Observation, in live: Observation?) -> Bool {
+        guard let live = live ?? latestObservation else { return false }
+        return live.epoch == stateEpoch && source.matchesLiveTarget(live)
     }
 
     // MARK: - Action Review Resolution
 
-    public func resolvePendingReview(
-        decision: ReviewDecision,
-        liveObservation: Observation? = nil
-    ) -> Result<ValidatedActionProposal, SessionRejectionReason> {
+    public func resolvePendingReview(decision: ReviewDecision, liveObservation: Observation? = nil) -> Result<ValidatedActionProposal, SessionRejectionReason> {
         withLock {
-            guard let review = pendingReview, let stashed = pendingReviewPayload else {
-                return .failure(.cancelled)
-            }
-            pendingReview = nil
-            pendingReviewPayload = nil
-
-            guard decision == .approved || decision == .approvedWithVoice else {
-                return .failure(.cancelled)
-            }
-
-            let currentLive = liveObservation ?? latestObservation
-            guard let currentLive,
-                  currentLive.epoch == stateEpoch,
-                  review.sourceObservation.matchesLiveTarget(currentLive)
-            else {
-                return .failure(.targetMovedOrContentChanged)
-            }
-
-            let proposal = ValidatedActionProposal(
-                commandID: review.commandID,
-                toolCallID: stashed.command.payload.toolCallID ?? "live-reviewed-\(connectionNamespace)-\(review.commandID)",
-                kind: stashed.command.kind,
-                sourceObservation: review.sourceObservation,
-                payload: stashed.command.payload,
-                targetPointCG: stashed.targetPointCG,
-                approvedByReview: decision
-            )
-            return .success(proposal)
+            guard var action = waiting?.action else { return .failure(.cancelled) }
+            waiting = nil
+            guard decision != .denied else { return .failure(.cancelled) }
+            guard stillShowsLocked(action.sourceObservation, in: liveObservation) else { return .failure(.targetMovedOrContentChanged) }
+            action.approvedByReview = decision
+            return .success(action)
         }
     }
 
@@ -494,26 +321,16 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     /// A process-bound quit has no screenshot or focus target. Apply the same session
     /// and physical-input gates as a shortcut without allowing a provider to claim user intent.
     var allowsNamedAppQuit: Bool {
-        withLock {
-            !preferences.guideOnly && !isPausedForLockOrSecureInput && pendingReview == nil &&
-                !isInsideQuietPeriodLocked(for: .hotkey, nowNS: inputClock())
-        }
+        withLock { !preferences.guideOnly && !isPausedForLockOrSecureInput && waiting == nil && !isInsideQuietPeriodLocked(for: .hotkey) }
     }
 
-    private func isInsideQuietPeriodLocked(for kind: CommandKind, nowNS: UInt64) -> Bool {
-        if lastPhysicalPointerNS > 0 {
-            let elapsed = LiveClock.elapsedMilliseconds(since: lastPhysicalPointerNS, now: nowNS)
-            if elapsed < Double(preferences.pointerQuietPeriodMS) { return true }
+    private func isInsideQuietPeriodLocked(for kind: CommandKind) -> Bool {
+        let nowNS = inputClock()
+        func isRecent(_ inputNS: UInt64, _ quietMS: Int) -> Bool {
+            inputNS > 0 && LiveClock.elapsedMilliseconds(since: inputNS, now: nowNS) < Double(quietMS)
         }
-        if lastPhysicalClickNS > 0 {
-            let elapsed = LiveClock.elapsedMilliseconds(since: lastPhysicalClickNS, now: nowNS)
-            if elapsed < Double(preferences.clickQuietPeriodMS) { return true }
-        }
-        if lastPhysicalKeyboardNS > 0 && (kind == .text || kind == .hotkey) {
-            let elapsed = LiveClock.elapsedMilliseconds(since: lastPhysicalKeyboardNS, now: nowNS)
-            if elapsed < Double(preferences.keyboardQuietPeriodMS) { return true }
-        }
-        return false
+        return isRecent(lastPhysicalPointerNS, preferences.pointerQuietPeriodMS) || isRecent(lastPhysicalClickNS, preferences.clickQuietPeriodMS)
+            || (kind == .text || kind == .hotkey) && isRecent(lastPhysicalKeyboardNS, preferences.keyboardQuietPeriodMS)
     }
 
     /// A run's chords by the spellings the driver's normalize_key_chord accepts.
@@ -539,24 +356,15 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     /// quits an app, closes a window/tab, deletes/empties Trash, or triggers a send shortcut.
     public static func guardedHotkeySummary(for chordRun: String, inFilePanel: Bool = false) -> String? {
         for (mods, key) in chords(in: chordRun) where mods.contains("cmd") {
+            switch key {
             // With Option too: ⌥⌘Q quits, ⌥⌘W closes every window. ⌃⌘Q locks the screen, and the driver never sends it.
-            if key == "q" && !mods.contains("ctrl") {
-                return "Quit app (⌘Q)?"
-            }
-            if key == "w" {
-                return "Close window or tab (⌘W)?"
-            }
-            if key == "esc" && mods == ["cmd", "opt"] {
-                return "Force quit app (⌥⌘⎋)?"
-            }
-            if key == "backspace" && mods.contains("shift") {
-                return "Empty Trash (⇧⌘⌫)?"
-            }
-            if key == "backspace" && mods == ["cmd"] {
-                return "Delete or move to Trash (⌘⌫)?"
-            }
-            if key == "d" && mods == ["cmd", "shift"] && !inFilePanel {
-                return "Send message or email (⇧⌘D)?"
+            case "q" where !mods.contains("ctrl"): return "Quit app (⌘Q)?"
+            case "w": return "Close window or tab (⌘W)?"
+            case "esc" where mods == ["cmd", "opt"]: return "Force quit app (⌥⌘⎋)?"
+            case "backspace" where mods.contains("shift"): return "Empty Trash (⇧⌘⌫)?"
+            case "backspace" where mods == ["cmd"]: return "Delete or move to Trash (⌘⌫)?"
+            case "d" where mods == ["cmd", "shift"] && !inFilePanel: return "Send message or email (⇧⌘D)?"
+            default: continue
             }
         }
         return nil
@@ -605,22 +413,11 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     }
 
     func shouldRequireActionReview(kind: CommandKind, payload: CommandPayload) -> Bool {
-        if payload.requiresReview {
-            return true
-        }
-        if kind == .hotkey, let chord = payload.hotkeyChord, Self.guardedHotkeySummary(for: chord, inFilePanel: inFilePanel) != nil {
-            return true
-        }
+        if payload.requiresReview { return true }
+        if kind == .hotkey, let chord = payload.hotkeyChord, Self.guardedHotkeySummary(for: chord, inFilePanel: inFilePanel) != nil { return true }
         // Only what is being clicked or pressed counts; ordinary typed prose never triggers a review.
-        guard ([.click, .doubleClick, .rightClick] as [CommandKind]).contains(kind) else { return false }
-        let corpus = [payload.targetLabel, payload.reviewSummary]
-            .compactMap { $0?.lowercased() }
-            .joined(separator: " ")
-        for kw in Self.guardedKeywords {
-            if corpus.range(of: "\\b\(kw)\\b", options: .regularExpression) != nil {
-                return true
-            }
-        }
-        return false
+        guard kind.isClick else { return false }
+        let corpus = [payload.targetLabel, payload.reviewSummary].compactMap { $0?.lowercased() }.joined(separator: " ")
+        return Self.guardedKeywords.contains { corpus.range(of: "\\b\($0)\\b", options: .regularExpression) != nil }
     }
 }

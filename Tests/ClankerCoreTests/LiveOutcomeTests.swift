@@ -1,0 +1,241 @@
+import AppKit
+import XCTest
+@testable import ClankerCore
+
+/// What the model hears back after an action, and when: how long to wait for the screen, whether anything changed, and when to stop repeating.
+@MainActor
+final class LiveOutcomeTests: LiveTestCase {
+    nonisolated private static func frame(_ seed: UInt8) -> Data { FrameChangeDetector.makeSyntheticJPEG(width: 160, height: 100, seed: seed) }
+
+    /// Clicks once on a screen played by `screen(ms since the click landed)` and a page reported by
+    /// `page(ms)`. Returns the screenshot sent back, and how long the capture waited.
+    private func clickAndWatch(screen: @escaping @Sendable (Double?) -> Data, page: (@Sendable (Double) -> PageState?)?) async throws -> (sent: Data?, waitedMS: Double) {
+        let clickedAt = TestBox<UInt64?>(nil)
+        try await live(driver([Self.notes], effect: { _, _ in clickedAt.set(LiveClock.monotonicNanoseconds()); return nil }), on: [Self.notes])
+        let since = { @Sendable in clickedAt.get().map { Double(LiveClock.monotonicNanoseconds() - $0) / 1e6 } }
+        ctrl.displayScreenshotProvider = { _ in (screen(since()), 1440, 900, .zero) }
+        ctrl.regionLuma = { _, _ in
+            CGImageSourceCreateWithData(screen(since()) as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+                .flatMap { FrameChangeDetector.lumaGrid(from: $0, columns: 64, rows: 48) }
+        }
+        if let page {
+            ctrl.pageState = { pid in
+                XCTAssertEqual(pid, 101, "reads the page of the app the agent acts in")
+                return page(since() ?? 0)
+            }
+        }
+        await start("Open the link")
+        let click = try await call("c1", "click", at(400, 350))
+        XCTAssertTrue(click.ok)
+        let step = try XCTUnwrap(ctrl.pendingStep)
+        return (outputItem("c1")?.jpeg, Double((step.capturedNS ?? 0) - step.doneNS) / 1e6)
+    }
+
+    func testUnchangedScrollDoesNotClaimTheListMoved() async throws {
+        try await live(driver([Self.notes]), shots: TestBox(nil))
+        let screen = Self.frame(120)
+        ctrl.displayScreenshotProvider = { _ in (screen, 1440, 900, .zero) }
+        ctrl.systemWindowAt = { _ in Self.notes.info }
+        await start("Scroll through the list")
+        var args = at(400, 350)
+        args["direction"] = "down"
+        try await call("scroll-end", "scroll", args)
+        let answer = try XCTUnwrap(outputItem("scroll-end")?.text)
+        XCTAssertTrue(answer.contains("scroll_boundary_possible"), answer)
+        XCTAssertTrue(answer.contains("unconfirmed"), answer)
+    }
+
+    func testAClickThatChangedNothingSaysSoAndOneThatDidSaysThat() async throws {
+        let screen = TestBox(Self.frame(1))
+        let d = driver([Self.notes],
+                       effect: { _, n in if n == 2 { screen.set(Self.frame(120)) }; return nil })
+        try await live(d, shots: TestBox(nil))
+        ctrl.displayScreenshotProvider = { _ in (screen.get(), 1440, 900, .zero) }
+        ctrl.systemWindowAt = { p in [Self.notes].first { $0.rect.contains(p) }?.info }
+        await start("Press the button")
+
+        try await call("c1", "click", at(400, 350))
+        let dead = try XCTUnwrap(outputItem("c1")?.text)
+        XCTAssertTrue(dead.contains("\"screen_changed\":false"), dead)
+        XCTAssertTrue(dead.contains("\"outcome\":\"unconfirmed\""), dead)
+        XCTAssertTrue(dead.lowercased().contains("nothing on screen changed"), dead)
+        XCTAssertTrue(dead.contains("\"ok\":true"), "the driver delivered it; the fact says what the screen shows")
+
+        try await call("c2", "click", at(420, 360))
+        let live = try XCTUnwrap(outputItem("c2")?.text)
+        XCTAssertTrue(live.contains("\"screen_changed\":true"), live)
+        XCTAssertFalse(live.lowercased().contains("nothing on screen changed"), live)
+    }
+
+    func testTheSameDeadStepThreeTimesStopsTheLoopInsteadOfRetrying() async throws {
+        try await live(driver([Self.notes]), on: [Self.notes])
+        await start("Press the button")
+        let spot = at(400, 350)
+
+        try await call("c1", "click", spot)
+        try await call("c2", "click", spot)
+        XCTAssertTrue(outputItem("c2")?.text.contains("\"repeat\":2") == true, outputItem("c2")?.text ?? "")
+        try await call("c3", "click", spot)
+        let third = try XCTUnwrap(outputItem("c3")?.text)
+        XCTAssertTrue(third.contains("\"repeat\":3"), third)
+        XCTAssertTrue(third.lowercased().contains("stop repeating"), third)
+        XCTAssertEqual(acts.count, 3)
+
+        let fourth = try await call("c4", "click", spot)
+        XCTAssertFalse(fourth.ok)
+        XCTAssertEqual(fourth.refusalCode, "repeat_loop")
+        XCTAssertEqual(acts.count, 3, "the fourth identical step is not sent to the app")
+        XCTAssertNotEqual(ctrl.lastProblem, nil)
+
+        let other = try await call("c5", "click", at(500, 400))
+        XCTAssertTrue(other.ok, "a different step still runs")
+        XCTAssertEqual(acts.count, 4)
+    }
+
+    /// "Wait 3 seconds" for a page that is there after half a second costs half a second, but never cuts a load, a
+    /// still screen or a wait the person asked for short.
+    func testAWaitEndsWhenWhatItWaitedForHasLoaded() async throws {
+        typealias Load = (task: String, seconds: Double, paints: Double?, busyUntil: Double, took: ClosedRange<Double>)
+        for load in [("Open the report", 3, 0.2, 0, 0.5...1.6), ("Open the report", 3, 0.2, 0.9, 0.9...2.2),
+                     ("Open the report", 1, nil, 0, 1.0...1.8), ("Wait a second, then look", 1, 0.1, 0, 1.0...1.8)] as [Load] {
+            try await live(driver([Self.notes]))
+            await start(load.task)
+            ctrl.keyboardTarget = Self.notes.info
+            let start = LiveClock.monotonicSeconds()
+            let since = { @Sendable in LiveClock.monotonicSeconds() - start }
+            ctrl.regionLuma = { _, _ in Array(repeating: load.paints.map { since() > $0 } == true ? 200 : 20, count: 64 * 48) }
+            ctrl.pageState = { _ in PageState(busy: since() < load.busyUntil, title: "A", url: "a") }
+            adapter.playReply("resp_load", [("load", "wait", ["seconds": load.seconds])])
+            await expect(5) { outputItem("load") != nil }
+            XCTAssertTrue(load.took.contains(since()), "\(load): took \(since())")
+        }
+    }
+
+    func testAdditionPreservesRequestedWait() async throws {
+        try await live(driver([Self.notes]))
+        await start("Wait a second")
+        adapter.playReply("resp_delay", [("delay", "wait", ["seconds": 1])])
+        try await Task.sleep(for: .milliseconds(150))
+        ctrl.submitOrSteerPrompt("Also add a note afterwards.")
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertNil(outputItem("delay"))
+        await expect(2) { outputItem("delay") != nil }
+        XCTAssertFalse(outputItem("delay")?.text.contains("interrupted") == true)
+    }
+
+    /// The defect: a link's page starts loading a moment after the click, so the screen is still at first, then
+    /// it paints, then sits on a blank image slot until the image arrives. The model must get the finished page.
+    func testALinkThatLoadsLateIsShownOnceThePageHasFinished() async throws {
+        let before = Self.gray(0.2), text = Self.gray(0.6), done = Self.gray(0.9)
+        let (sent, waited) = try await clickAndWatch(
+            screen: { ms in guard let ms else { return before }; return ms < 150 ? before : ms < 900 ? text : done },
+            page: { ms in PageState(busy: ms >= 145 && ms < 900, title: ms < 150 ? "A" : "B", url: ms < 150 ? "a" : "b") })
+        XCTAssertEqual(sent, done, "the model sees the finished page, not the one before the click or mid-load")
+        XCTAssertLessThan(waited, 1_500, "sent soon after the page finished")
+    }
+
+    func testAnEditThatShowsAtOnceIsSentAtOnce() async throws {
+        let before = Self.gray(0.2), typed = Self.gray(0.5)
+        let (sent, waited) = try await clickAndWatch(screen: { $0 == nil ? before : typed }, page: nil)
+        XCTAssertEqual(sent, typed)
+        XCTAssertLessThan(waited, 250, "a change already on screen only needs a short still check")
+    }
+
+    func testAClickThatChangesNothingWaitsOnlyTheShortStartWindow() async throws {
+        let still = Self.gray(0.2)
+        let (sent, waited) = try await clickAndWatch(screen: { _ in still }, page: nil)
+        XCTAssertEqual(sent, still)
+        XCTAssertGreaterThan(waited, 100, "gives the change time to begin")
+        XCTAssertLessThan(waited, 300, "then sends the unchanged screen instead of waiting on")
+        let page = PageState(busy: false, title: "A", url: "a")
+        let (_, webWaited) = try await clickAndWatch(screen: { _ in still }, page: { _ in page })
+        XCTAssertGreaterThan(webWaited, 380, "a page gets longer to start loading")
+        XCTAssertLessThan(webWaited, 700)
+    }
+
+    func testEndlessMotionIsCapped() async throws {
+        let page = PageState(busy: false, title: "Video", url: "v")
+        // Every sample differs from the last, so the motion never looks still whatever the sampling rate.
+        let samples = TestBox(0)
+        let motion = try await clickAndWatch(screen: { ms in
+            guard ms != nil else { return Self.gray(0.3) }
+            let n = samples.mutate { n -> Int in n += 1; return n }
+            return Self.gray(0.1 + CGFloat(n % 2) * 0.5)
+        }, page: { _ in page })
+        XCTAssertGreaterThan(motion.waitedMS, 1_400)
+        XCTAssertLessThan(motion.waitedMS, 2_200, "video or a spinner never stalls the step for long")
+    }
+
+    func testEachStepIsTimedFromActionToTheModelsNextCall() async throws {
+        try await live(driver([Self.notes]), on: [Self.notes])
+        await start("Click Notes")
+
+        let r = try await call("c1", "click", at(400, 350))
+        XCTAssertTrue(r.ok)
+        await expect(3, "the step is stamped when its output goes out") { ctrl.pendingStep?.sentNS != nil }
+        let step = try XCTUnwrap(ctrl.pendingStep)
+        XCTAssertEqual(step.kind, "click")
+        XCTAssertNotNil(step.capturedNS)
+        XCTAssertGreaterThan(step.jpegBytes ?? 0, 0)
+        XCTAssertGreaterThanOrEqual(step.capturedNS ?? 0, step.doneNS + 25_000_000, "capture follows the post-action settle")
+
+        adapter.playReply("resp_next", [("c2", "move", ["x": 0.5, "y": 0.5])])
+        await expect(3, "the model's next call closes the step") { ctrl.pendingStep == nil }
+    }
+
+    func testPhaseAndLastProblemFollowTheTask() async throws {
+        let d = driver([Self.notes],
+                       effect: { _, _ in ["effect": "refused", "code": "blocked_app", "reason": "blocked"] })
+        try await live(d, on: [Self.notes])
+        var phases: [AgentPhase] = []
+        let watch = ctrl.$phase.sink { phases.append($0) }
+        defer { watch.cancel() }
+        XCTAssertEqual(ctrl.phase, .idle)
+        await start("Click Notes")
+        XCTAssertEqual(ctrl.phase, .thinking)
+
+        let done = expectation(description: "receipt")
+        ctrl.onActionReceipt = { _ in done.fulfill() }
+        adapter.playReply("resp_c1", [("c1", "click", at(400, 350))], complete: false)
+        adapter.handleServerEventJSON(#"{"type":"response.completed","response":{"id":"resp_c1","output":[{"type":"function_call"}]}}"#)
+        await fulfillment(of: [done], timeout: 3)
+        _ = await waitUntil { outputItem("c1") != nil }
+        XCTAssertTrue(phases.contains(.acting))
+        XCTAssertEqual(ctrl.phase, .thinking, "back to waiting on the model")
+        XCTAssertEqual(ctrl.lastProblem, "That app is off limits.")
+
+        adapter.playReply("resp_end", [])
+        _ = await waitUntil { ctrl.phase == .idle }
+        XCTAssertEqual(ctrl.phase, .idle, "the model finished the task")
+        ctrl.submitOrSteerPrompt("Try again")
+        XCTAssertNil(ctrl.lastProblem, "a new task clears it")
+        ctrl.stopSession()
+        XCTAssertEqual(ctrl.phase, .idle)
+    }
+
+    func testATaskThatEndsOnAFailedStepSaysSo() async throws {
+        for fails in [true, false] {
+            try await scripted()
+            ctrl.controlAt = Self.controls([Self.control("AXButton", "Send", CGRect(x: 600, y: 300, width: 80, height: 30))])
+            await script("s1", "click 640 315")
+            if !fails {
+                await script("s2", "click 200 600")
+            }
+            adapter.playReply("end", [])
+            await expect(3) { !ctrl.isSessionRunning }
+            XCTAssertEqual(ctrl.issue?.kind, fails ? .notFinished : nil)
+        }
+    }
+
+    func testTheModelSetsAPlainTaskTitle() async throws {
+        try await live(driver([]))
+        await start("let's play 2048")
+        adapter.playReply("resp_t", [("s1", "status", ["title": "Play_2048"])], complete: false)
+        adapter.handleServerEventJSON(#"{"type":"response.completed","response":{"id":"resp_t","output":[{"type":"function_call"}]}}"#)
+        _ = await waitUntil { ctrl.taskLabel == "Play 2048" }
+        XCTAssertEqual(ctrl.taskLabel, "Play 2048")
+        await expect(3, "the title call is answered so the task goes on") { outputItem("s1") != nil }
+        XCTAssertEqual(LiveCompanionController.pillTitle(String(repeating: "word ", count: 20)).count, 40)
+        assertCleanLabels()
+    }
+}

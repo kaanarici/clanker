@@ -25,14 +25,6 @@ extension LiveCompanionController {
         Self.log(count.summary)
     }
 
-    nonisolated private static let appBundleIdentifiers: Set<String> = [
-        "io.github.kaanarici.computah-live",
-    ]
-    nonisolated private static let appExecutableNames: Set<String> = [
-        "Clanker",
-        "clanker",
-    ]
-
     /// Returns the log destination for the current process, or `nil` for tests, probes, and helper scripts.
     /// Only the real app writes to `~/Library/Logs/ComputahLive/live.log`; probes may opt into a temp path
     /// via `COMPUTAH_LIVE_LOG`.
@@ -45,27 +37,14 @@ extension LiveCompanionController {
         hasXCTestClass: Bool = (NSClassFromString("XCTestCase") != nil),
         fallbackHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> URL? {
-        if environment["XCTestConfigurationFilePath"] != nil
-            || bundlePath.hasSuffix(".xctest")
-            || hasXCTestClass {
-            return nil
+        if environment["XCTestConfigurationFilePath"] != nil || bundlePath.hasSuffix(".xctest") || hasXCTestClass { return nil }
+        if let path = environment["COMPUTAH_LIVE_LOG"]?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            return path.isEmpty || path == "/dev/null" ? nil : URL(fileURLWithPath: path)
         }
-        if let override = environment["COMPUTAH_LIVE_LOG"] {
-            let trimmed = override.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty || trimmed == "/dev/null" { return nil }
-            return URL(fileURLWithPath: trimmed)
-        }
-        let isRealApp = bundleIdentifier.map(appBundleIdentifiers.contains) == true
-            || executableName.map(appExecutableNames.contains) == true
-            || appExecutableNames.contains(processName)
-        guard isRealApp else { return nil }
-        let home: URL
-        if let envHome = environment["HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines), !envHome.isEmpty {
-            home = URL(fileURLWithPath: envHome, isDirectory: true)
-        } else {
-            home = fallbackHomeDirectory
-        }
-        return home.appendingPathComponent("Library/Logs/ComputahLive/live.log")
+        guard bundleIdentifier == "io.github.kaanarici.computah-live" || ["Clanker", "clanker"].contains(where: [executableName, processName].contains)
+        else { return nil }
+        let home = environment["HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return (home.isEmpty ? fallbackHomeDirectory : URL(fileURLWithPath: home, isDirectory: true)).appendingPathComponent("Library/Logs/ComputahLive/live.log")
     }
 
     /// Sees every line before it is written (tests check that none carries a key or anyone's words).

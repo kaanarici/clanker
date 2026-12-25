@@ -21,11 +21,7 @@ public struct LiveIssue: Equatable, Sendable {
     public let dismissible: Bool
 
     public init(kind: Kind, title: String, detail: String? = nil, actions: [Action] = [], dismissible: Bool = false) {
-        self.kind = kind
-        self.title = title
-        self.detail = detail
-        self.actions = actions
-        self.dismissible = dismissible
+        (self.kind, self.title, self.detail, self.actions, self.dismissible) = (kind, title, detail, actions, dismissible)
     }
 
     /// The standard wording and buttons for each kind.
@@ -41,10 +37,8 @@ public struct LiveIssue: Equatable, Sendable {
             self.init(kind: kind, title: "Can’t connect", detail: "Check your internet connection.", actions: [.retry])
         case .serviceUnavailable:
             self.init(kind: kind, title: "The model isn’t available right now", detail: "Try again in a moment.", actions: [.retry])
-        case .keyMissing:
-            self.init(kind: kind, title: "Add your OpenAI key", detail: "A key is needed to see and act on your screen.", actions: [.enterKey])
-        case .keyRejected:
-            self.init(kind: kind, title: "Your OpenAI key was rejected", detail: "Add a new key to continue.", actions: [.enterKey])
+        case .keyMissing: self = .keyMissing(for: .openAIResponses)
+        case .keyRejected: self = .keyRejected(for: .openAIResponses)
         case .limitReached:
             self.init(kind: kind, title: "Spending limit reached", detail: "Raise the limit to continue this task.", actions: [.openSpendLimit])
         case .speechUnavailable:
@@ -72,48 +66,43 @@ public struct LiveIssue: Equatable, Sendable {
         }
     }
 
+    /// The provider's name, with OpenAI's for practice, and whether it is another one.
+    private static func named(_ provider: ModelProviderKind) -> (name: String, isOther: Bool) {
+        let isOther = provider != .openAIResponses && provider != .offlineRehearsal
+        return (isOther ? provider.shortName : ModelProviderKind.openAIResponses.shortName, isOther)
+    }
+
     public static func keyMissing(for provider: ModelProviderKind) -> LiveIssue {
-        guard provider != .openAIResponses && provider != .offlineRehearsal else { return LiveIssue(.keyMissing) }
-        return LiveIssue(
-            kind: .keyMissing,
-            title: "Add your \(provider.shortName) key",
-            detail: "A key is needed to see and act on your screen with \(provider.shortName).",
-            actions: [.enterKey]
-        )
+        let (name, isOther) = named(provider)
+        return LiveIssue(kind: .keyMissing, title: "Add your \(name) key",
+                         detail: "A key is needed to see and act on your screen\(isOther ? " with \(name)" : "").", actions: [.enterKey])
     }
 
     public static func keyRejected(for provider: ModelProviderKind) -> LiveIssue {
-        guard provider != .openAIResponses && provider != .offlineRehearsal else { return LiveIssue(.keyRejected) }
-        return LiveIssue(
-            kind: .keyRejected,
-            title: "Your \(provider.shortName) key was rejected",
-            detail: "Check your \(provider.shortName) key or model settings to continue.",
-            actions: [.enterKey]
-        )
+        let (name, isOther) = named(provider)
+        return LiveIssue(kind: .keyRejected, title: "Your \(name) key was rejected",
+                         detail: isOther ? "Check your \(name) key or model settings to continue." : "Add a new key to continue.", actions: [.enterKey])
     }
 
     public static func quotaExhausted(for provider: ModelProviderKind) -> LiveIssue {
-        let name = provider == .offlineRehearsal ? "OpenAI" : provider.shortName
-        return LiveIssue(
-            kind: .serviceUnavailable,
-            title: "Your \(name) account is out of credit",
-            detail: "Add credit to your \(name) account, then try again.",
-            actions: [.retry]
-        )
+        let name = named(provider).name
+        return LiveIssue(kind: .serviceUnavailable, title: "Your \(name) account is out of credit",
+                         detail: "Add credit to your \(name) account, then try again.", actions: [.retry])
     }
 }
 
 public extension LiveIssue.Action {
     /// The System Settings page for a permission button, if this is one.
     var settingsURL: URL? {
-        let base = "x-apple.systempreferences:com.apple.preference.security?"
+        let page: String
         switch self {
-        case .openSpeechSettings: return URL(string: base + "Privacy_SpeechRecognition")
-        case .openMicrophoneSettings: return URL(string: base + "Privacy_Microphone")
-        case .openScreenRecordingSettings: return URL(string: base + "Privacy_ScreenCapture")
-        case .openAccessibilitySettings: return URL(string: base + "Privacy_Accessibility")
+        case .openSpeechSettings: page = "SpeechRecognition"
+        case .openMicrophoneSettings: page = "Microphone"
+        case .openScreenRecordingSettings: page = "ScreenCapture"
+        case .openAccessibilitySettings: page = "Accessibility"
         default: return nil
         }
+        return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_\(page)")
     }
 }
 

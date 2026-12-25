@@ -21,11 +21,11 @@ final class ReviewInterruptionTests: XCTestCase {
         // Native monitors cancel the drawn prompt before forwarding the key.
         controller.overlayEngine.resolveConfirm(approved: false)
         controller.triggerPhysicalTakeover(reason: .escapeKey)
-        XCTAssertFalse(controller.wasStoppedByUser)
+        XCTAssertFalse(controller.stoppedByUser)
         XCTAssertNil(controller.pendingReview)
         XCTAssertNil(controller.actionTail)
         controller.triggerPhysicalTakeover(reason: .escapeKey)
-        XCTAssertTrue(controller.wasStoppedByUser)
+        XCTAssertTrue(controller.stoppedByUser)
     }
 
     private func reviewing() async throws -> LiveCompanionController {

@@ -122,14 +122,15 @@ final class NamedAppQuitTests: XCTestCase {
         c.setModelAdapter(adapter)
         try await adapter.ensureConnected()
         let obs = c.publishFreshFixtureObservation()
-        c.preloadedScreen = (obs, try XCTUnwrap(c.capturePipeline.latestFrame))
+        let frame = try XCTUnwrap(c.capturePipeline.latestFrame)
+        c.preload.sending = Task { (obs, frame) }
         var sent = false
         c.quitTargets = { [NamedAppQuit(name: "Ledger", pid: 45, request: { sent = true; return true }, exited: { sent })] }
         let before = ws.sentJSONObjects().count
         c.handleFinalTranscript(TranscriptUtterance(itemID: "ordinary", text: "Please close my Ledger app.", words: [],
                                                    isFinal: true, speechOnsetNS: 10, completedNS: 20))
         try await waitForIdle(c)
-        XCTAssertNil(c.preloadedScreen)
+        XCTAssertNil(c.preload.sending)
         XCTAssertTrue(sent)
         XCTAssertEqual(ws.sentJSONObjects().count, before)
         XCTAssertEqual(driver.sentRequests.compactMap { $0["method"] as? String }, ["health"])

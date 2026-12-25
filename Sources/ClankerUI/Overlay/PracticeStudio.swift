@@ -178,12 +178,12 @@ public struct PracticeStudioView: View {
     private var rehearsalStrip: some View {
         GlassEffectContainer(spacing: 6) {
             HStack(spacing: 6) {
-                chip("Steer mid-stroke") { controller.runMidStrokeSteeringDemo() }
+                chip("Steer mid-stroke") { controller.runDemo("Circle the export button", correction: "Actually, the other one") }
                 chip("Edit in place") {
                     controller.mutatePracticeContentInPlace(note: "Quarterly review notes (edited while the agent watched):\n- Target shifted without the window moving")
                 }
-                chip("Review") { controller.runActionReviewDemo() }
-                chip("Type") { controller.runInterruptibleTypingDemo() }
+                chip("Review") { controller.runDemo("Send report externally") }
+                chip("Type") { controller.runDemo("Type Q4 launch approved — shipping live overlay tonight.") }
                 chip("Take over") { controller.triggerPhysicalTakeover(reason: .escapeKey) }
                 chip(controller.isCompactVoiceMode ? "Composer" : "Orb") { controller.isCompactVoiceMode.toggle() }
                 chip("Clear") { controller.clearOverlay() }

@@ -24,16 +24,16 @@ final class LiveAction {
     /// The control a click landed on, in words for the model.
     var landedOn: String?
 
-    init(_ proposal: ValidatedActionProposal, client: ComputahProcessClient, epoch: UInt64, screenBefore: LumaGrid?, priorBlock: DialogBlock?) {
+    init(_ proposal: ValidatedActionProposal, client: ComputahProcessClient, epoch: UInt64, screenBefore: LumaGrid? = nil, priorBlock: DialogBlock? = nil) {
         (self.proposal, self.client, self.epoch, self.screenBefore, self.priorBlock) = (proposal, client, epoch, screenBefore, priorBlock)
-        points = proposal.payload.points.map { proposal.sourceObservation.transform.normalizedToCGDesktop($0) }
+        points = proposal.payload.pointsCG(on: proposal.sourceObservation)
         step = LiveCompanionController.stepSignature(proposal, pointsCG: points)
     }
 
     var kind: CommandKind { proposal.kind }
     var source: Observation { proposal.sourceObservation }
     var usesPointer: Bool { proposal.usesPointer }
-    var isClick: Bool { [.click, .doubleClick, .rightClick].contains(kind) }
+    var isClick: Bool { kind.isClick }
     var reviewed: Bool { proposal.approvedByReview != nil }
     var anchor: CGPoint? { kind == .drag ? points.first : proposal.targetPointCG }
     /// Acts on the system rather than an app: search, or another desktop.
@@ -48,10 +48,6 @@ extension LiveCompanionController {
     private struct Superseded: Error {}
     /// A nameless helper window was in the way. Nothing was sent, so the action starts over without it.
     private struct StartOver: Error {}
-
-    private func refusal(_ code: String, _ message: String) -> ComputahClientError {
-        .driverError(ComputahProtocolError(code: code, message: message))
-    }
 
     private func check(_ action: LiveAction) throws {
         if !isCurrent(action.epoch) { throw Superseded() }
@@ -94,42 +90,41 @@ extension LiveCompanionController {
     /// What it was aimed at has to be there still, and be something it may touch.
     private func checkAim(_ action: LiveAction) async throws {
         guard let latest = coordinator.latestObservation, action.source.matchesLiveTarget(latest) else {
-            throw refusal("stale_input_context", "The screen changed after this action was issued; use the new screenshot.")
+            throw Self.refusal("stale_input_context", "The screen changed after this action was issued; use the new screenshot.")
         }
         let aim = aims.removeValue(forKey: action.proposal.toolCallID)
         guard action.usesPointer else { return }
         if coveredFrameID == action.source.frameID {
-            throw refusal("screen_moved_on", "An app was opened after this was planned, so nothing was sent. Aim again from the new screenshot.")
+            throw Self.refusal("screen_moved_on", "An app was opened after this was planned, so nothing was sent. Aim again from the new screenshot.")
         }
         if let spot = action.proposal.payload.points.first, await movedAway(from: spot, in: action.source, aim: aim, at: action.points.first) {
-            throw refusal("screen_moved_on", "An earlier action in this reply changed what is at this point, so nothing was sent. Aim again from the new screenshot.")
+            throw Self.refusal("screen_moved_on", "An earlier action in this reply changed what is at this point, so nothing was sent. Aim again from the new screenshot.")
         }
-        if let prompt = refusalOverPrompt(at: action.points) { throw ComputahClientError.driverError(prompt) }
+        if let prompt = refusalOverPrompt(at: action.points) { throw prompt }
     }
 
     /// Finds who the action is for and hands it over.
     private func deliver(_ action: LiveAction) async throws -> ComputahActionReceipt {
         let proposal = action.proposal, windows = action.windows
         if action.systemChord && !preferences.preferForegroundControl {
-            throw refusal("foreground_disabled", "System shortcuts require Take focus for actions.")
+            throw Self.refusal("foreground_disabled", "System shortcuts require Take focus for actions.")
         }
         // Spaces switch on the display under the pointer: put it on the display Terra is looking at.
-        if action.systemChord, Self.isSpacesChord(proposal.payload.hotkeyChord), let shown = shownDisplayID,
-           let bounds = cachedDisplays.first(where: { $0.displayID == shown })?.bounds.cgRect,
+        if action.systemChord, Self.isSpacesChord(proposal.payload.hotkeyChord), let bounds = shownDisplayID.flatMap(displayBounds),
            !bounds.contains(currentPointer?() ?? .zero) {
             movePointer?(CGPoint(x: bounds.midX, y: bounds.midY))
         }
-        if action.kind == .click, !action.source.snapshotID.hasPrefix(Self.offSpacePrefix), proposal.payload.option == nil,
+        let groundedOffSpace = action.source.snapshotID.hasPrefix(Self.offSpacePrefix)
+        if action.kind == .click, !groundedOffSpace, proposal.payload.option == nil,
            let point = action.anchor, let openMenuItem, let item = await Task.detached(operation: { openMenuItem(point) }).value {
             try check(action)
             return try await press(item, for: action)
         }
         // Grounded on the off-Space window's own screenshot: act on that window, never on whatever
         // window sits at the same coordinates on the user's current desktop.
-        let groundedOffSpace = action.source.snapshotID.hasPrefix(Self.offSpacePrefix)
         let offSpaceTarget = groundedOffSpace ? windows.first { $0.windowID == action.source.windowID && reachableOffSpace($0) } : nil
         if groundedOffSpace, offSpaceTarget == nil {
-            throw refusal("stale_input_context", "That window is back on screen or gone; use the new screenshot.")
+            throw Self.refusal("stale_input_context", "That window is back on screen or gone; use the new screenshot.")
         }
         // Typing and app shortcuts go to the window the agent last worked in (delivered in the
         // background, whatever has the user's focus); system shortcuts go to the real focus.
@@ -140,11 +135,9 @@ extension LiveCompanionController {
             // Never type into whatever the user happens to have focused: keys go to the agent's work
             // window, or follow focus only right after the agent itself moved it with a system shortcut.
             if keysFollowFocus, let before = focusBeforeChord, systemFocusedPID?() == before {
-                throw refusal("focus_unchanged", "Focus didn't move after the shortcut; check the screenshot before typing.")
+                throw Self.refusal("focus_unchanged", "Focus didn't move after the shortcut; check the screenshot before typing.")
             }
-            if offSpaceTarget == nil, let pid = Self.systemOverlayKeyboardPID(
-                focusedPID: systemFocusedPID?(), frontAppPID: frontAppPID(), ownPID: UInt32(ProcessInfo.processInfo.processIdentifier),
-                windows: windows, actionable: actionable, keysFollowFocus: keysFollowFocus, hasWorkWindow: workWindow != nil) {
+            if offSpaceTarget == nil, let pid = systemOverlayKeyboardPID(windows: windows, hasWorkWindow: workWindow != nil) {
                 return try await typeIntoOverlay(action, pid: pid)
             }
         }
@@ -165,7 +158,7 @@ extension LiveCompanionController {
     }
 
     private var changedWhileDeciding: ComputahClientError {
-        refusal("target_moved_or_content_changed", "The window changed while the user was deciding, so nothing was pressed or sent yet. "
+        Self.refusal("target_moved_or_content_changed", "The window changed while the user was deciding, so nothing was pressed or sent yet. "
             + "They still want it. If something is in the way, such as a name that opened for renaming, close it with escape. Then do it again with the same review.")
     }
 
@@ -173,7 +166,7 @@ extension LiveCompanionController {
     private func typeIntoOverlay(_ action: LiveAction, pid: UInt32) async throws -> ComputahActionReceipt {
         guard !action.reviewed else { throw changedWhileDeciding }
         action.inOverlay = true
-        guard preferences.preferForegroundControl else { throw refusal("foreground_disabled", "System search requires Take focus for actions.") }
+        guard preferences.preferForegroundControl else { throw Self.refusal("foreground_disabled", "System search requires Take focus for actions.") }
         let receipt = await SystemOverlayKeyboard.deliver(proposal: action.proposal, expectedPID: pid, startNS: action.startNS,
                                                           focusedPIDProvider: { [weak self] in self?.systemFocusedPID?() })
         if receipt.ok {
@@ -204,6 +197,7 @@ extension LiveCompanionController {
         let observeMS = action.elapsedMS - action.listedMS
         try check(action)
 
+        let inBackground = offSpace || !preferences.preferForegroundControl
         let nudged = try await aimAtControl(action, in: target, offSpace: offSpace)
         noteFirstInput(from: action.source)
         let points = nudged.map { [$0] } ?? action.points
@@ -212,7 +206,7 @@ extension LiveCompanionController {
         for n in steps.indices.dropLast() {
             let part = try await fitted(action, to: target, points: points, steps: steps, at: n)
             let (receipt, _) = try await sayingWhatIsLeft(of: steps, at: n) {
-                try await self.send(action, Delivery(target: target, observation: observation, payload: part, offSpace: offSpace, point: nil))
+                try await self.send(action, Delivery(target: target, observation: observation, payload: part, offSpace: offSpace, point: nil, inBackground: inBackground))
             }
             try check(action)
             guard receipt.ok else { return Self.whatIsLeft(of: steps, at: n).map(receipt.saying) ?? receipt }
@@ -228,7 +222,7 @@ extension LiveCompanionController {
             try check(action)
         }
         let delivery = Delivery(target: target, observation: observation, payload: payload, offSpace: offSpace,
-                                point: action.usesPointer ? nudged ?? action.proposal.targetPointCG : nil)
+                                point: action.usesPointer ? nudged ?? action.proposal.targetPointCG : nil, inBackground: inBackground)
         var (receipt, acted) = try await sayingWhatIsLeft(of: steps, at: steps.count - 1) { try await self.send(action, delivery) }
         try check(action)
         if !receipt.ok, let left = Self.whatIsLeft(of: steps, at: steps.count - 1) { receipt = receipt.saying(left) }
@@ -265,7 +259,7 @@ extension LiveCompanionController {
         let hint = "\(coordinator.steeringRevision) \(action.step)"
         if action.opensMenu, pressed.answersLate, !pressed.value.isEmpty, dropdownHint != hint {
             dropdownHint = hint
-            throw refusal("dropdown", "\(pressed.inWords ?? "That") is a dropdown, so it was not opened. "
+            throw Self.refusal("dropdown", "\(pressed.inWords ?? "That") is a dropdown, so it was not opened. "
                 + "Pick with choose X Y and the option's first words. Only if you can't tell what the options are, click it again to see them.")
         }
         if nudged != nil { Self.log("click nudged onto the control beside it") }
@@ -292,8 +286,8 @@ extension LiveCompanionController {
     private func sayingWhatIsLeft<T>(of steps: [String], at n: Int, _ body: () async throws -> T) async throws -> T {
         do { return try await body() } catch {
             guard let left = Self.whatIsLeft(of: steps, at: n) else { throw error }
-            if case ComputahClientError.driverError(let why) = error { throw refusal(why.refusal ?? why.code, "\(why.message) \(left)") }
-            if error is StartOver { throw refusal("window_moved", "Another window came up in between. \(left)") }
+            if case ComputahClientError.driverError(let why) = error { throw Self.refusal(why.refusal ?? why.code, "\(why.message) \(left)") }
+            if error is StartOver { throw Self.refusal("window_moved", "Another window came up in between. \(left)") }
             throw error
         }
     }
@@ -325,7 +319,7 @@ extension LiveCompanionController {
                 if look > 0 { try? await Task.sleep(for: .milliseconds(300)) }
                 let inPanel = if let inFilePanel { await Task.detached { inFilePanel(pid) }.value } else { false }
                 if let effect = LiveSessionCoordinator.guardedHotkeySummary(for: payload.hotkeyChord ?? "", inFilePanel: inPanel) {
-                    throw refusal("needs_review", "\(effect) needs the user's yes, so it was not pressed. If they asked for it, call the key tool with that key and review naming the effect.")
+                    throw Self.refusal("needs_review", "\(effect) needs the user's yes, so it was not pressed. If they asked for it, call the key tool with that key and review naming the effect.")
                 }
             }
         }
@@ -353,28 +347,42 @@ extension LiveCompanionController {
         return payload
     }
 
-    private struct Delivery {
+    /// What goes to the driver, and the window it goes to.
+    struct Delivery {
         let target: ComputahWindowInfo
         var observation: Observation
         let payload: CommandPayload
         let offSpace: Bool
         let point: CGPoint?
+        let inBackground: Bool
+    }
+
+    private func run(_ action: LiveAction, _ delivery: Delivery, on observation: Observation, _ payload: CommandPayload) async -> ComputahActionReceipt {
+        await action.client.execute(proposal: action.proposal.regrounded(on: observation, payload: payload, targetPointCG: delivery.point, stayInBackground: delivery.inBackground),
+                                    liveObservation: observation, coordinator: coordinator)
+    }
+
+    func sendInPlace(_ action: LiveAction, _ delivery: Delivery) async throws -> ComputahActionReceipt {
+        await run(action, delivery, on: delivery.observation,
+                  try offSpacePayload(delivery.payload, offSpace: delivery.offSpace, proposal: action.proposal, obs: delivery.observation))
+    }
+
+    /// Where what the driver knew of the window was out of date, or the person was using it: once more, on a fresh look.
+    func afterAnotherLook(_ action: LiveAction, _ delivery: inout Delivery, _ receipt: ComputahActionReceipt) async throws -> ComputahActionReceipt {
+        guard !receipt.ok, let code = receipt.refusalCode, Self.reobserveRefusals.contains(code), isCurrent(action.epoch) else { return receipt }
+        if code == "user_active", await !waitForUserQuiet(epoch: action.epoch) { return receipt }
+        guard isCurrent(action.epoch) else { return receipt }
+        delivery.observation = try await observeWindow(delivery.target, client: action.client)
+        windowSnapshots[delivery.target.windowID] = delivery.observation
+        return try await sendInPlace(action, delivery)
     }
 
     /// Sends it, and where the driver says why it could not, once more in the way that works. A review covers one
     /// attempt: a refusal never carries that decision to a different window, a new snapshot or a foreground retry.
     private func send(_ action: LiveAction, _ first: Delivery) async throws -> (ComputahActionReceipt, ComputahWindowInfo) {
         var delivery = first
-        let target = delivery.target, mayTakeFront = preferences.preferForegroundControl
-        func run(on observation: Observation, _ payload: CommandPayload, background: Bool) async -> ComputahActionReceipt {
-            await action.client.execute(proposal: action.proposal.regrounded(on: observation, payload: payload, targetPointCG: delivery.point, stayInBackground: background),
-                                        liveObservation: observation, coordinator: coordinator)
-        }
-        func inPlace() async throws -> ComputahActionReceipt {
-            let payload = try offSpacePayload(delivery.payload, offSpace: delivery.offSpace, proposal: action.proposal, obs: delivery.observation)
-            return await run(on: delivery.observation, payload, background: delivery.offSpace || !mayTakeFront)
-        }
-        var receipt = try await inPlace()
+        let target = delivery.target
+        var receipt = try await sendInPlace(action, delivery)
         guard !receipt.ok, !action.reviewed, isCurrent(action.epoch) else { return (receipt, target) }
 
         // Helpers such as Siri's writing panel or an address bar's suggestions sit in front of the window without
@@ -386,28 +394,21 @@ extension LiveCompanionController {
             passedOver = (frame, (passedOver.frameID == frame ? passedOver.windows : []).union([target.windowID]))
             throw StartOver()
         }
-        if Self.reobserveRefusals.contains(receipt.refusalCode ?? "") {
-            let quiet = receipt.refusalCode == "user_active" ? await waitForUserQuiet(epoch: action.epoch) : true
-            if quiet, isCurrent(action.epoch) {
-                delivery.observation = try await observeWindow(target, client: action.client)
-                windowSnapshots[target.windowID] = delivery.observation
-                receipt = try await inPlace()
-            }
-        }
+        receipt = try await afterAnotherLook(action, &delivery, receipt)
         guard receipt.refusalCode == "covered_target", !receipt.ok, !delivery.offSpace, action.usesPointer, isCurrent(action.epoch) else { return (receipt, target) }
         var acted = target
         if action.kind != .text, let topID = Self.coveringWindowID(receipt.message), topID != target.windowID,
            let anchor = action.anchor, let top = coveringPointerWindow(topID, at: anchor, in: action.windows) {
             let onTop = try await observeWindow(top, client: action.client)
             windowSnapshots[top.windowID] = onTop
-            receipt = await run(on: onTop, delivery.payload, background: !mayTakeFront)
+            receipt = await run(action, delivery, on: onTop, delivery.payload)
             acted = top
         }
-        if mayTakeFront, !receipt.ok, receipt.refusalCode == "covered_target", isCurrent(action.epoch) {
+        if !delivery.inBackground, !receipt.ok, receipt.refusalCode == "covered_target", isCurrent(action.epoch) {
             // Another app's window overlaps the target: bring the target's app forward for this one click.
             var raised = delivery.payload
             raised.activateTarget = true
-            receipt = await run(on: delivery.observation, raised, background: false)
+            receipt = await run(action, delivery, on: delivery.observation, raised)
             acted = target
         }
         return (receipt, acted)

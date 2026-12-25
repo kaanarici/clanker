@@ -3,12 +3,13 @@ import Foundation
 
 /// The pen: drawing previews and committed marks, the draw queue, drawing ids, and cursor cues.
 extension LiveCompanionController {
+    @discardableResult
     private func alias(for engineID: String) -> String {
-        if let a = drawingAliases[engineID] { return a }
+        if let known = drawingAliases[engineID] { return known }
         nextDrawingAlias += 1
-        let a = "d\(nextDrawingAlias)"
-        drawingAliases[engineID] = a
-        return a
+        let alias = "d\(nextDrawingAlias)"
+        drawingAliases[engineID] = alias
+        return alias
     }
 
     /// Removes only the named drawings (or one display's, or all when asked). Returns -1 if nothing was named.
@@ -20,37 +21,28 @@ extension LiveCompanionController {
             dismissAllWidgets()
             return 0
         }
+        let before = drawQueue.count + activeWidgets.count
+        let removed: Int
         if let ids = p.clearIDs, !ids.isEmpty {
             let wanted = Set(ids)
-            let queued = drawQueue.count
-            drawQueue.removeAll { command in
-                wanted.contains(command.commandID) || command.payload.drawingID.map(wanted.contains) == true
-            }
-            var removed = overlayEngine.removeAnnotations { id, _ in wanted.contains(drawingAliases[id] ?? "") || wanted.contains(id) }
-            removed += queued - drawQueue.count
-            for wid in wanted where activeWidgets.contains(where: { $0.id == wid }) {
-                dismissWidget(id: wid)
-                removed += 1
-            }
-            return removed
+            drawQueue.removeAll { wanted.contains($0.commandID) || $0.payload.drawingID.map(wanted.contains) == true }
+            activeWidgets.removeAll { wanted.contains($0.id) }
+            removed = overlayEngine.removeAnnotations { id, _ in wanted.contains(drawingAliases[id] ?? "") || wanted.contains(id) }
+        } else if let display = p.targetDisplayID, let bounds = displayBounds(display) {
+            activeWidgets.removeAll { bounds.contains($0.anchorCG) }
+            removed = overlayEngine.removeAnnotations { _, center in bounds.contains(center) }
+        } else {
+            return -1
         }
-        if let display = p.targetDisplayID, let bounds = cachedDisplays.first(where: { $0.displayID == display })?.bounds.cgRect {
-            var removed = overlayEngine.removeAnnotations { _, c in bounds.contains(c) }
-            for w in activeWidgets where bounds.contains(w.anchorCG) {
-                dismissWidget(id: w.id)
-                removed += 1
-            }
-            return removed
-        }
-        return -1
+        return removed + before - drawQueue.count - activeWidgets.count
     }
+
+    func displayBounds(_ id: UInt32) -> CGRect? { cachedDisplays.first { $0.displayID == id }?.bounds.cgRect }
 
     /// Drawings currently on screen, grouped by display, for the desk map.
     func drawingsSummary() -> String? {
         let items = overlayEngine.annotationSummaries()
-        let widgetLines = activeWidgets.map { w in
-            "  \(w.id) widget \"\(w.title.prefix(40))\""
-        }
+        let widgetLines = activeWidgets.map { "  \($0.id) widget \"\($0.title.prefix(40))\"" }
         guard !items.isEmpty || !widgetLines.isEmpty else { return nil }
         let names = displayNames
         let lines = items.map { item -> String in
@@ -65,11 +57,8 @@ extension LiveCompanionController {
         return (["Drawings:"] + lines + widgetLines).joined(separator: "\n")
     }
 
-    public func recordUserCursor(
-        cgPoint: CGPoint,
-        displayID: UInt32 = CGMainDisplayID(),
-        atMonotonicNS timestampNS: UInt64 = LiveClock.monotonicNanoseconds()
-    ) {
+    public func recordUserCursor(cgPoint: CGPoint, displayID: UInt32 = CGMainDisplayID(),
+                                 atMonotonicNS timestampNS: UInt64 = LiveClock.monotonicNanoseconds()) {
         cursorLog.record(pointCG: cgPoint, displayID: displayID, atMonotonicNS: timestampNS)
         updatePointerDisplay(cgPoint: cgPoint, atMonotonicNS: timestampNS)
     }
@@ -78,31 +67,17 @@ extension LiveCompanionController {
     /// finished marks and unpinned widgets left behind on the old display (keeping active work intact).
     private func updatePointerDisplay(cgPoint: CGPoint, atMonotonicNS nowNS: UInt64) {
         let displays = overlayEngine.displayBoundsCG
-        guard displays.count > 1,
-              let currentRect = displays.first(where: { $0.contains(cgPoint) }) else { return }
-        guard let previousRect = activePointerDisplayRect else {
-            activePointerDisplayRect = currentRect
-            return
-        }
-        if previousRect == currentRect {
-            pendingDisplaySwitch = nil
-            return
-        }
-        if let pending = pendingDisplaySwitch, pending.rect == currentRect {
-            guard nowNS >= pending.enteredAtNS, nowNS - pending.enteredAtNS >= Self.displaySwitchDwellNS else { return }
-            activePointerDisplayRect = currentRect
-            pendingDisplaySwitch = nil
-            // Keep marks intact while a task, helper, or confirmation is actively running.
-            guard !isSessionRunning, activeHelpers.isEmpty, !hasWaitingConfirm else { return }
-            let faded = overlayEngine.fadeAnnotations(in: previousRect, keepingInFlight: true)
-            let beforeWidgets = activeWidgets.count
-            activeWidgets.removeAll { !$0.pinned && $0.phase == .ready && $0.ownerID == nil && previousRect.contains($0.anchorCG) }
-            if faded > 0 || activeWidgets.count != beforeWidgets {
-                redrawOverlay()
-            }
-        } else {
-            pendingDisplaySwitch = (rect: currentRect, enteredAtNS: nowNS)
-        }
+        guard displays.count > 1, let current = displays.first(where: { $0.contains(cgPoint) }) else { return }
+        let previous = activePointerDisplayRect ?? current
+        guard previous != current else { (activePointerDisplayRect, pendingDisplaySwitch) = (current, nil); return }
+        guard let pending = pendingDisplaySwitch, pending.rect == current else { return pendingDisplaySwitch = (current, nowNS) }
+        guard nowNS >= pending.enteredAtNS, nowNS - pending.enteredAtNS >= Self.displaySwitchDwellNS else { return }
+        (activePointerDisplayRect, pendingDisplaySwitch) = (current, nil)
+        // Keep marks intact while a task, helper, or confirmation is actively running.
+        guard !isSessionRunning, activeHelpers.isEmpty, !hasWaitingConfirm else { return }
+        overlayEngine.fadeAnnotations(in: previous, keepingInFlight: true)
+        activeWidgets.removeAll { !$0.pinned && $0.phase == .ready && $0.ownerID == nil && previous.contains($0.anchorCG) }
+        redrawOverlay()
     }
 
     public func clearOverlay() {
@@ -114,7 +89,7 @@ extension LiveCompanionController {
     /// Strokes already on screen as live previews finish in place; new ones wait for the pen.
     func draw(_ cmd: ActivePreviewCommand) {
         if previewedCommandIDs.remove(cmd.commandID) != nil {
-            renderPreviewOnOverlay(cmd, isFinalized: true, reduceMotion: effectiveReduceMotion)
+            renderPreviewOnOverlay(cmd, isFinalized: true)
         } else {
             drawQueue.append(cmd)
             drainDrawQueue()
@@ -129,7 +104,7 @@ extension LiveCompanionController {
     /// Hands the next queued stroke to the pen whenever it is free, so it never idles while more stream in.
     func drainDrawQueue() {
         while !drawQueue.isEmpty && !penIsBusy {
-            renderPreviewOnOverlay(drawQueue.removeFirst(), isFinalized: true, reduceMotion: effectiveReduceMotion)
+            renderPreviewOnOverlay(drawQueue.removeFirst(), isFinalized: true)
             redrawOverlay()
         }
     }
@@ -137,7 +112,7 @@ extension LiveCompanionController {
     /// The overlay id for a drawing: the one already named by the model's id (its alias), or a new one.
     private func engineID(for cmd: ActivePreviewCommand) -> String {
         guard let name = cmd.payload.drawingID else {
-            _ = alias(for: cmd.commandID)
+            alias(for: cmd.commandID)
             return cmd.commandID
         }
         if let existing = drawingAliases.first(where: { $0.value == name })?.key { return existing }
@@ -146,98 +121,69 @@ extension LiveCompanionController {
         return id
     }
 
-    func renderPreviewOnOverlay(_ cmd: ActivePreviewCommand, isFinalized: Bool, reduceMotion: Bool) {
-        let id = engineID(for: cmd)
-        let transform = cmd.sourceObservation.transform
-        let mappedCG = cmd.points.map { cmd.payload.normalizedCoordinates ? transform.normalizedToCGDesktop($0) : $0 }
-
-        switch cmd.kind {
-        case .showWidget, .frost, .circle, .polyline, .ink, .label, .platter, .click, .doubleClick, .rightClick, .drag, .scroll, .text, .hotkey, .confirm:
-            lastVoiceSubmit?.hasVisibleAction = true
-        default:
-            break
-        }
+    func renderPreviewOnOverlay(_ cmd: ActivePreviewCommand, isFinalized: Bool) {
+        let id = engineID(for: cmd), points = cmd.payload.pointsCG(on: cmd.sourceObservation)
+        if ![.move, .hover, .eraseInk].contains(cmd.kind) { lastVoiceSubmit?.hasVisibleAction = true }
         switch cmd.kind {
         case .showWidget:
-            if !isFinalized {
-                previewWidgetBuilding(from: cmd)
-            }
-        case .frost:
-            let rect: CGRect? = {
-                if let r = cmd.payload.targetRect {
-                    return cmd.payload.normalizedCoordinates ? transform.normalizedRectToCGDesktop(r).standardized : r.standardized
-                }
-                if mappedCG.count >= 2 {
-                    return CGRect(spanning: mappedCG[0], mappedCG[1])
-                }
-                if let c = mappedCG.first {
-                    return CGRect(x: c.x - 130, y: c.y - 32, width: 260, height: 64)
-                }
-                return nil
-            }()
-            if let rect {
-                overlayEngine.upsertFrost(id: id, targetRectCG: rect, colorHex: cmd.payload.requestedColorHex, cornerRadius: cmd.payload.cornerRadius)
-            }
+            if !isFinalized { previewWidgetBuilding(from: cmd) }
         case .eraseInk:
-            if !mappedCG.isEmpty {
-                overlayEngine.erase(alongCG: mappedCG, radius: cmd.payload.eraserRadius ?? 22.0)
-            }
+            overlayEngine.erase(alongCG: points, radius: cmd.payload.eraserRadius ?? 22)
+        case .move, .hover, .click, .doubleClick, .rightClick, .text, .scroll, .drag:
+            if let point = cmd.kind == .drag ? points.first : points.last { moveCursor(to: point, for: cmd.payload) }
+        default:
+            putMark(cmd, id: id, isFinalized: isFinalized)
+        }
+    }
+
+    func moveCursor(to point: CGPoint, for payload: CommandPayload) {
+        cursorActionRevision &+= 1
+        _ = overlayEngine.cursorEngine.moveTo(point, preset: preferences.cursorSpeed, explicitSpeedPtsPerSec: payload.explicitSpeedPtsPerSec,
+                                              reduceMotion: effectiveReduceMotion)
+    }
+
+    /// Puts a stroke, label, panel or spotlight on the overlay. Naming one that is there edits it: what the edit leaves out
+    /// stays. A helper's marks have its colour, and go when it goes.
+    func putMark(_ cmd: ActivePreviewCommand, id: String, isFinalized: Bool, owner: (id: String, color: AgentColor)? = nil) {
+        let p = cmd.payload, points = p.pointsCG(on: cmd.sourceObservation), isEdit = p.drawingID != nil
+        let accent = owner?.color ?? .cobalt, reduceMotion = effectiveReduceMotion
+        let corners = points.count >= 2 ? CGRect(spanning: points[0], points[1]) : nil
+        switch cmd.kind {
+        case .frost:
+            let strip = points.first.map { CGRect(x: $0.x - 130, y: $0.y - 32, width: 260, height: 64) }
+            guard let rect = p.targetRectCG(on: cmd.sourceObservation) ?? corners ?? strip else { return }
+            overlayEngine.upsertFrost(id: id, targetRectCG: rect, colorHex: p.requestedColorHex, cornerRadius: p.cornerRadius,
+                                      ownerID: owner?.id, accentColor: accent)
         case .circle, .polyline, .ink:
-            let existing = cmd.payload.drawingID == nil ? nil : renderSnapshot.strokes.first { $0.id == id && !$0.isCancelled }
-            let points = mappedCG.isEmpty ? existing?.rawControlPoints ?? [] : mappedCG
-            if !points.isEmpty {
-                var style = cmd.inkStyle
-                // An edit by id keeps the look it doesn't mention.
-                if let existing {
-                    if cmd.payload.requestedColorHex == nil { style.colorHex = existing.style.colorHex }
-                    if cmd.payload.requestedOpacity == nil { style.opacity = existing.style.opacity }
-                }
-                cursorActionRevision &+= 1
-                overlayEngine.upsertStroke(
-                    id: id,
-                    kind: cmd.inkKind ?? existing?.kind ?? (cmd.kind == .circle ? .circle : .polyline),
-                    pointsCG: points,
-                    style: style,
-                    isFinalized: isFinalized,
-                    fillHex: cmd.payload.fillHex ?? existing?.fillHex,
-                    highlighter: cmd.payload.highlighter,
-                    reduceMotion: reduceMotion
-                )
-            }
+            let existing = isEdit ? renderSnapshot.strokes.first { $0.id == id && !$0.isCancelled } : nil
+            let path = points.isEmpty ? existing?.rawControlPoints ?? [] : points
+            guard !path.isEmpty else { return }
+            var style = cmd.inkStyle
+            if p.requestedColorHex == nil { style.colorHex = existing?.style.colorHex ?? owner?.color.hex ?? style.colorHex }
+            if p.requestedOpacity == nil { style.opacity = existing?.style.opacity ?? style.opacity }
+            if owner == nil { cursorActionRevision &+= 1 }
+            overlayEngine.upsertStroke(
+                id: id, kind: p.inkKind ?? existing?.kind ?? (cmd.kind == .circle ? .circle : .polyline), pointsCG: path, style: style,
+                isFinalized: isFinalized, fillHex: p.fillHex ?? existing?.fillHex, highlighter: p.highlighter,
+                ownerID: owner?.id, accentColor: accent, reduceMotion: reduceMotion)
         case .label, .platter:
             // A panel is a glass rect spanning two corner points; a label sits on its first point
             // and, given a second, draws a line to it.
-            let panel = cmd.kind == .platter && mappedCG.count >= 2 ? CGRect(spanning: mappedCG[0], mappedCG[1]) : nil
-            // Editing by id keeps what the edit leaves out, and moves it only when points are given.
-            let existing = cmd.payload.drawingID != nil ? overlayEngine.label(id: id) : nil
-            let text = cmd.labelText ?? existing?.fullText ?? ""
-            guard let anchor = panel.map({ CGPoint(x: $0.midX, y: $0.midY) }) ?? existing?.anchorCG ?? mappedCG.first,
-                  !text.isEmpty || panel != nil else { break }
-            let p = cmd.payload
+            let panel = cmd.kind == .platter ? corners : nil
+            let existing = isEdit ? overlayEngine.label(id: id) : nil
+            let text = p.labelText ?? existing?.fullText ?? ""
+            guard let anchor = panel.map({ CGPoint(x: $0.midX, y: $0.midY) }) ?? existing?.anchorCG ?? points.first,
+                  !text.isEmpty || panel != nil else { return }
             overlayEngine.upsertLabel(
-                id: id,
-                anchorCG: anchor,
-                text: text,
-                colorHex: p.requestedColorHex ?? existing?.colorHex,
-                fillHex: p.fillHex ?? existing?.fillHex,
-                fontSize: p.labelFontSize ?? existing?.fontSize ?? (panel != nil ? 15 : 17),
+                id: id, anchorCG: anchor, text: text,
+                colorHex: p.requestedColorHex ?? existing?.colorHex ?? owner?.color.hex, fillHex: p.fillHex ?? existing?.fillHex,
+                fontSize: p.labelFontSize ?? existing?.fontSize ?? (panel != nil || owner != nil ? 15 : 17),
                 weight: p.labelWeight ?? existing?.weight ?? (panel != nil ? .semibold : .regular),
-                baseOpacity: p.requestedOpacity ?? existing?.baseOpacity ?? 1,
-                platterRect: panel ?? existing?.platterRect,
-                fontName: p.labelFontName ?? existing?.fontName,
-                cornerRadius: p.cornerRadius ?? existing?.cornerRadius,
-                style: p.labelStyle,
-                moveTo: existing != nil && panel == nil ? mappedCG.first : nil,
-                tetherAnchorCG: panel == nil && mappedCG.count >= 2 ? mappedCG[1] : nil,
-                reduceMotion: reduceMotion
-            )
-        case .move, .hover, .click, .doubleClick, .rightClick, .text, .scroll, .drag:
-            let pt = cmd.kind == .drag ? mappedCG.first : mappedCG.last
-            if let pt {
-                cursorActionRevision &+= 1
-                _ = overlayEngine.cursorEngine.moveTo(pt, preset: preferences.cursorSpeed,
-                                                      explicitSpeedPtsPerSec: cmd.payload.explicitSpeedPtsPerSec, reduceMotion: reduceMotion)
-            }
+                baseOpacity: p.requestedOpacity ?? existing?.baseOpacity ?? 1, platterRect: panel ?? existing?.platterRect,
+                fontName: p.labelFontName ?? existing?.fontName, cornerRadius: p.cornerRadius ?? existing?.cornerRadius,
+                style: p.labelStyle, moveTo: existing != nil && panel == nil ? points.first : nil,
+                tetherAnchorCG: panel == nil && points.count >= 2 ? points[1] : nil,
+                ownerID: owner?.id, accentColor: accent, reduceMotion: reduceMotion)
         default:
             break
         }
@@ -246,31 +192,24 @@ extension LiveCompanionController {
     /// Actions without a click get a calm cue at the cursor, which stays put: scrolling drifts a
     /// chevron in the scroll direction, typing pulses a caret, a key press ticks, and a drag carries
     /// the pointer from its start to its end.
-    func showCursorGesture(for proposal: ValidatedActionProposal, reduceMotion: Bool) {
+    func showCursorGesture(for proposal: ValidatedActionProposal) {
         let cursor = overlayEngine.cursorEngine
         switch proposal.kind {
         case .scroll:
-            cursorActionRevision &+= 1
             let v = Self.scrollVector(proposal.payload.scrollDirection)
             cursor.emitGesture(.scroll(dx: v.dx, dy: v.dy), durationSec: 0.48)
         case .text:
-            cursorActionRevision &+= 1
-            let n = Double(proposal.payload.text?.count ?? 10)
-            cursor.emitGesture(.typing, durationSec: min(2.4, max(0.45, n / 40)))
+            cursor.emitGesture(.typing, durationSec: min(2.4, max(0.45, Double(proposal.payload.text?.count ?? 10) / 40)))
         case .hotkey:
-            cursorActionRevision &+= 1
             cursor.emitGesture(.key, durationSec: 0.35)
         case .drag:
-            cursorActionRevision &+= 1
-            let pts = proposal.payload.points
-            if let last = pts.last, pts.count > 1 {
-                let end = proposal.payload.normalizedCoordinates ? proposal.sourceObservation.transform.normalizedToCGDesktop(last) : last
-                cursor.carry(to: end, reduceMotion: reduceMotion)
-            }
+            let points = proposal.payload.pointsCG(on: proposal.sourceObservation)
+            if points.count > 1 { cursor.carry(to: points[points.count - 1], reduceMotion: effectiveReduceMotion) }
         default:
-            break
+            onOverlayActivity?()
+            return
         }
-        onOverlayActivity?()
+        cursorActionRevision &+= 1
     }
 
     /// "up", "down", "left", "right" as a unit vector on screen (y down).

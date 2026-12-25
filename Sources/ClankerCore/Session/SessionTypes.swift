@@ -52,25 +52,75 @@ public enum CommandIngestionOutcome: Equatable, Sendable {
     case rejected(commandID: String, reason: SessionRejectionReason)
 }
 
+/// A command as far as it has streamed in, grounded on the screenshot it was planned on.
 public struct ActivePreviewCommand: Equatable, Sendable {
     public let commandID: String
     public let kind: CommandKind
     public let sourceObservation: Observation
-    public var points: [CGPoint]
-    public var inkKind: InkPrimitiveKind?
-    public var inkStyle: InkStyle
-    public var labelText: String?
     public var payload: CommandPayload
+    public var inkStyle: InkStyle { payload.inkStyle ?? InkStyle() }
 }
 
-extension ActivePreviewCommand {
-    /// A streamed update as a command grounded on `source`; its points come from `payload`.
-    init(_ update: CommandUpdate, commandID: String? = nil, kind: CommandKind? = nil, source: Observation,
-         payload: CommandPayload? = nil, inkKind: InkPrimitiveKind?, inkStyle: InkStyle, labelText: String?) {
-        let payload = payload ?? update.payload
-        self.init(
-            commandID: commandID ?? update.commandID, kind: kind ?? update.kind, sourceObservation: source,
-            points: payload.points, inkKind: inkKind, inkStyle: inkStyle, labelText: labelText, payload: payload)
+extension CommandKind {
+    var isClick: Bool { [.click, .doubleClick, .rightClick].contains(self) }
+}
+
+extension LiveSessionCoordinator {
+    /// What a message to the model is stamped with: the instruction, screen layout and connection it belongs to.
+    func context(on observation: Observation) -> TurnContext {
+        TurnContext(rev: steeringRevision, dispGen: displayGeneration, ns: connectionNamespace, obs: observation)
+    }
+}
+
+extension LiveModelAdapter {
+    func submit(_ words: String, frame: CapturedFrame? = nil, crop: DeicticCropAttachment? = nil, in context: TurnContext) async {
+        guard let observation = context.obs else { return }
+        await submitInstruction(words, observation: observation, frame: frame, deicticCrop: crop, steeringRevision: context.rev,
+                                displayGeneration: context.dispGen, connectionNamespace: context.ns)
+    }
+
+    func answer(_ callID: String, _ json: String, frame: CapturedFrame? = nil, in context: TurnContext) async {
+        guard let observation = context.obs else { return }
+        await submitToolOutput(callID: callID, outputJSON: json, postActionFrame: frame, observation: observation, steeringRevision: context.rev,
+                               displayGeneration: context.dispGen, connectionNamespace: context.ns)
+    }
+}
+
+extension CommandPayload {
+    /// The points on the desktop, mapped through the screenshot they were planned on.
+    func pointsCG(on source: Observation) -> [CGPoint] {
+        normalizedCoordinates ? points.map(source.transform.normalizedToCGDesktop) : points
+    }
+
+    func targetRectCG(on source: Observation) -> CGRect? {
+        targetRect.map { (normalizedCoordinates ? source.transform.normalizedRectToCGDesktop($0) : $0).standardized }
+    }
+
+    /// This payload with its points already mapped to the desktop.
+    func mapped(to pointsCG: [CGPoint]) -> CommandPayload {
+        var p = self
+        p.points = pointsCG
+        p.normalizedCoordinates = false
+        return p
+    }
+
+    /// A finished payload is complete; what streamed in before it adds its points and whatever it leaves out.
+    func completing(_ streamed: CommandPayload?, keepingItsPoints: Bool) -> CommandPayload {
+        guard let streamed else { return self }
+        func said(_ last: String?, _ before: String?) -> String? { last?.isEmpty == false ? last : before }
+        var p = self
+        if keepingItsPoints { p.points = streamed.points + points }
+        p.inkKind = inkKind ?? streamed.inkKind
+        p.inkStyle = inkStyle ?? streamed.inkStyle
+        p.text = said(text, streamed.text)
+        p.labelText = said(labelText, streamed.labelText)
+        p.elementToken = elementToken ?? streamed.elementToken
+        p.targetLabel = targetLabel ?? streamed.targetLabel
+        p.toolCallID = toolCallID ?? streamed.toolCallID
+        p.highlighter = highlighter || streamed.highlighter
+        p.requiresReview = requiresReview || streamed.requiresReview
+        p.beginsTyping = beginsTyping || streamed.beginsTyping
+        return p
     }
 }
 
@@ -81,7 +131,7 @@ public struct ValidatedActionProposal: Equatable, Sendable {
     public let sourceObservation: Observation
     public let payload: CommandPayload
     public let targetPointCG: CGPoint?
-    public let approvedByReview: ReviewDecision?
+    public internal(set) var approvedByReview: ReviewDecision?
     /// Never take the foreground for this action: its window is on another Space, and activating it
     /// would switch the user's desktop.
     public let stayInBackground: Bool
@@ -112,9 +162,8 @@ public struct ValidatedActionProposal: Equatable, Sendable {
     /// This action grounded on another observation (a window's own snapshot) with a mapped payload.
     func regrounded(on observation: Observation, payload: CommandPayload, targetPointCG: CGPoint?,
                     stayInBackground: Bool = false) -> ValidatedActionProposal {
-        ValidatedActionProposal(
-            commandID: commandID, toolCallID: toolCallID, kind: kind, sourceObservation: observation,
-            payload: payload, targetPointCG: targetPointCG, approvedByReview: approvedByReview, stayInBackground: stayInBackground)
+        ValidatedActionProposal(commandID: commandID, toolCallID: toolCallID, kind: kind, sourceObservation: observation, payload: payload,
+                                targetPointCG: targetPointCG, approvedByReview: approvedByReview, stayInBackground: stayInBackground)
     }
 }
 
@@ -157,29 +206,16 @@ public enum ConfirmToolOutcome: String, Codable, Equatable, Sendable {
 
 /// Prevents macOS automatic double-space-to-period substitution when typing across word boundaries.
 public struct PeriodSubstitutionGuard: Sendable {
-    private var trailingSpaces: Int = 0
+    private var afterSpace = false
 
     public init() {}
 
     public mutating func sanitizeChunk(_ chunk: String) -> String {
-        var result = ""
-        result.reserveCapacity(chunk.count)
-        for ch in chunk {
-            if ch == " " {
-                trailingSpaces += 1
-                // Collapse accidental consecutive spaces when typing synthetic streams
-                if trailingSpaces <= 1 {
-                    result.append(ch)
-                }
-            } else {
-                trailingSpaces = 0
-                result.append(ch)
-            }
+        chunk.filter { ch in
+            defer { afterSpace = ch == " " }
+            return !(afterSpace && ch == " ")
         }
-        return result
     }
 
-    public mutating func reset() {
-        trailingSpaces = 0
-    }
+    public mutating func reset() { afterSpace = false }
 }

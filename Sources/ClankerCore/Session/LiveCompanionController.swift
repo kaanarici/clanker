@@ -62,11 +62,9 @@ public final class LiveCompanionController: ObservableObject {
         computahClient?.foregroundPerAction = preferences.preferForegroundControl
         if credentialsChanged || oldValue.model != next.model || oldValue.voiceMode != next.voiceMode
             || oldValue.enableHelpers != next.enableHelpers {
-            setModelAdapter(Self.makeAdapter(preferences.model, voiceMode: preferences.voiceMode, allowHelpers: preferences.enableHelpers, key: runtimeAPIKey, budget: budget))
+            setModelAdapter(Self.makeAdapter(preferences, key: runtimeAPIKey, budget: budget))
         }
-        audioPipeline.meter.endSilenceMS = preferences.endOfSpeechSilenceMS
-        audioPipeline.meter.holdSilenceMS = preferences.endOfSpeechHoldMS
-        budget?.capUSD = preferences.spendCapUSD
+        applySilencesAndCap()
         if oldValue.spendCapUSD != preferences.spendCapUSD {
             spendLimitRaised()
             checkSpendLimit()
@@ -74,14 +72,18 @@ public final class LiveCompanionController: ObservableObject {
         if next.transcriptionBackend != oldValue.transcriptionBackend ||
             (next.transcriptionBackend == .appleOnDevice && next.speechLocaleIdentifier != oldValue.speechLocaleIdentifier) ||
             (credentialsChanged && next.transcriptionBackend == .gptLiveTranscribe) {
-            let key = effectiveOpenAIAPIKey
-            setTranscriber(Self.makeTranscriber(for: next.transcriptionBackend, locale: next.speechLocaleIdentifier,
-                allowNetwork: next.model.allowNetworkTransmission && key?.isEmpty == false, key: key, budget: budget))
+            setTranscriber(Self.makeTranscriber(next, key: effectiveOpenAIAPIKey, budget: budget))
         }
         if oldValue.wakeWordEnabled != preferences.wakeWordEnabled || oldValue.wakeWords != preferences.wakeWords
             || oldValue.wakeWordSensitivity != preferences.wakeWordSensitivity {
             syncWakeWord()
         }
+    }
+
+    private func applySilencesAndCap() {
+        audioPipeline.meter.endSilenceMS = preferences.endOfSpeechSilenceMS
+        audioPipeline.meter.holdSilenceMS = preferences.endOfSpeechHoldMS
+        budget?.capUSD = preferences.spendCapUSD
     }
 
     @Published public var promptText: String = "" {
@@ -119,7 +121,7 @@ public final class LiveCompanionController: ObservableObject {
     public let pillSummarizer = PillSummarizer()
     /// Replacing or clearing the task cancels the old one.
     var pillSummaryTask: Task<Void, Never>? { didSet { oldValue?.cancel() } }
-    internal var pendingHelperReports: [String] = []
+    var pendingHelperReports: [String] = []
     @Published public var isCompactVoiceMode: Bool = false
     @Published public var isSessionRunning: Bool = false {
         didSet {
@@ -194,21 +196,20 @@ public final class LiveCompanionController: ObservableObject {
 
     var voiceStoppedForConnection = false
     let audioLine = AudioLine()
-    var reconnectTask: Task<Void, Never>?
+    var reconnectTask: Task<Void, Never>? { didSet { oldValue?.cancel() } }
     var reconnectFailures = 0
     var slowStreak = 0
     /// Running while a reply, or the words just said, are awaited.
     var slowWatch: Task<Void, Never>? { didSet { oldValue?.cancel() } }
     var dialogBlock: DialogBlock?
-    var dialogTimeout: Task<Void, Never>?
-    var dialogCheck: Task<Void, Never>?
-    var takeoverResumeTask: Task<Void, Never>?
+    var dialogTimeout: Task<Void, Never>? { didSet { oldValue?.cancel() } }
+    var dialogCheck: Task<Void, Never>? { didSet { oldValue?.cancel() } }
+    var takeoverResumeTask: Task<Void, Never>? { didSet { oldValue?.cancel() } }
     var driverRestarts = 0
     var pathMonitor: NWPathMonitor?
 
     /// Seconds in a reconnect countdown, its tick length, and the attempts before giving up.
     public var reconnectCountdownSeconds = 3
-
     public var countdownTickNS: UInt64 = 1_000_000_000
     public var maxReconnectAttempts = 4
     public var reconnectTimeoutMS = 5_000
@@ -243,7 +244,7 @@ public final class LiveCompanionController: ObservableObject {
     /// Pause after a voice session ends before the wake word listens again (tests use 0).
     public var wakeRearmDelay: TimeInterval = 0.6
 
-    private var wakeRearmTask: Task<Void, Never>?
+    private var wakeRearmTask: Task<Void, Never>? { didSet { oldValue?.cancel() } }
     private var wakeStateSink: AnyCancellable?
     @Published public var voiceLevel: Float = 0
     @Published public var voiceBands: [Float] = Array(repeating: 0, count: 8)
@@ -303,8 +304,8 @@ public final class LiveCompanionController: ObservableObject {
     /// Injectable WebSocket transport factory for helper agents (used by tests).
     public var helperTransportFactory: (() -> LiveWebSocketTransport)?
 
-    internal var helperRunners: [String: HelperSessionRunner] = [:]
-    internal var nextHelperSeq: Int = 1
+    var helperRunners: [String: HelperSessionRunner] = [:]
+    var nextHelperSeq = 1
 
     /// Window after a voice submission during which resumed speech (before any visible action)
     /// cancels the early turn and merges the continued words into one request.
@@ -320,21 +321,20 @@ public final class LiveCompanionController: ObservableObject {
     var pendingDisplaySwitch: (rect: CGRect, enteredAtNS: UInt64)?
 
     // Practice window (offline rehearsal)
-    public var targetWindowID: UInt64 = 9001
-
     public var targetWindowTitle: String = "Practice Studio"
     public var targetWindowBoundsCG: CGRect = CGRect(x: 160, y: 120, width: 960, height: 600)
     public var primaryDisplayHeight: CGFloat = 1080
-    var leaseID: String = "lease-practice-1"
-    internal var runtimeAPIKey: String?
+    let practiceLeaseID = "lease-practice-1"
+    var runtimeAPIKey: String?
 
     /// Optional OpenAI key kept separately so OpenAI voice transcription & pill polish stay available
     /// (and never receive another provider's API key) when Anthropic, Gemini, OpenRouter, or a local model is active.
-    internal var openAIAPIKey: String?
+    var openAIAPIKey: String?
 
-    public var effectiveOpenAIAPIKey: String? {
-        guard !preferences.model.isLocalEndpoint else { return nil }
-        return preferences.model.provider == .openAIResponses ? runtimeAPIKey : openAIAPIKey
+    public var effectiveOpenAIAPIKey: String? { Self.openAIKey(for: preferences.model, runtime: runtimeAPIKey, openAI: openAIAPIKey) }
+
+    private static func openAIKey(for model: ModelConfiguration, runtime: String?, openAI: String?) -> String? {
+        model.isLocalEndpoint ? nil : model.provider == .openAIResponses ? runtime : openAI
     }
 
     /// Injectable HTTP stream transport factory for helper agents on HTTP providers (used by tests).
@@ -379,11 +379,9 @@ public final class LiveCompanionController: ObservableObject {
 
     public var hasWaitingConfirm: Bool { activeConfirm != nil }
 
-    /// Set by Stop or takeover: nothing executes or goes to Terra until the next prompt.
-    var stoppedByUser = false
-
-    /// The last task ended with Stop, Esc or the user taking over (not by finishing).
-    public var wasStoppedByUser: Bool { stoppedByUser }
+    /// The last task ended with Stop, Esc or the user taking over (not by finishing): nothing executes or goes to Terra
+    /// until the next prompt.
+    public var stoppedByUser: Bool { haltState != .active }
 
     var nextScreenFrameID: UInt64 = 10_000
     var cachedDisplays: [ComputahDisplayInfo] = []
@@ -417,14 +415,7 @@ public final class LiveCompanionController: ObservableObject {
 
     var screenReconfigObserver: NSObjectProtocol?
 
-    /// Speech onset or the first typed character sends the screen ahead; speech end re-checks it.
-    var preloadTask: Task<Void, Never>?
-
-    var preloadRefreshTask: Task<Void, Never>?
-    var preloadedScreen: (observation: Observation, frame: CapturedFrame)?
-
-    /// The preloaded screen was already compared with the screen at speech end.
-    var preloadChecked = false
+    var preload = Preload()
 
     /// Timing of the current turn, logged once its first action is done.
     public internal(set) var timeline = TurnTimeline()
@@ -460,9 +451,9 @@ public final class LiveCompanionController: ObservableObject {
         self.cursorLog = CursorTrajectoryLog()
         self.deicticResolver = DeicticPointerResolver()
         self.activeDriver = fixtureDriver
-        self.modelAdapter = modelAdapter ?? Self.makeAdapter(preferences.model, voiceMode: preferences.voiceMode, allowHelpers: preferences.enableHelpers, key: runtimeAPIKey, budget: budget, deltaIntervalMS: deltaIntervalMS)
-        let voiceKey = preferences.model.isLocalEndpoint ? nil : (preferences.model.provider == .openAIResponses ? runtimeAPIKey : self.openAIAPIKey)
-        self.transcriber = transcriber ?? Self.makeTranscriber(for: preferences.transcriptionBackend, locale: preferences.speechLocaleIdentifier, allowNetwork: preferences.model.allowNetworkTransmission && (voiceKey?.isEmpty == false), key: voiceKey, budget: budget)
+        self.modelAdapter = modelAdapter ?? Self.makeAdapter(preferences, key: runtimeAPIKey, budget: budget, deltaIntervalMS: deltaIntervalMS)
+        self.transcriber = transcriber ?? Self.makeTranscriber(
+            preferences, key: Self.openAIKey(for: preferences.model, runtime: runtimeAPIKey, openAI: self.openAIAPIKey), budget: budget)
         self.renderSnapshot = overlayEngine.tick()
         self.frame = OverlayFrame(renderSnapshot)
         spentUSD = budget?.spentUSD ?? 0
@@ -472,9 +463,7 @@ public final class LiveCompanionController: ObservableObject {
                 self?.checkSpendLimit()
             }
         }
-        audioPipeline.meter.endSilenceMS = preferences.endOfSpeechSilenceMS
-        audioPipeline.meter.holdSilenceMS = preferences.endOfSpeechHoldMS
-        budget?.capUSD = preferences.spendCapUSD
+        applySilencesAndCap()
         wireCallbacks()
         publishFreshFixtureObservation(signature: "practice-initial")
         wakeStateSink = wakeWordEngine.$state.sink { [weak self] in self?.wakeWordState = $0 }
@@ -496,7 +485,6 @@ public final class LiveCompanionController: ObservableObject {
     }
 
     func voiceSessionChanged() {
-        wakeRearmTask?.cancel()
         wakeRearmTask = nil
         if isVoiceSessionActive || replyID != nil { wakeWordEngine.setVoiceSessionActive(true); return }
         guard wakeRearmDelay > 0 else { wakeWordEngine.setVoiceSessionActive(false); return }
@@ -522,12 +510,13 @@ public final class LiveCompanionController: ObservableObject {
         return CGMainDisplayID()
     }
 
+    /// Work that Stop, a new task or a lost connection ends.
     @discardableResult
-    func trackTask(_ body: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+    func trackTask(_ body: @escaping @MainActor (LiveCompanionController) async -> Void) -> Task<Void, Never> {
         let id = UUID()
         let task = Task { @MainActor [weak self] in
             defer { self?.inFlightTasks.removeValue(forKey: id) }
-            await body()
+            if let self { await body(self) }
         }
         inFlightTasks[id] = task
         return task
@@ -555,7 +544,7 @@ public final class LiveCompanionController: ObservableObject {
         inFlightTasks.removeAll()
     }
 
-    internal var isLive: Bool { isLiveCapture && computahClient != nil }
+    var isLive: Bool { isLiveCapture && computahClient != nil }
 
     /// The agent's work window while it sits on another Space. Terra then sees that window's own
     /// screenshot instead of the display, and its clicks become element actions in it.
@@ -635,6 +624,15 @@ public final class LiveCompanionController: ObservableObject {
     var keysFollowFocus = false
     var focusBeforeChord: UInt32?
 
+    /// Nothing the last task worked in counts any more.
+    func forgetWork() {
+        keyboardTarget = nil
+        openedApp = nil
+        offSpaceWorkWindow = nil
+        keysFollowFocus = false
+        focusBeforeChord = nil
+    }
+
     /// Short stable ids ("d1", "d2", ...) for drawings, so the agent can name exactly what to remove.
     var drawingAliases: [String: String] = [:]
 
@@ -665,21 +663,17 @@ public final class LiveCompanionController: ObservableObject {
     }
 
     public func checkComputahHealth(repoRoot: URL? = nil) async {
-        if let client = computahClient {
-            driverHealth = await client.health()
-            return
-        }
-        if let bin = ComputahProcessClient.locateBinary(repoRoot: repoRoot) {
-            let client = ComputahProcessClient(binaryURL: bin)
+        if computahClient == nil, let binary = ComputahProcessClient.locateBinary(repoRoot: repoRoot) {
+            let client = ComputahProcessClient(binaryURL: binary)
             let health = await client.health()
             client.terminate()
-            if health.ok {
-                driverHealth = health
-                return
-            }
+            if health.ok { return driverHealth = health }
         }
-        driverHealth = await activeDriver.health()
+        driverHealth = await (computahClient ?? activeDriver).health()
     }
+
+    /// The last screen seen, or the practice window when there is none yet.
+    var anyObservation: Observation { coordinator.latestObservation ?? publishFreshFixtureObservation() }
 
     @discardableResult
     public func publishFreshFixtureObservation(signature: String? = nil, jpegData: Data? = nil) -> Observation {
@@ -691,15 +685,11 @@ public final class LiveCompanionController: ObservableObject {
             frameID: frame.frameID,
             epoch: coordinator.stateEpoch,
             displayGeneration: coordinator.displayGeneration,
-            windowID: targetWindowID,
+            windowID: 9001,
             windowTitle: targetWindowTitle,
             windowBoundsCG: targetWindowBoundsCG,
-            transform: CoordinateTransform(
-                displayGeneration: coordinator.displayGeneration, displayID: CGMainDisplayID(),
-                primaryDisplayHeight: primaryDisplayHeight, targetBoundsCG: targetWindowBoundsCG,
-                imagePixelSize: CGSize(width: frame.width, height: frame.height), backingScaleFactor: scale
-            ),
-            leaseID: leaseID,
+            transform: transform(of: targetWindowBoundsCG, imageSize: CGSize(width: frame.width, height: frame.height), on: CGMainDisplayID(), scale: scale),
+            leaseID: practiceLeaseID,
             leaseGeneration: 1,
             snapshotID: "snap-\(frame.frameID)",
             contentID: UInt64(bitPattern: Int64("\(sig)#\(practiceMutationRevision)".hashValue))
@@ -746,23 +736,15 @@ public final class LiveCompanionController: ObservableObject {
         preferences.reduceMotionOverride
     }
 
-    public func runMidStrokeSteeringDemo() {
+    /// Practice: shows what a request does, and with `correction` what steering it halfway does.
+    public func runDemo(_ request: String, correction: String? = nil) {
         clearOverlay()
-        submitOrSteerPrompt("Circle the export button")
+        submitOrSteerPrompt(request)
+        guard let correction else { return }
         Task { [weak self] in
-            // Steer while the Export circle is about half drawn.
+            // Steer while the first drawing is about half done.
             try? await Task.sleep(nanoseconds: 110_000_000)
-            await MainActor.run { self?.submitOrSteerPrompt("Actually, the other one") }
+            self?.submitOrSteerPrompt(correction)
         }
-    }
-
-    public func runActionReviewDemo() {
-        clearOverlay()
-        submitOrSteerPrompt("Send report externally")
-    }
-
-    public func runInterruptibleTypingDemo() {
-        clearOverlay()
-        submitOrSteerPrompt("Type Q4 launch approved — shipping live overlay tonight.")
     }
 }

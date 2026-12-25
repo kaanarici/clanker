@@ -14,24 +14,19 @@ extension LiveCompanionController {
             return
         }
 
-        client.onAsyncEvent = { [weak self] event in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                switch event {
-                case .leaseStopped(let leaseID, let reason):
-                    self.leases = self.leases.filter { $0.value.leaseID != leaseID }
-                    if reason.lowercased().contains("escape") { self.pauseForPhysicalTakeover(reason: .escapeKey) }
-                case .foregroundEnded(_, _, let reason):
-                    if reason.lowercased().contains("escape") { self.pauseForPhysicalTakeover(reason: .escapeKey) }
-                case .shutdownAck:
-                    self.leases.removeAll()
-                }
+        client.onAsyncEvent = onMain { this, event in
+            let ended: String
+            switch event {
+            case .leaseStopped(let leaseID, let reason):
+                this.leases = this.leases.filter { $0.value.leaseID != leaseID }
+                ended = reason
+            case .foregroundEnded(_, _, let reason): ended = reason
+            case .shutdownAck: return this.leases.removeAll()
             }
+            if ended.lowercased().contains("escape") { this.pauseForPhysicalTakeover(reason: .escapeKey) }
         }
         client.foregroundPerAction = preferences.preferForegroundControl
-        client.onUnexpectedExit = { [weak self] _ in
-            Task { @MainActor [weak self] in self?.handleDriverExit() }
-        }
+        client.onUnexpectedExit = onMain { this, _ in this.handleDriverExit() }
 
         computahClient = client
         activeDriver = client
@@ -99,56 +94,60 @@ extension LiveCompanionController {
         }
         guard isLive, !stoppedByUser else { return refreshUIState() }
         let shownBefore = shownDisplayID
-        trackTask { [weak self] in
-            guard let self else { return }
-            await self.refreshDisplays()
-            if !Task.isCancelled, self.waitingForDialog, let block = self.dialogBlock,
-               let current = self.systemFrontWindow?(block.window.pid),
+        trackTask { this in
+            await this.refreshDisplays()
+            if !Task.isCancelled, this.waitingForDialog, let block = this.dialogBlock,
+               let current = this.systemFrontWindow?(block.window.pid),
                current.pid == block.window.pid, current.windowID == block.window.windowID {
-                self.dialogBlock?.window = current
+                this.dialogBlock?.window = current
             }
-            if let shownBefore, !self.cachedDisplays.contains(where: { $0.displayID == shownBefore }) {
-                self.shownDisplayID = nil
-                self.showBriefly(LiveIssue(.displayChanged))
+            if let shownBefore, this.displayBounds(shownBefore) == nil {
+                this.shownDisplayID = nil
+                this.showBriefly(LiveIssue(.displayChanged))
             }
-            if self.isSessionRunning && !self.waitingForDialog && !self.stoppedByUser && self.localQuitTask == nil, let screen = try? await self.observeScreen() {
-                await (self.modelAdapter as? LiveModelLifecycle)?.answerPendingCalls(
+            if this.isSessionRunning && !this.waitingForDialog && !this.stoppedByUser && this.localQuitTask == nil, let screen = try? await this.observeScreen() {
+                await (this.modelAdapter as? LiveModelLifecycle)?.answerPendingCalls(
                     Self.json(ok: false, error: "display_changed: the displays changed; check the desk map and screenshot again"),
-                    observation: screen.observation, steeringRevision: self.coordinator.steeringRevision,
-                    displayGeneration: self.coordinator.displayGeneration, connectionNamespace: self.coordinator.connectionNamespace)
+                    observation: screen.observation, steeringRevision: this.coordinator.steeringRevision,
+                    displayGeneration: this.coordinator.displayGeneration, connectionNamespace: this.coordinator.connectionNamespace)
             }
-            self.refreshUIState()
+            this.refreshUIState()
         }
     }
 
-    static func makeAdapter(_ config: ModelConfiguration, voiceMode: VoiceMode = .transcribe, allowHelpers: Bool = false, key: String?, budget: LiveBudget?, deltaIntervalMS: UInt64 = 24) -> LiveModelAdapter {
-        guard config.provider != .offlineRehearsal else {
-            return RehearsalScriptAdapter(configuration: config, deltaIntervalMS: deltaIntervalMS)
-        }
-        var config = config
+    static func makeAdapter(_ preferences: CompanionPreferences, key: String?, budget: LiveBudget?, deltaIntervalMS: UInt64 = 24) -> LiveModelAdapter {
+        var config = preferences.model
+        if config.provider == .offlineRehearsal { return RehearsalScriptAdapter(configuration: config, deltaIntervalMS: deltaIntervalMS) }
         if config.provider == .openAIResponses {
-            if voiceMode == .native {
-                let network = config.allowNetworkTransmission
+            if preferences.voiceMode == .native {
                 config = .realtimeNative
-                config.allowNetworkTransmission = network
+                config.allowNetworkTransmission = preferences.model.allowNetworkTransmission
             }
             log("model: \(config.modelID)")
-            let adapter = OpenAIResponsesWebSocketAdapter(configuration: config, runtimeAPIKey: key, allowHelpers: allowHelpers)
-            adapter.budget = budget
-            return adapter
+        } else {
+            log("model: \(config.provider.rawValue)/\(config.modelID)")
         }
-        log("model: \(config.provider.rawValue)/\(config.modelID)")
-        let adapter = HTTPStreamingModelAdapter(configuration: config, runtimeAPIKey: key, allowHelpers: allowHelpers)
+        return liveAdapter(config, key: key, budget: budget, allowHelpers: preferences.enableHelpers)
+    }
+
+    /// The connection to a model, for the main agent or, with `helperInstructions`, for a helper.
+    static func liveAdapter(_ config: ModelConfiguration, key: String?, budget: LiveBudget?, allowHelpers: Bool = false, helperInstructions: String? = nil,
+                            webSocket: LiveWebSocketTransport? = nil, http: LiveHTTPStreamTransport? = nil) -> LiveModelLifecycle {
+        let adapter: LiveModelLifecycle = config.provider == .openAIResponses || config.provider == .offlineRehearsal
+            ? OpenAIResponsesWebSocketAdapter(configuration: config, runtimeAPIKey: key, transport: webSocket, instructions: helperInstructions,
+                                              allowHelpers: allowHelpers, scripted: helperInstructions == nil)
+            : HTTPStreamingModelAdapter(configuration: config, runtimeAPIKey: key, transport: http, instructions: helperInstructions, allowHelpers: allowHelpers)
         adapter.budget = budget
         return adapter
     }
 
-    static func makeTranscriber(for backend: TranscriptionBackendKind, locale: String, allowNetwork: Bool, key: String?, budget: LiveBudget? = nil) -> StreamingTranscriber {
-        log("voice: \(backend.rawValue)")
-        switch backend {
+    static func makeTranscriber(_ preferences: CompanionPreferences, key: String?, budget: LiveBudget? = nil) -> StreamingTranscriber {
+        let locale = preferences.speechLocaleIdentifier
+        log("voice: \(preferences.transcriptionBackend.rawValue)")
+        switch preferences.transcriptionBackend {
         case .appleOnDevice: return AppleOnDeviceTranscriber(localeIdentifier: locale)
         case .gptLiveTranscribe:
-            let client = GPTLiveTranscribeClient(allowNetworkTransmission: allowNetwork, runtimeAPIKey: key)
+            let client = GPTLiveTranscribeClient(allowNetworkTransmission: preferences.model.allowNetworkTransmission && key?.isEmpty == false, runtimeAPIKey: key)
             client.budget = budget
             client.context = { SpeechContext.current(locale: locale) }
             return client
@@ -172,12 +171,7 @@ extension LiveCompanionController {
 
     /// Replaces the API key in place for the current provider (or switches from offline rehearsal to OpenAI).
     public func setAPIKey(_ key: String) {
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        var modelCfg = preferences.model
-        if modelCfg.provider == .offlineRehearsal {
-            modelCfg = .preferredTerraFast
-        }
-        setProviderConfiguration(modelCfg, apiKey: trimmed.isEmpty ? nil : trimmed)
+        setProviderConfiguration(preferences.model.provider == .offlineRehearsal ? .preferredTerraFast : preferences.model, apiKey: key)
     }
 
     /// Switches provider, model ID, endpoint URL, and key cleanly in place, keeping voice and visuals working.
@@ -186,50 +180,39 @@ extension LiveCompanionController {
         if isSessionRunning || coordinator.pendingReview != nil || reconnectTask != nil || resumeTaskText != nil {
             halt(.stopped, reason: .stopButton)
         }
-        let trimmed = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        runtimeAPIKey = trimmed.isEmpty ? nil : trimmed
-        if config.provider == .openAIResponses {
-            openAIAPIKey = runtimeAPIKey
-        }
-        let hasValidTarget = config.provider == .offlineRehearsal
-            ? false
-            : (!config.requiresAPIKey || !trimmed.isEmpty) && !config.modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        var modelCfg = config
-        modelCfg.allowNetworkTransmission = hasValidTarget
+        let key = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "", isPractice = config.provider == .offlineRehearsal
+        runtimeAPIKey = key.isEmpty ? nil : key
+        if config.provider == .openAIResponses { openAIAPIKey = runtimeAPIKey }
+        let lacksKey = config.requiresAPIKey && key.isEmpty
+        let hasValidTarget = !isPractice && !lacksKey && !config.modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
-        if issue?.kind == .keyRejected || issue?.kind == .keyMissing || issue?.kind == .modelUnavailable {
-            if config.requiresAPIKey && trimmed.isEmpty {
-                issue = LiveIssue.keyMissing(for: config.provider)
-            } else {
-                issue = nil
-            }
-        } else if config.requiresAPIKey && trimmed.isEmpty && config.provider != .offlineRehearsal {
-            issue = LiveIssue.keyMissing(for: config.provider)
-        }
+        if issue?.kind == .keyRejected || issue?.kind == .keyMissing || issue?.kind == .modelUnavailable { issue = nil }
+        if lacksKey { issue = LiveIssue.keyMissing(for: config.provider) }
 
         var next = preferences
-        next.model = modelCfg
-        if !modelCfg.provider.supportsNativeAudio { next.voiceMode = .transcribe }
-        next.useOfflinePractice = config.provider == .offlineRehearsal
-        next.compatibleServerIsKeyless = config.provider == .customCompatible && trimmed.isEmpty
-        if next.useOfflinePractice {
+        next.model = config
+        next.model.allowNetworkTransmission = hasValidTarget
+        if !config.provider.supportsNativeAudio { next.voiceMode = .transcribe }
+        next.useOfflinePractice = isPractice
+        next.compatibleServerIsKeyless = config.provider == .customCompatible && key.isEmpty
+        if isPractice {
             next.transcriptionBackend = .offlineStub
-        } else if modelCfg.provider == .openAIResponses {
-            if !trimmed.isEmpty && (switchingProvider || next.transcriptionBackend == .offlineStub) { next.transcriptionBackend = .gptLiveTranscribe }
-        } else if switchingProvider || modelCfg.isLocalEndpoint || (openAIAPIKey ?? "").isEmpty {
+        } else if config.provider == .openAIResponses {
+            if !key.isEmpty && (switchingProvider || next.transcriptionBackend == .offlineStub) { next.transcriptionBackend = .gptLiveTranscribe }
+        } else if switchingProvider || config.isLocalEndpoint || (openAIAPIKey ?? "").isEmpty {
             next.transcriptionBackend = .appleOnDevice
         }
         applyPreferences(next, credentialsChanged: true)
 
         if hasValidTarget {
             if autoRecover && usesInternet { startNetworkWatch() }
+            let model = next.model
             Task { @MainActor [weak self] in
-                guard let self, self.preferences.model == modelCfg else { return }
+                guard let self, self.preferences.model == model else { return }
                 if !self.isLiveCapture { await self.startLiveSession() }
-                guard self.preferences.model == modelCfg else { return }
-                self.warmUpModelConnection()
+                if self.preferences.model == model { self.warmUpModelConnection() }
             }
-        } else if config.provider == .offlineRehearsal {
+        } else if isPractice {
             halt(.stopped, reason: .stopButton)
             activeDriver = fixtureDriver
             Task { @MainActor [weak self] in
@@ -261,20 +244,16 @@ extension LiveCompanionController {
             Self.log("voice failed to start: \(type(of: source)) \(error)")
             guard transcriber === source, micIsOn else { return }
             audioPipeline.stopMicrophone(playCue: false)
-            voiceState = .unavailable
-            isCompactVoiceMode = false
-            switch error {
+            let why = switch error {
             case AppleOnDeviceTranscriber.StartError.permission:
-                issue = LiveIssue(kind: .speechUnavailable, title: "Speech Recognition is off",
-                                  detail: "Allow speech recognition to dictate on this Mac.",
-                                  actions: [.openSpeechSettings], dismissible: true)
+                LiveIssue(kind: .speechUnavailable, title: "Speech Recognition is off", detail: "Allow speech recognition to dictate on this Mac.",
+                          actions: [.openSpeechSettings], dismissible: true)
             case AppleOnDeviceTranscriber.StartError.language:
-                issue = LiveIssue(kind: .speechUnavailable, title: "Language unavailable on this Mac",
-                                  detail: "Choose another voice language or download it in Dictation settings.", dismissible: true)
-            default:
-                issue = LiveIssue(.speechUnavailable)
+                LiveIssue(kind: .speechUnavailable, title: "Language unavailable on this Mac",
+                          detail: "Choose another voice language or download it in Dictation settings.", dismissible: true)
+            default: LiveIssue(.speechUnavailable)
             }
-            refreshUIState()
+            voiceIsUnavailable(why)
             await source.stop()
         }
     }
@@ -283,15 +262,12 @@ extension LiveCompanionController {
         wireModelAdapterCallbacks()
         wireTranscriberCallbacks()
 
-        capturePipeline.onLock { [weak self] locked in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                // Locking halts everything; unlocking lets the next commands through again.
-                self.coordinator.setScreenLockOrSecureInput(locked)
-                if locked { self.overlayEngine.cancelActiveInProgress(immediateRemove: false) }
-                self.refreshUIState()
-            }
-        }
+        capturePipeline.onLock(onMain { this, locked in
+            // Locking halts everything; unlocking lets the next commands through again.
+            this.coordinator.setScreenLockOrSecureInput(locked)
+            if locked { this.overlayEngine.cancelActiveInProgress(immediateRemove: false) }
+            this.refreshUIState()
+        })
 
         // The main queue keeps these in the order the microphone sent them. A task each would not.
         let inOrder: @Sendable (@escaping @MainActor @Sendable (LiveCompanionController) -> Void) -> Void = { [weak self] body in
@@ -325,19 +301,24 @@ extension LiveCompanionController {
             inOrder { this in
                 guard this.micIsOn else { return }
                 this.stopListening(playCue: false)
-                this.voiceState = .unavailable
-                this.isCompactVoiceMode = false
-                this.issue = LiveIssue(kind: .speechUnavailable, title: "Microphone disconnected",
-                                       detail: "Connect one, then turn voice on again.", dismissible: true)
-                this.refreshUIState()
+                this.voiceIsUnavailable(LiveIssue(kind: .speechUnavailable, title: "Microphone disconnected",
+                                                  detail: "Connect one, then turn voice on again.", dismissible: true))
             }
         }
-        fixtureDriver.onDocumentChanged = { [weak self] text in
-            Task { @MainActor [weak self] in self?.practiceDocumentText = text }
-        }
-        fixtureDriver.onButtonClicked = { [weak self] label in
-            Task { @MainActor [weak self] in self?.practiceLastButtonClicked = label }
-        }
+        fixtureDriver.onDocumentChanged = onMain { $0.practiceDocumentText = $1 }
+        fixtureDriver.onButtonClicked = onMain { $0.practiceLastButtonClicked = $1 }
+    }
+
+    private func voiceIsUnavailable(_ why: LiveIssue) {
+        voiceState = .unavailable
+        isCompactVoiceMode = false
+        issue = why
+        refreshUIState()
+    }
+
+    /// A callback from another thread, handed to the main one.
+    private func onMain<Value: Sendable>(_ body: @escaping @MainActor @Sendable (LiveCompanionController, Value) -> Void) -> @Sendable (Value) -> Void {
+        { [weak self] value in Task { @MainActor [weak self] in if let self { body(self, value) } } }
     }
 
     func stopReply() {
@@ -386,11 +367,11 @@ extension LiveCompanionController {
         modelAdapter.setUpdateHandler { update in deliver { $0.handleIncomingUpdate(update) } }
         guard let live = modelAdapter as? LiveModelLifecycle else { return }
         live.onConnectionReset = { _ in
-            deliver { controller in
-                controller.coordinator.beginNewConnectionNamespace()
-                controller.pendingReview = nil
-                controller.cancelConfirm()
-                controller.handleSocketDropped(immediate: true)
+            deliver { this in
+                this.coordinator.beginNewConnectionNamespace()
+                this.pendingReview = nil
+                this.cancelConfirm()
+                this.handleSocketDropped(immediate: true)
             }
         }
         (live as? HTTPStreamingModelAdapter)?.onTextReply = { text, context in
@@ -403,9 +384,9 @@ extension LiveCompanionController {
         live.onReplyLatency = { ms in deliver { $0.noteReplyLatency(ms) } }
         live.onOutputsSent = {
             let now = LiveClock.monotonicNanoseconds()
-            deliver { controller in
-                if controller.pendingStep?.sentNS == nil { controller.pendingStep?.sentNS = now }
-                controller.awaitAnswer()
+            deliver { this in
+                if this.pendingStep?.sentNS == nil { this.pendingStep?.sentNS = now }
+                this.awaitAnswer()
             }
         }
         live.onToolCallReady = { tool in
@@ -414,35 +395,31 @@ extension LiveCompanionController {
         }
         live.onToolCallStarted = {
             let now = LiveClock.monotonicNanoseconds()
-            deliver { controller in
-                controller.gotAnswer()
-                guard controller.timeline.submitNS != nil, controller.timeline.firstToolCallNS == nil else { return }
-                controller.timeline.firstToolCallNS = now
+            deliver { this in
+                this.gotAnswer()
+                if this.timeline.submitNS != nil, this.timeline.firstToolCallNS == nil { this.timeline.firstToolCallNS = now }
             }
         }
     }
 
     private func wireTranscriberCallbacks() {
-        transcriber.setHandlers(
-            onDelta: { [weak self, weak source = transcriber] partial in
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        guard let self, let source, self.transcriber === source else { return }
-                        self.audioPipeline.meter.transcriptLooksUnfinished = SpeechEndpointer.looksUnfinished(partial.text)
-                        self.showSpoken(partial.text)
-                        self.noticeSpokenWords(partial.text)
-                    }
-                }
-            },
-            onFinal: { [weak self, weak source = transcriber] utterance in
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        guard let self, let source, self.transcriber === source else { return }
-                        self.handleFinalTranscript(utterance)
-                    }
+        // In the order they were said, and only from the transcriber still in use.
+        let deliver: @Sendable (@escaping @MainActor @Sendable (LiveCompanionController) -> Void) -> Void = { [weak self, weak source = transcriber] body in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if let self, let source, self.transcriber === source { body(self) }
                 }
             }
-        )
+        }
+        transcriber.setHandlers(
+            onDelta: { partial in
+                deliver { this in
+                    this.audioPipeline.meter.transcriptLooksUnfinished = SpeechEndpointer.looksUnfinished(partial.text)
+                    this.showSpoken(partial.text)
+                    this.noticeSpokenWords(partial.text)
+                }
+            },
+            onFinal: { utterance in deliver { $0.handleFinalTranscript(utterance) } })
     }
 
     /// The microphone reports 50 times a second. Each report shown redraws the composer, so silence shows
@@ -460,5 +437,4 @@ extension LiveCompanionController {
     }
 
     static let quietLevel: Float = 0.08
-
 }

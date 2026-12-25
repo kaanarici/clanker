@@ -53,69 +53,49 @@ extension LiveCompanionController {
     }
 
     /// Shows a confirmation well/pill and waits for it. Only `.approved` lets the action proceed; timeout cancels.
-    internal func awaitOverlayConfirm(
-        id: String,
-        anchorCG: CGPoint,
-        label: String,
-        durationMS: Int,
-        startEpoch: UInt64,
-        hasTarget: Bool = true,
-        usesComposerCard: Bool = false,
-        targetRectCG: CGRect? = nil,
-        ownerID: String? = nil,
-        accentColor: AgentColor = .cobalt
-    ) async -> ConfirmToolOutcome {
+    /// Without a `target` it sits in the middle of the window it is about.
+    func awaitOverlayConfirm(id: String, target: CGPoint?, on source: Observation, label: String, startEpoch: UInt64, usesComposerCard: Bool = false,
+                             targetRectCG: CGRect? = nil, ownerID: String? = nil, accentColor: AgentColor = .cobalt) async -> ConfirmToolOutcome {
+        let target = target ?? targetRectCG.map { CGPoint(x: $0.midX, y: $0.midY) }
+        let anchorCG = target ?? CGPoint(x: source.windowBoundsCG.midX, y: source.windowBoundsCG.midY)
         let slotOwner = ownerID ?? "main"
         let connection = coordinator.connectionNamespace
         guard await confirmTurn.acquire(ownerID: slotOwner, isMain: ownerID == nil) else { return .cancelled }
         defer { Task { await self.confirmTurn.release(ownerID: slotOwner) } }
-        guard !Task.isCancelled, !stoppedByUser, coordinator.stateEpoch == startEpoch,
-              coordinator.connectionNamespace == connection,
-              !usesComposerCard || coordinator.pendingReview?.commandID == id else { return .cancelled }
+        var stillAsked: Bool { isCurrent(startEpoch) && coordinator.connectionNamespace == connection }
+        guard stillAsked, !usesComposerCard || coordinator.pendingReview?.commandID == id else { return .cancelled }
 
         if ownerID == nil {
             // A visible question ends the speech continuation window, even after refusal.
             lastVoiceSubmit?.hasVisibleAction = true
-            if usesComposerCard { voiceReviewCount?.policy += 1 }
-            else { voiceReviewCount?.tool += 1 }
+            if usesComposerCard { voiceReviewCount?.policy += 1 } else { voiceReviewCount?.tool += 1 }
         }
         activeConfirm = (id: id, anchorCG: anchorCG, label: label)
-        overlayEngine.presentConfirm(
-            id: id,
-            anchorCG: anchorCG,
-            text: label,
-            durationMS: durationMS,
-            hasTarget: hasTarget, usesComposerCard: usesComposerCard,
-            targetRectCG: targetRectCG,
-            ownerID: ownerID,
-            accentColor: accentColor
-        )
+        overlayEngine.presentConfirm(id: id, anchorCG: anchorCG, text: label, durationMS: defaultConfirmDurationMS, hasTarget: target != nil,
+                                     usesComposerCard: usesComposerCard, targetRectCG: targetRectCG, ownerID: ownerID, accentColor: accentColor)
         redrawOverlay()
         taskLabel = usesComposerCard ? "Waiting for you" : "Confirm: \(label)"
         refreshUIState()
-        var outcome = ConfirmToolOutcome.cancelled
+        var outcome: ConfirmToolOutcome?
         let start = LiveClock.monotonicNanoseconds()
-        defer {
-            if activeConfirm?.id == id { activeConfirm = nil }
-            let ms = Int(LiveClock.elapsedMilliseconds(since: start, now: LiveClock.monotonicNanoseconds()))
-            let source = usesComposerCard ? "policy" : "tool"
-            Self.log("review source=\(source) target=\(hasTarget) outcome=\(outcome.rawValue) duration=\(ms)ms")
-        }
-        waiting: while !Task.isCancelled && !stoppedByUser && coordinator.stateEpoch == startEpoch && coordinator.connectionNamespace == connection {
+        while outcome == nil, stillAsked {
             redrawOverlay()
             switch overlayEngine.confirmState(id: id)?.outcome {
-            case .waiting?:
-                try? await Task.sleep(nanoseconds: 20_000_000)
-                continue waiting
+            case .waiting?: try? await Task.sleep(nanoseconds: 20_000_000)
             case .approved?: outcome = .approved
             case .cancelled?: outcome = .cancelled
             case .elapsed?, nil: outcome = .timeout
             }
-            return outcome
         }
-        _ = overlayEngine.resolveConfirm(id: id, approved: false)
-        redrawOverlay()
-        return .cancelled
+        if outcome == nil {
+            overlayEngine.resolveConfirm(id: id, approved: false)
+            redrawOverlay()
+        }
+        if activeConfirm?.id == id { activeConfirm = nil }
+        let answer = outcome ?? .cancelled
+        Self.log("review source=\(usesComposerCard ? "policy" : "tool") target=\(target != nil) outcome=\(answer.rawValue) "
+            + "duration=\(Int(LiveClock.elapsedMilliseconds(since: start)))ms")
+        return answer
     }
 
     public func approvePendingReview(viaVoice: Bool = false, expected: ActionReviewRequest? = nil) {
@@ -126,8 +106,7 @@ extension LiveCompanionController {
         let resultAtInput = overlayEngine.resolveConfirm(id: id, approved: true)
             ?? overlayEngine.confirmState(id: id)?.outcome
         guard resultAtInput == .approved else {
-            denyPendingReview(outcome: resultAtInput == .cancelled ? .cancelled : .timeout, expected: review)
-            return
+            return denyPendingReview(outcome: resultAtInput == .cancelled ? .cancelled : .timeout, expected: review)
         }
         activeConfirm = nil
         executeApprovedReview(review, viaVoice: viaVoice)
@@ -137,12 +116,7 @@ extension LiveCompanionController {
     func executeApprovedReview(_ review: ActionReviewRequest, viaVoice: Bool = false) {
         guard coordinator.pendingReview == review else { return }
         let callID = coordinator.pendingReviewToolCallID
-        let result = coordinator.resolvePendingReview(
-            decision: viaVoice ? .approvedWithVoice : .approved,
-            liveObservation: coordinator.latestObservation ?? publishFreshFixtureObservation()
-        )
-        pendingReview = nil
-        switch result {
+        switch coordinator.resolvePendingReview(decision: viaVoice ? .approvedWithVoice : .approved, liveObservation: anyObservation) {
         case .success(let proposal):
             taskLabel = "Running approved action"
             execute(proposal)
@@ -157,17 +131,19 @@ extension LiveCompanionController {
     public func denyPendingReview(outcome: ConfirmToolOutcome = .cancelled, expected: ActionReviewRequest? = nil) {
         guard expected == nil || expected == coordinator.pendingReview else { return }
         let callID = coordinator.pendingReviewToolCallID
-        let deniedID = coordinator.pendingReview?.commandID
-        if let deniedID {
-            _ = overlayEngine.resolveConfirm(id: deniedID, approved: false)
-            if activeConfirm?.id == deniedID { activeConfirm = nil }
+        if let denied = coordinator.pendingReview?.commandID {
+            overlayEngine.resolveConfirm(id: denied, approved: false)
+            if activeConfirm?.id == denied { activeConfirm = nil }
         }
         _ = coordinator.resolvePendingReview(decision: .denied)
-        pendingReview = nil
         taskLabel = outcome == .timeout ? "Timed out" : "Review cancelled"
         if outcome == .timeout { lastProblem = "Nobody answered the approval, so that step didn’t run." }
-        replyToDecision(callID, outcome, "{\"approved\":false,\"ok\":false,\"outcome\":\"\(outcome.rawValue)\"}")
+        replyToDecision(callID, outcome, Self.json(["approved": false, "ok": false, "outcome": outcome.rawValue]))
         refreshUIState()
+    }
+
+    nonisolated static func json(_ outcome: ConfirmToolOutcome) -> String {
+        json(["approved": outcome == .approved, "outcome": outcome.rawValue])
     }
 
     // A decision without input still goes back to the model. Time that round trip
@@ -183,25 +159,18 @@ extension LiveCompanionController {
     }
 
     func executeConfirmTool(_ proposal: ValidatedActionProposal) {
-        let epoch = coordinator.stateEpoch
-        let bounds = proposal.sourceObservation.windowBoundsCG
-        let targetRectCG = proposal.payload.targetRect.map { r in
-            proposal.payload.normalizedCoordinates ? proposal.sourceObservation.transform.normalizedRectToCGDesktop(r).standardized : r.standardized
-        }
-        let target = proposal.targetPointCG ?? targetRectCG.map { CGPoint(x: $0.midX, y: $0.midY) }
-        let anchorCG = target ?? CGPoint(x: bounds.midX, y: bounds.midY)
+        let epoch = coordinator.stateEpoch, source = proposal.sourceObservation
         let label = (proposal.payload.labelText ?? proposal.payload.targetLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        inOrder(proposal.toolCallID) { [weak self] in
-            guard let self, self.isCurrent(epoch) else { return }
-            let outcome = await self.awaitOverlayConfirm(id: proposal.commandID, anchorCG: anchorCG, label: label.isEmpty ? "Confirm action" : label,
-                                                         durationMS: self.defaultConfirmDurationMS, startEpoch: epoch,
-                                                         hasTarget: target != nil, targetRectCG: targetRectCG)
+        inOrder(proposal.toolCallID) { this in
+            guard this.isCurrent(epoch) else { return }
+            let outcome = await this.awaitOverlayConfirm(
+                id: proposal.commandID, target: proposal.targetPointCG, on: source, label: label.isEmpty ? "Confirm action" : label,
+                startEpoch: epoch, targetRectCG: proposal.payload.targetRectCG(on: source))
             if outcome != .approved {
-                self.confirmDenials += 1
-                self.lastProblem = outcome == .timeout ? "The confirmation timed out, so that step didn't run." : "You declined that step."
+                this.confirmDenials += 1
+                this.lastProblem = outcome == .timeout ? "The confirmation timed out, so that step didn't run." : "You declined that step."
             }
-            guard self.isCurrent(epoch) else { return }
-            self.replyToDecision(proposal.toolCallID, outcome, "{\"approved\":\(outcome == .approved),\"outcome\":\"\(outcome.rawValue)\"}")
+            if this.isCurrent(epoch) { this.replyToDecision(proposal.toolCallID, outcome, Self.json(outcome)) }
         }
     }
 }

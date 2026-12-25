@@ -1,0 +1,111 @@
+import XCTest
+@testable import ClankerCore
+
+/// Helpers beside the person, what is paid for, and what the log may hold.
+@MainActor
+final class LiveHelperAndPrivacyTests: LiveTestCase {
+    func testAHelperSeesTheScreenAndTypesOnlyWhereItClicked() async throws {
+        var prefs = CompanionPreferences()
+        prefs.model = .preferredTerraFast
+        try await live(driver([Self.notes, Self.mail]), on: [Self.notes, Self.mail], preferences: prefs, key: "test")
+        let helper = MockLiveWebSocketTransport()
+        ctrl.helperTransportFactory = { helper }
+        ctrl.systemFocusedPID = { 101 }
+        ctrl.focusedField = { _ in Self.control("AXTextArea", "Reply", value: "hello") }
+        _ = try? await ctrl.observeScreen()
+        let shown = try XCTUnwrap(ctrl.coordinator.latestObservation).frameID
+        _ = ctrl.spawnHelper(name: "Notes", task: "Find the invoice")
+        await expect(3) { !turns(on: helper).isEmpty }
+        XCTAssertTrue(turns(on: helper).first.map { "\($0)".contains("input_image") } == true, "a helper must not work blind")
+        for (id, name, args) in [("t", "type", ["text": "hello"]), ("c", "click", at(1100, 350)), ("t2", "type", ["text": "hello"]), ("r", "key", ["keys": "return"])] as [(String, String, [String: Any])] {
+            helper.pushIncomingJSON(["type": "response.created", "response": ["id": "r\(id)"]])
+            helper.pushIncomingJSON(["type": "response.output_item.added", "item": ["id": "i\(id)", "type": "function_call", "call_id": id, "name": name]])
+            // Streamed the way a server does: the point is known, and sent ahead, before the call is complete.
+            let json = String(decoding: try JSONSerialization.data(withJSONObject: args), as: UTF8.self)
+            helper.pushIncomingJSON(["type": "response.function_call_arguments.delta", "item_id": "i\(id)", "delta": json])
+            helper.pushIncomingJSON(["type": "response.function_call_arguments.done", "item_id": "i\(id)", "arguments": json])
+            helper.pushIncomingJSON(["type": "response.completed", "response": ["id": "r\(id)"]])
+            await expect(3, id) { outputItem(id, on: helper) != nil }
+        }
+        XCTAssertTrue(outputItem("t", on: helper)?.text.contains("no_focused_window") == true, outputItem("t", on: helper)?.text ?? "")
+        XCTAssertEqual(outputItem("c", on: helper)?.image, true)
+        XCTAssertTrue(outputItem("r", on: helper)?.text.contains("review_required") == true, "a helper can't ask, so it can't send")
+        XCTAssertEqual(Set(acts.map(\.lease)), ["lease-20"], "nothing in Notes, where the person is typing")
+        XCTAssertEqual(acts.map(\.action), ["click", "type_text"])
+        XCTAssertEqual(ctrl.coordinator.latestObservation?.frameID, shown, "the main agent's view stays its own")
+    }
+
+    func testEverythingThatCostsMoneyIsCounted() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("spend-\(UUID().uuidString).json")
+        let budget = LiveBudget(capUSD: 10, fileURL: file)
+        // A minute of talking, then a long silence with the mic left on.
+        let ws = MockLiveWebSocketTransport()
+        let ear = GPTLiveTranscribeClient(allowNetworkTransmission: true, runtimeAPIKey: "sk-test", transport: ws)
+        ear.budget = budget
+        try await ear.start()
+        func chunk(_ speech: Bool) -> AudioChunk {
+            AudioChunk(sequence: 1, captureMonotonicNS: 1, sampleRate: 24_000, pcm16Data: Data(count: 48_000), isSpeech: speech)
+        }
+        for n in 0..<60 { await ear.appendAudioChunk(chunk(true), speechOnset: n == 0) }
+        await ear.commitTurn(endedAtMonotonicNS: 2)
+        for _ in 0..<600 { await ear.appendAudioChunk(chunk(false), speechOnset: false) }
+        let sent = ws.sentJSONObjects().count
+        await ear.appendAudioChunk(chunk(true), speechOnset: true)
+        XCTAssertEqual(ws.sentJSONObjects().dropFirst(sent).compactMap { $0["type"] as? String },
+                       ["input_audio_buffer.clear", "input_audio_buffer.append", "input_audio_buffer.append"], "the moment before they spoke goes too")
+        await ear.stop()
+        XCTAssertEqual(budget.spentUSD, 0.017 * 1.3, accuracy: 0.017 * 0.1, "ten minutes of silence are not paid for")
+
+        let before = budget.spentUSD
+        let small = PillSummarizer(fetch: { req in
+            (Data(#"{"output_text":"yes","usage":{"input_tokens":1000000,"output_tokens":1000000}}"#.utf8), HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        })
+        small.budget = budget
+        _ = await small.readAnswer("sure", card: "Send", apiKey: "sk-test")
+        XCTAssertEqual(budget.spentUSD - before, 0.6, accuracy: 0.001)
+        // A server elsewhere is asked what each reply cost; one on this Mac costs nothing.
+        for (url, asks) in [("https://llm.example.com/v1", true), ("http://127.0.0.1:1234/v1", false)] {
+            var model = ModelConfiguration.defaultLocalCompatible
+            model.endpointURL = url
+            XCTAssertEqual(HTTPRequestBody(configuration: model, instructions: "", allowHelpers: false).encode([])["stream_options"] != nil, asks, url)
+        }
+        try? FileManager.default.removeItem(at: file)
+    }
+
+    /// Whatever happens in a turn, the log file never holds the key, the request, what was typed or what came back.
+    func testTheLogNeverHoldsAKeyOrAnyonesWords() async throws {
+        let lines = TestBox<[String]>([])
+        LiveCompanionController.logWatch = { l in lines.mutate { $0.append(l) } }
+        defer { LiveCompanionController.logWatch = nil }
+        let refuse = TestBox(false)
+        let d = driver([Self.notes], effect: { _, _ in
+            refuse.get() ? ["effect": "refused", "code": "secure_input", "reason": "field holds SENTINEL-reason"] : nil
+        })
+        try await live(d, on: [Self.notes])
+        // The key passes through these on its way to every provider and voice engine. Nothing is connected.
+        var settings = CompanionPreferences()
+        for provider in ModelProviderKind.configurableLiveProviders {
+            settings.model = .defaultConfiguration(for: provider)
+            _ = LiveCompanionController.makeAdapter(settings, key: "sk-SENTINEL-key", budget: nil)
+        }
+        for backend in [TranscriptionBackendKind.gptLiveTranscribe, .appleOnDevice] {
+            settings.transcriptionBackend = backend
+            _ = LiveCompanionController.makeTranscriber(settings, key: "sk-SENTINEL-key")
+        }
+        await start("Write SENTINEL-request")
+        try await call("a1", "click", at(400, 350))
+        try await call("a2", "type", ["text": "SENTINEL-typed"])
+        refuse.set(true)
+        try await call("a3", "type", ["text": "SENTINEL-again"])
+        for (keys, logged) in [("cmd+shift+s", " cmd+shift+s"), ("return", " return"), ("h,u,n,t,e,r", " 6 keys"), ("shift+h", " 1 key"), ("7", " 1 key"), ("hunter2", " 1 key"), ("cmd+hunter2", " 1 key")] {
+            XCTAssertEqual(LiveCompanionController.keysForLog(keys), logged)
+        }
+        ctrl.handleServerError(code: "server_error", message: "SENTINEL-server")
+        ctrl.handleFinalTranscript(TranscriptUtterance(itemID: "v", text: "and SENTINEL-spoken", words: [], isFinal: true, speechOnsetNS: 1, completedNS: 2))
+        await ctrl.stopLiveSession()
+        let log = lines.get()
+        XCTAssertTrue(log.contains { $0.hasPrefix("click") } && log.contains { $0.contains("secure_input") } && log.contains { $0.hasPrefix("voice: final") },
+                      "the turn was logged: \(log)")
+        XCTAssertEqual(log.filter { $0.contains("SENTINEL") }, [])
+    }
+}

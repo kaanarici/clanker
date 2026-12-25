@@ -460,7 +460,7 @@ private struct LiveDisplayOverlayHost: View {
             closeMarkFor: hover.hit?.id
         )
         .onChange(of: CursorActivity(revision: controller.cursorActionRevision, retiring: retire,
-                                     stopped: controller.wasStoppedByUser)) { previous, current in
+                                     stopped: controller.stoppedByUser)) { previous, current in
             // All displays read the same home state. Only one may schedule or cancel retirement.
             // The render clock is stale while the overlay is paused, so never date a change before now.
             let now = max(controller.renderSnapshot.timestampSec, LiveClock.monotonicSeconds())
