@@ -584,6 +584,8 @@ final class NavigationTests: XCTestCase {
             ),
             6
         )
+        // A menu may say more than the window's own title does
+        XCTAssertEqual(AppLaunch.pickWindowMenuItemIndex(titles: items, preferredTitles: ["Drafts"], enabledFlags: enabled), 7)
         // Fallback when off-Space window title is unknown: first enabled item after last separator
         XCTAssertEqual(
             AppLaunch.pickWindowMenuItemIndex(titles: items, preferredTitles: [], enabledFlags: enabled),
