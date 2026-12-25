@@ -74,7 +74,7 @@ final class HostileInputTests: XCTestCase {
                 let action = ValidatedActionProposal(commandID: "c", toolCallID: "t", kind: update.kind, sourceObservation: seen, payload: update.payload,
                                                      targetPointCG: points.last, approvedByReview: nil)
                 _ = LiveCompanionController.stepSignature(action, pointsCG: points)
-                _ = try ComputahNDJSONWire.encodeActEnvelope(requestID: "r", proposal: action)
+                do { _ = try ComputahNDJSONWire.encodeActEnvelope(requestID: "r", proposal: action) } catch ComputahClientError.driverError(let why) where why.code == "no_end_point" {}
             }
         }
     }

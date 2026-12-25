@@ -33,6 +33,8 @@ extension AppLaunch {
             openAIAPIKey: openAIKey,
             budget: budget ?? LiveBudget(capUSD: prefs.spendCapUSD)
         )
+        // Set on the system, this is every question's limit. macOS waits 6 seconds for an app that hangs, each time it is asked.
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1)
         // Always wire live macOS hooks (launchApp, focus/window queries, pointer, recovery) even when
         // launching before an API key is entered, so adding a key in onboarding produces a full live session.
         ctrl.controlAt = { ControlUnderPoint.read(pid: $0, at: $1) }
