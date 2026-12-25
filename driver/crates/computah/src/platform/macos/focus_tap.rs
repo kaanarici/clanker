@@ -41,8 +41,9 @@ const TAP_LIST_POLL_ATTEMPTS: usize = 12;
 const TAP_DRAIN_WAIT_BUDGET: Duration = Duration::from_millis(250);
 const RELEASE_KEY_FOCUS_DEDUP_MS: i64 = 5;
 const NO_RELEASE_STATUS: i64 = i64::MIN;
-/// How long a press may take to reach its app before the release goes out regardless.
-const PRESS_ARRIVAL_TIMEOUT: Duration = Duration::from_millis(250);
+/// How long a press may take to reach its app before the release goes out regardless. On a Mac with too much to do
+/// it took up to 820 ms.
+const PRESS_ARRIVAL_TIMEOUT: Duration = Duration::from_millis(1500);
 /// `kCFRunLoopRunHandledSource`
 const K_CF_RUN_LOOP_RUN_HANDLED_SOURCE: i32 = 4;
 

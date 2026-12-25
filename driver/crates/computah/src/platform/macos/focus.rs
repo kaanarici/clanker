@@ -26,9 +26,9 @@ use super::ffi::{
     AXUIElementSetMessagingTimeout, CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex, CFGetTypeID,
     CGEventPostToPid, CGEventRef, CGEventSetIntegerValueField, CGPoint, CGWindowListCopyWindowInfo,
     COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef, GetProcessForPID, K_CG_EVENT_APPKIT_DEFINED, K_CG_EVENT_FOCUS_CHANGE,
-    K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS,
-    K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY, ProcessSerialNumber, SUBTYPE_APP_ACTIVATED, SUBTYPE_APP_DEACTIVATED,
-    SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST, kCFBooleanTrue,
+    K_CG_EVENT_KEY_DOWN, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA,
+    K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS, K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY, ProcessSerialNumber,
+    SUBTYPE_APP_ACTIVATED, SUBTYPE_APP_DEACTIVATED, SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST, kCFBooleanTrue,
 };
 use super::focus_tap::{FocusShared, MutationTap, release_key_focus};
 pub use super::focus_tap::{FocusTapDecision, drive_key_focus_claim_for_test, evaluate_focus_tap_event};
@@ -434,6 +434,12 @@ fn finalize_session_focus(shared: &FocusShared, target_pid: u32, user_pid: u32) 
     clear_primed_key_windows_for_pid(target_pid);
 }
 
+/// A key on its way when a tap is switched off is held until that is done, and the next one passes it: the person's
+/// letters swap places. macOS is asked, not the tap, which may not have seen the key yet.
+fn person_is_typing() -> bool {
+    super::foreground::session_idle_secs(K_CG_EVENT_KEY_DOWN) * 1000.0 < SESSION_IDLE_TIMEOUT_MS as f64
+}
+
 impl ActiveFocusSession {
     fn acquire(
         target_pid: u32,
@@ -489,7 +495,9 @@ impl ActiveFocusSession {
                 state_idle.store(SESSION_STATE_STOPPING, Ordering::Release);
                 return true;
             }
-            if monotonic_ms().saturating_sub(last_idle.load(Ordering::Acquire)) < SESSION_IDLE_TIMEOUT_MS {
+            if monotonic_ms().saturating_sub(last_idle.load(Ordering::Acquire)) < SESSION_IDLE_TIMEOUT_MS
+                || person_is_typing()
+            {
                 return false;
             }
             let Ok(_map) = focus_sessions().lock() else {

@@ -653,7 +653,7 @@ fn pressed_by_us(down_idle_secs: f64, since_self_secs: Option<f64>) -> bool {
     since_self_secs.is_some_and(|since_self| down_idle_secs + 0.20 >= since_self)
 }
 
-fn session_idle_secs(event_type: u32) -> f64 {
+pub(super) fn session_idle_secs(event_type: u32) -> f64 {
     // SAFETY: Pure read of Quartz combined session idle time since the specified event type.
     unsafe { CGEventSourceSecondsSinceLastEventType(K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION, event_type) }
 }
