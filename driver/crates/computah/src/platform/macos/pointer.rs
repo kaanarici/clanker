@@ -383,6 +383,9 @@ pub(super) fn perform_drag(
         return eff;
     }
     let mut pressed = PressedButton::new(target, K_CG_EVENT_LEFT_MOUSE_UP, left, ev_num, from);
+    if target.mode == DeliveryMode::Background {
+        super::focus_tap::wait_for_press(target.pid, ev_num);
+    }
     thread::sleep(DRAG_POST_PRESS_SETTLE);
     if let Err(eff) = trace_through(target, &mut pressed, via, ev_num, last_self_input) {
         return eff;

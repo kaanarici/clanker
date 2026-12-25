@@ -26,9 +26,9 @@ use super::ffi::{
     K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID,
     K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT, K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT,
     K_CG_EVENT_TAP_OPTION_DEFAULT, K_CG_EVENT_TARGET_UNIX_PROCESS_ID, K_CG_HEAD_INSERT_EVENT_TAP,
-    K_CG_KEYBOARD_EVENT_KEYCODE, K_CG_TAIL_APPEND_EVENT_TAP, K_VK_TAB, ProcessSerialNumber, SUBTYPE_APP_DEACTIVATED,
-    SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST, SUBTYPE_FOCUS_WINDOW_LOST, SUBTYPE_KEY_FOCUS_CLAIM,
-    kCFRunLoopDefaultMode,
+    K_CG_KEYBOARD_EVENT_KEYCODE, K_CG_MOUSE_EVENT_NUMBER, K_CG_TAIL_APPEND_EVENT_TAP, K_VK_TAB, ProcessSerialNumber,
+    SUBTYPE_APP_DEACTIVATED, SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST, SUBTYPE_FOCUS_WINDOW_LOST,
+    SUBTYPE_KEY_FOCUS_CLAIM, kCFRunLoopDefaultMode,
 };
 use crate::driver::RevocationFence;
 
@@ -41,8 +41,45 @@ const TAP_LIST_POLL_ATTEMPTS: usize = 12;
 const TAP_DRAIN_WAIT_BUDGET: Duration = Duration::from_millis(250);
 const RELEASE_KEY_FOCUS_DEDUP_MS: i64 = 5;
 const NO_RELEASE_STATUS: i64 = i64::MIN;
+/// How long a press may take to reach its app before the release goes out regardless.
+const PRESS_ARRIVAL_TIMEOUT: Duration = Duration::from_millis(250);
 /// `kCFRunLoopRunHandledSource`
 const K_CF_RUN_LOOP_RUN_HANDLED_SOURCE: i32 = 4;
+
+/// The number of the last press of ours each watched app has received.
+///
+/// macOS takes a press into a background window through steps a release skips. Sent 10 ms later, a release can still get
+/// there first, and the window sees no click.
+#[derive(Default)]
+struct Presses {
+    arrived: Mutex<HashMap<u32, i64>>,
+    news: Condvar,
+}
+
+fn presses() -> &'static Presses {
+    static PRESSES: OnceLock<Presses> = OnceLock::new();
+    PRESSES.get_or_init(Presses::default)
+}
+
+/// `None` stops watching.
+fn note_press(pid: u32, number: Option<i64>) {
+    if let Ok(mut arrived) = presses().arrived.lock() {
+        match number {
+            Some(number) => arrived.insert(pid, number),
+            None => arrived.remove(&pid),
+        };
+        presses().news.notify_all();
+    }
+}
+
+/// Waits until the press with this number has reached the app. Returns at once when no session watches that app.
+pub(super) fn wait_for_press(pid: u32, number: i64) {
+    if let Ok(arrived) = presses().arrived.lock() {
+        drop(presses().news.wait_timeout_while(arrived, PRESS_ARRIVAL_TIMEOUT, |arrived| {
+            arrived.get(&pid).is_some_and(|&last| last < number)
+        }));
+    }
+}
 
 fn monotonic_ms() -> i64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -372,6 +409,24 @@ extern "C" fn target_pid_tap_cb(
         return event;
     }
 
+    if !event.is_null()
+        && matches!(event_type, K_CG_EVENT_LEFT_MOUSE_DOWN | K_CG_EVENT_RIGHT_MOUSE_DOWN | K_CG_EVENT_OTHER_MOUSE_DOWN)
+    {
+        // SAFETY: `event` is a live CGEventRef.
+        let (user_data, number) = unsafe {
+            (
+                CGEventGetIntegerValueField(event, K_CG_EVENT_SOURCE_USER_DATA),
+                CGEventGetIntegerValueField(event, K_CG_MOUSE_EVENT_NUMBER),
+            )
+        };
+        if user_data == COMPUTAH_SYNTHETIC_EVENT_MAGIC
+            && let Ok(pid) = u32::try_from(ctx.target_pid)
+        {
+            note_press(pid, Some(number));
+        }
+        return event;
+    }
+
     if event.is_null()
         || ctx.shared.user_took_over.load(Ordering::Acquire)
         || ctx.shared.active_scopes.load(Ordering::Acquire) == 0
@@ -599,7 +654,12 @@ impl MutationTap {
 
                 // Tap 2: optional per-PID target tap swallowing deactivation & focus-loss so the
                 // background target stays synthetically active across consecutive actions.
-                let target_mask: u64 = (1u64 << K_CG_EVENT_APPKIT_DEFINED) | (1u64 << K_CG_EVENT_FOCUS_CHANGE);
+                // It also sees our own presses arrive, for `wait_for_press`.
+                let target_mask: u64 = (1u64 << K_CG_EVENT_APPKIT_DEFINED)
+                    | (1u64 << K_CG_EVENT_FOCUS_CHANGE)
+                    | (1u64 << K_CG_EVENT_LEFT_MOUSE_DOWN)
+                    | (1u64 << K_CG_EVENT_RIGHT_MOUSE_DOWN)
+                    | (1u64 << K_CG_EVENT_OTHER_MOUSE_DOWN);
                 let (target_tap, target_src) =
                     i32::try_from(target_pid).ok().map_or((ptr::null_mut(), ptr::null_mut()), |t_pid| {
                         // SAFETY: `ctx_ptr` remains pinned until both taps are invalidated below.
@@ -645,6 +705,7 @@ impl MutationTap {
                     if !target_tap.is_null() && !target_src.is_null() {
                         CFRunLoopAddSource(rl, target_src, kCFRunLoopDefaultMode);
                         CGEventTapEnable(target_tap, 1);
+                        note_press(target_pid, Some(0));
                     }
                     signal(true);
 
@@ -668,6 +729,7 @@ impl MutationTap {
                     }
                     while CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, 1) == K_CF_RUN_LOOP_RUN_HANDLED_SOURCE {}
 
+                    note_press(target_pid, None);
                     if !target_tap.is_null() && !target_src.is_null() {
                         CFRunLoopRemoveSource(rl, target_src, kCFRunLoopDefaultMode);
                         CFMachPortInvalidate(target_tap);
@@ -743,13 +805,13 @@ mod tests {
 
     use super::super::ffi::{CGEventSetFlags, SUBTYPE_APP_ACTIVATED};
     use super::{
-        CGEventCreate, CGEventSetIntegerValueField, CGEventSetType, CfRef, FocusTapContext, K_CG_EVENT_APPKIT_DEFINED,
-        K_CG_EVENT_COMPOUND_SUBTYPE, K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FOCUS_CAUSING_PID,
-        K_CG_EVENT_FOCUS_CHANGE, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID,
-        K_CG_EVENT_TARGET_UNIX_PROCESS_ID, K_CG_KEYBOARD_EVENT_KEYCODE, K_VK_TAB, MAX_SWALLOWED_FOCUS_EVENTS,
-        NO_RELEASE_STATUS, SUBTYPE_APP_DEACTIVATED, SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST,
-        SUBTYPE_FOCUS_WINDOW_LOST, focus_guard_tap_cb, is_cmd_tab_takeover, should_release_key_focus,
-        should_swallow_target_pid_event,
+        CGEventCreate, CGEventSetIntegerValueField, CGEventSetType, CfRef, Duration, FocusTapContext, Instant,
+        K_CG_EVENT_APPKIT_DEFINED, K_CG_EVENT_COMPOUND_SUBTYPE, K_CG_EVENT_FLAG_MASK_COMMAND,
+        K_CG_EVENT_FOCUS_CAUSING_PID, K_CG_EVENT_FOCUS_CHANGE, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_LEFT_MOUSE_DOWN,
+        K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_TARGET_UNIX_PROCESS_ID, K_CG_KEYBOARD_EVENT_KEYCODE, K_VK_TAB,
+        MAX_SWALLOWED_FOCUS_EVENTS, NO_RELEASE_STATUS, SUBTYPE_APP_DEACTIVATED, SUBTYPE_FOCUS_GAINED,
+        SUBTYPE_FOCUS_LOST, SUBTYPE_FOCUS_WINDOW_LOST, focus_guard_tap_cb, is_cmd_tab_takeover,
+        should_release_key_focus, should_swallow_target_pid_event,
     };
 
     #[test]
@@ -921,6 +983,27 @@ mod tests {
             passes(&c, K_CG_EVENT_KEY_DOWN, &[(K_CG_EVENT_TARGET_UNIX_PROCESS_ID, TARGET)]),
             "keys aimed at the target are no longer redirected"
         );
+    }
+
+    #[test]
+    fn a_release_waits_for_its_press_to_arrive_and_only_where_someone_watches() {
+        const APP: u32 = 0x7fff_ff04;
+        let took = |number| {
+            let started = Instant::now();
+            super::wait_for_press(APP, number);
+            started.elapsed()
+        };
+        assert!(took(5) < Duration::from_millis(100), "nobody watches this app");
+        super::note_press(APP, Some(4));
+        let arrival = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(60));
+            super::note_press(APP, Some(5));
+        });
+        assert!((60..240).contains(&took(5).as_millis()), "goes on as soon as the press is there");
+        assert!(took(5) < Duration::from_millis(50), "it has arrived");
+        assert!(took(6) >= super::PRESS_ARRIVAL_TIMEOUT, "one that never shows holds nothing up for long");
+        super::note_press(APP, None);
+        assert!(arrival.join().is_ok());
     }
 
     #[test]

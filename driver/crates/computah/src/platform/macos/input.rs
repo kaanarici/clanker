@@ -598,6 +598,9 @@ fn click_sequence(
         if target.mode == DeliveryMode::Background || button != MouseButton::Left || click_count != 1 {
             thread::sleep(Duration::from_millis(10));
         }
+        if target.mode == DeliveryMode::Background {
+            super::focus_tap::wait_for_press(target.pid, ev_num);
+        }
         if pressed.release(i64::from(idx), last_self_input).is_err() {
             return Err(ActionEffect::unverifiable("click interrupted after mouse-down; verify before retrying"));
         }
