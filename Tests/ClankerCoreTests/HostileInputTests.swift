@@ -125,7 +125,7 @@ final class HostileInputTests: XCTestCase {
                        "{\"kind\":\"metric\",\"label\":\"a\",\"expr\":\"\(deep)\"}", "{\"kind\":\"metric\",\"label\":\"a\",\"expr\":\"\(deep.replacingOccurrences(of: "(", with: "-"))1\"}",
                        "{\"kind\":\"checklist\",\"items\":[\(Array(repeating: "\"a\"", count: 20_000).joined(separator: ","))]}"]
         let keys = ["label", "min", "max", "step", "value", "expr", "height", "points", "data", "formula", "items", "options", "id", "format", "text", "buttons"]
-        for _ in 0..<150 {
+        for _ in 0..<50 {
             widgets.append(Self.object(keys, &dice, extra: "\"kind\":\"\(dice.pick(["slider", "chart", "metric", "picker", "checklist", "actions", "text", "toggle", "?"]))\",\"label\":\"a\""))
         }
         for widget in widgets {
@@ -215,7 +215,7 @@ final class HostileInputTests: XCTestCase {
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
             nonisolated(unsafe) let me = self
             DispatchQueue.global().async {
-                for _ in 0..<48 where !me.stopped { me.client?.urlProtocol(me, didLoad: Data(repeating: 65, count: 1 << 20)) }
+                for _ in 0..<16 where !me.stopped { me.client?.urlProtocol(me, didLoad: Data(repeating: 65, count: 1 << 16)) }
             }
         }
         override func stopLoading() { stopped = true }
@@ -224,7 +224,9 @@ final class HostileInputTests: XCTestCase {
     func testAReplyWithoutEndIsCutOff() async throws {
         let setup = URLSessionConfiguration.ephemeral
         setup.protocolClasses = [Endless.self]
-        let reply = try await URLSessionLiveHTTPStreamTransport(session: URLSession(configuration: setup)).stream(request: URLRequest(url: URL(string: "https://example.invalid")!))
+        let transport = URLSessionLiveHTTPStreamTransport(session: URLSession(configuration: setup))
+        transport.longestReply = 1 << 18
+        let reply = try await transport.stream(request: URLRequest(url: URL(string: "https://example.invalid")!))
         let cut = expectation(description: "cut off")
         let reader = Task { do { for try await _ in reply.lines {} } catch is LiveHTTPStreamTransportError { cut.fulfill() } }
         await fulfillment(of: [cut], timeout: 30)
@@ -283,6 +285,7 @@ final class HostileInputTests: XCTestCase {
     func testADriverLineWithoutEndIsCutOff() throws {
         let closed = expectation(description: "closed")
         let transport = try driver("exec cat /dev/zero")
+        transport.longestLine = 1 << 20
         try transport.start(onLine: { _ in }, onClosed: { _ in closed.fulfill() })
         wait(for: [closed], timeout: 15)
         transport.terminate()

@@ -248,7 +248,8 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
     private let lock = NSLock()
     private let writeLock = NSLock()
     public let binaryURL: URL
-    static let longestLine = 64 << 20
+    /// No reply is this long. A driver that never ends its line would fill the memory.
+    var longestLine = 64 << 20
     private var process: Process?
     private var stdinPipe: Pipe?
     private var generation: UInt64 = 0
@@ -294,7 +295,7 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
         try? prevIn?.fileHandleForWriting.close()
 
         // Only the reader closes its end, once the driver is gone: closed under it, `availableData` ends the app.
-        let readHandle = outPipe.fileHandleForReading
+        let readHandle = outPipe.fileHandleForReading, longestLine = longestLine
         let thread = Thread { [weak self] in
             var buffer = Data()
             while true {
@@ -308,8 +309,7 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
                     buffer = Data()
                 }
                 buffer.append(rest)
-                // No reply is this long. A driver that never ends its line would fill the memory.
-                if buffer.count > Self.longestLine { proc.terminate(); buffer = Data(); break }
+                if buffer.count > longestLine { proc.terminate(); buffer = Data(); break }
             }
             if !buffer.isEmpty { onLine(buffer) }
             try? readHandle.close()
