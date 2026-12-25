@@ -62,7 +62,7 @@ final class ClankerTests: XCTestCase {
         guard case .previewUpdated(let preview) = beginOutcome else {
             return XCTFail("Expected previewUpdated, got \(beginOutcome)")
         }
-        let cgPts = preview.points.map { obs1.transform.normalizedToCGDesktop($0) }
+        let cgPts = preview.payload.points.map { obs1.transform.normalizedToCGDesktop($0) }
         stage.upsertStroke(id: preview.commandID, kind: .circle, pointsCG: cgPts, style: preview.inkStyle, isFinalized: false)
         let midSnap = stage.tick(nowSec: 0.05)
         XCTAssertEqual(midSnap.strokes.count, 1)

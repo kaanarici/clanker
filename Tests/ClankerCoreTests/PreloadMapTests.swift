@@ -17,8 +17,8 @@ final class PreloadMapTests: XCTestCase {
             await c.startLiveSession(driver: ComputahProcessClient(transport: transport))
             try await adapter.ensureConnected()
             c.beginTurn(mode: voice ? "transcribe" : "typed")
-            await c.preloadTask?.value
-            let initial = try XCTUnwrap(c.preloadedScreen?.observation)
+            let sent = await c.preload.sending?.value
+            let initial = try XCTUnwrap(sent?.observation)
             socket.pushIncomingJSON(["type":"response.created","response":["id":"pre"]])
             socket.pushIncomingJSON(["type":"response.completed","response":["id":"pre","output":[]]])
             let acknowledged = await waitUntil { adapter.preloadedFrameID == initial.frameID }
@@ -26,7 +26,7 @@ final class PreloadMapTests: XCTestCase {
             c.fixtureDesktopContext = "Running apps: Draft, Other"
             if voice {
                 c.refreshPreload()
-                await c.preloadRefreshTask?.value
+                _ = await c.preload.checking?.value
             }
             let taken = await c.takePreloadedScreen()
             let current = try XCTUnwrap(taken)

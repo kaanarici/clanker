@@ -1,19 +1,32 @@
 import Foundation
 
+/// The screen sent ahead of a request, at speech onset or the first typed key.
+struct Preload {
+    typealias Screen = (observation: Observation, frame: CapturedFrame)
+    /// Gives the screen once the model has it.
+    var sending: Task<Screen?, Never>?
+    /// At speech end: the same screen, or the newer one that replaced it. Not `compared` when no new look was possible.
+    var checking: Task<(screen: Screen?, compared: Bool), Never>?
+
+    func cancel() {
+        sending?.cancel()
+        checking?.cancel()
+    }
+}
+
 /// Voice latency: the screen goes ahead at speech onset or the first typed key, and is re-checked at speech end.
 extension LiveCompanionController {
+    /// The model is answering, or its actions are still running.
+    var modelIsBusy: Bool { (modelAdapter as? LiveModelLifecycle)?.isBusy == true }
+
     /// The adapter when it talks to the native-audio realtime model.
     var nativeAdapter: OpenAIResponsesWebSocketAdapter? {
         (modelAdapter as? OpenAIResponsesWebSocketAdapter).flatMap { $0.configuration.isRealtime ? $0 : nil }
     }
 
-    private var adapterIsIdle: Bool {
-        (modelAdapter as? OpenAIResponsesWebSocketAdapter).map { !$0.isBusy } ?? false
-    }
-
     /// Speech onset or the first typed character of a new task: start timing and send the screen ahead.
     func beginTurn(mode: String) {
-        guard adapterIsIdle else { return }
+        guard modelAdapter is OpenAIResponsesWebSocketAdapter, !modelIsBusy else { return }
         timeline = TurnTimeline()
         timeline.mode = mode
         beginPreload()
@@ -47,23 +60,19 @@ extension LiveCompanionController {
 
     /// Captures the screen and sends it (with the desk map) to the model while the user is still talking or typing.
     func beginPreload() {
-        guard isLive, preloadTask == nil, let adapter = modelAdapter as? OpenAIResponsesWebSocketAdapter, !adapter.isBusy else { return }
+        guard isLive, preload.sending == nil, let adapter = modelAdapter as? OpenAIResponsesWebSocketAdapter, !adapter.isBusy else { return }
         if !isSessionRunning { leaveWorkBehind() }
         shownDisplayID = nil
-        preloadedScreen = nil
-        preloadChecked = false
-        preloadTask = Task { @MainActor [weak self] in
-            guard let self, !Task.isCancelled, let screen = try? await self.observeScreen(), !Task.isCancelled else { return }
-            if await adapter.preload(observation: screen.observation, frame: screen.frame), !Task.isCancelled {
-                self.preloadedScreen = screen
-            }
+        preload.sending = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled, let screen = try? await self.observeScreen(), !Task.isCancelled,
+                  await adapter.preload(observation: screen.observation, frame: screen.frame), !Task.isCancelled else { return nil }
+            return screen
         }
     }
 
     /// A background app can start or quit without changing a pixel. Keep the current desk map
     /// and target, sending only the map with the words if the earlier upload was acknowledged.
-    private func updatedMap(_ pre: (observation: Observation, frame: CapturedFrame),
-                            _ now: (observation: Observation, frame: CapturedFrame)) -> CapturedFrame? {
+    private func updatedMap(_ pre: Preload.Screen, _ now: Preload.Screen) -> CapturedFrame? {
         let a = pre.observation, b = now.observation
         guard nativeAdapter == nil, a.desktopContext != b.desktopContext,
               a.epoch == b.epoch, a.windowID == b.windowID, a.transform == b.transform,
@@ -73,61 +82,50 @@ extension LiveCompanionController {
         return frame
     }
 
+    /// The preload, if it still shows the screen as it is `now`. Actions stay grounded on the picture the model has.
+    private func stillGood(_ pre: Preload.Screen, _ now: Preload.Screen) -> Preload.Screen? {
+        var same = pre
+        if let frame = updatedMap(pre, now) {
+            same = (now.observation, frame)
+        } else if ScreenChange.differs(pre, now) {
+            return nil
+        } else {
+            coordinator.registerObservation(pre.observation)
+        }
+        timeline.preload = "hit"
+        return same
+    }
+
     /// Speech end: if the screen changed since the preload, send only a fresh screenshot; otherwise keep the preload.
     func refreshPreload() {
-        guard let first = preloadTask, preloadRefreshTask == nil else { return }
-        preloadRefreshTask = Task { @MainActor [weak self] in
-            await first.value
-            guard let self, !Task.isCancelled, let pre = self.preloadedScreen, let adapter = self.modelAdapter as? OpenAIResponsesWebSocketAdapter,
-                  let now = try? await self.observeScreen(), !Task.isCancelled else { return }
-            if let frame = self.updatedMap(pre, now) {
-                self.preloadedScreen = (now.observation, frame)
-                self.timeline.preload = "hit"
-            } else if !ScreenChange.differs(pre, now) {
-                // Actions stay grounded on the screenshot the model already has.
-                self.coordinator.registerObservation(pre.observation)
-                self.timeline.preload = "hit"
-            } else if await adapter.preload(observation: now.observation, frame: now.frame) {
-                guard !Task.isCancelled else { return }
-                self.preloadedScreen = now
-                self.timeline.preload = "refresh"
-            } else {
-                guard !Task.isCancelled else { return }
-                self.preloadedScreen = nil
-            }
-            self.preloadChecked = true
+        guard let first = preload.sending, preload.checking == nil else { return }
+        preload.checking = Task { @MainActor [weak self] in
+            let pre = await first.value
+            guard let self, !Task.isCancelled, let pre, let adapter = self.modelAdapter as? OpenAIResponsesWebSocketAdapter,
+                  let now = try? await self.observeScreen(), !Task.isCancelled else { return (pre, false) }
+            if let same = self.stillGood(pre, now) { return (same, true) }
+            guard await adapter.preload(observation: now.observation, frame: now.frame), !Task.isCancelled else { return (nil, true) }
+            self.timeline.preload = "refresh"
+            return (now, true)
         }
     }
 
     /// The screen a new turn is grounded on, from the preload when it is still current. Typed turns are checked
     /// here; a changed screen comes back fresh (and goes with the words). Nil when nothing was preloaded.
-    func takePreloadedScreen() async -> (observation: Observation, frame: CapturedFrame)? {
-        let first = preloadTask, refresh = preloadRefreshTask
-        preloadTask = nil
-        preloadRefreshTask = nil
-        await first?.value
-        await refresh?.value
-        let pre = preloadedScreen, checked = preloadChecked
-        preloadedScreen = nil
-        preloadChecked = false
-        guard let pre, pre.observation.epoch == coordinator.stateEpoch,
+    func takePreloadedScreen() async -> Preload.Screen? {
+        let taken = preload
+        preload = Preload()
+        let first = await taken.sending?.value, checked = await taken.checking?.value
+        guard let pre = checked.map({ $0.screen }) ?? first, pre.observation.epoch == coordinator.stateEpoch,
               pre.observation.displayGeneration == coordinator.displayGeneration else {
             timeline.preload = "miss"
             return nil
         }
-        if checked { return pre }
+        if checked?.compared == true { return pre }
         guard let now = try? await observeScreen() else { return nil }
-        if let frame = updatedMap(pre, now) {
-            timeline.preload = "hit"
-            return (now.observation, frame)
-        }
-        if ScreenChange.differs(pre, now) {
-            timeline.preload = "miss"
-            return now
-        }
-        coordinator.registerObservation(pre.observation)
-        timeline.preload = "hit"
-        return pre
+        if let same = stillGood(pre, now) { return same }
+        timeline.preload = "miss"
+        return now
     }
 
     /// Native audio: speech end starts a task (or, while one runs, adds to it) with the audio the model heard.
@@ -135,10 +133,8 @@ extension LiveCompanionController {
         guard let adapter = nativeAdapter else { return }
         startVoiceReviewCount(spoken: true)
         let busy = adapter.isBusy
-        var rev = coordinator.steeringRevision
         if !busy {
             cancelAllInFlightTasks()
-            stoppedByUser = false
             haltState = .active
             lastProblem = nil
             // Its words were only heard by the model, so there is nothing to resume from later.
@@ -146,22 +142,22 @@ extension LiveCompanionController {
             leaveWorkBehind()
             isSessionRunning = true
             taskLabel = "Working on it"
-            if preloadTask == nil { shownDisplayID = nil }
+            if preload.sending == nil { shownDisplayID = nil }
             refreshUIState()
-            rev = coordinator.steer()
+            coordinator.steer()
             timeline.submitNS = timeline.speechEndNS ?? LiveClock.monotonicNanoseconds()
         }
-        let live = isLive
+        let live = isLive, rev = coordinator.steeringRevision
         Task { @MainActor [weak self] in
             guard let self else { return }
-            var screen: (observation: Observation, frame: CapturedFrame)?
-            if !busy {
-                screen = live ? await self.takePreloadedScreen() : nil
-                if screen == nil, live { screen = try? await self.observeScreen() }
+            var screen: Preload.Screen?
+            if !busy, live {
+                screen = await self.takePreloadedScreen()
+                if screen == nil { screen = try? await self.observeScreen() }
                 // No-op when this exact screen already went ahead.
                 if let screen { await adapter.preload(observation: screen.observation, frame: screen.frame) }
             }
-            let obs = screen?.observation ?? self.coordinator.latestObservation ?? self.publishFreshFixtureObservation(signature: "voice-turn")
+            let obs = screen?.observation ?? self.anyObservation
             await adapter.submitAudioTurn(observation: obs, steeringRevision: rev, displayGeneration: self.coordinator.displayGeneration,
                                           connectionNamespace: self.coordinator.connectionNamespace)
         }

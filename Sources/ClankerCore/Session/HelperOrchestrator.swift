@@ -50,18 +50,12 @@ public enum TeammateSlots {
     /// Orb radius (29) + a hairline gap + marble radius.
     public static let ring: CGFloat = 43
 
-    static func angles(count: Int) -> [Double] {
-        switch count {
-        case 1: return [-28]
-        case 2: return [-28, 208]
-        default: return [-28, 208, 12]
-        }
-    }
+    private static let angles: [Double] = [-28, 208, 12]
 
     public static func offset(index: Int, count: Int) -> CGVector {
-        let all = angles(count: max(1, count))
-        let deg = all[min(max(0, index), all.count - 1)] * .pi / 180
-        return CGVector(dx: ring * cos(deg), dy: ring * sin(deg))
+        let last = min(max(1, count), angles.count) - 1
+        let angle = angles[min(max(0, index), last)] * .pi / 180
+        return CGVector(dx: ring * cos(angle), dy: ring * sin(angle))
     }
 
     public static func point(around orb: CGPoint, index: Int, count: Int) -> CGPoint {
@@ -87,18 +81,8 @@ public struct HelperSummary: Equatable, Identifiable, Sendable {
     public var color: AgentColor
     public var phase: HelperPhase
 
-    public init(
-        id: String,
-        name: String,
-        task: String,
-        color: AgentColor,
-        phase: HelperPhase = .spawning
-    ) {
-        self.id = id
-        self.name = name
-        self.task = task
-        self.color = color
-        self.phase = phase
+    public init(id: String, name: String, task: String, color: AgentColor, phase: HelperPhase) {
+        (self.id, self.name, self.task, self.color, self.phase) = (id, name, task, color, phase)
     }
 }
 
@@ -115,32 +99,6 @@ public struct HelperCursorState: Equatable, Identifiable, Sendable {
     public var orbOriginCG: CGPoint?
     public var returningToOrb: Bool
     public var returnStartedAtSec: Double?
-
-    public init(
-        id: String,
-        name: String,
-        color: AgentColor,
-        phase: HelperPhase,
-        cursor: CursorState,
-        ripples: [ClickRipple] = [],
-        spawnedAtSec: Double,
-        phaseChangedAtSec: Double? = nil,
-        orbOriginCG: CGPoint? = nil,
-        returningToOrb: Bool = false,
-        returnStartedAtSec: Double? = nil
-    ) {
-        self.id = id
-        self.name = name
-        self.color = color
-        self.phase = phase
-        self.cursor = cursor
-        self.ripples = ripples
-        self.spawnedAtSec = spawnedAtSec
-        self.phaseChangedAtSec = phaseChangedAtSec ?? spawnedAtSec
-        self.orbOriginCG = orbOriginCG
-        self.returningToOrb = returningToOrb
-        self.returnStartedAtSec = returnStartedAtSec
-    }
 
     /// Tag appears on spawn (first 1.8 s), while waiting for an answer, or on completion.
     public func tagVisibility(at nowSec: Double) -> Double {

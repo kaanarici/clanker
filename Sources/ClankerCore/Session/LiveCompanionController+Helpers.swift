@@ -4,19 +4,11 @@ import Foundation
 /// Helper agents: spawning, steering and stopping them, and passing their results to the main agent.
 extension LiveCompanionController {
     /// Handles the main model's `spawn_helper` tool call.
-    internal func handleSpawnHelperCommand(_ cmd: ActivePreviewCommand) -> String {
-        let name = (cmd.payload.helperName ?? "Helper").trimmingCharacters(in: .whitespacesAndNewlines)
-        let task = (cmd.payload.helperTask ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !task.isEmpty else {
-            return "{\"ok\":false,\"error\":\"spawn_helper requires a non-empty task\"}"
-        }
-        switch spawnHelper(name: name.isEmpty ? "Helper" : name, task: task) {
-        case .success(let summary):
-            let safeName = summary.name.replacingOccurrences(of: "\"", with: "\\\"")
-            return "{\"ok\":true,\"helper_id\":\"\(summary.id)\",\"name\":\"\(safeName)\",\"color\":\"\(summary.color.rawValue)\",\"status\":\"running\"}"
-        case .failure(let err):
-            let safeErr = err.localizedDescription.replacingOccurrences(of: "\"", with: "\\\"")
-            return "{\"ok\":false,\"error\":\"\(safeErr)\"}"
+    func spawnHelperReply(_ payload: CommandPayload) -> String {
+        switch spawnHelper(name: payload.helperName ?? "", task: payload.helperTask ?? "") {
+        case .success(let helper):
+            Self.json(["ok": true, "helper_id": helper.id, "name": helper.name, "color": helper.color.rawValue, "status": "running"])
+        case .failure(let error): Self.json(ok: false, error: error.localizedDescription)
         }
     }
 
@@ -26,10 +18,8 @@ extension LiveCompanionController {
 
         public var errorDescription: String? {
             switch self {
-            case .capacityReached(let limit):
-                return "At most \(limit) helper cursors can run at the same time."
-            case .emptyTask:
-                return "Helper task cannot be empty."
+            case .capacityReached(let limit): "At most \(limit) helper cursors can run at the same time."
+            case .emptyTask: "Helper task cannot be empty."
             }
         }
     }
@@ -37,38 +27,38 @@ extension LiveCompanionController {
     /// Spawns a concurrent helper agent with its own tinted shard cursor, color, and Terra session.
     @discardableResult
     public func spawnHelper(name: String, task: String) -> Result<HelperSummary, HelperSpawnError> {
-        let cleanTask = task.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanTask.isEmpty else { return .failure(.emptyTask) }
+        let task = task.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !task.isEmpty else { return .failure(.emptyTask) }
 
         // Reserve every slot currently visible on the orb (including fading `.done` marbles)
         // so spawning a replacement never creates 4 entries sharing a single slot.
-        let usedColors = Set(activeHelpers.map(\.color))
-        guard let color = AgentColor.helperPalette.first(where: { !usedColors.contains($0) }) else {
+        let used = Set(activeHelpers.map(\.color))
+        guard let color = AgentColor.helperPalette.first(where: { !used.contains($0) }) else {
             return .failure(.capacityReached(limit: AgentColor.helperPalette.count))
         }
 
-        let helperID = "helper-\(nextHelperSeq)"
+        let id = "helper-\(nextHelperSeq)"
         nextHelperSeq += 1
-        let cleanName = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(20))
-        let displayName = cleanName.isEmpty ? "Helper" : cleanName
-
-        let summary = HelperSummary(id: helperID, name: displayName, task: cleanTask, color: color, phase: .spawning)
-        activeHelpers.append(summary)
-
-        let marble = marbleHomeCG(for: helperID)
-        overlayEngine.registerHelper(id: helperID, name: displayName, color: color, orbOriginCG: marble)
+        let short = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(20))
+        let helper = HelperSummary(id: id, name: short.isEmpty ? "Helper" : short, task: task, color: color, phase: .spawning)
+        activeHelpers.append(helper)
+        overlayEngine.registerHelper(id: id, name: helper.name, color: color, orbOriginCG: marbleHomeCG(for: id))
         redrawOverlay()
 
-        let runner = HelperSessionRunner(
-            id: helperID,
-            name: displayName,
-            task: cleanTask,
-            color: color,
-            controller: self
-        )
-        helperRunners[helperID] = runner
+        let runner = HelperSessionRunner(id: id, name: helper.name, task: task, color: color, controller: self)
+        helperRunners[id] = runner
         runner.start()
-        return .success(summary)
+        return .success(helper)
+    }
+
+    /// Helpers reach a model, or a test stands in for one.
+    var helpersCanConnect: Bool {
+        preferences.model.allowNetworkTransmission || helperTransportFactory != nil || helperHTTPTransportFactory != nil
+    }
+
+    /// What a helper's message goes with: the screen just taken for it, or the last one seen.
+    func helperContext(_ screen: (observation: Observation, frame: CapturedFrame)? = nil) -> TurnContext {
+        coordinator.context(on: screen?.observation ?? anyObservation)
     }
 
     /// The helper with this ID or display name.
@@ -98,31 +88,24 @@ extension LiveCompanionController {
 
     /// Stops one helper agent cleanly: cancels its model session, its place in line to ask,
     /// overlay visuals, and widgets owned by it.
-    public func stopHelper(id: String) {
-        let runner = helperRunners.removeValue(forKey: id)
-        runner?.cancel()
-        activeWidgets.removeAll { $0.ownerID == id }
-        overlayEngine.cancelOwner(id, toOrbCG: marbleHomeCG(for: id), reduceMotion: effectiveReduceMotion)
-        activeHelpers.removeAll { $0.id == id }
-        redrawOverlay()
-        Task { await self.confirmTurn.cancelAll(for: id) }
-    }
+    public func stopHelper(id: String) { stopHelpers([id]) }
 
     /// Stops every active helper (called on global Stop / Esc / physical takeover).
-    public func stopAllHelpers() {
-        let runners = Array(helperRunners.values)
-        helperRunners.removeAll()
-        let ids = activeHelpers.map(\.id)
-        for runner in runners { runner.cancel() }
+    public func stopAllHelpers() { stopHelpers(activeHelpers.map(\.id)) }
+
+    private func stopHelpers(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
         for id in ids {
+            helperRunners.removeValue(forKey: id)?.cancel()
             activeWidgets.removeAll { $0.ownerID == id }
             overlayEngine.cancelOwner(id, toOrbCG: marbleHomeCG(for: id), reduceMotion: effectiveReduceMotion)
             Task { await self.confirmTurn.cancelAll(for: id) }
         }
-        activeHelpers.removeAll()
+        activeHelpers.removeAll { ids.contains($0.id) }
+        redrawOverlay()
     }
 
-    internal func updateHelperState(id: String, phase: HelperPhase) {
+    func updateHelperState(id: String, phase: HelperPhase) {
         if let idx = activeHelpers.firstIndex(where: { $0.id == id }) {
             activeHelpers[idx].phase = phase
         }
@@ -138,7 +121,7 @@ extension LiveCompanionController {
         return CGPoint(x: orb.x + o.dx, y: orb.y + o.dy)
     }
 
-    internal func helperDidFinish(id: String, name: String, summary: String) {
+    func helperDidFinish(id: String, name: String, summary: String) {
         updateHelperState(id: id, phase: .done)
         helperRunners.removeValue(forKey: id)
         enqueueHelperReport(name: name, summary: summary)
@@ -153,40 +136,19 @@ extension LiveCompanionController {
 
     /// Queues a helper's finished result and delivers it to the main agent at the next idle pause
     /// (never cutting off user speech or an active main-agent reply).
-    internal func enqueueHelperReport(name: String, summary: String) {
+    func enqueueHelperReport(name: String, summary: String) {
         let clean = summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        let line = clean.isEmpty ? "\(name) finished." : "\(name) finished: \(clean)"
-        pendingHelperReports.append(line)
+        pendingHelperReports.append(clean.isEmpty ? "\(name) finished." : "\(name) finished: \(clean)")
         flushHelperReportsIfIdle()
     }
 
-    internal func flushHelperReportsIfIdle() {
-        guard !pendingHelperReports.isEmpty,
-              !isUserSpeaking,
-              !audioPipeline.meter.isSpeaking,
-              !isSessionRunning,
-              !hasWaitingConfirm,
-              let adapter = modelAdapter as? LiveModelLifecycle,
-              !adapter.isBusy,
-              preferences.model.allowNetworkTransmission || helperTransportFactory != nil || helperHTTPTransportFactory != nil else { return }
-        let reports = pendingHelperReports
-        pendingHelperReports.removeAll()
+    func flushHelperReportsIfIdle() {
+        guard !pendingHelperReports.isEmpty, !isUserSpeaking, !audioPipeline.meter.isSpeaking, !isSessionRunning, !hasWaitingConfirm,
+              let adapter = modelAdapter as? LiveModelLifecycle, !adapter.isBusy, helpersCanConnect else { return }
         let note = "Helper update (summarize briefly for the user if helpful, or leave quiet if already visible):\n"
-            + reports.joined(separator: "\n")
-        let obs = coordinator.latestObservation ?? publishFreshFixtureObservation(signature: "helper-report")
-        let rev = coordinator.steeringRevision
-        let dispGen = coordinator.displayGeneration
-        let ns = coordinator.connectionNamespace
-        Task {
-            await adapter.submitInstruction(
-                note,
-                observation: obs,
-                frame: nil,
-                deicticCrop: nil,
-                steeringRevision: rev,
-                displayGeneration: dispGen,
-                connectionNamespace: ns
-            )
-        }
+            + pendingHelperReports.joined(separator: "\n")
+        pendingHelperReports.removeAll()
+        let context = helperContext()
+        Task { await adapter.submit(note, in: context) }
     }
 }

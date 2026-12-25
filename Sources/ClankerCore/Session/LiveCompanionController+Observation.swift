@@ -14,7 +14,7 @@ extension LiveCompanionController {
 
     /// Our own windows (composer, overlays) stay hidden from Terra unless the app marks them as practice surfaces.
     private func hiddenFromAgent(_ w: ComputahWindowInfo) -> Bool {
-        w.pid == UInt32(ProcessInfo.processInfo.processIdentifier)
+        w.pid == Self.ownPID
             && !(agentVisibleOwnWindowNumbers?() ?? []).contains(UInt32(truncatingIfNeeded: w.windowID))
     }
 
@@ -47,42 +47,31 @@ extension LiveCompanionController {
     /// Passive floating overlays (a dictation HUD above layer 0, owned by an accessory app without keyboard
     /// focus) must never take clicks or typing from the app windows under them. Focused accessory panels
     /// (a search or launcher panel) stay clickable.
-    public nonisolated static func isPassiveOverlayWindow(
-        layer: Int,
-        ownerName: String,
-        isRegularApp: Bool,
-        isFocusedApp: Bool
-    ) -> Bool {
-        if passThroughOwners.contains(ownerName) { return true }
-        if layer > 0 && !isRegularApp && !isFocusedApp { return true }
-        return false
+    public nonisolated static func isPassiveOverlayWindow(layer: Int, ownerName: String, isRegularApp: Bool, isFocusedApp: Bool) -> Bool {
+        passThroughOwners.contains(ownerName) || layer > 0 && !isRegularApp && !isFocusedApp
+    }
+
+    /// What the window server shows right now, front to back, without what is as good as invisible.
+    private static func windowServerList() -> [(window: ComputahWindowInfo, owner: String)] {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.compactMap { w in
+            guard let pid = w[kCGWindowOwnerPID as String] as? Int, let num = w[kCGWindowNumber as String] as? Int,
+                  let layer = w[kCGWindowLayer as String] as? Int, (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.01,
+                  let b = (w[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }) else { return nil }
+            return (ComputahWindowInfo(windowID: UInt64(num), pid: UInt32(pid), title: w[kCGWindowName as String] as? String ?? "",
+                                       bounds: ComputahRect(x: b.minX, y: b.minY, width: b.width, height: b.height), layer: Int32(layer)),
+                    w[kCGWindowOwnerName as String] as? String ?? "")
+        }
     }
 
     private static func windowServerFront(ownVisible: Set<UInt32>, pid only: UInt32? = nil, where match: (CGRect) -> Bool) -> ComputahWindowInfo? {
-        let own = Int(ProcessInfo.processInfo.processIdentifier)
         let focusedPID = only == nil ? accessibilityFocusedPID() : nil
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        for w in list {
-            guard let pid = w[kCGWindowOwnerPID as String] as? Int, let num = w[kCGWindowNumber as String] as? Int,
-                  let layer = w[kCGWindowLayer as String] as? Int, layer < 1000,
-                  (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.01,
-                  let b = w[kCGWindowBounds as String] as? [String: Double],
-                  let x = b["X"], let y = b["Y"], let width = b["Width"], let height = b["Height"],
-                  only.map({ UInt32(pid) == $0 }) ?? true,
-                  match(CGRect(x: x, y: y, width: width, height: height)) else { continue }
-            if only != nil && layer != 0 { continue }
-            if pid == own && !ownVisible.contains(UInt32(num)) { continue }
-            if only == nil {
-                let owner = w[kCGWindowOwnerName as String] as? String ?? ""
-                let isRegular = layer == 0 || NSRunningApplication(processIdentifier: pid_t(pid))?.activationPolicy == .regular
-                if isPassiveOverlayWindow(layer: layer, ownerName: owner, isRegularApp: isRegular, isFocusedApp: focusedPID == UInt32(pid)) {
-                    continue
-                }
-            }
-            return ComputahWindowInfo(windowID: UInt64(num), pid: UInt32(pid), title: w[kCGWindowName as String] as? String ?? "",
-                                      bounds: ComputahRect(x: x, y: y, width: width, height: height), layer: Int32(layer))
-        }
-        return nil
+        return windowServerList().first { w, owner in
+            guard w.layer < 1000, match(w.bounds.cgRect), w.pid != ownPID || ownVisible.contains(UInt32(w.windowID)) else { return false }
+            if let only { return w.pid == only && w.layer == 0 }
+            let isRegular = w.layer == 0 || NSRunningApplication(processIdentifier: pid_t(w.pid))?.activationPolicy == .regular
+            return !isPassiveOverlayWindow(layer: Int(w.layer), ownerName: owner, isRegularApp: isRegular, isFocusedApp: focusedPID == w.pid)
+        }?.window
     }
 
     /// System processes whose windows sit above apps but never take clicks for them.
@@ -98,18 +87,13 @@ extension LiveCompanionController {
 
     /// Every prompt of that kind on screen.
     public static func windowServerPrompts() -> [CGRect] {
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        return list.compactMap { w in
-            guard promptOwners.contains(w[kCGWindowOwnerName as String] as? String ?? ""), (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.01,
-                  let b = w[kCGWindowBounds as String] as? NSDictionary else { return nil }
-            return CGRect(dictionaryRepresentation: b)
-        }
+        windowServerList().filter { promptOwners.contains($0.owner) }.map(\.window.bounds.cgRect)
     }
 
     /// The answer to such a prompt is the person's: an agent that could click Allow could grant itself anything.
-    func refusalOverPrompt(at points: [CGPoint]) -> ComputahProtocolError? {
+    func refusalOverPrompt(at points: [CGPoint]) -> ComputahClientError? {
         guard let prompts = systemPrompts?(), points.contains(where: { p in prompts.contains { $0.contains(p) } }) else { return nil }
-        return ComputahProtocolError(code: "system_prompt", message: "macOS is asking the user something there, and only they may answer. Nothing was sent. "
+        return Self.refusal("system_prompt", "macOS is asking the user something there, and only they may answer. Nothing was sent. "
             + "Carry on with what isn't covered, or tell them with a label that it waits for them.")
     }
 
@@ -165,12 +149,11 @@ extension LiveCompanionController {
     /// A driver refusal can name a newly visible window. Recheck the actual pointer
     /// recipient before moving the click and subsequent keyboard focus to it.
     func coveringPointerWindow(_ id: UInt64, at point: CGPoint, in windows: [ComputahWindowInfo]) -> ComputahWindowInfo? {
-        guard let top = windows.first(where: { $0.windowID == id && actionable($0) && $0.bounds.cgRect.contains(point) })
-        else { return nil }
+        guard let top = windows.first(where: { $0.windowID == id && actionable($0) && $0.bounds.cgRect.contains(point) }) else { return nil }
         // Without a system hit test only the driver's normal document windows are eligible.
         guard systemWindowAt != nil else { return top.layer == 0 ? top : nil }
-        guard let hit = topmostWindow(at: point, in: windows), hit.pid == top.pid, hit.windowID == id else { return nil }
-        return top
+        let hit = topmostWindow(at: point, in: windows)
+        return hit?.pid == top.pid && hit?.windowID == id ? top : nil
     }
 
     struct WindowHit {
@@ -183,7 +166,7 @@ extension LiveCompanionController {
               let document = windows.first(where: { $0.layer == 0 && actionable($0) && $0.bounds.cgRect.contains(point) }),
               document.pid == hit.pid, document.bounds.cgRect == frame,
               // Right after a request is typed the keyboard is in our own pill, which says nothing about the windows below.
-              [document.pid, UInt32(ProcessInfo.processInfo.processIdentifier)].contains(systemFocusedPID?()) || (document.pid == keyboardTarget?.pid && document.windowID == keyboardTarget?.windowID),
+              [document.pid, Self.ownPID].contains(systemFocusedPID?()) || (document.pid == keyboardTarget?.pid && document.windowID == keyboardTarget?.windowID),
               !windows.contains(where: { $0.windowID != document.windowID && $0.pid == hit.pid && $0.layer == 0 &&
                                           actionable($0) && $0.bounds.cgRect == frame })
         else { return nil }
@@ -215,14 +198,18 @@ extension LiveCompanionController {
 
     /// Where `type` and `key` go: the frontmost app's focused window.
     func focusedWindow(in windows: [ComputahWindowInfo]) -> ComputahWindowInfo? {
-        if let pid = systemFocusedPID?(), pid != UInt32(ProcessInfo.processInfo.processIdentifier) {
+        if let pid = systemFocusedPID?(), pid != Self.ownPID {
             let own = windows.filter { $0.pid == pid && actionable($0) && $0.layer == 0 }
             // A focused system panel (search) isn't leasable; keystrokes reach it through the frontmost app's lease.
             if let w = own.first(where: \.focused) ?? own.first { return w }
         }
         let eligible = windows.filter { actionable($0) && $0.layer == 0 }
-        guard let front = eligible.first else { return nil }
-        return eligible.first { $0.pid == front.pid && $0.focused } ?? front
+        return eligible.first { $0.pid == eligible[0].pid && $0.focused } ?? eligible.first
+    }
+
+    /// Where the agent's keys go.
+    private func keyboardWindow(in windows: [ComputahWindowInfo]) -> ComputahWindowInfo? {
+        keysFollowFocus ? focusedWindow(in: windows) : workWindow(in: windows)
     }
 
     func workWindow(in windows: [ComputahWindowInfo]) -> ComputahWindowInfo? {
@@ -277,8 +264,7 @@ extension LiveCompanionController {
             guard await onlyTheSurroundingsMoved(since: source, to: snapshot, before: before, after: after, target: target, at: point) else { return nil }
         }
         let windows = try await client.listWindows()
-        let keyboard = keysFollowFocus ? focusedWindow(in: windows) : workWindow(in: windows)
-        guard matches(recipient(windows, keyboard: keyboard)),
+        guard matches(recipient(windows, keyboard: keyboardWindow(in: windows))),
               let latest = coordinator.latestObservation, source.matchesLiveTarget(latest),
               isCurrent(source.epoch) else { return nil }
         return snapshot
@@ -317,12 +303,13 @@ extension LiveCompanionController {
     func noteReviewedControl(_ review: ActionReviewRequest, at point: CGPoint) async {
         reviewedControl = nil
         reviewedItem = nil
-        if isLive, let openMenuItem, let item = await Task.detached(operation: { openMenuItem(point) }).value {
+        guard isLive, let client = computahClient else { return }
+        if let openMenuItem, let item = await Task.detached(operation: { openMenuItem(point) }).value {
             return reviewedItem = (review.sourceObservation.frameID, item.name)
         }
-        guard isLive, let client = computahClient, let windows = try? await client.listWindows(),
-              let target = topmostWindow(at: point, in: windows), let snapshot = try? await observeWindow(target, client: client) else { return }
-        guard let control = await control(of: target, at: point), control.isControl else { return }
+        guard let windows = try? await client.listWindows(), let target = topmostWindow(at: point, in: windows),
+              let snapshot = try? await observeWindow(target, client: client),
+              let control = await control(of: target, at: point), control.isControl else { return }
         reviewedControl = ReviewedControl(frameID: review.sourceObservation.frameID, control: control, form: Self.form(snapshot))
     }
 
@@ -374,56 +361,31 @@ extension LiveCompanionController {
         }
         if capturePipeline.restricted { return "Some apps are hidden. Guide only. Explain and annotate only." }
         if displayScreenshotProvider != nil, let fixtureDesktopContext { return fixtureDesktopContext }
-        let displayNames = self.displayNames
-        let map = ComputahDesktopContext.format(
-            displays: cachedDisplays,
-            descriptors: displayDescriptorsOverride,
-            windows: windows.filter { !hiddenFromAgent($0) },
-            apps: cachedApps,
-            focusedWindowID: focusedWindow(in: windows)?.windowID,
-            shownDisplayID: shownDisplayID,
-            composerDisplayID: displayForNewTask?(),
-            cursorDisplayID: preferredDisplayForComposerSummon()
-        )
+        let displayNames = self.displayNames, visible = windows.filter { !hiddenFromAgent($0) }
+        var lines = [ComputahDesktopContext.format(
+            displays: cachedDisplays, descriptors: displayDescriptorsOverride, windows: visible, apps: cachedApps,
+            focusedWindowID: focusedWindow(in: windows)?.windowID, shownDisplayID: shownDisplayID, composerDisplayID: displayForNewTask?(),
+            cursorDisplayID: preferredDisplayForComposerSummon())]
         // An app can be frontmost with no windows (just launched); say so, plus where keystrokes go.
-        let defaultBrowserID = AppLaunch.defaultBrowserBundleID()
-        let appName = { (pid: UInt32?) in pid.flatMap { p in NSRunningApplication(processIdentifier: pid_t(p))?.localizedName } }
-        let taggedAppName = { (pid: UInt32?) -> String? in
-            guard let p = pid, let app = NSRunningApplication(processIdentifier: pid_t(p)) else { return nil }
-            return AppLaunch.annotatedAppName(for: app, defaultBrowserID: defaultBrowserID)
+        let browserID = AppLaunch.defaultBrowserBundleID()
+        let running = NSWorkspace.shared.runningApplications, front = NSWorkspace.shared.frontmostApplication, focused = systemFocusedPID?()
+        func app(_ pid: UInt32?) -> NSRunningApplication? { pid.flatMap { NSRunningApplication(processIdentifier: pid_t($0)) } }
+        func tagged(_ app: NSRunningApplication?) -> String? { app.flatMap { AppLaunch.annotatedAppName(for: $0, defaultBrowserID: browserID) } }
+        func add(_ title: String, _ names: [String]) {
+            if !names.isEmpty { lines.append("\(title): \(names.joined(separator: ", "))") }
         }
-        var lines = [map]
-        let running = NSWorkspace.shared.runningApplications
-            .filter { $0.activationPolicy == .regular && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
-            .compactMap { AppLaunch.annotatedAppName(for: $0, defaultBrowserID: defaultBrowserID) }
-        if !running.isEmpty { lines.append("Running apps: \(running.joined(separator: ", "))") }
-        if let front = taggedAppName(NSWorkspace.shared.frontmostApplication?.pid) {
-            lines.append("Frontmost app: \(front)")
-        }
-        if let focus = appName(systemFocusedPID?()) { lines.append("Keyboard focus: \(focus)") }
-        let elsewhere = windows.filter(reachableOffSpace).prefix(8).compactMap { w -> String? in
-            guard let name = taggedAppName(w.pid) else { return nil }
-            let disp = ComputahWindowSelector.ownerDisplayID(for: w, displays: cachedDisplays).flatMap { displayNames[$0] }
-            let onDisp = disp.map { " on \($0)" } ?? ""
-            return w.title.isEmpty ? "\(name)\(onDisp)" : "\(name) (\(w.title.prefix(40)))\(onDisp)"
-        }
-        if !elsewhere.isEmpty { lines.append("Windows on other desktops (open brings one here): \(elsewhere.joined(separator: ", "))") }
-        if let w = offSpaceWorkWindow { lines.append(Self.offSpaceLine(app: appName(w.pid) ?? "the app", title: w.title)) }
+        add("Running apps", running.filter { $0.activationPolicy == .regular && $0.pid != Self.ownPID }.compactMap(tagged))
+        add("Frontmost app", [tagged(front)].compactMap { $0 })
+        add("Keyboard focus", [app(focused)?.localizedName].compactMap { $0 })
+        add("Windows on other desktops (open brings one here)", windows.filter(reachableOffSpace).prefix(8).compactMap { w in
+            let display = ComputahWindowSelector.ownerDisplayID(for: w, displays: cachedDisplays).flatMap { displayNames[$0] }
+            return tagged(app(w.pid)).map { $0 + (w.title.isEmpty ? "" : " (\(w.title.prefix(40)))") + (display.map { " on \($0)" } ?? "") }
+        })
+        if let w = offSpaceWorkWindow { lines.append(Self.offSpaceLine(app: app(w.pid)?.localizedName ?? "the app", title: w.title)) }
         if preferences.appNotesEnabled, !appNotes.isEmpty {
-            var visibleNames: [String] = []
-            if let front = appName(NSWorkspace.shared.frontmostApplication?.pid) {
-                visibleNames.append(front)
-            }
-            if let focus = appName(systemFocusedPID?()) { visibleNames.append(focus) }
-            if let kt = keyboardTarget, let targetName = appName(kt.pid) { visibleNames.append(targetName) }
-            for w in windows where !hiddenFromAgent(w) && w.onScreen {
-                if let name = appName(w.pid) ?? cachedApps.first(where: { $0.pid == w.pid })?.name {
-                    visibleNames.append(name)
-                }
-            }
-            if let section = AppNotesStore.promptSection(forActiveApps: visibleNames, notes: appNotes) {
-                lines.append(section)
-            }
+            let names = [front?.localizedName, app(focused)?.localizedName, app(keyboardTarget?.pid)?.localizedName]
+                + visible.filter(\.onScreen).map { w in app(w.pid)?.localizedName ?? cachedApps.first { $0.pid == w.pid }?.name }
+            if let section = AppNotesStore.promptSection(forActiveApps: names.compactMap { $0 }, notes: appNotes) { lines.append(section) }
         }
         if preferences.guideOnly {
             lines.append("Guide-only mode is active: explain, point, circle, spotlight, label, or show widgets only; never open apps, click, drag, scroll, type, or press keys.")
@@ -437,21 +399,15 @@ extension LiveCompanionController {
 
     func captureScreen(_ id: UInt32, minFrameNS: UInt64 = 0) async throws -> (jpegData: Data, width: Int, height: Int, boundsCG: CGRect) {
         if let provider = displayScreenshotProvider { return try await provider(id) }
-        return try await capturePipeline.captureDisplaySnapshot(
-            displayID: id,
-            maxSide: 1280,
-            keepingOwnWindows: agentVisibleOwnWindowNumbers?() ?? [],
-            minFrameNS: minFrameNS
-        )
+        return try await capturePipeline.captureDisplaySnapshot(displayID: id, maxSide: 1280, keepingOwnWindows: agentVisibleOwnWindowNumbers?() ?? [],
+                                                                minFrameNS: minFrameNS)
     }
 
     /// Captures the display Terra is looking at, builds the desk map, and registers the screenshot
     /// as the observation every following tool call is grounded on.
     @discardableResult
     public func observeScreen(displayID: UInt32? = nil, minFrameNS: UInt64 = 0) async throws -> (observation: Observation, frame: CapturedFrame) {
-        guard let client = computahClient else {
-            throw ComputahClientError.binaryNotFound("Live computah driver is not started")
-        }
+        guard let client = computahClient else { throw ComputahClientError.binaryNotFound("Live computah driver is not started") }
         if cachedDisplays.isEmpty { await refreshDisplays() }
         let target = displayID ?? shownDisplayID ?? displayForNewTask?() ?? cachedDisplays.first(where: \.isMain)?.displayID ?? CGMainDisplayID()
 
@@ -506,25 +462,26 @@ extension LiveCompanionController {
         lastScreenGrid = LumaGrid(jpeg: jpeg)
         let frameID = nextScreenFrameID
         if reviewScenes.count == 2 { reviewScenes.removeFirst() }
-        reviewScenes.append(ReviewScene(frameID: frameID, windows: windows, grid: lastScreenGrid,
-                                        keyboard: keysFollowFocus ? focusedWindow(in: windows) : workWindow(in: windows)))
+        reviewScenes.append(ReviewScene(frameID: frameID, windows: windows, grid: lastScreenGrid, keyboard: keyboardWindow(in: windows)))
         latestFrameCGImage = CGImageSourceCreateWithData(jpeg as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
         let frame = CapturedFrame(frameID: frameID, width: Int(size.width), height: Int(size.height), jpegData: jpeg)
         capturePipeline.latestFrame = frame
         let obs = Observation(
             frameID: frameID, epoch: coordinator.stateEpoch, displayGeneration: coordinator.displayGeneration,
             windowID: windowID, windowTitle: title, windowBoundsCG: boundsCG,
-            transform: CoordinateTransform(
-                displayGeneration: coordinator.displayGeneration, displayID: displayID,
-                primaryDisplayHeight: primaryDisplayHeight, targetBoundsCG: boundsCG,
-                imagePixelSize: size, backingScaleFactor: scale
-            ),
+            transform: transform(of: boundsCG, imageSize: size, on: displayID, scale: scale),
             snapshotID: "\(snapshotPrefix)-\(frameID)",
             contentID: frameID,
             desktopContext: deskMap(windows: windows, shownDisplayID: deskMapDisplayID)
         )
         coordinator.registerObservation(obs)
         return (obs, frame)
+    }
+
+    /// How places in a picture of `bounds` map to the desktop.
+    func transform(of bounds: CGRect, imageSize: CGSize, on displayID: UInt32 = 0, scale: CGFloat = 2) -> CoordinateTransform {
+        CoordinateTransform(displayGeneration: coordinator.displayGeneration, displayID: displayID, primaryDisplayHeight: primaryDisplayHeight,
+                            targetBoundsCG: bounds, imagePixelSize: imageSize, backingScaleFactor: scale)
     }
 
     nonisolated static func offSpaceLine(app: String, title: String) -> String {
@@ -566,49 +523,37 @@ extension LiveCompanionController {
     /// driver still calibrates points to window coordinates, and the fresh snapshot id passes its stale checks.
     private func observeWindowWithImage(_ w: ComputahWindowInfo, client: ComputahProcessClient,
                                         screenshot: Bool) async throws -> (Observation, ComputahCapturedImage?) {
-        var lastError: Error = ComputahClientError.missingLease
-        for _ in 0..<2 {
-            do {
-                let lease: ComputahStartResponse
-                if let cached = leases[w.windowID] {
-                    lease = cached
-                } else {
-                    lease = try await client.startLease(ComputahStartRequest(
-                        sessionID: "computah-live", pid: w.pid, windowID: w.windowID, deliveryMode: .background, resetUserStop: true
-                    ))
-                    leases[w.windowID] = lease
-                }
-                let resp = try await client.observe(ComputahObserveRequest(
-                    leaseID: lease.leaseID, generation: lease.generation, windowID: w.windowID,
-                    // Over there a point has to be turned into the control under it, and only a whole look says where controls are.
-                    whole: reachableOffSpace(w), includeScreenshot: screenshot
-                ))
-                let bounds = resp.bounds.cgRect
-                return (Observation(
-                    frameID: 0, epoch: coordinator.stateEpoch, displayGeneration: coordinator.displayGeneration,
-                    windowID: resp.windowID, windowTitle: resp.title, windowBoundsCG: bounds,
-                    transform: CoordinateTransform(
-                        displayGeneration: coordinator.displayGeneration, displayID: 0, primaryDisplayHeight: primaryDisplayHeight,
-                        targetBoundsCG: bounds, imagePixelSize: bounds.size
-                    ),
-                    leaseID: resp.leaseID, leaseGeneration: resp.generation, snapshotID: resp.snapshotID,
-                    contentID: 0,
-                    computahElements: resp.elements, computahScaleX: resp.scaleX, computahScaleY: resp.scaleY,
-                    computahImageWidth: resp.imageWidth, computahImageHeight: resp.imageHeight
-                ), resp.screenshot)
-            } catch {
-                lastError = error
-                leases[w.windowID] = nil
+        func look() async throws -> (Observation, ComputahCapturedImage?) {
+            var lease = leases[w.windowID]
+            if lease == nil {
+                lease = try await client.startLease(ComputahStartRequest(sessionID: "computah-live", pid: w.pid, windowID: w.windowID,
+                                                                         deliveryMode: .background, resetUserStop: true))
+                leases[w.windowID] = lease
             }
+            guard let lease else { throw ComputahClientError.missingLease }
+            let seen = try await client.observe(ComputahObserveRequest(
+                leaseID: lease.leaseID, generation: lease.generation, windowID: w.windowID,
+                // Over there a point has to be turned into the control under it, and only a whole look says where controls are.
+                whole: reachableOffSpace(w), includeScreenshot: screenshot))
+            let bounds = seen.bounds.cgRect
+            return (Observation(
+                frameID: 0, epoch: coordinator.stateEpoch, displayGeneration: coordinator.displayGeneration,
+                windowID: seen.windowID, windowTitle: seen.title, windowBoundsCG: bounds, transform: transform(of: bounds, imageSize: bounds.size),
+                leaseID: seen.leaseID, leaseGeneration: seen.generation, snapshotID: seen.snapshotID, contentID: 0,
+                computahElements: seen.elements, computahScaleX: seen.scaleX, computahScaleY: seen.scaleY,
+                computahImageWidth: seen.imageWidth, computahImageHeight: seen.imageHeight), seen.screenshot)
         }
-        throw lastError
+        do { return try await look() } catch { leases[w.windowID] = nil }
+        // A lease can have ended on the driver's side: once more on a new one.
+        do { return try await look() } catch {
+            leases[w.windowID] = nil
+            throw error
+        }
     }
 
     /// The display containing the focused app's front window, when the system can tell.
     func displayHoldingFocus() -> UInt32? {
-        guard let pid = systemFocusedPID?(), pid != UInt32(ProcessInfo.processInfo.processIdentifier),
-              let w = systemFrontWindow?(pid) else { return nil }
-        let center = CGPoint(x: w.bounds.x + w.bounds.width / 2, y: w.bounds.y + w.bounds.height / 2)
-        return cachedDisplays.first { $0.bounds.cgRect.contains(center) }?.displayID
+        guard let pid = systemFocusedPID?(), pid != Self.ownPID, let box = systemFrontWindow?(pid)?.bounds.cgRect else { return nil }
+        return cachedDisplays.first { $0.bounds.cgRect.contains(CGPoint(x: box.midX, y: box.midY)) }?.displayID
     }
 }

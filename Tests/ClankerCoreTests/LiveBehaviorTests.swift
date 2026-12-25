@@ -262,11 +262,14 @@ final class LiveBehaviorTests: XCTestCase {
         let (ctrl, adapter, _) = try await live(d)
         ctrl.systemWindowAt = { p in Self.notes.rect.contains(p) ? Self.notes.info : nil }
         // The key passes through these on its way to every provider and voice engine. Nothing is connected.
-        for config in ModelProviderKind.configurableLiveProviders.map(ModelConfiguration.defaultConfiguration(for:)) {
-            _ = LiveCompanionController.makeAdapter(config, key: "sk-SENTINEL-key", budget: nil)
+        var settings = CompanionPreferences()
+        for provider in ModelProviderKind.configurableLiveProviders {
+            settings.model = .defaultConfiguration(for: provider)
+            _ = LiveCompanionController.makeAdapter(settings, key: "sk-SENTINEL-key", budget: nil)
         }
         for backend in [TranscriptionBackendKind.gptLiveTranscribe, .appleOnDevice] {
-            _ = LiveCompanionController.makeTranscriber(for: backend, locale: "en-US", allowNetwork: false, key: "sk-SENTINEL-key")
+            settings.transcriptionBackend = backend
+            _ = LiveCompanionController.makeTranscriber(settings, key: "sk-SENTINEL-key")
         }
         await startTask(ctrl, "Write SENTINEL-request", on: socket!)
         await call(ctrl, adapter, "a1", "click", Self.norm(400, 350, in: Self.main))

@@ -56,30 +56,17 @@ extension LiveCompanionController {
 
     /// Quiet-window backoff after a driver `user_active` refusal: exceeds the driver's 0.5 s
     /// keyboard quiet window while capping total wait so continuous human activity backs off cleanly.
-    static var userActiveQuietSeconds: Double = 0.6
+    static let userActiveQuietSeconds: Double = 0.6
     static var userActiveMaxWaitSeconds: Double = 3.0
-    static var userActivePollNS: UInt64 = 50_000_000
 
-    /// Waits until the user leaves mouse/keyboard idle for `quietSeconds`, or returns `false`
-    /// if the user stays active past `maxWaitSeconds` (or the session epoch changes).
-    func waitForUserQuiet(
-        epoch: UInt64,
-        quietSeconds: Double? = nil,
-        maxWaitSeconds: Double? = nil,
-        pollNS: UInt64? = nil
-    ) async -> Bool {
-        let quiet = quietSeconds ?? Self.userActiveQuietSeconds
-        let maxWait = maxWaitSeconds ?? Self.userActiveMaxWaitSeconds
-        let poll = pollNS ?? Self.userActivePollNS
-        let deadlineNS = LiveClock.monotonicNanoseconds() + UInt64(max(0, maxWait) * 1_000_000_000)
-        while !Task.isCancelled && isCurrent(epoch) {
-            if userIdleSeconds() >= quiet {
-                return true
-            }
-            if LiveClock.monotonicNanoseconds() >= deadlineNS {
-                return false
-            }
-            try? await Task.sleep(nanoseconds: poll)
+    /// Waits until the user leaves mouse and keyboard alone for a moment. False if they stay active too long, or the task
+    /// is over.
+    func waitForUserQuiet(epoch: UInt64) async -> Bool {
+        let deadlineNS = LiveClock.monotonicNanoseconds() + UInt64(Self.userActiveMaxWaitSeconds * 1_000_000_000)
+        while isCurrent(epoch) {
+            if userIdleSeconds() >= Self.userActiveQuietSeconds { return true }
+            if LiveClock.monotonicNanoseconds() >= deadlineNS { return false }
+            try? await Task.sleep(for: .milliseconds(50))
         }
         return false
     }
@@ -95,7 +82,7 @@ extension LiveCompanionController {
         case "no_window_at_point": return "There's no app window at that spot."
         case "no_focused_window": return "There's no window to type into yet."
         case "focus_unchanged": return "The shortcut didn't move the focus."
-        case "stale_input_context", "stale_snapshot", "stale_element", "window_moved", "target_moved_or_content_changed":
+        case "stale_input_context", "stale_snapshot", "stale_element", "window_moved", "target_moved_or_content_changed", "screen_moved_on":
             return "The screen changed before that step could run."
         case "user_active": return "You were using that app, so the step waited."
         case "blocked_app": return "That app is off limits."
@@ -107,7 +94,6 @@ extension LiveCompanionController {
         case "app_not_found": return "That app isn't installed."
         case "read_only_mode": return "Read-only mode is on, so nothing was clicked or typed."
         case "needs_review": return "That step needs your OK first."
-        case "screen_moved_on": return "The screen changed before that step could run."
         case "repeat_loop": return "That step kept doing nothing, so it stopped repeating it."
         default: return "That step didn't work."
         }
@@ -117,117 +103,86 @@ extension LiveCompanionController {
     /// Prefers real controls (buttons, links, fields, checkboxes) over the groups and text around them,
     /// then the smallest. Scrolling takes the smallest scrollable container instead.
     nonisolated static func offSpaceElement(at point: CGPoint, kind: CommandKind, in elements: [ComputahElementSummary]) -> ComputahElementSummary? {
-        let under = elements.filter { $0.bounds?.contains(x: Double(point.x), y: Double(point.y)) ?? false }
+        guard kind == .scroll || kind.isClick else { return nil }
         let role = { (e: ComputahElementSummary) in e.role.lowercased().replacingOccurrences(of: "ax", with: "", options: .anchored) }
-        let candidates: [ComputahElementSummary]
-        switch kind {
-        case .scroll:
-            candidates = under.filter { $0.flags.contains("scrollable") || ["table", "outline", "list", "scrollarea", "webarea"].contains(role($0)) }
-        case .click, .doubleClick, .rightClick:
-            candidates = under.filter { $0.verbs.contains("click") }
-        default:
-            return nil
-        }
         let controls: Set<String> = ["button", "link", "checkbox", "radiobutton", "textfield", "textarea", "searchfield", "combobox",
                                      "popupbutton", "menubutton", "menuitem", "tab", "disclosuretriangle", "slider", "cell", "row", "switch"]
-        return candidates.min { a, b in
-            let ca = controls.contains(role(a)) ? 0 : 1, cb = controls.contains(role(b)) ? 0 : 1
-            return ca != cb ? ca < cb : (a.bounds?.area ?? .infinity) < (b.bounds?.area ?? .infinity)
-        }
+        let rank = { (e: ComputahElementSummary) in (controls.contains(role(e)) ? 0 : 1, e.bounds?.area ?? .infinity) }
+        return elements.filter { e in
+            guard e.bounds?.contains(x: Double(point.x), y: Double(point.y)) == true else { return false }
+            return kind != .scroll ? e.verbs.contains("click")
+                : e.flags.contains("scrollable") || ["table", "outline", "list", "scrollarea", "webarea"].contains(role(e))
+        }.min { rank($0) < rank($1) }
     }
 
     /// The window's snapshot from `epoch`, or a fresh lease-and-observe of it; either way cached for the next action.
-    func windowObservation(_ w: ComputahWindowInfo, epoch: UInt64,
-                                   client: ComputahProcessClient) async throws -> (Observation, cached: Bool) {
-        let cached = windowSnapshots[w.windowID].flatMap { $0.epoch == epoch ? $0 : nil }
-        let obs: Observation
-        if let cached { obs = cached } else { obs = try await observeWindow(w, client: client) }
-        windowSnapshots[w.windowID] = obs
-        return (obs, cached != nil)
+    func windowObservation(_ w: ComputahWindowInfo, epoch: UInt64, client: ComputahProcessClient) async throws -> (Observation, cached: Bool) {
+        if let cached = windowSnapshots[w.windowID], cached.epoch == epoch { return (cached, true) }
+        let fresh = try await observeWindow(w, client: client)
+        windowSnapshots[w.windowID] = fresh
+        return (fresh, false)
     }
 
-    /// `payload` as an element action when the window is off-Space; throws the driver error that says why it can't reach it.
-    func offSpacePayload(_ payload: CommandPayload, offSpace: Bool, proposal: ValidatedActionProposal,
-                                 obs: Observation) throws -> CommandPayload {
+    nonisolated static func refusal(_ code: String, _ message: String) -> ComputahClientError {
+        .driverError(ComputahProtocolError(code: code, message: message))
+    }
+
+    /// `payload` as an element action when the window is off-Space; throws why it can't reach it. The app can't be asked
+    /// what is under a point over there: the window's own snapshot `obs` names it.
+    func offSpacePayload(_ payload: CommandPayload, offSpace: Bool, proposal: ValidatedActionProposal, obs: Observation) throws -> CommandPayload {
         guard offSpace else { return payload }
-        switch offSpacePayload(payload, kind: proposal.kind, point: proposal.targetPointCG, obs: obs) {
-        case .success(let p):
-            if proposal.kind == .text, payload.submitAfterTyping, proposal.approvedByReview == nil,
-               let field = obs.computahElements.first(where: { $0.elementToken == p.elementToken && p.elementToken != nil })?.label,
-               LiveSessionCoordinator.returnSends(from: field) {
-                throw Self.returnNeedsReview(field, typed: true)
+        func outOfReach(_ why: String) -> ComputahClientError { Self.refusal("off_space", "\(why) The window is on another desktop.") }
+        let kind = proposal.kind, mayAsk = proposal.approvedByReview == nil
+        var out = payload
+        out.activateTarget = false
+        switch kind {
+        case .hotkey: break
+        case .text:
+            guard let point = proposal.targetPointCG else { break }
+            guard let field = obs.editableElement(atCGPoint: point) else { throw outOfReach("No text field is at that point.") }
+            if mayAsk, payload.submitAfterTyping, LiveSessionCoordinator.returnSends(from: field.label) { throw Self.returnNeedsReview(field.label, typed: true) }
+            out.elementToken = field.elementToken
+        case .click, .doubleClick, .rightClick, .scroll:
+            guard let point = proposal.targetPointCG, let el = Self.offSpaceElement(at: point, kind: kind, in: obs.computahElements) else {
+                throw outOfReach(kind == .scroll ? "Nothing scrollable is at that point." : "No control is at that point.")
             }
-            // The app can't be asked what is under a point over there; the window's own snapshot names it.
-            if proposal.approvedByReview == nil, let el = obs.computahElements.first(where: { $0.elementToken == p.elementToken && p.elementToken != nil }),
-               [.click, .doubleClick, .rightClick].contains(proposal.kind) {
+            if mayAsk, kind.isClick {
                 var control = ControlUnderPoint(role: el.role.hasPrefix("AX") ? el.role : "AX\(el.role)", name: el.label, frame: .zero, isControl: true)
                 // What is beside it isn't known here, so any Replace may be the one that wipes out a file.
                 control.overwrites = control.role == "AXButton" && ControlUnderPoint.saysReplace(el.label)
                 if let name = control.needsYes(picking: payload.option) { throw Self.needsReview(name) }
             }
-            return p
-        case .failure(let err): throw ComputahClientError.driverError(err)
+            out.elementToken = el.elementToken
+        default: throw outOfReach("Dragging and hovering can't reach it.")
         }
+        return out
     }
 
     static func needsReview(_ name: String) -> ComputahClientError {
-        .driverError(ComputahProtocolError(code: "needs_review", message: "This is “\(name)”, so nothing was clicked. "
-            + "If the user asked for it, call the click tool here again with review naming the effect and destination."))
+        refusal("needs_review", "This is “\(name)”, so nothing was clicked. "
+            + "If the user asked for it, call the click tool here again with review naming the effect and destination.")
     }
 
     static func returnNeedsReview(_ name: String, typed: Bool) -> ComputahClientError {
-        .driverError(ComputahProtocolError(code: "needs_review", message: "Return in “\(name.prefix(40))” may send it, "
-            + "so \(typed ? "nothing was typed" : "it was not pressed"). If the user asked to send, call the key tool with return and review naming the message and who gets it."))
+        refusal("needs_review", "Return in “\(name.prefix(40))” may send it, so \(typed ? "nothing was typed" : "it was not pressed"). "
+            + "If the user asked to send, call the key tool with return and review naming the message and who gets it.")
     }
 
     static func keyNeedsReview(_ effect: String, typed: Bool) -> ComputahClientError {
-        .driverError(ComputahProtocolError(code: "needs_review", message: "\(typed ? "Return" : "That key") would \(effect), "
+        refusal("needs_review", "\(typed ? "Return" : "That key") would \(effect), "
             + (typed ? "so nothing was typed. Type it without return or a new line. If the user asked for the rest, then call the key tool with return and review naming the effect."
-                : "so it was not pressed. If the user asked for it, call the key tool with that key and review naming the effect.")))
-    }
-
-    /// Turns a point action grounded on the off-Space window's screenshot into an element action on its
-    /// snapshot `obs`, or names why it can't reach that window.
-    private func offSpacePayload(_ payload: CommandPayload, kind: CommandKind, point: CGPoint?, obs: Observation) -> Result<CommandPayload, ComputahProtocolError> {
-        func refuse(_ why: String) -> Result<CommandPayload, ComputahProtocolError> {
-            .failure(ComputahProtocolError(code: "off_space", message: "\(why) The window is on another desktop.", refusal: "off_space"))
-        }
-        var out = payload
-        out.activateTarget = false
-        switch kind {
-        case .text, .hotkey:
-            guard kind == .text, let point else { return .success(out) }
-            guard let field = obs.editableElement(atCGPoint: point) else { return refuse("No text field is at that point.") }
-            out.elementToken = field.elementToken
-            return .success(out)
-        case .click, .doubleClick, .rightClick, .scroll:
-            guard let point, let el = Self.offSpaceElement(at: point, kind: kind, in: obs.computahElements) else {
-                return refuse(kind == .scroll ? "Nothing scrollable is at that point." : "No control is at that point.")
-            }
-            out.elementToken = el.elementToken
-            return .success(out)
-        default:
-            return refuse("Dragging and hovering can't reach it.")
-        }
+                : "so it was not pressed. If the user asked for it, call the key tool with that key and review naming the effect."))
     }
 
     /// Returns `focusedPID` when keyboard input targets a focused system overlay (such as Spotlight
     /// or Siri search at layer > 0) that has no actionable `layer == 0` window in `windows`.
     /// Routing directly to the overlay avoids leaking keystrokes into the underlying app window.
-    nonisolated static func systemOverlayKeyboardPID(
-        focusedPID: UInt32?,
-        frontAppPID: UInt32?,
-        ownPID: UInt32,
-        windows: [ComputahWindowInfo],
-        actionable: (ComputahWindowInfo) -> Bool,
-        keysFollowFocus: Bool,
-        hasWorkWindow: Bool
-    ) -> UInt32? {
-        guard let pid = focusedPID, pid != ownPID else { return nil }
-        guard keysFollowFocus || (!hasWorkWindow && pid != frontAppPID) else { return nil }
-        let hasLayer0Window = windows.contains { $0.pid == pid && $0.layer == 0 && actionable($0) }
-        return hasLayer0Window ? nil : pid
+    func systemOverlayKeyboardPID(windows: [ComputahWindowInfo], hasWorkWindow: Bool) -> UInt32? {
+        guard let pid = systemFocusedPID?(), pid != Self.ownPID, keysFollowFocus || (!hasWorkWindow && pid != frontAppPID()) else { return nil }
+        return windows.contains { $0.pid == pid && $0.layer == 0 && actionable($0) } ? nil : pid
     }
+
+    nonisolated static let ownPID = UInt32(ProcessInfo.processInfo.processIdentifier)
 
     /// How long an action gets to show its effect before the next one in the same reply aims.
     static var settleBeforeAimNS: UInt64 = 100_000_000
@@ -276,8 +231,7 @@ extension LiveCompanionController {
     /// The tool output for a step: whether it worked, whether the screen changed, and whether it is looping.
     nonisolated static func stepJSON(_ receipt: ComputahActionReceipt, changed: Bool?, repeats: Int, kind: String? = nil, landedOn: String? = nil) -> String {
         var obj: [String: Any] = ["ok": receipt.ok]
-        let error = receipt.ok ? nil : [receipt.refusalCode, receipt.message].compactMap { $0 }.joined(separator: ": ")
-        if let error, !error.isEmpty { obj["error"] = error }
+        if let problem = receipt.problem { obj["error"] = problem }
         var notes: [String] = []
         if receipt.ok, kind == CommandKind.text.rawValue, receipt.readBackDiffers {
             notes.append("The field may not hold what was typed (\(receipt.message ?? "it reads differently")). Check it before going on; don't type it again unless it is missing.")
@@ -304,7 +258,7 @@ extension LiveCompanionController {
                 : "This exact step already led to this same screen before.")
         }
         if !notes.isEmpty { obj["note"] = notes.joined(separator: " ") }
-        return (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? "{\"ok\":\(receipt.ok)}"
+        return json(obj)
     }
 
     /// `look(display)`: switch which display Terra sees; later actions map through that display.
@@ -329,7 +283,7 @@ extension LiveCompanionController {
                                  observedChange: Bool = false, landedOn: String? = nil, endsReply: Bool = false) async {
         guard isCurrent(epoch) else { return }
         onActionReceipt?(receipt)
-        let json = Self.json(ok: receipt.ok, error: receipt.ok ? nil : [receipt.refusalCode, receipt.message].compactMap { $0 }.joined(separator: ": "))
+        let json = Self.json(receipt)
         if !receipt.ok {
             lastProblem = Self.plainProblem(receipt.refusalCode)
             if receipt.refusalCode == "permission_denied" { return pauseForPermission(.accessibilityOff) }
@@ -388,24 +342,22 @@ extension LiveCompanionController {
         refreshUIState()
     }
 
-    nonisolated static func json(ok: Bool, error: String? = nil) -> String {
-        var obj: [String: Any] = ["ok": ok]
-        if let error, !error.isEmpty { obj["error"] = error }
-        return (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? "{\"ok\":\(ok)}"
+    nonisolated static func json(_ fields: [String: Any]) -> String {
+        SafeJSON.data(fields, options: .sortedKeys).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
     }
+
+    nonisolated static func json(ok: Bool, error: String? = nil) -> String {
+        json(error.map { ["ok": ok, "error": $0] } ?? ["ok": ok])
+    }
+
+    nonisolated static func json(_ receipt: ComputahActionReceipt) -> String { json(ok: receipt.ok, error: receipt.problem) }
 
     /// Sends a tool result to Terra unless Stop or a takeover happened since.
     func reply(_ callID: String?, _ json: String, obs: Observation? = nil, frame: CapturedFrame? = nil) {
         guard !stoppedByUser, let callID, let obs = obs ?? coordinator.latestObservation else { return }
         markFirstActionDone()
-        let adapter = modelAdapter
-        let rev = coordinator.steeringRevision, dispGen = coordinator.displayGeneration, ns = coordinator.connectionNamespace
-        let epoch = coordinator.stateEpoch
-        trackTask { [weak self] in
-            guard let self, self.isCurrent(epoch) else { return }
-            await adapter.submitToolOutput(callID: callID, outputJSON: json, postActionFrame: frame, observation: obs,
-                                           steeringRevision: rev, displayGeneration: dispGen, connectionNamespace: ns)
-        }
+        let adapter = modelAdapter, context = coordinator.context(on: obs), epoch = coordinator.stateEpoch
+        trackTask { if $0.isCurrent(epoch) { await adapter.answer(callID, json, frame: frame, in: context) } }
     }
 
     func waitThenReply(_ cmd: ActivePreviewCommand) async {
@@ -420,16 +372,11 @@ extension LiveCompanionController {
         await withTaskCancellationHandler { await delay.value } onCancel: { delay.cancel() }
         if requestedDelay == delay { requestedDelay = nil }
         guard isCurrent(epoch) else { return }
-        if delay.isCancelled {
-            let receipt = ComputahActionReceipt(ok: false, commandID: cmd.commandID, toolCallID: callID,
-                method: "wait", elapsedMS: LiveClock.elapsedMilliseconds(since: start),
-                refusalCode: "interrupted", message: "User changed the instruction. Re-evaluate before acting.")
-            return await replyWithScreen(receipt, callID: callID, epoch: epoch)
-        }
-        guard isCurrent(epoch) else { return }
-        let elapsed = LiveClock.elapsedMilliseconds(since: start)
+        let elapsed = LiveClock.elapsedMilliseconds(since: start), interrupted = delay.isCancelled
         Self.log(String(format: "wait asked=%.0fms took=%.0fms", seconds * 1_000, elapsed))
-        let receipt = ComputahActionReceipt(ok: true, commandID: cmd.commandID, toolCallID: callID, method: "wait", elapsedMS: elapsed)
+        let receipt = ComputahActionReceipt(ok: !interrupted, commandID: cmd.commandID, toolCallID: callID, method: "wait", elapsedMS: elapsed,
+                                            refusalCode: interrupted ? "interrupted" : nil,
+                                            message: interrupted ? "User changed the instruction. Re-evaluate before acting." : nil)
         await replyWithScreen(receipt, callID: callID, epoch: epoch)
     }
 
@@ -461,30 +408,27 @@ extension LiveCompanionController {
 
     /// Runs `body` after every earlier action, confirm, look and wait. If a confirm queued ahead of it
     /// is not approved, `body` is refused instead: Terra issued it before it could see the outcome.
-    func inOrder(_ callID: String, _ body: @escaping @MainActor () async -> Void) {
-        let previous = actionTail
+    func inOrder(_ callID: String, _ body: @escaping @MainActor (LiveCompanionController) async -> Void) {
+        let previous = actionTail, denialsAtIssue = confirmDenials, correctionsAtIssue = speechCorrections
         actionsAhead += 1
-        let denialsAtIssue = confirmDenials
-        let correctionsAtIssue = speechCorrections
-        actionTail = trackTask { [weak self] in
-            defer { self?.actionsAhead -= 1 }
+        actionTail = trackTask { this in
+            defer { this.actionsAhead -= 1 }
             await previous?.value
-            await self?.waitWhileHeldForSpeech()
-            guard let self, !self.stoppedByUser, !Task.isCancelled else { return }
-            if self.speechCorrections != correctionsAtIssue {
-                return self.reply(callID, Self.json(ok: false, error: "changed_by_user: not done. The user corrected the task first; follow their newest words"))
-            }
-            if self.confirmDenials != denialsAtIssue {
-                return self.reply(callID, Self.json(ok: false, error: "not_confirmed: the confirm before this action was not approved"))
-            }
-            if self.skippedCallIDs.remove(callID) != nil {
-                return self.reply(callID, Self.json(ok: false, error: "skipped: not done. An earlier action in this reply needs a look first"))
-            }
-            self.actionsRunning += 1
-            self.updatePhase()
-            await body()
-            self.actionsRunning -= 1
-            self.updatePhase()
+            await this.waitWhileHeldForSpeech()
+            guard !this.stoppedByUser, !Task.isCancelled else { return }
+            let whyNot: String? = if this.speechCorrections != correctionsAtIssue {
+                "changed_by_user: not done. The user corrected the task first; follow their newest words"
+            } else if this.confirmDenials != denialsAtIssue {
+                "not_confirmed: the confirm before this action was not approved"
+            } else if this.skippedCallIDs.remove(callID) != nil {
+                "skipped: not done. An earlier action in this reply needs a look first"
+            } else { nil }
+            if let whyNot { return this.reply(callID, Self.json(ok: false, error: whyNot)) }
+            this.actionsRunning += 1
+            this.updatePhase()
+            await body(this)
+            this.actionsRunning -= 1
+            this.updatePhase()
         }
     }
 
@@ -492,105 +436,69 @@ extension LiveCompanionController {
         guard !stoppedByUser else { return }
         noteAim(proposal)
         lastVoiceSubmit?.hasVisibleAction = true
-        inOrder(proposal.toolCallID) { [weak self] in
-            guard let self else { return }
-            if !self.isLive { await self.executePracticeAction(proposal) }
-            else if proposal.kind == .menuCommand { await self.executeMenuCommand(proposal) }
-            else { await self.executeLiveAction(proposal) }
+        inOrder(proposal.toolCallID) { this in
+            if !this.isLive { await this.executePracticeAction(proposal) }
+            else if proposal.kind == .menuCommand { await this.executeMenuCommand(proposal) }
+            else { await this.executeLiveAction(proposal) }
         }
     }
 
-    /// Executes one helper action with proper window-lease acquisition in live mode (avoiding
-    /// `missingLease` on display-only observations), or directly through the fixture driver in practice mode.
-    internal func executeHelperAction(
-        proposal: ValidatedActionProposal,
-        pointsCG: [CGPoint],
-        workWindow: ComputahWindowInfo? = nil
-    ) async -> (receipt: ComputahActionReceipt, window: ComputahWindowInfo?) {
+    /// Executes one helper action: in the window under its point, or for keys in `workWindow`, the one it last clicked, and
+    /// nowhere else. What has the focus is usually what the person is typing in.
+    func executeHelperAction(_ proposal: ValidatedActionProposal,
+                             workWindow: ComputahWindowInfo? = nil) async -> (receipt: ComputahActionReceipt, window: ComputahWindowInfo?) {
         var window = workWindow
-        let receipt = await helperReceipt(proposal, pointsCG: pointsCG, window: &window)
+        let startNS = LiveClock.monotonicNanoseconds()
+        let receipt: ComputahActionReceipt
+        do {
+            receipt = try await helperReceipt(proposal, window: &window)
+        } catch let ComputahClientError.driverError(why) {
+            let asks = why.code == "needs_review"
+            receipt = .refused(proposal, since: startNS, code: asks ? "review_required" : why.code,
+                               message: asks ? "Ask the main assistant to request approval for this action." : why.message)
+        } catch {
+            receipt = .refused(proposal, since: startNS, code: "helper_action_failed", message: error.localizedDescription)
+        }
         Self.log(String(format: "helper %@ ok=%@ refusal=%@ total=%.0fms", proposal.kind.rawValue, receipt.ok ? "true" : "false",
                         receipt.refusalCode ?? "none", receipt.elapsedMS))
         return (receipt, window)
     }
 
-    /// `window` is the one the helper last clicked. Its keys go there and nowhere else: what has the focus is usually
-    /// what the person is typing in.
-    private func helperReceipt(_ proposal: ValidatedActionProposal, pointsCG: [CGPoint], window: inout ComputahWindowInfo?) async -> ComputahActionReceipt {
-        let epoch = coordinator.stateEpoch
-        let startNS = LiveClock.monotonicNanoseconds()
-        func refused(_ code: String, _ message: String) -> ComputahActionReceipt {
-            .refused(proposal, since: startNS, code: code, message: message)
-        }
-        if preferences.guideOnly && proposal.kind.actsInApps {
-            return refused("guide_only", "Guide only is on. Explain or point instead.")
-        }
+    private func helperReceipt(_ proposal: ValidatedActionProposal, window: inout ComputahWindowInfo?) async throws -> ComputahActionReceipt {
+        let epoch = coordinator.stateEpoch, option = proposal.payload.option
+        if preferences.guideOnly && proposal.kind.actsInApps { throw Self.refusal("guide_only", "Guide only is on. Explain or point instead.") }
         await waitWhileHeldForSpeech()
-        guard isCurrent(epoch) else { return refused("interrupted", "The user stopped the task.") }
-        if coordinator.shouldRequireActionReview(kind: proposal.kind, payload: proposal.payload) {
-            return refused("review_required", "Ask the main assistant to request approval for this action.")
-        }
+        guard isCurrent(epoch) else { throw Self.refusal("interrupted", "The user stopped the task.") }
+        if coordinator.shouldRequireActionReview(kind: proposal.kind, payload: proposal.payload) { throw Self.needsReview("") }
         guard isLive, let client = computahClient else {
-            let liveObs = coordinator.latestObservation ?? proposal.sourceObservation
-            return await activeDriver.execute(proposal: proposal, liveObservation: liveObs, coordinator: coordinator)
+            return await activeDriver.execute(proposal: proposal, liveObservation: coordinator.latestObservation ?? proposal.sourceObservation, coordinator: coordinator)
         }
-        do {
-            if proposal.usesPointer, let refusal = refusalOverPrompt(at: pointsCG) { return refused(refusal.code, refusal.message) }
-            let windows = try await client.listWindows()
-            let usesPointer = proposal.usesPointer
-            let anchor = proposal.kind == .drag ? pointsCG.first : proposal.targetPointCG
-            let target = usesPointer
-                ? anchor.flatMap { topmostWindow(at: $0, in: windows) }
-                : windows.first { $0.windowID == window?.windowID }
-            guard let target else {
-                return usesPointer ? refused("no_target_window", "No actionable window found at that location.")
-                    : refused("no_focused_window", "Click the field or window you want to type into first.")
-            }
-            var (windowObs, _) = try await windowObservation(target, epoch: epoch, client: client)
-            guard isCurrent(epoch) else { return refused("stale_epoch", "Session state changed.") }
-            if [.click, .doubleClick, .rightClick].contains(proposal.kind), let anchor,
-               await control(of: target, at: anchor)?.needsYes(picking: proposal.payload.option) != nil {
-                return refused("review_required", "Ask the main assistant to request approval for this action.")
-            }
-            let offSpace = reachableOffSpace(target)
-            let finalPayload: CommandPayload
-            do {
-                // It can't look in between the way the main task does.
-                guard Self.stepsToPress(proposal.payload.hotkeyChord).count < 2 else {
-                    return refused("one_at_a_time", "Send the keys before return, space or delete first, on their own.")
-                }
-                let fitted = try await fittedToField(proposal.payload.mapped(to: pointsCG), of: proposal, in: target, at: anchor)
-                finalPayload = try offSpacePayload(fitted, offSpace: offSpace, proposal: proposal, obs: windowObs)
-            } catch let ComputahClientError.driverError(err) {
-                return err.code == "needs_review" ? refused("review_required", "Ask the main assistant to request approval for this action.")
-                    : refused(err.code, err.message)
-            }
-            guard isCurrent(epoch) else { return refused("stale_epoch", "Session state changed.") }
-            let point = usesPointer ? proposal.targetPointCG : nil
-            var receipt = await client.execute(
-                proposal: proposal.regrounded(on: windowObs, payload: finalPayload, targetPointCG: point, stayInBackground: true),
-                liveObservation: windowObs, coordinator: coordinator)
-            if !receipt.ok, Self.reobserveRefusals.contains(receipt.refusalCode ?? ""), isCurrent(epoch) {
-                let shouldRetry = receipt.refusalCode == "user_active"
-                    ? await waitForUserQuiet(epoch: epoch)
-                    : true
-                if shouldRetry, isCurrent(epoch) {
-                    windowObs = try await observeWindow(target, client: client)
-                    windowSnapshots[target.windowID] = windowObs
-                    let retry = proposal.regrounded(on: windowObs, payload: finalPayload, targetPointCG: point,
-                                                    stayInBackground: true)
-                    receipt = await client.execute(proposal: retry, liveObservation: windowObs, coordinator: coordinator)
-                }
-            }
-            if receipt.ok { window = target }
-            // Coming to the front would take the keyboard from the person.
-            if ["background_unavailable", "blocked_key_chord"].contains(receipt.refusalCode) {
-                return refused("needs_front", "This step only works in front, and helpers stay in the background. Skip it and tell the main assistant with a label.")
-            }
-            return receipt
-        } catch {
-            return refused("helper_action_failed", error.localizedDescription)
+        let action = LiveAction(proposal, client: client, epoch: epoch)
+        if action.usesPointer, let prompt = refusalOverPrompt(at: action.points) { throw prompt }
+        let windows = try await client.listWindows()
+        let found = action.usesPointer ? action.anchor.flatMap { topmostWindow(at: $0, in: windows) }
+            : windows.first { $0.windowID == window?.windowID }
+        guard let target = found else {
+            throw action.usesPointer ? Self.refusal("no_target_window", "No actionable window found at that location.")
+                : Self.refusal("no_focused_window", "Click the field or window you want to type into first.")
         }
+        let (observation, _) = try await windowObservation(target, epoch: epoch, client: client)
+        if action.isClick, let anchor = action.anchor, let name = await control(of: target, at: anchor)?.needsYes(picking: option) { throw Self.needsReview(name) }
+        // It can't look in between the way the main task does.
+        guard Self.stepsToPress(proposal.payload.hotkeyChord).count < 2 else {
+            throw Self.refusal("one_at_a_time", "Send the keys before return, space or delete first, on their own.")
+        }
+        let payload = try await fittedToField(proposal.payload.mapped(to: action.points), of: proposal, in: target, at: action.anchor)
+        guard isCurrent(epoch) else { throw Self.refusal("stale_epoch", "Session state changed.") }
+        var delivery = Delivery(target: target, observation: observation, payload: payload, offSpace: reachableOffSpace(target),
+                                point: action.usesPointer ? proposal.targetPointCG : nil, inBackground: true)
+        let receipt = try await afterAnotherLook(action, &delivery, sendInPlace(action, delivery))
+        if receipt.ok { window = target }
+        // Coming to the front would take the keyboard from the person.
+        if ["background_unavailable", "blocked_key_chord"].contains(receipt.refusalCode) {
+            throw Self.refusal("needs_front", "This step only works in front, and helpers stay in the background. Skip it and tell the main assistant with a label.")
+        }
+        return receipt
     }
 
     /// Practice mode: the in-process fixture driver acts on the practice window.
@@ -605,12 +513,10 @@ extension LiveCompanionController {
     }
 }
 
-extension CommandPayload {
-    /// This payload with its points already mapped to global desktop coordinates.
-    func mapped(to pointsCG: [CGPoint]) -> CommandPayload {
-        var p = self
-        p.points = pointsCG
-        p.normalizedCoordinates = false
-        return p
+extension ComputahActionReceipt {
+    /// Why it was refused, for the model.
+    var problem: String? {
+        let why = [refusalCode, message].compactMap { $0 }.joined(separator: ": ")
+        return ok || why.isEmpty ? nil : why
     }
 }

@@ -23,14 +23,11 @@ extension LiveCompanionController {
         if online {
             if issue?.kind == .offline { scheduleReconnect() }
         } else {
-            reconnectTask?.cancel()
             reconnectTask = nil
             pauseForConnection()
-            var offline = LiveIssue(.offline)
-            if voiceStoppedForConnection {
-                offline = LiveIssue(kind: .offline, title: offline.title, detail: "Voice is off until you're back online. The task picks up when you are.")
-            }
-            issue = offline
+            let offline = LiveIssue(.offline)
+            issue = !voiceStoppedForConnection ? offline
+                : LiveIssue(kind: .offline, title: offline.title, detail: "Voice is off until you're back online. The task picks up when you are.")
         }
     }
 
@@ -44,8 +41,8 @@ extension LiveCompanionController {
     /// Pauses the task for a lost connection: actions stop, held keys and buttons are released, voice stops.
     func pauseForConnection(keepingVoice: Bool = false) {
         stopReply()
-        if isSessionRunning, !waitingForDialog, let text = taskText { resumeTaskText = text }
-        releaseAndQuiet()
+        keepTaskForLater()
+        letGo("paused")
         if micIsOn, !keepingVoice {
             Task { await self.capturePipeline.stopWarmStream() }
             stopListening(playCue: false)
@@ -57,21 +54,11 @@ extension LiveCompanionController {
         refreshUIState()
     }
 
-    /// Stops what's running without ending the session: actions, queued drawing, held input.
-    private func releaseAndQuiet() {
-        cancelAllInFlightTasks()
-        actionTail = nil
-        drawQueue.removeAll()
-        modelAdapter.silenceImmediately()
-        isSessionRunning = false
-        let driver = activeDriver
-        let ids = leases.values.map(\.leaseID)
-        leases.removeAll()
-        Task { for id in ids { await driver.emergencyStop(leaseID: id, reason: "paused") } }
+    private func keepTaskForLater() {
+        if isSessionRunning, !waitingForDialog, let text = taskText { resumeTaskText = text }
     }
 
     private func scheduleReconnect(countdown: Int? = nil) {
-        reconnectTask?.cancel()
         let seconds = countdown ?? min(30, reconnectCountdownSeconds << min(reconnectFailures, 4))
         let tick = countdownTickNS
         reconnectTask = Task { @MainActor [weak self] in
@@ -114,7 +101,6 @@ extension LiveCompanionController {
     func resetRecovery() {
         priorDialogContext = nil
         clearDialogWait()
-        reconnectTask?.cancel()
         reconnectTask = nil
         reconnectFailures = 0
         voiceStoppedForConnection = false
@@ -145,40 +131,23 @@ extension LiveCompanionController {
 
     /// Continues a task with a fresh screenshot and a note for the model, keeping the task's text.
     func resumeTask(_ text: String, note: String) {
-        stoppedByUser = false
         haltState = .active
         isSessionRunning = true
         taskLabel = PillSummarizer.localTaskLabel(for: text)
-        let rev = coordinator.steer()
-        let epoch = coordinator.stateEpoch
-        let live = isLive
-        trackTask { [weak self] in
-            guard let self else { return }
-            let screen: (observation: Observation, frame: CapturedFrame?)
-            if live {
-                guard let shot = try? await self.observeScreen() else { return self.handleCaptureFailure() }
-                screen = (shot.observation, shot.frame)
-            } else {
-                screen = (self.publishFreshFixtureObservation(), self.capturePipeline.latestFrame)
-            }
-            guard self.isCurrent(epoch), self.coordinator.steeringRevision == rev,
-                  self.isSessionRunning, self.budget?.allowsMore != false else { return }
-            await self.modelAdapter.submitInstruction(
-                "\(note)\nThe task: \(text)", observation: screen.observation, frame: screen.frame, deicticCrop: nil,
-                steeringRevision: rev, displayGeneration: self.coordinator.displayGeneration,
-                connectionNamespace: self.coordinator.connectionNamespace)
+        let revision = coordinator.steer(), epoch = coordinator.stateEpoch, live = isLive
+        trackTask { this in
+            guard let screen = await this.screenForTurn(live: live), this.isCurrent(epoch), this.coordinator.steeringRevision == revision,
+                  this.isSessionRunning, this.budget?.allowsMore != false else { return }
+            await this.modelAdapter.submit("\(note)\nThe task: \(text)", frame: screen.frame, in: this.coordinator.context(on: screen.observation))
         }
     }
 
     /// After a takeover, waits until the person has left the mouse and keyboard alone, then continues.
     func resumeAfterQuiet() {
         guard let text = taskText else { return }
-        takeoverResumeTask?.cancel()
-        let quiet = takeoverQuietSeconds
         takeoverResumeTask = Task { @MainActor [weak self] in
-            while let self, !Task.isCancelled {
-                if self.userIdleSeconds() >= quiet { break }
-                try? await Task.sleep(nanoseconds: 100_000_000)
+            while let self, !Task.isCancelled, self.userIdleSeconds() < self.takeoverQuietSeconds {
+                try? await Task.sleep(for: .milliseconds(100))
             }
             guard let self, !Task.isCancelled, self.haltState == .pausedByTakeover else { return }
             self.takeoverResumeTask = nil
@@ -191,36 +160,32 @@ extension LiveCompanionController {
         guard !modelAdapter.configuration.isLocalEndpoint else { return }
         lostReplies = 0
         outages = 0
-        if ms > slowReplyMS {
-            slowStreak += 1
-            if slowStreak >= 2, issue == nil { issue = LiveIssue(.slowConnection) }
-        } else {
-            slowStreak = 0
-        }
+        slowStreak = ms > slowReplyMS ? slowStreak + 1 : 0
+        if slowStreak >= 2, issue == nil { issue = LiveIssue(.slowConnection) }
         gotAnswer()
     }
 
     /// Something was sent and an answer is due: says so if it takes too long, while it is still being waited for.
     func awaitAnswer() {
         guard usesInternet else { return }
-        slowWatch = Task { @MainActor [weak self] in
-            guard let ms = self?.slowReplyMS else { return }
-            try? await Task.sleep(for: .milliseconds(ms))
-            guard let self, !Task.isCancelled, !self.stoppedByUser, self.issue == nil else { return }
-            self.issue = LiveIssue(.slowConnection)
+        slowWatch = after(slowReplyMS) { this in
+            if !this.stoppedByUser, this.issue == nil { this.issue = LiveIssue(.slowConnection) }
         }
         guard modelAdapter is OpenAIResponsesWebSocketAdapter else { return }
-        lostReplyWatch = Task { @MainActor [weak self] in
-            guard let ms = self?.lostReplyMS else { return }
+        lostReplyWatch = after(lostReplyMS) { $0.handleLostReply() }
+    }
+
+    /// Does `body` once `ms` have passed, unless it is cancelled first.
+    func after(_ ms: Double, _ body: @escaping @MainActor (LiveCompanionController) -> Void) -> Task<Void, Never> {
+        Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(ms))
-            guard let self, !Task.isCancelled else { return }
-            self.handleLostReply()
+            if let self, !Task.isCancelled { body(self) }
         }
     }
 
     /// The request went out and nothing at all came back. Waiting longer doesn't help: ask again on a new connection.
     private func handleLostReply() {
-        guard autoRecover, isOnline, reconnectTask == nil, isSessionRunning, !stoppedByUser,
+        guard autoRecover, isOnline, reconnectTask == nil, isSessionRunning,
               (modelAdapter as? OpenAIResponsesWebSocketAdapter)?.isAwaitingFirstWord == true else { return }
         lostReplies += 1
         Self.log("model: no answer, asking again (\(lostReplies))")
@@ -254,8 +219,7 @@ extension LiveCompanionController {
             unsentText = taskText
             issue = LiveIssue(.requestTooLong)
         } else if code == "turn_validation_error" {
-            guard !stoppedByUser, isSessionRunning, let adapter = modelAdapter as? OpenAIResponsesWebSocketAdapter,
-                  !adapter.isBusy else { return }
+            guard isSessionRunning, modelAdapter is OpenAIResponsesWebSocketAdapter, !modelIsBusy else { return }
             unsentText = taskText
             issue = LiveIssue(.modelUnavailable)
         } else if code == "output_truncated" {
@@ -269,7 +233,7 @@ extension LiveCompanionController {
             resumeTaskText = isSessionRunning ? taskText : nil
             if autoRecover, isOnline, resumeTaskText != nil, outages < 2 {
                 outages += 1
-                releaseAndQuiet()
+                letGo("paused")
                 taskLabel = "Paused · Waiting for the model"
                 scheduleReconnect(countdown: 2 * outages)
                 return refreshUIState()
@@ -277,12 +241,9 @@ extension LiveCompanionController {
             issue = LiveIssue(.serviceUnavailable)
         } else if preferences.model.provider != .openAIResponses && preferences.model.provider != .offlineRehearsal {
             unsentText = taskText
-            if code == "model_not_found" {
-                issue = LiveIssue(kind: .modelUnavailable, title: "Model not found",
-                                  detail: "Check the model name and server address.", actions: [.chooseModel], dismissible: true)
-            } else {
-                issue = LiveIssue(.modelUnavailable)
-            }
+            issue = code != "model_not_found" ? LiveIssue(.modelUnavailable)
+                : LiveIssue(kind: .modelUnavailable, title: "Model not found", detail: "Check the model name and server address.",
+                            actions: [.chooseModel], dismissible: true)
         } else {
             return
         }
@@ -295,21 +256,15 @@ extension LiveCompanionController {
     func handleCaptureFailure() {
         isSessionRunning = false
         unsentText = taskText
-        if !CGPreflightScreenCaptureAccess() {
-            pauseForPermission(.screenRecordingOff)
-        } else {
-            if let app = capturePipeline.sharedApplicationID {
-                issue = LiveIssue(kind: .captureFailed, title: "Can’t see the shared app",
-                                  detail: "Show a window of \(app) on this display and retry.", actions: [.retry])
-            } else {
-                issue = LiveIssue(.captureFailed)
-            }
-            taskLabel = "Couldn't capture the screen"
-        }
+        guard CGPreflightScreenCaptureAccess() else { return pauseForPermission(.screenRecordingOff) }
+        issue = capturePipeline.sharedApplicationID.map { app in
+            LiveIssue(kind: .captureFailed, title: "Can’t see the shared app", detail: "Show a window of \(app) on this display and retry.", actions: [.retry])
+        } ?? LiveIssue(.captureFailed)
+        taskLabel = "Couldn't capture the screen"
     }
 
     func pauseForPermission(_ kind: LiveIssue.Kind) {
-        if isSessionRunning, !waitingForDialog, let text = taskText { resumeTaskText = text }
+        keepTaskForLater()
         halt(.pausedByTakeover, reason: .permissionRevoked)
         issue = LiveIssue(kind)
         taskLabel = "Paused · Needs a permission"
@@ -335,27 +290,22 @@ extension LiveCompanionController {
     /// The driver process exited: say so, start a new one, and continue the task.
     func handleDriverExit() {
         guard autoRecover else { return }
-        if isSessionRunning, !waitingForDialog, let text = taskText { resumeTaskText = text }
-        releaseAndQuiet()
+        keepTaskForLater()
+        letGo("paused")
         computahClient = nil
         isLiveCapture = false
         issue = LiveIssue(.driverRestarting)
         taskLabel = "Restarting the controls"
         driverRestarts += 1
         let attempt = driverRestarts
-        trackTask { [weak self] in
-            guard let self else { return }
-            try? await Task.sleep(nanoseconds: UInt64(min(attempt, 5)) * 500_000_000)
-            await self.startLiveSession(driver: self.makeDriver?())
-            guard self.isLiveCapture else {
-                self.issue = LiveIssue(kind: .driverRestarting, title: "The controls stopped",
-                                       detail: "Quit and reopen Clanker.", actions: [])
-                return
-            }
-            self.issue = nil
-            if let text = self.resumeTaskText {
-                self.resumeTaskText = nil
-                self.resumeTask(text, note: "The controls restarted. Check this screenshot before repeating any action.")
+        trackTask { this in
+            try? await Task.sleep(for: .milliseconds(min(attempt, 5) * 500))
+            await this.startLiveSession(driver: this.makeDriver?())
+            this.issue = this.isLiveCapture ? nil
+                : LiveIssue(kind: .driverRestarting, title: "The controls stopped", detail: "Quit and reopen Clanker.")
+            if this.isLiveCapture, let text = this.resumeTaskText {
+                this.resumeTaskText = nil
+                this.resumeTask(text, note: "The controls restarted. Check this screenshot before repeating any action.")
             }
         }
     }
@@ -367,11 +317,7 @@ extension LiveCompanionController {
         let setup = issue
         briefIssue?.timer.cancel()
         issue = brief
-        let timer = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
-            self?.clearBriefIssue()
-        }
-        briefIssue = (brief, setup, timer)
+        briefIssue = (brief, setup, after(seconds * 1_000) { $0.clearBriefIssue() })
     }
 
     func clearBriefIssue() {
@@ -393,16 +339,12 @@ extension LiveCompanionController {
 
     /// Acts on an issue's button.
     public func perform(_ action: LiveIssue.Action) {
-        if let url = action.settingsURL {
-            NSWorkspace.shared.open(url)
-            return
-        }
         switch action {
         case .enterKey, .chooseModel: NotificationCenter.default.post(name: .liveIssueEnterKey, object: nil)
         case .openSpendLimit: NotificationCenter.default.post(name: .openClankerSettings, object: nil)
         case .retry: retryConnection()
         case .cancelReconnect: cancelReconnect()
-        default: break
+        default: if let url = action.settingsURL { NSWorkspace.shared.open(url) }
         }
     }
 
@@ -433,27 +375,20 @@ extension LiveCompanionController {
     func dialogCandidate(for target: ComputahWindowInfo, in windows: [ComputahWindowInfo],
                          prior: DialogBlock?, epoch: UInt64, call: String) -> DialogBlock? {
         guard let index = windows.firstIndex(where: { $0.windowID == target.windowID }) else { return nil }
+        let its = { [self] (w: ComputahWindowInfo) in w.pid == target.pid && actionable(w) }
         // Trying the covered document must not forget a sheet still in front of it.
-        if let prior, prior.blocked, prior.epoch == epoch,
-           target.pid == prior.parent.pid, target.windowID == prior.parent.windowID,
-           let sheet = windows.prefix(index).first(where: {
-               $0.pid == target.pid && $0.windowID == prior.window.windowID && actionable($0)
-           }) {
+        if let prior, prior.blocked, prior.epoch == epoch, target.pid == prior.parent.pid, target.windowID == prior.parent.windowID,
+           let sheet = windows.prefix(index).first(where: { its($0) && $0.windowID == prior.window.windowID }) {
             return DialogBlock(window: sheet, parent: target, epoch: epoch, call: call)
         }
         let rect = target.bounds.cgRect
-        guard let parent = windows.dropFirst(index + 1).first(where: {
-            $0.pid == target.pid && $0.layer == 0 && actionable($0)
-                && $0.bounds.cgRect.contains(CGPoint(x: rect.midX, y: rect.midY))
-                && $0.bounds.cgRect.width * $0.bounds.cgRect.height > rect.width * rect.height
-        }) else { return nil }
-        return DialogBlock(window: target, parent: parent, epoch: epoch, call: call)
+        return windows.dropFirst(index + 1).first {
+            its($0) && $0.layer == 0 && $0.bounds.cgRect.contains(CGPoint(x: rect.midX, y: rect.midY)) && $0.bounds.area > target.bounds.area
+        }.map { DialogBlock(window: target, parent: $0, epoch: epoch, call: call) }
     }
 
     func clearDialogWait() {
-        dialogTimeout?.cancel()
         dialogTimeout = nil
-        dialogCheck?.cancel()
         dialogCheck = nil
         dialogBlock = nil
     }
@@ -469,13 +404,11 @@ extension LiveCompanionController {
               canRecoverDialog, taskText != nil else { return false }
         if waitingForDialog { return true }
         taskLabel = "Waiting for dialog"
-        dialogTimeout = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(60))
-            guard let self, !Task.isCancelled else { return }
-            self.clearDialogWait()
-            self.isSessionRunning = false
-            self.taskLabel = "Paused"
-            self.refreshUIState()
+        dialogTimeout = after(60_000) { this in
+            this.clearDialogWait()
+            this.isSessionRunning = false
+            this.taskLabel = "Paused"
+            this.refreshUIState()
         }
         refreshUIState()
         return true
@@ -507,7 +440,6 @@ extension LiveCompanionController {
     }
 
     private func checkDialogDismissal(_ block: DialogBlock) {
-        dialogCheck?.cancel()
         dialogCheck = Task { @MainActor [weak self] in
             defer { if !Task.isCancelled { self?.dialogCheck = nil } }
             // Mouse-down precedes the actual dismissal and AppKit's close animation.
@@ -515,12 +447,8 @@ extension LiveCompanionController {
             while let self, !Task.isCancelled, self.userIdleSeconds() < self.takeoverQuietSeconds {
                 try? await Task.sleep(for: .milliseconds(100))
             }
-            guard let self, let parent = await self.dismissedDialogParent(block),
-                  self.isCurrent(block.epoch), self.waitingForDialog, self.isSessionRunning, !self.isUserSpeaking,
-                  self.systemFocusedPID?() == parent.pid,
-                  self.userIdleSeconds() >= self.takeoverQuietSeconds, self.canRecoverDialog,
+            guard let self, let parent = await self.dismissedDialogParent(block), self.isBackAtWork(block), self.canRecoverDialog,
                   let text = self.taskText else { return }
-            self.dialogCheck = nil
             self.clearDialogWait()
             self.computahClient?.invalidateWindowListCache()
             self.windowSnapshots.removeAll()
@@ -532,13 +460,18 @@ extension LiveCompanionController {
         }
     }
 
+    /// The person is done with the window that was in the way, and the one behind it has the keyboard.
+    private func isBackAtWork(_ block: DialogBlock) -> Bool {
+        isCurrent(block.epoch) && waitingForDialog && isSessionRunning && !isUserSpeaking
+            && systemFocusedPID?() == block.parent.pid && userIdleSeconds() >= takeoverQuietSeconds
+    }
+
     /// A sheet can still be listed during its closing animation. Retry only while
     /// that same sheet remains in front. Losing focus ends this click's check.
     private func dismissedDialogParent(_ block: DialogBlock) async -> ComputahWindowInfo? {
         for delay in [0, 250, 600] {
             if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
-            guard isCurrent(block.epoch), waitingForDialog, isSessionRunning, !isUserSpeaking,
-                  systemFocusedPID?() == block.parent.pid, userIdleSeconds() >= takeoverQuietSeconds,
+            guard isBackAtWork(block),
                   let windows = try? await computahClient?.listWindows(bypassCache: true),
                   isCurrent(block.epoch),
                   let front = windows.first(where: { $0.pid == block.parent.pid && actionable($0) })

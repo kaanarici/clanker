@@ -654,14 +654,14 @@ final class MultiProviderAndSafetyTests: XCTestCase {
                 commandID: id, toolCallID: id, kind: kind, sourceObservation: obs,
                 payload: CommandPayload(),
                 targetPointCG: nil, approvedByReview: nil)
-            let result = await controller.executeHelperAction(proposal: proposal, pointsCG: []).receipt
+            let result = await controller.executeHelperAction(proposal).receipt
             XCTAssertEqual(result.refusalCode, "guide_only")
         }
         controller.preferences.guideOnly = false
         let hotkey = ValidatedActionProposal(
             commandID: "quit", toolCallID: "quit", kind: .hotkey, sourceObservation: obs,
             payload: CommandPayload(hotkeyChord: "cmd+q"), targetPointCG: nil, approvedByReview: nil)
-        let result = await controller.executeHelperAction(proposal: hotkey, pointsCG: []).receipt
+        let result = await controller.executeHelperAction(hotkey).receipt
         XCTAssertEqual(result.refusalCode, "review_required")
     }
 

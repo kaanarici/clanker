@@ -202,8 +202,8 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         let h2ID = h2!.id
         ctrl.overlayEngine.upsertFrost(id: "f1", targetRectCG: CGRect(x: 10, y: 10, width: 100, height: 40), ownerID: h1ID, accentColor: .teal)
         ctrl.overlayEngine.upsertFrost(id: "f2", targetRectCG: CGRect(x: 200, y: 10, width: 100, height: 40), ownerID: h2ID, accentColor: .amber)
-        ctrl.presentWidget(id: "w1", title: "Flight Card", html: "<p>TP 238</p>", anchorCG: CGPoint(x: 300, y: 300), ownerID: h1ID, accentColor: .teal)
-        ctrl.presentWidget(id: "w2", title: "Hotel Card", html: "<p>Alfama</p>", anchorCG: CGPoint(x: 500, y: 300), ownerID: h2ID, accentColor: .amber)
+        ctrl.activeWidgets.append(OverlayWidgetState(id: "w1", title: "Flight Card", html: "<p>TP 238</p>", anchorCG: CGPoint(x: 300, y: 300), phase: .ready, ownerID: h1ID, accentColor: .teal))
+        ctrl.activeWidgets.append(OverlayWidgetState(id: "w2", title: "Hotel Card", html: "<p>Alfama</p>", anchorCG: CGPoint(x: 500, y: 300), phase: .ready, ownerID: h2ID, accentColor: .amber))
 
         ctrl.stopHelper(id: h1ID)
         XCTAssertEqual(ctrl.activeHelpers.map(\.id), [h2ID, h3!.id])
@@ -316,7 +316,7 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
             p.widgetBlocks = [.text(body: "Hello", icon: nil)]
             return ActivePreviewCommand(
                 commandID: id, kind: .showWidget,
-                sourceObservation: obs, points: p.points, inkKind: nil, inkStyle: InkStyle(), labelText: nil, payload: p
+                sourceObservation: obs, payload: p
             )
         }
 
@@ -411,8 +411,7 @@ extension GlassToolsAndWidgetsTests {
             p.drawingID = "comparison"
             p.widgetTitle = title
             return ActivePreviewCommand(commandID: call, kind: .showWidget,
-                sourceObservation: obs,
-                points: p.points, inkKind: nil, inkStyle: InkStyle(), labelText: nil, payload: p)
+                sourceObservation: obs, payload: p)
         }
         let original = command("one", title: "Prices")
         ctrl.previewWidgetBuilding(from: original)
@@ -437,8 +436,7 @@ extension GlassToolsAndWidgetsTests {
             p.drawingID = id
             if id != nil { p.widgetTitle = "Breakdown" }
             return ActivePreviewCommand(commandID: "one", kind: .showWidget,
-                sourceObservation: obs,
-                points: p.points, inkKind: nil, inkStyle: InkStyle(), labelText: nil, payload: p)
+                sourceObservation: obs, payload: p)
         }
         ctrl.previewWidgetBuilding(from: command(nil))
         ctrl.previewWidgetBuilding(from: command("price"))
@@ -458,8 +456,7 @@ extension GlassToolsAndWidgetsTests {
         p.widgetTitle = "Summary"
         let cmd = ActivePreviewCommand(
             commandID: "w_err", kind: .showWidget,
-            sourceObservation: obs,
-            points: p.points, inkKind: nil, inkStyle: InkStyle(), labelText: nil, payload: p
+            sourceObservation: obs, payload: p
         )
         ctrl.previewWidgetBuilding(from: cmd)
         XCTAssertEqual(ctrl.activeWidgets.filter { $0.phase == .building }.count, 1)

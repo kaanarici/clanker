@@ -5,13 +5,11 @@ import Foundation
 /// Produces crisp 1–3 word status labels for active tasks/steps and cleaned visual phrasing
 /// for live speech in the top pill. Never blocks or mutates the real transcript sent to Terra.
 public final class PillSummarizer: @unchecked Sendable {
-    public static let defaultModelID = "gpt-6-luna"
-    public static let defaultEndpoint = URL(string: "https://api.openai.com/v1/responses")!
+    private static let modelID = "gpt-6-luna"
+    private static let endpoint = URL(string: "https://api.openai.com/v1/responses")!
 
     public typealias FetchHandler = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
-    public let modelID: String
-    public let endpoint: URL
     private let fetch: FetchHandler
     /// Where its own small costs are counted.
     public var budget: LiveBudget?
@@ -24,13 +22,7 @@ public final class PillSummarizer: @unchecked Sendable {
         return URLSession(configuration: config)
     }()
 
-    public init(
-        modelID: String = PillSummarizer.defaultModelID,
-        endpoint: URL = PillSummarizer.defaultEndpoint,
-        fetch: FetchHandler? = nil
-    ) {
-        self.modelID = modelID
-        self.endpoint = endpoint
+    public init(fetch: FetchHandler? = nil) {
         self.fetch = fetch ?? { try await Self.session.data(for: $0) }
     }
 
@@ -41,10 +33,7 @@ public final class PillSummarizer: @unchecked Sendable {
         let system = "Write a 1 to 3 word macOS status pill label describing what the assistant is doing right now. "
             + "Use plain English, sentence case, present participle when natural (e.g. Checking email, Opening Safari, Project update). "
             + "No quotes, no period, no markdown, no extra words."
-        guard let raw = await query(system: system, user: String(trimmed.prefix(240)), apiKey: apiKey, maxTokens: 16) else {
-            return nil
-        }
-        return Self.sanitize(raw, maxWords: 3, maxChars: 26)
+        return await query(system: system, user: String(trimmed.prefix(240)), apiKey: apiKey, maxTokens: 16).flatMap { Self.sanitize($0) }
     }
 
     /// Rewrites live speech plainly for the pill. Never used for the task itself.
@@ -52,8 +41,8 @@ public final class PillSummarizer: @unchecked Sendable {
         let system = "Rewrite this live voice transcription as the speaker would have typed it: drop fillers, false starts and repeats, "
             + "and where they corrected themselves keep only the correction. Keep their words, language, names and numbers. "
             + "Add nothing, answer nothing. At most 14 words. Return only the rewritten words, without quotes or a final period."
-        guard let raw = await query(system: system, user: String(transcript.suffix(400)), apiKey: apiKey, maxTokens: 48) else { return nil }
-        return Self.sanitize(raw, maxWords: 16, maxChars: 110)
+        return await query(system: system, user: String(transcript.suffix(400)), apiKey: apiKey, maxTokens: 48)
+            .flatMap { Self.sanitize($0, maxWords: 16, maxChars: 110) }
     }
 
     /// Reads a spoken reply to an approval card. Nil when no clear reading came back.
@@ -71,11 +60,7 @@ public final class PillSummarizer: @unchecked Sendable {
 
     /// Produces an immediate 1–3 word fallback label from a raw prompt while Luna runs asynchronously.
     public static func localTaskLabel(for rawPrompt: String) -> String {
-        var words = rawPrompt
-            .replacingOccurrences(of: "_", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: \.isWhitespace)
-            .map(String.init)
+        var words = rawPrompt.replacingOccurrences(of: "_", with: " ").split(whereSeparator: \.isWhitespace).map(String.init)
         let leadingFillers: Set<String> = [
             "hey", "hi", "hello", "um", "uh", "so", "okay", "ok", "well", "like",
             "please", "can", "could", "would", "will", "you", "just", "maybe", "actually", "clanker"
@@ -89,33 +74,14 @@ public final class PillSummarizer: @unchecked Sendable {
         // Cut short, a label must not hang on a word that wants another: "Add bananas", not "Add bananas to".
         let wantsMore: Set<String> = ["to", "the", "a", "an", "in", "on", "of", "for", "and", "or", "with", "into", "at", "from", "by", "as", "my"]
         while words.count > 1, let last = words.last?.lowercased(), wantsMore.contains(last) { words.removeLast() }
-        let joined = words.joined(separator: " ")
-        return sanitize(joined, maxWords: 3, maxChars: 26) ?? "Working"
+        return sanitize(words.joined(separator: " ")) ?? "Working"
     }
 
     /// Produces a crisp 1–3 word step label for key actions (nil for routine low-level clicks/keys so the pill stays calm).
     public static func localStepLabel(kind: CommandKind, payload: CommandPayload) -> String? {
-        switch kind {
-        case .openApp:
-            let app = (payload.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !app.isEmpty else { return "Opening app" }
-            let shortApp = app.split(whereSeparator: \.isWhitespace).prefix(2).joined(separator: " ")
-            return sanitize("Opening \(shortApp)", maxWords: 3, maxChars: 26)
-        case .showWidget:
-            if let title = payload.widgetTitle, !title.isEmpty,
-               let clean = sanitize(title, maxWords: 3, maxChars: 26) {
-                return clean
-            }
-            return "Building card"
-        case .spawnHelper:
-            if let name = payload.helperName, !name.isEmpty,
-               let clean = sanitize("Starting \(name)", maxWords: 3, maxChars: 26) {
-                return clean
-            }
-            return "Starting helper"
-        default:
-            return nil
-        }
+        guard kind == .openApp else { return nil }
+        let app = (payload.text ?? "").split(whereSeparator: \.isWhitespace).prefix(2).joined(separator: " ")
+        return app.isEmpty ? "Opening app" : sanitize("Opening \(app)")
     }
 
     /// Strips quotes, markdown, underscores, and trailing punctuation; clamps to `maxWords` and `maxChars`.
@@ -149,22 +115,15 @@ public final class PillSummarizer: @unchecked Sendable {
     public static func extractOutputText(from data: Data) -> String? {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         if let direct = obj["output_text"] as? String, !direct.isEmpty { return direct }
-        guard let output = obj["output"] as? [[String: Any]] else { return nil }
-        for item in output {
-            if let content = item["content"] as? [[String: Any]] {
-                for part in content {
-                    if let text = part["text"] as? String, !text.isEmpty { return text }
-                }
-            }
-        }
-        return nil
+        let parts = (obj["output"] as? [[String: Any]] ?? []).flatMap { $0["content"] as? [[String: Any]] ?? [] }
+        return parts.lazy.compactMap { $0["text"] as? String }.first { !$0.isEmpty }
     }
 
     // MARK: - Network
 
     private func query(system: String, user: String, apiKey: String, maxTokens: Int) async -> String? {
         let body: [String: Any] = [
-            "model": modelID,
+            "model": Self.modelID,
             "store": false,
             "max_output_tokens": maxTokens,
             "reasoning": ["effort": "none"],
@@ -174,23 +133,16 @@ public final class PillSummarizer: @unchecked Sendable {
             ]
         ]
         guard let jsonData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
-        var req = URLRequest(url: endpoint)
+        var req = URLRequest(url: Self.endpoint)
         req.httpMethod = "POST"
         req.httpBody = jsonData
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         req.timeoutInterval = 2.5
-        do {
-            let (data, response) = try await fetch(req)
-            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                return nil
-            }
-            if let usage = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["usage"] as? [String: Any] {
-                budget?.record(usage: usage, model: modelID, tier: .default)
-            }
-            return Self.extractOutputText(from: data)
-        } catch {
-            return nil
+        guard let (data, response) = try? await fetch(req), (response as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) != false else { return nil }
+        if let usage = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["usage"] as? [String: Any] {
+            budget?.record(usage: usage, model: Self.modelID, tier: .default)
         }
+        return Self.extractOutputText(from: data)
     }
 }
