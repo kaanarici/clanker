@@ -1,41 +1,38 @@
 {
- "code": "dfd6729fc2d2 8f44a9f7f8d7",
+ "code": "83da08ab1402 beb2121753b8",
  "everyday": {
-  "day": "2026-12-25",
-  "right": 48,
+  "day": "2026-12-26",
+  "right": 47,
   "of": 49,
   "missed": [
-   "graph"
+   "headline",
+   "capitals"
   ],
-  "dollars": 1.14
+  "dollars": 1.07
  },
  "web": {
-  "day": "2026-12-25",
-  "right": 109,
+  "day": "2026-12-26",
+  "right": 113,
   "of": 130,
   "missed": [
    "bisect-angle",
    "button-delay",
    "chase-circle",
    "circle-center",
-   "click-menu",
    "click-pie",
    "click-pie-nodelay",
    "enter-date",
    "enter-password",
    "find-midpoint",
-   "form-sequence-2",
    "hover-shape",
    "login-user",
    "login-user-popup",
    "moving-items",
    "right-angle",
    "simon-says",
-   "terminal",
    "text-transform",
-   "use-colorwheel",
    "use-colorwheel-2"
   ],
-  "dollars": 2.74
+  "dollars": 2.81
  }
 }
