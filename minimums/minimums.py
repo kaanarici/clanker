@@ -79,18 +79,19 @@ def plan(ref):
     machines = {"launch": 3 if "box" in parts else 1, "task": 4 if parts & {"approvals", "driver", "box"} else 2, "page": 3 if "driver" in parts else 1,
                 "panels": 3 if parts & {"approvals", "driver"} else 1, "desktops": 1, "opens": 2 if parts & {"approvals", "driver"} else 1,
                 "helpers": 3 if parts & {"approvals", "driver"} else 1}
-    jobs = [{"name": f"{check} {i + 1}", "run": f"minimums/{check}.py build/Clanker.app"} for check, n in machines.items() for i in range(n)]
-    jobs += [{"name": what, "run": f"scripts/check.py {what}"} for what in ("app", "driver")]
+    live = [{"name": f"{check} {i + 1}", "run": f"minimums/{check}.py build/Clanker.app"} for check, n in machines.items() for i in range(n)]
+    # A machine builds for two minutes before its first fault and then needs ten seconds for each, so few share them.
+    shards = min(3, -(-len(planted) // 60))
+    source = [{"name": f"faults {i + 1}", "run": f"scripts/faults.py --changed {ref} --shard {i + 1}/{shards}"} for i in range(shards)]
+    source += [{"name": what, "run": f"scripts/check.py {what}"} for what in ("app", "driver")]
     if "voice" in parts:
-        jobs.append({"name": "voice, five times", "run": "scripts/check.py app --only Voice,Hear,Sentence,Transcri,Wake,Audio --repeat 5"})
-    shards = min(3, -(-len(planted) // 12))
-    jobs += [{"name": f"faults {i + 1}", "run": f"scripts/faults.py --changed {ref} --shard {i + 1}/{shards}"} for i in range(shards)]
+        source.append({"name": "voice, five times", "run": "scripts/check.py app --only Voice,Hear,Sentence,Transcri,Wake,Audio --repeat 5"})
     lines = [f"### Since {ref}: {len(files)} files changed", "", f"Looking harder at: **{', '.join(sorted(parts)) or 'nothing, only the basics'}**", ""]
     lines += [f"- {f}: not listed, so everything is checked" for f, p in touched.items() if p == EVERYTHING]
-    lines += [f"- {j['name']}: `{j['run']}`" for j in jobs]
+    lines += [f"- {j['name']}: `{j['run']}`" for j in source + live]
     report("\n".join(lines))
     if out := os.environ.get("GITHUB_OUTPUT"):
-        with open(out, "a") as o: o.write("jobs=" + json.dumps(jobs) + "\n")
+        with open(out, "a") as o: o.write(f"source={json.dumps(source)}\nlive={json.dumps(live)}\n")
 
 
 def report(text):

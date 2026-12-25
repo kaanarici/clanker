@@ -42,7 +42,10 @@ echo "[1/4] Building Clanker app (Swift) and driver (Rust) in parallel…"
 START_SEC=$SECONDS
 LAST_TICK=$SECONDS
 
-swift build -c release --product clanker >"$TMP_LOGS/swift.log" 2>&1 &
+# GitHub sets this, so the build it opens for real is also the one held to no warnings.
+STRICT=()
+[ -z "${WARNINGS_AS_ERRORS:-}" ] || STRICT=(-Xswiftc -warnings-as-errors)
+swift build -c release --product clanker "${STRICT[@]}" >"$TMP_LOGS/swift.log" 2>&1 &
 SWIFT_PID=$!
 
 cargo build --release --bin computah --manifest-path driver/Cargo.toml --message-format=json-render-diagnostics \
