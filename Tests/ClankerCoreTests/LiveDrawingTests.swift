@@ -159,6 +159,14 @@ final class LiveDrawingTests: LiveTestCase {
         XCTAssertEqual(try XCTUnwrap(stroke("named-d")).style.colorHex, "#FFD60A", "a highlighter is yellow by default")
     }
 
+    func testDrawingsWithoutNamesAreKeptApart() async throws {
+        try await live(driver([Self.notes]))
+        await start("Draw a panel and a dot")
+        await draw("f1", "ink", ["strokes": [["shape": "rect", "points": [[0.1, 0.1], [0.4, 0.3]]], ["shape": "circle", "points": [[0.5, 0.5], [0.52, 0.52]]],
+                                             ["shape": "line", "points": [[0.1, 0.8], [0.9, 0.8]]]]])
+        XCTAssertEqual(ctrl.renderSnapshot.strokes.count, 3)
+    }
+
     /// Every visual property in the ink schema reaches what is drawn.
     func testEveryInkPropertyReachesTheDrawing() async throws {
         try await live(driver([Self.notes]))

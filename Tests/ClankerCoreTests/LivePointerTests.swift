@@ -473,6 +473,19 @@ final class LivePointerTests: LiveTestCase {
         assertCleanLabels()
     }
 
+    func testAClickBesideEveryControlOfAWindowOnAnotherDesktopIsRefused() async throws {
+        let away = TestBox<Set<Int>>([])
+        try await live(driver([Self.notes], offSpace: away, elements: [10: [Self.element(2, "AXButton", "Reply", CGRect(x: 150, y: 150, width: 80, height: 30))]]))
+        ctrl.systemWindowAt = { p in away.get().isEmpty && Self.notes.rect.contains(p) ? Self.notes.info : nil }
+        await start("Work in Notes")
+        try await call("c_notes", "click", at(400, 350))
+        away.set([10])
+        try await call("k_esc", "key", ["keys": "escape"])
+        let sent = acts.count, miss = try await call("c_miss", "click", at(600, 500, in: Self.notes.rect))
+        XCTAssertEqual(miss.refusalCode, "off_space")
+        XCTAssertEqual(acts.count, sent)
+    }
+
     func testOffSpaceElementPrefersControlsThenTheSmallest() {
         func el(_ id: UInt32, _ role: String, _ r: CGRect, verbs: [String] = ["click"], flags: [String] = []) -> ComputahElementSummary {
             ComputahElementSummary(elementID: id, elementToken: "el-\(id)-t", role: role, label: "", bounds: ComputahRect(cgRect: r), flags: flags, verbs: verbs)
