@@ -426,6 +426,8 @@ fn check_element_not_occluded_by_modal(
         && own != other
         && above(own).iter().any(|rec| u64::from(rec.window_id) == other)
         && let Ok(Some(cover)) = find_nonnegative_layer_window_by_id(pid, other)
+        // Not the strip macOS lays over a window's own buttons.
+        && super::capture::is_supported_cg_window(&cover)
     {
         // The suggestions under an address bar are such a window, and no reason not to type into it.
         let suggestions = matches!(ctx.kind, ActionKind::TypeText { .. })
