@@ -218,7 +218,7 @@ import Foundation
         }
         try? await Task.sleep(nanoseconds: 20_000_000)
     }
-    for label in ctrl.overlayEngine.annotationSummaries() { emit("on screen: \(label.kind) \(label.id) \(label.text ?? "")") }
+    for label in ctrl.overlayEngine.annotationSummaries() { emit("on screen: \(label.kind) \(label.id) \((label.text ?? "").replacingOccurrences(of: "\n", with: " "))") }
     if args.contains("--speak") { emit("heard: \(heard)") }
     emit(String(format: "%8.1f ms  task_end finished=%@", ms(), finished ? "true" : "false"))
     try? await Task.sleep(nanoseconds: 300_000_000)
