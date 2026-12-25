@@ -29,6 +29,8 @@ MINIMUMS = [
     ("other folder", "It can save into another folder", 0.95, "share", 6, "panels"),
     ("opens apps", "It opens an app and writes in it, however the app was left", 0.95, "share", 12, "opens"),
     ("other desktop", "It finishes in a window you left on another desktop", 0.95, "share", 4, "desktops"),
+    ("helpers finish", "Two helpers fill in two apps at the same time", 0.95, "share", 4, "helpers"),
+    ("person undisturbed", "You keep the front, the pointer and every letter while helpers work", 1.0, "share", 4, "helpers"),
     ("stops", "Esc stops it before its next step", 1.0, "share", 6, "task"),
     ("page hears", "Text typed into a web page reaches the page", 1.0, "share", 20, "page"),
     ("request leaves", "A typed request is on its way at once", 1000, "ms", 8, "task"),
@@ -74,7 +76,8 @@ def plan(ref):
     planted = [f for f in faults.FAULTS if f[1] in files]
     # Every release gets the first number; the parts that changed get the second.
     machines = {"launch": 3 if "box" in parts else 1, "task": 4 if parts & {"approvals", "driver", "box"} else 2, "page": 3 if "driver" in parts else 1,
-                "panels": 3 if parts & {"approvals", "driver"} else 1, "desktops": 1, "opens": 2 if parts & {"approvals", "driver"} else 1}
+                "panels": 3 if parts & {"approvals", "driver"} else 1, "desktops": 1, "opens": 2 if parts & {"approvals", "driver"} else 1,
+                "helpers": 3 if parts & {"approvals", "driver"} else 1}
     jobs = [{"name": f"{check} {i + 1}", "run": f"minimums/{check}.py build/Clanker.app"} for check, n in machines.items() for i in range(n)]
     jobs += [{"name": what, "run": f"scripts/check.py {what}"} for what in ("app", "driver")]
     if "voice" in parts:
