@@ -41,6 +41,8 @@ const TAP_LIST_POLL_ATTEMPTS: usize = 12;
 const TAP_DRAIN_WAIT_BUDGET: Duration = Duration::from_millis(250);
 const RELEASE_KEY_FOCUS_DEDUP_MS: i64 = 5;
 const NO_RELEASE_STATUS: i64 = i64::MIN;
+/// `kCFRunLoopRunHandledSource`
+const K_CF_RUN_LOOP_RUN_HANDLED_SOURCE: i32 = 4;
 
 fn monotonic_ms() -> i64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -653,15 +655,26 @@ impl MutationTap {
                         }
                     }
 
-                    if !target_tap.is_null() && !target_src.is_null() {
+                    // Quartz holds a person's key until this thread answers for it, and one may have come in during the
+                    // last idle check. Take no new ones, then answer for those before letting go, or they are lost.
+                    // From here on a stop from outside must not cut that short, nor a notice turn a tap back on.
+                    stop_bg.store(true, Ordering::Release);
+                    if let Ok(mut g) = rl_bg.lock() {
+                        *g = None;
+                    }
+                    CGEventTapEnable(tap, 0);
+                    if !target_tap.is_null() {
                         CGEventTapEnable(target_tap, 0);
+                    }
+                    while CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, 1) == K_CF_RUN_LOOP_RUN_HANDLED_SOURCE {}
+
+                    if !target_tap.is_null() && !target_src.is_null() {
                         CFRunLoopRemoveSource(rl, target_src, kCFRunLoopDefaultMode);
                         CFMachPortInvalidate(target_tap);
                         ctx.target_tap_port.store(0, Ordering::Release);
                         CFRelease(target_src.cast());
                         CFRelease(target_tap.cast());
                     }
-                    CGEventTapEnable(tap, 0);
                     CFRunLoopRemoveSource(rl, src, kCFRunLoopDefaultMode);
                     CFMachPortInvalidate(tap);
                     ctx.tap_port.store(0, Ordering::Release);
@@ -670,10 +683,6 @@ impl MutationTap {
 
                     // Release/replay focus while Tap 1 & Tap 2 are already stopped.
                     on_teardown(&shared_bg);
-
-                    if let Ok(mut g) = rl_bg.lock() {
-                        *g = None;
-                    }
                 }
                 drop(ctx);
                 on_finished();
