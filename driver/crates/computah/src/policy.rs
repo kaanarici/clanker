@@ -496,8 +496,8 @@ pub fn refused_key_chord(raw: &str) -> Option<String> {
 static ATTENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Attended mode (`--attended`) is for a host the user is watching, with Escape abort: system search
-/// (`cmd+space`) is allowed under the foreground lock, and foreground actions
-/// leave keyboard focus where they put it instead of handing it back. Session, quit and trash chords
+/// (`cmd+space`) is allowed under the foreground lock, and foreground keys
+/// go wherever the focus is. Session, quit and trash chords
 /// stay refused, and so does `cmd+tab`: a single synthetic press can leave the app switcher open.
 pub fn set_attended(on: bool) {
     ATTENDED.store(on, std::sync::atomic::Ordering::Relaxed);
