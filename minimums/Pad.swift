@@ -20,7 +20,15 @@ final class Pad: NSObject, NSTextFieldDelegate {
         wasFront = front
     }
 }
-let pad = Pad()
+let pad = Pad(), seen = file.appendingPathExtension("log")
+// Every press that arrives, for when one had no effect: time, what, click count, whether the app and its window were active.
+FileManager.default.createFile(atPath: seen.path, contents: nil)
+let log = try! FileHandle(forWritingTo: seen)
+NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .appKitDefined]) { e in
+    let kind = e.type == .appKitDefined ? "app\(e.subtype.rawValue)" : e.type == .leftMouseDown ? "down" : "up"
+    let at = e.type == .appKitDefined ? "" : " x\(e.clickCount) at \(Int(e.locationInWindow.x)),\(Int(e.locationInWindow.y))"
+    log.write(Data("\(Date().timeIntervalSince1970) \(kind)\(at) active=\(NSApp.isActive) key=\(window.isKeyWindow) pressed=\(pad.pressed)\n".utf8)); return e
+}
 pad.button.frame = NSRect(x: 85, y: 100, width: 120, height: 32); pad.button.target = pad; pad.button.action = #selector(Pad.press); pad.field.delegate = pad
 for view in [pad.button, pad.field] as [NSView] { window.contentView!.addSubview(view) }
 window.makeKeyAndOrderFront(nil); window.makeFirstResponder(pad.field); app.activate(ignoringOtherApps: true); pad.note()

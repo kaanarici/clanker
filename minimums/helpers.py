@@ -48,7 +48,9 @@ def one_round(r):
         time.sleep(1); got = {s: files[s].read_text() for s in files}
         _, text, lost, moved = got["mine"].split("|")
         kept = text.strip() == TYPED and lost == "0" and moved == "0"
-        if not (done and kept): shot(f"helpers {r}")
+        if not (done and kept):
+            shot(f"helpers {r}")
+            for side, f in files.items(): (HERE.parent / f".build/check/helpers-{r}-{side}.log").write_text(f.with_name(f.name + ".log").read_text())
         said = " > ".join(w[:170] for _, w in model.log[begun:] if w.startswith("answer") and '"ok":false' in w)
         if not kept:   # does this machine lose letters with nobody around?
             osa('tell application "System Events" to keystroke "a" using command down'); type_out(TYPED, PACE); time.sleep(1)
