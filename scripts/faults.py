@@ -8,7 +8,7 @@
 
 A fault that survives means a test has gone soft. Each file is put back afterwards; it won't start on uncommitted source.
 """
-import argparse, re, subprocess, sys
+import argparse, os, re, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -220,7 +220,8 @@ def main():
         good = bool(ran and caught)
         survived += not good
         print(f"{'caught' if good else 'SURVIVED':9} {name}" + (f": {', '.join(sorted(set(caught))[:3])}" if good else f" ({len(ran)} tests ran) {why}"), flush=True)
-    build()
+    if not os.environ.get("CI"):  # Leaves a developer's build as their source says; GitHub's machine is thrown away.
+        build()
     print(f"{len(chosen) - survived} of {len(chosen)} faults caught")
     sys.exit(bool(survived))
 

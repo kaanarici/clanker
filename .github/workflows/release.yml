@@ -12,18 +12,25 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    runs-on: macos-26
-    env:
-      VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.0.0' }}
+  # What changed since the last release decides which checks run. It only reads git, so no Mac waits on it.
+  plan:
+    runs-on: ubuntu-latest
     outputs:
-      jobs: ${{ steps.plan.outputs.jobs }}
+      source: ${{ steps.plan.outputs.source }}
+      live: ${{ steps.plan.outputs.live }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
       - id: plan
         run: minimums/minimums.py plan
+
+  build:
+    runs-on: macos-26
+    env:
+      VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.0.0' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       # Optional: a signing certificate keeps macOS permissions across updates. Without these secrets the
       # app is ad-hoc signed, and people may need to turn Accessibility and Screen Recording on again.
@@ -56,40 +63,34 @@ jobs:
           name: clanker
           path: Clanker-*
 
-  check:
-    needs: build
+  # Checks of the source. They don't need the app, so they run beside its build.
+  source:
+    needs: plan
     name: ${{ matrix.name }}
     runs-on: macos-26
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.build.outputs.jobs) }}
+        include: ${{ fromJSON(needs.plan.outputs.source) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        if: startsWith(matrix.run, 'scripts/')
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         if: startsWith(matrix.run, 'scripts/check.py app')
         with:
           path: ~/Library/Caches/clanker-test-voices
           key: voices-${{ runner.arch }}-${{ hashFiles('Tests/ClankerCoreTests/VoiceEndpointAndMigrationTests.swift') }}
           restore-keys: voices-${{ runner.arch }}-
-      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
-        if: startsWith(matrix.run, 'minimums/')
-        with:
-          name: clanker
-      - name: The build that would ship, on this throwaway machine
-        if: startsWith(matrix.run, 'minimums/')
-        run: |
-          shasum -a 256 -c Clanker-*.sha256 && mkdir -p build && ditto -x -k Clanker-*.zip build
-          minimums/allow_on_ci.sh
-      - run: ${{ matrix.run }}
-      - run: cp ~/Library/Logs/DiagnosticReports/*lanker* .build/check/ 2>/dev/null || true
+      - &run
+        run: ${{ matrix.run }}
+      - &crashes
+        run: cp ~/Library/Logs/DiagnosticReports/*lanker* .build/check/ 2>/dev/null || true
         if: always()
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - &keep
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: always()
         with:
           name: results ${{ matrix.name }}
@@ -98,8 +99,33 @@ jobs:
             .build/check
           include-hidden-files: true
 
+  # Checks of the very app that would ship.
+  live:
+    needs: [plan, build]
+    name: ${{ matrix.name }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.live) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: clanker
+      - name: The build that would ship, on this throwaway machine
+        run: |
+          shasum -a 256 -c Clanker-*.sha256 && mkdir -p build && ditto -x -k Clanker-*.zip build
+          minimums/allow_on_ci.sh
+      - *run
+      - *crashes
+      - *keep
+
   judge:
-    needs: [build, check]
+    needs: [build, source, live]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -109,7 +135,7 @@ jobs:
           pattern: results *
           path: .build/minimums
       - run: minimums/minimums.py judge
-      - run: test "${{ needs.check.result }}" = success
+      - run: test "${{ needs.build.result }} ${{ needs.source.result }} ${{ needs.live.result }}" = "success success success"
 
   publish:
     needs: judge

@@ -18,18 +18,17 @@ concurrency:
 
 jobs:
   check:
-    # app: warnings as errors, every test, offline qualification. release: the optimised build. driver: the Rust crate.
+    # app: warnings as errors, every test, offline qualification. driver: the Rust crate.
     strategy:
       fail-fast: false
       matrix:
-        part: [app, release, driver]
+        part: [app, driver]
     name: ${{ matrix.part }}
     runs-on: macos-26
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        if: matrix.part != 'release'
         with:
           components: rustfmt, clippy
       # The voices the endpoint test replays. Speaking them takes longer than every other test together.
@@ -46,14 +45,15 @@ jobs:
           name: logs-${{ matrix.part }}
           path: .build/check/*.log
 
-  # Opens the real app while another one takes the front, and types: the words must land where the person is.
+  # The optimised build, with warnings as errors. Then opens the real app while another one takes the front, and types:
+  # the words must land where the person is.
   launch:
     runs-on: macos-26
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - run: scripts/bundle.sh
+      - run: WARNINGS_AS_ERRORS=1 scripts/bundle.sh
       - run: minimums/allow_on_ci.sh
       - run: minimums/launch.py build/Clanker.app 1 && minimums/minimums.py judge launch
       - run: sleep 5; cp ~/Library/Logs/DiagnosticReports/*lanker* .build/check/ || true
