@@ -52,11 +52,13 @@ class Driver:
 
     def act(self, **kind):
         for _ in range(30):   # while Chrome is stuck, as on a slow machine it can be, the driver says so and does nothing
-            seen = self.call("observe", **self.lease, window_id=self.w["window_id"], include_screenshot=False)
-            if "result" in seen: break
-            print("could not look yet:", json.dumps(seen)[:300], flush=True); time.sleep(.5)
-        seen = seen["result"]
-        return self.call("act", **self.lease, snapshot_id=seen["snapshot_id"], delivery_mode=self.mode, kind=kind)
+            did = self.call("observe", **self.lease, window_id=self.w["window_id"], include_screenshot=False)
+            if "result" in did:
+                did = self.call("act", **self.lease, snapshot_id=did["result"]["snapshot_id"], delivery_mode=self.mode, kind=kind)
+                result = did.get("result", {})
+                if result.get("effect") != "refused" or not result["reason"].startswith("app_unresponsive"): break
+            print("Chrome is stuck:", json.dumps(did)[:300], flush=True); time.sleep(.5)
+        return did
 
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), Page); threading.Thread(target=server.serve_forever, daemon=True).start()

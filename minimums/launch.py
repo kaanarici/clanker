@@ -21,6 +21,13 @@ other = subprocess.Popen([helper("OtherApp"), str(TYPED), ID], stdin=subprocess.
 said = queue.Queue(); threading.Thread(target=lambda: [said.put(l.strip()) for l in other.stdout], daemon=True).start()
 
 
+def field(asks=5):
+    for _ in range(asks):   # now and then macOS knows of no field at all for a moment, though the words are there to see
+        if (got := osa(FOCUS)).startswith("AX"): break
+        time.sleep(.3)
+    return got
+
+
 def wait(word):
     while (got := said.get(timeout=20)) != word: pass
 
@@ -33,7 +40,7 @@ try:
             open_app(TMP, "--practice"); wait("opened"); wait("done")
             time.sleep(1.2); ahead, before = front(), osa(FOCUS)
             keys(WORDS); time.sleep(.4)
-            after, elsewhere, up = osa(FOCUS), TYPED.read_text(), bool(pid())
+            after, elsewhere, up = field(1 if hold < 0 else 5), TYPED.read_text(), bool(pid())
             ok = up and (elsewhere == WORDS and ahead != ID if hold < 0 else after.endswith("|" + WORDS) and ahead == ID and not elsewhere)
             record("opens", up)
             if up: record("typing left alone" if hold < 0 else "typing lands", ok)
@@ -43,7 +50,7 @@ try:
         try:
             full.stdout.readline(); time.sleep(1.5); open_app(TMP, "--practice"); time.sleep(4)
             keys(WORDS); time.sleep(.4)
-            there, after = subprocess.run([SHOWS, str(full.pid)], capture_output=True, text=True).stdout.strip(), osa(FOCUS)
+            there, after = subprocess.run([SHOWS, str(full.pid)], capture_output=True, text=True).stdout.strip(), field()
             ok = record("over full screen", there == "yes" and after.endswith("|" + WORDS)); bad += not ok
             print("ok   " if ok else "LOST ", r, "over a full screen app | still in view:", there, "| front", front(), "| field", after[-40:], flush=True)
             if not ok: shot(f"launch {r} over full screen")
