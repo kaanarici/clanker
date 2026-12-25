@@ -32,6 +32,9 @@ use super::verify::{
 };
 
 const UNICODE_CHUNK_UNITS: usize = 20;
+/// A page that goes by single presses, like a terminal or a game, hears only the last letter of a chunk. So up to this
+/// many letters go one by one there; longer text is for a field, which takes chunks far faster.
+const LETTER_BY_LETTER_MAX: usize = 64;
 const FG_RECHECK_CHUNKS: usize = 4;
 const BG_LIVE_CHECK_CHUNKS: usize = 4;
 const BG_CHUNK_DELAY: Duration = Duration::from_millis(2);
@@ -346,7 +349,7 @@ pub fn deliver_text_events_for_test(
     mode: DeliveryMode,
     mut on_pair: impl FnMut(CGEventRef, CGEventRef),
 ) -> Result<usize, ActionEffect> {
-    let segments = split_text_segments(text, false);
+    let segments = split_text_segments(text, false, UNICODE_CHUNK_UNITS);
     let chunk_delay = if mode == DeliveryMode::Foreground { FG_CHUNK_DELAY } else { BG_CHUNK_DELAY };
     let mut pairs = 0usize;
     for (seg_idx, seg) in segments.iter().enumerate() {
@@ -371,11 +374,19 @@ pub fn deliver_text_events_for_test(
     Ok(pairs)
 }
 
+/// Not with letters the keyboard doesn't have: an emoji lands after the letters behind it. And two spaces typed in a row
+/// become a full stop.
+fn goes_letter_by_letter(text: &str) -> bool {
+    text.len() <= LETTER_BY_LETTER_MAX
+        && !text.contains("  ")
+        && text.chars().all(|c| macos_ascii_key(c).is_some() || matches!(c, '\r' | '\n' | '\t'))
+}
+
 /// Split typed text so `\r\n`, `\r`, `\n` become real Return (`36`) key events, `\t` becomes a
 /// real Tab (`48`) key event, single-character ASCII runs carry real US-ANSI virtual keycodes +
-/// shift flags, and multi-character printable runs batch up to `UNICODE_CHUNK_UNITS` (20) UTF-16
+/// shift flags, and multi-character printable runs batch up to `chunk_units` UTF-16
 /// code units per `CGEventKeyboardSetUnicodeString` event without splitting surrogate pairs.
-fn split_text_segments(text: &str, soft_line_breaks: bool) -> Vec<TextSegment> {
+fn split_text_segments(text: &str, soft_line_breaks: bool, chunk_units: usize) -> Vec<TextSegment> {
     let line_break = Some((36, if soft_line_breaks { K_CG_EVENT_FLAG_MASK_SHIFT } else { 0 }));
     let mut out = Vec::new();
     let mut run_buf: Vec<u16> = Vec::new();
@@ -412,7 +423,7 @@ fn split_text_segments(text: &str, soft_line_breaks: bool) -> Vec<TextSegment> {
             continue;
         }
         let unit_len = ch.len_utf16();
-        if run_buf.len() + unit_len > UNICODE_CHUNK_UNITS {
+        if run_buf.len() + unit_len > chunk_units {
             flush(&mut out, &mut run_buf, &mut single_ascii);
         }
         if run_buf.is_empty() && macos_ascii_key(ch).is_some() {
@@ -685,8 +696,7 @@ pub(super) fn post_unicode_text_acquired(
     last_self_input: &Mutex<Option<Instant>>,
     readback_target: Option<(&CfRef, &ElementSummary)>,
 ) -> ActionEffect {
-    let segments = split_text_segments(text, soft_line_breaks);
-    if segments.is_empty() {
+    if text.is_empty() {
         return ActionEffect::suspected_noop("type_text received empty string");
     }
     let folded = text.contains("\r\n").then(|| text.replace("\r\n", "\n"));
@@ -731,6 +741,9 @@ pub(super) fn post_unicode_text_acquired(
     let kept = readback_target.and_then(|(el, _)| kept_chars(el, before_val.as_deref()));
 
     // Tier 2: Batched Unicode CGEvent delivery (up to 20 UTF-16 code units per event).
+    let letter_by_letter =
+        goes_letter_by_letter(text) && target_el.or(verified_focused.as_ref()).is_some_and(drawn_by_chromium);
+    let segments = split_text_segments(text, soft_line_breaks, if letter_by_letter { 1 } else { UNICODE_CHUNK_UNITS });
     let chunk_delay = if background { BG_CHUNK_DELAY } else { FG_CHUNK_DELAY };
     let mut delivered: u32 = 0;
     let mut chunks_since_check: usize = 0;
@@ -1251,7 +1264,10 @@ mod tests {
         CGEventRef, K_CG_EVENT_FLAG_MASK_ALTERNATE, K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAG_MASK_CONTROL,
         K_CG_EVENT_FLAG_MASK_SHIFT,
     };
-    use super::{TextSegment, build_keyboard_event_pair, macos_ascii_key, macos_virtual_keycode, split_text_segments};
+    use super::{
+        TextSegment, UNICODE_CHUNK_UNITS, build_keyboard_event_pair, goes_letter_by_letter, macos_ascii_key,
+        macos_virtual_keycode, split_text_segments,
+    };
 
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
@@ -1390,15 +1406,15 @@ mod tests {
 
     #[test]
     fn text_segments_split_ascii_unicode_and_control_keys() {
-        let prefix = "東".repeat(super::UNICODE_CHUNK_UNITS - 1);
+        let prefix = "東".repeat(UNICODE_CHUNK_UNITS - 1);
         assert_eq!(
-            split_text_segments(&format!("{prefix}📦"), false),
+            split_text_segments(&format!("{prefix}📦"), false, UNICODE_CHUNK_UNITS),
             [
                 TextSegment::UnicodeChunk(prefix.encode_utf16().collect()),
                 TextSegment::UnicodeChunk("📦".encode_utf16().collect())
             ]
         );
-        let segs = split_text_segments("a\nb\r\nc\td—é", false);
+        let segs = split_text_segments("a\nb\r\nc\td—é", false, UNICODE_CHUNK_UNITS);
         assert_eq!(
             segs,
             vec![
@@ -1411,13 +1427,18 @@ mod tests {
                 TextSegment::UnicodeChunk("d—é".encode_utf16().collect()),
             ]
         );
-        let soft = split_text_segments("a\nb", true);
+        let soft = split_text_segments("a\nb", true, UNICODE_CHUNK_UNITS);
         assert!(soft.contains(&TextSegment::ControlKey(36, K_CG_EVENT_FLAG_MASK_SHIFT)), "{soft:?}");
-        let batched = split_text_segments(&"a".repeat(45), false);
+        let batched = split_text_segments(&"a".repeat(45), false, UNICODE_CHUNK_UNITS);
         assert_eq!(batched.len(), 3);
         assert_eq!(batched[0], TextSegment::UnicodeChunk("a".repeat(20).encode_utf16().collect()));
         assert_eq!(batched[1], TextSegment::UnicodeChunk("a".repeat(20).encode_utf16().collect()));
         assert_eq!(batched[2], TextSegment::UnicodeChunk("a".repeat(5).encode_utf16().collect()));
+        assert_eq!(split_text_segments("ls", false, 1), [TextSegment::AsciiChar('l'), TextSegment::AsciiChar('s')]);
+        assert!(goes_letter_by_letter("rm notes.txt\n"));
+        for text in ["ok 👍", "two  spaces", &"long ".repeat(13)] {
+            assert!(!goes_letter_by_letter(text), "{text}");
+        }
     }
 
     #[test]
