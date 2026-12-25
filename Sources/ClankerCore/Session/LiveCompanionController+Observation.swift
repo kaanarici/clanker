@@ -59,7 +59,7 @@ extension LiveCompanionController {
                   let layer = w[kCGWindowLayer as String] as? Int, (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.01,
                   let b = (w[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }) else { return nil }
             return (ComputahWindowInfo(windowID: UInt64(num), pid: UInt32(pid), title: w[kCGWindowName as String] as? String ?? "",
-                                       bounds: ComputahRect(x: b.minX, y: b.minY, width: b.width, height: b.height), layer: Int32(layer)),
+                                       bounds: ComputahRect(x: b.minX, y: b.minY, width: b.width, height: b.height), layer: Int32(truncatingIfNeeded: layer)),
                     w[kCGWindowOwnerName as String] as? String ?? "")
         }
     }

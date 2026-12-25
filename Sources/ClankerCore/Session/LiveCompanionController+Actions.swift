@@ -454,7 +454,7 @@ extension LiveCompanionController {
             receipt = try await helperReceipt(proposal, window: &window)
         } catch let ComputahClientError.driverError(why) {
             let asks = why.code == "needs_review"
-            receipt = .refused(proposal, since: startNS, code: asks ? "review_required" : why.code,
+            receipt = .refused(proposal, since: startNS, code: asks ? "review_required" : why.refusal ?? why.code,
                                message: asks ? "Ask the main assistant to request approval for this action." : why.message)
         } catch {
             receipt = .refused(proposal, since: startNS, code: "helper_action_failed", message: error.localizedDescription)

@@ -15,6 +15,8 @@ scripts/bundle.sh                # the signed app bundle in build/Clanker.app (o
 
 A test earns its place by failing when the feature breaks. `scripts/faults.py` plants known faults one at a time and proves the tests notice; add a line there when you test something that matters (privacy, approvals, updates, stopping). Don't test wording, constants or a mock's own behavior. For time, step a `SteppedClock`, `pollPause` or `inputClock` instead of sleeping. `scripts/check.py app --repeat 5` hunts for flaky tests.
 
+`LiveTestCase` starts a whole session on a scripted driver and a mock model; the `Live…Tests` built on it are split by topic.
+
 Tests must not use the network, move the real pointer, type, or capture the screen. Use the mock socket (`MockLiveWebSocketTransport`) and the scripted driver in the tests instead.
 
 ## Where to make a change
