@@ -1,17 +1,17 @@
 {
- "code": "1d283ca07978 152a511364dd",
+ "code": "dfd6729fc2d2 8f44a9f7f8d7",
  "everyday": {
   "day": "2026-12-25",
   "right": 48,
   "of": 49,
   "missed": [
-   "overwrite"
+   "graph"
   ],
-  "dollars": 1.19
+  "dollars": 1.14
  },
  "web": {
   "day": "2026-12-25",
-  "right": 111,
+  "right": 109,
   "of": 130,
   "missed": [
    "bisect-angle",
@@ -31,9 +31,11 @@
    "moving-items",
    "right-angle",
    "simon-says",
+   "terminal",
    "text-transform",
+   "use-colorwheel",
    "use-colorwheel-2"
   ],
-  "dollars": 2.66
+  "dollars": 2.74
  }
 }
