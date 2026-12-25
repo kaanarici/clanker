@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Types into four kinds of web field in Chrome the way Clanker does, and asks the page what it was told.
+"""Types into five kinds of web field in Chrome the way Clanker does, and asks the page what it was told.
 
   minimums/page.py build/Clanker.app
 """
-import json, queue, subprocess, threading, time
+import itertools, json, queue, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from rig import APP, HERE, TMP, record, shot
+from rig import APP, HERE, TMP, record, results, shot
 
 LONG = "Hi Sam, the train leaves at 9:40 from platform 3, so let's meet at 9:15 by the café. Bring the blue folder, please! 🚆 Görüşürüz."
 CASES = [("short", "", None, "Hello there Sam", "Hello there Sam"), ("accents, emoji", "", None, "ş ğ 👍 ok", "ş ğ 👍 ok"), ("long", "", None, LONG, LONG),
+         ("signs", "", None, 'say "it\'s" -- a...  b', 'say "it\'s" -- a...  b'), ("signs, one space", "", None, '"it\'s" -- a...', '"it\'s" -- a...'),
          ("adds to text", "Dear Sam,", "cmd+down", " hello", "Dear Sam, hello"), ("replaces text", "old words", "cmd+a", "new", "new")]
 asks, answers = queue.Queue(), queue.Queue()
 
@@ -44,13 +45,18 @@ class Driver:
         lease = self.call("start", session_id="page", pid=self.w["pid"], window_id=self.w["window_id"], delivery_mode="background", reset_user_stop=True)["result"]
         self.lease = {"lease_id": lease["lease_id"], "generation": lease["generation"]}
 
+    def go(self, mode):
+        self.mode = mode
+        if mode == "foreground": self.call("foreground", **self.lease, window_id=self.w["window_id"], reason="page check", max_duration_ms=5000)
+        else: self.call("end_foreground", lease_id=self.lease["lease_id"])
+
     def act(self, **kind):
         for _ in range(30):   # while Chrome is stuck, as on a slow machine it can be, the driver says so and does nothing
             seen = self.call("observe", **self.lease, window_id=self.w["window_id"], include_screenshot=False)
             if "result" in seen: break
             print("could not look yet:", json.dumps(seen)[:300], flush=True); time.sleep(.5)
         seen = seen["result"]
-        return self.call("act", **self.lease, snapshot_id=seen["snapshot_id"], delivery_mode="background", kind=kind)
+        return self.call("act", **self.lease, snapshot_id=seen["snapshot_id"], delivery_mode=self.mode, kind=kind)
 
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), Page); threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -60,8 +66,9 @@ chrome = subprocess.Popen(["/Applications/Google Chrome.app/Contents/MacOS/Googl
 driver, clean, right = Driver(), lambda s: s.replace("\xa0", " ").strip(), 0
 try:
     page("1"); time.sleep(1.5); driver.work_in("editors ready")
-    for what, before, chord, text, want in CASES:
-        for field in ("rich", "area", "line", "box"):
+    for mode, (what, before, chord, text, want) in itertools.product(("background", "foreground"), CASES):
+        for field in ("rich", "area", "line", "box", *(["keys"] if what == "short" else [])):
+            driver.go(mode)
             x, y = page(f"start('{field}', {json.dumps(before)})")
             clicked = driver.act(action="click", target={"kind": "point", "x": x, "y": y}); time.sleep(.12)
             if chord: driver.act(action="press_key", chord="cmd+right" if (field, chord) == ("line", "cmd+down") else chord); time.sleep(.08)
@@ -70,8 +77,8 @@ try:
                 time.sleep(.2); heard, shown = map(clean, page(f"look('{field}')"))
                 if heard == want: break
             ok = record("page hears", heard == want == shown); right += ok
-            print("ok  " if ok else "LOST", what, field, "" if ok else f"page heard {heard[:60]!r}, shows {shown[:60]!r}", flush=True)
-            if not ok: shot(f"page {what} {field}"); print("the driver said:", json.dumps([clicked, typed])[:1500], flush=True)
+            print("ok  " if ok else "LOST", mode, what, field, "" if ok else f"page heard {heard[:60]!r}, shows {shown[:60]!r}", flush=True)
+            if not ok: shot(f"page {mode} {what} {field}"); print("the driver said:", json.dumps([clicked, typed])[:1500], flush=True)
 finally:
     driver.p.terminate(); chrome.terminate()
-print(f"{right} of {len(CASES) * 4} right")
+print(f"{right} of {len(results)} right")
