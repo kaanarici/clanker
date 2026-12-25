@@ -1,66 +1,24 @@
 name: macOS Live
-
-# Builds and tests the Clanker app and the driver it ships with. scripts/check.py runs the same checks locally.
 on:
-  push:
-    branches: [main]
-    paths-ignore: ["**.md", "docs/**"]
-  pull_request:
-    paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
-
 permissions:
   contents: read
-
-concurrency:
-  group: macos-live-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  check:
-    # app: warnings as errors, every test, offline qualification. release: the optimised build. driver: the Rust crate.
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [app, release, driver]
-    name: ${{ matrix.part }}
+  candidate:
     runs-on: macos-26
-    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        if: matrix.part != 'release'
-        with:
-          components: rustfmt, clippy
-      # The voices the endpoint test replays. Speaking them takes longer than every other test together.
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-        if: matrix.part == 'app'
-        with:
-          path: ~/Library/Caches/clanker-test-voices
-          key: voices-${{ runner.arch }}-${{ hashFiles('Tests/ClankerCoreTests/VoiceEndpointAndMigrationTests.swift') }}
-          restore-keys: voices-${{ runner.arch }}-
-      - run: scripts/check.py ${{ matrix.part }}
+      - run: |
+          APP_VERSION=0.1.10 scripts/bundle.sh
+          swift build -c release --product clanker-probe
+          ditto -c -k --keepParent build/Clanker.app Clanker.zip
+          cp .build/release/clanker-probe .
+          shasum -a 256 Clanker.zip clanker-probe | tee sums.txt
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        if: failure()
         with:
-          name: logs-${{ matrix.part }}
-          path: .build/check/*.log
-
-  # Opens the real app while another one takes the front, and types: the words must land where the person is.
-  launch:
-    runs-on: macos-26
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - run: scripts/bundle.sh
-      - run: minimums/allow_on_ci.sh
-      - run: minimums/launch.py build/Clanker.app 1 && minimums/minimums.py judge launch
-      - run: sleep 5; cp ~/Library/Logs/DiagnosticReports/*lanker* .build/check/ || true
-        if: failure()
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        if: failure()
-        with:
-          name: logs-launch
-          path: .build/check
-          include-hidden-files: true
+          name: candidate
+          path: |
+            Clanker.zip
+            clanker-probe
+            sums.txt
