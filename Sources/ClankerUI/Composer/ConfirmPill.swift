@@ -143,26 +143,54 @@ enum ConfirmPill {
                            escKey: escKey, cancelLabel: cancelLabel)
     }
 
+    private struct FitMiddleKey: Hashable {
+        let text: String
+        let fontName: String
+        let pointSize: Int
+        let width: Int
+        let maxLines: Int
+    }
+
+    private static let fitMiddleLock = NSLock()
+    private nonisolated(unsafe) static var fitMiddleCache: [FitMiddleKey: String] = [:]
+
     /// The text unchanged when it wraps into `maxLines`; otherwise the longest "start … end" that does,
     /// keeping more of the end, where a path, file list or window name says where the action lands.
     static func fitMiddle(_ text: String, font: NSFont, width: CGFloat, maxLines: Int) -> String {
+        let key = FitMiddleKey(
+            text: text,
+            fontName: font.fontName,
+            pointSize: Int((font.pointSize * 10).rounded()),
+            width: Int((width * 2).rounded()),
+            maxLines: maxLines
+        )
+        if let hit = fitMiddleLock.withLock({ fitMiddleCache[key] }) { return hit }
         let limit = lineHeight(font) * CGFloat(maxLines) + 0.5
         let fits = { (s: String) in wrapped(s, font: font, width: width).height <= limit }
-        guard !fits(text) else { return text }
-        let chars = Array(text)
-        func cut(_ keep: Int) -> String {
-            // Cut at word breaks, so neither end shows half a word.
-            var head = String(chars.prefix(keep * 2 / 5)), tail = String(chars.suffix(keep - keep * 2 / 5))
-            if let space = head.lastIndex(of: " ") { head = String(head[..<space]) }
-            if let space = tail.firstIndex(of: " ") { tail = String(tail[tail.index(after: space)...]) }
-            return head.trimmingCharacters(in: .whitespaces) + " … " + tail.trimmingCharacters(in: .whitespaces)
+        let result: String
+        if fits(text) {
+            result = text
+        } else {
+            let chars = Array(text)
+            func cut(_ keep: Int) -> String {
+                // Cut at word breaks, so neither end shows half a word.
+                var head = String(chars.prefix(keep * 2 / 5)), tail = String(chars.suffix(keep - keep * 2 / 5))
+                if let space = head.lastIndex(of: " ") { head = String(head[..<space]) }
+                if let space = tail.firstIndex(of: " ") { tail = String(tail[tail.index(after: space)...]) }
+                return head.trimmingCharacters(in: .whitespaces) + " … " + tail.trimmingCharacters(in: .whitespaces)
+            }
+            var (lo, hi) = (0, chars.count - 1)
+            while lo < hi {
+                let mid = (lo + hi + 1) / 2
+                if fits(cut(mid)) { lo = mid } else { hi = mid - 1 }
+            }
+            result = cut(lo)
         }
-        var (lo, hi) = (0, chars.count - 1)
-        while lo < hi {
-            let mid = (lo + hi + 1) / 2
-            if fits(cut(mid)) { lo = mid } else { hi = mid - 1 }
+        fitMiddleLock.withLock {
+            if fitMiddleCache.count > 128 { fitMiddleCache.removeAll() }
+            fitMiddleCache[key] = result
         }
-        return cut(lo)
+        return result
     }
 
     static func lineHeight(_ font: NSFont) -> CGFloat { ceil(font.ascender - font.descender + font.leading) + 1 }

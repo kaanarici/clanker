@@ -29,29 +29,30 @@ public final class VoiceActivityMeter: @unchecked Sendable {
     private var speaking = false
     public var isSpeaking: Bool { lock.withLock { speaking } }
 
-    // Causal 2nd-order Butterworth 85 Hz high-pass filter state.
+    // Causal 2nd-order Butterworth 85 Hz high-pass filter state (hardware Accelerate biquad).
     private var hpRate: Double = 0
-    private var hpB0: Float = 1
-    private var hpB1: Float = 0
-    private var hpB2: Float = 0
-    private var hpA1: Float = 0
-    private var hpA2: Float = 0
-    private var hpX1: Float = 0
-    private var hpX2: Float = 0
-    private var hpY1: Float = 0
-    private var hpY2: Float = 0
+    private var hpSetup: vDSP_biquad_Setup?
+    private var hpDelay: [Float] = [0, 0, 0, 0]
 
-    // Cached Hann window & Goertzel coefficients for fast zero-trig per-frame analysis.
+    // Cached Hann window & precomputed cos/sin DFT basis tables for SIMD `vDSP_dotpr` 8-band spectrum.
     private var cachedWindowLength: Int = 0
     private var cachedHannWindow: [Float] = []
-    private var cachedGoertzelRate: Double = 0
-    private var cachedGoertzelCoeffs: [Float] = []
+    private var cachedSpectrumKey: (length: Int, rate: Double) = (0, 0)
+    private var cachedCosBasis: [[Float]] = []
+    private var cachedSinBasis: [[Float]] = []
+
+    // Reusable scratch buffers (guarded by `lock`) to avoid per-20ms heap allocations.
+    private var hpScratch: [Float] = []
+    private var windowedScratch: [Float] = []
+    private var decimatedScratch: [Float] = []
+    private var cumSqScratch: [Float] = []
 
     // Per-utterance prosodic & cadence state for turn-end estimation.
     private var utteranceVoicedMS: Double = 0
     private var longestInternalPauseMS: Double = 0
     private var recentVoicedRMS: [Float] = []
     private var utteranceF0History: [Float] = []
+    private var cachedMedianF0: Float?
     private var recentVoicedF0: [Float] = []
     /// Turn-completion probability (0...1) computed at the last turn-end check.
 
@@ -89,6 +90,10 @@ public final class VoiceActivityMeter: @unchecked Sendable {
         _holdSilenceMS = max(60, holdSilenceMS)
     }
 
+    deinit {
+        if let setup = hpSetup { vDSP_biquad_DestroySetup(setup) }
+    }
+
     private func ensureFilterLocked(sampleRate rate: Double) {
         guard rate > 0, rate != hpRate else { return }
         hpRate = rate
@@ -97,12 +102,16 @@ public final class VoiceActivityMeter: @unchecked Sendable {
         let s = sin(w0)
         let alpha = s / sqrt(2.0)
         let a0 = 1.0 + alpha
-        hpB0 = Float(((1.0 + c) * 0.5) / a0)
-        hpB1 = Float(-(1.0 + c) / a0)
-        hpB2 = Float(((1.0 + c) * 0.5) / a0)
-        hpA1 = Float((-2.0 * c) / a0)
-        hpA2 = Float((1.0 - alpha) / a0)
-        hpX1 = 0; hpX2 = 0; hpY1 = 0; hpY2 = 0
+        let coeffs: [Double] = [
+            ((1.0 + c) * 0.5) / a0,
+            -(1.0 + c) / a0,
+            ((1.0 + c) * 0.5) / a0,
+            (-2.0 * c) / a0,
+            (1.0 - alpha) / a0,
+        ]
+        if let old = hpSetup { vDSP_biquad_DestroySetup(old) }
+        hpSetup = vDSP_biquad_CreateSetup(coeffs, 1)
+        hpDelay = [0, 0, 0, 0]
     }
 
     private func ensureAnalysisTablesLocked(windowLength n: Int, sampleRate rate: Double) {
@@ -116,52 +125,52 @@ public final class VoiceActivityMeter: @unchecked Sendable {
                 cachedHannWindow = (0..<n).map { i in 1.0 - cos(inv * Float(i)) }
             }
         }
-        if cachedGoertzelRate != rate {
-            cachedGoertzelRate = rate
-            let sr = Float(max(1.0, rate))
-            cachedGoertzelCoeffs = Self.bandFreqs.map { freq in
-                2.0 * cos(2.0 * Float.pi * freq / sr)
+        if cachedSpectrumKey.length != n || cachedSpectrumKey.rate != rate {
+            cachedSpectrumKey = (n, rate)
+            let sr = Double(max(1.0, rate))
+            cachedCosBasis = Self.bandFreqs.map { freq in
+                let step = 2.0 * Double.pi * Double(freq) / sr
+                return (0..<n).map { k in Float(cos(step * Double(k))) }
+            }
+            cachedSinBasis = Self.bandFreqs.map { freq in
+                let step = 2.0 * Double.pi * Double(freq) / sr
+                return (0..<n).map { k in Float(sin(step * Double(k))) }
             }
         }
     }
 
-    private func highPassLocked(_ samples: [Float], sampleRate rate: Double) -> [Float] {
+    private func highPassLocked(_ samples: [Float], sampleRate rate: Double) {
         ensureFilterLocked(sampleRate: rate)
-        var out = [Float](repeating: 0, count: samples.count)
-        var x1 = hpX1, x2 = hpX2, y1 = hpY1, y2 = hpY2
-        let b0 = hpB0, b1 = hpB1, b2 = hpB2, a1 = hpA1, a2 = hpA2
-        samples.withUnsafeBufferPointer { input in
-            out.withUnsafeMutableBufferPointer { output in
-                var i = 0
-                while i < input.count {
-                    let x = input[i]
-                    let y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
-                    x2 = x1; x1 = x
-                    y2 = y1; y1 = y
-                    output[i] = y
-                    i += 1
-                }
-            }
+        if hpScratch.count != samples.count {
+            hpScratch = [Float](repeating: 0, count: samples.count)
         }
-        hpX1 = x1; hpX2 = x2; hpY1 = y1; hpY2 = y2
-        return out
+        if let setup = hpSetup {
+            vDSP_biquad(setup, &hpDelay, samples, 1, &hpScratch, 1, vDSP_Length(samples.count))
+        } else {
+            hpScratch = samples
+        }
     }
 
     /// Estimates pitch periodicity (0...1) and fundamental frequency (Hz) via normalized
     /// autocorrelation on a decimated frame (~6–8 kHz, 75–550 Hz pitch range).
-    private static func estimateVoicing(_ samples: [Float], sampleRate rate: Double) -> (periodicity: Float, f0Hz: Float) {
-        let maxWindow = min(samples.count, max(64, Int(rate * 0.025)))
-        let startIdx = samples.count - maxWindow
+    private func estimateVoicingLocked(sampleRate rate: Double) -> (periodicity: Float, f0Hz: Float) {
+        let count = hpScratch.count
+        let maxWindow = min(count, max(64, Int(rate * 0.025)))
+        let startIdx = count - maxWindow
         let dec = rate >= 20_000 ? 4 : 2
         let decCount = maxWindow / dec
         guard decCount >= 16 else { return (0, 0) }
-        var decimated = [Float](repeating: 0, count: decCount)
+        if decimatedScratch.count != decCount { decimatedScratch = [Float](repeating: 0, count: decCount) }
         let invDec = 1.0 / Float(dec)
-        for i in 0..<decCount {
-            var acc: Float = 0
-            let base = startIdx + i * dec
-            for j in 0..<dec { acc += samples[base + j] }
-            decimated[i] = acc * invDec
+        hpScratch.withUnsafeBufferPointer { s in
+            decimatedScratch.withUnsafeMutableBufferPointer { d in
+                for i in 0..<decCount {
+                    var acc: Float = 0
+                    let base = startIdx + i * dec
+                    for j in 0..<dec { acc += s[base + j] }
+                    d[i] = acc * invDec
+                }
+            }
         }
 
         let decRate = rate / Double(dec)
@@ -169,30 +178,31 @@ public final class VoiceActivityMeter: @unchecked Sendable {
         let maxLag = min(decCount - 2, Int(decRate / 75.0))
         guard minLag <= maxLag else { return (0, 0) }
 
-        var cumSq = [Float](repeating: 0, count: decCount + 1)
+        if cumSqScratch.count != decCount + 1 { cumSqScratch = [Float](repeating: 0, count: decCount + 1) }
+        cumSqScratch[0] = 0
         for i in 0..<decCount {
-            let x = decimated[i]
-            cumSq[i + 1] = cumSq[i] + x * x
+            let x = decimatedScratch[i]
+            cumSqScratch[i + 1] = cumSqScratch[i] + x * x
         }
-        guard cumSq[decCount] > 1e-8 else { return (0, 0) }
+        guard cumSqScratch[decCount] > 1e-8 else { return (0, 0) }
 
         var bestR: Float = 0
         var bestLag = 0
-        for lag in minLag...maxLag {
-            let len = decCount - lag
-            let e1 = cumSq[len]
-            let e2 = cumSq[decCount] - cumSq[lag]
-            let denom = sqrt(e1 * e2)
-            guard denom > 1e-8 else { continue }
-            let num = decimated.withUnsafeBufferPointer { d in
-                var sum: Float = 0
-                vDSP_dotpr(d.baseAddress!, 1, d.baseAddress! + lag, 1, &sum, vDSP_Length(len))
-                return sum
-            }
-            let r = num / denom
-            if r > bestR {
-                bestR = r
-                bestLag = lag
+        decimatedScratch.withUnsafeBufferPointer { d in
+            let basePtr = d.baseAddress!
+            for lag in minLag...maxLag {
+                let len = decCount - lag
+                let e1 = cumSqScratch[len]
+                let e2 = cumSqScratch[decCount] - cumSqScratch[lag]
+                let denom = sqrt(e1 * e2)
+                guard denom > 1e-8 else { continue }
+                var num: Float = 0
+                vDSP_dotpr(basePtr, 1, basePtr + lag, 1, &num, vDSP_Length(len))
+                let r = num / denom
+                if r > bestR {
+                    bestR = r
+                    bestLag = lag
+                }
             }
         }
         let f0 = bestLag > 0 ? Float(decRate / Double(bestLag)) : 0
@@ -218,6 +228,7 @@ public final class VoiceActivityMeter: @unchecked Sendable {
         longestInternalPauseMS = 0
         recentVoicedRMS.removeAll(keepingCapacity: true)
         utteranceF0History.removeAll(keepingCapacity: true)
+        cachedMedianF0 = nil
         recentVoicedF0.removeAll(keepingCapacity: true)
     }
 
@@ -241,8 +252,14 @@ public final class VoiceActivityMeter: @unchecked Sendable {
         let bodyMean = bodySlice.isEmpty ? peakRMS : bodySlice.reduce(0, +) / Float(bodySlice.count)
         let dropRatio = tailMean / max(bodyMean, 1e-5)
 
-        let sortedF0 = utteranceF0History.sorted()
-        let medianF0 = sortedF0[sortedF0.count / 2]
+        let medianF0: Float
+        if let cached = cachedMedianF0 {
+            medianF0 = cached
+        } else {
+            let sortedF0 = utteranceF0History.sorted()
+            medianF0 = sortedF0[sortedF0.count / 2]
+            cachedMedianF0 = medianF0
+        }
         let tailF0Slice = recentVoicedF0.suffix(min(4, recentVoicedF0.count))
         let tailF0 = tailF0Slice.isEmpty ? medianF0 : tailF0Slice.reduce(0, +) / Float(tailF0Slice.count)
         let f0Ratio = tailF0 / max(medianF0, 1.0)
@@ -287,48 +304,44 @@ public final class VoiceActivityMeter: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        let filtered = highPassLocked(samples, sampleRate: rate)
+        highPassLocked(samples, sampleRate: rate)
 
-        // RMS and zero-crossing rate on the 85 Hz high-passed frame.
+        // RMS via hardware vDSP_svesq and zero-crossing rate on the 85 Hz high-passed frame.
         var sumSq: Float = 0
+        vDSP_svesq(hpScratch, 1, &sumSq, vDSP_Length(hpScratch.count))
         var zeroCrossings = 0
-        filtered.withUnsafeBufferPointer { f in
-            var prev = f[0], i = 0
+        hpScratch.withUnsafeBufferPointer { f in
+            var prevSign = f[0] >= 0
+            var i = 1
             while i < f.count {
-                let s = f[i]
-                sumSq += s * s
-                if (s >= 0) != (prev >= 0) { zeroCrossings += 1 }
-                prev = s
+                let s = f[i] >= 0
+                if s != prevSign {
+                    zeroCrossings += 1
+                    prevSign = s
+                }
                 i += 1
             }
         }
-        let rms = sqrt(sumSq / Float(filtered.count))
-        let zcr = filtered.count > 1 ? Float(zeroCrossings) / Float(filtered.count - 1) : 0
+        let rms = sqrt(sumSq / Float(hpScratch.count))
+        let zcr = hpScratch.count > 1 ? Float(zeroCrossings) / Float(hpScratch.count - 1) : 0
 
-        // Hann-windowed 8-band Goertzel speech spectrum (zero per-sample trig).
-        let n = min(filtered.count, 480)
+        // Hann-windowed 8-band DFT via hardware Accelerate `vDSP_dotpr`.
+        let n = min(hpScratch.count, 480)
         ensureAnalysisTablesLocked(windowLength: n, sampleRate: rate)
-        var windowed = [Float](repeating: 0, count: n)
-        vDSP_vmul(filtered, 1, cachedHannWindow, 1, &windowed, 1, vDSP_Length(n))
+        if windowedScratch.count != n { windowedScratch = [Float](repeating: 0, count: n) }
+        vDSP_vmul(hpScratch, 1, cachedHannWindow, 1, &windowedScratch, 1, vDSP_Length(n))
 
         var bands = [Float](repeating: 0, count: 8)
         var logPowerSum: Double = 0
         var powerSum: Double = 0
         let invN = 1.0 / Float(max(1, n))
+        let len = vDSP_Length(n)
         for bi in 0..<8 {
-            let coeff = cachedGoertzelCoeffs[bi]
-            var s1: Float = 0
-            var s2: Float = 0
-            windowed.withUnsafeBufferPointer { w in
-                var i = 0
-                while i < n {
-                    let s0 = w[i] + coeff * s1 - s2
-                    s2 = s1
-                    s1 = s0
-                    i += 1
-                }
-            }
-            let power = max(0, s1 * s1 + s2 * s2 - coeff * s1 * s2)
+            var re: Float = 0
+            var im: Float = 0
+            vDSP_dotpr(windowedScratch, 1, cachedCosBasis[bi], 1, &re, len)
+            vDSP_dotpr(windowedScratch, 1, cachedSinBasis[bi], 1, &im, len)
+            let power = re * re + im * im
             let mag = sqrt(power) * invN
             bands[bi] = min(1.0, mag * 6.5)
             let bandPower = Double(mag * mag) + 1e-12
@@ -338,7 +351,7 @@ public final class VoiceActivityMeter: @unchecked Sendable {
         let spectralFlatness = Float(exp(logPowerSum / 8.0) / max(powerSum / 8.0, 1e-12))
         let peakBand = bands.max() ?? 0
         let (periodicity, f0Hz): (Float, Float) = rms >= minHoldRMS * 0.85
-            ? Self.estimateVoicing(filtered, sampleRate: rate)
+            ? estimateVoicingLocked(sampleRate: rate)
             : (0, 0)
 
         let coeff = rms > smoothedLevel ? attackCoeff : releaseCoeff
@@ -381,6 +394,7 @@ public final class VoiceActivityMeter: @unchecked Sendable {
                 if recentVoicedF0.count > 6 { recentVoicedF0.removeFirst() }
                 utteranceF0History.append(f0Hz)
                 if utteranceF0History.count > 120 { utteranceF0History.removeFirst() }
+                cachedMedianF0 = nil
             }
 
             if consecutiveSpeechMS >= Double(Self.minOnsetMS) && (speaking || onsetVoicedMS >= Double(Self.minOnsetMS) * 0.4) {

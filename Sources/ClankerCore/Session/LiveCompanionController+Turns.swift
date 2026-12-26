@@ -393,6 +393,7 @@ extension LiveCompanionController {
         let adapter = modelAdapter, driver = activeDriver
         let leaseIDs = !isLive && revision != nil ? [practiceLeaseID] : leases.values.map(\.leaseID)
         leases.removeAll()
+        pageWatchers.removeAll()
         Task {
             if let revision { await adapter.cancelInFlight(steeringRevision: revision) }
             for id in leaseIDs { await driver.emergencyStop(leaseID: id, reason: reason) }

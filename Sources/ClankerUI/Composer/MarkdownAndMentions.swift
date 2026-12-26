@@ -285,14 +285,27 @@ public enum MentionCatalog {
         }
     }
 
+    private static let installedCacheLock = NSLock()
+    private nonisolated(unsafe) static var cachedInstalled: (at: TimeInterval, apps: [MentionApp])?
+    private static let installedCacheTTL: TimeInterval = 30
+
+    private static func cachedInstalledApps() -> [MentionApp] {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let hit = installedCacheLock.withLock({ cachedInstalled }), now - hit.at < installedCacheTTL {
+            return hit.apps
+        }
+        let scanned = scanAppBundles(in: folders).map { MentionApp(name: $0.name, url: $0.url) }
+        installedCacheLock.withLock { cachedInstalled = (now, scanned) }
+        return scanned
+    }
+
     /// Running apps first, then everything installed, each alphabetical, one entry per name.
     @MainActor
     public static func load() -> [MentionApp] {
         let running = NSWorkspace.shared.runningApplications
             .filter { $0.activationPolicy == .regular && $0 != .current }
             .compactMap { app in app.localizedName.map { MentionApp(name: $0, url: app.bundleURL, isRunning: true) } }
-        let installed = scanAppBundles(in: folders).map { MentionApp(name: $0.name, url: $0.url) }
-        return merge(running: running, installed: installed)
+        return merge(running: running, installed: cachedInstalledApps())
     }
 
     public static func merge(running: [MentionApp], installed: [MentionApp]) -> [MentionApp] {

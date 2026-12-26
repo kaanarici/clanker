@@ -35,7 +35,31 @@ public final class LiveCompanionController: ObservableObject {
     public internal(set) var activeDriver: ComputahDriverBridge
 
     /// Latest full screenshot, used to crop what the user points at ("this one").
-    public var latestFrameCGImage: CGImage?
+    private var _latestFrameCGImage: CGImage?
+    private var _latestFrameCGImageID: UInt64?
+    /// Latest captured screenshot as a `CGImage`, decoded lazily on demand (deictic crops / tests)
+    /// rather than synchronously on `@MainActor` for every screenshot.
+    public var latestFrameCGImage: CGImage? {
+        get {
+            if let cached = _latestFrameCGImage { return cached }
+            guard let frame = capturePipeline.latestFrame, let jpeg = frame.jpegData else { return nil }
+            if _latestFrameCGImageID == frame.frameID { return _latestFrameCGImage }
+            _latestFrameCGImageID = frame.frameID
+            let decoded = CGImageSourceCreateWithData(jpeg as CFData, nil)
+                .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+            _latestFrameCGImage = decoded
+            return decoded
+        }
+        set {
+            _latestFrameCGImage = newValue
+            _latestFrameCGImageID = nil
+        }
+    }
+
+    func invalidateLatestFrameCGImage() {
+        _latestFrameCGImage = nil
+        _latestFrameCGImageID = nil
+    }
 
     @Published private var currentPreferences: CompanionPreferences
 
@@ -318,6 +342,7 @@ public final class LiveCompanionController: ObservableObject {
 
     var helperRunners: [String: HelperSessionRunner] = [:]
     var helperRetireTasks: [String: Task<Void, Never>] = [:]
+    var pageWatchers: [UInt32: PageWatcher] = [:]
     var nextHelperSeq = 1
 
     /// Window after a voice submission during which resumed speech (before any visible action)

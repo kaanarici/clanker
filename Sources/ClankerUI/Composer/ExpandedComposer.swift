@@ -7,8 +7,17 @@ import SwiftUI
 final class ExpandedComposerModel: ObservableObject {
     enum Format { case heading, bold, italic, code, list, link, mention }
 
-    @Published var apps: [MentionApp] = []
-    @Published private(set) var mention: MentionQuery?
+    @Published var apps: [MentionApp] = [] {
+        didSet {
+            cachedMentionNames = apps.map(\.name)
+            cachedAppNames = Set(AppLexicon.shared.names + cachedMentionNames)
+            recomputeResults()
+        }
+    }
+    @Published private(set) var mention: MentionQuery? { didSet { recomputeResults() } }
+    @Published private(set) var results: [MentionApp] = []
+    private(set) var cachedMentionNames: [String] = []
+    private(set) var cachedAppNames: Set<String> = Set(AppLexicon.shared.names)
     @Published private(set) var anchor: CGRect = .zero
     @Published var highlighted = 0
     /// The lines part-scrolled past the editor's top and bottom edges: how much of each shows, and what share of it.
@@ -21,8 +30,11 @@ final class ExpandedComposerModel: ObservableObject {
     private var dismissedAt: Int?
     private var icons: [String: NSImage] = [:]
 
-    var results: [MentionApp] { mention.map { MentionCatalog.filter(apps, query: $0.query) } ?? [] }
     var isPicking: Bool { mention != nil && !results.isEmpty }
+
+    private func recomputeResults() {
+        results = mention.map { MentionCatalog.filter(apps, query: $0.query) } ?? []
+    }
 
     func update(_ query: MentionQuery?, anchor: CGRect) {
         guard let query, query.range.location != dismissedAt else {
@@ -559,8 +571,8 @@ public struct ExpandedComposerView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            MarkdownEditor(text: $text, model: model, mentionNames: model.apps.map(\.name),
-                           appNames: Set(AppLexicon.shared.names + model.apps.map(\.name)),
+            MarkdownEditor(text: $text, model: model, mentionNames: model.cachedMentionNames,
+                           appNames: model.cachedAppNames,
                            exclusion: CGSize(width: Self.control + 12, height: MarkdownTheme.lineHeight))
                 .background(alignment: .topLeading) {
                     if text.isEmpty {

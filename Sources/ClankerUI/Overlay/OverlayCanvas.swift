@@ -269,8 +269,20 @@ public struct OverlayCanvasView: View {
         for label in snapshot.labels where label.platterRect != nil { drawPlatterText(label, in: &context) }
     }
 
+    private struct PlatterFitKey: Hashable {
+        let text: String
+        let width: Int
+        let height: Int
+        let startSize: Int
+        let fontName: String?
+        let weightRaw: String
+    }
+
+    @MainActor private static var platterFitCache: [PlatterFitKey: CGFloat] = [:]
+
     /// Text on a glass panel stays inside it: wrapped to the panel's width with padding, and
-    /// shrunk (down to 11 pt) until it fits the height.
+    /// shrunk (down to 11 pt) until it fits the height. Binary-searched and cached so 120 Hz frames
+    /// don't re-run hundreds of CoreText layouts.
     private func drawPlatterText(_ label: CalloutLabelState, in context: inout GraphicsContext) {
         guard !label.visibleText.isEmpty, let rectCG = label.platterRect else { return }
         let origin = localPoint(fromCG: rectCG.origin)
@@ -278,15 +290,62 @@ public struct OverlayCanvasView: View {
         guard box.width > 10, box.height > 6 else { return }
         var sized = label
         let ink = label.colorHex.map { LiveVisualTokens.color(fromHex: $0) } ?? .white
-        func resolve() -> GraphicsContext.ResolvedText {
-            context.resolve(Text(label.visibleText).font(LabelPen.font(sized)).foregroundColor(ink))
+        func resolve(_ size: CGFloat) -> (GraphicsContext.ResolvedText, CGSize) {
+            sized.fontSize = size
+            let r = context.resolve(Text(label.visibleText).font(LabelPen.font(sized)).foregroundColor(ink))
+            let m = r.measure(in: CGSize(width: box.width, height: .greatestFiniteMagnitude))
+            return (r, m)
         }
-        var resolved = resolve()
-        var measured = resolved.measure(in: CGSize(width: box.width, height: .greatestFiniteMagnitude))
-        while measured.height > box.height, sized.fontSize > 11 {
-            sized.fontSize -= 1
-            resolved = resolve()
-            measured = resolved.measure(in: CGSize(width: box.width, height: .greatestFiniteMagnitude))
+
+        let startPt = Int(label.fontSize.rounded())
+        let key = PlatterFitKey(
+            text: label.visibleText,
+            width: Int(box.width.rounded()),
+            height: Int(box.height.rounded()),
+            startSize: startPt,
+            fontName: label.fontName,
+            weightRaw: label.weight.rawValue
+        )
+
+        let resolved: GraphicsContext.ResolvedText
+        let measured: CGSize
+        if let cachedSize = Self.platterFitCache[key] {
+            (resolved, measured) = resolve(cachedSize)
+        } else {
+            let (initial, initialSize) = resolve(label.fontSize)
+            if initialSize.height <= box.height || label.fontSize <= 11 {
+                resolved = initial
+                measured = initialSize
+                if Self.platterFitCache.count > 128 { Self.platterFitCache.removeAll() }
+                Self.platterFitCache[key] = label.fontSize
+            } else {
+                var lo = 11
+                var hi = max(11, Int(floor(label.fontSize)) - 1)
+                var bestSize: CGFloat = 11
+                var bestResolved = initial
+                var bestMeasured = initialSize
+                while lo <= hi {
+                    let mid = (lo + hi) / 2
+                    let (r, m) = resolve(CGFloat(mid))
+                    if m.height <= box.height {
+                        bestSize = CGFloat(mid)
+                        bestResolved = r
+                        bestMeasured = m
+                        lo = mid + 1
+                    } else {
+                        hi = mid - 1
+                    }
+                }
+                if bestMeasured.height > box.height {
+                    (resolved, measured) = resolve(11)
+                    bestSize = 11
+                } else {
+                    resolved = bestResolved
+                    measured = bestMeasured
+                }
+                if Self.platterFitCache.count > 128 { Self.platterFitCache.removeAll() }
+                Self.platterFitCache[key] = bestSize
+            }
         }
         let textRect = CGRect(x: box.midX - measured.width / 2, y: box.midY - min(measured.height, box.height) / 2,
                               width: measured.width, height: min(measured.height, box.height))

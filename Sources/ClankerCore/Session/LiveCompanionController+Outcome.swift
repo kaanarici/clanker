@@ -81,10 +81,23 @@ extension LiveCompanionController {
         let read: (@Sendable () -> PageState?)?
         let page: PageState?
         if checkWebPage {
-            let override = pageState, watcher = PageWatcher(pid: pid)
-            let reader: @Sendable () -> PageState? = { if let override { return override(pid) }; return watcher.read() }
-            page = await Task.detached { reader() }.value
-            read = page == nil ? nil : reader
+            if let override = pageState {
+                let reader: @Sendable () -> PageState? = { override(pid) }
+                page = reader()
+                read = page == nil ? nil : reader
+            } else {
+                let watcher: PageWatcher
+                if let cached = pageWatchers[pid] {
+                    watcher = cached
+                } else {
+                    if pageWatchers.count > 16 { pageWatchers.removeAll() }
+                    watcher = PageWatcher(pid: pid)
+                    pageWatchers[pid] = watcher
+                }
+                let reader: @Sendable () -> PageState? = { watcher.read() }
+                page = await Task.detached { reader() }.value
+                read = page == nil ? nil : reader
+            }
         } else {
             page = nil
             read = nil

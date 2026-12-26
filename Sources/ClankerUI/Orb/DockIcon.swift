@@ -144,8 +144,8 @@ package enum DockIcon {
         let px = Int((side * scale).rounded()), style = style, key = "\(name)-\(style)-\(px)"
         if let hit = scaled[key] { return TileArt(image: hit, side: side) }
         guard px > 0, let made = make(px, style) else { return nil }
-        // A magnifying Dock passes through many sizes; only the last few matter.
-        if scaled.count > 24 { scaled.removeAll() }
+        // A magnifying Dock passes through many sizes; keep enough headroom for all icon styles.
+        if scaled.count > 96 { scaled.removeAll() }
         scaled[key] = made
         return TileArt(image: made, side: side)
     }
@@ -164,19 +164,59 @@ package enum DockIcon {
         guard let a = bitmap(px, drawing: home), let b = bitmap(px, drawing: out), let made = bitmap(px),
               let full = a.data?.assumingMemoryBound(to: UInt8.self), let empty = b.data?.assumingMemoryBound(to: UInt8.self),
               let to = made.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
-        let size = Double(px), radius = size * EmptyDockIconArt.orbFraction / 2, rise = size * DockGeometry.orbRise
+        let full32 = a.data!.assumingMemoryBound(to: UInt32.self)
+        let empty32 = b.data!.assumingMemoryBound(to: UInt32.self)
+        let to32 = made.data!.assumingMemoryBound(to: UInt32.self)
+        let size = Double(px), half = size * 0.5
+        let radius = size * EmptyDockIconArt.orbFraction * 0.5, rise = size * DockGeometry.orbRise
+        let innerR = max(0.0, radius - 0.5), outerR = radius + 0.5
+        let innerR2 = innerR * innerR, outerR2 = outerR * outerR
+        let cy = half - rise
         for y in 0..<px {
+            let dy = Double(y) + 0.5 - cy
+            let dy2 = dy * dy
+            let row = y * px
             for x in 0..<px {
-                let i = (y * px + x) * 4
-                let d = hypot(Double(x) + 0.5 - size / 2, Double(y) + 0.5 - size / 2 + rise)
-                var alpha = min(1, max(0, radius - d + 0.5))
-                for c in i..<i + 3 {
-                    let want = Double(full[c]), have = Double(empty[c])
-                    if want > have { alpha = max(alpha, (want - have) / (255 - have)) } else if want < have { alpha = max(alpha, (have - want) / have) }
+                let p = row + x
+                let dx = Double(x) + 0.5 - half
+                let d2 = dx * dx + dy2
+                if d2 <= innerR2 {
+                    // Solid sphere interior: alpha = 1, RGB = full, A = 255.
+                    let i = p &* 4
+                    to[i] = full[i]
+                    to[i &+ 1] = full[i &+ 1]
+                    to[i &+ 2] = full[i &+ 2]
+                    to[i &+ 3] = 255
+                    continue
                 }
-                alpha = (alpha * 255).rounded(.up) / 255
-                for c in i..<i + 3 { to[c] = UInt8(min(255, max(0, (Double(full[c]) - (1 - alpha) * Double(empty[c])).rounded()))) }
-                to[i + 3] = UInt8(alpha * 255)
+                if d2 >= outerR2 && full32[p] == empty32[p] {
+                    // Identical pixel outside sphere anti-alias fringe: transparent (0,0,0,0).
+                    to32[p] = 0
+                    continue
+                }
+                var alpha = d2 < outerR2 ? min(1.0, max(0.0, radius - sqrt(d2) + 0.5)) : 0.0
+                let i = p &* 4
+                let f0 = full[i], e0 = empty[i]
+                let f1 = full[i &+ 1], e1 = empty[i &+ 1]
+                let f2 = full[i &+ 2], e2 = empty[i &+ 2]
+                if f0 != e0 {
+                    let w = Double(f0), h = Double(e0)
+                    alpha = max(alpha, w > h ? (w - h) / (255.0 - h) : (h - w) / h)
+                }
+                if f1 != e1 {
+                    let w = Double(f1), h = Double(e1)
+                    alpha = max(alpha, w > h ? (w - h) / (255.0 - h) : (h - w) / h)
+                }
+                if f2 != e2 {
+                    let w = Double(f2), h = Double(e2)
+                    alpha = max(alpha, w > h ? (w - h) / (255.0 - h) : (h - w) / h)
+                }
+                let aByte = UInt8((alpha * 255.0).rounded(.up))
+                let inv = 1.0 - Double(aByte) / 255.0
+                to[i] = UInt8(min(255.0, max(0.0, (Double(f0) - inv * Double(e0)).rounded())))
+                to[i &+ 1] = UInt8(min(255.0, max(0.0, (Double(f1) - inv * Double(e1)).rounded())))
+                to[i &+ 2] = UInt8(min(255.0, max(0.0, (Double(f2) - inv * Double(e2)).rounded())))
+                to[i &+ 3] = aByte
             }
         }
         return made.makeImage()

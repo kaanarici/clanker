@@ -117,7 +117,7 @@ FAULTS = [
     ("correction doesn't hold work", '        guard speechHoldUntilNS != nil else { return }\n', '        return\n', 'LiveSteeringTests'),
     ('hidden cursor flies home early', 'stopped ? timing.stopGrace : timing.grace', 'timing.stopGrace', '/testAfterWorkItHoldsFadesInPlace'),
     ('orb lands on the padded tile', 'min(tile.width, tile.height) - 4)', 'min(tile.width, tile.height))', 'DockFlightTests'),
-    ('glyph shows through the landing orb', 'var alpha = min(1, max(0, radius - d + 0.5))', 'var alpha = 0.0', 'DockLandingTests'),
+    ('glyph shows through the landing orb', 'let innerR2 = innerR * innerR, outerR2 = outerR * outerR', 'let innerR2 = -1.0, outerR2 = -1.0', 'DockLandingTests'),
     ('the orb jumps to the bar', 'ramp(p, 0.34, 0.96)', '(p < 0.6 ? 0 : 1)', 'VoiceOnlyOrbTests'),
     ('orb goes still', 'float t = phase * 2.0;', 'float t = phase * 0.1;', '/testTheOrbsColour'),
     ('the whole window catches clicks', 'flight.progress > 0.9 && flight.catches(at))', 'flight.progress > 0.9)', '/testOnlyWhatIsDrawn'),

@@ -361,9 +361,9 @@ struct NativeWidgetBlocksView: View {
             var main: [ChartDatum] = []
             var base: [ChartDatum] = []
             let span = f.maxX - f.minX
+            var localEnv = env
             for i in 0...f.steps {
                 let x = f.minX + span * Double(i) / Double(f.steps)
-                var localEnv = env
                 localEnv["x"] = x
                 let xLabel = "\(f.xPrefix ?? "")\(Int(x.rounded()))\(f.xSuffix ?? "")"
                 if let y = WidgetExpression.evaluate(f.expr, env: localEnv) {

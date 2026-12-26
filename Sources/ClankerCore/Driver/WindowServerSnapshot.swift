@@ -55,7 +55,8 @@ public enum WindowServer {
     static func records(
         from arr: CFArray,
         layerRange: ClosedRange<Int32>? = nil,
-        defaultOnScreen: Bool = false
+        defaultOnScreen: Bool = false,
+        includeOwnerName: Bool = true
     ) -> [WindowServerWindowRecord] {
         func value(_ dict: CFDictionary, _ key: CFString) -> UnsafeRawPointer? {
             CFDictionaryGetValue(dict, Unmanaged.passUnretained(key).toOpaque())
@@ -81,7 +82,7 @@ public enum WindowServer {
                 alpha: number(dict, kCGWindowAlpha, .doubleType, 1.0),
                 bounds: rect,
                 title: value(dict, kCGWindowName).map { unsafeBitCast($0, to: CFString.self) as String } ?? "",
-                ownerName: value(dict, kCGWindowOwnerName).map { unsafeBitCast($0, to: CFString.self) as String } ?? ""
+                ownerName: includeOwnerName ? (value(dict, kCGWindowOwnerName).map { unsafeBitCast($0, to: CFString.self) as String } ?? "") : ""
             )
         }
     }
@@ -132,7 +133,7 @@ public enum WindowServerStateFingerprint {
 
     /// The standard and panel windows in a WindowServer list.
     static func records(from arr: CFArray) -> [WindowServerWindowRecord] {
-        WindowServer.records(from: arr, layerRange: 0...20, defaultOnScreen: false)
+        WindowServer.records(from: arr, layerRange: 0...20, defaultOnScreen: false, includeOwnerName: false)
     }
 }
 

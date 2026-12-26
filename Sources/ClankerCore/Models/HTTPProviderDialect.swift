@@ -45,8 +45,19 @@ public enum HTTPProviderDialect: String, Equatable, Sendable {
         }
     }
 
+    private nonisolated(unsafe) static let cachedAnthropicToolsNoHelpers = buildAnthropicTools(includeHelpers: false)
+    private nonisolated(unsafe) static let cachedAnthropicToolsWithHelpers = buildAnthropicTools(includeHelpers: true)
+    private nonisolated(unsafe) static let cachedOpenAIChatToolsNoHelpers = buildOpenAIChatTools(includeHelpers: false)
+    private nonisolated(unsafe) static let cachedOpenAIChatToolsWithHelpers = buildOpenAIChatTools(includeHelpers: true)
+    private nonisolated(unsafe) static let cachedGeminiToolsNoHelpers = buildGeminiTools(includeHelpers: false)
+    private nonisolated(unsafe) static let cachedGeminiToolsWithHelpers = buildGeminiTools(includeHelpers: true)
+
     /// Maps the canonical tool schemas into Anthropic's `{name, description, input_schema}` format.
     public static func anthropicTools(includeHelpers: Bool) -> [[String: Any]] {
+        includeHelpers ? cachedAnthropicToolsWithHelpers : cachedAnthropicToolsNoHelpers
+    }
+
+    private static func buildAnthropicTools(includeHelpers: Bool) -> [[String: Any]] {
         TerraToolCatalog.toolSchemas(includeHelpers: includeHelpers).map { schema in
             [
                 "name": schema["name"] ?? "",
@@ -58,6 +69,10 @@ public enum HTTPProviderDialect: String, Equatable, Sendable {
 
     /// Maps the canonical tool schemas into OpenAI Chat Completions `{type: "function", function: ...}` format.
     public static func openAIChatTools(includeHelpers: Bool) -> [[String: Any]] {
+        includeHelpers ? cachedOpenAIChatToolsWithHelpers : cachedOpenAIChatToolsNoHelpers
+    }
+
+    private static func buildOpenAIChatTools(includeHelpers: Bool) -> [[String: Any]] {
         TerraToolCatalog.toolSchemas(includeHelpers: includeHelpers).map { schema in
             [
                 "type": "function",
@@ -72,6 +87,10 @@ public enum HTTPProviderDialect: String, Equatable, Sendable {
 
     /// Maps the canonical tool schemas into Gemini `functionDeclarations`, removing unsupported JSON Schema keys.
     public static func geminiTools(includeHelpers: Bool) -> [[String: Any]] {
+        includeHelpers ? cachedGeminiToolsWithHelpers : cachedGeminiToolsNoHelpers
+    }
+
+    private static func buildGeminiTools(includeHelpers: Bool) -> [[String: Any]] {
         let decls: [[String: Any]] = TerraToolCatalog.toolSchemas(includeHelpers: includeHelpers).map { schema in
             let params = sanitizeForGeminiSchema(schema["parameters"] ?? ["type": "object", "properties": [:]])
             return [

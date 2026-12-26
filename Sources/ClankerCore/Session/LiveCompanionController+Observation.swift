@@ -470,7 +470,7 @@ extension LiveCompanionController {
         let frameID = nextScreenFrameID
         if reviewScenes.count == 2 { reviewScenes.removeFirst() }
         reviewScenes.append(ReviewScene(frameID: frameID, windows: windows, grid: lastScreenGrid, keyboard: keyboardWindow(in: windows)))
-        latestFrameCGImage = CGImageSourceCreateWithData(jpeg as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+        invalidateLatestFrameCGImage()
         let frame = CapturedFrame(frameID: frameID, width: Int(size.width), height: Int(size.height), jpegData: jpeg)
         capturePipeline.latestFrame = frame
         let obs = Observation(
