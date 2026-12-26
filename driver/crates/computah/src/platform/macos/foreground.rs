@@ -39,7 +39,10 @@ use super::ffi::{
 };
 #[cfg(any(test, feature = "test-hooks"))]
 use super::ffi::{CGEventCreateKeyboardEvent, CGEventSourceCreate};
-use super::tap_list::{note_stopped_tap_ids, tap_ids_before, wait_for_new_tap_keyboard_events, wait_for_own_tap_drain};
+use super::tap_list::{
+    new_own_tap_ids_any, note_stopped_tap_ids, tap_ids_before, tap_setup_lock, wait_for_new_tap_keyboard_events,
+    wait_for_own_tap_drain,
+};
 
 const ESCAPE_KEYCODE: i64 = 0x35;
 const KEYBOARD_QUIET_SECS: f64 = 0.5;
@@ -181,8 +184,11 @@ fn wait_for_delivery(
     let limit = Instant::now() + limit;
     let (mut left, mut moved) = (in_flight(), Instant::now());
     while left > 0 {
-        if stopped() || moved.elapsed() >= patience || Instant::now() >= limit {
+        if stopped() {
             return false;
+        }
+        if moved.elapsed() >= patience || Instant::now() >= limit {
+            return in_flight() <= 0;
         }
         thread::sleep(Duration::from_millis(1));
         let now = in_flight();
@@ -446,7 +452,10 @@ impl ForegroundGuard {
         let fences: Arc<Mutex<EscapeFences>> = Arc::default();
         let last_non_self_hid_ms = Arc::new(AtomicU64::new(0));
         let in_flight = Arc::new(AtomicI64::new(0));
-        let event_tag = computah_hid_event_tag(HID_GENERATION.fetch_add(1, Ordering::AcqRel).max(1));
+        let generation = HID_GENERATION
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |g| Some(if g == u16::MAX { 1 } else { g + 1 }))
+            .unwrap_or(1);
+        let event_tag = computah_hid_event_tag(generation);
         let (sender, ready) = mpsc::channel();
         let signal = move |result| drop(sender.send(result));
 
@@ -479,11 +488,14 @@ impl ForegroundGuard {
                     on_escape,
                 });
                 let ctx_ptr: *mut TapContext = (&raw const *tap_ctx).cast_mut();
+                let setup_guard = tap_setup_lock(K_CG_HID_EVENT_TAP).lock().unwrap_or_else(|e| e.into_inner());
                 wait_for_own_tap_drain(K_CG_HID_EVENT_TAP, Duration::from_millis(80));
                 let Some(taps_before) = tap_ids_before() else {
+                    drop(setup_guard);
                     return signal(Err(denied("CGGetEventTapList failed before creating HID event tap")));
                 };
                 if let Err(err) = require_quiet_keyboard() {
+                    drop(setup_guard);
                     return signal(Err(err));
                 }
                 // SAFETY: `ctx_ptr` stays pinned until after `CFMachPortInvalidate` below.
@@ -498,6 +510,7 @@ impl ForegroundGuard {
                     )
                 };
                 if tap.is_null() {
+                    drop(setup_guard);
                     return signal(Err(denied("failed to create HID event tap (grant Input Monitoring permission)")));
                 }
                 // Quartz strips keyboard bits it will not deliver: without them Escape cannot abort.
@@ -511,14 +524,15 @@ impl ForegroundGuard {
                     ptr::null_mut()
                 };
                 if src.is_null() {
+                    let dying_ids =
+                        own_tap_ids.unwrap_or_else(|| new_own_tap_ids_any(&taps_before, K_CG_HID_EVENT_TAP));
                     // SAFETY: Invalidates and releases the tap we own before reporting failure.
                     unsafe {
                         CFMachPortInvalidate(tap);
                         CFRelease(tap.cast());
                     }
-                    if let Some(ids) = &own_tap_ids {
-                        note_stopped_tap_ids(K_CG_HID_EVENT_TAP, ids);
-                    }
+                    note_stopped_tap_ids(K_CG_HID_EVENT_TAP, &dying_ids);
+                    drop(setup_guard);
                     return signal(Err(denied(if keys_granted {
                         "failed to create HID event tap run-loop source"
                     } else {
@@ -526,6 +540,7 @@ impl ForegroundGuard {
                          Input Monitoring)"
                     })));
                 }
+                drop(setup_guard);
                 tap_ctx.tap_port.store(tap as usize, Ordering::Release);
                 // Without this one, letting go waits `DELIVERY_PATIENCE` and hopes.
                 // SAFETY: `ctx_ptr` stays pinned until after `delivered` is invalidated below.
@@ -799,12 +814,12 @@ mod tests {
     fn letting_go_waits_while_our_keys_keep_arriving_but_not_for_one_that_never_does() {
         use super::wait_for_delivery;
         use std::time::{Duration, Instant};
-        let (patience, limit) = (Duration::from_millis(20), Duration::from_secs(5));
-        // Six keys, one every 5 ms: longer than the patience in all, never between two.
+        let (patience, limit) = (Duration::from_millis(60), Duration::from_secs(5));
+        // Six keys, one every 15 ms: longer than the patience in all, never between two.
         let started = Instant::now();
-        let arriving = || 6 - i64::try_from(started.elapsed().as_millis() / 5).unwrap_or(6);
+        let arriving = || 6 - i64::try_from(started.elapsed().as_millis() / 15).unwrap_or(6);
         assert!(wait_for_delivery(patience, limit, || false, arriving));
-        assert!(started.elapsed() >= Duration::from_millis(25));
+        assert!(started.elapsed() >= Duration::from_millis(75));
         assert!(!wait_for_delivery(patience, limit, || false, || 1), "swallowed by another program");
         assert!(!wait_for_delivery(limit, limit, || true, || 1), "Escape ends the wait");
     }

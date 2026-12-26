@@ -114,7 +114,7 @@ pub const COMPUTAH_SYNTHETIC_EVENT_MAGIC: i64 = 0x434D_5054_4148_5359;
 /// Distinct `kCGEventSourceUserData` tag prefix set by `foreground::post_hid` (low 16 bits carry
 /// a per-reservation generation) so `delivered_tap_cb` only counts the current reservation's
 /// foreground HID events and never concurrent `CGEventPostToPid` or stale prior-reservation events.
-pub const COMPUTAH_HID_EVENT_MAGIC_BASE: i64 = 0x434D_5054_4148_0000;
+pub const COMPUTAH_HID_EVENT_MAGIC_BASE: i64 = 0x434D_5054_4849_0000;
 const COMPUTAH_HID_EVENT_MAGIC_MASK: i64 = !0xFFFF;
 
 #[must_use]
@@ -126,6 +126,8 @@ pub const fn computah_hid_event_tag(generation: u16) -> i64 {
 pub const fn is_computah_hid_event_tag(user_data: i64) -> bool {
     (user_data & COMPUTAH_HID_EVENT_MAGIC_MASK) == COMPUTAH_HID_EVENT_MAGIC_BASE
 }
+
+const _: () = assert!(!is_computah_hid_event_tag(COMPUTAH_SYNTHETIC_EVENT_MAGIC));
 /// `kCGEventTargetUnixProcessID` (`CGEventTypes.h`); `45` is `kCGEventSourceStateID`.
 pub const K_CG_EVENT_TARGET_UNIX_PROCESS_ID: u32 = 40;
 pub const K_CG_EVENT_WINDOW_ID: u32 = 51;

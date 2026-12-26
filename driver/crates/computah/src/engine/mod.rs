@@ -85,16 +85,18 @@ impl ComputerEngine {
     /// Cleanly stop all leases and release any active foreground lock before shutdown.
     pub fn shutdown_all(&self) {
         // Flip the flag under the lease lock so any concurrent `start` strictly orders before or after.
+        // Recover from lock poisoning so active leases and the foreground HID lock are still released.
         let lease_ids = {
-            let guard = self.inner.leases.lock();
+            let guard = self.inner.leases.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             self.inner.shutting_down.store(true, Ordering::Release);
-            guard.map(|g| g.all_lease_ids()).unwrap_or_default()
+            guard.all_lease_ids()
         };
         for lease_id in lease_ids {
             drop(self.stop(&StopRequest { lease_id, reason: Some("shutdown".to_string()), user_initiated: false }));
         }
         self.inner.cancel_watchdog(None);
-        let foreground = self.inner.leases.lock().ok().and_then(|mut leases| leases.release_foreground_any());
+        let foreground =
+            self.inner.leases.lock().unwrap_or_else(std::sync::PoisonError::into_inner).release_foreground_any();
         if let Some(fg) = foreground {
             self.inner.driver.leave_foreground(&fg.foreground_id);
         }

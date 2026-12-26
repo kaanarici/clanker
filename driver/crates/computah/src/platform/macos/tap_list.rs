@@ -11,10 +11,24 @@ use std::time::{Duration, Instant};
 
 use crate::platform::planner::{EventTapRow, new_event_tap_grants};
 
-use super::ffi::{CGEventTapInformation, CGGetEventTapList, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP};
+use super::ffi::{
+    CGEventTapInformation, CGGetEventTapList, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP, K_CG_HID_EVENT_TAP,
+};
 
 /// `kCGEventKeyDown | kCGEventKeyUp`: required for Escape abort and stray-keystroke redirection.
 const KEYBOARD_EVENTS_MASK: u64 = (1u64 << K_CG_EVENT_KEY_DOWN) | (1u64 << K_CG_EVENT_KEY_UP);
+
+/// Per-tap-point setup mutex serializing `(wait_for_own_tap_drain, tap_ids_before, CGEventTapCreate,
+/// new_tap_keyboard_event_ids)` so concurrent background sessions never attribute each other's tap IDs.
+pub(super) fn tap_setup_lock(tap_point: u32) -> &'static Mutex<()> {
+    static HID_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    static SESSION_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    if tap_point == K_CG_HID_EVENT_TAP {
+        HID_LOCK.get_or_init(|| Mutex::new(()))
+    } else {
+        SESSION_LOCK.get_or_init(|| Mutex::new(()))
+    }
+}
 
 /// Tap IDs `(tap_point, event_tap_id)` recently invalidated by this process. Tracking exact stopped
 /// IDs lets `wait_for_own_tap_drain` wait only for dying taps — never stalling 250 ms when another
@@ -52,19 +66,21 @@ pub(super) fn wait_for_own_tap_drain(tap_point: u32, budget: Duration) {
     let self_pid = i32::try_from(std::process::id()).unwrap_or(-1);
     let deadline = Instant::now() + budget;
     loop {
-        let live_ids: HashSet<u32> = event_tap_rows()
-            .map(|rows| {
-                rows.into_iter()
-                    .filter_map(|(id, point, owner, tapped, _)| {
-                        (owner == self_pid && point == tap_point && tapped == 0).then_some(id)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        if let Ok(mut set) = stopped_tap_ids().lock() {
-            set.retain(|&(pt, id)| pt != tap_point || live_ids.contains(&id));
+        if let Some(rows) = event_tap_rows() {
+            let live_ids: HashSet<u32> = rows
+                .into_iter()
+                .filter_map(|(id, point, owner, tapped, _)| {
+                    (owner == self_pid && point == tap_point && tapped == 0).then_some(id)
+                })
+                .collect();
+            if let Ok(mut set) = stopped_tap_ids().lock() {
+                set.retain(|&(pt, id)| pt != tap_point || live_ids.contains(&id));
+            }
+            if !tracked.iter().any(|id| live_ids.contains(id)) {
+                return;
+            }
         }
-        if !tracked.iter().any(|id| live_ids.contains(id)) || Instant::now() >= deadline {
+        if Instant::now() >= deadline {
             return;
         }
         thread::sleep(Duration::from_millis(5));
@@ -96,6 +112,21 @@ pub fn event_tap_rows() -> Option<Vec<EventTapRow>> {
 /// IDs of every tap installed before ours, or `None` when Quartz refuses the query (fail closed).
 pub(super) fn tap_ids_before() -> Option<Vec<u32>> {
     event_tap_rows().map(|rows| rows.into_iter().map(|row| row.0).collect())
+}
+
+/// Returns any tap ID(s) newly created by this process at `tap_point` regardless of keyboard bits,
+/// so failed tap startups still record the invalidated tap ID for drain tracking.
+pub(super) fn new_own_tap_ids_any(before: &[u32], tap_point: u32) -> Vec<u32> {
+    let self_pid = i32::try_from(std::process::id()).unwrap_or(-1);
+    event_tap_rows()
+        .map(|rows| {
+            rows.into_iter()
+                .filter_map(|(id, point, owner, tapped, _)| {
+                    (owner == self_pid && point == tap_point && tapped == 0 && !before.contains(&id)).then_some(id)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Returns the newly created tap ID(s) when the tap this process just created at `tap_point`

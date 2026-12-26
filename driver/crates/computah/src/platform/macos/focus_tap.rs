@@ -34,7 +34,10 @@ use super::ffi::{
 use super::ffi::{CGEventCreate, CGEventSetIntegerValueField, CGEventSetType, GetProcessForPID};
 use crate::driver::RevocationFence;
 
-use super::tap_list::{note_stopped_tap_ids, tap_ids_before, wait_for_new_tap_keyboard_events, wait_for_own_tap_drain};
+use super::tap_list::{
+    new_own_tap_ids_any, note_stopped_tap_ids, tap_ids_before, tap_setup_lock, wait_for_new_tap_keyboard_events,
+    wait_for_own_tap_drain,
+};
 
 const MAX_SWALLOWED_FOCUS_EVENTS: usize = 16;
 const TAP_STARTUP_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -55,7 +58,9 @@ const K_CF_RUN_LOOP_RUN_HANDLED_SOURCE: i32 = 4;
 /// there first, and the window sees no click.
 #[derive(Default)]
 struct Presses {
-    arrived: Mutex<HashMap<u32, i64>>,
+    /// Per-PID `(active_watchers, highest_press_number)`. Refcounting active watchers prevents a
+    /// displaced older tap tearing down from erasing a replacement tap's press watcher.
+    arrived: Mutex<HashMap<u32, (usize, i64)>>,
     news: Condvar,
 }
 
@@ -64,12 +69,32 @@ fn presses() -> &'static Presses {
     PRESSES.get_or_init(Presses::default)
 }
 
+fn register_press_watcher(pid: u32) {
+    if let Ok(mut arrived) = presses().arrived.lock() {
+        arrived.entry(pid).and_modify(|(watchers, _)| *watchers += 1).or_insert((1, 0));
+        presses().news.notify_all();
+    }
+}
+
+fn unregister_press_watcher(pid: u32) {
+    if let Ok(mut arrived) = presses().arrived.lock() {
+        let remove = arrived.get_mut(&pid).is_some_and(|(watchers, _)| {
+            *watchers = watchers.saturating_sub(1);
+            *watchers == 0
+        });
+        if remove {
+            arrived.remove(&pid);
+        }
+        presses().news.notify_all();
+    }
+}
+
 /// `None` stops watching; `Some(number)` advances monotonically so out-of-order or restart events never regress.
 fn note_press(pid: u32, number: Option<i64>) {
     if let Ok(mut arrived) = presses().arrived.lock() {
         match number {
             Some(number) => {
-                arrived.entry(pid).and_modify(|prev| *prev = (*prev).max(number)).or_insert(number);
+                arrived.entry(pid).and_modify(|(_, prev)| *prev = (*prev).max(number)).or_insert((1, number));
             }
             None => {
                 arrived.remove(&pid);
@@ -89,7 +114,7 @@ fn wait_for_press_with_timeout(pid: u32, number: i64, timeout: Duration) {
     let Ok(mut arrived) = presses().arrived.lock() else {
         return;
     };
-    while arrived.get(&pid).is_some_and(|&last| last < number) {
+    while arrived.get(&pid).is_some_and(|&(_, last)| last < number) {
         if check_fence().is_err() {
             return;
         }
@@ -631,8 +656,11 @@ impl MutationTap {
                     | (1u64 << K_CG_EVENT_RIGHT_MOUSE_DOWN)
                     | (1u64 << K_CG_EVENT_OTHER_MOUSE_DOWN);
                 let ctx_ptr: *mut FocusTapContext = (&raw const *ctx).cast_mut();
+                let setup_guard =
+                    tap_setup_lock(K_CG_ANNOTATED_SESSION_EVENT_TAP).lock().unwrap_or_else(|e| e.into_inner());
                 wait_for_own_tap_drain(K_CG_ANNOTATED_SESSION_EVENT_TAP, TAP_DRAIN_WAIT_BUDGET);
                 let Some(taps_before) = tap_ids_before() else {
+                    drop(setup_guard);
                     signal(false);
                     return;
                 };
@@ -648,6 +676,7 @@ impl MutationTap {
                     )
                 };
                 if tap.is_null() {
+                    drop(setup_guard);
                     signal(false);
                     return;
                 }
@@ -665,17 +694,19 @@ impl MutationTap {
                     ptr::null_mut()
                 };
                 if src.is_null() {
+                    let dying_ids = own_tap_ids
+                        .unwrap_or_else(|| new_own_tap_ids_any(&taps_before, K_CG_ANNOTATED_SESSION_EVENT_TAP));
                     // SAFETY: Invalidates and releases the tap we own before reporting failure.
                     unsafe {
                         CFMachPortInvalidate(tap);
                         CFRelease(tap.cast());
                     }
-                    if let Some(ids) = &own_tap_ids {
-                        note_stopped_tap_ids(K_CG_ANNOTATED_SESSION_EVENT_TAP, ids);
-                    }
+                    note_stopped_tap_ids(K_CG_ANNOTATED_SESSION_EVENT_TAP, &dying_ids);
+                    drop(setup_guard);
                     signal(false);
                     return;
                 }
+                drop(setup_guard);
 
                 // Tap 2: optional per-PID target tap swallowing deactivation & focus-loss so the
                 // background target stays synthetically active across consecutive actions.
@@ -727,10 +758,12 @@ impl MutationTap {
                     }
                     CFRunLoopAddSource(rl, src, kCFRunLoopDefaultMode);
                     CGEventTapEnable(tap, 1);
+                    let mut registered_watcher = false;
                     if !target_tap.is_null() && !target_src.is_null() {
                         CFRunLoopAddSource(rl, target_src, kCFRunLoopDefaultMode);
                         CGEventTapEnable(target_tap, 1);
-                        note_press(target_pid, Some(0));
+                        register_press_watcher(target_pid);
+                        registered_watcher = true;
                     }
                     signal(true);
 
@@ -754,7 +787,9 @@ impl MutationTap {
                     }
                     while CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, 1) == K_CF_RUN_LOOP_RUN_HANDLED_SOURCE {}
 
-                    note_press(target_pid, None);
+                    if registered_watcher {
+                        unregister_press_watcher(target_pid);
+                    }
                     if !target_tap.is_null() && !target_src.is_null() {
                         CFRunLoopRemoveSource(rl, target_src, kCFRunLoopDefaultMode);
                         CFMachPortInvalidate(target_tap);
@@ -1026,7 +1061,8 @@ mod tests {
     #[test]
     fn a_release_waits_for_its_press_to_arrive_and_only_where_someone_watches() {
         const APP: u32 = 0x7fff_ff04;
-        let timeout = Duration::from_millis(60);
+        // Timeout stays strictly above the 120 ms wake assertion so a missed wake cannot pass by timing out.
+        let timeout = Duration::from_millis(200);
         let took = |number| {
             let started = Instant::now();
             super::wait_for_press_with_timeout(APP, number, timeout);
@@ -1034,11 +1070,15 @@ mod tests {
         };
         assert!(took(5) < Duration::from_millis(50), "nobody watches this app");
         super::note_press(APP, Some(4));
-        let arrival = std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(20));
+        let ready = Arc::new(std::sync::Barrier::new(2));
+        let ready_bg = Arc::clone(&ready);
+        let arrival = std::thread::spawn(move || {
+            ready_bg.wait();
+            std::thread::sleep(Duration::from_millis(25));
             super::note_press(APP, Some(5));
         });
-        assert!((15..120).contains(&took(5).as_millis()), "goes on as soon as the press is there");
+        ready.wait();
+        assert!((20..120).contains(&took(5).as_millis()), "goes on as soon as the press is there");
         assert!(took(5) < Duration::from_millis(30), "it has arrived");
         assert!(took(6) >= timeout, "one that never shows holds nothing up for long");
         super::note_press(APP, None);

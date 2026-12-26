@@ -913,7 +913,13 @@ fn capture_via_screencapture_cli(wid: u32) -> Option<CfRef> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) | Err(_) => return None,
+            Ok(Some(_)) => return None,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                drop(child.kill());
+                drop(child.wait());
+                return None;
+            }
             Ok(None) => {
                 if Instant::now() >= deadline {
                     drop(child.kill());

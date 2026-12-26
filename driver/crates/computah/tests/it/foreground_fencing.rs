@@ -129,15 +129,25 @@ fn late_escape_stops_only_its_own_reservation_owner_and_spares_the_new_watchdog(
 #[test]
 fn watchdog_fires_at_the_reservation_expiry_not_a_full_duration_after_engage() -> Result<(), String> {
     let d = HarnessDriver::new();
-    d.enter_delay_ms.store(80, Ordering::SeqCst);
+    d.enter_delay_ms.store(100, Ordering::SeqCst);
     let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
     let events = Events::of(&e);
     let (lease, _, _, _) = start_and_observe(&e)?;
-    // Reserved for 130 ms; the native lock takes 80 ms of that to engage.
-    let res = e.foreground(&fg(&lease, Some(130))).map_err(|err| err.message)?;
-    thread::sleep(Duration::from_millis(95));
-    // ~175 ms after acquisition: 45 ms past the 130 ms expiry, well before 80 + 130 = 210 ms.
-    assert!(ended(&events.take(), &res.foreground_id, "foreground_timeout"));
+    // Reserved for 220 ms; the native lock takes 100 ms of that to engage.
+    let started = std::time::Instant::now();
+    let res = e.foreground(&fg(&lease, Some(220))).map_err(|err| err.message)?;
+    // Wait up to 290 ms after acquisition: well past the 220 ms expiry, strictly before 100 + 220 = 320 ms.
+    let deadline = started + Duration::from_millis(290);
+    let mut fired = false;
+    while std::time::Instant::now() < deadline {
+        if ended(&events.take(), &res.foreground_id, "foreground_timeout") {
+            fired = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(fired, "watchdog did not fire before engage + duration");
+    assert!(started.elapsed() < Duration::from_millis(315));
     assert_eq!(e.leases().1, None);
     assert_eq!(d.foreground_exits.load(Ordering::SeqCst), 1);
     Ok(())

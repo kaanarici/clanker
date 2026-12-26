@@ -16,7 +16,8 @@ use super::ffi::{
     AXObserverAddNotification, AXObserverCreate, AXObserverGetRunLoopSource, AXObserverRef,
     AXObserverRemoveNotification, AXUIElementCopyAttributeValue, AXUIElementCreateApplication, AXUIElementRef,
     AXUIElementSetMessagingTimeout, CFRunLoopAddSource, CFRunLoopGetCurrent, CFRunLoopRemoveSource, CFRunLoopRunInMode,
-    CFRunLoopStop, CFStringRef, CfRef, K_AX_ERROR_SUCCESS, kCFRunLoopDefaultMode,
+    CFRunLoopStop, CFStringRef, CfRef, K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_SUCCESS,
+    kCFRunLoopDefaultMode,
 };
 
 const AX_NOTIFICATIONS: &[&str] = &[
@@ -278,7 +279,7 @@ impl AxObserverHandle {
                     CFRunLoopAddSource(rl, source, kCFRunLoopDefaultMode);
                     signal_ready();
                     while !stop_bg.load(Ordering::Acquire) {
-                        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, 0);
+                        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, 0);
                     }
                     CFRunLoopRemoveSource(rl, source, kCFRunLoopDefaultMode);
                     if let Ok(mut g) = rl_bg.lock() {
@@ -289,10 +290,17 @@ impl AxObserverHandle {
                 state_bg.attach_failed.store(true, Ordering::Release);
                 signal_ready();
             }
+            // Cap teardown timeout on hung apps so `AxObserverHandle::stop` join cannot stall the control plane.
+            // SAFETY: `app_el` is a live AXUIElementRef.
+            unsafe {
+                let _ = AXUIElementSetMessagingTimeout(app_el.as_ptr(), 0.02);
+            }
             for cf_notif in &subscribed {
                 // SAFETY: Removes registered notifications before dropping `observer` and `ctx`.
-                unsafe {
-                    let _ = AXObserverRemoveNotification(observer.as_mut_ptr(), app_el.as_ptr(), cf_notif.as_ptr());
+                let rc =
+                    unsafe { AXObserverRemoveNotification(observer.as_mut_ptr(), app_el.as_ptr(), cf_notif.as_ptr()) };
+                if matches!(rc, K_AX_ERROR_CANNOT_COMPLETE | K_AX_ERROR_INVALID_UI_ELEMENT) {
+                    break;
                 }
             }
             drop(observer);

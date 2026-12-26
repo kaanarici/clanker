@@ -542,7 +542,9 @@ fn select_target_window_on_space(
     {
         return Ok((win, host, find_nonnegative_layer_window_by_id(pid, host).ok().flatten()));
     }
-    if find_nonnegative_layer_window_by_id(pid, window_id).is_ok_and(|info| info.is_some_and(|w| !w.on_screen)) {
+    if find_nonnegative_layer_window_by_id(pid, window_id).is_ok_and(|info| info.is_some_and(|w| !w.on_screen))
+        && super::cf_helpers::window_is_on_other_space(window_id)
+    {
         return Err(DriverError::refused(
             RefusalCode::SurfaceIdentityUnproven,
             format!("window {window_id} is on another desktop or hidden and could not be reached there"),
@@ -552,6 +554,11 @@ fn select_target_window_on_space(
         std::thread::sleep(Duration::from_millis(60));
         if let Some(win) = window_with_id(pid, app_el, window_id, deadline)? {
             return Ok((win, window_id, None));
+        }
+        if let Some(host) = super::popup_host::popup_host_window(pid, window_id, deadline)
+            && let Some(win) = window_with_id(pid, app_el, host, deadline)?
+        {
+            return Ok((win, host, find_nonnegative_layer_window_by_id(pid, host).ok().flatten()));
         }
     }
     Err(DriverError::refused(
@@ -921,7 +928,18 @@ fn select_web_area_nodes(web_area: AXUIElementRef, limit: i32) -> Vec<CfRef> {
         return all;
     }
     let vis = web_area_search_predicate(web_area, limit, true, None);
-    if vis.is_empty() { all } else { vis }
+    if !vis.is_empty() {
+        return vis;
+    }
+    // Off-space or headless web views may return empty for AXVisibleOnly; fetch the full `limit`
+    // instead of truncating large pages to `probe_limit` (401 raw nodes).
+    if limit > probe_limit && all.len() > COMPACT_WEB_AREA_NODE_LIMIT {
+        let full = web_area_search_predicate(web_area, limit, false, None);
+        if !full.is_empty() {
+            return full;
+        }
+    }
+    all
 }
 
 /// Enumerate web-area descendants quickly via `AXUIElementsForSearchPredicate`, optionally

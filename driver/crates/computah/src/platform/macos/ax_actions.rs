@@ -406,9 +406,9 @@ fn check_element_not_occluded_by_modal(
         return Ok(());
     }
     let above = |window: u64| u32::try_from(window).ok().map(query_above_window_records).unwrap_or_default();
-    // Asking for sheets takes a while, so only when the app has a window above this one at all.
+    // Always query attached sheets directly: off-space windows and remote XPC Open/Save panels are
+    // invisible to `ON_SCREEN_ABOVE_WINDOW`.
     if window_id != 0
-        && above(window_id).iter().any(|rec| rec.owner_pid == pid && u64::from(rec.window_id) != window_id)
         && let Some(&sheet) = attached_sheet_window_ids(pid, window_id).first()
         && el_wid != Some(sheet)
     {
@@ -748,14 +748,14 @@ fn select_web_popup_background(
     let is_open = || copy_ax_bool_or_int(el, "AXExpanded") == Some(true);
     let is_focused = || copy_ax_bool_or_int(el, "AXFocused") == Some(true);
     let opened = || {
-        cancel_open_popup(None, el);
+        cancel_open_popup(None, el, false);
         ActionEffect::refused(
             RefusalCode::BackgroundUnavailable,
             "the web dropdown opened during a background selection; closed it to keep the user's focus",
         )
     };
     if is_open() {
-        cancel_open_popup(None, el);
+        cancel_open_popup(None, el, false);
         if is_open() {
             return ActionEffect::refused(
                 RefusalCode::BackgroundUnavailable,
@@ -862,7 +862,7 @@ fn select_web_popup_background(
         }
     }
     if is_open() {
-        cancel_open_popup(None, el);
+        cancel_open_popup(None, el, false);
     }
     if ax_element_pid_checked(el) == Err(K_AX_ERROR_INVALID_UI_ELEMENT) {
         return became_invalid(element_id);
@@ -961,7 +961,7 @@ fn collect_popup_option_items(el: AXUIElementRef, pid: u32) -> (Option<CfRef>, V
     (menu_container, direct_items)
 }
 
-fn cancel_open_popup(menu: Option<&CfRef>, control: AXUIElementRef) {
+fn cancel_open_popup(menu: Option<&CfRef>, control: AXUIElementRef, control_busy: bool) {
     if let Some(menu) = menu {
         set_ax_timeout_secs(menu.as_ptr(), DISPATCH_READ_TIMEOUT_SECS);
         if !action_definitely_unrun(ax_perform(menu.as_ptr(), "AXCancel")) {
@@ -969,7 +969,9 @@ fn cancel_open_popup(menu: Option<&CfRef>, control: AXUIElementRef) {
             return;
         }
     }
-    set_ax_timeout_secs(control, DISPATCH_READ_TIMEOUT_SECS);
+    if !control_busy {
+        set_ax_timeout_secs(control, DISPATCH_READ_TIMEOUT_SECS);
+    }
     let _ = ax_perform(control, "AXCancel");
 }
 
@@ -1026,14 +1028,18 @@ pub(super) fn perform_select_option(
     }
     impl PopupOpenerGuard {
         fn join_if_live(&mut self) {
+            let mut worker_still_running = false;
             if let Some(h) = self.handle.take() {
                 if check_fence().is_ok() {
                     drop(h.join());
                 } else {
+                    worker_still_running = !h.is_finished();
                     drop(h);
                 }
             }
-            if let Some(el_ref) = self.restore_timeout.take() {
+            if let Some(el_ref) = self.restore_timeout.take()
+                && !worker_still_running
+            {
                 set_ax_timeout_secs(el_ref.as_ptr(), DISPATCH_READ_TIMEOUT_SECS);
             }
         }
@@ -1071,7 +1077,7 @@ pub(super) fn perform_select_option(
         items = menu_el.as_ref().map(|menu| menu_items(menu.as_ptr(), pid)).unwrap_or_default();
         let labels = collect_popup_option_items(el, pid).1;
         if opened.next().is_some() || !labels.iter().map(|item| &item.1).eq(items.iter().map(|item| &item.1)) {
-            cancel_open_popup(menu_el.as_ref(), el);
+            cancel_open_popup(menu_el.as_ref(), el, false);
             return ActionEffect::refused(
                 RefusalCode::StaleSnapshot,
                 "Popup choices do not match the control. Read it again.",
@@ -1105,10 +1111,16 @@ pub(super) fn perform_select_option(
                 })
                 .ok();
         }
+        if opener_guard.handle.is_none() {
+            return ActionEffect::refused(
+                RefusalCode::BackgroundUnavailable,
+                format!("failed to spawn popup menu opener for element [{element_id}]"),
+            );
+        }
         let deadline = Instant::now() + Duration::from_millis(750);
         loop {
             if let Err(eff) = check_fence() {
-                cancel_open_popup(menu_el.as_ref(), el);
+                cancel_open_popup(menu_el.as_ref(), el, opener_guard.handle.is_some());
                 return eff;
             }
             let (found_menu, found_items) = collect_popup_option_items(el, pid);
@@ -1123,6 +1135,9 @@ pub(super) fn perform_select_option(
                 && let Some(h) = opener_guard.handle.take()
                 && !h.join().unwrap_or(false)
             {
+                if let Err(eff) = check_fence() {
+                    return eff;
+                }
                 return ActionEffect::refused(
                     RefusalCode::BackgroundUnavailable,
                     format!("element [{element_id}] supports neither AXValue assignment nor popup menu actions"),
@@ -1136,7 +1151,7 @@ pub(super) fn perform_select_option(
     }
 
     if items.is_empty() || items.len() > 64 {
-        cancel_open_popup(menu_el.as_ref(), el);
+        cancel_open_popup(menu_el.as_ref(), el, opener_guard.handle.is_some());
         return ActionEffect::refused(
             RefusalCode::BackgroundUnavailable,
             "Could not verify the full menu (1–64 choices).",
@@ -1147,7 +1162,7 @@ pub(super) fn perform_select_option(
     let mut matches =
         items.iter().filter(|(_, label)| if exact { label == want } else { label.eq_ignore_ascii_case(want) });
     let Some((chosen_el, chosen_label)) = matches.next() else {
-        cancel_open_popup(menu_el.as_ref(), el);
+        cancel_open_popup(menu_el.as_ref(), el, opener_guard.handle.is_some());
         let available: Vec<String> = items.iter().take(20).map(|(_, l)| plain_label(l, 48)).collect();
         return ActionEffect::refused(
             RefusalCode::InvalidAction,
@@ -1159,7 +1174,7 @@ pub(super) fn perform_select_option(
         );
     };
     if matches.next().is_some() {
-        cancel_open_popup(menu_el.as_ref(), el);
+        cancel_open_popup(menu_el.as_ref(), el, opener_guard.handle.is_some());
         return ActionEffect::refused(
             RefusalCode::InvalidAction,
             "Multiple options match that label. Inspect the menu before choosing.",
@@ -1171,11 +1186,11 @@ pub(super) fn perform_select_option(
             && (copy_ax_string(el, "AXValue") != before_val
                 || copy_ax_string(chosen_el.as_ptr(), "AXRole").as_deref() != Some("AXMenuItem")))
     {
-        cancel_open_popup(menu_el.as_ref(), el);
+        cancel_open_popup(menu_el.as_ref(), el, opener_guard.handle.is_some());
         return ActionEffect::refused(RefusalCode::StaleSnapshot, "Option disabled or selection changed. Read again.");
     }
     if let Err(eff) = check_live_element(chosen_el.as_ptr(), mode).and_then(|_| check_fence()) {
-        cancel_open_popup(menu_el.as_ref(), el);
+        cancel_open_popup(menu_el.as_ref(), el, opener_guard.handle.is_some());
         if eff.refusal_code() == Some(RefusalCode::StaleElement) {
             return ActionEffect::refused(RefusalCode::StaleSnapshot, "Option changed. Read the control again.");
         }
@@ -1187,14 +1202,14 @@ pub(super) fn perform_select_option(
     if action_definitely_unrun(press_rc) {
         if let Err(eff) = check_fence() {
             set_ax_timeout_secs(chosen_el.as_ptr(), DISPATCH_READ_TIMEOUT_SECS);
-            cancel_open_popup(menu_el.as_ref(), el);
+            cancel_open_popup(menu_el.as_ref(), el, opener_guard.handle.is_some());
             return eff;
         }
         press_rc = ax_perform(chosen_el.as_ptr(), "AXPick");
     }
     set_ax_timeout_secs(chosen_el.as_ptr(), DISPATCH_READ_TIMEOUT_SECS);
     if press_rc != K_AX_ERROR_SUCCESS && press_rc != K_AX_ERROR_CANNOT_COMPLETE {
-        cancel_open_popup(menu_el.as_ref(), el);
+        cancel_open_popup(menu_el.as_ref(), el, opener_guard.handle.is_some());
         if !action_definitely_unrun(press_rc) {
             return ActionEffect::unverifiable(format!(
                 "Selection returned AXError {press_rc}. Check the value before continuing."

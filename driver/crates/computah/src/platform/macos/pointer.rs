@@ -44,6 +44,7 @@ const DRAG_SURFACE_STEPS: u32 = 12;
 const DRAG_TRACE_STEP_PT: f64 = 12.0;
 const DRAG_PAST_PT: f64 = 6.0;
 const DRAG_SURFACE_STEP: Duration = Duration::from_millis(9);
+const DRAG_OVERSHOOT_DWELL: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct DragMotionReport {
@@ -633,7 +634,7 @@ fn background_drag_motion(
     }
     move_drag(target, pressed, primary, event_number, last_self_input)?;
     if overshoot.is_some() {
-        drag_sleep(DRAG_SURFACE_STEP);
+        drag_sleep(DRAG_OVERSHOOT_DWELL);
         move_drag(target, pressed, destination, event_number, last_self_input)?;
     }
     finish_drag_motion(target, pressed, destination, event_number, saw_native_drag, last_self_input)
@@ -660,6 +661,7 @@ fn foreground_drag_motion(
         drag_sleep(step_delay);
     }
     if overshoot.is_some() {
+        drag_sleep(DRAG_OVERSHOOT_DWELL);
         move_drag(target, pressed, destination, event_number, last_self_input)?;
         drag_sleep(step_delay);
     }

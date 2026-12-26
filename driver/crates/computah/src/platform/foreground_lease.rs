@@ -7,7 +7,7 @@
 
 use std::fs::{DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,17 +23,49 @@ pub struct CrossAgentForegroundLease {
     file: File,
 }
 
+#[allow(unsafe_code, reason = "read effective uid via POSIX geteuid")]
+fn current_euid() -> u32 {
+    // SAFETY: `geteuid` is always safe and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
 pub(crate) fn computah_lock_dir() -> PathBuf {
-    std::env::home_dir().map_or_else(std::env::temp_dir, |home| home.join("Library/Application Support/Computah"))
+    std::env::home_dir().map_or_else(
+        || std::env::temp_dir().join(format!("computah-{}", current_euid())),
+        |home| home.join("Library/Application Support/Computah"),
+    )
 }
 
 pub(crate) fn ensure_private_dir(dir: &Path) -> Result<(), DriverError> {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .map_err(|err| DriverError::new(format!("failed to create private dir {}: {err}", dir.display())))?;
-    drop(std::fs::set_permissions(dir, Permissions::from_mode(0o700)));
+    if let Ok(meta) = std::fs::symlink_metadata(dir) {
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(DriverError::new(format!("private dir {} is not a real directory", dir.display())));
+        }
+    } else {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|err| DriverError::new(format!("failed to create private dir {}: {err}", dir.display())))?;
+    }
+    let mut meta = std::fs::symlink_metadata(dir)
+        .map_err(|err| DriverError::new(format!("failed to stat private dir {}: {err}", dir.display())))?;
+    if !meta.file_type().is_symlink() && meta.is_dir() && meta.uid() == current_euid() && (meta.mode() & 0o777) != 0o700
+    {
+        std::fs::set_permissions(dir, Permissions::from_mode(0o700))
+            .map_err(|err| DriverError::new(format!("failed to secure private dir {}: {err}", dir.display())))?;
+        meta = std::fs::symlink_metadata(dir)
+            .map_err(|err| DriverError::new(format!("failed to stat private dir {}: {err}", dir.display())))?;
+    }
+    if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != current_euid() || (meta.mode() & 0o777) != 0o700
+    {
+        return Err(DriverError::new(format!(
+            "private dir {} failed ownership/mode check (uid={}, mode={:o})",
+            dir.display(),
+            meta.uid(),
+            meta.mode() & 0o777
+        )));
+    }
     Ok(())
 }
 
@@ -49,8 +81,13 @@ pub(crate) fn open_lockfile(path: &Path) -> Result<File, DriverError> {
     }
     let mut opts = OpenOptions::new();
     opts.read(true).write(true).create(true).truncate(false);
-    opts.mode(0o600);
-    opts.open(path).map_err(|err| DriverError::new(format!("failed to open lockfile {}: {err}", path.display())))
+    opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    let file = opts
+        .open(path)
+        .map_err(|err| DriverError::new(format!("failed to open lockfile {}: {err}", path.display())))?;
+    file.set_permissions(Permissions::from_mode(0o600))
+        .map_err(|err| DriverError::new(format!("failed to secure lockfile {}: {err}", path.display())))?;
+    Ok(file)
 }
 
 fn read_holder_hint(file: &mut File) -> String {

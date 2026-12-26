@@ -156,6 +156,7 @@ impl NdjsonServer {
     fn serve<W: Write + Send + 'static>(self, writer: W, control: Arc<LiveControl>) -> io::Result<()> {
         let server = Arc::new(self);
         let output = Arc::new(WriterQueue::default());
+        control.attach_output(Arc::clone(&output));
         let writer_queue = Arc::clone(&output);
         let writer_control = Arc::clone(&control);
         let writer_done = Arc::new(Completion::default());
@@ -337,7 +338,11 @@ impl NdjsonServer {
         input_result?;
         cleanup.map_err(|err| io::Error::other(err.message))?;
         monitor.and_then(|handle| monitor_done.join(handle, WORKER_JOIN_TIMEOUT, "monitor"))?;
-        worker_result
+        worker_result?;
+        if server.engine.is_poisoned() {
+            return Err(io::Error::other("engine lease lock poisoned"));
+        }
+        Ok(())
     }
 
     fn monitor(&self, control: &LiveControl) {
@@ -352,6 +357,8 @@ impl NdjsonServer {
             if let Some(limit) = idle_limit.filter(|_| active_leases == 0 && in_flight == 0) {
                 if elapsed >= limit {
                     control.set_stop(&mut state, StopReason::Idle);
+                    drop(state);
+                    control.wake_output();
                     return;
                 }
                 wait = wait.min(limit.saturating_sub(elapsed));
@@ -444,9 +451,20 @@ struct LiveControl {
     changed: Condvar,
     shutting_down: AtomicBool,
     in_flight_data_jobs: AtomicUsize,
+    output: std::sync::OnceLock<Arc<WriterQueue>>,
 }
 
 impl LiveControl {
+    fn attach_output(&self, output: Arc<WriterQueue>) {
+        drop(self.output.set(output));
+    }
+
+    fn wake_output(&self) {
+        if let Some(output) = self.output.get() {
+            output.wake();
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, LiveState> {
         self.state.lock().unwrap_or_else(|err| err.into_inner())
     }
@@ -459,7 +477,9 @@ impl LiveControl {
     }
 
     fn request_stop(&self, reason: StopReason) -> StopReason {
-        self.set_stop(&mut self.lock(), reason)
+        let reason = self.set_stop(&mut self.lock(), reason);
+        self.wake_output();
+        reason
     }
 
     fn wait_for_input_slot(&self) -> bool {
@@ -640,7 +660,13 @@ impl WriterQueue {
                 self.changed.notify_all();
                 frame
             };
-            let Some(frame) = frame else { return Ok(()) };
+            let Some(frame) = frame else {
+                return if self.broken.load(Ordering::Acquire) {
+                    Err(io::Error::new(io::ErrorKind::BrokenPipe, "writer queue overflowed"))
+                } else {
+                    Ok(())
+                };
+            };
             write_line(writer, &frame)?;
         }
     }

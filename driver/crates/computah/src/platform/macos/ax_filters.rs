@@ -315,9 +315,12 @@ pub(super) fn copy_ax_string(el: AXUIElementRef, attr: &str) -> Option<String> {
     copy_ax_element(el, attr).and_then(|val| cf_string_to_rust(val.as_ptr()))
 }
 
-/// Copy a string attribute distinguishing absence (`Ok(None)`) from AX errors (`Err(rc)`).
+/// Copy a string attribute distinguishing absence (`Ok(None)`) from AX/type errors (`Err(rc)`).
 pub(super) fn copy_ax_string_checked(el: AXUIElementRef, attr: &str) -> Result<Option<String>, i32> {
-    Ok(copy_ax_raw(el, attr)?.and_then(|val| cf_string_to_rust(val.as_ptr())))
+    match copy_ax_raw(el, attr)? {
+        None => Ok(None),
+        Some(val) => cf_string_to_rust(val.as_ptr()).map(Some).ok_or(-1),
+    }
 }
 
 /// Copy an attribute distinguishing "absent" (`Ok(None)`: no value / unsupported) from AX failures
