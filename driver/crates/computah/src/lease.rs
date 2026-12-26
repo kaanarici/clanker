@@ -2,7 +2,7 @@ use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::driver::RevocationFence;
@@ -703,10 +703,20 @@ fn generate_boot_id() -> String {
     format!("p{pid}-{nonce:012x}")
 }
 
-/// Monotonic wall-clock epoch milliseconds helper.
+/// Strictly monotonic epoch milliseconds anchored once to process start so NTP/wall-clock jumps
+/// can never skew elapsed-time guards (`observed_at_ms`, `hid_interacted_since`, `LAST_SELF_*`).
 #[must_use]
 pub fn now_epoch_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)).unwrap_or(0)
+    static ANCHOR: OnceLock<(Instant, u64)> = OnceLock::new();
+    let &(start, base_ms) = ANCHOR.get_or_init(|| {
+        let wall = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or(0);
+        (Instant::now(), wall.max(1))
+    });
+    let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+    base_ms.saturating_add(elapsed)
 }
 
 #[cfg(test)]

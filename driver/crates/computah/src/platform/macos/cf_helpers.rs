@@ -14,7 +14,7 @@ use super::ffi::{
     CFBooleanGetTypeID, CFBooleanGetValue, CFBundleCreate, CFBundleGetIdentifier, CFDataGetBytePtr, CFDataGetLength,
     CFDataGetTypeID, CFDataRef, CFDictionaryCreate, CFDictionaryGetTypeID, CFDictionaryGetValue, CFDictionaryRef,
     CFGetTypeID, CFNullGetTypeID, CFNumberCreate, CFNumberGetTypeID, CFNumberGetValue, CFRange,
-    CFStringCreateWithBytes, CFStringGetBytes, CFStringGetLength, CFStringGetTypeID, CFTypeRef,
+    CFStringCreateWithBytes, CFStringGetBytes, CFStringGetCharacters, CFStringGetLength, CFStringGetTypeID, CFTypeRef,
     CFURLCreateFromFileSystemRepresentation, CGEventRef, CGImageRef, CGPoint, CGRect, CGSessionCopyCurrentDictionary,
     CGSize, CfRef, K_AX_ERROR_SUCCESS, K_AX_VALUE_AXERROR_TYPE, K_AX_VALUE_CFRANGE_TYPE, K_AX_VALUE_CGPOINT_TYPE,
     K_AX_VALUE_CGSIZE_TYPE, K_CF_NUMBER_FLOAT64_TYPE, K_CF_NUMBER_SINT32_TYPE, K_CF_NUMBER_SINT64_TYPE,
@@ -108,7 +108,7 @@ pub(super) fn window_is_on_other_space(window_id: u64) -> bool {
 fn window_space_count(window_id: u64, selector: i32) -> Option<usize> {
     let spis = optional_spis();
     let (cid, copy) = (spis.sls_main_connection_id?, spis.sls_copy_spaces_for_windows?);
-    let num = i32::try_from(window_id).ok().and_then(cf_number_from_i32)?;
+    let num = i64::try_from(window_id).ok().and_then(cf_number_from_i64)?;
     let ids = cf_array_from_refs(&[num.as_ptr()])?;
     // SAFETY: SkyLight SPI taking the main connection, a Space selector and a CFArray of CFNumber
     // window ids; returns an owned CFArray of Space ids or NULL.
@@ -138,7 +138,7 @@ pub(super) fn is_responsible_self() -> bool {
     responsible_pid_for(std::process::id()) == Some(std::process::id())
 }
 
-fn dlopen_lazy(path: &str) -> *mut c_void {
+pub(super) fn dlopen_lazy(path: &str) -> *mut c_void {
     let Ok(cpath) = CString::new(path) else {
         return ptr::null_mut();
     };
@@ -286,18 +286,21 @@ pub(super) fn cf_string_to_rust(cf: CFTypeRef) -> Option<String> {
         let range = CFRange { location: 0, length: len };
         let mut needed: isize = 0;
         let converted = CFStringGetBytes(cf, range, K_CF_STRING_ENCODING_UTF8, 0, 0, ptr::null_mut(), 0, &mut needed);
-        if converted != len || needed <= 0 {
-            return None;
+        if converted == len && needed > 0 {
+            let buf_len = usize::try_from(needed).ok()?;
+            let mut buf = vec![0u8; buf_len];
+            let mut written: isize = 0;
+            let converted2 =
+                CFStringGetBytes(cf, range, K_CF_STRING_ENCODING_UTF8, 0, 0, buf.as_mut_ptr(), needed, &mut written);
+            if converted2 == len && written == needed {
+                return String::from_utf8(buf).ok();
+            }
         }
-        let buf_len = usize::try_from(needed).ok()?;
-        let mut buf = vec![0u8; buf_len];
-        let mut written: isize = 0;
-        let converted2 =
-            CFStringGetBytes(cf, range, K_CF_STRING_ENCODING_UTF8, 0, 0, buf.as_mut_ptr(), needed, &mut written);
-        if converted2 != len || written != needed {
-            return None;
-        }
-        String::from_utf8(buf).ok()
+        // Fallback for strings containing unpaired UTF-16 surrogates (e.g. raw web DOM / window titles).
+        let utf16_len = usize::try_from(len).ok()?;
+        let mut units = vec![0u16; utf16_len];
+        CFStringGetCharacters(cf, range, units.as_mut_ptr());
+        Some(String::from_utf16_lossy(&units))
     }
 }
 
@@ -333,6 +336,12 @@ pub(super) fn cf_number_f64(cf: CFTypeRef) -> Option<f64> {
 pub(super) fn cf_number_from_i32(val: i32) -> Option<CfRef> {
     // SAFETY: `val` is a valid stack i32 matching K_CF_NUMBER_SINT32_TYPE.
     CfRef::from_owned(unsafe { CFNumberCreate(ptr::null(), K_CF_NUMBER_SINT32_TYPE, (&raw const val).cast()) })
+}
+
+#[must_use]
+pub(super) fn cf_number_from_i64(val: i64) -> Option<CfRef> {
+    // SAFETY: `val` is a valid stack i64 matching K_CF_NUMBER_SINT64_TYPE.
+    CfRef::from_owned(unsafe { CFNumberCreate(ptr::null(), K_CF_NUMBER_SINT64_TYPE, (&raw const val).cast()) })
 }
 
 #[must_use]
@@ -417,7 +426,17 @@ pub(super) fn ax_create_range(range: CFRange) -> Option<CfRef> {
     CfRef::from_owned(unsafe { AXValueCreate(K_AX_VALUE_CFRANGE_TYPE, (&raw const range).cast()) })
 }
 
-pub(super) fn workspace_pids(front_only: bool) -> Option<Vec<u32>> {
+/// Look up the Carbon `ProcessSerialNumber` for `pid`, returning `None` when not registered.
+#[must_use]
+pub(super) fn process_serial_number(pid: u32) -> Option<ProcessSerialNumber> {
+    let pid_i32 = i32::try_from(pid).ok()?;
+    let mut psn = ProcessSerialNumber::default();
+    // SAFETY: `psn` is a writable stack struct for `GetProcessForPID`.
+    let rc = unsafe { super::ffi::GetProcessForPID(pid_i32, &raw mut psn) };
+    (rc == 0 && (psn.high_long_of_psn != 0 || psn.low_long_of_psn != 0)).then_some(psn)
+}
+
+fn workspace_frontmost_pid() -> Option<u32> {
     let _pool = AutoreleasePool::new();
     if !ensure_appkit_loaded() {
         return None;
@@ -426,16 +445,25 @@ pub(super) fn workspace_pids(front_only: bool) -> Option<Vec<u32>> {
     unsafe {
         let cls = objc_class("NSWorkspace")?;
         let sel_shared = objc_sel("sharedWorkspace")?;
+        let sel_front = objc_sel("frontmostApplication")?;
         let sel_pid = objc_sel("processIdentifier")?;
         let send_id: extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
             std::mem::transmute(objc_msgSend as *const c_void);
         let send_i32: extern "C" fn(*mut c_void, *mut c_void) -> i32 =
             std::mem::transmute(objc_msgSend as *const c_void);
         let ws = send_id(cls, sel_shared);
-        let pid = |app| u32::try_from(send_i32(app, sel_pid)).ok().filter(|&pid| pid != 0);
-        if front_only {
-            return Some(vec![pid(send_id(ws, objc_sel("frontmostApplication")?))?]);
-        }
+        let app = send_id(ws, sel_front);
+        u32::try_from(send_i32(app, sel_pid)).ok().filter(|&pid| pid != 0)
+    }
+}
+
+pub(super) fn workspace_regular_pids() -> Option<Vec<u32>> {
+    let _pool = AutoreleasePool::new();
+    if !ensure_appkit_loaded() {
+        return None;
+    }
+    // SAFETY: Pure read-only AppKit / Carbon process walk inside an active autorelease pool.
+    unsafe {
         let spis = optional_spis();
         let (next, get_pid) = (spis.get_next_process?, spis.get_process_pid?);
         let running = objc_class("NSRunningApplication")?;
@@ -489,7 +517,7 @@ pub(super) fn frontmost_application_pid() -> Option<u32> {
     if let Some(pid) = system_wide_pid("AXFocusedApplication") {
         return Some(pid);
     }
-    workspace_pids(true)?.pop()
+    workspace_frontmost_pid()
 }
 
 /// The process owning the element the whole system names under `attr`.
@@ -762,7 +790,7 @@ fn pid_code_identity_with_exec(pid: u32, exec: &str) -> Option<PidCodeIdentity> 
     let start = process_start_time(pid)?;
     let key = (pid, start.0, start.1, exec.to_string());
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    cached_pid_code_identity(cache, key, Instant::now(), || query_pid_code_identity_uncached(pid, false))
+    cached_pid_code_identity(cache, key, Instant::now(), || query_pid_code_identity_uncached(pid))
 }
 
 /// Strict PID-based dynamic validity check (`SecCodeCheckValidity`).
@@ -820,12 +848,8 @@ fn copy_guest_sec_code(pid: u32) -> Option<CfRef> {
     }
 }
 
-fn query_pid_code_identity_uncached(pid: u32, check_validity: bool) -> Option<PidCodeIdentity> {
+fn query_pid_code_identity_uncached(pid: u32) -> Option<PidCodeIdentity> {
     let guest = copy_guest_sec_code(pid)?;
-    // SAFETY: `guest` is a live owned SecCodeRef.
-    if check_validity && unsafe { SecCodeCheckValidity(guest.as_ptr(), 0, ptr::null()) } != 0 {
-        return None;
-    }
     query_guest_code_identity(&guest)
 }
 
@@ -1008,5 +1032,26 @@ mod tests {
         if let Some(pid) = frontmost_application_pid() {
             assert!(pid > 0);
         }
+    }
+
+    #[test]
+    fn cf_string_to_rust_handles_unpaired_utf16_surrogates_lossily() -> Result<(), &'static str> {
+        use std::ptr;
+
+        use super::super::ffi::{CFTypeRef, CfRef};
+        use super::cf_string_to_rust;
+
+        #[link(name = "CoreFoundation", kind = "framework")]
+        unsafe extern "C" {
+            fn CFStringCreateWithCharacters(alloc: CFTypeRef, chars: *const u16, num_chars: isize) -> CFTypeRef;
+        }
+        // "A" + unpaired high surrogate 0xD800 + "Z"
+        let units: [u16; 3] = [0x0041, 0xD800, 0x005A];
+        // SAFETY: `units` is a live 3-element UTF-16 buffer.
+        let cf = CfRef::from_owned(unsafe { CFStringCreateWithCharacters(ptr::null(), units.as_ptr(), 3) })
+            .ok_or("CFStringCreateWithCharacters returned null")?;
+        let decoded = cf_string_to_rust(cf.as_ptr()).ok_or("lossy fallback must decode unpaired surrogate")?;
+        assert_eq!(decoded, "A\u{FFFD}Z");
+        Ok(())
     }
 }

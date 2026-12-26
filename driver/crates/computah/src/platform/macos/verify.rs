@@ -31,8 +31,8 @@ use super::cf_helpers::{
 };
 use super::fence::check_fence;
 use super::ffi::{
-    AXUIElementCreateSystemWide, AXUIElementGetTypeID, AXUIElementRef, CFGetTypeID, CfRef, GetProcessForPID,
-    K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_INVALID_UI_ELEMENT, ProcessSerialNumber,
+    AXUIElementCreateSystemWide, AXUIElementGetTypeID, AXUIElementRef, CFGetTypeID, CfRef, K_AX_ERROR_CANNOT_COMPLETE,
+    K_AX_ERROR_INVALID_UI_ELEMENT,
 };
 use super::objc_rt::{AutoreleasePool, ensure_appkit_loaded, objc_class, objc_msgSend, objc_sel};
 
@@ -74,14 +74,13 @@ pub(super) fn activate_running_application(pid: i32, options: usize) -> bool {
 
 /// Secondary fallback when `NSRunningApplication.activateWithOptions:` returns NO from an
 /// `LSUIElement` helper process on macOS 14+: invoke `SetFrontProcessWithOptions`.
-fn activate_via_set_front_process(pid: i32) {
+fn activate_via_set_front_process(pid: u32) {
     let Some(set_front) = optional_spis().set_front_process_with_options else {
         return;
     };
-    let mut psn = ProcessSerialNumber::default();
-    // SAFETY: `GetProcessForPID` populates `psn`; `SetFrontProcessWithOptions` activates it.
-    unsafe {
-        if GetProcessForPID(pid, &mut psn) == 0 && (psn.high_long_of_psn != 0 || psn.low_long_of_psn != 0) {
+    if let Some(psn) = super::cf_helpers::process_serial_number(pid) {
+        // SAFETY: `psn` is a verified Carbon PSN for `pid`; `SetFrontProcessWithOptions` activates it.
+        unsafe {
             let _ = set_front(&psn, 0);
         }
     }
@@ -94,7 +93,7 @@ fn activate_app_and_raise_window_inner(pid: u32, window_id: Option<u64>, is_live
     let Ok(pid_i32) = i32::try_from(pid) else {
         return;
     };
-    activate_via_set_front_process(pid_i32);
+    activate_via_set_front_process(pid);
     if let Some(app) = ax_app(pid, APP_MESSAGING_TIMEOUT_SECS) {
         if !is_live() {
             return;
@@ -206,9 +205,10 @@ pub(super) fn activate_foreground_app(pid: u32, window_id: Option<u64>, is_live:
             break;
         }
         if attempt == 3 || attempt == 7 {
-            match i32::try_from(pid) {
-                Ok(pid_i32) if attempt == 3 => activate_via_set_front_process(pid_i32),
-                _ => activate_via_launch_services(pid, is_live),
+            if attempt == 3 {
+                activate_via_set_front_process(pid);
+            } else {
+                activate_via_launch_services(pid, is_live);
             }
             if !is_live() {
                 break;
@@ -250,7 +250,7 @@ pub(super) fn ensure_foreground_mouse_target(pid: u32, window_id: u64, pt: (f64,
                 == Some(window_id)
     };
     let current_hit = || -> (Option<(u32, u64)>, bool) {
-        let (top, below_backdrop, backdrop_kind) = foreground_window_hits(pt.0, pt.1);
+        let (top, below_backdrop, backdrop_kind) = foreground_window_hits(pt.0, pt.1, pid, window_id);
         if target_hit(top) {
             return (top, true);
         }
@@ -680,7 +680,7 @@ fn verify_focused_element(
     target_el: Option<&CfRef>,
     mode: DeliveryMode,
 ) -> Result<(), ActionEffect> {
-    if super::cf_helpers::is_secure_event_input_enabled() {
+    if super::cf_helpers::is_secure_event_input_enabled() || super::cf_helpers::query_session_security().1 {
         return Err(ActionEffect::refused(
             RefusalCode::SecureInput,
             "OS Secure Event Input is active; finish the password prompt before keyboard input",

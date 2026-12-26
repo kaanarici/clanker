@@ -21,7 +21,7 @@ use crate::protocol::Rect;
 use crate::receipt::RefusalCode;
 
 use super::capture::{find_window_by_id, topmost_window_at_point};
-use super::cf_helpers::frontmost_application_pid;
+use super::cf_helpers::{frontmost_application_pid, monotonic_ms};
 use super::ffi::{
     CFMachPortCreateRunLoopSource, CFMachPortInvalidate, CFRelease, CFRunLoopAddSource, CFRunLoopGetCurrent,
     CFRunLoopRemoveSource, CFRunLoopRunInMode, CFRunLoopStop, CGAssociateMouseAndMouseCursorPosition, CGEventCreate,
@@ -213,6 +213,7 @@ pub(super) struct ForegroundGuard {
     run_loop: Arc<Mutex<Option<CfRef>>>,
     fences: Arc<Mutex<EscapeFences>>,
     last_non_self_hid_ms: Arc<AtomicU64>,
+    event_tag: i64,
     in_flight: Arc<AtomicI64>,
     thread: Option<JoinHandle<()>>,
     cross_agent: Option<CrossAgentForegroundLease>,
@@ -236,21 +237,12 @@ struct TapContext {
     on_escape: Option<EscapeCallback>,
 }
 
-fn drain_epoch() -> Instant {
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
-    *EPOCH.get_or_init(Instant::now)
-}
-
-fn now_drain_ms() -> u64 {
-    u64::try_from(drain_epoch().elapsed().as_millis()).unwrap_or(u64::MAX).max(1)
-}
-
 impl TapContext {
     fn draining(&self) -> bool {
         let down_at = self.escape_down_at_ms.load(Ordering::Acquire);
         down_at != 0
             && !self.escape_up_seen.load(Ordering::Acquire)
-            && now_drain_ms().saturating_sub(down_at) < ESCAPE_DRAIN_WINDOW.as_millis() as u64
+            && monotonic_ms().saturating_sub(down_at) < ESCAPE_DRAIN_WINDOW.as_millis() as u64
     }
 }
 
@@ -313,7 +305,7 @@ extern "C" fn foreground_hid_tap_cb(
         if let Ok(mut fences) = ctx.fences.lock() {
             fences.trip_all();
         }
-        ctx.escape_down_at_ms.store(now_drain_ms(), Ordering::Release);
+        ctx.escape_down_at_ms.store(monotonic_ms(), Ordering::Release);
         if let Ok(mut latch) = ctx.escaped.lock() {
             *latch = Some(ctx.foreground_id.clone());
         }
@@ -620,23 +612,34 @@ impl ForegroundGuard {
 
         if let Err(err) = startup {
             stop_flag.store(true, Ordering::Release);
+            if let Some(rl) = run_loop.lock().ok().and_then(|mut guard| guard.take()) {
+                // SAFETY: `rl` is a CFRetain-owned CFRunLoopRef; stopping it wakes a stuck tap thread before join.
+                unsafe { CFRunLoopStop(rl.as_mut_ptr()) };
+            }
             drop(handle.join());
             return Err(err);
         }
 
-        if let Ok(mut active) = active_hid_delivery().lock() {
-            *active = Some(ActiveHidDelivery { event_tag, in_flight: Arc::clone(&in_flight) });
-        }
         Ok(Self {
             saved_cursor,
             stop_flag,
             run_loop,
             fences,
             last_non_self_hid_ms,
+            event_tag,
             in_flight,
             thread: Some(handle),
             cross_agent: Some(cross_agent),
         })
+    }
+
+    /// Install this guard as the active process-wide HID delivery tracker. Must be called only
+    /// by the winning reservation under `MacOsDriver::foreground` lock so a retired starter cannot
+    /// clobber a newer active guard's tag/counter.
+    pub(super) fn activate_hid_delivery(&self) {
+        if let Ok(mut active) = active_hid_delivery().lock() {
+            *active = Some(ActiveHidDelivery { event_tag: self.event_tag, in_flight: Arc::clone(&self.in_flight) });
+        }
     }
 
     #[must_use]

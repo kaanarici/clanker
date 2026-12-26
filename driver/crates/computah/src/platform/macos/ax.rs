@@ -590,7 +590,7 @@ struct AxWalker<'a> {
 
 impl AxWalker<'_> {
     fn visit(&mut self, el: &CfRef) {
-        self.visit_into(el, None, 0, 0, false, false);
+        self.visit_into(el, None, 0, 0, false, false, None);
     }
 
     fn web_area_nodes(&self, web_area: &CfRef, limit: i32) -> Vec<CfRef> {
@@ -610,6 +610,7 @@ impl AxWalker<'_> {
         raw_depth: usize,
         parent_is_menubar: bool,
         in_web_area: bool,
+        enclosing_table: Option<(u64, u8)>,
     ) {
         if !self.visited.insert(el) || depth > MAX_WALK_DEPTH || raw_depth > MAX_WALK_DEPTH * 2 {
             return;
@@ -776,7 +777,7 @@ impl AxWalker<'_> {
         if skippable_web_wrapper {
             if !dup_parent_static_text {
                 for child in extract_batch_children(el.as_ptr(), &batch, &role) {
-                    self.visit_into(&child, parent_id, depth, raw_depth + 1, false, in_web_area);
+                    self.visit_into(&child, parent_id, depth, raw_depth + 1, false, in_web_area, enclosing_table);
                     if self.exhausted {
                         break;
                     }
@@ -789,11 +790,17 @@ impl AxWalker<'_> {
         let estimated = depth * 2 + role.len() + label.len() + value.as_ref().map_or(0, String::len) + 28;
         self.estimated_chars = self.estimated_chars.saturating_add(estimated);
 
+        let own_table_stamp = matches!(role.as_str(), "AXTable" | "AXGrid")
+            .then(|| title.as_deref().filter(|name| !name.is_empty()).map(text_stamp))
+            .flatten();
         let table_stamp = match role.as_str() {
-            "AXTable" | "AXGrid" => title.as_deref().filter(|name| !name.is_empty()).map(text_stamp),
-            "AXTextField" => parent_id.and_then(|parent| self.elements.get(&parent)?.table_stamp),
+            "AXTable" | "AXGrid" => own_table_stamp,
+            "AXTextField" => enclosing_table.map(|(stamp, _)| stamp),
             _ => None,
         };
+        let child_table = own_table_stamp
+            .map(|stamp| (stamp, 0u8))
+            .or_else(|| enclosing_table.and_then(|(stamp, hops)| (hops < 8).then_some((stamp, hops + 1))));
         self.nodes.push(AxNode {
             id,
             parent_id,
@@ -838,7 +845,7 @@ impl AxWalker<'_> {
         let child_is_menubar = role == "AXMenuBar";
         let child_in_web = in_web_area || role == "AXWebArea";
         for child in child_elements {
-            self.visit_into(&child, Some(id), depth + 1, raw_depth + 1, child_is_menubar, child_in_web);
+            self.visit_into(&child, Some(id), depth + 1, raw_depth + 1, child_is_menubar, child_in_web, child_table);
             if self.exhausted {
                 break;
             }

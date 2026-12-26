@@ -159,17 +159,18 @@ impl ComputerEngine {
             }
             return self.inner.driver.list_windows(Some(pid));
         }
-        // App-name or full-desktop inventory.
-        let (all_apps, windows) = self.inner.driver.list_apps_and_windows(None)?;
         if let Some(app_id) = &req.app_id {
-            let allowed: Vec<AppInfo> =
-                all_apps.iter().filter(|a| blocked_app_info_reason(a).is_none()).cloned().collect();
+            let all_apps = self.inner.driver.list_apps()?;
+            let allowed: Vec<AppInfo> = all_apps.into_iter().filter(|a| blocked_app_info_reason(a).is_none()).collect();
             let Ok(app) = resolve_app(&allowed, Some(app_id), req.pid) else {
                 return Ok(Vec::new());
             };
-            // Route through `list_windows(Some(app.pid))` so per-PID AX focused-window state is accurate.
+            // Route through `list_windows(Some(app.pid))` so per-PID AX focused-window state is accurate
+            // without wasting a full-desktop window inventory.
             return self.inner.driver.list_windows(Some(app.pid));
         }
+        // Full-desktop inventory.
+        let (all_apps, windows) = self.inner.driver.list_apps_and_windows(None)?;
         let blocked_pids: HashSet<u32> =
             all_apps.iter().filter(|a| blocked_app_info_reason(a).is_some()).map(|a| a.pid).collect();
         Ok(windows.into_iter().filter(|w| !blocked_pids.contains(&w.pid)).collect())

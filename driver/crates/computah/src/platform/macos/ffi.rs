@@ -264,6 +264,7 @@ unsafe extern "C" {
         is_external_representation: u8,
     ) -> CFStringRef;
     pub fn CFStringGetLength(s: CFStringRef) -> isize;
+    pub fn CFStringGetCharacters(s: CFStringRef, range: CFRange, buffer: *mut u16);
     pub fn CFStringGetBytes(
         s: CFStringRef,
         range: CFRange,

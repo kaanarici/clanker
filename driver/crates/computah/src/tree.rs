@@ -228,6 +228,19 @@ pub fn summarize_elements(tree: &AxTree) -> Vec<ElementSummary> {
         .filter(|node| matches!(node.role.as_str(), "AXTable" | "AXGrid") && !node.label.is_empty())
         .map(|node| (node.id, &node.label))
         .collect();
+    let parents: HashMap<u32, u32> =
+        tree.nodes.iter().filter_map(|node| node.parent_id.map(|p| (node.id, p))).collect();
+    let enclosing_table = |start_parent: Option<u32>| -> Option<&String> {
+        let mut cur = start_parent;
+        for _ in 0..8 {
+            let pid = cur?;
+            if let Some(&label) = tables.get(&pid) {
+                return Some(label);
+            }
+            cur = parents.get(&pid).copied();
+        }
+        None
+    };
     tree.nodes
         .iter()
         .map(|node| {
@@ -250,7 +263,7 @@ pub fn summarize_elements(tree: &AxTree) -> Vec<ElementSummary> {
             let verbs = node_verbs(node, hide_value || menu_blocked);
             ElementSummary {
                 element_id: node.id,
-                element_token: match node.parent_id.and_then(|parent| tables.get(&parent)) {
+                element_token: match enclosing_table(node.parent_id) {
                     Some(table) => {
                         make_element_token(tree.window_id, node.id, &clean_role, &format!("{table}\0{clean}"))
                     }
@@ -306,5 +319,67 @@ mod tests {
         assert!(!node_verbs(&make("paragraph", false), false).iter().any(|v| v == "type"));
         assert!(node_verbs(&make("table cell", true), false).iter().any(|v| v == "type"));
         assert!(!node_verbs(&make("table cell", false), false).iter().any(|v| v == "type"));
+    }
+
+    #[test]
+    fn summarize_elements_binds_nested_table_descendant_tokens_to_enclosing_table() {
+        let build = |table_name: &str| AxTree {
+            window_id: 77,
+            title: "Sheet".to_string(),
+            bounds: Rect { x: 0.0, y: 0.0, width: 800.0, height: 600.0 },
+            root_kind: RootKind::Window,
+            nodes: vec![
+                AxNode {
+                    id: 1,
+                    parent_id: None,
+                    depth: 0,
+                    role: "AXTable".to_string(),
+                    label: table_name.to_string(),
+                    value: None,
+                    bounds: None,
+                    flags: AxFlags::default(),
+                    shortcut: None,
+                },
+                AxNode {
+                    id: 2,
+                    parent_id: Some(1),
+                    depth: 1,
+                    role: "AXRow".to_string(),
+                    label: String::new(),
+                    value: None,
+                    bounds: None,
+                    flags: AxFlags::default(),
+                    shortcut: None,
+                },
+                AxNode {
+                    id: 3,
+                    parent_id: Some(2),
+                    depth: 2,
+                    role: "AXCell".to_string(),
+                    label: String::new(),
+                    value: None,
+                    bounds: None,
+                    flags: AxFlags::default(),
+                    shortcut: None,
+                },
+                AxNode {
+                    id: 4,
+                    parent_id: Some(3),
+                    depth: 3,
+                    role: "AXTextField".to_string(),
+                    label: "Amount".to_string(),
+                    value: None,
+                    bounds: None,
+                    flags: AxFlags { enabled: true, settable: true, ..AxFlags::default() },
+                    shortcut: None,
+                },
+            ],
+        };
+        let a = summarize_elements(&build("Budget 2025"));
+        let b = summarize_elements(&build("Budget 2026"));
+        assert_ne!(
+            a[3].element_token, b[3].element_token,
+            "nested AXTable -> AXRow -> AXCell -> AXTextField must bind its token to the enclosing table"
+        );
     }
 }

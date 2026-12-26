@@ -373,7 +373,7 @@ pub fn query_above_window_records(window_id: u32) -> Vec<WindowOverlayRecord> {
     query_above_window_records_filtered(window_id, None)
 }
 
-fn query_above_window_records_for_pid(window_id: u32, filter_pid: u32) -> Vec<WindowOverlayRecord> {
+pub(super) fn query_above_window_records_for_pid(window_id: u32, filter_pid: u32) -> Vec<WindowOverlayRecord> {
     query_above_window_records_filtered(window_id, Some(filter_pid))
 }
 
@@ -401,7 +401,7 @@ pub(super) type WindowHit = (u32, u64);
 /// in front-to-back window server z-order (including overlays/dialogs/menus at layer >= 0).
 #[must_use]
 pub(super) fn topmost_window_at_point(x: f64, y: f64) -> Option<WindowHit> {
-    hit_window_at_point(x, y, None)
+    hit_window_at_point(x, y, None, None)
 }
 
 /// Classification of display-sized system backdrop windows that sit in WindowServer z-order above
@@ -426,17 +426,24 @@ struct BackdropSlot {
 }
 
 /// Report a display-sized system backdrop and the raw window directly below it separately, for
-/// foreground verification.
+/// foreground verification. The target window itself is never treated as a click-through backdrop.
 pub(super) fn foreground_window_hits(
     x: f64,
     y: f64,
+    target_pid: u32,
+    target_window_id: u64,
 ) -> (Option<WindowHit>, Option<WindowHit>, Option<SystemBackdropKind>) {
     let mut slot = BackdropSlot::default();
-    let top = hit_window_at_point(x, y, Some(&mut slot));
+    let top = hit_window_at_point(x, y, Some(&mut slot), Some((target_pid, target_window_id)));
     (top, slot.below, slot.kind)
 }
 
-fn hit_window_at_point(x: f64, y: f64, mut below_backdrop: Option<&mut BackdropSlot>) -> Option<WindowHit> {
+fn hit_window_at_point(
+    x: f64,
+    y: f64,
+    mut below_backdrop: Option<&mut BackdropSlot>,
+    target: Option<WindowHit>,
+) -> Option<WindowHit> {
     let mut backdrop: Option<WindowHit> = None;
     let mut backdrop_kind: Option<SystemBackdropKind> = None;
     let mut hit: Option<WindowHit> = None;
@@ -471,6 +478,7 @@ fn hit_window_at_point(x: f64, y: f64, mut below_backdrop: Option<&mut BackdropS
             return ControlFlow::Continue(());
         };
         if below_backdrop.is_some()
+            && target != Some((pid, wid))
             && let Some(kind) = classify_display_sized_system_backdrop(pid, bounds, display_bounds).or_else(|| {
                 (layer > 0 && !super::verify::is_pid_blocked(pid))
                     .then_some(SystemBackdropKind::ClickThroughFloatingOverlay)
@@ -703,6 +711,33 @@ fn capture_via_skylight(pid: u32, wid: u32, bounds: Rect) -> Option<CfRef> {
     None
 }
 
+/// Run a potentially-stalling CoreGraphics/SkyLight capture SPI on a bounded helper thread guarded
+/// by a per-backend `stalled` latch so at most one thread can ever hang inside WindowServer.
+fn run_bounded_capture(
+    stalled: &'static AtomicBool,
+    thread_name: &str,
+    timeout: Duration,
+    capture_fn: impl FnOnce() -> Option<CfRef> + Send + 'static,
+) -> Option<CfRef> {
+    if stalled.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return None;
+    }
+    let (tx, rx) = mpsc::sync_channel(1);
+    if thread::Builder::new()
+        .name(thread_name.to_string())
+        .spawn(move || {
+            let result = capture_fn();
+            stalled.store(false, Ordering::Release);
+            drop(tx.send(result));
+        })
+        .is_err()
+    {
+        stalled.store(false, Ordering::Release);
+        return None;
+    }
+    rx.recv_timeout(timeout).ok().flatten()
+}
+
 fn capture_via_skylight_ids(
     cid_fn: unsafe extern "C" fn() -> u32,
     cap_fn: unsafe extern "C" fn(u32, *const u32, i32, u32, CGRect) -> *const std::ffi::c_void,
@@ -712,38 +747,17 @@ fn capture_via_skylight_ids(
     bounds_by_id: &HashMap<u32, Rect>,
 ) -> Option<CfRef> {
     let count = i32::try_from(ids.len()).ok()?;
-
-    // Run `SLSHWCaptureWindowListInRect` with a bounded 1.5 s timeout so a SkyLight WindowServer
-    // surface stall never deadlocks the caller while holding `CaptureLock`.
-    if SKYLIGHT_STALLED.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
-        return None;
-    }
     let ids_for_thread = ids.to_vec();
     let rect_for_thread = CGRect::from_rect(bounds);
-    let (tx, rx) = mpsc::sync_channel(1);
-    if thread::Builder::new()
-        .name("computah-skylight-cap".to_string())
-        .spawn(move || {
-            // SAFETY: Runtime-probed SkyLight SPIs with verified macOS C ABI signature; returns
-            // an owned CFArrayRef (+1).
-            let raw = unsafe {
-                let cid = cid_fn();
-                cap_fn(cid, ids_for_thread.as_ptr(), count, K_SLS_HW_CAPTURE_OPTIONS, rect_for_thread)
-            };
-            SKYLIGHT_STALLED.store(false, Ordering::Release);
-            drop(tx.send(CfRef::from_owned(raw)));
-        })
-        .is_err()
-    {
-        SKYLIGHT_STALLED.store(false, Ordering::Release);
-        return None;
-    }
-    let Ok(arr) = rx.recv_timeout(SKYLIGHT_CAPTURE_TIMEOUT) else {
-        // Leave `SKYLIGHT_STALLED = true` until the stalled SkyLight call unblocks so at most one
-        // thread can ever wait in SkyLight while callers fall straight through to the next way.
-        return None;
-    };
-    let arr: CfRef = arr?;
+    let arr = run_bounded_capture(&SKYLIGHT_STALLED, "computah-skylight-cap", SKYLIGHT_CAPTURE_TIMEOUT, move || {
+        // SAFETY: Runtime-probed SkyLight SPIs with verified macOS C ABI signature; returns
+        // an owned CFArrayRef (+1).
+        let raw = unsafe {
+            let cid = cid_fn();
+            cap_fn(cid, ids_for_thread.as_ptr(), count, K_SLS_HW_CAPTURE_OPTIONS, rect_for_thread)
+        };
+        CfRef::from_owned(raw)
+    })?;
 
     // SAFETY: `arr` is live, and read as a CFArray only once its type is proven.
     let img = unsafe {
@@ -895,11 +909,26 @@ impl Drop for TempCaptureFile {
 /// Out-of-process fallback using Apple's signed `/usr/sbin/screencapture`. Bounded, and uses a private `0o600` temp file inside a `0o700` user-only directory that is always unlinked on drop.
 fn capture_via_screencapture_cli(wid: u32) -> Option<CfRef> {
     let dir = private_capture_dir().ok()?;
-    let seq = SCREENCAPTURE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let path = dir.join(format!("computah-cap-{}-{seq}.png", std::process::id()));
-    let _file = OpenOptions::new().create_new(true).write(true).mode(0o600).open(&path).ok()?;
-    drop(_file);
-    let guard = TempCaptureFile(path);
+    let pid = std::process::id();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() & 0xffff_ffff)
+        .unwrap_or(0);
+    let mut chosen = None;
+    for _ in 0..8 {
+        let seq = SCREENCAPTURE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = dir.join(format!("computah-cap-{pid}-{stamp:08x}-{seq}.png"));
+        match OpenOptions::new().create_new(true).write(true).mode(0o600).open(&candidate) {
+            Ok(file) => {
+                drop(file);
+                chosen = Some(candidate);
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return None,
+        }
+    }
+    let guard = TempCaptureFile(chosen?);
 
     let mut child = Command::new("/usr/sbin/screencapture")
         .args(["-x", "-o", "-a", "-l", &wid.to_string(), "-t", "png"])
@@ -953,31 +982,19 @@ fn capture_via_cg_window_list(wid: u32) -> Option<CfRef> {
         return None;
     }
     let cap_fn = optional_spis().cg_window_list_create_image?;
-    if CG_CAPTURE_STALLED.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
-        return None;
-    }
-    let (tx, rx) = mpsc::sync_channel(1);
-    if thread::Builder::new()
-        .name("computah-cg-cap".to_string())
-        .spawn(move || {
-            // SAFETY: Dynamically resolved `CGWindowListCreateImage` returns an owned (+1) CGImageRef or NULL.
-            let raw = unsafe {
-                cap_fn(
-                    CGRect::NULL,
-                    K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW,
-                    wid,
-                    K_CG_WINDOW_IMAGE_BOUNDS_IGNORE_FRAMING | K_CG_WINDOW_IMAGE_BEST_RESOLUTION,
-                )
-            };
-            CG_CAPTURE_STALLED.store(false, Ordering::Release);
-            drop(tx.send(CfRef::from_owned(raw.cast())));
-        })
-        .is_err()
-    {
-        CG_CAPTURE_STALLED.store(false, Ordering::Release);
-        return None;
-    }
-    rx.recv_timeout(CG_CAPTURE_TIMEOUT).ok().flatten().filter(image_has_visible_pixels)
+    run_bounded_capture(&CG_CAPTURE_STALLED, "computah-cg-cap", CG_CAPTURE_TIMEOUT, move || {
+        // SAFETY: Dynamically resolved `CGWindowListCreateImage` returns an owned (+1) CGImageRef or NULL.
+        let raw = unsafe {
+            cap_fn(
+                CGRect::NULL,
+                K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW,
+                wid,
+                K_CG_WINDOW_IMAGE_BOUNDS_IGNORE_FRAMING | K_CG_WINDOW_IMAGE_BEST_RESOLUTION,
+            )
+        };
+        CfRef::from_owned(raw.cast())
+    })
+    .filter(image_has_visible_pixels)
 }
 
 /// Downsample to 32x32 RGBA and report whether any byte is non-zero.

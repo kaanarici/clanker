@@ -35,11 +35,7 @@ impl Drop for AutoreleasePool {
 }
 
 pub(super) fn ensure_framework_loaded(path: &str) -> bool {
-    let Ok(cpath) = CString::new(path) else {
-        return false;
-    };
-    // SAFETY: `cpath` is a valid NUL-terminated dynamic library path.
-    !unsafe { libc::dlopen(cpath.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) }.is_null()
+    !super::cf_helpers::dlopen_lazy(path).is_null()
 }
 
 pub(super) fn ensure_appkit_loaded() -> bool {
@@ -55,45 +51,38 @@ unsafe impl Send for CachedObjcPtr {}
 // SAFETY: Resolved Objective-C `Class` and `SEL` pointers are safe to share across threads.
 unsafe impl Sync for CachedObjcPtr {}
 
-pub(super) unsafe fn objc_class(name: &str) -> Option<*mut c_void> {
-    static CACHE: OnceLock<RwLock<HashMap<Box<str>, CachedObjcPtr>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
-    if let Ok(guard) = cache.read()
+fn cached_objc_lookup(
+    cache: &'static OnceLock<RwLock<HashMap<Box<str>, CachedObjcPtr>>>,
+    name: &str,
+    resolve: unsafe extern "C" fn(*const c_char) -> *mut c_void,
+) -> Option<*mut c_void> {
+    let table = cache.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Ok(guard) = table.read()
         && let Some(&cached) = guard.get(name)
     {
         return Some(cached.0);
     }
     let c = CString::new(name).ok()?;
-    // SAFETY: `c` is a valid NUL-terminated class name.
-    let ptr = unsafe { objc_getClass(c.as_ptr()) };
+    // SAFETY: `c` is a valid NUL-terminated identifier; `resolve` is `objc_getClass` or `sel_registerName`.
+    let ptr = unsafe { resolve(c.as_ptr()) };
     if ptr.is_null() {
-        // Never cache null: AppKit may be dlopened later.
+        // Never cache null: frameworks such as AppKit may be dlopened later.
         return None;
     }
-    if let Ok(mut guard) = cache.write() {
+    if let Ok(mut guard) = table.write() {
         guard.insert(name.into(), CachedObjcPtr(ptr));
     }
     Some(ptr)
 }
 
+pub(super) unsafe fn objc_class(name: &str) -> Option<*mut c_void> {
+    static CACHE: OnceLock<RwLock<HashMap<Box<str>, CachedObjcPtr>>> = OnceLock::new();
+    cached_objc_lookup(&CACHE, name, objc_getClass)
+}
+
 pub(super) unsafe fn objc_sel(name: &str) -> Option<*mut c_void> {
     static CACHE: OnceLock<RwLock<HashMap<Box<str>, CachedObjcPtr>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
-    if let Ok(guard) = cache.read()
-        && let Some(&cached) = guard.get(name)
-    {
-        return Some(cached.0);
-    }
-    let c = CString::new(name).ok()?;
-    // SAFETY: `c` is a valid NUL-terminated selector name.
-    let ptr = unsafe { sel_registerName(c.as_ptr()) };
-    if ptr.is_null() {
-        return None;
-    }
-    if let Ok(mut guard) = cache.write() {
-        guard.insert(name.into(), CachedObjcPtr(ptr));
-    }
-    Some(ptr)
+    cached_objc_lookup(&CACHE, name, sel_registerName)
 }
 
 /// Query `NSProcessInfo.processInfo.systemUptime`, returning `0.0` if unavailable.

@@ -23,13 +23,15 @@ use super::ax_filters::{
     ax_app, ax_perform, copy_ax_ui_element, read_activation_point, set_ax_timeout_secs, set_ax_true,
 };
 use super::capture::for_each_cg_window;
-use super::cf_helpers::{ax_window_id, cf_dict_get, cf_number_i64, frontmost_application_pid, monotonic_ms};
+use super::cf_helpers::{
+    ax_window_id, cf_dict_get, cf_number_i64, frontmost_application_pid, monotonic_ms, process_serial_number,
+};
 use super::fence::{active_fence, check_fence};
 use super::ffi::{
-    CGEventPostToPid, CGEventSetIntegerValueField, CGPoint, COMPUTAH_SYNTHETIC_EVENT_MAGIC, GetProcessForPID,
-    K_CG_EVENT_APPKIT_DEFINED, K_CG_EVENT_FOCUS_CHANGE, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID,
-    K_CG_EVENT_SOURCE_USER_DATA, K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS, K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY,
-    ProcessSerialNumber, SUBTYPE_APP_ACTIVATED, SUBTYPE_APP_DEACTIVATED, SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST,
+    CGEventPostToPid, CGEventSetIntegerValueField, CGPoint, COMPUTAH_SYNTHETIC_EVENT_MAGIC, K_CG_EVENT_APPKIT_DEFINED,
+    K_CG_EVENT_FOCUS_CHANGE, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA,
+    K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS, K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY, SUBTYPE_APP_ACTIVATED,
+    SUBTYPE_APP_DEACTIVATED, SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST,
 };
 #[cfg(any(test, feature = "test-hooks"))]
 pub use super::focus_tap::drive_key_focus_claim_for_test;
@@ -264,7 +266,7 @@ impl TargetPidLock {
     const MAX_WAIT: Duration = Duration::from_millis(2_500);
     const POLL_SLICE: Duration = Duration::from_millis(5);
 
-    fn acquire(target_pid: u32) -> Result<Option<Self>, ActionEffect> {
+    fn acquire(target_pid: u32) -> Result<Self, ActionEffect> {
         let deadline = Instant::now() + Self::MAX_WAIT;
         let me = thread::current().id();
         let lock_path = computah_lock_dir().join(format!("bg-pid-{target_pid}.lock"));
@@ -282,7 +284,7 @@ impl TargetPidLock {
                     if entry.refcount > 0 {
                         if entry.owner == Some(me) {
                             entry.refcount += 1;
-                            return Ok(Some(Self { target_pid }));
+                            return Ok(Self { target_pid });
                         }
                         // Another thread in this process holds the target PID lock: wait.
                     } else {
@@ -290,7 +292,7 @@ impl TargetPidLock {
                             Ok(()) => {
                                 entry.owner = Some(me);
                                 entry.refcount = 1;
-                                return Ok(Some(Self { target_pid }));
+                                return Ok(Self { target_pid });
                             }
                             Err(TryLockError::WouldBlock) => {}
                             Err(TryLockError::Error(_)) => {
@@ -316,13 +318,13 @@ impl TargetPidLock {
                                         existing.refcount = 1;
                                         drop(map);
                                         drop(old);
-                                        return Ok(Some(Self { target_pid }));
+                                        return Ok(Self { target_pid });
                                     }
                                     // Another thread claimed this PID concurrently; drop our FD and retry.
                                     drop(file.unlock());
                                 } else {
                                     map.insert(target_pid, ProcessPidLock { file, owner: Some(me), refcount: 1 });
-                                    return Ok(Some(Self { target_pid }));
+                                    return Ok(Self { target_pid });
                                 }
                             } else {
                                 drop(file.unlock());
@@ -640,7 +642,7 @@ pub(super) struct BackgroundFocusScope {
     user_pid: Option<u32>,
     target_pid: u32,
     session: Option<Arc<ActiveFocusSession>>,
-    _pid_lock: Option<TargetPidLock>,
+    _pid_lock: TargetPidLock,
 }
 
 impl BackgroundFocusScope {
@@ -785,12 +787,10 @@ impl Drop for BackgroundFocusScope {
 }
 
 fn release_target_key_focus(target_pid: u32) {
-    let Ok(pid) = i32::try_from(target_pid) else {
-        return;
-    };
-    let mut psn = ProcessSerialNumber::default();
-    // SAFETY: `psn` is a writable stack PSN for `GetProcessForPID`.
-    if unsafe { GetProcessForPID(pid, &raw mut psn) } == 0 && psn.high_long_of_psn == 0 && psn.low_long_of_psn != 0 {
+    if let Some(psn) = process_serial_number(target_pid)
+        && psn.high_long_of_psn == 0
+        && psn.low_long_of_psn != 0
+    {
         let _ = release_key_focus(psn.low_long_of_psn);
     }
 }
@@ -894,15 +894,42 @@ impl MakeKeyState {
         window_id: u64,
         key_focus: bool,
         cooldown: Duration,
-        mut is_window_focused: F,
-        mut click_left_once: C,
+        is_window_focused: F,
+        click_left_once: C,
     ) -> MakeKeyOutcome
     where
         F: FnMut() -> bool,
         C: FnMut(MouseButton, u8),
     {
+        match self.ensure_key_with_fence(
+            window_id,
+            key_focus,
+            cooldown,
+            is_window_focused,
+            || Ok::<(), std::convert::Infallible>(()),
+            click_left_once,
+        ) {
+            Ok(outcome) => outcome,
+            Err(never) => match never {},
+        }
+    }
+
+    fn ensure_key_with_fence<F, P, E, C>(
+        &self,
+        window_id: u64,
+        key_focus: bool,
+        cooldown: Duration,
+        mut is_window_focused: F,
+        mut poll_fence: P,
+        mut click_left_once: C,
+    ) -> Result<MakeKeyOutcome, E>
+    where
+        F: FnMut() -> bool,
+        P: FnMut() -> Result<(), E>,
+        C: FnMut(MouseButton, u8),
+    {
         if key_focus && is_window_focused() {
-            return MakeKeyOutcome::SkippedAlreadyFocused;
+            return Ok(MakeKeyOutcome::SkippedAlreadyFocused);
         }
 
         let prev = self.last_click.lock().ok().and_then(|g| *g);
@@ -911,20 +938,22 @@ impl MakeKeyState {
             && prev_wid == window_id
         {
             while prev_at.elapsed() < cooldown {
+                poll_fence()?;
                 waited_cooldown = true;
                 if key_focus && is_window_focused() {
-                    return MakeKeyOutcome::SkippedAlreadyFocused;
+                    return Ok(MakeKeyOutcome::SkippedAlreadyFocused);
                 }
                 let rem = cooldown.saturating_sub(prev_at.elapsed());
                 thread::sleep(rem.min(MAKE_KEY_POLL_SLICE));
             }
         }
+        poll_fence()?;
 
         click_left_once(MouseButton::Left, 1);
         if let Ok(mut guard) = self.last_click.lock() {
             *guard = Some((window_id, Instant::now()));
         }
-        MakeKeyOutcome::Clicked { waited_cooldown, button: MouseButton::Left, click_count: 1 }
+        Ok(MakeKeyOutcome::Clicked { waited_cooldown, button: MouseButton::Left, click_count: 1 })
     }
 
     /// Perform live macOS `make_key` on `(pid, window_id)` using `AXActivationPoint` only (never a
@@ -956,13 +985,14 @@ impl MakeKeyState {
             return Ok(MakeKeyOutcome::SkippedNoActivationPoint);
         };
         let mut click_err = None;
-        let outcome = self.ensure_key_with(
+        let outcome = self.ensure_key_with_fence(
             window_id,
             key_focus,
             system_double_click_interval(),
             || already_primed && is_ax_window_focused(pid, window_id),
+            check_fence,
             |button, count| click_err = dispatch_left_click(activation_pt, button, count).err(),
-        );
+        )?;
         if let Some(err) = click_err {
             return Err(err);
         }
@@ -1010,20 +1040,44 @@ fn is_ax_window_focused(pid: u32, window_id: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{TargetPidLock, evict_pid_lock};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use super::{TargetPidLock, computah_lock_dir, evict_pid_lock};
 
     #[test]
-    fn target_pid_lock_reenters_on_same_thread_and_serializes_other_threads() {
+    fn target_pid_lock_reenters_on_same_thread_and_serializes_other_threads() -> Result<(), &'static str> {
         let test_pid = 0x7fff_fe99;
+        let lock_path = computah_lock_dir().join(format!("bg-pid-{test_pid}.lock"));
         let first = TargetPidLock::acquire(test_pid);
         assert!(first.is_ok());
         let second = TargetPidLock::acquire(test_pid);
         assert!(second.is_ok());
+
+        // Spawn a second thread: it must block until BOTH re-entrant guards drop on this thread.
+        let entered = Arc::new(AtomicBool::new(false));
+        let entered_clone = Arc::clone(&entered);
+        let worker = std::thread::spawn(move || {
+            if let Ok(guard) = TargetPidLock::acquire(test_pid) {
+                entered_clone.store(true, Ordering::Release);
+                drop(guard);
+            }
+        });
+        std::thread::sleep(Duration::from_millis(25));
+        assert!(!entered.load(Ordering::Acquire), "second thread must stay blocked while lock is held");
         drop(second);
+        std::thread::sleep(Duration::from_millis(15));
+        assert!(!entered.load(Ordering::Acquire), "second thread must stay blocked until outer re-entrant lock drops");
         drop(first);
+        worker.join().map_err(|_| "worker thread panicked")?;
+        assert!(entered.load(Ordering::Acquire));
+
         let third = TargetPidLock::acquire(test_pid);
         assert!(third.is_ok());
         drop(third);
         evict_pid_lock(test_pid);
+        drop(std::fs::remove_file(lock_path));
+        Ok(())
     }
 }

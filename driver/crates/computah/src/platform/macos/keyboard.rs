@@ -736,7 +736,9 @@ pub(super) fn post_unicode_text_acquired(
 
     // Tier 1: Direct atomic `AXSelectedText` insertion on verified non-secure text inputs.
     // Falls through cleanly to batched CGEvents if unsupported, unreadable, or provably a no-op.
+    let mut tried_ax_insert = false;
     if let Some(ax_el) = ax_target.filter(|_| !in_sheet) {
+        tried_ax_insert = true;
         match try_ax_selected_text_insert(
             ax_el,
             text,
@@ -750,6 +752,10 @@ pub(super) fn post_unicode_text_acquired(
             Ok(None) => {}
             Err(refusal) => return refusal,
         }
+    }
+
+    if tried_ax_insert && let Err(eff) = recheck_keyboard_recipient(pid, window_id, background, target_el) {
+        return eff;
     }
 
     let before_val = readback_before_snap.as_ref().map(|s| s.without_autocomplete.clone());
@@ -778,11 +784,17 @@ pub(super) fn post_unicode_text_acquired(
                     "frontmost application changed mid-typing; stopped to avoid typing into the wrong app",
                 ));
             }
+            if let Some(el) = target_el {
+                let _ = check_live_element(el.as_ptr(), mode)?;
+            }
         } else if let Some(el) = target_el {
             let _ = check_live_element(el.as_ptr(), mode)?;
         }
         Ok(())
     };
+    if tried_ax_insert && let Err(eff) = check_mid_stream(true, &mut chunks_since_check) {
+        return eff;
+    }
 
     for (seg_idx, seg) in segments.iter().enumerate() {
         let result: Result<(), ActionEffect> = match seg {
@@ -906,9 +918,9 @@ pub(super) fn post_unicode_text_acquired(
         let settle_deadline = Instant::now() + Duration::from_millis(250);
         let mut prev_sample: Option<String> = None;
         let mut stable_ticks = 0u8;
-        let expected_trimmed = text.trim_end_matches(['\r', '\n', '\t']);
-        let min_len = before_val.as_ref().map_or(0, String::len) + text.len();
-        let landed = |value: &str| value.len() >= min_len && value.contains(text);
+        let expected_trimmed = normalized.trim_end_matches(['\r', '\n', '\t']);
+        let min_len = before_val.as_ref().map_or(0, String::len) + normalized.len();
+        let landed = |value: &str| value.len() >= min_len && value.contains(normalized);
         let equiv =
             |value: &str| before_val.as_deref() != Some(value) && values_format_equivalent(expected_trimmed, value);
         let after_val = loop {
@@ -928,11 +940,11 @@ pub(super) fn post_unicode_text_acquired(
             Some(after) if before_val.as_ref() == Some(&after) && !navigated => {
                 ActionEffect::suspected_noop("AXValue did not change after typing")
             }
-            Some(after) if before_val.as_ref().map_or(after == text, |_| landed(&after)) || equiv(&after) => {
+            Some(after) if before_val.as_ref().map_or(after == normalized, |_| landed(&after)) || equiv(&after) => {
                 ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
                     element_id: summary.element_id,
                     observed_value: after,
-                    expected_value: Some(text.to_string()),
+                    expected_value: Some(normalized.to_string()),
                 })
             }
             Some(after) => ActionEffect::unverifiable(format!(
@@ -1131,20 +1143,81 @@ fn chord_unicode_unit(key: &str, flags: u64) -> Option<u16> {
     Some(ch as u16)
 }
 
-fn modifiers_to_cg_flags<S: AsRef<str>>(mods: &[S]) -> u64 {
+fn modifiers_to_cg_flags(mods: &[&str]) -> u64 {
     let mut flags = 0u64;
-    for m in mods {
-        match m.as_ref().to_ascii_lowercase().as_str() {
-            "shift" | "shift_l" | "shift_r" => flags |= K_CG_EVENT_FLAG_MASK_SHIFT,
-            "ctrl" | "control" | "control_l" | "control_r" => flags |= K_CG_EVENT_FLAG_MASK_CONTROL,
-            "alt" | "option" | "alt_l" | "alt_r" => flags |= K_CG_EVENT_FLAG_MASK_ALTERNATE,
-            "cmd" | "command" | "meta" | "super" | "super_l" | "super_r" => {
-                flags |= K_CG_EVENT_FLAG_MASK_COMMAND;
-            }
-            _ => {}
+    for &m in mods {
+        if m.eq_ignore_ascii_case("shift") || m.eq_ignore_ascii_case("shift_l") || m.eq_ignore_ascii_case("shift_r") {
+            flags |= K_CG_EVENT_FLAG_MASK_SHIFT;
+        } else if m.eq_ignore_ascii_case("ctrl")
+            || m.eq_ignore_ascii_case("control")
+            || m.eq_ignore_ascii_case("control_l")
+            || m.eq_ignore_ascii_case("control_r")
+        {
+            flags |= K_CG_EVENT_FLAG_MASK_CONTROL;
+        } else if m.eq_ignore_ascii_case("alt")
+            || m.eq_ignore_ascii_case("option")
+            || m.eq_ignore_ascii_case("alt_l")
+            || m.eq_ignore_ascii_case("alt_r")
+        {
+            flags |= K_CG_EVENT_FLAG_MASK_ALTERNATE;
+        } else if m.eq_ignore_ascii_case("cmd")
+            || m.eq_ignore_ascii_case("command")
+            || m.eq_ignore_ascii_case("meta")
+            || m.eq_ignore_ascii_case("super")
+            || m.eq_ignore_ascii_case("super_l")
+            || m.eq_ignore_ascii_case("super_r")
+        {
+            flags |= K_CG_EVENT_FLAG_MASK_COMMAND;
         }
     }
     flags
+}
+
+/// Canonical macOS virtual keycode table for special (non-ASCII-printable) keys, shared between
+/// chord posting (`macos_virtual_keycode`) and AX menu shortcut inspection (`ax_security`).
+const SPECIAL_VIRTUAL_KEYS: &[(u16, &str)] = &[
+    (36, "return"),
+    (48, "tab"),
+    (49, "space"),
+    (51, "backspace"),
+    (53, "escape"),
+    (96, "f5"),
+    (97, "f6"),
+    (98, "f7"),
+    (99, "f3"),
+    (100, "f8"),
+    (101, "f9"),
+    (103, "f11"),
+    (109, "f10"),
+    (111, "f12"),
+    (115, "home"),
+    (116, "pageup"),
+    (117, "forward_delete"),
+    (118, "f4"),
+    (119, "end"),
+    (120, "f2"),
+    (121, "pagedown"),
+    (122, "f1"),
+    (123, "left"),
+    (124, "right"),
+    (125, "down"),
+    (126, "up"),
+];
+
+/// Reverse lookup from a macOS virtual keycode to its canonical special/shortcut key name.
+#[must_use]
+pub(super) fn macos_virtual_keycode_name(vk: i64) -> Option<&'static str> {
+    let code = u16::try_from(vk).ok()?;
+    if let Some(&(_, name)) = SPECIAL_VIRTUAL_KEYS.iter().find(|&&(k, _)| k == code) {
+        return Some(name);
+    }
+    match code {
+        0x07 => Some("x"),
+        0x08 => Some("c"),
+        0x09 => Some("v"),
+        0x0C => Some("q"),
+        _ => None,
+    }
 }
 
 fn macos_virtual_keycode(key: &str) -> Option<u16> {
@@ -1154,36 +1227,8 @@ fn macos_virtual_keycode(key: &str) -> Option<u16> {
             return Some(vk);
         }
     }
-    let code = match key {
-        "return" => 36,
-        "tab" => 48,
-        "space" => 49,
-        "backspace" | "delete" => 51,
-        "escape" => 53,
-        "f5" => 96,
-        "f6" => 97,
-        "f7" => 98,
-        "f3" => 99,
-        "f8" => 100,
-        "f9" => 101,
-        "f11" => 103,
-        "f10" => 109,
-        "f12" => 111,
-        "home" => 115,
-        "pageup" => 116,
-        "forward_delete" => 117,
-        "f4" => 118,
-        "end" => 119,
-        "f2" => 120,
-        "pagedown" => 121,
-        "f1" => 122,
-        "left" => 123,
-        "right" => 124,
-        "down" => 125,
-        "up" => 126,
-        _ => return None,
-    };
-    Some(code)
+    let normalized = if key == "delete" { "backspace" } else { key };
+    SPECIAL_VIRTUAL_KEYS.iter().find(|&&(_, name)| name == normalized).map(|&(vk, _)| vk)
 }
 
 #[cfg(test)]

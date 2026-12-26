@@ -110,6 +110,8 @@ struct RetainedSnapshot {
     elements: HashMap<u32, ax::RetainedElement>,
 }
 
+const MAX_ELEMENT_ID_TABLES: usize = 32;
+
 /// Atomic per-PID cleanup and lifecycle state shared between `observe_tree`,
 /// `on_lease_started`, `on_lease_stopped`, and `on_app_unleased` so a late `observe` finishing
 /// after stop/revocation can never re-insert ID tables or leave Chromium AX attributes enabled.
@@ -203,6 +205,12 @@ impl PidCleanupState {
                 RefusalCode::LeaseRevoked,
                 format!("pid {} was unleased or revoked during observe; discarding ID table", key.0),
             ));
+        }
+        if !self.element_id_tables.contains_key(&key)
+            && self.element_id_tables.len() >= MAX_ELEMENT_ID_TABLES
+            && let Some(&evict_key) = self.element_id_tables.keys().next()
+        {
+            self.element_id_tables.remove(&evict_key);
         }
         self.element_id_tables.insert(key, table);
         Ok(())
@@ -345,7 +353,7 @@ impl MacOsDriver {
             entry.1 &= !win.on_screen;
         }
         let front = cf_helpers::frontmost_application_pid();
-        for pid in cf_helpers::workspace_pids(false).unwrap_or_default() {
+        for pid in cf_helpers::workspace_regular_pids().unwrap_or_default() {
             by_pid.entry(pid).or_insert((front == Some(pid), front != Some(pid)));
         }
         let title_by_pid = by_pid
@@ -631,6 +639,7 @@ impl SurfaceDriver for MacOsDriver {
                 if slot.retired.iter().any(|id| id == foreground_id) {
                     Err(guard)
                 } else {
+                    guard.activate_hid_delivery();
                     Ok(slot.active.replace((foreground_id.to_string(), guard)))
                 }
             }

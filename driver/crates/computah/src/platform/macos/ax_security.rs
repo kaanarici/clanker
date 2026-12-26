@@ -1014,39 +1014,7 @@ fn search_page(page: &CfRef, label: &str) -> Vec<CfRef> {
 }
 
 fn map_special_virtual_key(vk: i64) -> Option<&'static str> {
-    Some(match vk {
-        0x07 => "x",
-        0x08 => "c",
-        0x09 => "v",
-        0x0C => "q",
-        0x24 => "return",
-        0x30 => "tab",
-        0x31 => "space",
-        0x33 => "backspace",
-        0x35 => "escape",
-        0x73 => "home",
-        0x74 => "pageup",
-        0x75 => "forward_delete",
-        0x77 => "end",
-        0x79 => "pagedown",
-        0x7A => "f1",
-        0x78 => "f2",
-        0x63 => "f3",
-        0x76 => "f4",
-        0x60 => "f5",
-        0x61 => "f6",
-        0x62 => "f7",
-        0x64 => "f8",
-        0x65 => "f9",
-        0x6D => "f10",
-        0x67 => "f11",
-        0x6F => "f12",
-        0x7B => "left",
-        0x7C => "right",
-        0x7D => "down",
-        0x7E => "up",
-        _ => return None,
-    })
+    super::keyboard::macos_virtual_keycode_name(vk)
 }
 
 fn map_special_menu_glyph(glyph: i64) -> Option<&'static str> {

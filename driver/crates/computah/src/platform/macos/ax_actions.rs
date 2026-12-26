@@ -242,10 +242,10 @@ pub(super) fn act_on_element(
     let act = || -> Result<ActionEffect, ActionEffect> {
         check_fence()?;
         let (el, role) = resolve(ctx, item, summary)?;
+        check_element_not_occluded_by_modal(&el, summary.element_id, &role, ctx)?;
         if let ActionKind::Scroll { direction, amount, .. } = ctx.kind {
             return Ok(scroll_by_bar(&el, summary.element_id, *direction, *amount));
         }
-        check_element_not_occluded_by_modal(&el, summary.element_id, &role, ctx)?;
         let once = |el: &CfRef, role: &str| match ctx.kind {
             ActionKind::Click { button: MouseButton::Left, click_count: 1, held: None, .. } => {
                 click(ctx, el, role, summary, item.table_stamp.is_some())
@@ -278,6 +278,7 @@ pub(super) fn act_on_element(
             && item.table_stamp.is_none()
             && let Some((fresh, role)) = rebind(ctx, summary)?
         {
+            check_element_not_occluded_by_modal(&fresh, summary.element_id, &role, ctx)?;
             return Ok(once(&fresh, &role));
         }
         Ok(effect)
@@ -700,8 +701,10 @@ fn web_popup_host(el: AXUIElementRef, area: &CfRef) -> Result<CfRef, ActionEffec
 
 const WEB_SELECT_TYPEAHEAD_RESET: Duration = Duration::from_millis(1_050);
 
-fn last_web_select_times() -> &'static Mutex<HashMap<(u32, u32), Instant>> {
-    static TIMES: OnceLock<Mutex<HashMap<(u32, u32), Instant>>> = OnceLock::new();
+type WebSelectKey = (u32, u64, u32);
+
+fn last_web_select_times() -> &'static Mutex<HashMap<WebSelectKey, Instant>> {
+    static TIMES: OnceLock<Mutex<HashMap<WebSelectKey, Instant>>> = OnceLock::new();
     TIMES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -804,7 +807,7 @@ fn select_web_popup_background(
     }
     thread::sleep(Duration::from_millis(25));
 
-    let prev_at = last_web_select_times().lock().ok().and_then(|map| map.get(&(pid, element_id)).copied());
+    let prev_at = last_web_select_times().lock().ok().and_then(|map| map.get(&(pid, window_id, element_id)).copied());
     let mut last_observed: Option<String> = None;
 
     for attempt in 0..2 {
@@ -836,7 +839,7 @@ fn select_web_popup_background(
             if map.len() > 64 {
                 map.retain(|_, ts| ts.elapsed() < Duration::from_secs(10));
             }
-            map.insert((pid, element_id), Instant::now());
+            map.insert((pid, window_id, element_id), Instant::now());
         }
 
         let deadline = Instant::now() + Duration::from_millis(250);
@@ -1249,7 +1252,7 @@ pub(super) fn perform_select_option(
                         "Selection dispatched, but menu dismissal could not be verified.",
                     );
                 }
-                last_observed = read_value();
+                last_observed = read_value().or(Some(observed));
                 break;
             }
             last_observed = Some(observed);

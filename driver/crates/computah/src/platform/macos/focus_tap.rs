@@ -14,6 +14,8 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+#[cfg(any(test, feature = "test-hooks"))]
+use super::cf_helpers::process_serial_number;
 use super::cf_helpers::{monotonic_ms as monotonic_ms_u64, optional_spis};
 use super::fence::check_fence;
 use super::ffi::{
@@ -31,7 +33,7 @@ use super::ffi::{
     SUBTYPE_FOCUS_WINDOW_LOST, SUBTYPE_KEY_FOCUS_CLAIM, is_computah_hid_event_tag, kCFRunLoopDefaultMode,
 };
 #[cfg(any(test, feature = "test-hooks"))]
-use super::ffi::{CGEventCreate, CGEventSetIntegerValueField, CGEventSetType, GetProcessForPID};
+use super::ffi::{CGEventCreate, CGEventSetIntegerValueField, CGEventSetType};
 use crate::driver::RevocationFence;
 
 use super::tap_list::{
@@ -462,13 +464,14 @@ extern "C" fn target_pid_tap_cb(
         && matches!(event_type, K_CG_EVENT_LEFT_MOUSE_DOWN | K_CG_EVENT_RIGHT_MOUSE_DOWN | K_CG_EVENT_OTHER_MOUSE_DOWN)
     {
         // SAFETY: `event` is a live CGEventRef.
-        let (user_data, number) = unsafe {
+        let (source_pid, user_data, number) = unsafe {
             (
+                CGEventGetIntegerValueField(event, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID),
                 CGEventGetIntegerValueField(event, K_CG_EVENT_SOURCE_USER_DATA),
                 CGEventGetIntegerValueField(event, K_CG_MOUSE_EVENT_NUMBER),
             )
         };
-        if user_data == COMPUTAH_SYNTHETIC_EVENT_MAGIC
+        if is_own_synthetic_press(source_pid, ctx.self_pid, user_data)
             && let Ok(pid) = u32::try_from(ctx.target_pid)
         {
             note_press(pid, Some(number));
@@ -500,6 +503,11 @@ extern "C" fn target_pid_tap_cb(
     event
 }
 
+#[must_use]
+fn is_own_synthetic_press(source_pid: i64, self_pid: i64, user_data: i64) -> bool {
+    source_pid == self_pid && user_data == COMPUTAH_SYNTHETIC_EVENT_MAGIC
+}
+
 /// Live qualification hook: drive a real `0xf102` key-focus-claim `CGEvent` through the focus tap
 /// callback so it performs a genuine `CPSReleaseKeyFocus` for this process's own PSN (harmless:
 /// a CLI test process holds no key focus). `None` unless the PSN lookup really succeeded.
@@ -507,10 +515,8 @@ extern "C" fn target_pid_tap_cb(
 #[cfg(any(test, feature = "test-hooks"))]
 #[must_use]
 pub fn drive_key_focus_claim_for_test() -> Option<(bool, Option<i32>)> {
-    let mut own = ProcessSerialNumber::default();
-    // SAFETY: `own` is a writable stack PSN; looks up this process's own serial number.
-    let rc = unsafe { GetProcessForPID(i32::try_from(std::process::id()).ok()?, &raw mut own) };
-    if rc != 0 || own.high_long_of_psn != 0 || own.low_long_of_psn == 0 {
+    let own = process_serial_number(std::process::id())?;
+    if own.high_long_of_psn != 0 || own.low_long_of_psn == 0 {
         return None;
     }
     let claim = own.low_long_of_psn;
@@ -1141,5 +1147,12 @@ mod tests {
         super::wait_for_press_with_timeout(APP, 99, Duration::from_secs(2));
         assert!(started.elapsed() < Duration::from_millis(50), "revoked fence must abort wait_for_press promptly");
         super::note_press(APP, None);
+    }
+
+    #[test]
+    fn is_own_synthetic_press_rejects_foreign_pid_even_with_matching_magic() {
+        assert!(super::is_own_synthetic_press(42, 42, super::COMPUTAH_SYNTHETIC_EVENT_MAGIC));
+        assert!(!super::is_own_synthetic_press(99, 42, super::COMPUTAH_SYNTHETIC_EVENT_MAGIC));
+        assert!(!super::is_own_synthetic_press(42, 42, 0));
     }
 }

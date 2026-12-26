@@ -12,7 +12,7 @@ use crate::receipt::{ActionEffect, ReadbackEvidence, RefusalCode};
 
 use super::ax::{check_live_point_target, check_live_point_target_hit, copy_ax_string, read_element_bounds};
 use super::ax_filters::{ax_element_pid_checked, copy_ax_parent};
-use super::capture::query_above_window_records;
+use super::capture::{query_above_window_records, query_above_window_records_for_pid};
 use super::cf_helpers::{cf_string, optional_spis};
 use super::fence::check_fence;
 use super::ffi::{
@@ -151,7 +151,7 @@ fn enclosing_container_child_count(el: &CfRef) -> Option<(CfRef, isize)> {
 
 fn target_has_drag_image(target: &MouseTarget) -> bool {
     u32::try_from(target.window_id).ok().is_some_and(|wid| {
-        query_above_window_records(wid).iter().any(|w| w.owner_pid == target.pid && w.layer == DRAG_IMAGE_LAYER)
+        query_above_window_records_for_pid(wid, target.pid).iter().any(|w| w.layer == DRAG_IMAGE_LAYER)
     })
 }
 

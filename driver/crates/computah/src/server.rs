@@ -189,13 +189,10 @@ impl NdjsonServer {
             let _done = on_worker_exit;
             while let Ok(job) = data_rx.recv() {
                 if !worker_output.wait_for_data_slot(&job.in_flight.0.shutting_down) {
-                    if !worker_output.push_control(error_reply(
+                    worker_output.push_data(error_reply(
                         job.envelope.request_id,
                         DriverError::refused(RefusalCode::LeaseRevoked, "helper shutting down"),
-                    )) {
-                        job.in_flight.0.request_stop(StopReason::WriterFailed);
-                        break;
-                    }
+                    ));
                     continue;
                 }
                 let (encoded, poisoned) = worker_server.dispatch_guarded(job.envelope);
@@ -329,15 +326,16 @@ impl NdjsonServer {
             _ => {}
         }
         output.close();
-        let writer_result =
-            writer_done.join(writer_handle, server.writer_join_timeout, "writer").inspect_err(|_| {
-                output.broken.store(true, Ordering::Release);
-                output.close();
-            })?;
-        writer_result?;
+        let writer_result = writer_done.join(writer_handle, server.writer_join_timeout, "writer").inspect_err(|_| {
+            output.broken.store(true, Ordering::Release);
+            output.close();
+        });
+        // Always join the monitor thread before surfacing writer/input/cleanup errors so no thread leaks.
+        let monitor_result = monitor.and_then(|handle| monitor_done.join(handle, WORKER_JOIN_TIMEOUT, "monitor"));
+        writer_result??;
         input_result?;
         cleanup.map_err(|err| io::Error::other(err.message))?;
-        monitor.and_then(|handle| monitor_done.join(handle, WORKER_JOIN_TIMEOUT, "monitor"))?;
+        monitor_result?;
         worker_result?;
         if server.engine.is_poisoned() {
             return Err(io::Error::other("engine lease lock poisoned"));
@@ -560,6 +558,7 @@ impl Drop for NotifyOnDrop {
 #[derive(Default)]
 struct Frames {
     closed: bool,
+    critical_events: VecDeque<Vec<u8>>,
     control: VecDeque<Vec<u8>>,
     data: VecDeque<Vec<u8>>,
 }
@@ -577,28 +576,11 @@ impl WriterQueue {
     }
 
     fn push_control(&self, frame: Vec<u8>) -> bool {
-        self.push_control_inner(frame, false)
-    }
-
-    fn push_critical_event(&self, frame: Vec<u8>) {
-        let _ = self.push_control_inner(frame, true);
-    }
-
-    fn push_control_inner(&self, frame: Vec<u8>, critical: bool) -> bool {
         let mut frames = self.lock();
         if frames.closed || self.broken.load(Ordering::Acquire) {
             return false;
         }
-        let soft_cap = MAX_QUEUED_CONTROL_REPLIES.saturating_sub(RESERVED_CRITICAL_CONTROL_SLOTS);
-        if critical {
-            if frames.control.len() >= MAX_QUEUED_CONTROL_REPLIES {
-                // Evict oldest frame so critical stop/foreground-ended events never OOM or drop.
-                frames.control.pop_front();
-            }
-            frames.control.push_back(frame);
-            self.changed.notify_all();
-            true
-        } else if frames.control.len() < soft_cap {
+        if frames.control.len() < MAX_QUEUED_CONTROL_REPLIES {
             frames.control.push_back(frame);
             self.changed.notify_all();
             true
@@ -607,11 +589,25 @@ impl WriterQueue {
             // fail the stalled writer lane so the server tears down cleanly and the client sees EOF.
             self.broken.store(true, Ordering::Release);
             frames.closed = true;
+            frames.critical_events.clear();
             frames.control.clear();
             frames.data.clear();
             self.changed.notify_all();
             false
         }
+    }
+
+    fn push_critical_event(&self, frame: Vec<u8>) {
+        let mut frames = self.lock();
+        if frames.closed || self.broken.load(Ordering::Acquire) {
+            return;
+        }
+        if frames.critical_events.len() >= RESERVED_CRITICAL_CONTROL_SLOTS {
+            // Evict only the oldest async event — never an RPC reply in `frames.control`.
+            frames.critical_events.pop_front();
+        }
+        frames.critical_events.push_back(frame);
+        self.changed.notify_all();
     }
 
     // Only the data worker produces data replies. Once it sees a slot, no other producer can
@@ -643,6 +639,7 @@ impl WriterQueue {
         let mut frames = self.lock();
         frames.closed = true;
         if self.broken.load(Ordering::Acquire) {
+            frames.critical_events.clear();
             frames.control.clear();
             frames.data.clear();
         }
@@ -654,9 +651,15 @@ impl WriterQueue {
             let frame = {
                 let mut frames = self
                     .changed
-                    .wait_while(self.lock(), |q| !q.closed && q.control.is_empty() && q.data.is_empty())
+                    .wait_while(self.lock(), |q| {
+                        !q.closed && q.critical_events.is_empty() && q.control.is_empty() && q.data.is_empty()
+                    })
                     .unwrap_or_else(|err| err.into_inner());
-                let frame = frames.control.pop_front().or_else(|| frames.data.pop_front());
+                let frame = frames
+                    .critical_events
+                    .pop_front()
+                    .or_else(|| frames.control.pop_front())
+                    .or_else(|| frames.data.pop_front());
                 self.changed.notify_all();
                 frame
             };
@@ -1415,10 +1418,22 @@ mod tests {
     }
 
     #[test]
-    fn writer_queue_overflow_fails_closed_instead_of_silently_dropping_control_replies() {
+    fn writer_queue_overflow_fails_closed_and_critical_events_never_evict_rpc_replies() {
         let q = WriterQueue::default();
-        let soft_cap = MAX_QUEUED_CONTROL_REPLIES - RESERVED_CRITICAL_CONTROL_SLOTS;
-        for _ in 0..soft_cap {
+        // Burst more critical events than RESERVED_CRITICAL_CONTROL_SLOTS after queuing an RPC reply:
+        // only oldest critical events evict; the control RPC reply must remain intact.
+        assert!(q.push_control(b"{\"request_id\":\"rpc-1\"}\n".to_vec()));
+        for i in 0..(RESERVED_CRITICAL_CONTROL_SLOTS * 2) {
+            q.push_critical_event(format!("{{\"event\":{i}}}\n").into_bytes());
+        }
+        {
+            let frames = q.lock();
+            assert_eq!(frames.critical_events.len(), RESERVED_CRITICAL_CONTROL_SLOTS);
+            assert_eq!(frames.control.len(), 1);
+            assert_eq!(frames.control[0], b"{\"request_id\":\"rpc-1\"}\n");
+        }
+        // Filling the remaining control slots and pushing one more must fail closed.
+        for _ in 1..MAX_QUEUED_CONTROL_REPLIES {
             assert!(q.push_control(b"{\"ok\":true}\n".to_vec()));
         }
         assert!(!q.push_control(b"{\"ok\":true}\n".to_vec()), "overflow must fail closed, not silently drop");
