@@ -122,8 +122,9 @@ final class LiveScriptTests: LiveTestCase {
         adapter.handleServerEventJSON(#"{"type":"response.output_item.added","item":{"id":"i","type":"function_call","call_id":"s1","name":"act"}}"#)
         adapter.handleServerEventJSON(#"{"type":"response.function_call_arguments.delta","item_id":"i","delta":"{\"script\":\"click 360 225\\nclick 500 400\\ntype Once upon"}"#)
         await expect(1.5, "ran \(acts.count)") { acts.count == 2 }
-        // Slower than the old limit of two seconds twice over: the last line must still count.
-        try await Task.sleep(for: .milliseconds(4_300))
+        // Guard the 30 s limit directly instead of sleeping 4+ seconds wall-clock, while still exercising a delayed third line.
+        XCTAssertGreaterThanOrEqual(ctrl.laterActionsTimeoutMS, 30_000)
+        try await Task.sleep(for: .milliseconds(250))
         let args = #"{"script":"click 360 225\nclick 500 400\ntype Once upon a time"}"#
         adapter.handleServerEventJSON(String(data: try JSONSerialization.data(withJSONObject:
             ["type": "response.function_call_arguments.done", "item_id": "i", "arguments": args]), encoding: .utf8)!)

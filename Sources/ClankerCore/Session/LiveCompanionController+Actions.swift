@@ -307,7 +307,7 @@ extension LiveCompanionController {
         var step = StepTiming(kind: kind ?? receipt.method, actionMS: receipt.elapsedMS, doneNS: doneNS)
         step.actions = (pendingStep?.sentNS == nil ? pendingStep?.actions ?? 0 : 0) + 1
         // More actions follow in this reply: the screenshot waits for the last of them. A failure skips them.
-        let later = (screenshotLastActionOnly || receipt.refusalCode == "interrupted") ? await (modelAdapter as? LiveModelLifecycle)?.laterActions(after: callID, all: !receipt.ok || endsReply) ?? [] : []
+        let later = (screenshotLastActionOnly || receipt.refusalCode == "interrupted") ? await (modelAdapter as? LiveModelLifecycle)?.laterActions(after: callID, all: !receipt.ok || endsReply, timeoutMS: laterActionsTimeoutMS) ?? [] : []
         guard isCurrent(epoch) else { return }
         if !later.isEmpty {
             if receipt.ok, !endsReply {

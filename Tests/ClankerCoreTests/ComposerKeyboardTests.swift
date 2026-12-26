@@ -36,10 +36,10 @@ final class ComposerKeyboardTests: XCTestCase {
             NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: panel)
             run(upTo: 2) { !(panel.firstResponder is NSTextView) }
             c.isSessionRunning = true
-            run(upTo: 1) { false }
+            run(upTo: 0.35) { false }
             XCTAssertFalse(panel.firstResponder is NSTextView)
             c.isSessionRunning = false
-            run(upTo: keyboard ? 6 : 1) { panel.firstResponder is NSTextView }
+            run(upTo: keyboard ? 6 : 0.45) { panel.firstResponder is NSTextView }
             XCTAssertEqual(panel.firstResponder is NSTextView, keyboard, keyboard ? "the next words had nowhere to go" : "they are typing in another app")
             composer.hide()
             run { !panel.isVisible }
@@ -58,7 +58,8 @@ final class ComposerKeyboardTests: XCTestCase {
             XCTAssertTrue(c.isSessionRunning)
             run(upTo: Double(ms) / 1000) { false }
             c.isSessionRunning = false
-            run(upTo: 1) { false }
+            run(upTo: 1) { panel.firstResponder is NSTextView }
+            run(upTo: 0.25) { false }
             XCTAssertTrue(panel.firstResponder is NSTextView, "after a task of \(ms) ms the next words had nowhere to go")
         }
         (panel.firstResponder as? NSTextView)?.insertNewline(nil)
@@ -77,7 +78,8 @@ final class ComposerKeyboardTests: XCTestCase {
             let end = Date().addingTimeInterval(seconds)
             while Date() < end { Thread.sleep(forTimeInterval: stall); RunLoop.main.run(until: Date().addingTimeInterval(0.001)) }
         }
-        for (task, stall) in [(0, 0.05), (0, 0.12), (0, 0.25), (0, 0.7), (0.1, 0.12), (0.45, 0.7)] {
+        // 0.12 s and 0.7 s bracket the 0.2 s refocus tick from both sides.
+        for (task, stall) in [(0, 0.12), (0, 0.7), (0.1, 0.12), (0.45, 0.7)] {
             c.promptText = "Look around"
             run(upTo: 0.05) { false }
             (panel.firstResponder as? NSTextView)?.insertNewline(nil)

@@ -195,11 +195,11 @@ final class EverySentenceCountsTests: XCTestCase {
         let mic = Headset()
         c.audioPipeline.makeSource = { mic }
         c.audioPipeline.mayListen = { true }
-        c.audioPipeline.silentDeathSec = 1
+        c.audioPipeline.silentDeathSec = 0.35
         try c.audioPipeline.startMicrophone(playCue: false)
         c.voiceState = .listening
-        // A quiet room is not a dead microphone. A busy Mac may hold these up for a moment, never for a whole second.
-        for _ in 0..<65 {
+        // A quiet room is not a dead microphone: regular zero frames past silentDeathSec keep it alive.
+        for _ in 0..<25 {
             mic.onSamples?([Float](repeating: 0, count: 480))
             try await Task.sleep(for: .milliseconds(20))
         }

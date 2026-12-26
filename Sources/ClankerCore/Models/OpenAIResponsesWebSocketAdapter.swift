@@ -495,9 +495,12 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         !stoppedByUser && (activeResponseID != nil || awaitingResponse || !batches.isEmpty)
     }
 
+    /// Max wait for in-flight preloads to settle before sending a new turn (tests lower this).
+    public var preloadWaitTimeoutMS: Int = 1_500
+
     /// Waits until every preload sent has completed, so the next turn chains on it.
-    private func awaitPreloads(timeoutMS: Int = 1_500) async {
-        let deadline = LiveClock.monotonicNanoseconds() + UInt64(timeoutMS) * 1_000_000
+    private func awaitPreloads() async {
+        let deadline = LiveClock.monotonicNanoseconds() + UInt64(preloadWaitTimeoutMS) * 1_000_000
         while lock.withLock({ !pendingPreloads.isEmpty || !openPreloads.isEmpty }) {
             guard LiveClock.monotonicNanoseconds() < deadline else {
                 lock.withLock { pendingPreloads.removeAll(); openPreloads.removeAll(); preloadedFrameID = nil }

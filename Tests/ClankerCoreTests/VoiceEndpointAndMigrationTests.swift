@@ -203,17 +203,30 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
         for sentence in 0..<6 {
             let length = Int(sr * 1.6)
             var voice: [Float] = []
+            voice.reserveCapacity(length)
+            var gains = [Double](repeating: 0, count: 16)
+            let invSqrtK = (1...16).map { 1.0 / Double($0).squareRoot() }
             for i in 0..<length {
                 let t = Double(i) / sr
                 let f0 = (255 + 18 * sin(2 * .pi * 0.7 * t + Double(sentence))) * (1 + 0.01 * Double(rng.nextFloat()))
                 phase += 2 * .pi * f0 / sr
-                let syllable = Int(t * 4.2) % vowels.count
+                if i % 480 == 0 {
+                    let syllable = Int(t * 4.2) % vowels.count
+                    let formants = vowels[syllable]
+                    for k in 1...16 {
+                        let h = Double(k) * f0
+                        var g = 0.0
+                        for (c, w) in formants {
+                            let d = (h - c) / w
+                            g += 1.0 / (1.0 + d * d)
+                        }
+                        gains[k - 1] = g * invSqrtK[k - 1]
+                    }
+                }
                 let envelope = 0.55 + 0.45 * sin(2 * .pi * 4.2 * t)
                 var v = 0.0
                 for k in 1...16 {
-                    let h = Double(k) * f0
-                    let gain = vowels[syllable].reduce(0.0) { $0 + 1 / (1 + pow((h - $1.0) / $1.1, 2)) } / Double(k).squareRoot()
-                    v += gain * sin(Double(k) * phase)
+                    v += gains[k - 1] * sin(Double(k) * phase)
                 }
                 voice.append(Float(envelope * v))
             }

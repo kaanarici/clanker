@@ -62,8 +62,9 @@ final class ResilienceTests: XCTestCase {
         ctrl.fixtureDesktopContext = names.joined(separator: ", ")
         ctrl.displayForNewTask = { 1 }
         ctrl.displayScreenshotProvider = { _ in
-            let d = desktop.get()
-            return (try XCTUnwrap(d.image()), d.width, 540, .zero)
+            let width = desktop.get().width
+            let jpeg = desktop.mutate { $0.cachedJPEG() }
+            return (try XCTUnwrap(jpeg), width, 540, .zero)
         }
         ctrl.systemFocusedPID = { ResilienceDesktop.pid(desktop.get().front) }
         ctrl.frontAppPID = ctrl.systemFocusedPID!

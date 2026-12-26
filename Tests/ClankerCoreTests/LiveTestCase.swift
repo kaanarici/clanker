@@ -131,6 +131,7 @@ class LiveTestCase: XCTestCase {
         ws = MockLiveWebSocketTransport()
         adapter = OpenAIResponsesWebSocketAdapter(configuration: config, transport: ws)
         adapter.budget = budget
+        adapter.preloadWaitTimeoutMS = 50
         ctrl = LiveCompanionController(preferences: preferences, deltaIntervalMS: 0, modelAdapter: adapter, transcriber: OfflineStubTranscriber(),
                                        runtimeAPIKey: key, budget: budget)
         // Never the real mouse and keyboard: someone using this Mac must not change a result.
@@ -161,6 +162,7 @@ class LiveTestCase: XCTestCase {
         ctrl.countdownTickNS = 5_000_000
         ctrl.reconnectCountdownSeconds = 2
         ctrl.reconnectTimeoutMS = 300
+        ctrl.driverRestartDelayMS = 20
     }
 
     func start(_ task: String) async { await startTask(ctrl, task, on: ws) }
@@ -182,7 +184,6 @@ class LiveTestCase: XCTestCase {
         await expect(3, id, file: file, line: line) { box.get() != nil }
         // The next call is grounded on the screenshot this one sends back, so wait until it went out.
         _ = await waitUntil(3) { answered(ws, id) }
-        try? await Task.sleep(nanoseconds: 20_000_000)
         return try XCTUnwrap(box.get(), file: file, line: line)
     }
 

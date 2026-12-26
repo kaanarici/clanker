@@ -42,6 +42,23 @@ struct ResilienceDesktop {
          "selectable": true, "focused": sheet ? id == 2 : id == front]
     }
 
+    private static let font = CTFontCreateWithName("Helvetica" as CFString, 16, nil)
+    private struct ImageKey: Equatable {
+        let width: Int
+        let sheet: Bool
+        let selection: [Int: Int]
+        let fields: [[String]]
+    }
+    private var cachedImage: (key: ImageKey, data: Data)?
+
+    mutating func cachedJPEG() -> Data? {
+        let key = ImageKey(width: width, sheet: sheet, selection: selection, fields: fields)
+        if let cached = cachedImage, cached.key == key { return cached.data }
+        guard let data = image() else { return nil }
+        cachedImage = (key, data)
+        return data
+    }
+
     func image() -> Data? {
         guard let ctx = CGContext(data: nil, width: width, height: 540, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
@@ -52,7 +69,7 @@ struct ResilienceDesktop {
             ctx.fill(CGRect(x: x, y: y, width: box["width"]!, height: height))
             ctx.textPosition = CGPoint(x: x + 10, y: y + 10)
             let line = NSAttributedString(string: text, attributes: [
-                NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 16, nil)
+                NSAttributedString.Key(kCTFontAttributeName as String): Self.font
             ])
             CTLineDraw(CTLineCreateWithAttributedString(line), ctx)
         }

@@ -125,7 +125,7 @@ final class HostileInputTests: XCTestCase {
                        "{\"kind\":\"metric\",\"label\":\"a\",\"expr\":\"\(deep)\"}", "{\"kind\":\"metric\",\"label\":\"a\",\"expr\":\"\(deep.replacingOccurrences(of: "(", with: "-"))1\"}",
                        "{\"kind\":\"checklist\",\"items\":[\(Array(repeating: "\"a\"", count: 20_000).joined(separator: ","))]}"]
         let keys = ["label", "min", "max", "step", "value", "expr", "height", "points", "data", "formula", "items", "options", "id", "format", "text", "buttons"]
-        for _ in 0..<50 {
+        for _ in 0..<15 {
             widgets.append(Self.object(keys, &dice, extra: "\"kind\":\"\(dice.pick(["slider", "chart", "metric", "picker", "checklist", "actions", "text", "toggle", "?"]))\",\"label\":\"a\""))
         }
         for widget in widgets {

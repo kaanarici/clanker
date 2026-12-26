@@ -213,6 +213,8 @@ public final class LiveCompanionController: ObservableObject {
     public var countdownTickNS: UInt64 = 1_000_000_000
     public var maxReconnectAttempts = 4
     public var reconnectTimeoutMS = 5_000
+    public var driverRestartDelayMS = 500
+    public var laterActionsTimeoutMS = 30_000
 
     /// Replies slower than this, twice in a row, mean a slow connection.
     public var slowReplyMS: Double = 4_000
