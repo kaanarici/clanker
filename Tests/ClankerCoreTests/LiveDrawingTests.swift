@@ -296,4 +296,54 @@ final class LiveDrawingTests: LiveTestCase {
         XCTAssertEqual(shown.strokes.map(\.id), ["named-a"])
         XCTAssertEqual(shown.labels.map(\.visibleText), ["Here"])
     }
+
+    /// Fill and style mean something on every shape: a pill colour or a dash on a line.
+    func testFillAndStyleReachEveryShape() {
+        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: MockLiveWebSocketTransport())
+        let updates = TestBox<[CommandUpdate]>([])
+        adapter.setUpdateHandler { u in updates.mutate { $0.append(u) } }
+        adapter.playReply("r", [("i1", "ink", ["strokes": [
+            ["shape": "rect", "points": [[0.1, 0.1], [0.2, 0.2]], "style": "dashed", "fill": "#000000"],
+            ["shape": "label", "points": [[0.3, 0.3]], "text": "Hi", "style": "dark", "fill": "#000000"],
+        ]])])
+        let strokes = updates.get().filter { $0.commandID.hasPrefix("i1/") }
+        XCTAssertEqual(strokes.count, 2)
+        XCTAssertEqual(strokes[0].payload.inkStyle?.dash, .dashed)
+        XCTAssertEqual(strokes[0].payload.fillHex, "#000000")
+        XCTAssertEqual(strokes[1].payload.labelStyle, .dark)
+        XCTAssertEqual(strokes[1].payload.fillHex, "#000000", "a label's fill is its pill colour")
+        let schema = "\(TerraToolCatalog.toolSchemas.first { ($0["name"] as? String) == "ink" } ?? [:])"
+        for property in ["color", "fill", "opacity", "width", "style", "size", "font", "weight", "radius"] {
+            XCTAssertTrue(schema.contains("\"\(property)\""), property)
+        }
+    }
+
+    func testEditingALabelInPlaceRecordsWhatChangedForTheAnimation() {
+        let engine = OverlayStageEngine()
+        engine.upsertLabel(id: "l1", anchorCG: CGPoint(x: 100, y: 100), text: "Hello", nowSec: 1)
+        var label = engine.tick(nowSec: 1).labels.first { $0.id == "l1" }
+        XCTAssertEqual(label?.style, .light)
+        XCTAssertNil(label?.restyledAtSec, "a new label has no previous look")
+
+        engine.upsertLabel(id: "l1", anchorCG: CGPoint(x: 100, y: 100), text: "Hello", colorHex: "#FF3B30", fontSize: 40,
+                           style: .dark, moveTo: CGPoint(x: 300, y: 200), nowSec: 2)
+        label = engine.tick(nowSec: 2).labels.first { $0.id == "l1" }
+        XCTAssertEqual(engine.tick(nowSec: 2).labels.filter { $0.id == "l1" }.count, 1, "the same label, not a second one")
+        XCTAssertEqual(label?.colorHex, "#FF3B30")
+        XCTAssertEqual(label?.fontSize, 40)
+        XCTAssertEqual(label?.style, .dark)
+        XCTAssertEqual(label?.anchorCG, CGPoint(x: 300, y: 200))
+        XCTAssertEqual(label?.restyledAtSec, 2)
+        XCTAssertEqual(label?.previousLook?.fontSize, 15)
+        XCTAssertNil(label?.previousLook?.colorHex, "the old text colour was automatic")
+        XCTAssertEqual(label?.previousLook?.anchorCG, CGPoint(x: 100, y: 100))
+
+        // New text eases in too, from the look before it; style stays when not given.
+        engine.upsertLabel(id: "l1", anchorCG: CGPoint(x: 100, y: 100), text: "Hello 1", colorHex: "#FF3B30", fontSize: 40, nowSec: 3)
+        label = engine.tick(nowSec: 3).labels.first { $0.id == "l1" }
+        XCTAssertEqual(label?.fullText, "Hello 1")
+        XCTAssertEqual(label?.restyledAtSec, 3)
+        XCTAssertEqual(label?.previousLook?.text, "Hello")
+        XCTAssertEqual(label?.style, .dark, "style stays when not given")
+    }
 }

@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import XCTest
 @testable import ClankerCore
 
@@ -469,6 +470,72 @@ final class LiveKeyboardTests: LiveTestCase {
             XCTAssertTrue(r.partialDelivery)
             XCTAssertEqual(r.typedTextCommitted, "world")
             XCTAssertEqual(acts.map(\.action), ["click", "type_text", "press_key"], "must never replay click/type in foreground after covered_target")
+        }
+    }
+
+    // MARK: - Overlay Key Policy & Keyboard Layout
+
+    func testTheWholeRunIsCheckedBeforeAnyOverlayDelivery() async {
+        let observation = LiveCompanionController().publishFreshFixtureObservation()
+        var delivered: [String] = []
+        let recorder: (ValidatedActionProposal, UInt32) -> ComputahActionReceipt = { action, _ in
+            delivered.append(action.payload.hotkeyChord ?? "")
+            return ComputahActionReceipt(ok: true, commandID: action.commandID, toolCallID: action.toolCallID,
+                                         method: "hotkey", elapsedMS: 0)
+        }
+        func deliver(_ run: String) async -> ComputahActionReceipt {
+            let action = ValidatedActionProposal(commandID: "overlay", toolCallID: "keys", kind: .hotkey,
+                sourceObservation: observation,
+                payload: CommandPayload(hotkeyChord: run), targetPointCG: nil, approvedByReview: nil)
+            return await SystemOverlayKeyboard.deliver(proposal: action, expectedPID: 41,
+                                                       startNS: LiveClock.monotonicNanoseconds(), focusedPIDProvider: { 41 },
+                                                       deliverOverride: recorder)
+        }
+        for run in ["cmd+tab", "ctrl+cmd+Q", "shift+command+q", "alt+shift+cmd+q",
+                    "command+option+esc", "cmd+space", "control+opt+delete", "ctrl+alt+forwarddelete",
+                    "cmd+shift+backspace", "shift+cmd+forwarddelete", "meta+opt+delete",
+                    "down,option+shift+command+delete,return"] {
+            let result = await deliver(run)
+            XCTAssertEqual(result.refusalCode, "blocked_key_chord", run)
+        }
+        let invalid = await deliver("down,invalidkey")
+        XCTAssertEqual(invalid.refusalCode, "invalid_action")
+        let allowed = await deliver("cmd+a,backspace,down,return")
+        XCTAssertTrue(allowed.ok)
+        XCTAssertEqual(delivered, ["cmd+a,backspace,down,return"])
+    }
+
+    func testReviewCannotOverrideTheOverlayBlockList() async throws {
+        let controller = LiveCompanionController()
+        let observation = controller.publishFreshFixtureObservation()
+        let session = controller.coordinator
+        let outcome = session.ingest(CommandUpdate(sequenceID: 1, commandID: "force-quit",
+            op: .ready, kind: .hotkey, sourceFrameID: observation.frameID,
+            payload: CommandPayload(hotkeyChord: "cmd+opt+esc")), liveObservation: observation)
+        guard case .reviewRequired = outcome else { return XCTFail("Expected a review before delivery") }
+        let reviewed = try session.resolvePendingReview(decision: .approved).get()
+        let result = await SystemOverlayKeyboard.deliver(proposal: reviewed, expectedPID: 41,
+            startNS: LiveClock.monotonicNanoseconds(), focusedPIDProvider: { 41 },
+            deliverOverride: { action, _ in
+                XCTFail("A blocked shortcut reached the overlay")
+                return ComputahActionReceipt(ok: true, commandID: action.commandID, toolCallID: action.toolCallID,
+                                             method: "hotkey", elapsedMS: 0)
+            })
+        XCTAssertEqual(result.refusalCode, "blocked_key_chord")
+    }
+
+    private func keyboardLayout(_ id: String) throws -> KeyboardLayout {
+        let match = [kTISPropertyInputSourceID as String: "com.apple.keylayout.\(id)"] as CFDictionary
+        let found = TISCreateInputSourceList(match, true)?.takeRetainedValue() as? [TISInputSource] ?? []
+        return try XCTUnwrap(KeyboardLayout(XCTUnwrap(found.first, "\(id) comes with macOS")), id)
+    }
+
+    /// The same shortcut is a different key on different keyboards. The numbers are positions, named by what a US keyboard has there.
+    func testAShortcutPressesTheKeyThatTypesItsLetter() throws {
+        for (id, letter, position) in [("US", "a", kVK_ANSI_A), ("US", ",", kVK_ANSI_Comma), ("French", "a", kVK_ANSI_Q), ("French", "q", kVK_ANSI_A),
+                                       ("French", "z", kVK_ANSI_W), ("French", "w", kVK_ANSI_Z), ("German", "z", kVK_ANSI_Y),
+                                       ("Dvorak", "c", kVK_ANSI_I), ("DVORAK-QWERTYCMD", "c", kVK_ANSI_C), ("Russian", "c", kVK_ANSI_C)] {
+            XCTAssertEqual(try keyboardLayout(id).keyCode(typing: letter).map(Int.init), position, "\(letter) on \(id)")
         }
     }
 }

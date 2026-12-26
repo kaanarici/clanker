@@ -48,10 +48,10 @@ class LiveTestCase: XCTestCase {
 
     // MARK: - The desk
 
-    nonisolated static func rect(_ r: CGRect) -> [String: Any] { ["x": r.minX, "y": r.minY, "width": r.width, "height": r.height] }
+    nonisolated static func rect(_ r: CGRect) -> [String: Any] { FakeComputahRPC.rect(r) }
 
     nonisolated static func display(_ id: Int, _ r: CGRect, main: Bool = false) -> [String: Any] {
-        ["display_id": id, "bounds": rect(r), "visible_bounds": rect(r), "scale": 2.0, "is_main": main]
+        FakeComputahRPC.display(id, r, main: main)
     }
 
     nonisolated static func element(_ id: Int, _ role: String, _ label: String, _ r: CGRect, verbs: [String] = ["click"], flags: [String] = []) -> [String: Any] {
@@ -69,33 +69,28 @@ class LiveTestCase: XCTestCase {
         let actCount = TestBox(0), observeCount = TestBox(0), shot = FrameChangeDetector.makeSyntheticJPEG()
         nonisolated(unsafe) let elements = elements
         return MockComputahNDJSONTransport { req in
-            let reqID = (req["request_id"] as? String) ?? "req"
             let params = (req["params"] as? [String: Any]) ?? [:]
-            func ok(_ result: Any) -> [[String: Any]] { [["type": "result", "request_id": reqID, "ok": true, "result": result]] }
-            func app(_ pid: Int) -> [String: Any] { ["app_id": "app.\(pid)", "name": "App\(pid)", "pid": pid, "active": true, "hidden": false] }
             let wid = (params["window_id"] as? NSNumber)?.intValue ?? 0
             let leaseID = (params["lease_id"] as? String) ?? "lease-\(wid)"
             switch (req["method"] as? String) ?? "" {
             case "health":
-                return ok(["ok": true, "protocol_version": 1, "pid": 1, "uptime_ms": 1, "active_leases": 0, "idle": true,
-                           "permissions": ["accessibility_trusted": true, "screen_recording_trusted": true, "input_monitoring_trusted": true,
-                                           "screen_locked": false, "secure_input_active": false, "responsible_self": false]])
+                return FakeComputahRPC.ok(req, FakeComputahRPC.health())
             case "displays":
-                return ok(displays.get())
+                return FakeComputahRPC.ok(req, displays.get())
             case "apps":
-                return ok(Set(windows.map(\.pid)).map(app))
+                return FakeComputahRPC.ok(req, Set(windows.map(\.pid)).map { FakeComputahRPC.app($0) })
             case "windows":
                 let away = offSpace.get(), gone = closed.get()
-                return ok(windows.filter { !gone.contains($0.id) }.map {
-                    ["window_id": $0.id, "pid": $0.pid, "title": $0.title, "bounds": Self.rect($0.rect), "focused": false, "selectable": true,
-                     "minimized": false, "on_screen": !away.contains($0.id), "off_space": away.contains($0.id), "layer": 0] as [String: Any]
+                return FakeComputahRPC.ok(req, windows.filter { !gone.contains($0.id) }.map {
+                    FakeComputahRPC.window(id: $0.id, pid: $0.pid, title: $0.title, bounds: $0.rect,
+                                           onScreen: !away.contains($0.id), offSpace: away.contains($0.id))
                 })
             case "start":
-                return ok(["lease_id": "lease-\(wid)", "generation": 1, "window_id": wid, "delivery_mode": "background",
-                           "app": app((params["pid"] as? NSNumber)?.intValue ?? 0)])
+                return FakeComputahRPC.ok(req, ["lease_id": "lease-\(wid)", "generation": 1, "window_id": wid, "delivery_mode": "background",
+                                                "app": FakeComputahRPC.app((params["pid"] as? NSNumber)?.intValue ?? 0)])
             case "observe":
                 let n = observeCount.mutate { n -> Int in n += 1; return n }
-                let window = windows.first { $0.id == wid }, bounds = Self.rect(window?.rect ?? CGRect(x: 0, y: 0, width: 10, height: 10))
+                let window = windows.first { $0.id == wid }, bounds = FakeComputahRPC.rect(window?.rect ?? CGRect(x: 0, y: 0, width: 10, height: 10))
                 var result: [String: Any] = [
                     "snapshot_id": "snap-\(wid)-\(n)", "lease_id": leaseID, "generation": 1, "window_id": wid, "title": window?.title ?? "", "bounds": bounds,
                     "scale_x": 1.0, "scale_y": 1.0, "root_kind": "window", "elements": fields?.get() ?? elements[wid] ?? [], "elapsed_ms": 1]
@@ -103,19 +98,18 @@ class LiveTestCase: XCTestCase {
                     result["screenshot"] = ["data_url": "data:image/jpeg;base64,\(shot.base64EncodedString())", "width": 600, "height": 500,
                                             "scale_x": 1.0, "scale_y": 1.0, "window_id": wid, "captured_bounds": bounds]
                 }
-                return ok(result)
+                return FakeComputahRPC.ok(req, result)
             case "act":
                 let n = actCount.mutate { n -> Int in n += 1; return n }
                 let result: [String: Any] = ["snapshot_id": params["snapshot_id"] ?? "", "lease_id": leaseID, "generation": 1,
                                              "delivery_mode": params["delivery_mode"] ?? "background", "effect": "confirmed", "evidence": [], "elapsed_ms": 1]
-                return ok(result.merging(effect?(leaseID, n) ?? [:]) { $1 })
+                return FakeComputahRPC.ok(req, result.merging(effect?(leaseID, n) ?? [:]) { $1 })
             case "foreground" where typing.mutate({ n -> Int in n -= 1; return n }) >= 0:
-                return [["type": "result", "request_id": reqID, "ok": false,
-                         "error": ["code": "driver_error", "refusal": "user_active", "message": "wait for typing to stop"]]]
-            case "foreground": return ok(["foreground_id": "fg-\(leaseID)", "lease_id": leaseID, "active": true])
-            case "end_foreground": return ok(["ended": true, "lease_id": leaseID])
-            case "stop": return ok(["stopped": true, "lease_id": leaseID, "stop_generation": 2])
-            default: return ok(["ok": true, "shutdown": true])
+                return FakeComputahRPC.err(req, code: "driver_error", refusal: "user_active", message: "wait for typing to stop")
+            case "foreground": return FakeComputahRPC.ok(req, ["foreground_id": "fg-\(leaseID)", "lease_id": leaseID, "active": true])
+            case "end_foreground": return FakeComputahRPC.ok(req, ["ended": true, "lease_id": leaseID])
+            case "stop": return FakeComputahRPC.ok(req, ["stopped": true, "lease_id": leaseID, "stop_generation": 2])
+            default: return FakeComputahRPC.ok(req, ["ok": true, "shutdown": true])
             }
         }
     }

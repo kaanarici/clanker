@@ -33,6 +33,53 @@ private extension NSLock {
     }
 }
 
+// MARK: - Shared Fake Driver JSON-RPC Payloads
+
+enum FakeComputahRPC {
+    static func ok(_ req: [String: Any], _ result: Any) -> [[String: Any]] {
+        [["type": "result", "request_id": (req["request_id"] as? String) ?? "req", "ok": true, "result": result]]
+    }
+
+    static func err(_ req: [String: Any], code: String, refusal: String? = nil, message: String) -> [[String: Any]] {
+        var error: [String: Any] = ["code": code, "message": message]
+        if let refusal { error["refusal"] = refusal }
+        return [["type": "result", "request_id": (req["request_id"] as? String) ?? "req", "ok": false, "error": error]]
+    }
+
+    static func rect(_ r: CGRect) -> [String: Any] {
+        ["x": r.minX, "y": r.minY, "width": r.width, "height": r.height]
+    }
+
+    static func health(locked: Bool = false, secure: Bool = false) -> [String: Any] {
+        [
+            "ok": true, "protocol_version": 1, "pid": 1, "uptime_ms": 1, "active_leases": 0, "idle": true,
+            "permissions": [
+                "accessibility_trusted": true, "screen_recording_trusted": true, "input_monitoring_trusted": true,
+                "screen_locked": locked, "secure_input_active": secure, "responsible_self": false
+            ]
+        ]
+    }
+
+    static func display(_ id: Int, _ r: CGRect, main: Bool = false, scale: Double = 2.0) -> [String: Any] {
+        ["display_id": id, "bounds": rect(r), "scale": scale, "is_main": main]
+    }
+
+    static func app(_ pid: Int, name: String? = nil, appID: String? = nil) -> [String: Any] {
+        ["app_id": appID ?? "app.\(pid)", "name": name ?? "App\(pid)", "pid": pid, "active": true, "hidden": false]
+    }
+
+    static func window(
+        id: Int, pid: Int, title: String, bounds: CGRect,
+        focused: Bool = false, onScreen: Bool = true, offSpace: Bool = false, layer: Int = 0
+    ) -> [String: Any] {
+        [
+            "window_id": id, "pid": pid, "title": title, "bounds": rect(bounds),
+            "focused": focused, "selectable": true, "minimized": false,
+            "on_screen": onScreen, "off_space": offSpace, "layer": layer
+        ]
+    }
+}
+
 // MARK: - Deterministic In-Memory NDJSON Transport
 
 final class MockComputahNDJSONTransport: ComputahNDJSONTransport, @unchecked Sendable {

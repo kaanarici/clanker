@@ -55,8 +55,7 @@ final class NavigationTests: XCTestCase {
     }
 
     private func displayDict(_ id: Int, _ r: CGRect, main: Bool = false) -> [String: Any] {
-        let rect: [String: Any] = ["x": r.minX, "y": r.minY, "width": r.width, "height": r.height]
-        return ["display_id": id, "bounds": rect, "visible_bounds": rect, "scale": 2.0, "is_main": main]
+        FakeComputahRPC.display(id, r, main: main)
     }
 
     private func makeDriver(
@@ -66,61 +65,46 @@ final class NavigationTests: XCTestCase {
     ) -> MockComputahNDJSONTransport {
         let observeCount = TestBox(0)
         return MockComputahNDJSONTransport { req in
-            let reqID = (req["request_id"] as? String) ?? "req"
             let params = (req["params"] as? [String: Any]) ?? [:]
-            func ok(_ result: Any) -> [[String: Any]] {
-                [["type": "result", "request_id": reqID, "ok": true, "result": result]]
-            }
-            func err(_ code: String, _ refusal: String, _ message: String) -> [[String: Any]] {
-                [["type": "result", "request_id": reqID, "ok": false,
-                  "error": ["code": code, "refusal": refusal, "message": message]]]
-            }
             let wins = windowsProvider()
             let wid = (params["window_id"] as? NSNumber)?.uint64Value ?? 0
             let window = wins.first { UInt64($0.id) == wid }
             let leaseID = (params["lease_id"] as? String) ?? "lease-\(wid)"
             switch (req["method"] as? String) ?? "" {
             case "health":
-                return ok([
-                    "ok": true, "protocol_version": 1, "pid": 1, "uptime_ms": 1, "active_leases": 0, "idle": true,
-                    "permissions": [
-                        "accessibility_trusted": true, "screen_recording_trusted": true, "input_monitoring_trusted": true,
-                        "screen_locked": false, "secure_input_active": false, "responsible_self": false
-                    ]
-                ])
+                return FakeComputahRPC.ok(req, FakeComputahRPC.health())
             case "displays":
-                return ok(displays)
+                return FakeComputahRPC.ok(req, displays)
             case "apps":
-                let pids = Set(wins.map(\.pid))
-                return ok(pids.map { ["app_id": "app.\($0)", "name": "App\($0)", "pid": $0, "active": true, "hidden": false] })
+                return FakeComputahRPC.ok(req, Set(wins.map(\.pid)).map { FakeComputahRPC.app($0) })
             case "windows":
-                return ok(wins.map(\.dict))
+                return FakeComputahRPC.ok(req, wins.map(\.dict))
             case "start":
-                let pid = (params["pid"] as? NSNumber)?.uint32Value ?? 0
-                return ok([
+                let pid = (params["pid"] as? NSNumber)?.intValue ?? 0
+                return FakeComputahRPC.ok(req, [
                     "lease_id": "lease-\(wid)", "generation": 1, "window_id": wid, "delivery_mode": "background",
-                    "app": ["app_id": "app.\(pid)", "name": "App\(pid)", "pid": pid, "active": true, "hidden": false]
+                    "app": FakeComputahRPC.app(pid)
                 ])
             case "observe":
                 let n = observeCount.mutate { v -> Int in v += 1; return v }
                 let r = window?.rect ?? CGRect(x: 0, y: 0, width: 100, height: 100)
-                return ok([
+                return FakeComputahRPC.ok(req, [
                     "snapshot_id": "snap-\(wid)-\(n)", "lease_id": leaseID, "generation": 1, "window_id": wid,
-                    "title": window?.title ?? "", "bounds": ["x": r.minX, "y": r.minY, "width": r.width, "height": r.height],
+                    "title": window?.title ?? "", "bounds": FakeComputahRPC.rect(r),
                     "scale_x": 1.0, "scale_y": 1.0, "root_kind": "window",
                     "elements": [], "elapsed_ms": 1
                 ])
             case "foreground":
                 if let failure = foregroundError?(wid) {
-                    return err(failure.code, failure.refusal, failure.message)
+                    return FakeComputahRPC.err(req, code: failure.code, refusal: failure.refusal, message: failure.message)
                 }
-                return ok(["foreground_id": "fg-\(leaseID)", "lease_id": leaseID, "active": true])
+                return FakeComputahRPC.ok(req, ["foreground_id": "fg-\(leaseID)", "lease_id": leaseID, "active": true])
             case "end_foreground":
-                return ok(["ended": true, "lease_id": leaseID])
+                return FakeComputahRPC.ok(req, ["ended": true, "lease_id": leaseID])
             case "stop":
-                return ok(["stopped": true, "lease_id": leaseID, "stop_generation": 2])
+                return FakeComputahRPC.ok(req, ["stopped": true, "lease_id": leaseID, "stop_generation": 2])
             default:
-                return ok(["ok": true, "shutdown": true])
+                return FakeComputahRPC.ok(req, ["ok": true, "shutdown": true])
             }
         }
     }
@@ -586,5 +570,32 @@ final class NavigationTests: XCTestCase {
             AppLaunch.pickWindowMenuItemIndex(titles: items, preferredTitles: [], enabledFlags: enabled),
             5
         )
+    }
+
+    func testAnAppWithoutAProcessNumberIsFoundByItsFile() throws {
+        // The suites run side by side, so there may be several of these, all as good.
+        let file = try XCTUnwrap(NSRunningApplication.current.executableURL ?? Bundle.main.executableURL).path
+        let found = try XCTUnwrap(NSRunningApplication.process(running: file))
+        var name = [CChar](repeating: 0, count: 4096)
+        XCTAssertGreaterThan(proc_pidpath(pid_t(found), &name, 4096), 0)
+        XCTAssertEqual(URL(fileURLWithPath: String(cString: name)).resolvingSymlinksInPath(), URL(fileURLWithPath: file).resolvingSymlinksInPath())
+        XCTAssertNil(NSRunningApplication.process(running: "/Applications/Not There.app/Contents/MacOS/Not There"))
+        XCTAssertEqual(NSRunningApplication.process(numbered: 42) { 7 }, 42)
+        XCTAssertEqual(NSRunningApplication.process(numbered: -1) { 7 }, 7)
+        XCTAssertNil(NSRunningApplication.process(numbered: -1) { nil }, "listed, but nothing runs")
+        XCTAssertNil(NSRunningApplication.process(numbered: 0) { nil })
+    }
+
+    func testShortcutsThatBringUpAPanelInAnySpelling() {
+        for keys in ["cmd+s", "shift+cmd+g", "⌘+⇧+G", "cmd+s,cmd+shift+g", "command+o"] { XCTAssertTrue(LiveSessionCoordinator.opensPanel(keys), keys) }
+        for keys in ["s", "cmd+shift+o", "cmd+s,escape", "cmd+a", ""] { XCTAssertFalse(LiveSessionCoordinator.opensPanel(keys), keys) }
+    }
+
+    /// Whatever state this Mac is in, asking about every app it lists must not end in a crash.
+    @MainActor
+    func testEveryAppThisMacListsCanBeAskedAbout() {
+        for app in NSWorkspace.shared.runningApplications { XCTAssertNotEqual(app.pid, 0, app.localizedName ?? "") }
+        let front = LiveCompanionController().frontAppPID()
+        XCTAssertNotEqual(front, 0)
     }
 }

@@ -1043,4 +1043,60 @@ final class DesignTests: XCTestCase {
     func testKeyIsMaskedToItsLastFourCharacters() {
         XCTAssertEqual(APIKeyValidator.masked(fakeKey), "sk-…wxyz")
     }
+
+    // MARK: Glyph Geometry & Line Metrics
+
+    @MainActor func testGlyphStaysSquareAndCenteredThroughFractionalMotion() throws {
+        _ = NSApplication.shared
+        for diameter: CGFloat in [20, 32] {
+            for scale: CGFloat in [1, 2] {
+                for scheme in [ColorScheme.light, .dark] {
+                    var widths = [CGFloat]()
+                    for step in 0...16 {
+                        let button = LiveStopButton(diameter: diameter) {}
+                            .padding([.leading, .top], 8 + CGFloat(step) / 16)
+                            .frame(width: diameter + 18, height: diameter + 18, alignment: .topLeading)
+                            .environment(\.displayScale, scale).environment(\.colorScheme, scheme)
+                        let renderer = ImageRenderer(content: button)
+                        renderer.scale = scale
+                        let image = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+                        let mid = image.pixelsWide / 2
+                        for vertical in [false, true] {
+                            var face = [CGFloat](), ink = [CGFloat]()
+                            for i in 0..<image.pixelsWide {
+                                let sample = image.colorAt(x: vertical ? mid : i, y: vertical ? i : mid)
+                                let color = try XCTUnwrap(sample?.usingColorSpace(.sRGB))
+                                guard color.alphaComponent > 0.6 else { continue }
+                                face.append(CGFloat(i))
+                                let weight = scheme == .dark ? (1 - color.redComponent) / 0.91 : color.redComponent
+                                ink.append(weight > 0.25 ? weight : 0)
+                            }
+                            let width = ink.reduce(0, +)
+                            let center = zip(face, ink).map(*).reduce(0, +) / width
+                            let target = try (XCTUnwrap(face.first) + XCTUnwrap(face.last)) / 2
+                            XCTAssertEqual(width, diameter * scale * 0.36, accuracy: 1)
+                            XCTAssertEqual(center, target, accuracy: 0.1)
+                            widths.append(width)
+                        }
+                    }
+                    let spread = try XCTUnwrap(widths.max()) - XCTUnwrap(widths.min())
+                    XCTAssertLessThan(spread, 0.1, "\(diameter)pt, \(scale)×, \(scheme)")
+                }
+            }
+        }
+    }
+
+    /// An app's icon in the spoken line never changes the line's height, so words never hop when it appears.
+    @MainActor func testAppIconKeepsTheLineHeight() {
+        let size: CGFloat = 13.5
+        let icon = NSImage(size: NSSize(width: SpeechLine.iconSide(size), height: SpeechLine.iconSide(size)), flipped: false) { r in
+            NSColor.systemBlue.setFill(); r.fill(); return true
+        }
+        func height(_ t: Text) -> Int {
+            ImageRenderer(content: t.font(.system(size: size, weight: .medium)).fixedSize()).cgImage?.height ?? -1
+        }
+        let plain = height(Text(verbatim: "open Safari"))
+        let withIcon = height(Text("open \(SpeechLine.appIcon(icon, fontSize: size))\u{2009}Safari"))
+        XCTAssertEqual(withIcon, plain)
+    }
 }

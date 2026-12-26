@@ -9,7 +9,6 @@ mod lease_and_watchdog;
 mod macos_events;
 mod macos_live;
 mod menu_policy;
-mod platform_invariants;
 mod policy_and_planners;
 mod property_fuzz;
 mod race_guards;

@@ -57,38 +57,25 @@ final class MultiProviderAndSafetyTests: XCTestCase {
     }
 
     private func makeScriptedDriver(appName: String = "Notes", bounds: CGRect = notesRect) -> MockComputahNDJSONTransport {
-        let rectDict: (CGRect) -> [String: Any] = { ["x": $0.minX, "y": $0.minY, "width": $0.width, "height": $0.height] }
         return MockComputahNDJSONTransport { req in
-            let reqID = (req["request_id"] as? String) ?? "req"
             let params = (req["params"] as? [String: Any]) ?? [:]
-            func ok(_ result: Any) -> [[String: Any]] { [["type": "result", "request_id": reqID, "ok": true, "result": result]] }
+            let app = FakeComputahRPC.app(101, name: appName, appID: "com.apple.\(appName.lowercased())")
             switch (req["method"] as? String) ?? "" {
-            case "health":
-                return ok(["ok": true, "protocol_version": 1, "pid": 1, "uptime_ms": 1, "active_leases": 0, "idle": true,
-                           "permissions": ["accessibility_trusted": true, "screen_recording_trusted": true, "input_monitoring_trusted": true,
-                                           "screen_locked": false, "secure_input_active": false, "responsible_self": false]])
-            case "displays":
-                return ok([["display_id": 1, "bounds": rectDict(Self.mainBounds), "visible_bounds": rectDict(Self.mainBounds), "scale": 2.0, "is_main": true]])
-            case "apps":
-                return ok([["app_id": "com.apple.\(appName.lowercased())", "name": appName, "pid": 101, "active": true, "hidden": false]])
-            case "windows":
-                return ok([["window_id": 10, "pid": 101, "title": appName, "bounds": rectDict(bounds),
-                            "focused": true, "selectable": true, "minimized": false, "on_screen": true, "off_space": false, "layer": 0]])
-            case "start":
-                return ok(["lease_id": "lease-10", "generation": 1, "window_id": 10, "delivery_mode": "background",
-                           "app": ["app_id": "com.apple.\(appName.lowercased())", "name": appName, "pid": 101, "active": true, "hidden": false]])
+            case "health": return FakeComputahRPC.ok(req, FakeComputahRPC.health())
+            case "displays": return FakeComputahRPC.ok(req, [FakeComputahRPC.display(1, Self.mainBounds, main: true)])
+            case "apps": return FakeComputahRPC.ok(req, [app])
+            case "windows": return FakeComputahRPC.ok(req, [FakeComputahRPC.window(id: 10, pid: 101, title: appName, bounds: bounds, focused: true)])
+            case "start": return FakeComputahRPC.ok(req, ["lease_id": "lease-10", "generation": 1, "window_id": 10, "delivery_mode": "background", "app": app])
             case "observe":
-                return ok(["snapshot_id": "snap-10-1", "lease_id": "lease-10", "generation": 1, "window_id": 10,
-                           "title": appName, "bounds": rectDict(bounds), "scale_x": 1.0, "scale_y": 1.0,
-                           "root_kind": "window", "elements": [], "elapsed_ms": 1])
+                return FakeComputahRPC.ok(req, ["snapshot_id": "snap-10-1", "lease_id": "lease-10", "generation": 1, "window_id": 10,
+                                                "title": appName, "bounds": FakeComputahRPC.rect(bounds), "scale_x": 1.0, "scale_y": 1.0,
+                                                "root_kind": "window", "elements": [], "elapsed_ms": 1])
             case "act":
-                return ok(["snapshot_id": params["snapshot_id"] ?? "", "lease_id": "lease-10", "generation": 1,
-                           "delivery_mode": params["delivery_mode"] ?? "background", "effect": "confirmed",
-                           "evidence": [], "elapsed_ms": 1])
-            case "stop":
-                return ok(["stopped": true, "lease_id": "lease-10", "stop_generation": 2])
-            default:
-                return ok(["ok": true, "shutdown": true])
+                return FakeComputahRPC.ok(req, ["snapshot_id": params["snapshot_id"] ?? "", "lease_id": "lease-10", "generation": 1,
+                                                "delivery_mode": params["delivery_mode"] ?? "background", "effect": "confirmed",
+                                                "evidence": [], "elapsed_ms": 1])
+            case "stop": return FakeComputahRPC.ok(req, ["stopped": true, "lease_id": "lease-10", "stop_generation": 2])
+            default: return FakeComputahRPC.ok(req, ["ok": true, "shutdown": true])
             }
         }
     }
@@ -822,5 +809,47 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         let blocks = followup.flatMap { $0["content"] as? [[String: Any]] ?? [] }
         XCTAssertFalse(blocks.contains { $0["tool_use_id"] as? String == "toolu_old" })
         XCTAssertFalse(blocks.contains { $0["id"] as? String == "toolu_old" })
+    }
+
+    func testPrivateKeyVaultPersistsWithStrictPermissionsAndDeletesCleanly() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vault-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = ProviderKeyVault(directory: dir)
+        try store.save("new", for: .openAIResponses)
+        try store.save("other", for: .gemini)
+
+        let dirPerms = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: dir.path)[.posixPermissions] as? Int)
+        XCTAssertEqual(dirPerms & 0o777, 0o700)
+
+        let openAIFile = APIKeyStore.fileURL(for: .openAIResponses, directory: dir)
+        let filePerms = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: openAIFile.path)[.posixPermissions] as? Int)
+        XCTAssertEqual(filePerms & 0o777, 0o600)
+
+        XCTAssertEqual(try store.load(.openAIResponses), "new")
+        XCTAssertEqual(try store.load(.gemini), "other")
+        XCTAssertNil(try store.load(.offlineRehearsal))
+
+        try store.save(nil, for: .openAIResponses)
+        XCTAssertNil(try store.load(.openAIResponses))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: openAIFile.path))
+        XCTAssertEqual(try store.load(.gemini), "other")
+    }
+
+    @MainActor
+    func testTheSpendCapSettingDrivesTheBudget() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("cap-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertEqual(CompanionPreferences().spendCapUSD, 30)
+        let budget = LiveBudget(capUSD: 999, fileURL: url)
+        var prefs = CompanionPreferences()
+        prefs.spendCapUSD = 0.0001
+        let ctrl = LiveCompanionController(preferences: prefs, deltaIntervalMS: 0, transcriber: OfflineStubTranscriber(), budget: budget)
+        XCTAssertEqual(budget.capUSD, 0.0001)
+        budget.record(usage: ["input_tokens": 1_000, "output_tokens": 0], model: "gpt-6.1-terra", tier: .default)
+        XCTAssertFalse(budget.allowsMore)
+        ctrl.preferences.spendCapUSD = 50
+        XCTAssertEqual(budget.capUSD, 50)
+        XCTAssertTrue(budget.allowsMore)
     }
 }
