@@ -89,22 +89,26 @@ impl Visited {
     }
 }
 
-/// `min(0.1 s, time left)`, or `None` once out of time.
-fn parent_timeout(deadline: Instant) -> Option<f32> {
+/// `min(max_secs, time left)`, or `None` once out of time.
+#[must_use]
+pub(super) fn deadline_timeout(deadline: Instant, max_secs: f32) -> Option<f32> {
     let left = deadline.saturating_duration_since(Instant::now()).as_secs_f32();
-    (left > 0.001).then(|| left.min(PARENT_TIMEOUT_SECS))
+    (left > 0.001).then(|| left.min(max_secs))
 }
 
 /// Reads `AXParent` before `deadline`. `Ok(None)` is a real root.
 pub(super) fn copy_ax_parent(el: AXUIElementRef, deadline: Instant) -> Result<Option<CfRef>, i32> {
-    set_ax_timeout_secs(el, parent_timeout(deadline).ok_or(K_AX_ERROR_CANNOT_COMPLETE)?);
+    set_ax_timeout_secs(el, deadline_timeout(deadline, PARENT_TIMEOUT_SECS).ok_or(K_AX_ERROR_CANNOT_COMPLETE)?);
     let parent = copy_ax_raw(el, "AXParent")?;
     if let Some(p) = &parent {
         // SAFETY: `p` is an owned non-null CFTypeRef; verify it is an AXUIElement before calling AX FFI.
         if unsafe { CFGetTypeID(p.as_ptr()) != AXUIElementGetTypeID() } {
             return Ok(None);
         }
-        set_ax_timeout_secs(p.as_ptr(), parent_timeout(deadline).ok_or(K_AX_ERROR_CANNOT_COMPLETE)?);
+        set_ax_timeout_secs(
+            p.as_ptr(),
+            deadline_timeout(deadline, PARENT_TIMEOUT_SECS).ok_or(K_AX_ERROR_CANNOT_COMPLETE)?,
+        );
     }
     Ok(parent)
 }

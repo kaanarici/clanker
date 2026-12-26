@@ -21,7 +21,7 @@ use super::ax_filters::{
     Visited, apply_deadline_timeout, ax_app, ax_element_pid_checked, ax_hit, batch_bool, batch_i64_checked,
     batch_optional_label_checked, batch_string_checked, batch_subrole_checked, cf_array_to_ax_elements, copy_attrs,
     copy_ax_element_array_paged, copy_ax_element_array_paged_checked, copy_ax_raw, copy_ax_string,
-    copy_ax_string_checked, is_attr_settable, read_element_bounds, set_ax_attr, set_ax_timeout_secs,
+    copy_ax_string_checked, deadline_timeout, is_attr_settable, read_element_bounds, set_ax_attr, set_ax_timeout_secs,
 };
 use super::capture::{find_nonnegative_layer_window_by_id, find_window_by_id, query_above_window_records};
 use super::cf_helpers::{
@@ -48,8 +48,7 @@ pub(super) const MENU_SHORTCUT_ATTRS: &[&str] =
     &["AXMenuItemCmdChar", "AXMenuItemCmdModifiers", "AXMenuItemCmdVirtualKey", "AXMenuItemCmdGlyph"];
 
 fn call_timeout(deadline: Instant) -> Option<f32> {
-    let left = deadline.saturating_duration_since(Instant::now()).as_secs_f32();
-    (left > 0.001).then(|| left.min(HIT_PARENT_TIMEOUT_SECS))
+    deadline_timeout(deadline, HIT_PARENT_TIMEOUT_SECS)
 }
 
 /// Shared predicate identifying Apple menu items or blank/unlabeled `AXMenuBarItem` entries.
@@ -355,7 +354,7 @@ fn verify_point_via_exhaustive_window_scan(
 
 /// Unhide a Cmd+H-hidden macOS app (`AXHidden = false`) behind the user's frontmost window so
 /// background pointer/keyboard verification can resolve its windows without stealing focus.
-fn unhide_hidden_app_in_background(pid: u32, expected_window_id: u64) -> bool {
+fn unhide_hidden_app_in_background(pid: u32) -> bool {
     let Some(app_el) = ax_app(pid, HIT_PARENT_TIMEOUT_SECS) else {
         return false;
     };
@@ -370,7 +369,7 @@ fn unhide_hidden_app_in_background(pid: u32, expected_window_id: u64) -> bool {
     }
     thread::sleep(Duration::from_millis(80));
     if let Some(u_pid) = user_pid {
-        super::focus::restore_user_z_order_if_jumped(u_pid, pid, expected_window_id);
+        super::focus::restore_user_z_order_if_jumped(u_pid, pid);
     }
     true
 }
@@ -411,7 +410,7 @@ pub(super) fn check_live_point_target_hit(
     let (mut found, mut hit_test_failed) = check();
     if found.as_ref().err().and_then(ActionEffect::refusal_code) == Some(RefusalCode::CoveredTarget)
         && mode == DeliveryMode::Background
-        && unhide_hidden_app_in_background(pid, expected_window_id)
+        && unhide_hidden_app_in_background(pid)
     {
         (found, hit_test_failed) = check();
     }

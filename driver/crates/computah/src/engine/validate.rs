@@ -58,6 +58,13 @@ pub(super) fn validate_action_targets<'a>(
             }
         }
         ActionKind::Drag { from, via, to } => {
+            const MAX_DRAG_VIA_POINTS: usize = 16;
+            if via.len() > MAX_DRAG_VIA_POINTS {
+                return Err(LeaseViolation::new(
+                    RefusalCode::InvalidAction,
+                    format!("drag may specify at most {MAX_DRAG_VIA_POINTS} via waypoints"),
+                ));
+            }
             resolve_target(snapshot, from, mode, &mut out)?;
             let mut dest = ResolvedTargets::default();
             resolve_target(snapshot, to, mode, &mut dest)?;
@@ -65,7 +72,13 @@ pub(super) fn validate_action_targets<'a>(
             for stop in via {
                 let mut on_the_way = ResolvedTargets::default();
                 resolve_target(snapshot, stop, mode, &mut on_the_way)?;
-                out.via.extend(on_the_way.point);
+                let pt = on_the_way.point.ok_or_else(|| {
+                    LeaseViolation::new(
+                        RefusalCode::StaleElement,
+                        "drag via target has no visible in-window bounds; re-observe before dragging",
+                    )
+                })?;
+                out.via.push(pt);
             }
         }
     }
@@ -136,10 +149,7 @@ fn check_element_security(el: &ElementSummary, mode: DeliveryMode) -> Result<(),
 }
 
 pub(super) fn strip_pid_suffix(app_id: &str) -> &str {
-    match app_id.rsplit_once('#') {
-        Some((base, pid)) if !base.is_empty() && !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) => base,
-        _ => app_id,
-    }
+    crate::policy::strip_pid_suffix(app_id)
 }
 
 fn normalize_app_words(raw: &str) -> String {

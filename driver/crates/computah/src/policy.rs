@@ -142,6 +142,15 @@ const BLOCKED_CHORDS: &[&str] = &[
 
 const MODIFIER_ORDER: &[&str] = &["ctrl", "alt", "shift", "cmd"];
 
+/// Strips a `#<pid>` disambiguation suffix appended to multi-instance generic runtime app IDs.
+#[must_use]
+pub(crate) fn strip_pid_suffix(app_id: &str) -> &str {
+    match app_id.rsplit_once('#') {
+        Some((base, pid)) if !base.is_empty() && !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) => base,
+        _ => app_id,
+    }
+}
+
 /// Returns the block reason if an application bundle/signing/process ID may never be automated.
 #[must_use]
 pub fn blocked_app_reason(app_id: &str) -> Option<&'static str> {
@@ -149,10 +158,7 @@ pub fn blocked_app_reason(app_id: &str) -> Option<&'static str> {
     if lower.is_empty() {
         return None;
     }
-    let base = lower
-        .rsplit_once('#')
-        .filter(|(_, tail)| !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()))
-        .map_or(lower.as_str(), |(head, _)| head);
+    let base = strip_pid_suffix(&lower);
     for (exact, reason) in BLOCKED_EXACT {
         if base == *exact {
             return Some(reason);

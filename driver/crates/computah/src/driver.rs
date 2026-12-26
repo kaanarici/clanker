@@ -104,8 +104,6 @@ pub(crate) const FOREGROUND_KEPT: &str = "another window kept the foreground and
 pub struct TreeRequest<'a> {
     pub pid: u32,
     pub window_id: Option<u64>,
-    /// The caller named `window_id` itself, rather than inheriting it from the lease.
-    pub explicit_window: bool,
     pub whole: bool,
     /// Native element handles are kept under this id until `release_snapshot`.
     pub snapshot_id: &'a str,

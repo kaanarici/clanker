@@ -440,7 +440,7 @@ fn finalize_session_focus(shared: &FocusShared, target_pid: u32, user_pid: u32) 
         if claim != 0 {
             let _ = release_key_focus(claim);
         }
-        restore_user_z_order_if_jumped(user_pid, target_pid, shared.last_window_id.load(Ordering::Acquire));
+        restore_user_z_order_if_jumped(user_pid, target_pid);
     }
 
     flush_pending_focus_events(shared, target_pid, user_pid, took_over);
@@ -639,7 +639,6 @@ pub(super) fn stop_all_sessions() {
 pub(super) struct BackgroundFocusScope {
     user_pid: Option<u32>,
     target_pid: u32,
-    target_window_id: u64,
     session: Option<Arc<ActiveFocusSession>>,
     _pid_lock: Option<TargetPidLock>,
 }
@@ -661,7 +660,7 @@ impl BackgroundFocusScope {
             ),
             None => None,
         };
-        let scope = Self { user_pid, target_pid, target_window_id, session, _pid_lock: pid_lock };
+        let scope = Self { user_pid, target_pid, session, _pid_lock: pid_lock };
         prepare_window(target_pid, target_window_id, key_focus)?;
         Ok(scope)
     }
@@ -686,13 +685,12 @@ impl BackgroundFocusScope {
             .or_else(|| copy_ax_ui_element(app_el.as_ptr(), "AXMainWindow"))?;
         set_ax_timeout_secs(user_win.as_ptr(), Z_ORDER_AX_TIMEOUT_SECS);
         let stop = Arc::new(AtomicBool::new(false));
-        let (stop_bg, shared_bg, target_pid, wid) =
-            (Arc::clone(&stop), Arc::clone(&session.shared), self.target_pid, self.target_window_id);
+        let (stop_bg, shared_bg, target_pid) = (Arc::clone(&stop), Arc::clone(&session.shared), self.target_pid);
         let thread = thread::Builder::new()
             .name("computah-popup-zguard".to_string())
             .spawn(move || {
                 while !stop_bg.load(Ordering::Acquire) && !shared_bg.user_took_over.load(Ordering::Acquire) {
-                    if target_jumped_above_user_l0(user_pid, target_pid, wid)
+                    if target_jumped_above_user_l0(user_pid, target_pid)
                         && !shared_bg.user_took_over.load(Ordering::Acquire)
                         && may_restore_focus(user_pid, target_pid)
                     {
@@ -720,7 +718,7 @@ impl Drop for PopupZOrderGuard {
     }
 }
 
-fn target_jumped_above_user_l0(user_pid: u32, target_pid: u32, _target_window_id: u64) -> bool {
+fn target_jumped_above_user_l0(user_pid: u32, target_pid: u32) -> bool {
     let options = K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS;
     let mut target_idx: Option<isize> = None;
     let mut user_idx: Option<isize> = None;
@@ -766,7 +764,7 @@ impl Drop for BackgroundFocusScope {
             if claim != 0 {
                 let _ = release_key_focus(claim);
             }
-            restore_user_z_order_if_jumped(u_pid, self.target_pid, self.target_window_id);
+            restore_user_z_order_if_jumped(u_pid, self.target_pid);
         }
         session.last_activity_ms.store(monotonic_ms(), Ordering::Release);
         let prev_scopes = session.shared.active_scopes.fetch_sub(1, Ordering::AcqRel);
@@ -800,13 +798,13 @@ fn release_target_key_focus(target_pid: u32) {
 /// Strictly bounded focus & Z-order check: if `target_pid` stole frontmost application focus OR
 /// any layer-0 window of `target_pid` rose above `user_pid`'s topmost layer-0 window during a
 /// background mutation (e.g. dismissing a floating panel or sheet), restore `user_pid`'s focus.
-pub(super) fn restore_user_z_order_if_jumped(user_pid: u32, target_pid: u32, target_window_id: u64) {
+pub(super) fn restore_user_z_order_if_jumped(user_pid: u32, target_pid: u32) {
     let front = frontmost_application_pid();
     if front != Some(user_pid) && front != Some(target_pid) {
         return;
     }
     let stole_frontmost = front == Some(target_pid);
-    if (stole_frontmost || target_jumped_above_user_l0(user_pid, target_pid, target_window_id))
+    if (stole_frontmost || target_jumped_above_user_l0(user_pid, target_pid))
         && let Ok(user_i32) = i32::try_from(user_pid)
         && let Some(app_el) = ax_app(user_pid, Z_ORDER_AX_TIMEOUT_SECS)
     {

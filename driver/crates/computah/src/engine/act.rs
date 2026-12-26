@@ -153,7 +153,13 @@ impl ComputerEngine {
         }
 
         let mut effect = self.inner.driver.perform_action(&ctx);
-        if fence.is_revoked() && effect.refusal_code().is_none() {
+        if fence.is_revoked()
+            && effect.refusal_code().is_none()
+            && !matches!(
+                effect,
+                ActionEffect::Partial { .. } | ActionEffect::Unverifiable { delivery_uncertain: true, .. }
+            )
+        {
             effect = ActionEffect::refused(
                 RefusalCode::LeaseRevoked,
                 "lease or foreground lock was revoked during dispatch; input may be partially delivered, do not replay",

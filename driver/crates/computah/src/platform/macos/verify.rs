@@ -87,27 +87,23 @@ fn activate_via_set_front_process(pid: i32) {
     }
 }
 
-fn activate_app_and_raise_window_inner(
-    pid: u32,
-    window_id: Option<u64>,
-    is_live: &dyn Fn() -> bool,
-) -> Result<(), ActionEffect> {
+fn activate_app_and_raise_window_inner(pid: u32, window_id: Option<u64>, is_live: &dyn Fn() -> bool) {
     if !is_live() {
-        return Ok(());
+        return;
     }
     let Ok(pid_i32) = i32::try_from(pid) else {
-        return Ok(());
+        return;
     };
     activate_via_set_front_process(pid_i32);
     if let Some(app) = ax_app(pid, APP_MESSAGING_TIMEOUT_SECS) {
         if !is_live() {
-            return Ok(());
+            return;
         }
         let _ = set_ax_true(app.as_ptr(), "AXFrontmost");
     }
     if let Some(window) = window_id.and_then(|wid| is_live().then(|| find_ax_window(pid, wid)).flatten()) {
         if !is_live() {
-            return Ok(());
+            return;
         }
         let _ = ax_perform(window.as_ptr(), "AXRaise");
     }
@@ -115,7 +111,7 @@ fn activate_app_and_raise_window_inner(
     let deadline = Instant::now() + Duration::from_millis(100);
     while frontmost_application_pid() != Some(pid) {
         if !is_live() {
-            return Ok(());
+            return;
         }
         if Instant::now() >= deadline {
             if is_live() {
@@ -125,12 +121,11 @@ fn activate_app_and_raise_window_inner(
         }
         thread::sleep(Duration::from_millis(5));
     }
-    Ok(())
 }
 
 fn activate_app_and_raise_window(pid: u32, window_id: u64) -> Result<(), ActionEffect> {
     let fence_live = || check_fence().is_ok();
-    activate_app_and_raise_window_inner(pid, Some(window_id), &fence_live)?;
+    activate_app_and_raise_window_inner(pid, Some(window_id), &fence_live);
     check_fence()
 }
 
@@ -205,7 +200,7 @@ pub(super) fn activate_foreground_app(pid: u32, window_id: Option<u64>, is_live:
         }
         return true;
     }
-    drop(activate_app_and_raise_window_inner(pid, window_id, is_live));
+    activate_app_and_raise_window_inner(pid, window_id, is_live);
     for attempt in 0..25 {
         if !is_live() || frontmost_application_pid() == Some(pid) {
             break;
@@ -218,7 +213,7 @@ pub(super) fn activate_foreground_app(pid: u32, window_id: Option<u64>, is_live:
             if !is_live() {
                 break;
             }
-            drop(activate_app_and_raise_window_inner(pid, window_id, is_live));
+            activate_app_and_raise_window_inner(pid, window_id, is_live);
         }
         thread::sleep(Duration::from_millis(8));
     }

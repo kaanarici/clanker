@@ -315,6 +315,11 @@ pub(super) fn perform_drag(
     if let Err(eff) = check_live_point_target(target.pid, target.window_id, to, target.mode) {
         return eff;
     }
+    for &wp in via {
+        if let Err(eff) = check_live_point_target(target.pid, target.window_id, wp, target.mode) {
+            return eff;
+        }
+    }
     let watch_native_drag = target.mode == DeliveryMode::Background;
     if watch_native_drag && drop_point_covered_by_other_app(target, to) {
         return ActionEffect::refused(
@@ -332,6 +337,11 @@ pub(super) fn perform_drag(
     if !watch_native_drag {
         if let Err(eff) = ensure_foreground_mouse_target(target.pid, target.window_id, from) {
             return eff;
+        }
+        for &wp in via {
+            if let Err(eff) = ensure_foreground_mouse_target(target.pid, target.window_id, wp) {
+                return eff;
+            }
         }
         if let Err(eff) = ensure_foreground_mouse_target(target.pid, target.window_id, to) {
             return eff;

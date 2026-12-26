@@ -46,22 +46,16 @@ use self::foreground::{EscapeCallback, EscapeLatch, ForegroundGuard};
 
 fn action_is_navigation(kind: &ActionKind) -> bool {
     match kind {
-        ActionKind::PressKey { chord, .. } => {
-            chord.split(['+', '-']).map(|part| part.trim().to_ascii_lowercase()).any(|tok| {
+        ActionKind::PressKey { chord, .. } => crate::policy::normalize_key_chord(chord).is_ok_and(|norm| {
+            norm.split('+').any(|tok| {
                 matches!(
-                    tok.as_str(),
+                    tok,
                     "cmd"
-                        | "command"
-                        | "meta"
                         | "ctrl"
-                        | "control"
                         | "alt"
-                        | "option"
                         | "return"
-                        | "enter"
                         | "tab"
                         | "escape"
-                        | "esc"
                         | "up"
                         | "down"
                         | "left"
@@ -73,7 +67,7 @@ fn action_is_navigation(kind: &ActionKind) -> bool {
                         | "space"
                 )
             })
-        }
+        }),
         ActionKind::ChooseOption { .. } => true,
         _ => false,
     }
@@ -931,5 +925,18 @@ mod tests {
             },
         ];
         assert_eq!(representative_window_title(&wins, 400).as_deref(), Some("Floating Inspector"));
+    }
+
+    #[test]
+    fn action_is_navigation_uses_canonical_chord_normalization() {
+        use super::action_is_navigation;
+        use crate::protocol::ActionKind;
+        for nav in ["Super_L+L", "Control_L+Tab", "ArrowDown", "KP_Enter", "Page_Up", "Alt_R+Left"] {
+            assert!(
+                action_is_navigation(&ActionKind::PressKey { chord: nav.into(), target: None, key_code: None }),
+                "{nav} should count as navigation"
+            );
+        }
+        assert!(!action_is_navigation(&ActionKind::PressKey { chord: "a".into(), target: None, key_code: None }));
     }
 }

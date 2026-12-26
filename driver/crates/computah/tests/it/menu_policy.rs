@@ -81,7 +81,7 @@ struct MenuDriver {
     inner: Arc<HarnessDriver>,
     mismatch_capture: Mutex<bool>,
     menu_open: AtomicBool,
-    observed_windows: Mutex<Vec<(Option<u64>, bool)>>,
+    observed_windows: Mutex<Vec<Option<u64>>>,
 }
 
 impl MenuDriver {
@@ -104,7 +104,7 @@ impl SurfaceDriver for MenuDriver {
     }
     fn observe_tree(&self, req: &TreeRequest<'_>) -> Result<AxTree, DriverError> {
         if let Ok(mut g) = self.observed_windows.lock() {
-            g.push((req.window_id, req.explicit_window));
+            g.push(req.window_id);
         }
         if !self.menu_open.load(Ordering::SeqCst) {
             return self.inner.observe_tree(req);
@@ -347,7 +347,7 @@ fn a_window_look_shows_the_open_menu_whose_items_keep_the_blocked_policy_and_pin
         .map_err(|e| e.message)?;
     assert_eq!((window.root_kind, window.window_id), (RootKind::Window, 42));
     let recorded = driver.observed_windows.lock().map(|g| g.clone()).unwrap_or_default();
-    assert_eq!(recorded.last().copied(), Some((Some(42), false)));
+    assert_eq!(recorded.last().copied(), Some(Some(42)));
     Ok(())
 }
 

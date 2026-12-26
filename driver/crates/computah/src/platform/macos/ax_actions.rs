@@ -33,7 +33,6 @@ use super::keyboard::post_unicode_text;
 
 const DISPATCH_READ_TIMEOUT_SECS: f32 = 0.25;
 const DISPATCH_MUTATE_TIMEOUT_SECS: f32 = 1.0;
-const BACKGROUND: DeliveryMode = DeliveryMode::Background;
 
 /// Roles for which macOS `AXPress` performs a genuine semantic activation in background mode.
 /// Text inputs, table rows/cells, static text, images, and generic containers often return
@@ -183,7 +182,7 @@ fn rebind(ctx: &ActionContext<'_>, summary: &ElementSummary) -> Result<Option<(C
     let Some(bounds) = summary.bounds else { return Ok(None) };
     let pt = ctx.resolved_point.unwrap_or(bounds.center());
     let (pid, window) = (ctx.lease.app.pid, ctx.snapshot.window_id);
-    let find = || rebind_stale_ax_element(pid, window, pt, bounds, &summary.role, &summary.label, BACKGROUND);
+    let find = || rebind_stale_ax_element(pid, window, pt, bounds, &summary.role, &summary.label, ctx.delivery_mode);
     let mut found = find()?;
     if found.is_none() {
         thread::sleep(Duration::from_millis(35));
@@ -203,7 +202,7 @@ fn resolve(
 ) -> Result<(CfRef, String), ActionEffect> {
     // The observe walk can leave a timeout as low as 1 ms behind.
     set_ax_timeout_secs(item.handle.as_ptr(), DISPATCH_READ_TIMEOUT_SECS);
-    let (live, role) = match check_live_element(item.handle.as_ptr(), BACKGROUND) {
+    let (live, role) = match check_live_element(item.handle.as_ptr(), ctx.delivery_mode) {
         Ok(role) => (item.handle.clone(), role),
         Err(eff) if eff.refusal_code() == Some(RefusalCode::StaleElement) => rebind(ctx, summary)?.ok_or(eff)?,
         Err(eff) => return Err(eff),
@@ -265,7 +264,7 @@ pub(super) fn act_on_element(
                     ctx.snapshot.window_bounds,
                     text,
                     *soft_line_breaks,
-                    BACKGROUND,
+                    ctx.delivery_mode,
                     last_self_input,
                     make_key,
                     Some((el, summary)),
@@ -290,7 +289,7 @@ fn click(ctx: &ActionContext<'_>, el: &CfRef, role: &str, summary: &ElementSumma
     if is_background_popup_trigger_role(role) || is_background_popup_trigger_role(&summary.role) {
         return off_space_refusal("a pop-up can't be opened or picked from");
     }
-    let (pid, window) = (ctx.lease.app.pid, ctx.snapshot.window_id);
+    let pid = ctx.lease.app.pid;
     let user_pid = frontmost_application_pid().filter(|&u| u != pid && u != std::process::id());
     let in_modal = role == "AXButton" && is_element_in_modal(el.as_ptr());
     let Some(effect) = press(el.as_ptr(), summary.element_id, role).unwrap_or_else(Some) else {
@@ -301,11 +300,11 @@ fn click(ctx: &ActionContext<'_>, el: &CfRef, role: &str, summary: &ElementSumma
         return selected.unwrap_or_else(|| off_space_refusal("that control can't be pressed"));
     };
     if let Some(user) = user_pid {
-        restore_user_z_order_if_jumped(user, pid, window);
+        restore_user_z_order_if_jumped(user, pid);
         if in_modal && check_fence().is_ok() {
             // Dismissing an alert can bring its parent window forward on the app's next turn.
             thread::sleep(Duration::from_millis(25));
-            restore_user_z_order_if_jumped(user, pid, window);
+            restore_user_z_order_if_jumped(user, pid);
         }
     }
     // Some toolkits draw their own tabs and tick boxes, which take a press and do nothing.

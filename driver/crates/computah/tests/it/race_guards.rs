@@ -117,3 +117,55 @@ fn replacing_a_lease_tells_the_driver_the_old_one_stopped() -> Result<(), String
     assert_eq!(e.leases().0, 1);
     Ok(())
 }
+
+#[test]
+fn mid_action_fence_revocation_preserves_partial_delivery_and_drag_caps_via() -> Result<(), String> {
+    struct PartialOnRevoke {
+        inner: Arc<HarnessDriver>,
+    }
+    impl SurfaceDriver for PartialOnRevoke {
+        crate::delegate!(
+            inner: permissions, list_apps, list_windows, window_bounds, verify_app_identity, observe_tree, capture_window, enter_foreground, leave_foreground
+        );
+        fn human_interacted_since(&self, _: u32, _: u64, _: u64) -> bool {
+            false
+        }
+        fn perform_action(&self, ctx: &computah::ActionContext<'_>) -> computah::ActionEffect {
+            drop(self.inner.perform_action(ctx));
+            computah::ActionEffect::partial(3, "revoked after 3 characters")
+        }
+    }
+
+    let inner = HarnessDriver::new();
+    let e = Arc::new(ComputerEngine::new(
+        Arc::new(PartialOnRevoke { inner: Arc::clone(&inner) }) as Arc<dyn SurfaceDriver>
+    ));
+    let (lease, generation, snap, _) = start_and_observe(&e)?;
+    *inner.during_action.lock().map_err(|err| err.to_string())? = Some(stops(&e, &lease));
+
+    let receipt = e.act(&drag(&lease, generation, &snap, None));
+    assert!(matches!(
+        receipt.effect,
+        computah::ActionEffect::Partial { delivered_count, .. } if delivered_count.get() == 3
+    ));
+    assert!(receipt.non_replayable_id.is_some());
+
+    // Drag with > 16 via waypoints is refused before dispatch.
+    let e2 = ComputerEngine::new(Arc::clone(&inner) as Arc<dyn SurfaceDriver>);
+    let (lease2, gen2, snap2, _) = start_and_observe(&e2)?;
+    let too_many = ActRequest {
+        lease_id: lease2,
+        snapshot_id: snap2,
+        generation: Some(gen2),
+        permission_fingerprint: Some("fp-v1".to_string()),
+        delivery_mode: None,
+        kind: ActionKind::Drag {
+            from: ActionTarget::Point { x: 100.0, y: 200.0 },
+            via: vec![ActionTarget::Point { x: 150.0, y: 200.0 }; 17],
+            to: ActionTarget::Point { x: 300.0, y: 250.0 },
+        },
+    };
+    let refused = e2.act(&too_many);
+    assert_eq!(refused.effect.refusal_code(), Some(RefusalCode::InvalidAction));
+    Ok(())
+}

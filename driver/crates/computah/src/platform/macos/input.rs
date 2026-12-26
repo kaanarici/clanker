@@ -543,7 +543,10 @@ fn click_sequence(
             super::focus_tap::wait_for_press(target.pid, ev_num);
         }
         if pressed.release(i64::from(idx), last_self_input).is_err() {
-            return Err(ActionEffect::unverifiable("click interrupted after mouse-down; verify before retrying"));
+            return Err(ActionEffect::Unverifiable {
+                reason: "click interrupted after mouse-down; verify before retrying".to_string(),
+                delivery_uncertain: true,
+            });
         }
     }
     Ok(())

@@ -8,7 +8,8 @@ use crate::protocol::Rect;
 
 use super::ax::install_system_wide_ax_timeout;
 use super::ax_filters::{
-    ax_app, ax_element_pid, ax_hit, copy_ax_parent, copy_ax_string, read_element_bounds, set_ax_timeout_secs,
+    ax_app, ax_element_pid, ax_hit, copy_ax_parent, copy_ax_string, deadline_timeout, read_element_bounds,
+    set_ax_timeout_secs,
 };
 use super::capture::find_nonnegative_layer_window_by_id;
 use super::cf_helpers::ax_window_id;
@@ -92,8 +93,7 @@ pub(super) fn popup_host_window(pid: u32, popup_window_id: u64, deadline: Instan
 }
 
 fn call_timeout(deadline: Instant) -> Option<f32> {
-    let left = deadline.saturating_duration_since(Instant::now()).as_secs_f32();
-    (left > 0.001).then(|| left.min(AX_TIMEOUT_SECS))
+    deadline_timeout(deadline, AX_TIMEOUT_SECS)
 }
 
 fn ancestor_chain(pid: u32, pt: (f64, f64), deadline: Instant) -> Vec<AncestorFacts> {

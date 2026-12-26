@@ -521,7 +521,6 @@ impl ComputerEngine {
             driver.observe_tree(&TreeRequest {
                 pid,
                 window_id: req.window_id.or(lease.window_id),
-                explicit_window: req.window_id.is_some(),
                 whole: req.whole,
                 snapshot_id,
             })
