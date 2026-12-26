@@ -471,6 +471,22 @@ final class LiveKeyboardTests: LiveTestCase {
             XCTAssertEqual(r.typedTextCommitted, "world")
             XCTAssertEqual(acts.map(\.action), ["click", "type_text", "press_key"], "must never replay click/type in foreground after covered_target")
         }
+
+        // 5. Key run on a titleless window partially delivers then hits window_moved: must NOT throw StartOver() and replay on another window.
+        do {
+            let popup = Win(id: 11, pid: 101, title: "", rect: Self.notes.rect)
+            let d = driver([popup, Self.notes]) { _, n in
+                // act 1 = focus click, act 2 = left (ok), act 3 = down (window_moved)
+                n == 3 ? ["effect": "refused", "code": "window_moved", "reason": "popup vanished mid-run"] : nil
+            }
+            try await live(d, on: [popup, Self.notes])
+            await start("Move cursor")
+            _ = try await call("aim_pop", "click", at(400, 350))
+            let r = try await call("k_pop", "key", ["keys": "left,down"])
+            XCTAssertFalse(r.ok)
+            XCTAssertTrue(r.partialDelivery)
+            XCTAssertEqual(acts.map(\.action), ["click", "press_key", "press_key"], "must never StartOver and replay already-pressed keys onto another window")
+        }
     }
 
     // MARK: - Overlay Key Policy & Keyboard Layout
