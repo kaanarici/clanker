@@ -421,6 +421,7 @@ public final class LiveCompanionController: ObservableObject {
     var dialogDismissDelayMS: Int = 150
     var dialogRetryDelaysMS: [Int] = [0, 250, 600]
     var outcomeMotionCapMS: Double = 1_500.0
+    var outcomeTimeScale: Double = 1.0
     var loadedStillSec: Double = LiveCompanionController.loadedStillSec
     var steerNoteDuration: Duration = .seconds(1.4)
     var continuationFlushDelay: Duration = .seconds(3)

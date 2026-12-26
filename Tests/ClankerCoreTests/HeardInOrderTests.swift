@@ -12,8 +12,9 @@ final class HeardInOrderTests: XCTestCase {
         try await client.start()
         let mic = DispatchQueue(label: "mic")
         func audio() -> [[String: Any]] { ws.sentJSONObjects().filter { ($0["type"] as? String)?.hasPrefix("input_audio_buffer") == true } }
+        let baseCount = ws.sentMessages.count
         var said = 0
-        for _ in 0..<20 {
+        for turn in 0..<20 {
             mic.sync {
                 for _ in 0..<20 {
                     for _ in 0..<5 {
@@ -22,12 +23,12 @@ final class HeardInOrderTests: XCTestCase {
                                                pcm16Data: withUnsafeBytes(of: Int32(said).littleEndian) { Data($0) }, isSpeech: true)
                         c.audioPipeline.onAudioChunk?(chunk, false)
                     }
-                    usleep(500)
+                    usleep(100)
                 }
                 c.audioPipeline.onSpeechEnd?(LiveClock.monotonicNanoseconds())
             }
-            let sent = said
-            _ = await waitUntil(3) { audio().filter { $0["audio"] != nil }.count >= sent && audio().contains { $0["type"] as? String == "input_audio_buffer.commit" } }
+            let expectedEvents = baseCount + (turn + 1) * 101
+            _ = await waitUntil(3) { ws.sentMessages.count >= expectedEvents }
         }
         let order = audio().map { event -> Int in
             guard let data = (event["audio"] as? String).flatMap({ Data(base64Encoded: $0) }), data.count == 4 else { return -1 }

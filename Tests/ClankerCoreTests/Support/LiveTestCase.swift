@@ -33,6 +33,8 @@ class LiveTestCase: XCTestCase {
     /// One window that fills a small display, for scripts: a screenshot pixel is a point.
     nonisolated static let page = CGRect(x: 0, y: 0, width: 1440, height: 900)
     nonisolated static let window = Win(id: 10, pid: 101, title: "Shop", rect: page)
+    nonisolated static let blankScreen: Data = screen([])
+    nonisolated static let syntheticJPEG: Data = FrameChangeDetector.makeSyntheticJPEG()
 
     private(set) var ctrl: LiveCompanionController!
     private(set) var adapter: OpenAIResponsesWebSocketAdapter!
@@ -66,7 +68,7 @@ class LiveTestCase: XCTestCase {
                 offSpace: TestBox<Set<Int>> = TestBox([]), closed: TestBox<Set<Int>> = TestBox([]), elements: [Int: [[String: Any]]] = [:],
                 fields: TestBox<[[String: Any]]>? = nil, typing: TestBox<Int> = TestBox(0),
                 effect: (@Sendable (String, Int) -> [String: Any]?)? = nil) -> MockComputahNDJSONTransport {
-        let actCount = TestBox(0), observeCount = TestBox(0), shot = FrameChangeDetector.makeSyntheticJPEG()
+        let actCount = TestBox(0), observeCount = TestBox(0), shot = Self.syntheticJPEG
         nonisolated(unsafe) let elements = elements
         return MockComputahNDJSONTransport { req in
             let params = (req["params"] as? [String: Any]) ?? [:]
@@ -120,7 +122,7 @@ class LiveTestCase: XCTestCase {
     func live(_ driver: MockComputahNDJSONTransport, on windows: [Win]? = nil, config: ModelConfiguration = .preferredTerraFast,
               shots: TestBox<Data?> = TestBox(nil), preferences: CompanionPreferences = CompanionPreferences(), key: String? = nil, budget: LiveBudget? = nil) async throws {
         await ctrl?.stopLiveSession()
-        let jpeg = FrameChangeDetector.makeSyntheticJPEG()
+        let jpeg = Self.syntheticJPEG
         d = driver
         ws = MockLiveWebSocketTransport()
         adapter = OpenAIResponsesWebSocketAdapter(configuration: config, transport: ws)
@@ -128,6 +130,7 @@ class LiveTestCase: XCTestCase {
         adapter.preloadWaitTimeoutMS = 50
         ctrl = LiveCompanionController(preferences: preferences, deltaIntervalMS: 0, modelAdapter: adapter, transcriber: OfflineStubTranscriber(),
                                        runtimeAPIKey: key, budget: budget)
+        ctrl.outcomeTimeScale = 0
         // Never the real mouse and keyboard: someone using this Mac must not change a result.
         ctrl.userIdleSeconds = { 10 }
         ctrl.displayForNewTask = { 1 }
@@ -141,7 +144,7 @@ class LiveTestCase: XCTestCase {
     }
 
     /// A task at work in `window`, which fills the display.
-    func scripted(screen: TestBox<Data> = TestBox(screen([])), driver: MockComputahNDJSONTransport? = nil, task: String = "Fill in the form",
+    func scripted(screen: TestBox<Data> = TestBox(LiveTestCase.blankScreen), driver: MockComputahNDJSONTransport? = nil, task: String = "Fill in the form",
                   effect: (@Sendable (String, Int) -> [String: Any]?)? = nil) async throws {
         try await live(driver ?? self.driver([Self.window], displays: TestBox([Self.display(1, Self.page, main: true)]), effect: effect))
         ctrl.displayScreenshotProvider = { _ in (screen.get(), 1440, 900, Self.page) }

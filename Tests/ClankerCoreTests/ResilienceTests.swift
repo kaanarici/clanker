@@ -60,6 +60,7 @@ final class ResilienceTests: XCTestCase {
         ctrl.dialogRetryDelaysMS = [0, 20, 40]
         ctrl.userIdleSeconds = { 10 }
         ctrl.pageState = { _ in nil }
+        ctrl.outcomeTimeScale = 0
         ctrl.displayDescriptorsOverride = []
         ctrl.fixtureDesktopContext = names.joined(separator: ", ")
         ctrl.displayForNewTask = { 1 }

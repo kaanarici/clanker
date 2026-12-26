@@ -30,7 +30,7 @@ final class LiveRecoveryTests: LiveTestCase {
             // A complete click issued in the same instant as the halt never runs either.
             adapter.playReply("resp_same_\(i)", [("c_same_\(i)", "click", point)])
             ctrl.triggerPhysicalTakeover(reason: reason)
-            try? await Task.sleep(nanoseconds: 200_000_000)
+            try? await Task.sleep(nanoseconds: 60_000_000)
 
             XCTAssertEqual(acts.count, acted, "\(reason): no driver act after the halt")
             XCTAssertEqual(ws.sentJSONObjects().count, sent, "\(reason): nothing goes to Terra after the halt")
@@ -57,7 +57,7 @@ final class LiveRecoveryTests: LiveTestCase {
         ctrl.slowReplyMS = 60
         ctrl.awaitAnswer()
         ctrl.stopSession()
-        try await Task.sleep(for: .milliseconds(150))
+        try await Task.sleep(for: .milliseconds(90))
         XCTAssertNil(ctrl.issue, "after Stop nobody is waiting")
     }
 
@@ -349,7 +349,7 @@ final class LiveRecoveryTests: LiveTestCase {
 
     func testStopDuringDriverRestartBackoffCancelsRestart() async throws {
         try await recovering(driver([Self.notes]))
-        ctrl.driverRestartDelayMS = 400
+        ctrl.driverRestartDelayMS = 80
         let restarts = TestBox(0)
         ctrl.makeDriver = {
             restarts.mutate { $0 += 1 }

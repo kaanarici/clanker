@@ -115,13 +115,17 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
     private let startLock = NSLock()
     private let writeLock = NSLock()
     public let binaryURL: URL
+    public let arguments: [String]
     /// No reply is this long. A driver that never ends its line would fill the memory.
     var longestLine = 64 << 20
     private var process: Process?
     private var stdinPipe: Pipe?
     private var generation: UInt64 = 0
 
-    public init(binaryURL: URL) { self.binaryURL = binaryURL }
+    public init(binaryURL: URL, arguments: [String] = ["--attended"]) {
+        self.binaryURL = binaryURL
+        self.arguments = arguments
+    }
     public var isAvailable: Bool { FileManager.default.isExecutableFile(atPath: binaryURL.path) }
     public var description: String { binaryURL.path }
 
@@ -138,7 +142,7 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
 
         let proc = Process()
         proc.executableURL = binaryURL
-        proc.arguments = ["--attended"]
+        proc.arguments = arguments
         proc.environment = ProcessInfo.processInfo.environment
 
         let inPipe = Pipe()

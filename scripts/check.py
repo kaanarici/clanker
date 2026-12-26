@@ -10,7 +10,7 @@ Tests are dealt out over several processes, longest first when cached timings ex
 The run fails unless every listed test reported an expected result.
 Full output goes to .build/check/; only what failed is printed.
 """
-import argparse, collections, hashlib, json, os, random, re, subprocess, sys, threading, time
+import argparse, collections, contextlib, hashlib, json, os, random, re, subprocess, sys, threading, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -121,9 +121,10 @@ def tests(only, rounds):
         began = time.time()
         hands = deal_shards(names, count, r, saved_timings)
         logs = [LOGS / f"tests-{r}-{k}.log" for k in range(len(hands))]
-        procs = [subprocess.Popen(["xcrun", "xctest", "-XCTest", ",".join(h), str(bundle)], cwd=ROOT,
-                                  stdout=l.open("w"), stderr=subprocess.STDOUT) for h, l in zip(hands, logs)]
-        codes = [p.wait() for p in procs]
+        with contextlib.ExitStack() as stack:
+            procs = [subprocess.Popen(["xcrun", "xctest", "-XCTest", ",".join(h), str(bundle)], cwd=ROOT,
+                                      stdout=stack.enter_context(l.open("w")), stderr=subprocess.STDOUT) for h, l in zip(hands, logs)]
+            codes = [p.wait() for p in procs]
         text = "\n".join(l.read_text(errors="replace") for l in logs)
         done = {f"{c}/{m}": (how, float(s)) for c, m, how, s in CASE.findall(text)}
         failed = [n for n, (how, _) in done.items() if how == "failed"]
@@ -142,8 +143,11 @@ def tests(only, rounds):
         if missing:
             print("    no result (crashed?):", ", ".join(missing[:8]))
         if round_ok:
-            for n, (_, s) in done.items():
-                saved_timings[n] = round(s, 3)
+            if not only:
+                saved_timings = {n: round(s, 3) for n, (_, s) in done.items()}
+            else:
+                for n, (_, s) in done.items():
+                    saved_timings[n] = round(s, 3)
             TIMINGS.write_text(json.dumps(saved_timings, sort_keys=True))
         if r == rounds - 1:
             slow = sorted(((s, n) for n, (_, s) in done.items()), reverse=True)[:5]

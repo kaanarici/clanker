@@ -779,7 +779,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
             ("content_block_delta", ["type": "content_block_delta", "index": 0, "delta": ["type": "input_json_delta", "partial_json": "{\"x\":0.1"]]),
             ("content_block_stop", ["type": "content_block_stop", "index": 0]),
             ("message_stop", ["type": "message_stop"])
-        ], delayPerLineNS: 120_000_000)
+        ], delayPerLineNS: 20_000_000)
         // Fast second stream for the follow-up instruction
         http.enqueueAnthropicSSE([
             ("message_start", ["type": "message_start", "message": ["id": "msg_new", "usage": ["input_tokens": 600]]]),

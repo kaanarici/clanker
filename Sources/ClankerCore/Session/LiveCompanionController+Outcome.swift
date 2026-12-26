@@ -141,7 +141,10 @@ extension LiveCompanionController {
     @discardableResult
     func awaitActionOutcome(_ baseline: ActionBaseline, doneNS: UInt64, epoch: UInt64, click: Bool = false, hover: Bool = false) async -> Bool {
         let web = baseline.page != nil
-        let startMS = hover ? Self.hoverMS : web ? 400.0 : 110.0, quietMS = click ? Self.clickQuietMS : web ? 24.0 : 0, loadedQuietMS = 100.0, motionCapMS = outcomeMotionCapMS, loadCapMS = 6_000.0
+        let startMS = (hover ? Self.hoverMS : web ? 400.0 : 110.0) * outcomeTimeScale
+        let quietMS = (click ? Self.clickQuietMS : web ? 24.0 : 0) * outcomeTimeScale
+        let loadedQuietMS = 100.0 * outcomeTimeScale
+        let motionCapMS = outcomeMotionCapMS, loadCapMS = 6_000.0
         var began = false, loading = false, busy = false, last: [UInt8]? = baseline.grid, lastChangeNS = doneNS
         var lastPagePollNS: UInt64 = 0
         var cachedPage: PageState? = baseline.page

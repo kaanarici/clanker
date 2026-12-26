@@ -5,6 +5,12 @@ import XCTest
 /// What the model hears back after an action, and when: how long to wait for the screen, whether anything changed, and when to stop repeating.
 @MainActor
 final class LiveOutcomeTests: LiveTestCase {
+    override func live(_ driver: MockComputahNDJSONTransport, on windows: [Win]? = nil, config: ModelConfiguration = .preferredTerraFast,
+                       shots: TestBox<Data?> = TestBox(nil), preferences: CompanionPreferences = CompanionPreferences(), key: String? = nil, budget: LiveBudget? = nil) async throws {
+        try await super.live(driver, on: windows, config: config, shots: shots, preferences: preferences, key: key, budget: budget)
+        ctrl.outcomeTimeScale = 1.0
+    }
+
     nonisolated private static func frame(_ seed: UInt8) -> Data { FrameChangeDetector.makeSyntheticJPEG(width: 160, height: 100, seed: seed) }
 
     /// Clicks once, or only rests the pointer there, on a screen played by `screen(ms since the click landed)` and a page reported by

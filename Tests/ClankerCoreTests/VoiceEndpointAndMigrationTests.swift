@@ -1,3 +1,4 @@
+import Accelerate
 import CryptoKit
 import Foundation
 import Speech
@@ -225,9 +226,15 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
                     }
                 }
                 let envelope = 0.55 + 0.45 * sin(2 * .pi * 4.2 * t)
-                var v = 0.0
-                for k in 1...16 {
-                    v += gains[k - 1] * sin(Double(k) * phase)
+                let twoCos = 2.0 * cos(phase)
+                var sPrev2 = 0.0
+                var sPrev1 = sin(phase)
+                var v = gains[0] * sPrev1
+                for k in 2...16 {
+                    let sCur = twoCos * sPrev1 - sPrev2
+                    sPrev2 = sPrev1
+                    sPrev1 = sCur
+                    v += gains[k - 1] * sCur
                 }
                 voice.append(Float(envelope * v))
             }
@@ -310,8 +317,22 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
             | (UInt32(data[srOffset + 1]) << 8)
             | (UInt32(data[srOffset + 2]) << 16)
             | (UInt32(data[srOffset + 3]) << 24)
-        let samples = data[(dataRange.upperBound + 4)...].withUnsafeBytes { raw in
-            (0..<raw.count / 2).map { Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: $0 * 2, as: Int16.self))) / 32_768.0 }
+        let samples: [Float] = data[(dataRange.upperBound + 4)...].withUnsafeBytes { raw in
+            let count = raw.count / 2
+            guard count > 0, let base = raw.baseAddress else { return [] }
+            var floats = [Float](repeating: 0, count: count)
+            var scale: Float = 1.0 / 32_768.0
+            if Int(bitPattern: base) & 1 == 0 {
+                vDSP_vflt16(base.assumingMemoryBound(to: Int16.self), 1, &floats, 1, vDSP_Length(count))
+            } else {
+                var aligned = [Int16](repeating: 0, count: count)
+                _ = aligned.withUnsafeMutableBytes { memcpy($0.baseAddress!, base, count * 2) }
+                vDSP_vflt16(aligned, 1, &floats, 1, vDSP_Length(count))
+            }
+            floats.withUnsafeMutableBufferPointer { buf in
+                vDSP_vsmul(buf.baseAddress!, 1, &scale, buf.baseAddress!, 1, vDSP_Length(count))
+            }
+            return floats
         }
         return (Double(sr), samples)
     }

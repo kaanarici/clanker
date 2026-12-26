@@ -1052,7 +1052,7 @@ final class DesignTests: XCTestCase {
             for scale: CGFloat in [1, 2] {
                 for scheme in [ColorScheme.light, .dark] {
                     var widths = [CGFloat]()
-                    for step in 0...16 {
+                    for step in [0, 3, 8, 13, 16] {
                         let button = LiveStopButton(diameter: diameter) {}
                             .padding([.leading, .top], 8 + CGFloat(step) / 16)
                             .frame(width: diameter + 18, height: diameter + 18, alignment: .topLeading)

@@ -259,23 +259,16 @@ final class HostileInputTests: XCTestCase {
         }
     }
 
-    private func driver(_ script: String) throws -> ComputahStdioProcessTransport {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("hostile-driver-\(UUID())")
-        XCTAssertTrue(FileManager.default.createFile(atPath: file.path, contents: Data("#!/bin/sh\n\(script)\n".utf8), attributes: [.posixPermissions: 0o700]))
-        addTeardownBlock { try? FileManager.default.removeItem(at: file) }
-        return ComputahStdioProcessTransport(binaryURL: file)
-    }
-
     func testWritingToADriverThatDiedIsAnError() throws {
         let died = expectation(description: "died")
-        let transport = try driver("exit 1")
+        let transport = ComputahStdioProcessTransport(binaryURL: URL(fileURLWithPath: "/usr/bin/false"), arguments: [])
         try transport.start(onLine: { _ in }, onClosed: { _ in died.fulfill() })
         wait(for: [died], timeout: 10)
         XCTAssertThrowsError(try transport.writeLine(Data("{}\n".utf8)))
     }
 
     func testADriverThatStopsReadingTimesOut() async throws {
-        let client = ComputahProcessClient(transport: try driver("exec sleep 60")), gaveUp = expectation(description: "gave up")
+        let client = ComputahProcessClient(transport: ComputahStdioProcessTransport(binaryURL: URL(fileURLWithPath: "/bin/sleep"), arguments: ["60"])), gaveUp = expectation(description: "gave up")
         Task.detached {
             _ = try? await client.sendRawRequest(requestID: "a", wireData: Data(repeating: 65, count: 1 << 20), timeoutSeconds: 0.3)
             gaveUp.fulfill()
@@ -286,7 +279,7 @@ final class HostileInputTests: XCTestCase {
 
     func testADriverLineWithoutEndIsCutOff() throws {
         let closed = expectation(description: "closed")
-        let transport = try driver("exec cat /dev/zero")
+        let transport = ComputahStdioProcessTransport(binaryURL: URL(fileURLWithPath: "/bin/cat"), arguments: ["/dev/zero"])
         transport.longestLine = 1 << 20
         try transport.start(onLine: { _ in }, onClosed: { _ in closed.fulfill() })
         wait(for: [closed], timeout: 15)
