@@ -53,14 +53,12 @@ extension LiveCompanionController {
 
     /// What the window server shows right now, front to back, without what is as good as invisible.
     private static func windowServerList() -> [(window: ComputahWindowInfo, owner: String)] {
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        return list.compactMap { w in
-            guard let pid = w[kCGWindowOwnerPID as String] as? Int, let num = w[kCGWindowNumber as String] as? Int,
-                  let layer = w[kCGWindowLayer as String] as? Int, (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.01,
-                  let b = (w[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }) else { return nil }
-            return (ComputahWindowInfo(windowID: UInt64(num), pid: UInt32(pid), title: w[kCGWindowName as String] as? String ?? "",
-                                       bounds: ComputahRect(x: b.minX, y: b.minY, width: b.width, height: b.height), layer: Int32(truncatingIfNeeded: layer)),
-                    w[kCGWindowOwnerName as String] as? String ?? "")
+        WindowServer.windows().compactMap { w in
+            guard w.alpha > 0.01 else { return nil }
+            let b = w.bounds
+            return (ComputahWindowInfo(windowID: w.windowID, pid: w.pid, title: w.title,
+                                       bounds: ComputahRect(x: b.minX, y: b.minY, width: b.width, height: b.height), layer: w.layer),
+                    w.ownerName)
         }
     }
 

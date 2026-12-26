@@ -320,12 +320,11 @@ MainActor.assumeIsolated {
     let app = NSApplication.shared
     // A normal app that opens over a full screen one takes the person to the first desktop. One without a Dock icon doesn't.
     // Over a full screen app there is no menu bar.
-    let onScreen = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
-    let menuBarShows = onScreen.contains {
-        $0[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.mainMenuWindow)) && $0[kCGWindowOwnerName as String] as? String == "Window Server"
-    }
+    let onScreen = WindowServer.windows(options: .optionOnScreenOnly)
+    let menuBarLayer = Int32(CGWindowLevelForKey(.mainMenuWindow))
+    let menuBarShows = onScreen.contains { $0.layer == menuBarLayer && $0.ownerName == "Window Server" }
     // Its owner is asked for by its window: macOS names us as the front app already.
-    let openedOver = menuBarShows ? nil : onScreen.first { $0[kCGWindowLayer as String] as? Int == 0 }?[kCGWindowOwnerPID as String] as? pid_t
+    let openedOver = menuBarShows ? nil : onScreen.first { $0.layer == 0 && $0.pid > 0 }.map { pid_t($0.pid) }
     app.setActivationPolicy(openedOver == nil ? .regular : .accessory)
     let delegate = ClankerAppDelegate(preferences: prefs, openedOver: openedOver)
     app.delegate = delegate

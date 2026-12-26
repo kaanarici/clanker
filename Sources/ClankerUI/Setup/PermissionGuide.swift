@@ -1,4 +1,5 @@
 import AppKit
+import ClankerCore
 import SwiftUI
 
 /// Borderless panels draw their own shadows. The window must be larger than its card by the shadow's
@@ -110,20 +111,14 @@ package final class PermissionGuide {
     /// The frontmost System Settings window in AppKit coordinates. Window bounds and owner names
     /// don't need Screen Recording.
     static func systemSettingsFrame() -> CGRect? {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-                as? [[String: Any]] else { return nil }
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
         let settings = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences")
-        let pids = Set(settings.map(\.processIdentifier))
-        for info in list {
-            guard let pid = info[kCGWindowOwnerPID as String] as? pid_t, pids.contains(pid),
-                  (info[kCGWindowLayer as String] as? Int) == 0,
-                  let b = info[kCGWindowBounds as String] as? [String: CGFloat],
-                  let w = b["Width"], let h = b["Height"], w > 300, h > 300 else { continue }
-            let x = b["X"] ?? 0, yTop = b["Y"] ?? 0
-            return CGRect(x: x, y: primaryHeight - yTop - h, width: w, height: h)
-        }
-        return nil
+        let pids = Set(settings.map { UInt32($0.processIdentifier) })
+        guard let win = WindowServer.windows(layerRange: 0...0).first(where: {
+            pids.contains($0.pid) && $0.bounds.width > 300 && $0.bounds.height > 300
+        }) else { return nil }
+        let b = win.bounds
+        return CGRect(x: b.origin.x, y: primaryHeight - b.origin.y - b.height, width: b.width, height: b.height)
     }
 }
 

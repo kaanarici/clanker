@@ -570,6 +570,57 @@ pub(super) struct PidCodeIdentity {
     pub code_identity: String,
 }
 
+/// Resolved macOS process identity combining executable path, enclosing `.app` bundle metadata,
+/// and cached kernel code-signing identity. Shared by app inventory, attended keystroke gating,
+/// and overlay hit-testing so every security gate sees the exact same identity fields.
+pub(super) struct ProcessIdentity {
+    pub exe_name: String,
+    pub bundle_path: Option<String>,
+    pub bundle_name: String,
+    pub bundle_id: Option<String>,
+    pub signing_id: Option<String>,
+    pub code_identity: Option<String>,
+}
+
+impl ProcessIdentity {
+    #[must_use]
+    pub(super) fn into_app_info(self, pid: u32, active: bool, hidden: bool) -> crate::protocol::AppInfo {
+        let fallback_name = if self.exe_name.is_empty() { "unknown".to_string() } else { self.exe_name };
+        let app_id = self.bundle_id.or(self.signing_id).unwrap_or_else(|| fallback_name.clone());
+        let name = if self.bundle_name.is_empty() { fallback_name } else { self.bundle_name };
+        crate::protocol::AppInfo {
+            app_id,
+            name,
+            pid,
+            bundle_path: self.bundle_path,
+            code_identity: self.code_identity,
+            active,
+            hidden,
+        }
+    }
+}
+
+#[must_use]
+pub(super) fn resolve_process_identity_from_exec(pid: u32, exec_path: Option<&str>) -> ProcessIdentity {
+    let exe_name = exec_path
+        .and_then(|p| std::path::Path::new(p).file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_string();
+    let bundle_path = exec_path.and_then(bundle_root_from_exec);
+    let bundle_name = bundle_path
+        .as_deref()
+        .and_then(|p| std::path::Path::new(p).file_stem())
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_string();
+    let bundle_id = bundle_path.as_deref().and_then(bundle_identifier_for_path);
+    let code_info = pid_code_identity(pid);
+    let signing_id = code_info.as_ref().filter(|c| !c.signing_id.is_empty()).map(|c| c.signing_id.clone());
+    let code_identity = code_info.map(|c| c.code_identity);
+    ProcessIdentity { exe_name, bundle_path, bundle_name, bundle_id, signing_id, code_identity }
+}
+
 type PidIdentityCache = Mutex<HashMap<(u32, u64, u64), PidCodeIdentity>>;
 
 /// Look up or compute a validated code identity keyed by `(pid, start_sec, start_usec)`.

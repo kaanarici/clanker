@@ -47,19 +47,15 @@ extension AppLaunch {
 
     /// Whether another app's window lies over the front one of `pid`. Nil when it has none on screen.
     private static func isCovered(_ pid: UInt32) -> Bool? {
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        let windows = list.compactMap { w -> (pid: Int, frame: CGRect)? in
-            guard let owner = w[kCGWindowOwnerPID as String] as? Int, owner != ProcessInfo.processInfo.processIdentifier,
-                  !LiveCompanionController.passThroughOwners.contains(w[kCGWindowOwnerName as String] as? String ?? ""),
-                  let layer = w[kCGWindowLayer as String] as? Int, let bounds = w[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: bounds),
-                  isStandardOnScreenWindow(layer: layer, onScreen: w[kCGWindowIsOnscreen as String] as? Bool ?? true,
-                                           alpha: w[kCGWindowAlpha as String] as? Double ?? 1, width: frame.width, height: frame.height)
-            else { return nil }
-            return (owner, frame)
+        let ownPID = UInt32(ProcessInfo.processInfo.processIdentifier)
+        let windows = WindowServer.windows().filter { w in
+            w.pid != ownPID
+                && !LiveCompanionController.passThroughOwners.contains(w.ownerName)
+                && isStandardOnScreenWindow(layer: Int(w.layer), onScreen: w.onScreen, alpha: w.alpha,
+                                            width: w.bounds.width, height: w.bounds.height)
         }
-        guard let own = windows.first(where: { $0.pid == Int(pid) }) else { return nil }
-        return windows.first { $0.frame.intersects(own.frame) }?.pid != own.pid
+        guard let own = windows.first(where: { $0.pid == pid }) else { return nil }
+        return windows.first { $0.bounds.intersects(own.bounds) }?.pid != own.pid
     }
 
     /// Excludes the empty windows AppKit keeps off screen, see-through strips, overlays and full-screen toolbars.

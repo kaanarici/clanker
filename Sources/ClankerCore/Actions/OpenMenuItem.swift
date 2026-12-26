@@ -14,15 +14,11 @@ public struct OpenMenuItem: Sendable {
     var pid: UInt32
     var press: @Sendable () -> Bool
 
-    private static let menuLayer = Int(CGWindowLevelForKey(.popUpMenuWindow))
+    private static let menuLayer = Int32(CGWindowLevelForKey(.popUpMenuWindow))
 
     /// Only looks closer when there is an open menu at this point at all.
     static func at(_ point: CGPoint) -> OpenMenuItem? {
-        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        guard windows.contains(where: { w in
-            w[kCGWindowLayer as String] as? Int == menuLayer
-                && (w[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }?.contains(point) == true
-        }) else { return nil }
+        guard WindowServer.windows().contains(where: { $0.layer == menuLayer && $0.bounds.contains(point) }) else { return nil }
         var hit: AXUIElement?, pid: pid_t = 0
         guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success,
               let item = hit, item.role == kAXMenuItemRole, AXUIElementGetPid(item, &pid) == .success, pid > 0 else { return nil }

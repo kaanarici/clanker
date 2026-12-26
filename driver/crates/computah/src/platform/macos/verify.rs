@@ -584,34 +584,29 @@ fn attended_target_identity_blocked(
     crate::policy::blocked_app_info_reason(&app).is_some()
 }
 
+/// True when `pid` resolves to a blocked app, password manager, or auth/TCC prompt (or when its
+/// executable path cannot be resolved — fails closed). Shared across attended keystrokes and
+/// floating-overlay hit-testing.
+pub(super) fn is_pid_blocked(pid: u32) -> bool {
+    let Some(exec_path) = super::cf_helpers::process_path(pid) else {
+        return true;
+    };
+    let id = super::cf_helpers::resolve_process_identity_from_exec(pid, Some(&exec_path));
+    attended_target_identity_blocked(
+        &id.exe_name,
+        &id.bundle_name,
+        id.bundle_path,
+        id.bundle_id,
+        id.signing_id,
+        id.code_identity,
+        pid,
+    )
+}
+
 /// Attended cross-app keystrokes: the focused app must not be blocked and the focused element must
 /// pass the same live security check as any target (no secure/password or sensitive fields).
 fn attended_keystroke_target_allowed(focused_pid: u32, focused: &CfRef) -> bool {
-    let blocked = super::cf_helpers::process_path(focused_pid).is_none_or(|exec_path| {
-        let path = std::path::Path::new(&exec_path);
-        let exe = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        let bundle_path = bundle_root_from_exec(&exec_path);
-        let bundle_id = bundle_path.as_deref().and_then(bundle_identifier_for_path);
-        let bundle_name = bundle_path
-            .as_deref()
-            .and_then(|p| std::path::Path::new(p).file_stem())
-            .and_then(|s| s.to_str())
-            .map(ToString::to_string)
-            .unwrap_or_default();
-        let code_info = super::cf_helpers::pid_code_identity(focused_pid);
-        let signing_id = code_info.as_ref().filter(|c| !c.signing_id.is_empty()).map(|c| c.signing_id.clone());
-        let code_identity = code_info.map(|c| c.code_identity);
-        attended_target_identity_blocked(
-            exe,
-            &bundle_name,
-            bundle_path,
-            bundle_id,
-            signing_id,
-            code_identity,
-            focused_pid,
-        )
-    });
-    !blocked && check_live_element(focused.as_ptr(), DeliveryMode::Foreground).is_ok()
+    !is_pid_blocked(focused_pid) && check_live_element(focused.as_ptr(), DeliveryMode::Foreground).is_ok()
 }
 
 fn verify_focused_element(

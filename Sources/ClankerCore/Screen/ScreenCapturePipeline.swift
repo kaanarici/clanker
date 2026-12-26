@@ -19,10 +19,8 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
     // ScreenCaptureKit reports closing windows as on-screen and can return
     // their full-opacity contents even when WindowServer has faded them out.
     private static func visibleWindows() -> Set<CGWindowID> {
-        let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]
-        return Set((windows ?? []).compactMap { window in
-            guard let alpha = window[kCGWindowAlpha as String] as? Double, alpha >= 0.95 else { return nil }
-            return window[kCGWindowNumber as String] as? CGWindowID
+        Set(WindowServer.windows(options: .optionOnScreenOnly).compactMap {
+            $0.alpha >= 0.95 ? CGWindowID(truncatingIfNeeded: $0.windowID) : nil
         })
     }
     public typealias Screenshot = (jpegData: Data, width: Int, height: Int, boundsCG: CGRect)
@@ -86,42 +84,12 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
     }
 
     private static func isForeignWindow(_ windowID: CGWindowID, ownPID: pid_t) -> Bool {
-        guard windowID != 0,
-              let arr = CGWindowListCopyWindowInfo(.optionIncludingWindow, windowID),
-              CFArrayGetCount(arr) > 0 else {
-            return false
-        }
-        let kPID = Unmanaged.passUnretained(kCGWindowOwnerPID).toOpaque()
-        let dict = unsafeBitCast(CFArrayGetValueAtIndex(arr, 0), to: CFDictionary.self)
-        var pid: Int32 = 0
-        if let v = CFDictionaryGetValue(dict, kPID) {
-            CFNumberGetValue(unsafeBitCast(v, to: CFNumber.self), .sInt32Type, &pid)
-        }
-        return pid > 0 && pid != ownPID
+        guard let pid = WindowServer.window(id: windowID)?.pid else { return false }
+        return pid > 0 && pid_t(pid) != ownPID
     }
 
     private static func hasOwnVisibleWindows(ownPID: pid_t) -> Bool {
-        guard let arr = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) else {
-            return false
-        }
-        let kPID = Unmanaged.passUnretained(kCGWindowOwnerPID).toOpaque()
-        let kAlpha = Unmanaged.passUnretained(kCGWindowAlpha).toOpaque()
-        let count = CFArrayGetCount(arr)
-        for i in 0..<count {
-            let dict = unsafeBitCast(CFArrayGetValueAtIndex(arr, i), to: CFDictionary.self)
-            var pid: Int32 = 0
-            if let v = CFDictionaryGetValue(dict, kPID) {
-                CFNumberGetValue(unsafeBitCast(v, to: CFNumber.self), .sInt32Type, &pid)
-            }
-            if pid == ownPID {
-                var alpha: Double = 1.0
-                if let v = CFDictionaryGetValue(dict, kAlpha) {
-                    CFNumberGetValue(unsafeBitCast(v, to: CFNumber.self), .doubleType, &alpha)
-                }
-                if alpha > 0.01 { return true }
-            }
-        }
-        return false
+        WindowServer.windows().contains { pid_t($0.pid) == ownPID && $0.alpha > 0.01 }
     }
 
     public func setExcludedWindowNumbers(_ windowNumbers: Set<CGWindowID>) {

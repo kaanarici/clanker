@@ -11,6 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions, TryLockError};
+use std::ops::ControlFlow;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -225,6 +226,35 @@ fn is_system_backdrop_pid(pid: u32) -> bool {
     process_path(pid).as_deref().and_then(classify_system_backdrop_path).is_some()
 }
 
+/// Iterate non-null window dictionaries returned by `CGWindowListCopyWindowInfo(options, relative_to)`
+/// in front-to-back WindowServer z-order, stopping early on `ControlFlow::Break(())`.
+pub(super) fn for_each_cg_window(
+    options: u32,
+    relative_to: u32,
+    mut visit: impl FnMut(isize, CFTypeRef) -> ControlFlow<()>,
+) -> Result<(), DriverError> {
+    // SAFETY: `CGWindowListCopyWindowInfo` returns an owned (+1) CFArrayRef of dictionaries or NULL.
+    let arr = CfRef::from_owned(unsafe { CGWindowListCopyWindowInfo(options, relative_to) })
+        .ok_or_else(|| DriverError::new("CGWindowListCopyWindowInfo returned null"))?;
+    // SAFETY: Verifies `arr` is a CFArrayRef before indexing its non-null window dictionaries.
+    unsafe {
+        if CFGetTypeID(arr.as_ptr()) != CFArrayGetTypeID() {
+            return Err(DriverError::new("invalid CGWindowListCopyWindowInfo result"));
+        }
+        let count = CFArrayGetCount(arr.as_ptr());
+        for index in 0..count {
+            let dict = CFArrayGetValueAtIndex(arr.as_ptr(), index);
+            if dict.is_null() {
+                continue;
+            }
+            if visit(index, dict).is_break() {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// List live macOS standard windows (`layer == 0`) plus onscreen floating/modal panels
 /// (`1..=20`, e.g. `NSFloatingWindowLevel` / `NSModalPanelWindowLevel`, >= 48x48 pt, excluding
 /// system backdrops/Dock, menubar strips, and transparent overlays) via `CGWindowListCopyWindowInfo`.
@@ -234,30 +264,21 @@ pub(super) fn list_windows(filter_pid: Option<u32>) -> Result<Vec<WindowInfo>, D
     let mut seen = HashSet::new();
     let mut backdrops = HashMap::new();
     let options = K_CG_WINDOW_LIST_OPTION_ALL | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS;
-    // SAFETY: CGWindowListCopyWindowInfo returns an owned (+1) CFArrayRef of dictionaries.
-    let arr = CfRef::from_owned(unsafe { CGWindowListCopyWindowInfo(options, 0) })
-        .ok_or_else(|| DriverError::new("CGWindowListCopyWindowInfo returned null"))?;
-    // SAFETY: `arr` is an owned CFArrayRef of CFDictionaryRef window records.
-    unsafe {
-        if CFGetTypeID(arr.as_ptr()) != CFArrayGetTypeID() {
-            return Err(DriverError::new("invalid CGWindowListCopyWindowInfo result"));
-        }
-        for index in 0..CFArrayGetCount(arr.as_ptr()) {
-            let dict = CFArrayGetValueAtIndex(arr.as_ptr(), index);
-            if let Some(win) = parse_window_dict(dict, filter_pid, is_standard_or_panel_layer)
-                && is_supported_cg_window(&win)
-                && (win.layer == 0 || !*backdrops.entry(win.pid).or_insert_with(|| is_system_backdrop_pid(win.pid)))
-                && (win.on_screen || !window_is_ordered_out(win.window_id))
-                && seen.insert(win.window_id)
-            {
-                if win.on_screen {
-                    on_screen.push(win);
-                } else {
-                    off_screen.push(win);
-                }
+    for_each_cg_window(options, 0, |_, dict| {
+        if let Some(win) = parse_window_dict(dict, filter_pid, is_standard_or_panel_layer)
+            && is_supported_cg_window(&win)
+            && (win.layer == 0 || !*backdrops.entry(win.pid).or_insert_with(|| is_system_backdrop_pid(win.pid)))
+            && (win.on_screen || !window_is_ordered_out(win.window_id))
+            && seen.insert(win.window_id)
+        {
+            if win.on_screen {
+                on_screen.push(win);
+            } else {
+                off_screen.push(win);
             }
         }
-    }
+        ControlFlow::Continue(())
+    })?;
     on_screen.extend(off_screen);
     mark_focused_window(&mut on_screen, None);
     Ok(on_screen)
@@ -307,33 +328,15 @@ fn lookup_window_by_id(
     if wid_u32 == 0 {
         return Ok(None);
     }
-    // SAFETY: CGWindowListCopyWindowInfo returns an owned (+1) CFArrayRef of dictionaries.
-    let arr =
-        CfRef::from_owned(unsafe { CGWindowListCopyWindowInfo(K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW, wid_u32) })
-            .ok_or_else(|| DriverError::new("CGWindowListCopyWindowInfo returned null"))?;
-
-    // SAFETY: `arr` is an owned CFArrayRef of CFDictionaryRef window records.
-    unsafe {
-        if CFGetTypeID(arr.as_ptr()) != CFArrayGetTypeID() {
-            return Ok(None);
+    let mut found = None;
+    for_each_cg_window(K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW, wid_u32, |_, dict| {
+        if cf_number_i64(cf_dict_get(dict, "kCGWindowNumber")).and_then(|v| u64::try_from(v).ok()) == Some(window_id) {
+            found = parse_window_dict(dict, pid, &layer_ok);
+            return ControlFlow::Break(());
         }
-        let count = CFArrayGetCount(arr.as_ptr());
-        for i in 0..count {
-            let dict = CFArrayGetValueAtIndex(arr.as_ptr(), i);
-            if dict.is_null() {
-                continue;
-            }
-            let Some(wid) = cf_number_i64(cf_dict_get(dict, "kCGWindowNumber")).and_then(|v| u64::try_from(v).ok())
-            else {
-                continue;
-            };
-            if wid != window_id {
-                continue;
-            }
-            return Ok(parse_window_dict(dict, pid, &layer_ok));
-        }
-    }
-    Ok(None)
+        ControlFlow::Continue(())
+    })?;
+    Ok(found)
 }
 
 /// Find a same-PID standard (`layer == 0`) or onscreen floating/modal panel (`layer 1..=20`,
@@ -376,44 +379,20 @@ fn query_above_window_records_for_pid(window_id: u32, filter_pid: u32) -> Vec<Wi
 }
 
 fn query_above_window_records_filtered(window_id: u32, filter_pid: Option<u32>) -> Vec<WindowOverlayRecord> {
-    // SAFETY: `CGWindowListCopyWindowInfo` returns an owned (+1) CFArrayRef in front-to-back order.
-    let Some(arr) = CfRef::from_owned(unsafe {
-        CGWindowListCopyWindowInfo(K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ABOVE_WINDOW, window_id)
-    }) else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
-    // SAFETY: `arr` is an owned CFArrayRef of window dictionaries.
-    unsafe {
-        if CFGetTypeID(arr.as_ptr()) != CFArrayGetTypeID() {
-            return out;
-        }
-        let count = CFArrayGetCount(arr.as_ptr());
-        for i in 0..count {
-            let dict = CFArrayGetValueAtIndex(arr.as_ptr(), i);
-            if dict.is_null() {
-                continue;
-            }
-            let Some(owner_pid) =
-                cf_number_i64(cf_dict_get(dict, "kCGWindowOwnerPID")).and_then(|v| u32::try_from(v).ok())
-            else {
-                continue;
-            };
-            if filter_pid.is_some_and(|want| owner_pid != want) {
-                continue;
-            }
-            let Some(wid) = cf_number_i64(cf_dict_get(dict, "kCGWindowNumber")).and_then(|v| u32::try_from(v).ok())
-            else {
-                continue;
-            };
+    drop(for_each_cg_window(K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ABOVE_WINDOW, window_id, |_, dict| {
+        if let Some(owner_pid) =
+            cf_number_i64(cf_dict_get(dict, "kCGWindowOwnerPID")).and_then(|v| u32::try_from(v).ok())
+            && filter_pid.is_none_or(|want| owner_pid == want)
+            && let Some(wid) = cf_number_i64(cf_dict_get(dict, "kCGWindowNumber")).and_then(|v| u32::try_from(v).ok())
+            && let Some(bounds) = parse_bounds_dict(cf_dict_get(dict, "kCGWindowBounds"))
+        {
             let layer =
                 cf_number_i64(cf_dict_get(dict, "kCGWindowLayer")).and_then(|v| i32::try_from(v).ok()).unwrap_or(0);
-            let Some(bounds) = parse_bounds_dict(cf_dict_get(dict, "kCGWindowBounds")) else {
-                continue;
-            };
             out.push(WindowOverlayRecord { window_id: wid, owner_pid, layer, bounds });
         }
-    }
+        ControlFlow::Continue(())
+    }));
     out
 }
 
@@ -458,75 +437,68 @@ pub(super) fn foreground_window_hits(
     (top, slot.below, slot.kind)
 }
 
-fn hit_window_at_point(x: f64, y: f64, below_backdrop: Option<&mut BackdropSlot>) -> Option<WindowHit> {
+fn hit_window_at_point(x: f64, y: f64, mut below_backdrop: Option<&mut BackdropSlot>) -> Option<WindowHit> {
     let mut backdrop: Option<WindowHit> = None;
     let mut backdrop_kind: Option<SystemBackdropKind> = None;
+    let mut hit: Option<WindowHit> = None;
     let options = K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS;
-    // SAFETY: CGWindowListCopyWindowInfo returns an owned (+1) CFArrayRef in front-to-back z-order.
-    let arr = CfRef::from_owned(unsafe { CGWindowListCopyWindowInfo(options, 0) })?;
-    // SAFETY: `arr` is an owned CFArrayRef of window dictionaries.
-    unsafe {
-        if CFGetTypeID(arr.as_ptr()) != CFArrayGetTypeID() {
-            return None;
+    for_each_cg_window(options, 0, |_, dict| {
+        let layer = cf_number_i64(cf_dict_get(dict, "kCGWindowLayer")).unwrap_or(0);
+        let Some(pid) = cf_number_i64(cf_dict_get(dict, "kCGWindowOwnerPID")).and_then(|v| u32::try_from(v).ok())
+        else {
+            return ControlFlow::Continue(());
+        };
+        let owner = cf_string_to_rust(cf_dict_get(dict, "kCGWindowOwnerName"));
+        if layer < 0 || is_pointer_window(layer, owner.as_deref()) || is_attended_host_window(pid) {
+            return ControlFlow::Continue(());
         }
-        let count = CFArrayGetCount(arr.as_ptr());
-        for i in 0..count {
-            let dict = CFArrayGetValueAtIndex(arr.as_ptr(), i);
-            if dict.is_null() {
-                continue;
-            }
-            let layer = cf_number_i64(cf_dict_get(dict, "kCGWindowLayer")).unwrap_or(0);
-            let Some(pid) = cf_number_i64(cf_dict_get(dict, "kCGWindowOwnerPID")).and_then(|v| u32::try_from(v).ok())
-            else {
-                continue;
-            };
-            let owner = cf_string_to_rust(cf_dict_get(dict, "kCGWindowOwnerName"));
-            if layer < 0 || is_pointer_window(layer, owner.as_deref()) || is_attended_host_window(pid) {
-                continue;
-            }
-            let alpha = cf_number_f64(cf_dict_get(dict, "kCGWindowAlpha")).unwrap_or(1.0);
-            if alpha <= 0.01 {
-                continue;
-            }
-            let Some(bounds) = parse_bounds_dict(cf_dict_get(dict, "kCGWindowBounds")) else {
-                continue;
-            };
-            if bounds.width < 1.0 || bounds.height < 1.0 || !bounds.contains(x, y) {
-                continue;
-            }
-            let Some(wid) = cf_number_i64(cf_dict_get(dict, "kCGWindowNumber")).and_then(|v| u64::try_from(v).ok())
-            else {
-                continue;
-            };
-            if below_backdrop.is_some()
-                && let Some(kind) = classify_display_sized_system_backdrop(pid, bounds, (x, y)).or_else(|| {
-                    (layer > 0 && !is_blocked_overlay_pid(pid))
-                        .then_some(SystemBackdropKind::ClickThroughFloatingOverlay)
-                })
-            {
-                backdrop.get_or_insert((pid, wid));
-                // Upgrade to the strictest backdrop check if multiple overlays stack.
-                backdrop_kind = Some(match (backdrop_kind, kind) {
-                    (Some(SystemBackdropKind::ClickThroughFloatingOverlay), _)
-                    | (_, SystemBackdropKind::ClickThroughFloatingOverlay) => {
-                        SystemBackdropKind::ClickThroughFloatingOverlay
-                    }
-                    (Some(SystemBackdropKind::TransparentOverlay), _) | (_, SystemBackdropKind::TransparentOverlay) => {
-                        SystemBackdropKind::TransparentOverlay
-                    }
-                    _ => SystemBackdropKind::Dock,
-                });
-                continue;
-            }
-            if let Some(top_backdrop) = backdrop {
-                if let Some(slot) = below_backdrop {
-                    slot.below = Some((pid, wid));
-                    slot.kind = backdrop_kind;
+        let alpha = cf_number_f64(cf_dict_get(dict, "kCGWindowAlpha")).unwrap_or(1.0);
+        if alpha <= 0.01 {
+            return ControlFlow::Continue(());
+        }
+        let Some(bounds) = parse_bounds_dict(cf_dict_get(dict, "kCGWindowBounds")) else {
+            return ControlFlow::Continue(());
+        };
+        if bounds.width < 1.0 || bounds.height < 1.0 || !bounds.contains(x, y) {
+            return ControlFlow::Continue(());
+        }
+        let Some(wid) = cf_number_i64(cf_dict_get(dict, "kCGWindowNumber")).and_then(|v| u64::try_from(v).ok()) else {
+            return ControlFlow::Continue(());
+        };
+        if below_backdrop.is_some()
+            && let Some(kind) = classify_display_sized_system_backdrop(pid, bounds, (x, y)).or_else(|| {
+                (layer > 0 && !super::verify::is_pid_blocked(pid))
+                    .then_some(SystemBackdropKind::ClickThroughFloatingOverlay)
+            })
+        {
+            backdrop.get_or_insert((pid, wid));
+            // Upgrade to the strictest backdrop check if multiple overlays stack.
+            backdrop_kind = Some(match (backdrop_kind, kind) {
+                (Some(SystemBackdropKind::ClickThroughFloatingOverlay), _)
+                | (_, SystemBackdropKind::ClickThroughFloatingOverlay) => {
+                    SystemBackdropKind::ClickThroughFloatingOverlay
                 }
-                return Some(top_backdrop);
-            }
-            return Some((pid, wid));
+                (Some(SystemBackdropKind::TransparentOverlay), _) | (_, SystemBackdropKind::TransparentOverlay) => {
+                    SystemBackdropKind::TransparentOverlay
+                }
+                _ => SystemBackdropKind::Dock,
+            });
+            return ControlFlow::Continue(());
         }
+        if let Some(top_backdrop) = backdrop {
+            if let Some(slot) = below_backdrop.as_deref_mut() {
+                slot.below = Some((pid, wid));
+                slot.kind = backdrop_kind;
+            }
+            hit = Some(top_backdrop);
+        } else {
+            hit = Some((pid, wid));
+        }
+        ControlFlow::Break(())
+    })
+    .ok()?;
+    if hit.is_some() {
+        return hit;
     }
     if let Some(slot) = below_backdrop {
         slot.kind = backdrop_kind;
@@ -546,22 +518,6 @@ fn is_attended_host_window(pid: u32) -> bool {
 /// input, and a hit test that stopped at it would call the point under it covered.
 fn is_pointer_window(layer: i64, owner_name: Option<&str>) -> bool {
     layer >= 2_147_483_600 && owner_name == Some("Window Server")
-}
-
-fn is_blocked_overlay_pid(pid: u32) -> bool {
-    let Some(path) = process_path(pid) else {
-        return true;
-    };
-    if let Some(bundle_root) = super::cf_helpers::bundle_root_from_exec(&path)
-        && let Some(bundle_id) = super::cf_helpers::bundle_identifier_for_path(&bundle_root)
-        && crate::policy::blocked_app_reason(&bundle_id).is_some()
-    {
-        return true;
-    }
-    std::path::Path::new(&path)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|name| crate::policy::blocked_app_reason(name).is_some())
 }
 
 fn classify_system_backdrop_path(path: &str) -> Option<SystemBackdropKind> {
@@ -846,6 +802,36 @@ fn overlay_cg_draw_rect(base_bounds: Rect, base_w: f64, base_h: f64, overlay_bou
     Some(CGRect { origin: CGPoint { x: dx, y: cg_y }, size: CGSize { width: w, height: h } })
 }
 
+/// Create an 8-bpc RGBA premultiplied `CGBitmapContext` (sRGB with DeviceRGB fallback, or DeviceRGB).
+///
+/// # Safety
+/// `buf` must be either null (CG allocates storage) or point to at least `width * height * 4`
+/// writable bytes that outlive the returned `CfRef`.
+unsafe fn create_rgba_bitmap_context(width: usize, height: usize, buf: *mut u8, srgb: bool) -> Option<CfRef> {
+    let bytes_per_row = width.checked_mul(4)?;
+    // SAFETY: Caller upholds the `buf` lifetime/length contract; all CF handles are owned.
+    unsafe {
+        let cs = if srgb {
+            CfRef::from_owned(CGColorSpaceCreateWithName(kCGColorSpaceSRGB).cast_const())
+                .or_else(|| CfRef::from_owned(CGColorSpaceCreateDeviceRGB().cast_const()))?
+        } else {
+            CfRef::from_owned(CGColorSpaceCreateDeviceRGB().cast_const())?
+        };
+        CfRef::from_owned(
+            CGBitmapContextCreate(
+                buf.cast(),
+                width,
+                height,
+                8,
+                bytes_per_row,
+                cs.as_mut_ptr(),
+                K_CG_IMAGE_ALPHA_PREMULTIPLIED_LAST,
+            )
+            .cast_const(),
+        )
+    }
+}
+
 /// Composite front-to-back same-PID overlay images onto `base_img` in back-to-front painter's order.
 fn composite_skylight_overlays(
     base_img: &CfRef,
@@ -859,20 +845,7 @@ fn composite_skylight_overlays(
         if base_w == 0 || base_h == 0 {
             return None;
         }
-        let cs = CfRef::from_owned(CGColorSpaceCreateWithName(kCGColorSpaceSRGB).cast_const())
-            .or_else(|| CfRef::from_owned(CGColorSpaceCreateDeviceRGB().cast_const()))?;
-        let ctx = CfRef::from_owned(
-            CGBitmapContextCreate(
-                ptr::null_mut(),
-                base_w,
-                base_h,
-                8,
-                base_w.checked_mul(4)?,
-                cs.as_mut_ptr(),
-                K_CG_IMAGE_ALPHA_PREMULTIPLIED_LAST,
-            )
-            .cast_const(),
-        )?;
+        let ctx = create_rgba_bitmap_context(base_w, base_h, ptr::null_mut(), true)?;
         CGContextSetInterpolationQuality(ctx.as_mut_ptr(), K_CG_INTERPOLATION_HIGH);
         let full_rect =
             CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: base_w as f64, height: base_h as f64 } };
@@ -995,21 +968,7 @@ fn image_has_visible_pixels(img: &CfRef) -> bool {
     let mut buf = vec![0u8; SIDE * SIDE * 4];
     // SAFETY: `buf` outlives the bitmap context that draws `img` into it; all CF handles are owned.
     unsafe {
-        let Some(cs) = CfRef::from_owned(CGColorSpaceCreateDeviceRGB().cast_const()) else {
-            return false;
-        };
-        let Some(ctx) = CfRef::from_owned(
-            CGBitmapContextCreate(
-                buf.as_mut_ptr().cast(),
-                SIDE,
-                SIDE,
-                8,
-                SIDE * 4,
-                cs.as_mut_ptr(),
-                K_CG_IMAGE_ALPHA_PREMULTIPLIED_LAST,
-            )
-            .cast_const(),
-        ) else {
+        let Some(ctx) = create_rgba_bitmap_context(SIDE, SIDE, buf.as_mut_ptr(), false) else {
             return false;
         };
         let rect =
@@ -1057,20 +1016,7 @@ fn resize_cg_image(src: CGImageRef, dst_w: u32, dst_h: u32) -> Option<CfRef> {
     // SAFETY: Creates an sRGB bitmap context (fallback DeviceRGB), draws `src` with
     // `kCGInterpolationHigh`, produces an owned CGImageRef, and releases resources via `CfRef`.
     unsafe {
-        let cs = CfRef::from_owned(CGColorSpaceCreateWithName(kCGColorSpaceSRGB).cast_const())
-            .or_else(|| CfRef::from_owned(CGColorSpaceCreateDeviceRGB().cast_const()))?;
-        let ctx = CfRef::from_owned(
-            CGBitmapContextCreate(
-                ptr::null_mut(),
-                w,
-                h,
-                8,
-                w.checked_mul(4)?,
-                cs.as_mut_ptr(),
-                K_CG_IMAGE_ALPHA_PREMULTIPLIED_LAST,
-            )
-            .cast_const(),
-        )?;
+        let ctx = create_rgba_bitmap_context(w, h, ptr::null_mut(), true)?;
         CGContextSetInterpolationQuality(ctx.as_mut_ptr(), K_CG_INTERPOLATION_HIGH);
         let draw_rect = CGRect {
             origin: CGPoint { x: 0.0, y: 0.0 },

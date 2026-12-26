@@ -26,7 +26,6 @@ pub mod tap_list;
 mod verify;
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -37,8 +36,8 @@ use crate::receipt::{ActionEffect, RefusalCode};
 use crate::tree::AxTree;
 
 use self::cf_helpers::{
-    bundle_identifier_for_path, bundle_root_from_exec, frontmost_application_pid, is_responsible_self,
-    pid_code_identity, process_path, query_session_security, verify_pid_code_identity,
+    frontmost_application_pid, is_responsible_self, process_path, query_session_security,
+    resolve_process_identity_from_exec, verify_pid_code_identity,
 };
 use self::fence::{FenceScope, OffSpaceScope, check_fence};
 use self::ffi::{AXIsProcessTrusted, CGPreflightListenEventAccess, CGPreflightScreenCaptureAccess};
@@ -365,30 +364,11 @@ impl MacOsDriver {
             if exec_path.is_none() && !windows.iter().any(|win| win.pid == pid) {
                 continue;
             }
-            let bundle_path = exec_path.as_deref().and_then(bundle_root_from_exec);
-            let bundle_id = bundle_path.as_deref().and_then(bundle_identifier_for_path);
-            let code_info = pid_code_identity(pid);
-            let signing_id = code_info.as_ref().filter(|c| !c.signing_id.is_empty()).map(|c| c.signing_id.clone());
-            let fallback_name = exec_path
-                .as_deref()
-                .and_then(|p| Path::new(p).file_name())
-                .and_then(|n| n.to_str())
-                .unwrap_or("unknown")
-                .to_string();
-            let app_id = bundle_id.or(signing_id).unwrap_or_else(|| fallback_name.clone());
-            let name = bundle_path
-                .as_deref()
-                .and_then(|p| Path::new(p).file_stem())
-                .and_then(|s| s.to_str())
-                .map(ToString::to_string)
-                .unwrap_or(fallback_name);
-            let code_identity = code_info.map(|c| c.code_identity);
-            let app = AppInfo { app_id, name, pid, bundle_path, code_identity, active, hidden };
+            let is_helper = exec_path.as_deref().is_some_and(is_helper_service_path);
+            let app = resolve_process_identity_from_exec(pid, exec_path.as_deref()).into_app_info(pid, active, hidden);
             // XPC view services and app extensions own windows but are not apps an agent can drive.
             // Blocked ones stay listed so the engine still hides their windows.
-            if exec_path.as_deref().is_some_and(is_helper_service_path)
-                && crate::policy::blocked_app_info_reason(&app).is_none()
-            {
+            if is_helper && crate::policy::blocked_app_info_reason(&app).is_none() {
                 continue;
             }
             apps.push(app);

@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::fs::{File, TryLockError};
+use std::ops::ControlFlow;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -19,16 +20,16 @@ use crate::receipt::{ActionEffect, RefusalCode};
 
 use super::ax::{copy_ax_element, find_ax_window};
 use super::ax_filters::read_activation_point;
+use super::capture::for_each_cg_window;
 use super::cf_helpers::{ax_window_id, cf_dict_get, cf_number_i64, cf_string, frontmost_application_pid};
 use super::fence::{active_fence, check_fence};
 use super::ffi::{
     AXUIElementCreateApplication, AXUIElementPerformAction, AXUIElementSetAttributeValue,
-    AXUIElementSetMessagingTimeout, CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex, CFGetTypeID,
-    CGEventPostToPid, CGEventSetIntegerValueField, CGPoint, CGWindowListCopyWindowInfo, COMPUTAH_SYNTHETIC_EVENT_MAGIC,
-    CfRef, GetProcessForPID, K_CG_EVENT_APPKIT_DEFINED, K_CG_EVENT_FOCUS_CHANGE, K_CG_EVENT_KEY_DOWN,
-    K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS,
-    K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY, ProcessSerialNumber, SUBTYPE_APP_ACTIVATED, SUBTYPE_APP_DEACTIVATED,
-    SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST, kCFBooleanTrue,
+    AXUIElementSetMessagingTimeout, CGEventPostToPid, CGEventSetIntegerValueField, CGPoint,
+    COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef, GetProcessForPID, K_CG_EVENT_APPKIT_DEFINED, K_CG_EVENT_FOCUS_CHANGE,
+    K_CG_EVENT_KEY_DOWN, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA,
+    K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS, K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY, ProcessSerialNumber,
+    SUBTYPE_APP_ACTIVATED, SUBTYPE_APP_DEACTIVATED, SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST, kCFBooleanTrue,
 };
 #[cfg(any(test, feature = "test-hooks"))]
 pub use super::focus_tap::drive_key_focus_claim_for_test;
@@ -681,44 +682,30 @@ impl Drop for PopupZOrderGuard {
 
 fn target_jumped_above_user_l0(user_pid: u32, target_pid: u32, _target_window_id: u64) -> bool {
     let options = K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS;
-    // SAFETY: Returns owned (+1) front-to-back window list.
-    let Some(arr) = CfRef::from_owned(unsafe { CGWindowListCopyWindowInfo(options, 0) }) else {
-        return false;
-    };
     let mut target_idx: Option<isize> = None;
     let mut user_idx: Option<isize> = None;
-    // SAFETY: Iterates owned CFArrayRef of CFDictionaryRef window records.
-    unsafe {
-        if CFGetTypeID(arr.as_ptr()) != CFArrayGetTypeID() {
-            return false;
+    if for_each_cg_window(options, 0, |i, dict| {
+        if cf_number_i64(cf_dict_get(dict, "kCGWindowLayer")).unwrap_or(0) != 0 {
+            return ControlFlow::Continue(());
         }
-        let count = CFArrayGetCount(arr.as_ptr());
-        for i in 0..count {
-            let dict = CFArrayGetValueAtIndex(arr.as_ptr(), i);
-            if dict.is_null() {
-                continue;
-            }
-            let layer = cf_number_i64(cf_dict_get(dict, "kCGWindowLayer")).unwrap_or(0);
-            if layer != 0 {
-                continue;
-            }
-            let Some(pid) = cf_number_i64(cf_dict_get(dict, "kCGWindowOwnerPID")).and_then(|v| u32::try_from(v).ok())
-            else {
-                continue;
-            };
-            // Check ANY layer-0 window of `target_pid` (not only `target_window_id`), because
-            // dismissing a floating panel (`layer > 0`) or clicking a background control can order
-            // the target app's main layer-0 window forward above the user's window.
-            if target_idx.is_none() && pid == target_pid {
-                target_idx = Some(i);
-            }
-            if user_idx.is_none() && pid == user_pid {
-                user_idx = Some(i);
-            }
-            if target_idx.is_some() && user_idx.is_some() {
-                break;
-            }
+        let Some(pid) = cf_number_i64(cf_dict_get(dict, "kCGWindowOwnerPID")).and_then(|v| u32::try_from(v).ok())
+        else {
+            return ControlFlow::Continue(());
+        };
+        // Check ANY layer-0 window of `target_pid` (not only `target_window_id`), because
+        // dismissing a floating panel (`layer > 0`) or clicking a background control can order
+        // the target app's main layer-0 window forward above the user's window.
+        if target_idx.is_none() && pid == target_pid {
+            target_idx = Some(i);
         }
+        if user_idx.is_none() && pid == user_pid {
+            user_idx = Some(i);
+        }
+        if target_idx.is_some() && user_idx.is_some() { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+    })
+    .is_err()
+    {
+        return false;
     }
     matches!((target_idx, user_idx), (Some(t), Some(u)) if t < u)
 }
