@@ -23,7 +23,7 @@ use super::ax_filters::{
     ax_app, ax_perform, copy_ax_ui_element, read_activation_point, set_ax_timeout_secs, set_ax_true,
 };
 use super::capture::for_each_cg_window;
-use super::cf_helpers::{ax_window_id, cf_dict_get, cf_number_i64, frontmost_application_pid};
+use super::cf_helpers::{ax_window_id, cf_dict_get, cf_number_i64, frontmost_application_pid, monotonic_ms};
 use super::fence::{active_fence, check_fence};
 use super::ffi::{
     CGEventPostToPid, CGEventSetIntegerValueField, CGPoint, COMPUTAH_SYNTHETIC_EVENT_MAGIC, GetProcessForPID,
@@ -46,12 +46,6 @@ const SESSION_IDLE_TIMEOUT_MS: u64 = 400;
 const SESSION_STATE_RUNNING: u8 = 0;
 const SESSION_STATE_STOPPING: u8 = 1;
 const SESSION_STATE_STOPPED: u8 = 2;
-
-fn monotonic_ms() -> u64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    let elapsed = START.get_or_init(Instant::now).elapsed().as_millis();
-    u64::try_from(elapsed).unwrap_or(u64::MAX - 1).saturating_add(1)
-}
 
 fn next_session_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -949,7 +943,7 @@ impl MakeKeyState {
     where
         C: FnMut((f64, f64), MouseButton, u8) -> Result<(), ActionEffect>,
     {
-        prepare_window(pid, window_id, key_focus)?;
+        // Callers hold a `BackgroundFocusScope` whose `enter()` already called `prepare_window`.
         let already_primed = is_key_window_primed(pid, window_id);
         if key_focus
             && (frontmost_application_pid() == Some(pid) || (already_primed && is_ax_window_focused(pid, window_id)))

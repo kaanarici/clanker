@@ -470,14 +470,16 @@ fn normalize_key_name(key: &str) -> Option<(String, bool)> {
     Some((mapped.to_string(), needs_shift))
 }
 
+fn is_normalized_clipboard_chord(chord: &str) -> bool {
+    chord
+        .rsplit_once('+')
+        .is_some_and(|(mods, key)| matches!(key, "c" | "x" | "v") && mods.split('+').any(|m| m == "cmd"))
+}
+
 /// Returns true if `raw` is a clipboard chord (`cmd+c/x/v`), which would disturb the user's clipboard.
 #[must_use]
 pub fn is_clipboard_key_chord(raw: &str) -> bool {
-    normalize_key_chord(raw).is_ok_and(|chord| {
-        chord
-            .rsplit_once('+')
-            .is_some_and(|(mods, key)| matches!(key, "c" | "x" | "v") && mods.split('+').any(|m| m == "cmd"))
-    })
+    normalize_key_chord(raw).is_ok_and(|chord| is_normalized_clipboard_chord(&chord))
 }
 
 /// Returns the refusal reason if a key chord is invalid or never allowed.
@@ -512,13 +514,17 @@ pub fn attended() -> bool {
 /// `DeliveryMode::Background`.
 #[must_use]
 pub fn refused_key_chord_in_mode(raw: &str, mode: DeliveryMode) -> Option<String> {
-    if mode == DeliveryMode::Foreground && attended() && normalize_key_chord(raw).as_deref() == Ok("cmd+space") {
+    let normalized = match normalize_key_chord(raw) {
+        Ok(v) => v,
+        Err(err) => return Some(err),
+    };
+    if mode == DeliveryMode::Foreground && attended() && normalized == "cmd+space" {
         return None;
     }
-    if let Some(reason) = refused_key_chord(raw) {
-        return Some(reason);
+    if BLOCKED_CHORDS.contains(&normalized.as_str()) {
+        return Some(format!("system key chord \"{raw}\" ({normalized}) is refused during automated control"));
     }
-    if mode == DeliveryMode::Background && is_clipboard_key_chord(raw) {
+    if mode == DeliveryMode::Background && is_normalized_clipboard_chord(&normalized) {
         return Some(format!(
             "clipboard key chord \"{raw}\" is refused in background mode to preserve the user's clipboard; acquire foreground lock first"
         ));

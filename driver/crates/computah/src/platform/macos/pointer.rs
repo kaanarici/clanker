@@ -392,26 +392,13 @@ pub(super) fn perform_drag(
 
     let draws =
         !via.is_empty() || from_hit.as_ref().is_some_and(|(_, role)| matches!(role.as_str(), "AXCanvas" | "AXImage"));
+    let overshoot = (!draws).then(|| just_past(from, to, target.win_bounds)).flatten();
     let mut saw_native_drag = false;
-    if motion_err.is_none()
-        && !draws
-        && let Some(past) = just_past(from, to, target.win_bounds)
-    {
-        let through = if watch_native_drag {
-            background_drag_motion(target, &mut pressed, past, ev_num, on_surface, last_self_input)
-        } else {
-            foreground_drag_motion(target, &mut pressed, past, ev_num, last_self_input)
-        };
-        match through {
-            Ok(m) => saw_native_drag |= m.saw_native_drag,
-            Err(e) => motion_err = Some(format!("{e:?}")),
-        }
-    }
     if motion_err.is_none() {
         let motion = if watch_native_drag {
-            background_drag_motion(target, &mut pressed, to, ev_num, on_surface, last_self_input)
+            background_drag_motion(target, &mut pressed, overshoot, to, ev_num, on_surface, last_self_input)
         } else {
-            foreground_drag_motion(target, &mut pressed, to, ev_num, last_self_input)
+            foreground_drag_motion(target, &mut pressed, overshoot, to, ev_num, last_self_input)
         };
         match motion {
             Ok(m) => saw_native_drag |= m.saw_native_drag,
@@ -542,6 +529,14 @@ fn move_drag(
     Ok(())
 }
 
+#[cfg(not(test))]
+fn drag_sleep(dur: Duration) {
+    thread::sleep(dur);
+}
+
+#[cfg(test)]
+fn drag_sleep(_dur: Duration) {}
+
 /// Follows a drawn line at a hand's pace: close points, so a curve stays a curve in apps that read the pointer once a frame.
 fn trace_through(
     target: &MouseTarget,
@@ -557,7 +552,7 @@ fn trace_through(
             let s = f64::from(i) / steps;
             let point = (from.0 + (stop.0 - from.0) * s, from.1 + (stop.1 - from.1) * s);
             move_drag(target, pressed, point, event_number, last_self_input)?;
-            thread::sleep(DRAG_SURFACE_STEP);
+            drag_sleep(DRAG_SURFACE_STEP);
         }
     }
     Ok(())
@@ -581,14 +576,14 @@ fn finish_drag_motion(
     mut saw_native_drag: bool,
     last_self_input: &Mutex<Option<Instant>>,
 ) -> Result<DragMotionReport, ActionEffect> {
-    thread::sleep(DRAG_PRE_RELEASE_PAUSE);
+    drag_sleep(DRAG_PRE_RELEASE_PAUSE);
     let active_after_move = target_has_drag_image(target);
     saw_native_drag |= active_after_move;
     if active_after_move {
         // Send one confirmation drag at `destination` while the native session is active so the
         // drop target highlights cleanly before `LEFT_MOUSE_UP` finishes the drop.
         move_drag(target, pressed, destination, event_number, last_self_input)?;
-        thread::sleep(DRAG_NATIVE_CONFIRM_PAUSE);
+        drag_sleep(DRAG_NATIVE_CONFIRM_PAUSE);
     }
     Ok(DragMotionReport { saw_native_drag })
 }
@@ -609,7 +604,7 @@ fn drag_breakout(
     if dist >= DRAG_HYSTERESIS_BREAKOUT_PT + 2.0 {
         let ratio = DRAG_HYSTERESIS_BREAKOUT_PT / dist;
         move_drag(target, pressed, (from.0 + dx * ratio, from.1 + dy * ratio), event_number, last_self_input)?;
-        thread::sleep(DRAG_BREAKOUT_SETTLE);
+        drag_sleep(DRAG_BREAKOUT_SETTLE);
         saw_native_drag |= target_has_drag_image(target);
     }
     Ok((dist, saw_native_drag))
@@ -618,43 +613,55 @@ fn drag_breakout(
 fn background_drag_motion(
     target: &MouseTarget,
     pressed: &mut PressedButton<'_>,
+    overshoot: Option<(f64, f64)>,
     destination: (f64, f64),
     event_number: i64,
     on_surface: bool,
     last_self_input: &Mutex<Option<Instant>>,
 ) -> Result<DragMotionReport, ActionEffect> {
-    let (_, saw_native_drag) = drag_breakout(target, pressed, destination, event_number, last_self_input)?;
+    let primary = overshoot.unwrap_or(destination);
+    let (_, saw_native_drag) = drag_breakout(target, pressed, primary, event_number, last_self_input)?;
     if on_surface && !saw_native_drag {
         // Pens and sliders follow the way there, and pages often read the pointer only once a frame.
         let start = pressed.at;
         for i in 1..DRAG_SURFACE_STEPS {
             let s = smootherstep(f64::from(i) / f64::from(DRAG_SURFACE_STEPS));
-            let point = (start.0 + (destination.0 - start.0) * s, start.1 + (destination.1 - start.1) * s);
+            let point = (start.0 + (primary.0 - start.0) * s, start.1 + (primary.1 - start.1) * s);
             move_drag(target, pressed, point, event_number, last_self_input)?;
-            thread::sleep(DRAG_SURFACE_STEP);
+            drag_sleep(DRAG_SURFACE_STEP);
         }
     }
-    move_drag(target, pressed, destination, event_number, last_self_input)?;
+    move_drag(target, pressed, primary, event_number, last_self_input)?;
+    if overshoot.is_some() {
+        drag_sleep(DRAG_SURFACE_STEP);
+        move_drag(target, pressed, destination, event_number, last_self_input)?;
+    }
     finish_drag_motion(target, pressed, destination, event_number, saw_native_drag, last_self_input)
 }
 
 fn foreground_drag_motion(
     target: &MouseTarget,
     pressed: &mut PressedButton<'_>,
+    overshoot: Option<(f64, f64)>,
     destination: (f64, f64),
     event_number: i64,
     last_self_input: &Mutex<Option<Instant>>,
 ) -> Result<DragMotionReport, ActionEffect> {
-    let (dist, saw_native_drag) = drag_breakout(target, pressed, destination, event_number, last_self_input)?;
+    let primary = overshoot.unwrap_or(destination);
+    let (dist, saw_native_drag) = drag_breakout(target, pressed, primary, event_number, last_self_input)?;
     let duration_secs = drag_duration_secs(dist);
     let steps = ((duration_secs * 120.0).round() as usize).clamp(6, 24);
     let step_delay = Duration::from_secs_f64((duration_secs / steps as f64).min(0.012));
     let start = pressed.at;
     for i in 1..=steps {
         let s = smootherstep(i as f64 / steps as f64);
-        let point = (start.0 + (destination.0 - start.0) * s, start.1 + (destination.1 - start.1) * s);
+        let point = (start.0 + (primary.0 - start.0) * s, start.1 + (primary.1 - start.1) * s);
         move_drag(target, pressed, point, event_number, last_self_input)?;
-        thread::sleep(step_delay);
+        drag_sleep(step_delay);
+    }
+    if overshoot.is_some() {
+        move_drag(target, pressed, destination, event_number, last_self_input)?;
+        drag_sleep(step_delay);
     }
     finish_drag_motion(target, pressed, destination, event_number, saw_native_drag, last_self_input)
 }
@@ -733,7 +740,7 @@ mod tests {
         let mut pressed = PressedButton::new(&target, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_MOUSE_BUTTON_LEFT, 7, from);
         let endpoint = (280.0, 172.0);
         let last_input = Mutex::new(None);
-        let res = background_drag_motion(&target, &mut pressed, endpoint, 7, false, &last_input);
+        let res = background_drag_motion(&target, &mut pressed, None, endpoint, 7, false, &last_input);
         assert!(res.is_ok(), "background_drag_motion failed: {res:?}");
         let locs = take_native_post_locations();
         assert_eq!(locs.len(), 2, "expected breakout move near source then direct move to destination, got {locs:?}");

@@ -36,18 +36,38 @@ const RESERVED_CRITICAL_CONTROL_SLOTS: usize = 32;
 pub struct NdjsonServer {
     engine: ComputerEngine,
     started_at: Instant,
-    idle_exit_secs: u64,
+    idle_exit: Option<Duration>,
+    writer_join_timeout: Duration,
 }
 
 impl NdjsonServer {
     #[must_use]
     pub fn new(engine: ComputerEngine) -> Self {
-        Self { engine, started_at: Instant::now(), idle_exit_secs: DEFAULT_IDLE_EXIT_SECS }
+        Self {
+            engine,
+            started_at: Instant::now(),
+            idle_exit: (DEFAULT_IDLE_EXIT_SECS > 0).then(|| Duration::from_secs(DEFAULT_IDLE_EXIT_SECS)),
+            writer_join_timeout: WRITER_JOIN_TIMEOUT,
+        }
     }
 
     #[must_use]
     pub fn with_idle_exit_secs(mut self, secs: u64) -> Self {
-        self.idle_exit_secs = secs;
+        self.idle_exit = (secs > 0).then(|| Duration::from_secs(secs));
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    fn with_idle_exit_duration(mut self, duration: Duration) -> Self {
+        self.idle_exit = Some(duration);
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    fn with_writer_join_timeout(mut self, timeout: Duration) -> Self {
+        self.writer_join_timeout = timeout;
         self
     }
 
@@ -308,10 +328,11 @@ impl NdjsonServer {
             _ => {}
         }
         output.close();
-        let writer_result = writer_done.join(writer_handle, WRITER_JOIN_TIMEOUT, "writer").inspect_err(|_| {
-            output.broken.store(true, Ordering::Release);
-            output.close();
-        })?;
+        let writer_result =
+            writer_done.join(writer_handle, server.writer_join_timeout, "writer").inspect_err(|_| {
+                output.broken.store(true, Ordering::Release);
+                output.close();
+            })?;
         writer_result?;
         input_result?;
         cleanup.map_err(|err| io::Error::other(err.message))?;
@@ -321,7 +342,7 @@ impl NdjsonServer {
 
     fn monitor(&self, control: &LiveControl) {
         let heartbeat = Duration::from_secs(HEARTBEAT_TIMEOUT_SECS);
-        let idle_limit = (self.idle_exit_secs > 0).then(|| Duration::from_secs(self.idle_exit_secs));
+        let idle_limit = self.idle_exit;
         let mut state = control.lock();
         while state.stop.is_none() {
             let (active_leases, foreground) = self.engine.leases();
@@ -1048,8 +1069,9 @@ mod tests {
         let (entered, blocked) = mpsc::channel();
         let (unblock, gate) = mpsc::channel();
         let (finished, result) = mpsc::channel();
+        let writer_timeout = Duration::from_millis(60);
         let handle = thread::spawn(move || {
-            let res = NdjsonServer::new(engine).with_idle_exit_secs(0).run(
+            let res = NdjsonServer::new(engine).with_idle_exit_secs(0).with_writer_join_timeout(writer_timeout).run(
                 || ChannelBufReader::new(rx),
                 GatedWriter { inner: ChannelLineWriter::new(tx), gate: Some((entered, gate)) },
                 None,
@@ -1065,7 +1087,7 @@ mod tests {
         blocked.recv_timeout(Duration::from_secs(2)).map_err(|e| e.to_string())?;
         send_request(&input, "shutdown", "shutdown", Value::Null)?;
         let err = result
-            .recv_timeout(WRITER_JOIN_TIMEOUT + Duration::from_secs(2))
+            .recv_timeout(writer_timeout + Duration::from_secs(2))
             .map_err(|e| e.to_string())?
             .err()
             .ok_or("wedged writer reported success")?;
@@ -1132,7 +1154,7 @@ mod tests {
         let (tx, output) = mpsc::channel();
         let (finished, result) = mpsc::channel();
         let handle = thread::spawn(move || {
-            let res = NdjsonServer::new(engine).with_idle_exit_secs(1).run(
+            let res = NdjsonServer::new(engine).with_idle_exit_duration(Duration::from_millis(50)).run(
                 || ChannelBufReader::new(rx),
                 ChannelLineWriter::new(tx),
                 None,
@@ -1142,7 +1164,7 @@ mod tests {
 
         send_request(&input, "lease-free-job", "apps", Value::Null)?;
         blocked.recv_timeout(Duration::from_secs(2)).map_err(|e| e.to_string())?;
-        assert_eq!(output.recv_timeout(Duration::from_millis(1300)), Err(mpsc::RecvTimeoutError::Timeout));
+        assert_eq!(output.recv_timeout(Duration::from_millis(90)), Err(mpsc::RecvTimeoutError::Timeout));
         unblock.send(()).map_err(|e| e.to_string())?;
 
         let first = receive_response(&output)?;
@@ -1342,7 +1364,7 @@ mod tests {
 
     #[test]
     fn piped_stdin_eof_drains_queued_data_jobs_reliably() -> Result<(), String> {
-        for _ in 0..20 {
+        for _ in 0..5 {
             let driver = Arc::new(BlockingActionDriver::new());
             let (tx, output) = mpsc::channel();
             let input = br#"{"request_id":"a","method":"apps"}

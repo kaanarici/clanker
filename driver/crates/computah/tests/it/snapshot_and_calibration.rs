@@ -158,7 +158,7 @@ fn read_then_screenshot_preserves_ax_elements_and_inherits_native_handles() -> R
 }
 
 #[test]
-fn snapshot_ring_evicts_after_four_and_stop_releases_all_remaining_handles() -> Result<(), String> {
+fn snapshot_ring_evicts_oldest_and_stop_releases_all_remaining_handles() -> Result<(), String> {
     let driver = HarnessDriver::new();
     let engine = ComputerEngine::new(Arc::clone(&driver) as Arc<dyn SurfaceDriver>);
     let (lease_id, generation, snap1, target) = start_and_observe(&engine)?;
@@ -204,7 +204,7 @@ fn snapshot_ring_evicts_after_four_and_stop_releases_all_remaining_handles() -> 
     });
     assert!(still_valid.effect.is_confirmed());
 
-    // Stopping the lease releases the remaining 4 retained snapshots.
+    // Stopping the lease releases all remaining retained snapshots.
     engine
         .stop(&StopRequest { lease_id: lease_id.clone(), user_initiated: false, reason: None })
         .map_err(|e| e.message)?;

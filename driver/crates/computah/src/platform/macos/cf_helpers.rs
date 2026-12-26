@@ -616,23 +616,6 @@ pub(super) struct ProcessIdentity {
 
 impl ProcessIdentity {
     #[must_use]
-    pub(super) fn to_app_info(&self, pid: u32, active: bool, hidden: bool) -> crate::protocol::AppInfo {
-        let fallback_name = if self.exe_name.is_empty() { "unknown".to_string() } else { self.exe_name.clone() };
-        let app_id =
-            self.bundle_id.clone().or_else(|| self.signing_id.clone()).unwrap_or_else(|| fallback_name.clone());
-        let name = if self.bundle_name.is_empty() { fallback_name } else { self.bundle_name.clone() };
-        crate::protocol::AppInfo {
-            app_id,
-            name,
-            pid,
-            bundle_path: self.bundle_path.clone(),
-            code_identity: self.code_identity.clone(),
-            active,
-            hidden,
-        }
-    }
-
-    #[must_use]
     pub(super) fn into_app_info(self, pid: u32, active: bool, hidden: bool) -> crate::protocol::AppInfo {
         let fallback_name = if self.exe_name.is_empty() { "unknown".to_string() } else { self.exe_name };
         let app_id = self.bundle_id.or(self.signing_id).unwrap_or_else(|| fallback_name.clone());
@@ -648,11 +631,10 @@ impl ProcessIdentity {
         }
     }
 
-    /// True when this process matches any app/security blocklist rule by executable name, any
-    /// enclosing `.app`/`.appex`/`.xpc` bundle stem or bundle ID, signing ID, or code identity
-    /// (fails closed when the executable path could not be resolved).
+    /// True when this process matches any blocklist rule outside `AppInfo` (unresolvable path,
+    /// shadowed executable name, or nested `.app`/`.appex`/`.xpc` bundle stem/ID).
     #[must_use]
-    pub(super) fn is_blocked(&self, pid: u32) -> bool {
+    pub(super) fn is_blocked_by_ancestry(&self) -> bool {
         if !self.exec_path_present {
             return true;
         }
@@ -668,8 +650,38 @@ impl ProcessIdentity {
                 return true;
             }
         }
-        crate::policy::blocked_app_info_reason(&self.to_app_info(pid, true, false)).is_some()
+        false
     }
+
+    /// True when this process matches any app/security blocklist rule by executable name, any
+    /// enclosing `.app`/`.appex`/`.xpc` bundle stem or bundle ID, signing ID, or code identity
+    /// (fails closed when the executable path could not be resolved).
+    #[must_use]
+    pub(super) fn is_blocked(&self, pid: u32) -> bool {
+        if self.is_blocked_by_ancestry() {
+            return true;
+        }
+        let fallback_name = if self.exe_name.is_empty() { "unknown" } else { self.exe_name.as_str() };
+        let app_id = self.bundle_id.as_deref().or(self.signing_id.as_deref()).unwrap_or(fallback_name);
+        let name = if self.bundle_name.is_empty() { fallback_name } else { self.bundle_name.as_str() };
+        let app = crate::protocol::AppInfo {
+            app_id: app_id.to_string(),
+            name: name.to_string(),
+            pid,
+            bundle_path: self.bundle_path.clone(),
+            code_identity: self.code_identity.clone(),
+            active: true,
+            hidden: false,
+        };
+        crate::policy::blocked_app_info_reason(&app).is_some()
+    }
+}
+
+/// Process-wide non-zero monotonic millisecond clock shared across macOS focus/tap/observer subsystems.
+#[must_use]
+pub(super) fn monotonic_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    u64::try_from(START.get_or_init(Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX - 1).saturating_add(1)
 }
 
 #[must_use]
@@ -693,7 +705,7 @@ pub(super) fn resolve_process_identity_from_exec(pid: u32, exec_path: Option<&st
     let primary_idx = primary_root.and_then(|p| roots.iter().position(|r| r == p));
     let bundle_name = primary_idx.map(|i| enclosing_bundles[i].0.clone()).unwrap_or_default();
     let bundle_id = primary_idx.and_then(|i| enclosing_bundles[i].1.clone());
-    let code_info = pid_code_identity(pid);
+    let code_info = exec_path.and_then(|exec| pid_code_identity_with_exec(pid, exec));
     let signing_id = code_info.as_ref().filter(|c| !c.signing_id.is_empty()).map(|c| c.signing_id.clone());
     let code_identity = code_info.map(|c| c.code_identity);
     ProcessIdentity {
@@ -745,12 +757,10 @@ fn cached_pid_code_identity(
 /// Checks live kernel `CS_VALID` dynamic status via `SecCodeCopyGuestWithAttributes` +
 /// `SecCodeCopySigningInformation(kSecCSSigningInformation | kSecCSDynamicInformation)` without
 /// scanning bundle disk resources, and fails closed (`None`) if invalid (without negative caching).
-#[must_use]
-pub(super) fn pid_code_identity(pid: u32) -> Option<PidCodeIdentity> {
+fn pid_code_identity_with_exec(pid: u32, exec: &str) -> Option<PidCodeIdentity> {
     static CACHE: OnceLock<PidIdentityCache> = OnceLock::new();
     let start = process_start_time(pid)?;
-    let exec = process_path(pid)?;
-    let key = (pid, start.0, start.1, exec);
+    let key = (pid, start.0, start.1, exec.to_string());
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     cached_pid_code_identity(cache, key, Instant::now(), || query_pid_code_identity_uncached(pid, false))
 }
@@ -759,21 +769,23 @@ pub(super) fn pid_code_identity(pid: u32) -> Option<PidCodeIdentity> {
 ///
 /// Always queries live kernel `CS_VALID` + `cdhash` first (catching `execve()` and post-launch
 /// dynamic signature invalidation immediately), and caches only the expensive disk
-/// `SecCodeCheckValidity` proof per `(pid, start_time, exec_path, code_identity)`.
+/// `SecCodeCheckValidity` proof per `(pid, start_time, exec_path, code_identity)` — reusing the
+/// same `SecCodeRef` guest on a cache miss instead of querying Security.framework twice.
 #[must_use]
 pub(super) fn verify_pid_code_identity(pid: u32) -> Option<PidCodeIdentity> {
     type VerifiedDiskKey = (u32, u64, u64, String, String);
     static VERIFIED_DISK_CACHE: OnceLock<Mutex<HashSet<VerifiedDiskKey>>> = OnceLock::new();
     let start = process_start_time(pid)?;
     let exec = process_path(pid)?;
-    let live = query_pid_code_identity_uncached(pid, false)?;
+    let guest = copy_guest_sec_code(pid)?;
+    let live = query_guest_code_identity(&guest)?;
     let key = (pid, start.0, start.1, exec, live.code_identity.clone());
     let cache = VERIFIED_DISK_CACHE.get_or_init(|| Mutex::new(HashSet::new()));
     if cache.lock().is_ok_and(|g| g.contains(&key)) {
         return Some(live);
     }
-    let verified = query_pid_code_identity_uncached(pid, true)?;
-    if verified.code_identity != live.code_identity {
+    // SAFETY: `guest` is a live owned SecCodeRef for `pid`.
+    if unsafe { SecCodeCheckValidity(guest.as_ptr(), 0, ptr::null()) } != 0 {
         return None;
     }
     if let Ok(mut guard) = cache.lock() {
@@ -782,15 +794,13 @@ pub(super) fn verify_pid_code_identity(pid: u32) -> Option<PidCodeIdentity> {
         }
         guard.insert(key);
     }
-    Some(verified)
+    Some(live)
 }
 
-fn query_pid_code_identity_uncached(pid: u32, check_validity: bool) -> Option<PidCodeIdentity> {
+fn copy_guest_sec_code(pid: u32) -> Option<CfRef> {
     let pid_i32 = i32::try_from(pid).ok()?;
     let pid_num = cf_number_from_i32(pid_i32)?;
-    // SAFETY: Constructs a 1-entry CFDictionary `{ kSecGuestAttributePid: pid_num }`, queries the
-    // running guest code object, checks dynamic validity (`CS_VALID` + optional `SecCodeCheckValidity`),
-    // and extracts team/signing identifier/CDHash.
+    // SAFETY: Constructs a 1-entry CFDictionary `{ kSecGuestAttributePid: pid_num }` and queries the running guest code object.
     unsafe {
         let keys = [kSecGuestAttributePid];
         let vals = [pid_num.as_ptr()];
@@ -806,10 +816,22 @@ fn query_pid_code_identity_uncached(pid: u32, check_validity: bool) -> Option<Pi
         if SecCodeCopyGuestWithAttributes(ptr::null(), attrs.as_ptr(), 0, &mut guest_raw) != 0 {
             return None;
         }
-        let guest = CfRef::from_owned(guest_raw)?;
-        if check_validity && SecCodeCheckValidity(guest.as_ptr(), 0, ptr::null()) != 0 {
-            return None;
-        }
+        CfRef::from_owned(guest_raw)
+    }
+}
+
+fn query_pid_code_identity_uncached(pid: u32, check_validity: bool) -> Option<PidCodeIdentity> {
+    let guest = copy_guest_sec_code(pid)?;
+    // SAFETY: `guest` is a live owned SecCodeRef.
+    if check_validity && unsafe { SecCodeCheckValidity(guest.as_ptr(), 0, ptr::null()) } != 0 {
+        return None;
+    }
+    query_guest_code_identity(&guest)
+}
+
+fn query_guest_code_identity(guest: &CfRef) -> Option<PidCodeIdentity> {
+    // SAFETY: Queries dynamic signing information from a live owned SecCodeRef.
+    unsafe {
         let mut info_ptr: CFDictionaryRef = ptr::null();
         let flags = K_SEC_CS_SIGNING_INFORMATION | K_SEC_CS_DYNAMIC_INFORMATION;
         if SecCodeCopySigningInformation(guest.as_ptr(), flags, &mut info_ptr) != 0 {

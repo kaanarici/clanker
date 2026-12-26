@@ -250,15 +250,23 @@ fn verify_point_via_exhaustive_window_scan(
     // Any same-PID overlay/sheet covering `pt` cannot be verified without hit-testing: fail closed.
     if let Ok(wid_u32) = u32::try_from(expected_window_id) {
         let above = query_above_window_records(wid_u32);
-        let sheets = attached_sheet_window_ids(pid, expected_window_id);
-        let covered_by_same_pid_overlay = above.iter().any(|rec| {
-            rec.owner_pid == pid
-                && u64::from(rec.window_id) != expected_window_id
-                && rec.bounds.contains(pt.0, pt.1)
-                && (rec.layer >= 0 || sheets.contains(&u64::from(rec.window_id)))
-        });
-        if covered_by_same_pid_overlay {
-            return Err(original_err);
+        let same_pid_covering: Vec<&WindowOverlayRecord> = above
+            .iter()
+            .filter(|rec| {
+                rec.owner_pid == pid
+                    && u64::from(rec.window_id) != expected_window_id
+                    && rec.bounds.contains(pt.0, pt.1)
+            })
+            .collect();
+        if !same_pid_covering.is_empty() {
+            let covered_by_nonneg = same_pid_covering.iter().any(|rec| rec.layer >= 0);
+            if covered_by_nonneg {
+                return Err(original_err);
+            }
+            let sheets = attached_sheet_window_ids(pid, expected_window_id);
+            if same_pid_covering.iter().any(|rec| sheets.contains(&u64::from(rec.window_id))) {
+                return Err(original_err);
+            }
         }
     }
     let Some(win_el) = find_ax_window(pid, expected_window_id) else {
@@ -555,7 +563,11 @@ fn check_live_point_target_once(
                 Some(wid) => {
                     let above =
                         u32::try_from(expected_window_id).ok().map(query_above_window_records).unwrap_or_default();
-                    let sheets = attached_sheet_window_ids(pid, expected_window_id);
+                    let sheets = if above.iter().any(|r| r.owner_pid == pid) {
+                        attached_sheet_window_ids(pid, expected_window_id)
+                    } else {
+                        Vec::new()
+                    };
                     is_same_pid_foreground_target(pid, expected_window_id, Some((pid, wid)), &above, &sheets)
                         || super::popup_host::popup_host_window(pid, wid, deadline) == Some(expected_window_id)
                 }
@@ -698,9 +710,11 @@ fn check_live_ancestor_element_probe(el: AXUIElementRef, mode: DeliveryMode) -> 
 fn check_live_element_probe(el: AXUIElementRef, mode: DeliveryMode) -> Result<String, PointProbeError> {
     let batch = copy_attrs(el, LIVE_ATTRS).map_err(|rc| PointProbeError::Ax("attribute batch", rc))?;
     let role = check_role(&batch, "target element")?;
-    let check_sensitive = is_text_input_role(&role) || is_attr_settable(el, "AXValue");
     let labels = live_labels(&batch, 2)?;
-    if let Some((attr, _)) = labels.iter().find(|(_, label)| check_sensitive && is_sensitive_field_label(label)) {
+    // Only issue the cross-process `AXValue` settability IPC when a label actually looks sensitive.
+    if let Some((attr, _)) = labels.iter().find(|(_, label)| is_sensitive_field_label(label))
+        && (is_text_input_role(&role) || is_attr_settable(el, "AXValue"))
+    {
         let refusal = format!("live {attr} marks the element as a payment/OTP/secret field");
         return Err(ActionEffect::refused(RefusalCode::SensitiveField, refusal).into());
     }

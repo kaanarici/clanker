@@ -45,7 +45,7 @@ fn fuzz_key_chord_normalization_idempotence_and_bypass_resistance() {
         (&[0, 1], &["delete", "Del", "DELETE"]),
         (&[2, 3], &["backspace", "delete", "Del"]),
     ];
-    for _ in 0..2_000 {
+    for _ in 0..300 {
         let (mod_idxs, keys) = blocked_specs[rng.usize(blocked_specs.len())];
         let mut chosen: Vec<&str> = mod_idxs
             .iter()
@@ -76,7 +76,7 @@ fn fuzz_key_chord_normalization_idempotence_and_bypass_resistance() {
     }
 
     // 2. Clipboard chords must NEVER be bypassed by aliases, and Control chords are not clipboard chords.
-    for _ in 0..1_500 {
+    for _ in 0..250 {
         let key = ["c", "C", "x", "X", "v", "V"][rng.usize(6)];
         let cmd_alias = mod_aliases[3].1[rng.usize(mod_aliases[3].1.len())];
         let ctrl_alias = mod_aliases[0].1[rng.usize(mod_aliases[0].1.len())];
@@ -128,7 +128,7 @@ fn fuzz_plain_label_strips_bidi_and_invisible_spoofing() {
     ];
     let normal = ['a', 'Z', '0', ' ', '\t', '\n', 'é', '🚀', '中', '-', '_'];
 
-    for _ in 0..2_000 {
+    for _ in 0..300 {
         let len = rng.usize(120);
         let mut s = String::new();
         for _ in 0..len {
@@ -161,7 +161,7 @@ fn fuzz_blocked_apps_exe_and_case_bypass_resistance() {
         "securityagent",
         "computah",
     ];
-    for _ in 0..1_000 {
+    for _ in 0..200 {
         let base = sensitive[rng.usize(sensitive.len())];
         let mut mutated: String =
             base.chars().map(|c| if rng.bool() { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }).collect();

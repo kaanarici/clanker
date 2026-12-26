@@ -3,7 +3,9 @@
 
 #![allow(unsafe_code, reason = "isolated macOS Quartz event-tap list FFI")]
 
+use std::collections::HashSet;
 use std::ptr;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,16 +16,55 @@ use super::ffi::{CGEventTapInformation, CGGetEventTapList, K_CG_EVENT_KEY_DOWN, 
 /// `kCGEventKeyDown | kCGEventKeyUp`: required for Escape abort and stray-keystroke redirection.
 const KEYBOARD_EVENTS_MASK: u64 = (1u64 << K_CG_EVENT_KEY_DOWN) | (1u64 << K_CG_EVENT_KEY_UP);
 
+/// Tap IDs `(tap_point, event_tap_id)` recently invalidated by this process. Tracking exact stopped
+/// IDs lets `wait_for_own_tap_drain` wait only for dying taps — never stalling 250 ms when another
+/// active background focus session holds a healthy tap at the same tap point.
+fn stopped_tap_ids() -> &'static Mutex<HashSet<(u32, u32)>> {
+    static STOPPED: OnceLock<Mutex<HashSet<(u32, u32)>>> = OnceLock::new();
+    STOPPED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+pub(super) fn note_stopped_tap_ids(tap_point: u32, ids: &[u32]) {
+    if ids.is_empty() {
+        return;
+    }
+    if let Ok(mut set) = stopped_tap_ids().lock() {
+        if set.len() > 64 {
+            set.clear();
+        }
+        for &id in ids {
+            set.insert((tap_point, id));
+        }
+    }
+}
+
 /// Wait briefly for any just-stopped tap owned by this process at `tap_point` to disappear from
 /// `CGGetEventTapList` so WindowServer cannot recycle its `event_tap_id` into `before`.
 pub(super) fn wait_for_own_tap_drain(tap_point: u32, budget: Duration) {
+    let tracked: Vec<u32> = stopped_tap_ids()
+        .lock()
+        .ok()
+        .map(|set| set.iter().filter_map(|&(pt, id)| (pt == tap_point).then_some(id)).collect())
+        .unwrap_or_default();
+    if tracked.is_empty() {
+        return;
+    }
     let self_pid = i32::try_from(std::process::id()).unwrap_or(-1);
     let deadline = Instant::now() + budget;
     loop {
-        let still_listed = event_tap_rows().is_some_and(|rows| {
-            rows.iter().any(|&(_, point, owner, tapped, _)| owner == self_pid && point == tap_point && tapped == 0)
-        });
-        if !still_listed || Instant::now() >= deadline {
+        let live_ids: HashSet<u32> = event_tap_rows()
+            .map(|rows| {
+                rows.into_iter()
+                    .filter_map(|(id, point, owner, tapped, _)| {
+                        (owner == self_pid && point == tap_point && tapped == 0).then_some(id)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Ok(mut set) = stopped_tap_ids().lock() {
+            set.retain(|&(pt, id)| pt != tap_point || live_ids.contains(&id));
+        }
+        if !tracked.iter().any(|id| live_ids.contains(id)) || Instant::now() >= deadline {
             return;
         }
         thread::sleep(Duration::from_millis(5));
@@ -57,27 +98,38 @@ pub(super) fn tap_ids_before() -> Option<Vec<u32>> {
     event_tap_rows().map(|rows| rows.into_iter().map(|row| row.0).collect())
 }
 
-/// True when the tap this process just created at `tap_point` still receives key down/up events.
-pub(super) fn new_tap_keeps_keyboard_events(before: &[u32], tap_point: u32) -> bool {
+/// Returns the newly created tap ID(s) when the tap this process just created at `tap_point`
+/// still receives key down/up events, or `None` if absent/stripped.
+pub(super) fn new_tap_keyboard_event_ids(before: &[u32], tap_point: u32) -> Option<Vec<u32>> {
     let self_pid = i32::try_from(std::process::id()).unwrap_or(-1);
-    event_tap_rows().is_some_and(|rows| new_event_tap_grants(before, &rows, self_pid, tap_point, KEYBOARD_EVENTS_MASK))
+    let rows = event_tap_rows()?;
+    if !new_event_tap_grants(before, &rows, self_pid, tap_point, KEYBOARD_EVENTS_MASK) {
+        return None;
+    }
+    Some(
+        rows.into_iter()
+            .filter_map(|(id, point, owner, tapped, _)| {
+                (owner == self_pid && point == tap_point && tapped == 0 && !before.contains(&id)).then_some(id)
+            })
+            .collect(),
+    )
 }
 
 /// Poll `CGGetEventTapList` briefly until the just-created tap at `tap_point` appears with
-/// keyboard event bits intact, smoothing WindowServer registration lag on rapid re-entry.
+/// keyboard event bits intact, returning its `event_tap_id`(s) so teardown can track drain.
 pub(super) fn wait_for_new_tap_keyboard_events(
     before: &[u32],
     tap_point: u32,
     attempts: usize,
     poll_interval: Duration,
-) -> bool {
+) -> Option<Vec<u32>> {
     for attempt in 0..attempts.max(1) {
         if attempt > 0 {
             thread::sleep(poll_interval);
         }
-        if new_tap_keeps_keyboard_events(before, tap_point) {
-            return true;
+        if let Some(ids) = new_tap_keyboard_event_ids(before, tap_point) {
+            return Some(ids);
         }
     }
-    false
+    None
 }

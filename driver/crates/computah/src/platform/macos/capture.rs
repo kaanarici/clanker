@@ -440,16 +440,22 @@ fn hit_window_at_point(x: f64, y: f64, mut below_backdrop: Option<&mut BackdropS
     let mut backdrop: Option<WindowHit> = None;
     let mut backdrop_kind: Option<SystemBackdropKind> = None;
     let mut hit: Option<WindowHit> = None;
+    let display_bounds = below_backdrop.as_ref().and_then(|_| display_bounds_for_point((x, y)));
     let options = K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS;
     for_each_cg_window(options, 0, |_, dict| {
         let layer = cf_number_i64(cf_dict_get(dict, "kCGWindowLayer")).unwrap_or(0);
+        if layer < 0 {
+            return ControlFlow::Continue(());
+        }
         let Some(pid) = cf_number_i64(cf_dict_get(dict, "kCGWindowOwnerPID")).and_then(|v| u32::try_from(v).ok())
         else {
             return ControlFlow::Continue(());
         };
-        let owner = cf_string_to_rust(cf_dict_get(dict, "kCGWindowOwnerName"));
-        if layer < 0 || is_pointer_window(layer, owner.as_deref()) {
-            return ControlFlow::Continue(());
+        if layer >= 2_147_483_600 {
+            let owner = cf_string_to_rust(cf_dict_get(dict, "kCGWindowOwnerName"));
+            if is_pointer_window(layer, owner.as_deref()) {
+                return ControlFlow::Continue(());
+            }
         }
         let alpha = cf_number_f64(cf_dict_get(dict, "kCGWindowAlpha")).unwrap_or(1.0);
         if alpha <= 0.01 {
@@ -465,7 +471,7 @@ fn hit_window_at_point(x: f64, y: f64, mut below_backdrop: Option<&mut BackdropS
             return ControlFlow::Continue(());
         };
         if below_backdrop.is_some()
-            && let Some(kind) = classify_display_sized_system_backdrop(pid, bounds, (x, y)).or_else(|| {
+            && let Some(kind) = classify_display_sized_system_backdrop(pid, bounds, display_bounds).or_else(|| {
                 (layer > 0 && !super::verify::is_pid_blocked(pid))
                     .then_some(SystemBackdropKind::ClickThroughFloatingOverlay)
             })
@@ -525,8 +531,12 @@ fn classify_system_backdrop_path(path: &str) -> Option<SystemBackdropKind> {
     }
 }
 
-fn classify_display_sized_system_backdrop(pid: u32, bounds: Rect, pt: (f64, f64)) -> Option<SystemBackdropKind> {
-    if display_bounds_for_point(pt) != Some(bounds) {
+fn classify_display_sized_system_backdrop(
+    pid: u32,
+    bounds: Rect,
+    display_bounds: Option<Rect>,
+) -> Option<SystemBackdropKind> {
+    if display_bounds != Some(bounds) {
         return None;
     }
     process_path(pid).as_deref().and_then(classify_system_backdrop_path)
@@ -578,11 +588,14 @@ pub(super) fn capture_window(pid: u32, window_id: u64) -> Result<CapturedImage, 
 
     let (jpeg_bytes, width, height) =
         downscale_and_encode_jpeg(&cg_image, MAX_OBSERVE_SCREENSHOT_SIDE, OBSERVE_JPEG_QUALITY)?;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg_bytes);
+    const PREFIX: &str = "data:image/jpeg;base64,";
+    let mut data_url = String::with_capacity(PREFIX.len() + jpeg_bytes.len().div_ceil(3) * 4);
+    data_url.push_str(PREFIX);
+    base64::engine::general_purpose::STANDARD.encode_string(&jpeg_bytes, &mut data_url);
     let (scale_x, scale_y) = compute_scale_factors(bounds_before, width, height);
 
     Ok(CapturedImage {
-        data_url: format!("data:image/jpeg;base64,{b64}"),
+        data_url,
         width,
         height,
         scale_x,

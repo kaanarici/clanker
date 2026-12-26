@@ -39,7 +39,7 @@ use super::ffi::{
 };
 #[cfg(any(test, feature = "test-hooks"))]
 use super::ffi::{CGEventCreateKeyboardEvent, CGEventSourceCreate};
-use super::tap_list::{tap_ids_before, wait_for_new_tap_keyboard_events, wait_for_own_tap_drain};
+use super::tap_list::{note_stopped_tap_ids, tap_ids_before, wait_for_new_tap_keyboard_events, wait_for_own_tap_drain};
 
 const ESCAPE_KEYCODE: i64 = 0x35;
 const KEYBOARD_QUIET_SECS: f64 = 0.5;
@@ -501,8 +501,9 @@ impl ForegroundGuard {
                     return signal(Err(denied("failed to create HID event tap (grant Input Monitoring permission)")));
                 }
                 // Quartz strips keyboard bits it will not deliver: without them Escape cannot abort.
-                let keys_granted =
+                let own_tap_ids =
                     wait_for_new_tap_keyboard_events(&taps_before, K_CG_HID_EVENT_TAP, 12, Duration::from_millis(10));
+                let keys_granted = own_tap_ids.is_some();
                 let src = if keys_granted {
                     // SAFETY: `tap` is a live owned CFMachPortRef.
                     unsafe { CFMachPortCreateRunLoopSource(ptr::null(), tap, 0) }
@@ -514,6 +515,9 @@ impl ForegroundGuard {
                     unsafe {
                         CFMachPortInvalidate(tap);
                         CFRelease(tap.cast());
+                    }
+                    if let Some(ids) = &own_tap_ids {
+                        note_stopped_tap_ids(K_CG_HID_EVENT_TAP, ids);
                     }
                     return signal(Err(denied(if keys_granted {
                         "failed to create HID event tap run-loop source"
@@ -567,6 +571,9 @@ impl ForegroundGuard {
                     CGEventTapEnable(tap, 0);
                     CFRunLoopRemoveSource(rl, src, kCFRunLoopDefaultMode);
                     CFMachPortInvalidate(tap);
+                    if let Some(ids) = &own_tap_ids {
+                        note_stopped_tap_ids(K_CG_HID_EVENT_TAP, ids);
+                    }
                     if !delivered.is_null() {
                         CGEventTapEnable(delivered, 0);
                         if !delivered_src.is_null() {
@@ -792,12 +799,12 @@ mod tests {
     fn letting_go_waits_while_our_keys_keep_arriving_but_not_for_one_that_never_does() {
         use super::wait_for_delivery;
         use std::time::{Duration, Instant};
-        let (patience, limit) = (Duration::from_millis(60), Duration::from_secs(5));
-        // Six keys, one every 20 ms: longer than the patience in all, never between two.
+        let (patience, limit) = (Duration::from_millis(20), Duration::from_secs(5));
+        // Six keys, one every 5 ms: longer than the patience in all, never between two.
         let started = Instant::now();
-        let arriving = || 6 - i64::try_from(started.elapsed().as_millis() / 20).unwrap_or(6);
+        let arriving = || 6 - i64::try_from(started.elapsed().as_millis() / 5).unwrap_or(6);
         assert!(wait_for_delivery(patience, limit, || false, arriving));
-        assert!(started.elapsed() >= Duration::from_millis(120));
+        assert!(started.elapsed() >= Duration::from_millis(25));
         assert!(!wait_for_delivery(patience, limit, || false, || 1), "swallowed by another program");
         assert!(!wait_for_delivery(limit, limit, || true, || 1), "Escape ends the wait");
     }

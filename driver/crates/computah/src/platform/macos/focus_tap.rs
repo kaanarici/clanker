@@ -14,7 +14,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use super::cf_helpers::optional_spis;
+use super::cf_helpers::{monotonic_ms as monotonic_ms_u64, optional_spis};
 use super::fence::check_fence;
 use super::ffi::{
     CFMachPortCreateRunLoopSource, CFMachPortInvalidate, CFRelease, CFRunLoopAddSource, CFRunLoopGetCurrent,
@@ -34,7 +34,7 @@ use super::ffi::{
 use super::ffi::{CGEventCreate, CGEventSetIntegerValueField, CGEventSetType, GetProcessForPID};
 use crate::driver::RevocationFence;
 
-use super::tap_list::{tap_ids_before, wait_for_new_tap_keyboard_events, wait_for_own_tap_drain};
+use super::tap_list::{note_stopped_tap_ids, tap_ids_before, wait_for_new_tap_keyboard_events, wait_for_own_tap_drain};
 
 const MAX_SWALLOWED_FOCUS_EVENTS: usize = 16;
 const TAP_STARTUP_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -106,9 +106,7 @@ fn wait_for_press_with_timeout(pid: u32, number: i64, timeout: Duration) {
 }
 
 fn monotonic_ms() -> i64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    let elapsed = START.get_or_init(Instant::now).elapsed().as_millis();
-    i64::try_from(elapsed).unwrap_or(i64::MAX)
+    i64::try_from(monotonic_ms_u64()).unwrap_or(i64::MAX)
 }
 
 /// True when a `0xf102` key-focus claim should invoke `CPSReleaseKeyFocus`: suppresses duplicate
@@ -654,13 +652,13 @@ impl MutationTap {
                     return;
                 }
                 // Without key down/up the tap could not redirect stray keystrokes: fail closed.
-                let keys_granted = wait_for_new_tap_keyboard_events(
+                let own_tap_ids = wait_for_new_tap_keyboard_events(
                     &taps_before,
                     K_CG_ANNOTATED_SESSION_EVENT_TAP,
                     TAP_LIST_POLL_ATTEMPTS,
                     Duration::from_millis(10),
                 );
-                let src = if keys_granted {
+                let src = if own_tap_ids.is_some() {
                     // SAFETY: `tap` is a live owned CFMachPortRef.
                     unsafe { CFMachPortCreateRunLoopSource(ptr::null(), tap, 0) }
                 } else {
@@ -671,6 +669,9 @@ impl MutationTap {
                     unsafe {
                         CFMachPortInvalidate(tap);
                         CFRelease(tap.cast());
+                    }
+                    if let Some(ids) = &own_tap_ids {
+                        note_stopped_tap_ids(K_CG_ANNOTATED_SESSION_EVENT_TAP, ids);
                     }
                     signal(false);
                     return;
@@ -763,6 +764,9 @@ impl MutationTap {
                     }
                     CFRunLoopRemoveSource(rl, src, kCFRunLoopDefaultMode);
                     CFMachPortInvalidate(tap);
+                    if let Some(ids) = &own_tap_ids {
+                        note_stopped_tap_ids(K_CG_ANNOTATED_SESSION_EVENT_TAP, ids);
+                    }
                     ctx.tap_port.store(0, Ordering::Release);
                     CFRelease(src.cast());
                     CFRelease(tap.cast());
@@ -1022,20 +1026,21 @@ mod tests {
     #[test]
     fn a_release_waits_for_its_press_to_arrive_and_only_where_someone_watches() {
         const APP: u32 = 0x7fff_ff04;
+        let timeout = Duration::from_millis(60);
         let took = |number| {
             let started = Instant::now();
-            super::wait_for_press(APP, number);
+            super::wait_for_press_with_timeout(APP, number, timeout);
             started.elapsed()
         };
-        assert!(took(5) < Duration::from_millis(100), "nobody watches this app");
+        assert!(took(5) < Duration::from_millis(50), "nobody watches this app");
         super::note_press(APP, Some(4));
         let arrival = std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(60));
+            std::thread::sleep(Duration::from_millis(20));
             super::note_press(APP, Some(5));
         });
-        assert!((60..240).contains(&took(5).as_millis()), "goes on as soon as the press is there");
-        assert!(took(5) < Duration::from_millis(50), "it has arrived");
-        assert!(took(6) >= super::PRESS_ARRIVAL_TIMEOUT, "one that never shows holds nothing up for long");
+        assert!((15..120).contains(&took(5).as_millis()), "goes on as soon as the press is there");
+        assert!(took(5) < Duration::from_millis(30), "it has arrived");
+        assert!(took(6) >= timeout, "one that never shows holds nothing up for long");
         super::note_press(APP, None);
         assert!(arrival.join().is_ok());
     }

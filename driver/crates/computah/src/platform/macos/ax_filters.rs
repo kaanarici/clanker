@@ -399,11 +399,12 @@ pub(super) fn copy_ax_element_array_paged(el: AXUIElementRef, attr: &str, max_it
     copy_ax_element_array_paged_checked(el, attr, max_items).unwrap_or_default()
 }
 
+const GEOMETRY_ATTRS: &[&str] = &["AXPosition", "AXSize"];
+
 pub(super) fn read_element_bounds(el: AXUIElementRef) -> Option<Rect> {
-    let pos_ref = copy_ax_element(el, "AXPosition")?;
-    let sz_ref = copy_ax_element(el, "AXSize")?;
-    let p = ax_value_point(pos_ref.as_ptr())?;
-    let s = ax_value_size(sz_ref.as_ptr())?;
+    let batch = copy_attrs(el, GEOMETRY_ATTRS).ok()?;
+    let p = ax_value_point(batch_ref(&batch, 0)?)?;
+    let s = ax_value_size(batch_ref(&batch, 1)?)?;
     Some(Rect { x: p.x, y: p.y, width: s.width, height: s.height })
 }
 
@@ -424,16 +425,17 @@ pub(super) fn attr_array(names: &[&str]) -> Option<CfRef> {
     cf_array_from_refs(&refs)
 }
 
-/// Reads all of `names` in one call. The array of names is made once.
+/// Reads all of `names` in one call. The array of names is cached by static slice pointer+len.
 pub(super) fn copy_attrs(el: AXUIElementRef, names: &'static [&'static str]) -> Result<CfRef, i32> {
-    static ARRAYS: OnceLock<Mutex<HashMap<&'static [&'static str], CfRef>>> = OnceLock::new();
+    static ARRAYS: OnceLock<Mutex<HashMap<(usize, usize), CfRef>>> = OnceLock::new();
+    let key = (names.as_ptr() as usize, names.len());
     let made = || {
         let mut arrays = ARRAYS.get_or_init(Mutex::default).lock().ok()?;
-        if let Some(known) = arrays.get(names) {
+        if let Some(known) = arrays.get(&key) {
             return Some(known.clone());
         }
         let array = attr_array(names)?;
-        arrays.insert(names, array.clone());
+        arrays.insert(key, array.clone());
         Some(array)
     };
     copy_batch(el, &made().ok_or(K_AX_ERROR_CANNOT_COMPLETE)?)

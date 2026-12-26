@@ -535,13 +535,8 @@ fn select_target_window_on_space(
     if let Some(win) = window_with_id(pid, app_el, window_id, deadline)? {
         return Ok((win, window_id, None));
     }
-    if Instant::now() + Duration::from_millis(80) < deadline {
-        std::thread::sleep(Duration::from_millis(60));
-        if let Some(win) = window_with_id(pid, app_el, window_id, deadline)? {
-            return Ok((win, window_id, None));
-        }
-    }
     // Chromium's menus and popovers have a window id of their own and no `AXWindow`; they hang under their host's.
+    // Check this and off-space status before sleeping 60 ms so popups and off-space windows never stall.
     if let Some(host) = super::popup_host::popup_host_window(pid, window_id, deadline)
         && let Some(win) = window_with_id(pid, app_el, host, deadline)?
     {
@@ -552,6 +547,12 @@ fn select_target_window_on_space(
             RefusalCode::SurfaceIdentityUnproven,
             format!("window {window_id} is on another desktop or hidden and could not be reached there"),
         ));
+    }
+    if Instant::now() + Duration::from_millis(80) < deadline {
+        std::thread::sleep(Duration::from_millis(60));
+        if let Some(win) = window_with_id(pid, app_el, window_id, deadline)? {
+            return Ok((win, window_id, None));
+        }
     }
     Err(DriverError::refused(
         RefusalCode::WindowMoved,
@@ -920,11 +921,7 @@ fn select_web_area_nodes(web_area: AXUIElementRef, limit: i32) -> Vec<CfRef> {
         return all;
     }
     let vis = web_area_search_predicate(web_area, limit, true, None);
-    if vis.is_empty() {
-        if all.is_empty() { web_area_search_predicate(web_area, limit, false, None) } else { all }
-    } else {
-        vis
-    }
+    if vis.is_empty() { all } else { vis }
 }
 
 /// Enumerate web-area descendants quickly via `AXUIElementsForSearchPredicate`, optionally

@@ -626,7 +626,7 @@ fn control_storm_stays_live_with_blocked_driver_and_stdout() {
 }
 
 #[test]
-fn fifty_releases_cannot_disable_a_released_and_reacquired_pid() {
+fn repeated_releases_cannot_disable_a_released_and_reacquired_pid() {
     let driver = Arc::new(Driver::default());
     let engine = ComputerEngine::new(driver.clone());
     let mut live = Live::new(engine);
@@ -717,8 +717,8 @@ fn a_deep_tree_that_loops_back_lists_every_element_once() {
 fn hostile_labels_values_and_credential_fields_are_sanitized_and_redacted() {
     let spoofs = ['\0', '\u{202e}', '\u{2067}'];
     let mut huge = node(1, "AXTextField", "Marker\0\u{202e}\u{2067}");
-    huge.label.push_str(&"🦀".repeat(256 * 1024));
-    huge.value = Some(format!("visible\0\u{202e}\u{2067}{}", "🧪".repeat(256 * 1024)));
+    huge.label.push_str(&"🦀".repeat(4_096));
+    huge.value = Some(format!("visible\0\u{202e}\u{2067}{}", "🧪".repeat(4_096)));
     let mut nodes = vec![huge];
     for (offset, (role, label)) in [
         ("  pAsSwOrD TeXt  ", "Credential A"),

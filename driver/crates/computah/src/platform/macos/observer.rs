@@ -6,11 +6,11 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use super::cf_helpers::{cf_string, cf_string_to_rust};
+use super::cf_helpers::{cf_string, cf_string_to_rust, monotonic_ms};
 use super::fence::check_fence;
 use super::ffi::{
     AXObserverAddNotification, AXObserverCreate, AXObserverGetRunLoopSource, AXObserverRef,
@@ -48,11 +48,6 @@ const QUIET_NORMAL_MS: u64 = 150;
 const QUIET_NAV_MS: u64 = 300;
 const MAX_SETTLE_NORMAL_MS: u64 = 1_000;
 const MAX_SETTLE_NAV_MS: u64 = 1_500;
-
-fn monotonic_ms() -> u64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    u64::try_from(START.get_or_init(Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX - 1).saturating_add(1)
-}
 
 #[derive(Default)]
 struct ObserverState {

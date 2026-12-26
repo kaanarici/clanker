@@ -439,11 +439,29 @@ fn classify_ax_selected_text_readback(
 }
 
 /// Read `AXValue` while stripping any trailing inline autocomplete selection offered after the caret.
+const TEXT_BEFORE_ATTRS: &[&str] = &["AXValue", "AXSelectedText"];
+
+struct TextFieldSnapshot {
+    raw: String,
+    without_autocomplete: String,
+    kept: usize,
+}
+
+fn read_text_field_snapshot(el: &CfRef) -> Option<TextFieldSnapshot> {
+    let batch = super::ax_filters::copy_attrs(el.as_ptr(), TEXT_BEFORE_ATTRS).ok()?;
+    let raw = super::ax_filters::batch_string_checked(&batch, 0).ok().flatten()?;
+    let selected = super::ax_filters::batch_string_checked(&batch, 1).ok().flatten().unwrap_or_default();
+    let without_autocomplete = if selected.is_empty() {
+        raw.clone()
+    } else {
+        raw.strip_suffix(selected.as_str()).map_or_else(|| raw.clone(), str::to_string)
+    };
+    let kept = raw.chars().count().saturating_sub(selected.chars().count());
+    Some(TextFieldSnapshot { raw, without_autocomplete, kept })
+}
+
 fn read_ax_value_without_autocomplete(el: &CfRef) -> Option<String> {
-    copy_ax_string(el.as_ptr(), "AXValue").map(|v| {
-        let offered = copy_ax_string(el.as_ptr(), "AXSelectedText").unwrap_or_default();
-        if offered.is_empty() { v } else { v.strip_suffix(offered.as_str()).map_or(v.clone(), str::to_string) }
-    })
+    read_text_field_snapshot(el).map(|snap| snap.without_autocomplete)
 }
 
 /// Pre-write user-edit guard: verify `AXValue` still equals `expected_before` right before an AX
@@ -582,15 +600,17 @@ fn try_ax_selected_text_insert(
     el: &CfRef,
     text: &str,
     mode: DeliveryMode,
+    is_chromium: bool,
+    before_snap: Option<&TextFieldSnapshot>,
     element_id: Option<u32>,
     last_self_input: &Mutex<Option<Instant>>,
 ) -> Result<Option<ActionEffect>, ActionEffect> {
-    if text.contains(['\r', '\n', '\t']) || super::verify::element_inside_virtual_table(el) {
+    if text.contains(['\r', '\n', '\t']) || is_chromium || super::verify::element_inside_virtual_table(el) {
         return Ok(None);
     }
     check_secure_event_input()?;
     let role = check_live_element(el.as_ptr(), mode)?;
-    if !crate::policy::is_text_input_role(&role) || drawn_by_chromium(el) {
+    if !crate::policy::is_text_input_role(&role) {
         return Ok(None);
     }
     let selected_settable = is_attr_settable(el.as_ptr(), "AXSelectedText");
@@ -598,25 +618,29 @@ fn try_ax_selected_text_insert(
     if !selected_settable && !value_settable {
         return Ok(None);
     }
-    let Some(before) = copy_ax_string(el.as_ptr(), "AXValue") else {
-        return Ok(None);
+    let owned_snap;
+    let snap = match before_snap {
+        Some(snap) => snap,
+        None => {
+            owned_snap = read_text_field_snapshot(el);
+            let Some(snap) = owned_snap.as_ref() else {
+                return Ok(None);
+            };
+            snap
+        }
     };
-    if before.len() > AX_INSERT_MAX_BEFORE_BYTES {
+    if snap.raw.len() > AX_INSERT_MAX_BEFORE_BYTES {
         return Ok(None);
     }
-    let before_comparable = read_ax_value_without_autocomplete(el).unwrap_or_else(|| before.clone());
-    let Some(kept) = kept_chars(el, Some(&before)) else {
-        return Ok(None);
-    };
 
     if selected_settable
         && let Some(effect) = attempt_ax_attr_insert(
             el,
             "AXSelectedText",
             text,
-            &before,
-            &before_comparable,
-            kept,
+            &snap.raw,
+            &snap.without_autocomplete,
+            snap.kept,
             element_id,
             last_self_input,
         )?
@@ -624,9 +648,17 @@ fn try_ax_selected_text_insert(
         return Ok(Some(effect));
     }
 
-    if can_use_ax_value_tier(text, kept, value_settable)
-        && let Some(effect) =
-            attempt_ax_attr_insert(el, "AXValue", text, &before, &before_comparable, kept, element_id, last_self_input)?
+    if can_use_ax_value_tier(text, snap.kept, value_settable)
+        && let Some(effect) = attempt_ax_attr_insert(
+            el,
+            "AXValue",
+            text,
+            &snap.raw,
+            &snap.without_autocomplete,
+            snap.kept,
+            element_id,
+            last_self_input,
+        )?
     {
         return Ok(Some(effect));
     }
@@ -698,13 +730,19 @@ pub(super) fn post_unicode_text_acquired(
         );
     }
 
+    let ax_target = target_el.or(verified_focused.as_ref());
+    let is_chromium = ax_target.is_some_and(drawn_by_chromium);
+    let readback_before_snap = readback_target.and_then(|(el, _)| read_text_field_snapshot(el));
+
     // Tier 1: Direct atomic `AXSelectedText` insertion on verified non-secure text inputs.
     // Falls through cleanly to batched CGEvents if unsupported, unreadable, or provably a no-op.
-    if let Some(ax_el) = target_el.or(verified_focused.as_ref()).filter(|_| !in_sheet) {
+    if let Some(ax_el) = ax_target.filter(|_| !in_sheet) {
         match try_ax_selected_text_insert(
             ax_el,
             text,
             mode,
+            is_chromium,
+            if target_el.is_some() { readback_before_snap.as_ref() } else { None },
             readback_target.map(|(_, summary)| summary.element_id),
             last_self_input,
         ) {
@@ -714,14 +752,11 @@ pub(super) fn post_unicode_text_acquired(
         }
     }
 
-    let before_raw = readback_target.and_then(|(el, _)| copy_ax_string(el.as_ptr(), "AXValue"));
-    let before_val =
-        readback_target.and_then(|(el, _)| read_ax_value_without_autocomplete(el)).or_else(|| before_raw.clone());
-    let kept = readback_target.and_then(|(el, _)| kept_chars(el, before_raw.as_deref()));
+    let before_val = readback_before_snap.as_ref().map(|s| s.without_autocomplete.clone());
+    let kept = readback_before_snap.as_ref().map(|s| s.kept);
 
     // Tier 2: Batched Unicode CGEvent delivery (up to 20 UTF-16 code units per event).
-    let letter_by_letter =
-        goes_letter_by_letter(text) && target_el.or(verified_focused.as_ref()).is_some_and(drawn_by_chromium);
+    let letter_by_letter = goes_letter_by_letter(text) && is_chromium;
     let segments = split_text_segments(text, soft_line_breaks, if letter_by_letter { 1 } else { UNICODE_CHUNK_UNITS });
     let chunk_delay = if background { BG_CHUNK_DELAY } else { FG_CHUNK_DELAY };
     let mut delivered: u32 = 0;
@@ -909,12 +944,6 @@ pub(super) fn post_unicode_text_acquired(
     ActionEffect::unverifiable("keys sent; verify the text in a screenshot")
 }
 
-/// How many characters of the field's `value` typing at the caret keeps: all but its selection.
-pub(super) fn kept_chars(el: &CfRef, value: Option<&str>) -> Option<usize> {
-    let selected = copy_ax_string(el.as_ptr(), "AXSelectedText").map_or(0, |s| s.chars().count());
-    Some(value?.chars().count().saturating_sub(selected))
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn post_unicode_text(
     pid: u32,
@@ -958,8 +987,7 @@ pub(super) fn post_key_chord(
     let Some(keycode) = key_code.or_else(|| macos_virtual_keycode(key)) else {
         return ActionEffect::refused(RefusalCode::InvalidAction, format!("no macOS virtual keycode for \"{key}\""));
     };
-    let mod_strings: Vec<String> = mods.iter().map(|s| (*s).to_string()).collect();
-    let flags = modifiers_to_cg_flags(&mod_strings);
+    let flags = modifiers_to_cg_flags(mods);
     let unicode_unit = chord_unicode_unit(key, flags);
     let unicode_slice = unicode_unit.as_ref().map(std::slice::from_ref);
     // Refuse before background activation or posting. The host can then take its
@@ -1103,10 +1131,10 @@ fn chord_unicode_unit(key: &str, flags: u64) -> Option<u16> {
     Some(ch as u16)
 }
 
-fn modifiers_to_cg_flags(mods: &[String]) -> u64 {
+fn modifiers_to_cg_flags<S: AsRef<str>>(mods: &[S]) -> u64 {
     let mut flags = 0u64;
     for m in mods {
-        match m.to_ascii_lowercase().as_str() {
+        match m.as_ref().to_ascii_lowercase().as_str() {
             "shift" | "shift_l" | "shift_r" => flags |= K_CG_EVENT_FLAG_MASK_SHIFT,
             "ctrl" | "control" | "control_l" | "control_r" => flags |= K_CG_EVENT_FLAG_MASK_CONTROL,
             "alt" | "option" | "alt_l" | "alt_r" => flags |= K_CG_EVENT_FLAG_MASK_ALTERNATE,

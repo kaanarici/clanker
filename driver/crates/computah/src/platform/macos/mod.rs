@@ -367,10 +367,10 @@ impl MacOsDriver {
             }
             let is_helper = exec_path.as_deref().is_some_and(is_helper_service_path);
             let identity = resolve_process_identity_from_exec(pid, exec_path.as_deref());
-            let blocked_by_identity = identity.is_blocked(pid);
+            let blocked_by_ancestry = identity.is_blocked_by_ancestry();
             let app = identity.into_app_info(pid, active, hidden);
             let blocked_by_app_info = crate::policy::blocked_app_info_reason(&app).is_some();
-            if blocked_by_identity && !blocked_by_app_info {
+            if blocked_by_ancestry && !blocked_by_app_info {
                 // Hidden fail-closed (e.g. unresolvable exec path, nested blocked bundle, or
                 // blocked executable name shadowed by an outer bundle name).
                 extra_blocked_pids.insert(pid);

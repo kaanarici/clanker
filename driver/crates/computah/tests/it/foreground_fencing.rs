@@ -111,7 +111,7 @@ fn late_escape_stops_only_its_own_reservation_owner_and_spares_the_new_watchdog(
     let b = e.start(&start("B", "com.example.other")).map_err(|err| err.message)?;
     let fg_a = e.foreground(&fg(&a.lease_id, None)).map_err(|err| err.message)?;
     e.end_foreground(&end(&a.lease_id, None)).map_err(|err| err.message)?;
-    let fg_b = e.foreground(&fg(&b.lease_id, Some(120))).map_err(|err| err.message)?;
+    let fg_b = e.foreground(&fg(&b.lease_id, Some(60))).map_err(|err| err.message)?;
 
     // The Escape that A's (already torn down) lock latched is delivered only now.
     d.fire_escape(&fg_a.foreground_id);
@@ -120,7 +120,7 @@ fn late_escape_stops_only_its_own_reservation_owner_and_spares_the_new_watchdog(
     assert_eq!(d.foreground_exits.load(Ordering::SeqCst), 1, "B's native lock was not torn down");
 
     // B's watchdog was not cancelled by A's Escape cleanup: it still fires on time.
-    thread::sleep(Duration::from_millis(320));
+    thread::sleep(Duration::from_millis(130));
     assert_eq!(e.leases().1, None);
     assert!(ended(&events.take(), &fg_b.foreground_id, "foreground_timeout"));
     Ok(())
@@ -129,14 +129,14 @@ fn late_escape_stops_only_its_own_reservation_owner_and_spares_the_new_watchdog(
 #[test]
 fn watchdog_fires_at_the_reservation_expiry_not_a_full_duration_after_engage() -> Result<(), String> {
     let d = HarnessDriver::new();
-    d.enter_delay_ms.store(400, Ordering::SeqCst);
+    d.enter_delay_ms.store(80, Ordering::SeqCst);
     let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
     let events = Events::of(&e);
     let (lease, _, _, _) = start_and_observe(&e)?;
-    // Reserved for 600 ms; the native lock takes 400 ms of that to engage.
-    let res = e.foreground(&fg(&lease, Some(600))).map_err(|err| err.message)?;
-    thread::sleep(Duration::from_millis(400));
-    // ~800 ms after acquisition: 200 ms past the 600 ms expiry, 200 ms before 400 + 600 = 1000 ms.
+    // Reserved for 130 ms; the native lock takes 80 ms of that to engage.
+    let res = e.foreground(&fg(&lease, Some(130))).map_err(|err| err.message)?;
+    thread::sleep(Duration::from_millis(95));
+    // ~175 ms after acquisition: 45 ms past the 130 ms expiry, well before 80 + 130 = 210 ms.
     assert!(ended(&events.take(), &res.foreground_id, "foreground_timeout"));
     assert_eq!(e.leases().1, None);
     assert_eq!(d.foreground_exits.load(Ordering::SeqCst), 1);
