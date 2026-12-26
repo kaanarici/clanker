@@ -27,7 +27,6 @@ mod verify;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use crate::driver::{ActionContext, DriverError, FOREGROUND_KEPT, SurfaceDriver, TreeRequest};
 use crate::platform::foreground_lease::CrossAgentForegroundLease;
@@ -222,7 +221,6 @@ impl PidCleanupState {
 pub struct MacOsDriver {
     retained_snapshots: Mutex<HashMap<String, RetainedSnapshot>>,
     pid_state: Mutex<PidCleanupState>,
-    last_self_input: Mutex<Option<Instant>>,
     make_key: MakeKeyState,
     observers: observer::AxObserverRegistry,
     foreground: Mutex<ForegroundSlot>,
@@ -238,7 +236,6 @@ impl MacOsDriver {
         Self {
             retained_snapshots: Mutex::new(HashMap::new()),
             pid_state: Mutex::new(PidCleanupState::default()),
-            last_self_input: Mutex::new(None),
             make_key: MakeKeyState::new(),
             observers: observer::AxObserverRegistry::default(),
             foreground: Mutex::new(ForegroundSlot::default()),
@@ -497,10 +494,9 @@ impl SurfaceDriver for MacOsDriver {
     }
 
     fn human_interacted_since(&self, pid: u32, window_id: u64, since_epoch_ms: u64) -> bool {
-        let last_self = self.last_self_input.lock().ok().and_then(|g| *g);
         let fg_non_self_hid_ms =
             self.foreground.lock().ok().and_then(|g| g.active.as_ref().map(|(_, guard)| guard.last_non_self_hid_ms()));
-        foreground::human_interacted_with_target(pid, window_id, since_epoch_ms, last_self, fg_non_self_hid_ms)
+        foreground::human_interacted_with_target(pid, window_id, since_epoch_ms, fg_non_self_hid_ms)
     }
 
     fn observe_tree(&self, req: &TreeRequest<'_>) -> Result<AxTree, DriverError> {
@@ -623,9 +619,9 @@ impl SurfaceDriver for MacOsDriver {
                 .lock()
                 .ok()
                 .and_then(|slots| slots.get(&ctx.snapshot.snapshot_id)?.elements.get(&summary.element_id).cloned());
-            ax_actions::act_on_element(ctx, retained.as_ref(), summary, &self.last_self_input, &self.make_key)
+            ax_actions::act_on_element(ctx, retained.as_ref(), summary, &self.make_key)
         } else {
-            input::dispatch_action(ctx, &self.last_self_input, &self.make_key)
+            input::dispatch_action(ctx, &self.make_key)
         };
         self.observers.note_input_finished(ctx.lease.app.pid, !matches!(effect, ActionEffect::Refused { .. }));
         effect

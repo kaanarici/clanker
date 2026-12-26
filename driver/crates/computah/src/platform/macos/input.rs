@@ -7,10 +7,9 @@
 
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::driver::ActionContext;
 use crate::policy::normalize_key_chord;
@@ -60,12 +59,20 @@ pub(super) unsafe fn create_synthetic_event_source() -> Option<CfRef> {
 }
 
 /// Monotonically allocate the next mouse event number shared by paired down/drag/up events.
+#[cfg(any(test, feature = "test-hooks"))]
 #[must_use]
 pub fn next_mouse_event_number() -> i64 {
     NEXT_MOUSE_EVENT_NUMBER.fetch_add(1, Ordering::Relaxed)
 }
 
+#[cfg(not(any(test, feature = "test-hooks")))]
+#[must_use]
+pub(super) fn next_mouse_event_number() -> i64 {
+    NEXT_MOUSE_EVENT_NUMBER.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Snapshot of CGEvent integer fields constructed for a mouse event (used in live verification tests).
+#[cfg(any(test, feature = "test-hooks"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MouseEventFieldSnapshot {
     pub field_0_mouse_event_number: i64,
@@ -97,7 +104,7 @@ fn inset_from_display_hot_corner(pt: (f64, f64), display: Rect, win_bounds: Rect
     if (cx - pt.0).abs() > 0.0 && (cy - pt.1).abs() > 0.0 && win_bounds.contains(cx, cy) { (cx, cy) } else { pt }
 }
 
-fn avoid_display_hot_corner(pt: (f64, f64), win_bounds: Rect, mode: DeliveryMode) -> (f64, f64) {
+pub(super) fn avoid_display_hot_corner(pt: (f64, f64), win_bounds: Rect, mode: DeliveryMode) -> (f64, f64) {
     if mode != DeliveryMode::Foreground {
         return pt;
     }
@@ -181,11 +188,7 @@ pub(super) fn background_scope(
 }
 
 /// Dispatch an action aimed at points, or keys for the window, by `CGEventPostToPid` or explicit foreground HID.
-pub(super) fn dispatch_action(
-    ctx: &ActionContext<'_>,
-    last_self_input: &Mutex<Option<Instant>>,
-    make_key: &MakeKeyState,
-) -> ActionEffect {
+pub(super) fn dispatch_action(ctx: &ActionContext<'_>, make_key: &MakeKeyState) -> ActionEffect {
     if let Err(eff) = check_fence() {
         return eff;
     }
@@ -198,8 +201,11 @@ pub(super) fn dispatch_action(
 
     match ctx.kind {
         ActionKind::ChooseOption { value, .. } => {
-            let Some(pt) = ctx.resolved_point else {
-                return ActionEffect::refused(RefusalCode::InvalidAction, "choosing an option needs a point");
+            let Some(pt) = inside(ctx.resolved_point) else {
+                return ActionEffect::refused(
+                    RefusalCode::InvalidCoordinate,
+                    "choosing an option needs a point inside the window",
+                );
             };
             let hit = match check_live_point_target_hit(pid, window_id, pt, mode) {
                 Ok(hit) => hit,
@@ -209,7 +215,16 @@ pub(super) fn dispatch_action(
             for _ in 0..4 {
                 let Some(el) = at else { break };
                 if copy_ax_string(el.as_ptr(), "AXRole").as_deref() == Some("AXPopUpButton") {
-                    return perform_select_option(el.as_ptr(), 0, value, mode, pid, window_id);
+                    if mode == DeliveryMode::Foreground
+                        && let Err(eff) = ensure_foreground_mouse_target(pid, window_id, pt)
+                    {
+                        return eff;
+                    }
+                    // SAFETY: `el` is a live retained AXUIElementRef.
+                    let key_id = ctx
+                        .resolved_element
+                        .map_or_else(|| (unsafe { super::ffi::CFHash(el.as_ptr()) } as u32), |e| e.element_id);
+                    return perform_select_option(el.as_ptr(), key_id, value, mode, pid, window_id);
                 }
                 at = super::ax_filters::copy_ax_ui_element(el.as_ptr(), "AXParent");
             }
@@ -232,7 +247,7 @@ pub(super) fn dispatch_action(
                 None => 0,
             };
             let target = MouseTarget { pid, window_id, win_bounds, mode, flags };
-            perform_pointer_click(&target, pt, *button, *click_count, last_self_input, make_key)
+            perform_pointer_click(&target, pt, *button, *click_count, make_key)
         }
         ActionKind::Hover { .. } => {
             let Some(pt) = inside(ctx.resolved_point) else {
@@ -261,15 +276,9 @@ pub(super) fn dispatch_action(
                     } else {
                         Some(((step_pt.0 - prev.0).round() as i64, (step_pt.1 - prev.1).round() as i64))
                     };
-                    if let Err(eff) = target.post_with_delta(
-                        K_CG_EVENT_MOUSE_MOVED,
-                        K_CG_MOUSE_BUTTON_LEFT,
-                        step_pt,
-                        0,
-                        None,
-                        delta,
-                        last_self_input,
-                    ) {
+                    if let Err(eff) =
+                        target.post_with_delta(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, step_pt, 0, None, delta)
+                    {
                         return eff;
                     }
                     prev = step_pt;
@@ -281,12 +290,10 @@ pub(super) fn dispatch_action(
                 // Prime background window tracking/hover state before mouse-moved so toolkits
                 // (GTK3, AppKit NSTrackingArea, Qt) process pointer-enter/motion without moving
                 // the hardware cursor.
-                if let Err(eff) = post_background_mouse_entered(&target, pt, last_self_input) {
+                if let Err(eff) = post_background_mouse_entered(&target, pt) {
                     return eff;
                 }
-                if let Err(eff) =
-                    target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, None, last_self_input)
-                {
+                if let Err(eff) = target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, None) {
                     return eff;
                 }
             }
@@ -301,25 +308,17 @@ pub(super) fn dispatch_action(
             };
             let pt = avoid_display_hot_corner(pt, win_bounds, mode);
             let target = MouseTarget { pid, window_id, win_bounds, mode, flags: 0 };
-            post_scroll_event(&target, pt, *direction, *amount, last_self_input)
+            post_scroll_event(&target, pt, *direction, *amount)
         }
         // Always the verified keyboard path: never a read-modify-write of `AXValue`.
-        ActionKind::TypeText { text, soft_line_breaks, .. } => post_unicode_text(
-            pid,
-            window_id,
-            win_bounds,
-            text,
-            *soft_line_breaks,
-            mode,
-            last_self_input,
-            make_key,
-            None,
-        ),
+        ActionKind::TypeText { text, soft_line_breaks, .. } => {
+            post_unicode_text(pid, window_id, win_bounds, text, *soft_line_breaks, mode, make_key, None)
+        }
         ActionKind::PressKey { chord, key_code, .. } => {
             let Ok(normalized) = normalize_key_chord(chord) else {
                 return ActionEffect::refused(RefusalCode::BlockedKeyChord, format!("invalid key chord \"{chord}\""));
             };
-            post_key_chord(pid, window_id, win_bounds, &normalized, *key_code, mode, last_self_input, make_key)
+            post_key_chord(pid, window_id, win_bounds, &normalized, *key_code, mode, make_key)
         }
         ActionKind::Drag { .. } => {
             let (Some(from), Some(to)) = (inside(ctx.resolved_point), inside(ctx.secondary_point)) else {
@@ -331,14 +330,7 @@ pub(super) fn dispatch_action(
             let from = avoid_display_hot_corner(from, win_bounds, mode);
             let to = avoid_display_hot_corner(to, win_bounds, mode);
             let via: Vec<_> = ctx.via.iter().map(|&stop| avoid_display_hot_corner(stop, win_bounds, mode)).collect();
-            perform_drag(
-                &MouseTarget { pid, window_id, win_bounds, mode, flags: 0 },
-                from,
-                &via,
-                to,
-                last_self_input,
-                make_key,
-            )
+            perform_drag(&MouseTarget { pid, window_id, win_bounds, mode, flags: 0 }, from, &via, to, make_key)
         }
     }
 }
@@ -355,7 +347,6 @@ pub(super) struct MouseTarget {
 
 impl MouseTarget {
     /// Post one mouse event. Every event except a button release passes the revocation fence first.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn post(
         &self,
         event_type: u32,
@@ -363,13 +354,11 @@ impl MouseTarget {
         pt: (f64, f64),
         click_state: i64,
         event_number: Option<i64>,
-        last_self_input: &Mutex<Option<Instant>>,
     ) -> Result<(), ActionEffect> {
-        self.post_with_delta(event_type, button, pt, click_state, event_number, None, last_self_input)
+        self.post_with_delta(event_type, button, pt, click_state, event_number, None)
     }
 
     /// Post one mouse event with explicit `(delta_x, delta_y)` pixel deltas (`fields 4, 5`).
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn post_with_delta(
         &self,
         event_type: u32,
@@ -378,7 +367,6 @@ impl MouseTarget {
         click_state: i64,
         event_number: Option<i64>,
         delta: Option<(i64, i64)>,
-        last_self_input: &Mutex<Option<Instant>>,
     ) -> Result<(), ActionEffect> {
         check_pointer_on_space()?;
         if !is_mouse_up(event_type) {
@@ -405,9 +393,6 @@ impl MouseTarget {
             check_fence()?;
         }
         self.post_raw(&ev)?;
-        if let Ok(mut guard) = last_self_input.lock() {
-            *guard = Some(Instant::now());
-        }
         Ok(())
     }
 
@@ -457,15 +442,10 @@ impl<'a> PressedButton<'a> {
     }
 
     /// Post the verified mouse-up; disarms only once the release was actually delivered.
-    pub(super) fn release(
-        &mut self,
-        click_state: i64,
-        last_self_input: &Mutex<Option<Instant>>,
-    ) -> Result<(), ActionEffect> {
+    pub(super) fn release(&mut self, click_state: i64) -> Result<(), ActionEffect> {
         // After revocation never re-verify/activate the target; `Drop` sends the raw release instead.
         check_fence()?;
-        let res =
-            self.target.post(self.up_type, self.button, self.at, click_state, Some(self.event_number), last_self_input);
+        let res = self.target.post(self.up_type, self.button, self.at, click_state, Some(self.event_number));
         self.armed = res.is_err();
         res
     }
@@ -501,12 +481,11 @@ pub(super) fn post_single_background_click(
     pt: (f64, f64),
     button: MouseButton,
     click_count: u8,
-    last_self_input: &Mutex<Option<Instant>>,
 ) -> Result<(), ActionEffect> {
     let target = MouseTarget { pid, window_id, win_bounds, mode: DeliveryMode::Background, flags: 0 };
-    target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, None, last_self_input)?;
+    target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, None)?;
     thread::sleep(Duration::from_millis(12));
-    click_sequence(&target, pt, button, click_count, last_self_input)
+    click_sequence(&target, pt, button, click_count)
 }
 
 fn mouse_button_codes(button: MouseButton) -> (u32, u32, u32) {
@@ -523,12 +502,11 @@ fn click_sequence(
     pt: (f64, f64),
     button: MouseButton,
     click_count: u8,
-    last_self_input: &Mutex<Option<Instant>>,
 ) -> Result<(), ActionEffect> {
     let (down_type, up_type, cg_btn) = mouse_button_codes(button);
     for idx in 1..=click_count.max(1) {
         let ev_num = next_mouse_event_number();
-        if let Err(eff) = target.post(down_type, cg_btn, pt, i64::from(idx), Some(ev_num), last_self_input) {
+        if let Err(eff) = target.post(down_type, cg_btn, pt, i64::from(idx), Some(ev_num)) {
             return if idx == 1 {
                 Err(eff)
             } else {
@@ -542,7 +520,7 @@ fn click_sequence(
         if target.mode == DeliveryMode::Background {
             super::focus_tap::wait_for_press(target.pid, ev_num);
         }
-        if pressed.release(i64::from(idx), last_self_input).is_err() {
+        if pressed.release(i64::from(idx)).is_err() {
             return Err(ActionEffect::Unverifiable {
                 reason: "click interrupted after mouse-down; verify before retrying".to_string(),
                 delivery_uncertain: true,
@@ -557,7 +535,6 @@ fn perform_pointer_click(
     pt: (f64, f64),
     button: MouseButton,
     click_count: u8,
-    last_self_input: &Mutex<Option<Instant>>,
     make_key: &MakeKeyState,
 ) -> ActionEffect {
     if let Err(eff) = check_pointer_on_space() {
@@ -595,15 +572,7 @@ fn perform_pointer_click(
     if target.mode == DeliveryMode::Background
         && let Err(eff) =
             make_key.make_key_window(target.pid, target.window_id, target.win_bounds, true, |act_pt, btn, count| {
-                post_single_background_click(
-                    target.pid,
-                    target.window_id,
-                    target.win_bounds,
-                    act_pt,
-                    btn,
-                    count,
-                    last_self_input,
-                )
+                post_single_background_click(target.pid, target.window_id, target.win_bounds, act_pt, btn, count)
             })
     {
         return eff;
@@ -614,16 +583,16 @@ fn perform_pointer_click(
     // tracking on window entry (e.g. GTK3 GtkTreeView expanders, NSTrackingArea) receive
     // prelight/motion events without moving the user's hardware cursor.
     if target.mode == DeliveryMode::Background
-        && let Err(eff) = post_background_mouse_entered(target, pt, last_self_input)
+        && let Err(eff) = post_background_mouse_entered(target, pt)
     {
         return eff;
     }
-    if let Err(eff) = target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, None, last_self_input) {
+    if let Err(eff) = target.post(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pt, 0, None) {
         return eff;
     }
     let move_settle = if target.mode == DeliveryMode::Foreground { FG_MOVE_SETTLE } else { Duration::from_millis(8) };
     thread::sleep(move_settle);
-    if let Err(eff) = click_sequence(target, pt, button, click_count, last_self_input) {
+    if let Err(eff) = click_sequence(target, pt, button, click_count) {
         return eff;
     }
 
@@ -714,19 +683,12 @@ fn build_background_mouse_entered_event(window_id: u64, win_bounds: Rect, pt: (f
     }
 }
 
-fn post_background_mouse_entered(
-    target: &MouseTarget,
-    pt: (f64, f64),
-    last_self_input: &Mutex<Option<Instant>>,
-) -> Result<(), ActionEffect> {
+fn post_background_mouse_entered(target: &MouseTarget, pt: (f64, f64)) -> Result<(), ActionEffect> {
     check_fence()?;
     verify_mouse_event_target(target, K_CG_EVENT_MOUSE_ENTERED, pt)?;
     if let Some(ev) = build_background_mouse_entered_event(target.window_id, target.win_bounds, pt) {
         check_fence()?;
         target.post_raw(&ev)?;
-        if let Ok(mut guard) = last_self_input.lock() {
-            *guard = Some(Instant::now());
-        }
     }
     Ok(())
 }
@@ -882,7 +844,6 @@ pub(super) use tests::take_native_post_locations;
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
-    use std::sync::Mutex;
 
     use super::super::fence::FenceScope;
     use super::super::ffi::{CGEventGetLocation, CfRef};
@@ -939,12 +900,10 @@ mod tests {
         use crate::protocol::MouseButton;
 
         let before = posts();
-        let last = Mutex::new(None);
         {
             let _off = OffSpaceScope::install();
-            for event in [K_CG_EVENT_MOUSE_MOVED, K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_UP] {
-                let res =
-                    target(DeliveryMode::Background).post(event, K_CG_MOUSE_BUTTON_LEFT, (10.0, 10.0), 1, None, &last);
+            for event in [K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_MOUSE_MOVED, K_CG_EVENT_LEFT_MOUSE_UP] {
+                let res = target(DeliveryMode::Background).post(event, K_CG_MOUSE_BUTTON_LEFT, (10.0, 10.0), 1, None);
                 assert_eq!(res.err().and_then(|e| e.refusal_code()), Some(RefusalCode::OffSpace), "event {event}");
             }
             let click = perform_pointer_click(
@@ -952,7 +911,6 @@ mod tests {
                 (10.0, 10.0),
                 MouseButton::Left,
                 1,
-                &last,
                 &MakeKeyState::new(),
             );
             assert_eq!(click.refusal_code(), Some(RefusalCode::OffSpace));
@@ -968,14 +926,12 @@ mod tests {
         let tripper = fence.clone();
         AFTER_PREFLIGHT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || tripper.revoke())));
         let before = posts();
-        let last = Mutex::new(None);
         let res = target(DeliveryMode::Background).post(
             K_CG_EVENT_MOUSE_MOVED,
             K_CG_MOUSE_BUTTON_LEFT,
             (10.0, 10.0),
             0,
             None,
-            &last,
         );
         AFTER_PREFLIGHT.with(|hook| *hook.borrow_mut() = None);
         assert_eq!(res.err().and_then(|e| e.refusal_code()), Some(RefusalCode::LeaseRevoked));
@@ -991,14 +947,12 @@ mod tests {
         // Not frontmost, so the only way forward is activation (`AXFrontmost` / `AXRaise`).
         let res = ensure_foreground_mouse_target(NO_SUCH_PID, 1, (10.0, 10.0));
         assert_eq!(res.err().and_then(|e| e.refusal_code()), Some(RefusalCode::LeaseRevoked));
-        let last = Mutex::new(None);
         let res = target(DeliveryMode::Foreground).post(
             K_CG_EVENT_MOUSE_MOVED,
             K_CG_MOUSE_BUTTON_LEFT,
             (10.0, 10.0),
             0,
             None,
-            &last,
         );
         assert_eq!(res.err().and_then(|e| e.refusal_code()), Some(RefusalCode::LeaseRevoked));
         assert_eq!(posts(), before);
@@ -1036,7 +990,7 @@ mod tests {
         let before = posts();
         let mut pressed = PressedButton::new(&t, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_MOUSE_BUTTON_LEFT, 7, (5.0, 5.0));
         fence.revoke();
-        let res = pressed.release(1, &Mutex::new(None));
+        let res = pressed.release(1);
         assert_eq!(res.err().and_then(|e| e.refusal_code()), Some(RefusalCode::LeaseRevoked));
         drop(pressed);
         assert_eq!(posts(), before + 1, "the raw mouse-up for an issued press is never fenced");
@@ -1064,7 +1018,6 @@ mod tests {
         let _scope = FenceScope::install(&fence);
         // Simulate a foreground MOUSE_DOWN that opened a popup or shifted frontmost before MOUSE_UP.
         let t = target(DeliveryMode::Foreground);
-        let last = Mutex::new(None);
         let mut pressed = PressedButton::new(&t, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_MOUSE_BUTTON_LEFT, 9, (20.0, 20.0));
         // Warm CoreGraphics event source once before measuring steady-state release latency.
         drop(super::build_mouse_event(
@@ -1079,7 +1032,7 @@ mod tests {
             DeliveryMode::Foreground,
         ));
         let start = std::time::Instant::now();
-        let res = pressed.release(1, &last);
+        let res = pressed.release(1);
         let elapsed = start.elapsed();
         assert!(
             res.is_ok(),

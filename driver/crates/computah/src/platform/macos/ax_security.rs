@@ -18,7 +18,7 @@ use crate::receipt::{ActionEffect, RefusalCode};
 
 use super::ax::{attached_sheet_window_ids, copy_ax_bool_or_int, element_window_id, find_ax_window};
 use super::ax_filters::{
-    Visited, apply_deadline_timeout, ax_app, ax_element_pid_checked, ax_hit, batch_bool, batch_i64_checked,
+    Visited, apply_deadline_timeout, ax_app, ax_element_pid_checked, ax_hit, batch_bool_checked, batch_i64_checked,
     batch_optional_label_checked, batch_string_checked, batch_subrole_checked, cf_array_to_ax_elements, copy_attrs,
     copy_ax_element_array_paged, copy_ax_element_array_paged_checked, copy_ax_raw, copy_ax_string,
     copy_ax_string_checked, deadline_timeout, is_attr_settable, read_element_bounds, set_ax_attr, set_ax_timeout_secs,
@@ -258,7 +258,7 @@ fn verify_point_via_exhaustive_window_scan(
     let Ok(Some(cg_win)) = find_nonnegative_layer_window_by_id(pid, expected_window_id) else {
         return Err(original_err);
     };
-    if !cg_win.bounds.contains(pt.0, pt.1) {
+    if !cg_win.on_screen || !cg_win.bounds.contains(pt.0, pt.1) {
         return Err(original_err);
     }
     // Any same-PID overlay/sheet covering `pt` cannot be verified without hit-testing: fail closed.
@@ -334,6 +334,10 @@ fn verify_point_via_exhaustive_window_scan(
             cur_role.as_str(),
             "AXTable" | "AXOutline" | "AXRow" | "AXColumn" | "AXScrollArea" | "AXSplitGroup" | "AXGroup" | "AXWebArea"
         ) && let Some(b) = read_element_bounds(cur.as_ptr())
+            && b.x.is_finite()
+            && b.y.is_finite()
+            && b.width.is_finite()
+            && b.height.is_finite()
             && b.width > 0.0
             && b.height > 0.0
             && !b.contains(pt.0, pt.1)
@@ -424,7 +428,7 @@ pub(super) fn check_live_point_target_hit(
 
 /// Open and Save sheets are drawn by another process: their controls report a window of their own, or the document
 /// under them, never the sheet's window. The sheet they sit in has that window's exact frame.
-pub(super) fn on_remote_sheet(el: &CfRef, pid: u32, window_id: u64) -> bool {
+pub(super) fn on_remote_sheet(el: &CfRef, pid: u32, window_id: u64, deadline: Instant) -> bool {
     if element_window_id(el.as_ptr()) == Some(window_id) {
         return false;
     }
@@ -434,10 +438,16 @@ pub(super) fn on_remote_sheet(el: &CfRef, pid: u32, window_id: u64) -> bool {
     let mut cur = Some(el.clone());
     for _ in 0..MAX_HIT_PARENT_HOPS {
         let Some(node) = cur else { return false };
+        if !apply_deadline_timeout(node.as_ptr(), deadline) {
+            return false;
+        }
+        if ax_element_pid_checked(node.as_ptr()) != Ok(pid) {
+            return false;
+        }
         if copy_ax_string(node.as_ptr(), "AXRole").as_deref() == Some("AXSheet") {
             return read_element_bounds(node.as_ptr()).is_some_and(|b| same_frame(b, window.bounds));
         }
-        cur = super::ax_filters::copy_ax_ui_element(node.as_ptr(), "AXParent");
+        cur = copy_ax_parent_strict(node.as_ptr(), deadline).ok().flatten();
     }
     false
 }
@@ -487,9 +497,10 @@ fn check_live_point_target_once(
     set_ax_timeout_secs(hit.as_ptr(), timeout);
     let hit_role = check_live_element_probe(hit.as_ptr(), mode)?;
     let mut saw_menu = is_menu_role(&hit_role) || hit_role == "AXMenu";
+    let mut saw_menubar = hit_role == "AXMenuBar";
     let mut saw_attached_overlay = matches!(hit_role.as_str(), "AXSheet" | "AXPopover");
     let mut ancestor_wid: Option<u64> = if hit_role == "AXWindow" { ax_window_id(hit.as_ptr()) } else { None };
-    if !matches!(hit_role.as_str(), "AXMenu" | "AXWindow" | "AXApplication") {
+    if !matches!(hit_role.as_str(), "AXWindow" | "AXApplication") {
         let mut cur = hit.clone();
         let mut reached_root = false;
         for _ in 0..MAX_HIT_PARENT_HOPS {
@@ -509,13 +520,16 @@ fn check_live_point_target_once(
                     if is_menu_role(&role) || role == "AXMenu" {
                         saw_menu = true;
                     }
+                    if role == "AXMenuBar" {
+                        saw_menubar = true;
+                    }
                     if matches!(role.as_str(), "AXSheet" | "AXPopover") {
                         saw_attached_overlay = true;
                     }
                     if role == "AXWindow" {
                         ancestor_wid = ax_window_id(parent.as_ptr());
                     }
-                    if matches!(role.as_str(), "AXMenu" | "AXWindow" | "AXApplication") {
+                    if matches!(role.as_str(), "AXWindow" | "AXApplication") {
                         reached_root = true;
                         break;
                     }
@@ -528,7 +542,7 @@ fn check_live_point_target_once(
             return Err(PointProbeError::Ax("ancestor walk exceeded hop limit", K_AX_ERROR_CANNOT_COMPLETE));
         }
     }
-    if !saw_menu {
+    if !saw_menubar {
         let mut hit_wid = element_window_id(hit.as_ptr());
         if mode == DeliveryMode::Foreground
             && ancestor_wid == Some(expected_window_id)
@@ -545,7 +559,8 @@ fn check_live_point_target_once(
         {
             hit_wid = Some(expected_window_id);
         }
-        let remote_sheet = hit_wid != Some(expected_window_id) && on_remote_sheet(&hit, pid, expected_window_id);
+        let remote_sheet =
+            hit_wid != Some(expected_window_id) && on_remote_sheet(&hit, pid, expected_window_id, deadline);
         if remote_sheet && mode == DeliveryMode::Background {
             // Mouse events posted to the app never reach the process that draws the sheet, and nothing says so.
             return Err(ActionEffect::refused(
@@ -554,12 +569,13 @@ fn check_live_point_target_once(
             )
             .into());
         }
+        let attached_to_expected = (saw_attached_overlay || saw_menu) && ancestor_wid == Some(expected_window_id);
         if let (Some(hw), Some(aw)) = (hit_wid, ancestor_wid)
             && hw != aw
             // In full screen a toolbar is a window of its own that hangs in the page window's accessibility tree.
             && hw != expected_window_id
             && !remote_sheet
-            && !(saw_attached_overlay && aw == expected_window_id)
+            && !attached_to_expected
         {
             return Err(ActionEffect::refused(
                 RefusalCode::CoveredTarget,
@@ -567,11 +583,7 @@ fn check_live_point_target_once(
             )
             .into());
         }
-        let resolved_wid = if saw_attached_overlay && ancestor_wid == Some(expected_window_id) {
-            ancestor_wid
-        } else {
-            hit_wid.or(ancestor_wid)
-        };
+        let resolved_wid = if attached_to_expected { ancestor_wid } else { hit_wid.or(ancestor_wid) };
         if resolved_wid != Some(expected_window_id) && !remote_sheet {
             let overlay_ok = match resolved_wid {
                 Some(wid) => {
@@ -952,10 +964,12 @@ pub(super) fn rebind_stale_ax_element(
     visited.insert(&window);
     let mut queue = VecDeque::from([window]);
     let mut found: Option<(CfRef, String)> = None;
+    let mut truncated = false;
     for _ in 0..MAX_REBIND_WINDOW_NODES {
         let Some(cur) = queue.pop_front() else { break };
         check_fence()?;
         if !apply_deadline_timeout(cur.as_ptr(), deadline) {
+            truncated = true;
             break;
         }
         if ax_element_pid_checked(cur.as_ptr()) != Ok(pid) {
@@ -974,10 +988,15 @@ pub(super) fn rebind_stale_ax_element(
         }
         // Asking a page for the label is one call; walking its groups would use up the time.
         let hits = if role == "AXWebArea" { search_page(&cur, expected_label) } else { Vec::new() };
+        if hits.len() >= 32 {
+            truncated = true;
+        }
         if hits.is_empty() {
-            queue.extend(
-                copy_ax_element_array_paged(cur.as_ptr(), "AXChildren", 64).into_iter().filter(|c| visited.insert(c)),
-            );
+            let children = copy_ax_element_array_paged(cur.as_ptr(), "AXChildren", 65);
+            if children.len() > 64 {
+                truncated = true;
+            }
+            queue.extend(children.into_iter().take(64).filter(|c| visited.insert(c)));
         }
         for hit in hits {
             let mut up = copy_ax_parent_strict(hit.as_ptr(), deadline).ok().flatten();
@@ -996,6 +1015,9 @@ pub(super) fn rebind_stale_ax_element(
                 queue.push_back(hit);
             }
         }
+    }
+    if truncated || !queue.is_empty() {
+        return Ok(None);
     }
     Ok(found)
 }
@@ -1213,10 +1235,7 @@ pub(super) fn find_background_menu_shortcut_item(pid: u32, normalized: &str, mod
             ));
         }
     };
-    for (idx, top_item) in bar_children.into_iter().enumerate() {
-        if idx == 0 {
-            continue;
-        }
+    for top_item in bar_children {
         if Instant::now() >= deadline {
             return MenuShortcutLookup::Blocked("menu bar policy scan timed out".into());
         }
@@ -1282,7 +1301,7 @@ pub(super) fn find_background_menu_shortcut_item(pid: u32, normalized: &str, mod
                     batch_i64_checked(&batch, 4),
                     batch_i64_checked(&batch, 5),
                     batch_i64_checked(&batch, 6),
-                    batch_bool(&batch, 2),
+                    batch_bool_checked(&batch, 2),
                 ) {
                     MenuAttrMatch::NoMatch => {}
                     MenuAttrMatch::Blocked(reason) => return MenuShortcutLookup::Blocked(reason),
@@ -1292,7 +1311,7 @@ pub(super) fn find_background_menu_shortcut_item(pid: u32, normalized: &str, mod
                                 "menu item process identity could not be verified".into(),
                             );
                         }
-                        if enabled == Some(true) {
+                        if enabled != Some(false) {
                             return MenuShortcutLookup::Found { element: el, title };
                         }
                     }
@@ -1381,7 +1400,7 @@ fn evaluate_menu_shortcut_attrs(
     mods: Result<Option<i64>, i32>,
     virtual_key: Result<Option<i64>, i32>,
     glyph: Result<Option<i64>, i32>,
-    enabled: Option<bool>,
+    enabled: Result<Option<bool>, i32>,
 ) -> MenuAttrMatch {
     let (Ok(cmd_char), Ok(mods), Ok(virtual_key), Ok(glyph)) = (cmd_char, mods, virtual_key, glyph) else {
         return MenuAttrMatch::Blocked(
@@ -1395,8 +1414,12 @@ fn evaluate_menu_shortcut_attrs(
     let Ok(title_opt) = title else {
         return MenuAttrMatch::Blocked("menu item title could not be read for policy verification".into());
     };
+    let Ok(enabled) = enabled else {
+        return MenuAttrMatch::Blocked("menu item enabled state could not be read for policy verification".into());
+    };
     let title = title_opt.unwrap_or_default();
-    if let Some(reason) = blocked_menu_item_reason_in_mode("AXMenuItem", &title, Some(&raw_sc), mode) {
+    let policy_sc = select_menu_shortcut(&key).unwrap_or(raw_sc);
+    if let Some(reason) = blocked_menu_item_reason_in_mode("AXMenuItem", &title, Some(&policy_sc), mode) {
         return MenuAttrMatch::Blocked(reason.to_string());
     }
     MenuAttrMatch::Matched { title, enabled }
@@ -1417,7 +1440,7 @@ mod tests {
             Ok(Some(0)),
             Ok(None),
             Ok(None),
-            Some(true),
+            Ok(Some(true)),
         );
         assert!(matches!(bad_shortcut, MenuAttrMatch::Blocked(_)));
 
@@ -1430,9 +1453,35 @@ mod tests {
             Ok(Some(0)),
             Ok(None),
             Ok(None),
-            Some(true),
+            Ok(Some(true)),
         );
         assert!(matches!(bad_title, MenuAttrMatch::Blocked(_)));
+
+        // AX error on AXEnabled of a matching shortcut blocks fallback raw key dispatch.
+        let bad_enabled = evaluate_menu_shortcut_attrs(
+            "shift+cmd+s",
+            DeliveryMode::Background,
+            Ok(Some("Save As…".into())),
+            Ok(Some("S".into())),
+            Ok(Some(1)),
+            Ok(None),
+            Ok(None),
+            Err(-25204),
+        );
+        assert!(matches!(bad_enabled, MenuAttrMatch::Blocked(_)));
+
+        // Omitted AXEnabled on a matching shortcut still surfaces the item so dialog ellipsis guard runs.
+        let omitted_enabled = evaluate_menu_shortcut_attrs(
+            "shift+cmd+s",
+            DeliveryMode::Background,
+            Ok(Some("Save As…".into())),
+            Ok(Some("S".into())),
+            Ok(Some(1)),
+            Ok(None),
+            Ok(None),
+            Ok(None),
+        );
+        assert_eq!(omitted_enabled, MenuAttrMatch::Matched { title: "Save As…".into(), enabled: None });
 
         // AX error on title of an unrelated non-matching item does not block.
         let unrelated = evaluate_menu_shortcut_attrs(
@@ -1443,7 +1492,7 @@ mod tests {
             Ok(Some(0)),
             Ok(None),
             Ok(None),
-            Some(true),
+            Ok(Some(true)),
         );
         assert_eq!(unrelated, MenuAttrMatch::NoMatch);
 
@@ -1456,7 +1505,7 @@ mod tests {
             Ok(Some(0)),
             Ok(None),
             Ok(None),
-            Some(true),
+            Ok(Some(true)),
         );
         assert!(matches!(blocked, MenuAttrMatch::Blocked(_)));
 
@@ -1468,7 +1517,7 @@ mod tests {
             Ok(Some(0)),
             Ok(None),
             Ok(None),
-            Some(true),
+            Ok(Some(true)),
         );
         assert_eq!(allowed, MenuAttrMatch::Matched { title: "Save".into(), enabled: Some(true) });
 
@@ -1481,9 +1530,22 @@ mod tests {
             Ok(Some(0)),
             Ok(Some(51)), // kVK_Delete (backspace)
             Ok(None),
-            Some(true),
+            Ok(Some(true)),
         );
-        assert!(matches!(via_vk, MenuAttrMatch::Matched { .. } | MenuAttrMatch::Blocked(_)));
+        assert_eq!(via_vk, MenuAttrMatch::Matched { title: "Delete".into(), enabled: Some(true) });
+
+        // Blocked virtual_key (shift+cmd+backspace = Empty Trash) must still block even when cmd_char and title look harmless.
+        let blocked_via_vk = evaluate_menu_shortcut_attrs(
+            "shift+cmd+backspace",
+            DeliveryMode::Background,
+            Ok(Some("Save".into())),
+            Ok(Some("S".into())),
+            Ok(Some(1)),
+            Ok(Some(51)), // kVK_Delete (backspace)
+            Ok(None),
+            Ok(Some(true)),
+        );
+        assert!(matches!(blocked_via_vk, MenuAttrMatch::Blocked(_)));
     }
 
     fn key(cmd_char: &str, mods: i64, virtual_key: Option<i64>) -> MenuKey {

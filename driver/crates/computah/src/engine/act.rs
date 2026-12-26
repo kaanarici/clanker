@@ -3,16 +3,13 @@
 use std::time::{Duration, Instant};
 
 use crate::driver::ActionContext;
-use crate::lease::{LeaseManager, WINDOW_MOVED_TOLERANCE_PT};
+use crate::lease::{LeaseManager, SnapshotRecord, WINDOW_MOVED_TOLERANCE_PT};
 use crate::policy::blocked_app_info_reason;
-use crate::protocol::{ActRequest, DeliveryMode};
+use crate::protocol::{ActRequest, DeliveryMode, ElementSummary, Rect};
 use crate::receipt::{ActionEffect, ActionReceipt, RefusalCode};
 
 use super::ComputerEngine;
 use super::validate::{elapsed_ms, refuse, validate_action_targets};
-
-/// Apps switch secure input on for under a second without a password field in sight (TextEdit does, for 0.8 s).
-const SECURE_INPUT_WAIT: Duration = Duration::from_millis(1_200);
 
 /// `(screen_locked, secure_input_active)` once a short spell of secure input has passed. Nothing is ever sent during one.
 fn settled_security(patience: Duration, read: impl Fn() -> (bool, bool)) -> (bool, bool) {
@@ -79,7 +76,7 @@ impl ComputerEngine {
             return fail(RefusalCode::BlockedApp, format!("application {} is blocked: {reason}", lease.app.app_id));
         }
         let (screen_locked, secure_input_active) =
-            settled_security(SECURE_INPUT_WAIT, || self.inner.driver.session_security());
+            settled_security(self.inner.driver.secure_input_wait(), || self.inner.driver.session_security());
         if screen_locked {
             return fail(RefusalCode::ScreenLocked, "screen is locked".to_string());
         }
@@ -97,19 +94,34 @@ impl ComputerEngine {
 
         let uses_point_target =
             (resolved.point.is_some() && resolved.element.is_none()) || resolved.secondary_point.is_some();
+        let mut shifted_element: Option<ElementSummary> = None;
+        let mut shifted_snapshot: Option<SnapshotRecord> = None;
         match self.inner.driver.window_bounds(lease.app.pid, snapshot.window_id) {
             Ok(Some(live_bounds)) => {
                 match LeaseManager::check_window_bounds(&snapshot, &live_bounds) {
                     Ok(()) => {}
                     Err(moved) if uses_point_target => return fail(moved.code, moved.reason),
-                    // An element is found again wherever its window went; its cached point moves along.
+                    // An element (or untargeted keyboard action) follows its moved window: update
+                    // live window bounds and shift cached element/point geometry by the move delta.
                     Err(_) => {
                         let old = snapshot.window_bounds;
+                        let (dx, dy) = (live_bounds.x - old.x, live_bounds.y - old.y);
                         let same_size = (live_bounds.width - old.width).abs() <= WINDOW_MOVED_TOLERANCE_PT
                             && (live_bounds.height - old.height).abs() <= WINDOW_MOVED_TOLERANCE_PT;
-                        let follow =
-                            |(x, y)| same_size.then_some((x + live_bounds.x - old.x, y + live_bounds.y - old.y));
+                        let follow = |(x, y)| same_size.then_some((x + dx, y + dy));
                         resolved.point = resolved.point.and_then(follow);
+                        if let Some(el) = resolved.element {
+                            let mut moved = el.clone();
+                            moved.bounds = if same_size {
+                                moved.bounds.map(|b| Rect { x: b.x + dx, y: b.y + dy, ..b })
+                            } else {
+                                None
+                            };
+                            shifted_element = Some(moved);
+                        }
+                        let mut moved_snap = (*snapshot).clone();
+                        moved_snap.window_bounds = live_bounds;
+                        shifted_snapshot = Some(moved_snap);
                     }
                 }
             }
@@ -139,10 +151,10 @@ impl ComputerEngine {
 
         let ctx = ActionContext {
             lease: &lease,
-            snapshot: &snapshot,
+            snapshot: shifted_snapshot.as_ref().unwrap_or(&snapshot),
             delivery_mode: mode,
             kind: &req.kind,
-            resolved_element: resolved.element,
+            resolved_element: shifted_element.as_ref().or(resolved.element),
             resolved_point: resolved.point,
             secondary_point: resolved.secondary_point,
             via: &resolved.via,

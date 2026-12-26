@@ -440,12 +440,18 @@ impl AxObserverRegistry {
     }
 
     pub(super) fn settle_after_input(&self, pid: u32) {
-        let (state, stop_flag) = self.state_for_pid(pid, true);
+        let existing = self.table.lock().ok().and_then(|t| {
+            t.handles.get(&pid).and_then(|h| {
+                (h.state.pending_settle.load(Ordering::Acquire)
+                    && h.state.input_began_at_ms.load(Ordering::Acquire) != 0)
+                    .then(|| (Arc::clone(&h.state), Arc::clone(&h.stop_flag)))
+            })
+        });
+        let Some((state, stop_flag)) = existing else {
+            return;
+        };
         if state.attach_failed.load(Ordering::Acquire) {
             state.pending_settle.store(false, Ordering::Release);
-            return;
-        }
-        if !state.pending_settle.load(Ordering::Acquire) || state.input_began_at_ms.load(Ordering::Acquire) == 0 {
             return;
         }
         loop {

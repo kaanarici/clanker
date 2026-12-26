@@ -449,7 +449,9 @@ impl ComputerEngine {
         let inherited_from_snap = if req.include_screenshot {
             self.inner.leases.lock().ok().and_then(|g| {
                 let prev = g.latest_snapshot_for_window(&lease.lease_id, tree.window_id)?;
-                if prev.window_bounds.moved_beyond(&tree.bounds, WINDOW_MOVED_TOLERANCE_PT) {
+                if prev.root_kind != tree.root_kind
+                    || prev.window_bounds.moved_beyond(&tree.bounds, WINDOW_MOVED_TOLERANCE_PT)
+                {
                     return None;
                 }
                 let present: HashSet<u32> = elements.iter().map(|e| e.element_id).collect();

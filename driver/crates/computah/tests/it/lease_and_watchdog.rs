@@ -94,7 +94,7 @@ fn escape_stops_actual_foreground_lease_not_unrelated_caller() -> Result<(), Str
     assert_eq!(restart_a.err().and_then(|err| err.refusal), Some(RefusalCode::LeaseRevoked));
 
     // Unrelated lease B was NOT stopped and its action & restart succeed!
-    assert_ne!(r.effect.refusal_code(), Some(RefusalCode::LeaseRevoked));
+    assert_eq!(r.effect.refusal_code(), None);
     let restart_b = e.start(&start("B", "com.example.other", None));
     assert!(restart_b.is_ok());
     Ok(())

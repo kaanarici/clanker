@@ -184,14 +184,15 @@ mod tests {
 
     use super::CrossAgentForegroundLease;
 
-    fn unique_lock_path(tag: &str) -> std::path::PathBuf {
+    fn unique_lock_dir(tag: &str) -> std::path::PathBuf {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        std::env::temp_dir().join(format!("computah-fg-lease-test-{tag}-{}-{nanos}.lock", std::process::id()))
+        std::env::temp_dir().join(format!("computah-fg-lease-test-{tag}-{}-{nanos}", std::process::id()))
     }
 
     #[test]
     fn foreground_lease_blocks_second_holder_then_grants_after_release() -> Result<(), String> {
-        let path = unique_lock_path("contend");
+        let dir = unique_lock_dir("contend");
+        let path = dir.join("fg.lock");
         let acquire = |wait_ms, id| CrossAgentForegroundLease::acquire(&path, Duration::from_millis(wait_ms), id);
 
         let first = acquire(40, "fg-1").map_err(|e| e.message)?;
@@ -208,7 +209,7 @@ mod tests {
         let second = acquire(2_500, "fg-3").map_err(|e| e.message)?;
         drop(second);
         drop(releaser.join());
-        drop(std::fs::remove_file(&path));
+        drop(std::fs::remove_dir_all(&dir));
         Ok(())
     }
 }

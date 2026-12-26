@@ -535,6 +535,13 @@ impl ForegroundGuard {
                 drop(setup_guard);
                 tap_ctx.tap_port.store(tap as usize, Ordering::Release);
                 // Without this one, letting go waits `DELIVERY_PATIENCE` and hopes.
+                // Serialize session-tap creation/teardown with `focus_tap::MutationTap` so tap IDs
+                // and drain tracking at `K_CG_ANNOTATED_SESSION_EVENT_TAP` never cross-contaminate.
+                let session_setup_guard = tap_setup_lock(K_CG_ANNOTATED_SESSION_EVENT_TAP)
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                wait_for_own_tap_drain(K_CG_ANNOTATED_SESSION_EVENT_TAP, Duration::from_millis(80));
+                let session_taps_before = tap_ids_before();
                 // SAFETY: `ctx_ptr` stays pinned until after `delivered` is invalidated below.
                 let (delivered, delivered_src) = unsafe {
                     let tap = CGEventTapCreate(
@@ -552,6 +559,15 @@ impl ForegroundGuard {
                     };
                     (tap, src)
                 };
+                let delivered_tap_ids = if delivered.is_null() {
+                    Vec::new()
+                } else {
+                    session_taps_before
+                        .as_deref()
+                        .map(|before| new_own_tap_ids_any(before, K_CG_ANNOTATED_SESSION_EVENT_TAP))
+                        .unwrap_or_default()
+                };
+                drop(session_setup_guard);
                 if !delivered.is_null() {
                     tap_ctx.delivered_tap_port.store(delivered as usize, Ordering::Release);
                 }
@@ -587,6 +603,7 @@ impl ForegroundGuard {
                             CFRunLoopRemoveSource(rl, delivered_src, kCFRunLoopDefaultMode);
                         }
                         CFMachPortInvalidate(delivered);
+                        note_stopped_tap_ids(K_CG_ANNOTATED_SESSION_EVENT_TAP, &delivered_tap_ids);
                         tap_ctx.delivered_tap_port.store(0, Ordering::Release);
                         CFRelease(delivered.cast());
                     }
@@ -711,13 +728,12 @@ pub(super) fn human_interacted_with_target(
     pid: u32,
     window_id: u64,
     since_epoch_ms: u64,
-    last_self_input: Option<Instant>,
     fg_non_self_hid_ms: Option<u64>,
 ) -> bool {
     if let Some(non_self_ms) = fg_non_self_hid_ms {
         return non_self_ms > since_epoch_ms;
     }
-    let hid_active = hid_interacted_since(since_epoch_ms, last_self_input);
+    let hid_active = hid_interacted_since(since_epoch_ms);
     if !hid_active {
         return false;
     }
@@ -764,17 +780,15 @@ pub(super) fn session_idle_secs(event_type: u32) -> f64 {
     unsafe { CGEventSourceSecondsSinceLastEventType(K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION, event_type) }
 }
 
-pub(super) fn hid_interacted_since(since_epoch_ms: u64, last_self_input: Option<Instant>) -> bool {
+pub(super) fn hid_interacted_since(since_epoch_ms: u64) -> bool {
     let now_ms = now_epoch_ms();
     let elapsed_secs = now_ms.saturating_sub(since_epoch_ms) as f64 / 1000.0;
     if elapsed_secs <= 0.02 {
         return false;
     }
     let idle_secs = session_idle_secs(K_CG_ANY_INPUT_EVENT_TYPE);
-    let local = last_self_input.map(|time| time.elapsed().as_secs_f64());
     let posted = LAST_SELF_INPUT_EPOCH_MS.load(Ordering::Acquire);
-    let global = (posted > 0).then(|| now_ms.saturating_sub(posted) as f64 / 1000.0);
-    let since_self = local.into_iter().chain(global).reduce(f64::min);
+    let since_self = (posted > 0).then(|| now_ms.saturating_sub(posted) as f64 / 1000.0);
     // SAFETY: Pure read of left mouse button state.
     let button_held =
         unsafe { CGEventSourceButtonState(K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION, K_CG_MOUSE_BUTTON_LEFT) != 0 };

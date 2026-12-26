@@ -385,11 +385,11 @@ fn observe(lease: &Value, options: Value) -> Value {
     params
 }
 
-fn act(lease: &Value, snap: &Value, tool_call_id: &str, mode: &str) -> Value {
+fn act(lease: &Value, snap: &Value, mode: &str) -> Value {
     let element = &snap["elements"][0];
     json!({
         "lease_id": lease["lease_id"], "generation": lease["generation"], "snapshot_id": snap["snapshot_id"],
-        "delivery_mode": mode, "tool_call_id": tool_call_id,
+        "delivery_mode": mode,
         "kind": {"action": "type_text", "target": {
             "element_id": element["element_id"], "element_token": element["element_token"]
         }, "text": "edited"}
@@ -437,7 +437,6 @@ fn live_mixed_rpc_soak_bounds_snapshots_and_fds() {
     let _exclusive_fds = FD_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let driver = Arc::new(Driver::default());
     let engine = ComputerEngine::new(driver.clone());
-    let padding = "x".repeat(4096);
     let before = fd_count();
     let mut live = Live::new(engine);
     let begun = Instant::now();
@@ -470,7 +469,7 @@ fn live_mixed_rpc_soak_bounds_snapshots_and_fds() {
             assert!((1..=MAX_RETAINED_SNAPSHOTS_PER_WINDOW).contains(&slots));
             peak_slots = peak_slots.max(slots);
             if step < 6 {
-                let receipt = live.call("act", act(&lease, &snap, &format!("{cycle}-{step}-{padding}"), "background"));
+                let receipt = live.call("act", act(&lease, &snap, "background"));
                 assert_eq!(receipt["effect"], "unverifiable");
                 assert_eq!(receipt["snapshot_id"], snap["snapshot_id"]);
                 assert!(receipt["non_replayable_id"].is_string());
@@ -516,7 +515,7 @@ fn driver_panics_are_structured_and_do_not_zombify_live_server() {
     for fault in faults {
         let (method, params) = match fault {
             Fault::Walk => ("observe", observe(&lease, json!({}))),
-            Fault::Act => ("act", act(&lease, &snap, "fault", "background")),
+            Fault::Act => ("act", act(&lease, &snap, "background")),
             Fault::Windows => ("windows", json!({"lease_id": lease["lease_id"]})),
             Fault::Capture => ("observe", observe(&lease, json!({"include_screenshot": true}))),
         };
@@ -566,7 +565,7 @@ fn control_storm_stays_live_with_blocked_driver_and_stdout() {
             _ => Pause::arm(&driver.walk_pause),
         };
         let data = match blocked {
-            Fault::Act => live.send("act", act(&primary, &snap, "blocked", "foreground")),
+            Fault::Act => live.send("act", act(&primary, &snap, "foreground")),
             _ => live.send("observe", observe(&primary, json!({}))),
         };
         check(driver_entered.recv_timeout(DEADLINE));
@@ -672,8 +671,7 @@ fn shutdown_follows_completed_data_receipts_and_waits_for_in_flight_work() {
     let parked = live.send("health", Value::Null);
     check(writer_entered.recv_timeout(DEADLINE));
 
-    let completed: Vec<_> =
-        (0..3).map(|n| live.send("act", act(&lease, &snap, &n.to_string(), "background"))).collect();
+    let completed: Vec<_> = (0..3).map(|_| live.send("act", act(&lease, &snap, "background"))).collect();
     // A FIFO data-plane marker proves every action returned and its receipt is in the blocked writer queue.
     let (worker_entered, resume_worker) = Pause::arm(&driver.walk_pause);
     let pending = live.send("observe", observe(&lease, json!({})));

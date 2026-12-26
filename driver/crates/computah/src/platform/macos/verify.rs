@@ -551,10 +551,11 @@ pub(super) fn focused_parent_owns_sheet(pid: u32, leased: u64) -> bool {
 }
 
 pub(super) fn focus_is_on_remote_sheet(pid: u32, leased: u64) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(250);
     app_focused_element_checked(pid)
         .ok()
         .flatten()
-        .is_some_and(|el| super::ax_security::on_remote_sheet(&el, pid, leased))
+        .is_some_and(|el| super::ax_security::on_remote_sheet(&el, pid, leased, deadline))
 }
 
 fn owns_sheet(parent: u64, leased: u64, sheets: impl FnOnce() -> Vec<u64>) -> bool {
@@ -713,7 +714,12 @@ fn verify_focused_element(
             (Some(fwid), Some(expected)) => verify_target_window(pid, window_id, fwid, expected)?,
             (Some(fwid), None)
                 if window_matches_or_overlays(pid, window_id, fwid)
-                    || super::ax_security::on_remote_sheet(focused, pid, window_id) => {}
+                    || super::ax_security::on_remote_sheet(
+                        focused,
+                        pid,
+                        window_id,
+                        Instant::now() + Duration::from_millis(250),
+                    ) => {}
             // Attended foreground keystrokes go wherever this app's focus is; the app (pid) already matched.
             (Some(_), None) if mode == DeliveryMode::Foreground && crate::policy::attended() => {}
             (Some(fwid), None) => {

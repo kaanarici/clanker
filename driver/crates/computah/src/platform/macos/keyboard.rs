@@ -3,7 +3,6 @@
 
 #![allow(unsafe_code, reason = "isolated macOS CoreGraphics keyboard FFI")]
 
-use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -104,7 +103,6 @@ pub(super) fn acquire_keyboard_target(
     window_id: u64,
     win_bounds: Rect,
     mode: DeliveryMode,
-    last_self_input: &Mutex<Option<Instant>>,
     make_key: &MakeKeyState,
     target_el: Option<&CfRef>,
     what: &str,
@@ -123,7 +121,7 @@ pub(super) fn acquire_keyboard_target(
     }
     let scope = BackgroundFocusScope::enter(pid, window_id, true)?;
     make_key.make_key_window(pid, window_id, win_bounds, true, |pt, button, count| {
-        post_single_background_click(pid, window_id, win_bounds, pt, button, count, last_self_input)
+        post_single_background_click(pid, window_id, win_bounds, pt, button, count)
     })?;
     ensure_background_keyboard_target(pid, window_id, target_el)?;
     Ok(Some(scope))
@@ -499,7 +497,6 @@ fn attempt_ax_attr_insert(
     before_comparable: &str,
     kept: usize,
     element_id: Option<u32>,
-    last_self_input: &Mutex<Option<Instant>>,
 ) -> Result<Option<ActionEffect>, ActionEffect> {
     let (Some(attr), Some(cf_text)) = (cf_string(attr_name), cf_string(text)) else {
         return Ok(None);
@@ -561,9 +558,7 @@ fn attempt_ax_attr_insert(
 
     match classify_ax_selected_text_readback(text, kept, before_comparable, observed.as_deref(), element_id) {
         AxInsertOutcome::Confirmed(value) => {
-            if let Ok(mut guard) = last_self_input.lock() {
-                *guard = Some(Instant::now());
-            }
+            super::foreground::record_self_input();
             let eff = match element_id {
                 Some(id) => ActionEffect::confirmed(ReadbackEvidence::ValueReadback {
                     element_id: id,
@@ -578,9 +573,7 @@ fn attempt_ax_attr_insert(
         }
         AxInsertOutcome::FallbackToKeys => Ok(None),
         AxInsertOutcome::KeepUncertain(eff) => {
-            if let Ok(mut guard) = last_self_input.lock() {
-                *guard = Some(Instant::now());
-            }
+            super::foreground::record_self_input();
             Ok(Some(eff))
         }
     }
@@ -603,7 +596,6 @@ fn try_ax_selected_text_insert(
     is_chromium: bool,
     before_snap: Option<&TextFieldSnapshot>,
     element_id: Option<u32>,
-    last_self_input: &Mutex<Option<Instant>>,
 ) -> Result<Option<ActionEffect>, ActionEffect> {
     if text.contains(['\r', '\n', '\t']) || is_chromium || super::verify::element_inside_virtual_table(el) {
         return Ok(None);
@@ -642,23 +634,14 @@ fn try_ax_selected_text_insert(
             &snap.without_autocomplete,
             snap.kept,
             element_id,
-            last_self_input,
         )?
     {
         return Ok(Some(effect));
     }
 
     if can_use_ax_value_tier(text, snap.kept, value_settable)
-        && let Some(effect) = attempt_ax_attr_insert(
-            el,
-            "AXValue",
-            text,
-            &snap.raw,
-            &snap.without_autocomplete,
-            snap.kept,
-            element_id,
-            last_self_input,
-        )?
+        && let Some(effect) =
+            attempt_ax_attr_insert(el, "AXValue", text, &snap.raw, &snap.without_autocomplete, snap.kept, element_id)?
     {
         return Ok(Some(effect));
     }
@@ -695,14 +678,12 @@ fn type_each(
 /// `CGEvent` chunks (<= 20 UTF-16 units/event) with verified per-key ANSI fallback for non-Cocoa
 /// toolkits, onto an already-acquired and verified keyboard target. Caller must hold any active
 /// `BackgroundFocusScope` across the call.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn post_unicode_text_acquired(
     pid: u32,
     window_id: u64,
     text: &str,
     soft_line_breaks: bool,
     mode: DeliveryMode,
-    last_self_input: &Mutex<Option<Instant>>,
     readback_target: Option<(&CfRef, &ElementSummary)>,
 ) -> ActionEffect {
     if text.is_empty() {
@@ -720,9 +701,10 @@ pub(super) fn post_unicode_text_acquired(
 
     // Open and Save sheets show text set through accessibility but never learn of it: the file is saved under the old
     // name, or Save does nothing. Only real keys count there, and those need the foreground.
+    let sheet_deadline = Instant::now() + Duration::from_millis(250);
     let in_sheet = target_el
         .or(verified_focused.as_ref())
-        .is_some_and(|el| super::ax_security::on_remote_sheet(el, pid, window_id));
+        .is_some_and(|el| super::ax_security::on_remote_sheet(el, pid, window_id, sheet_deadline));
     if in_sheet && background {
         return ActionEffect::refused(
             RefusalCode::BackgroundUnavailable,
@@ -746,7 +728,6 @@ pub(super) fn post_unicode_text_acquired(
             is_chromium,
             if target_el.is_some() { readback_before_snap.as_ref() } else { None },
             readback_target.map(|(_, summary)| summary.element_id),
-            last_self_input,
         ) {
             Ok(Some(effect)) => return effect,
             Ok(None) => {}
@@ -837,9 +818,6 @@ pub(super) fn post_unicode_text_acquired(
             break;
         }
     }
-    if let Ok(mut guard) = last_self_input.lock() {
-        *guard = Some(Instant::now());
-    }
 
     if delivered > 0 && delivered < total_units {
         let why = stopped.map_or_else(String::new, |e| format!(" ({e:?})"));
@@ -889,9 +867,6 @@ pub(super) fn post_unicode_text_acquired(
             );
             match typed {
                 Ok(()) => {
-                    if let Ok(mut guard) = last_self_input.lock() {
-                        *guard = Some(Instant::now());
-                    }
                     after = poll_readback(Duration::from_millis(300));
                 }
                 Err(eff) => return eff,
@@ -961,7 +936,6 @@ pub(super) fn post_unicode_text(
     text: &str,
     soft_line_breaks: bool,
     mode: DeliveryMode,
-    last_self_input: &Mutex<Option<Instant>>,
     make_key: &MakeKeyState,
     readback_target: Option<(&CfRef, &ElementSummary)>,
 ) -> ActionEffect {
@@ -969,13 +943,11 @@ pub(super) fn post_unicode_text(
         return ActionEffect::suspected_noop("type_text received empty string");
     }
     let target_el = readback_target.map(|(el, _)| el);
-    let _target =
-        match acquire_keyboard_target(pid, window_id, win_bounds, mode, last_self_input, make_key, target_el, "typing")
-        {
-            Ok(t) => t,
-            Err(eff) => return eff,
-        };
-    post_unicode_text_acquired(pid, window_id, text, soft_line_breaks, mode, last_self_input, readback_target)
+    let _target = match acquire_keyboard_target(pid, window_id, win_bounds, mode, make_key, target_el, "typing") {
+        Ok(t) => t,
+        Err(eff) => return eff,
+    };
+    post_unicode_text_acquired(pid, window_id, text, soft_line_breaks, mode, readback_target)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -986,7 +958,6 @@ pub(super) fn post_key_chord(
     normalized: &str,
     key_code: Option<u16>,
     mode: DeliveryMode,
-    last_self_input: &Mutex<Option<Instant>>,
     make_key: &MakeKeyState,
 ) -> ActionEffect {
     let parts: Vec<&str> = normalized.split('+').collect();
@@ -1009,22 +980,13 @@ pub(super) fn post_key_chord(
     {
         return ActionEffect::refused(RefusalCode::BackgroundUnavailable, "attached sheet needs foreground keys");
     }
-    let _target = match acquire_keyboard_target(
-        pid,
-        window_id,
-        win_bounds,
-        mode,
-        last_self_input,
-        make_key,
-        None,
-        "key chords",
-    ) {
+    let _target = match acquire_keyboard_target(pid, window_id, win_bounds, mode, make_key, None, "key chords") {
         Ok(t) => t,
         Err(eff) => return eff,
     };
     if mode == DeliveryMode::Background
         && should_try_background_menu_shortcut(normalized, flags)
-        && let Some(effect) = try_dispatch_background_menu_shortcut(pid, normalized, mode, last_self_input)
+        && let Some(effect) = try_dispatch_background_menu_shortcut(pid, normalized, mode)
     {
         return effect;
     }
@@ -1047,9 +1009,6 @@ pub(super) fn post_key_chord(
         // dispatch Cmd/Ctrl/Alt shortcuts before `BackgroundFocusScope::drop` releases key focus.
         thread::sleep(Duration::from_millis(15));
     }
-    if let Ok(mut guard) = last_self_input.lock() {
-        *guard = Some(Instant::now());
-    }
     ActionEffect::unverifiable(format!("key chord \"{normalized}\" delivered"))
 }
 
@@ -1067,12 +1026,7 @@ fn should_try_background_menu_shortcut(normalized: &str, flags: u64) -> bool {
     (flags & K_CG_EVENT_FLAG_MASK_COMMAND) != 0 && !matches!(normalized, "cmd+a" | "cmd+c" | "cmd+v" | "cmd+x")
 }
 
-fn try_dispatch_background_menu_shortcut(
-    pid: u32,
-    normalized: &str,
-    mode: DeliveryMode,
-    last_self_input: &Mutex<Option<Instant>>,
-) -> Option<ActionEffect> {
+fn try_dispatch_background_menu_shortcut(pid: u32, normalized: &str, mode: DeliveryMode) -> Option<ActionEffect> {
     let (item, title) = match find_background_menu_shortcut_item(pid, normalized, mode) {
         MenuShortcutLookup::Found { element, title } => (element, title),
         MenuShortcutLookup::Blocked(reason) => {
@@ -1098,18 +1052,12 @@ fn try_dispatch_background_menu_shortcut(
         if check_fence().is_ok() {
             thread::sleep(Duration::from_millis(15));
         }
-        if let Ok(mut guard) = last_self_input.lock() {
-            *guard = Some(Instant::now());
-        }
         return Some(ActionEffect::unverifiable(format!(
             "key chord \"{normalized}\" dispatched via AXMenuItem \"{title}\""
         )));
     }
     if matches!(rc, K_AX_ERROR_ACTION_UNSUPPORTED | K_AX_ERROR_ATTRIBUTE_UNSUPPORTED) {
         return None;
-    }
-    if let Ok(mut guard) = last_self_input.lock() {
-        *guard = Some(Instant::now());
     }
     Some(ActionEffect::unverifiable(format!(
         "key chord \"{normalized}\" AXPress on AXMenuItem \"{title}\" returned AXError {rc}; skipping raw key fallback to avoid double-trigger"

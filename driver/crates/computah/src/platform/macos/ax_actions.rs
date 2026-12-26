@@ -233,7 +233,6 @@ pub(super) fn act_on_element(
     ctx: &ActionContext<'_>,
     item: Option<&RetainedElement>,
     summary: &ElementSummary,
-    last_self_input: &Mutex<Option<Instant>>,
     make_key: &MakeKeyState,
 ) -> ActionEffect {
     let Some(item) = item else {
@@ -265,7 +264,6 @@ pub(super) fn act_on_element(
                     text,
                     *soft_line_breaks,
                     ctx.delivery_mode,
-                    last_self_input,
                     make_key,
                     Some((el, summary)),
                 )

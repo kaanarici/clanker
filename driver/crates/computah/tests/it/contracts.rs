@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 
 use computah::{
     ActRequest, ActionEffect, ActionKind, ActionTarget, ComputerEngine, DeliveryMode, ElementTarget, MouseButton,
-    ReadbackEvidence, RefusalCode, StartRequest, StopRequest, SurfaceDriver, Typed,
+    ObserveRequest, ReadbackEvidence, Rect, RefusalCode, StartRequest, StopRequest, SurfaceDriver, Typed,
 };
 
 use common::{HarnessDriver, start_and_observe};
@@ -126,7 +126,7 @@ fn moved_window_refuses_action_before_dispatch() -> Result<(), String> {
         b.x += 15.0;
     }
 
-    // Semantic element target succeeds across a 15 pt window move (translating cached bounds).
+    // Semantic element target succeeds across a 15 pt window move (translating window, point, and element bounds).
     let semantic = engine.act(&ActRequest {
         lease_id: lease_id.clone(),
         snapshot_id: snap_id.clone(),
@@ -142,6 +142,12 @@ fn moved_window_refuses_action_before_dispatch() -> Result<(), String> {
     });
     assert_eq!(semantic.effect.refusal_code(), None);
     assert_eq!(driver.dispatched(), 1);
+    let points = driver.dispatched_points.lock().map(|g| g.clone()).unwrap_or_default();
+    assert_eq!(points, vec![(Some((275.0, 195.0)), None)]);
+    let win_bounds = driver.dispatched_window_bounds.lock().map(|g| g.clone()).unwrap_or_default();
+    assert_eq!(win_bounds, vec![Rect { x: 115.0, y: 100.0, width: 800.0, height: 600.0 }]);
+    let el_bounds = driver.dispatched_element_bounds.lock().map(|g| g.clone()).unwrap_or_default();
+    assert_eq!(el_bounds, vec![Some(Rect { x: 155.0, y: 180.0, width: 240.0, height: 30.0 })]);
 
     // Explicit coordinate target refuses as WindowMoved after the 15 pt drift.
     let receipt = engine.act(&ActRequest {
@@ -239,5 +245,37 @@ fn list_windows_with_unknown_app_id_returns_empty_not_all_windows() -> Result<()
         })
         .map_err(|e| e.message)?;
     assert!(unknown.is_empty(), "unknown app_id must return empty window list, got {unknown:?}");
+    Ok(())
+}
+
+#[test]
+fn observe_never_inherits_elements_or_handles_across_root_kinds() -> Result<(), String> {
+    let driver = HarnessDriver::new();
+    let engine = ComputerEngine::new(Arc::clone(&driver) as Arc<dyn SurfaceDriver>);
+    let st = engine.start(&start_req()).map_err(|e| e.message)?;
+
+    let first = engine
+        .observe(&ObserveRequest {
+            lease_id: st.lease_id.clone(),
+            include_screenshot: true,
+            ..ObserveRequest::default()
+        })
+        .map_err(|e| e.message)?;
+    assert_eq!(first.root_kind, computah::RootKind::Window);
+    assert!(first.elements.iter().any(|e| e.element_id == 2));
+
+    // Switch root_kind to Menu with an empty AX tree on the same window_id and bounds:
+    // observe MUST NOT inherit previous Window elements or AX handles into a Menu snapshot.
+    if let Ok(mut tree) = driver.tree.lock() {
+        tree.root_kind = computah::RootKind::Menu;
+        tree.nodes.clear();
+    }
+    let menu = engine
+        .observe(&ObserveRequest { lease_id: st.lease_id, include_screenshot: true, ..ObserveRequest::default() })
+        .map_err(|e| e.message)?;
+    assert_eq!(menu.root_kind, computah::RootKind::Menu);
+    assert!(menu.elements.is_empty(), "menu snapshot must not inherit window elements: {:?}", menu.elements);
+    let inherited = driver.inherited_snapshots.lock().map(|g| g.clone()).unwrap_or_default();
+    assert!(inherited.is_empty(), "must not inherit AX handles across root_kinds: {inherited:?}");
     Ok(())
 }

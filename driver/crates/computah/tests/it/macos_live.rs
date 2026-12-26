@@ -1,5 +1,5 @@
 //! Checks that post events, take the keyboard or call key-focus SPIs on the Mac they run on, so all are `#[ignore]`d.
-//! Run them on a Mac nobody is using: `cargo test --test macos_live -- --ignored --nocapture`.
+//! Run them on a Mac nobody is using: `cargo test --features test-hooks --test it macos_live:: -- --ignored --nocapture`.
 
 use std::time::Instant;
 

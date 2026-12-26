@@ -91,6 +91,10 @@ pub struct HarnessDriver {
     pub released_snapshots: Mutex<Vec<String>>,
     /// `(resolved_point, secondary_point)` of every dispatched action.
     pub dispatched_points: Mutex<Vec<(Point, Point)>>,
+    /// `snapshot.window_bounds` of every dispatched action.
+    pub dispatched_window_bounds: Mutex<Vec<Rect>>,
+    /// `resolved_element.bounds` of every dispatched action.
+    pub dispatched_element_bounds: Mutex<Vec<Option<Rect>>>,
     /// `fence.foreground_id()` of every dispatched action.
     pub dispatched_fence_fgs: Mutex<Vec<Option<String>>>,
     pub dispatched_modes: Mutex<Vec<DeliveryMode>>,
@@ -220,6 +224,8 @@ impl HarnessDriver {
             inherited_snapshots: Mutex::new(Vec::new()),
             released_snapshots: Mutex::new(Vec::new()),
             dispatched_points: Mutex::new(Vec::new()),
+            dispatched_window_bounds: Mutex::new(Vec::new()),
+            dispatched_element_bounds: Mutex::new(Vec::new()),
             dispatched_fence_fgs: Mutex::new(Vec::new()),
             dispatched_modes: Mutex::new(Vec::new()),
             enter_gate: Mutex::new(None),
@@ -279,6 +285,9 @@ impl HarnessDriver {
 impl SurfaceDriver for HarnessDriver {
     fn permissions(&self) -> PermissionStatus {
         self.perms.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+    fn secure_input_wait(&self) -> Duration {
+        Duration::ZERO
     }
     fn list_apps(&self) -> Result<Vec<AppInfo>, DriverError> {
         if self.apps_unreadable.load(Ordering::SeqCst) {
@@ -347,6 +356,8 @@ impl SurfaceDriver for HarnessDriver {
         self.fence_seen_revoked.store(ctx.fence.is_revoked(), Ordering::SeqCst);
         self.dispatched_actions.fetch_add(1, Ordering::SeqCst);
         Self::push(&self.dispatched_points, (ctx.resolved_point, ctx.secondary_point));
+        Self::push(&self.dispatched_window_bounds, ctx.snapshot.window_bounds);
+        Self::push(&self.dispatched_element_bounds, ctx.resolved_element.and_then(|e| e.bounds));
         Self::push(&self.dispatched_fence_fgs, ctx.fence.foreground_id().map(ToString::to_string));
         Self::push(&self.dispatched_modes, ctx.delivery_mode);
         match ctx.kind {

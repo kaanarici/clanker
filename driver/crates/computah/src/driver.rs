@@ -117,6 +117,10 @@ pub trait SurfaceDriver: Send + Sync {
         let perms = self.permissions();
         (perms.screen_locked, perms.secure_input_active)
     }
+    /// How long `act` waits for transient OS Secure Event Input to clear before refusing.
+    fn secure_input_wait(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(1_200)
+    }
     fn list_apps(&self) -> Result<Vec<AppInfo>, DriverError>;
     fn list_displays(&self) -> Result<Vec<DisplayInfo>, DriverError> {
         Ok(Vec::new())
