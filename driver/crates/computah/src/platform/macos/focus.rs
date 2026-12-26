@@ -18,18 +18,18 @@ use crate::platform::foreground_lease::{computah_lock_dir, open_lockfile};
 use crate::protocol::{MouseButton, Rect};
 use crate::receipt::{ActionEffect, RefusalCode};
 
-use super::ax::{copy_ax_element, find_ax_window};
-use super::ax_filters::read_activation_point;
+use super::ax::find_ax_window;
+use super::ax_filters::{
+    ax_app, ax_perform, copy_ax_ui_element, read_activation_point, set_ax_timeout_secs, set_ax_true,
+};
 use super::capture::for_each_cg_window;
-use super::cf_helpers::{ax_window_id, cf_dict_get, cf_number_i64, cf_string, frontmost_application_pid};
+use super::cf_helpers::{ax_window_id, cf_dict_get, cf_number_i64, frontmost_application_pid};
 use super::fence::{active_fence, check_fence};
 use super::ffi::{
-    AXUIElementCreateApplication, AXUIElementPerformAction, AXUIElementSetAttributeValue,
-    AXUIElementSetMessagingTimeout, CGEventPostToPid, CGEventSetIntegerValueField, CGPoint,
-    COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef, GetProcessForPID, K_CG_EVENT_APPKIT_DEFINED, K_CG_EVENT_FOCUS_CHANGE,
-    K_CG_EVENT_KEY_DOWN, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA,
-    K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS, K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY, ProcessSerialNumber,
-    SUBTYPE_APP_ACTIVATED, SUBTYPE_APP_DEACTIVATED, SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST, kCFBooleanTrue,
+    CGEventPostToPid, CGEventSetIntegerValueField, CGPoint, COMPUTAH_SYNTHETIC_EVENT_MAGIC, GetProcessForPID,
+    K_CG_EVENT_APPKIT_DEFINED, K_CG_EVENT_FOCUS_CHANGE, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID,
+    K_CG_EVENT_SOURCE_USER_DATA, K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS, K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY,
+    ProcessSerialNumber, SUBTYPE_APP_ACTIVATED, SUBTYPE_APP_DEACTIVATED, SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST,
 };
 #[cfg(any(test, feature = "test-hooks"))]
 pub use super::focus_tap::drive_key_focus_claim_for_test;
@@ -481,36 +481,49 @@ impl ActiveFocusSession {
         let (shared_idle, state_idle, last_idle) =
             (Arc::clone(&shared), Arc::clone(&state), Arc::clone(&last_activity_ms));
         let should_idle_stop = move || {
-            if shared_idle.user_took_over.load(Ordering::Acquire) {
+            let stop_under_lock = |mark_takeover: bool, require_idle_scopes: bool, require_timeout: bool| -> bool {
+                let Ok(mut map) = focus_sessions().lock() else {
+                    if mark_takeover {
+                        shared_idle.user_took_over.store(true, Ordering::Release);
+                    }
+                    state_idle.store(SESSION_STATE_STOPPING, Ordering::Release);
+                    return true;
+                };
+                if require_idle_scopes && shared_idle.active_scopes.load(Ordering::Acquire) > 0 {
+                    return false;
+                }
+                if require_timeout
+                    && monotonic_ms().saturating_sub(last_idle.load(Ordering::Acquire)) < SESSION_IDLE_TIMEOUT_MS
+                {
+                    return false;
+                }
+                if mark_takeover {
+                    shared_idle.user_took_over.store(true, Ordering::Release);
+                }
                 state_idle.store(SESSION_STATE_STOPPING, Ordering::Release);
-                return true;
+                if map.get(&target_pid).is_some_and(|s| s.id == id) {
+                    map.remove(&target_pid);
+                }
+                true
+            };
+            if shared_idle.user_took_over.load(Ordering::Acquire) {
+                return stop_under_lock(false, false, false);
             }
             if shared_idle.active_scopes.load(Ordering::Acquire) > 0 {
                 return false;
             }
-            // If the user switched apps while idle (Spotlight, hotkey, gesture, etc.), immediately
-            // mark takeover so teardown never pulls focus back.
+            // If the user switched apps while idle (Spotlight, hotkey, gesture, etc.), re-check
+            // `active_scopes == 0` under `focus_sessions()` so `acquire` can never hand out a
+            // session that is transitioning to teardown.
             if frontmost_application_pid() != Some(user_pid) {
-                shared_idle.user_took_over.store(true, Ordering::Release);
-                state_idle.store(SESSION_STATE_STOPPING, Ordering::Release);
-                return true;
+                return stop_under_lock(true, true, false);
             }
             if monotonic_ms().saturating_sub(last_idle.load(Ordering::Acquire)) < SESSION_IDLE_TIMEOUT_MS
                 || person_is_typing()
             {
                 return false;
             }
-            let Ok(_map) = focus_sessions().lock() else {
-                return true;
-            };
-            if shared_idle.active_scopes.load(Ordering::Acquire) == 0
-                && monotonic_ms().saturating_sub(last_idle.load(Ordering::Acquire)) >= SESSION_IDLE_TIMEOUT_MS
-            {
-                state_idle.store(SESSION_STATE_STOPPING, Ordering::Release);
-                true
-            } else {
-                false
-            }
+            stop_under_lock(false, true, true)
         };
 
         let state_teardown = Arc::clone(&state);
@@ -628,19 +641,10 @@ impl BackgroundFocusScope {
         if session.shared.user_took_over.load(Ordering::Acquire) {
             return None;
         }
-        let user_i32 = i32::try_from(user_pid).ok()?;
-        // SAFETY: Pre-resolves the user's focused/main window handle once before opening the popup.
-        let app_el = CfRef::from_owned(unsafe { AXUIElementCreateApplication(user_i32) })?;
-        // SAFETY: Short timeout prevents stalling the 1 ms guard thread.
-        unsafe {
-            let _ = AXUIElementSetMessagingTimeout(app_el.as_ptr(), Z_ORDER_AX_TIMEOUT_SECS);
-        }
-        let user_win = copy_ax_element(app_el.as_ptr(), "AXFocusedWindow")
-            .or_else(|| copy_ax_element(app_el.as_ptr(), "AXMainWindow"))?;
-        // SAFETY: `user_win` is a live owned AXUIElementRef.
-        unsafe {
-            let _ = AXUIElementSetMessagingTimeout(user_win.as_ptr(), Z_ORDER_AX_TIMEOUT_SECS);
-        }
+        let app_el = ax_app(user_pid, Z_ORDER_AX_TIMEOUT_SECS)?;
+        let user_win = copy_ax_ui_element(app_el.as_ptr(), "AXFocusedWindow")
+            .or_else(|| copy_ax_ui_element(app_el.as_ptr(), "AXMainWindow"))?;
+        set_ax_timeout_secs(user_win.as_ptr(), Z_ORDER_AX_TIMEOUT_SECS);
         let stop = Arc::new(AtomicBool::new(false));
         let (stop_bg, shared_bg, target_pid, wid) =
             (Arc::clone(&stop), Arc::clone(&session.shared), self.target_pid, self.target_window_id);
@@ -651,12 +655,8 @@ impl BackgroundFocusScope {
                     if target_jumped_above_user_l0(user_pid, target_pid, wid)
                         && !shared_bg.user_took_over.load(Ordering::Acquire)
                         && may_restore_focus(user_pid, target_pid)
-                        && let Some(raise) = cf_string("AXRaise")
                     {
-                        // SAFETY: `user_win` and `raise` are live owned CF objects.
-                        unsafe {
-                            let _ = AXUIElementPerformAction(user_win.as_ptr(), raise.as_ptr());
-                        }
+                        let _ = ax_perform(user_win.as_ptr(), "AXRaise");
                     }
                     thread::sleep(Duration::from_millis(1));
                 }
@@ -768,47 +768,32 @@ pub(super) fn restore_user_z_order_if_jumped(user_pid: u32, target_pid: u32, tar
     let stole_frontmost = front == Some(target_pid);
     if (stole_frontmost || target_jumped_above_user_l0(user_pid, target_pid, target_window_id))
         && let Ok(user_i32) = i32::try_from(user_pid)
+        && let Some(app_el) = ax_app(user_pid, Z_ORDER_AX_TIMEOUT_SECS)
     {
-        // SAFETY: Short-timeout AXFrontmost + AXRaise on the user's window.
-        if let Some(app_el) = CfRef::from_owned(unsafe { AXUIElementCreateApplication(user_i32) }) {
-            // SAFETY: `app_el` is a live AXUIElementRef.
-            unsafe {
-                let _ = AXUIElementSetMessagingTimeout(app_el.as_ptr(), Z_ORDER_AX_TIMEOUT_SECS);
-            }
-            if !may_restore_focus(user_pid, target_pid) {
-                return;
-            }
-            if let Some(attr) = cf_string("AXFrontmost") {
-                // SAFETY: `app_el`, `attr`, and `kCFBooleanTrue` are live CF objects.
-                unsafe {
-                    let _ = AXUIElementSetAttributeValue(app_el.as_ptr(), attr.as_ptr(), kCFBooleanTrue);
+        if !may_restore_focus(user_pid, target_pid) {
+            return;
+        }
+        let _ = set_ax_true(app_el.as_ptr(), "AXFrontmost");
+        // AXFrontmost reports success but does nothing for an app with no windows (Finder on
+        // the desktop) or under macOS 14+ Cooperative Activation; fall back promptly to AppKit
+        // activation without blocking `leave_foreground` for 150 ms.
+        if stole_frontmost {
+            match wait_for_user_frontmost(user_pid, target_pid, Duration::from_millis(15)) {
+                FrontmostWait::ThirdApp => return,
+                FrontmostWait::UserFront => {}
+                FrontmostWait::TimedOut if may_restore_focus(user_pid, target_pid) => {
+                    super::verify::activate_running_application(user_i32, 0);
                 }
+                FrontmostWait::TimedOut => return,
             }
-            // AXFrontmost reports success but does nothing for an app with no windows (Finder on
-            // the desktop) or under macOS 14+ Cooperative Activation; fall back promptly to AppKit
-            // activation without blocking `leave_foreground` for 150 ms.
-            if stole_frontmost {
-                match wait_for_user_frontmost(user_pid, target_pid, Duration::from_millis(15)) {
-                    FrontmostWait::ThirdApp => return,
-                    FrontmostWait::UserFront => {}
-                    FrontmostWait::TimedOut if may_restore_focus(user_pid, target_pid) => {
-                        super::verify::activate_running_application(user_i32, 0);
-                    }
-                    FrontmostWait::TimedOut => return,
-                }
-            }
-            let user_win = copy_ax_element(app_el.as_ptr(), "AXFocusedWindow")
-                .or_else(|| copy_ax_element(app_el.as_ptr(), "AXMainWindow"));
-            if let Some(win) = user_win
-                && may_restore_focus(user_pid, target_pid)
-                && let Some(raise) = cf_string("AXRaise")
-            {
-                // SAFETY: `win` and `raise` are live CF objects.
-                unsafe {
-                    let _ = AXUIElementSetMessagingTimeout(win.as_ptr(), Z_ORDER_AX_TIMEOUT_SECS);
-                    let _ = AXUIElementPerformAction(win.as_ptr(), raise.as_ptr());
-                }
-            }
+        }
+        let user_win = copy_ax_ui_element(app_el.as_ptr(), "AXFocusedWindow")
+            .or_else(|| copy_ax_ui_element(app_el.as_ptr(), "AXMainWindow"));
+        if let Some(win) = user_win
+            && may_restore_focus(user_pid, target_pid)
+        {
+            set_ax_timeout_secs(win.as_ptr(), Z_ORDER_AX_TIMEOUT_SECS);
+            let _ = ax_perform(win.as_ptr(), "AXRaise");
         }
     }
 }
@@ -979,18 +964,10 @@ pub fn system_double_click_interval() -> Duration {
 }
 
 fn is_ax_window_focused(pid: u32, window_id: u64) -> bool {
-    let Ok(pid_i32) = i32::try_from(pid) else {
+    let Some(app_el) = ax_app(pid, Z_ORDER_AX_TIMEOUT_SECS) else {
         return false;
     };
-    // SAFETY: Creates owned AX application handle to inspect `AXFocusedWindow`.
-    let Some(app_el) = CfRef::from_owned(unsafe { AXUIElementCreateApplication(pid_i32) }) else {
-        return false;
-    };
-    // SAFETY: Short timeout prevents hanging during `make_key` poll.
-    unsafe {
-        let _ = AXUIElementSetMessagingTimeout(app_el.as_ptr(), Z_ORDER_AX_TIMEOUT_SECS);
-    }
-    copy_ax_element(app_el.as_ptr(), "AXFocusedWindow").and_then(|win| ax_window_id(win.as_ptr())) == Some(window_id)
+    copy_ax_ui_element(app_el.as_ptr(), "AXFocusedWindow").and_then(|win| ax_window_id(win.as_ptr())) == Some(window_id)
 }
 
 #[cfg(test)]

@@ -343,7 +343,7 @@ fn disambiguate_macos_apps(apps: &mut [AppInfo], title_by_pid: &HashMap<u32, Str
 }
 
 impl MacOsDriver {
-    fn build_apps_from_windows(windows: &[WindowInfo]) -> Vec<AppInfo> {
+    fn build_apps_from_windows(windows: &[WindowInfo]) -> (Vec<AppInfo>, HashSet<u32>) {
         let mut by_pid: HashMap<u32, (bool, bool)> = HashMap::new();
         for win in windows {
             let entry = by_pid.entry(win.pid).or_insert((false, true));
@@ -359,23 +359,33 @@ impl MacOsDriver {
             .filter_map(|&pid| representative_window_title(windows, pid).map(|title| (pid, title)))
             .collect();
         let mut apps = Vec::with_capacity(by_pid.len());
+        let mut extra_blocked_pids = HashSet::new();
         for (pid, (active, hidden)) in by_pid {
             let exec_path = process_path(pid);
             if exec_path.is_none() && !windows.iter().any(|win| win.pid == pid) {
                 continue;
             }
             let is_helper = exec_path.as_deref().is_some_and(is_helper_service_path);
-            let app = resolve_process_identity_from_exec(pid, exec_path.as_deref()).into_app_info(pid, active, hidden);
+            let identity = resolve_process_identity_from_exec(pid, exec_path.as_deref());
+            let blocked_by_identity = identity.is_blocked(pid);
+            let app = identity.into_app_info(pid, active, hidden);
+            let blocked_by_app_info = crate::policy::blocked_app_info_reason(&app).is_some();
+            if blocked_by_identity && !blocked_by_app_info {
+                // Hidden fail-closed (e.g. unresolvable exec path, nested blocked bundle, or
+                // blocked executable name shadowed by an outer bundle name).
+                extra_blocked_pids.insert(pid);
+                continue;
+            }
             // XPC view services and app extensions own windows but are not apps an agent can drive.
             // Blocked ones stay listed so the engine still hides their windows.
-            if is_helper && crate::policy::blocked_app_info_reason(&app).is_none() {
+            if is_helper && !blocked_by_app_info {
                 continue;
             }
             apps.push(app);
         }
         disambiguate_macos_apps(&mut apps, &title_by_pid);
         apps.sort_by(|a, b| a.name.cmp(&b.name).then(a.pid.cmp(&b.pid)));
-        apps
+        (apps, extra_blocked_pids)
     }
 
     fn finalize_windows(mut windows: Vec<WindowInfo>, pid: Option<u32>) -> Vec<WindowInfo> {
@@ -419,7 +429,7 @@ impl SurfaceDriver for MacOsDriver {
 
     fn list_apps(&self) -> Result<Vec<AppInfo>, DriverError> {
         let windows = capture::list_windows(None)?;
-        Ok(Self::build_apps_from_windows(&windows))
+        Ok(Self::build_apps_from_windows(&windows).0)
     }
 
     fn list_displays(&self) -> Result<Vec<DisplayInfo>, DriverError> {
@@ -427,17 +437,22 @@ impl SurfaceDriver for MacOsDriver {
     }
 
     fn list_windows(&self, pid: Option<u32>) -> Result<Vec<WindowInfo>, DriverError> {
+        if let Some(target_pid) = pid
+            && verify::is_pid_blocked(target_pid)
+        {
+            return Ok(Vec::new());
+        }
         let windows = capture::list_windows(pid)?;
         Ok(Self::finalize_windows(windows, pid))
     }
 
     fn list_apps_and_windows(&self, pid: Option<u32>) -> Result<(Vec<AppInfo>, Vec<WindowInfo>), DriverError> {
         let all_windows = capture::list_windows(None)?;
-        let apps = Self::build_apps_from_windows(&all_windows);
-        let filtered: Vec<WindowInfo> = match pid {
-            Some(target_pid) => all_windows.into_iter().filter(|w| w.pid == target_pid).collect(),
-            None => all_windows,
-        };
+        let (apps, extra_blocked_pids) = Self::build_apps_from_windows(&all_windows);
+        let filtered: Vec<WindowInfo> = all_windows
+            .into_iter()
+            .filter(|w| !extra_blocked_pids.contains(&w.pid) && pid.is_none_or(|target_pid| w.pid == target_pid))
+            .collect();
         Ok((apps, Self::finalize_windows(filtered, pid)))
     }
 

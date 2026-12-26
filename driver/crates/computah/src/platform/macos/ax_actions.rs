@@ -16,7 +16,7 @@ use crate::receipt::{ActionEffect, ReadbackEvidence, RefusalCode};
 use super::ax::{RetainedElement, attached_sheet_window_ids, element_window_id, find_ax_window, text_stamp};
 use super::ax_filters::{
     CheckedState, ancestors, ax_app, ax_element_pid, ax_element_pid_checked, ax_hit, ax_perform, copy_ax_bool_or_int,
-    copy_ax_checked_state, copy_ax_element, copy_ax_element_array_paged, copy_ax_f64, copy_ax_parent, copy_ax_string,
+    copy_ax_checked_state, copy_ax_element_array_paged, copy_ax_f64, copy_ax_parent, copy_ax_string,
     copy_ax_ui_element, is_attr_settable, is_same, read_element_bounds, set_ax_attr, set_ax_timeout_secs, set_ax_true,
 };
 use super::ax_security::{check_live_element, rebind_stale_ax_element};
@@ -544,11 +544,17 @@ fn element_advertises_press(el: AXUIElementRef) -> bool {
     set_ax_timeout_secs(el, DISPATCH_READ_TIMEOUT_SECS);
     // SAFETY: `el` is a live AXUIElementRef; `raw` receives a retained CFArray of CFStrings on success.
     let rc = unsafe { super::ffi::AXUIElementCopyActionNames(el, &mut raw) };
-    let Some(names) = CfRef::from_owned(raw).filter(|_| rc == K_AX_ERROR_SUCCESS) else {
+    if rc != K_AX_ERROR_SUCCESS {
+        return false;
+    }
+    let Some(names) = CfRef::from_owned(raw) else {
         return false;
     };
-    // SAFETY: `names` is a live CFArray of CFStrings and every index is below its count.
+    // SAFETY: Verifies `names` is a CFArrayRef before indexing its entries.
     unsafe {
+        if super::ffi::CFGetTypeID(names.as_ptr()) != super::ffi::CFArrayGetTypeID() {
+            return false;
+        }
         (0..super::ffi::CFArrayGetCount(names.as_ptr()).min(32)).any(|idx| {
             let name = super::ffi::CFArrayGetValueAtIndex(names.as_ptr(), idx);
             super::cf_helpers::cf_string_to_rust(name).as_deref() == Some("AXPress")
@@ -687,7 +693,7 @@ fn unknown_host() -> ActionEffect {
 
 /// Where the menu of a page's dropdown will appear.
 fn web_popup_host(el: AXUIElementRef, area: &CfRef) -> Result<CfRef, ActionEffect> {
-    copy_ax_element(area.as_ptr(), "AXParent")
+    super::ax_filters::copy_ax_ui_element(area.as_ptr(), "AXParent")
         .filter(|_| copy_ax_string(el, "AXPopupValue").as_deref() == Some("menu"))
         .filter(|parent| copy_ax_string(parent.as_ptr(), "AXRole").as_deref() == Some("AXScrollArea"))
         .ok_or_else(unknown_host)

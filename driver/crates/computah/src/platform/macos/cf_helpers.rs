@@ -2,26 +2,27 @@
 
 #![allow(unsafe_code, reason = "isolated macOS CoreFoundation/Security/dlsym FFI helpers")]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_int, c_void};
 use std::ptr;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use super::ffi::{
     AXUIElementCopyAttributeValue, AXUIElementCreateSystemWide, AXUIElementGetPid, AXUIElementRef, AXValueCreate,
     AXValueGetType, AXValueGetTypeID, AXValueGetValue, CFArrayCreate, CFArrayGetCount, CFArrayGetTypeID, CFArrayRef,
     CFBooleanGetTypeID, CFBooleanGetValue, CFBundleCreate, CFBundleGetIdentifier, CFDataGetBytePtr, CFDataGetLength,
-    CFDataGetTypeID, CFDataRef, CFDictionaryCreate, CFDictionaryGetValue, CFDictionaryRef, CFGetTypeID,
-    CFNullGetTypeID, CFNumberCreate, CFNumberGetTypeID, CFNumberGetValue, CFRange, CFStringCreateWithBytes,
-    CFStringGetBytes, CFStringGetLength, CFStringGetTypeID, CFTypeRef, CFURLCreateFromFileSystemRepresentation,
-    CGEventRef, CGImageRef, CGPoint, CGRect, CGSessionCopyCurrentDictionary, CGSize, CfRef, K_AX_ERROR_SUCCESS,
-    K_AX_VALUE_AXERROR_TYPE, K_AX_VALUE_CFRANGE_TYPE, K_AX_VALUE_CGPOINT_TYPE, K_AX_VALUE_CGSIZE_TYPE,
-    K_CF_NUMBER_FLOAT64_TYPE, K_CF_NUMBER_SINT32_TYPE, K_CF_NUMBER_SINT64_TYPE, K_CF_STRING_ENCODING_UTF8, K_CS_VALID,
-    K_SEC_CS_DYNAMIC_INFORMATION, K_SEC_CS_SIGNING_INFORMATION, PROC_PIDTBSDINFO, ProcBsdInfo, ProcessSerialNumber,
-    SecCodeCheckValidity, SecCodeCopyGuestWithAttributes, SecCodeCopySigningInformation, SecCodeRef,
-    kCFTypeArrayCallBacks, kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks, kSecCodeInfoIdentifier,
-    kSecCodeInfoStatus, kSecCodeInfoTeamIdentifier, kSecCodeInfoUnique, kSecGuestAttributePid, proc_pidinfo,
-    proc_pidpath,
+    CFDataGetTypeID, CFDataRef, CFDictionaryCreate, CFDictionaryGetTypeID, CFDictionaryGetValue, CFDictionaryRef,
+    CFGetTypeID, CFNullGetTypeID, CFNumberCreate, CFNumberGetTypeID, CFNumberGetValue, CFRange,
+    CFStringCreateWithBytes, CFStringGetBytes, CFStringGetLength, CFStringGetTypeID, CFTypeRef,
+    CFURLCreateFromFileSystemRepresentation, CGEventRef, CGImageRef, CGPoint, CGRect, CGSessionCopyCurrentDictionary,
+    CGSize, CfRef, K_AX_ERROR_SUCCESS, K_AX_VALUE_AXERROR_TYPE, K_AX_VALUE_CFRANGE_TYPE, K_AX_VALUE_CGPOINT_TYPE,
+    K_AX_VALUE_CGSIZE_TYPE, K_CF_NUMBER_FLOAT64_TYPE, K_CF_NUMBER_SINT32_TYPE, K_CF_NUMBER_SINT64_TYPE,
+    K_CF_STRING_ENCODING_UTF8, K_CS_VALID, K_SEC_CS_DYNAMIC_INFORMATION, K_SEC_CS_SIGNING_INFORMATION,
+    PROC_PIDTBSDINFO, ProcBsdInfo, ProcessSerialNumber, SecCodeCheckValidity, SecCodeCopyGuestWithAttributes,
+    SecCodeCopySigningInformation, SecCodeRef, kCFTypeArrayCallBacks, kCFTypeDictionaryKeyCallBacks,
+    kCFTypeDictionaryValueCallBacks, kSecCodeInfoIdentifier, kSecCodeInfoStatus, kSecCodeInfoTeamIdentifier,
+    kSecCodeInfoUnique, kSecGuestAttributePid, proc_pidinfo, proc_pidpath,
 };
 
 use super::objc_rt::{AutoreleasePool, ensure_appkit_loaded, objc_class, objc_msgSend, objc_sel};
@@ -345,14 +346,18 @@ pub(super) fn cf_dict_get(dict: CFDictionaryRef, key: &str) -> CFTypeRef {
     if dict.is_null() {
         return ptr::null();
     }
+    // SAFETY: Verifies `dict` is a live CFDictionaryRef before looking up `key`.
+    if unsafe { CFGetTypeID(dict) != CFDictionaryGetTypeID() } {
+        return ptr::null();
+    }
     if let Some(cf_key) = interned_cf_string(key) {
-        // SAFETY: `dict` is non-null and `cf_key` is a static process-lifetime CFString.
+        // SAFETY: `dict` is a verified CFDictionaryRef and `cf_key` is a static process-lifetime CFString.
         return unsafe { CFDictionaryGetValue(dict, cf_key) };
     }
     let Some(cf_key) = cf_string_alloc(key) else {
         return ptr::null();
     };
-    // SAFETY: `dict` is non-null and `cf_key` is a live CFString.
+    // SAFETY: `dict` is a verified CFDictionaryRef and `cf_key` is a live CFString.
     unsafe { CFDictionaryGetValue(dict, cf_key.as_ptr()) }
 }
 
@@ -544,10 +549,35 @@ pub(super) fn process_path(pid: u32) -> Option<String> {
     CStr::from_bytes_until_nul(&buf).ok().and_then(|s| s.to_str().ok()).map(ToString::to_string)
 }
 
+/// Innermost `.app` bundle root enclosing `exec_path`, unless `exec_path` runs inside a nested
+/// `.xpc`/`.appex` helper bundle (in which case it is not a standalone `.app`).
 #[must_use]
 pub(super) fn bundle_root_from_exec(exec_path: &str) -> Option<String> {
-    let idx = exec_path.find(".app/")?;
+    let idx = exec_path.rfind(".app/")?;
+    let tail = &exec_path[idx + 5..];
+    if tail.contains(".xpc/") || tail.contains(".appex/") {
+        return None;
+    }
     Some(exec_path[..idx + 4].to_string())
+}
+
+/// Every enclosing `.app`, `.appex`, and `.xpc` bundle root along `exec_path`, innermost first.
+/// Checking all of them ensures both nested blocked apps/extensions (e.g. `Host.app/.../Auth.appex`)
+/// and helpers nested inside blocked apps (e.g. `1Password.app/.../Helper.app`) are caught.
+#[must_use]
+pub(super) fn enclosing_bundle_roots(exec_path: &str) -> Vec<String> {
+    let mut positions: Vec<usize> = Vec::new();
+    for suffix in [".app/", ".appex/", ".xpc/"] {
+        let mut offset = 0;
+        while let Some(pos) = exec_path[offset..].find(suffix) {
+            let end = offset + pos + suffix.len() - 1;
+            positions.push(end);
+            offset = end + 1;
+        }
+    }
+    positions.sort_unstable_by(|a, b| b.cmp(a));
+    positions.dedup();
+    positions.into_iter().map(|end| exec_path[..end].to_string()).collect()
 }
 
 #[must_use]
@@ -570,19 +600,38 @@ pub(super) struct PidCodeIdentity {
     pub code_identity: String,
 }
 
-/// Resolved macOS process identity combining executable path, enclosing `.app` bundle metadata,
-/// and cached kernel code-signing identity. Shared by app inventory, attended keystroke gating,
-/// and overlay hit-testing so every security gate sees the exact same identity fields.
+/// Resolved macOS process identity combining executable path, all enclosing `.app`/`.appex`/`.xpc`
+/// bundle metadata, and live kernel code-signing identity. Shared by app inventory, attended
+/// keystroke gating, and overlay hit-testing so every security gate sees the exact same identity.
 pub(super) struct ProcessIdentity {
+    pub exec_path_present: bool,
     pub exe_name: String,
     pub bundle_path: Option<String>,
     pub bundle_name: String,
     pub bundle_id: Option<String>,
+    pub enclosing_bundles: Vec<(String, Option<String>)>,
     pub signing_id: Option<String>,
     pub code_identity: Option<String>,
 }
 
 impl ProcessIdentity {
+    #[must_use]
+    pub(super) fn to_app_info(&self, pid: u32, active: bool, hidden: bool) -> crate::protocol::AppInfo {
+        let fallback_name = if self.exe_name.is_empty() { "unknown".to_string() } else { self.exe_name.clone() };
+        let app_id =
+            self.bundle_id.clone().or_else(|| self.signing_id.clone()).unwrap_or_else(|| fallback_name.clone());
+        let name = if self.bundle_name.is_empty() { fallback_name } else { self.bundle_name.clone() };
+        crate::protocol::AppInfo {
+            app_id,
+            name,
+            pid,
+            bundle_path: self.bundle_path.clone(),
+            code_identity: self.code_identity.clone(),
+            active,
+            hidden,
+        }
+    }
+
     #[must_use]
     pub(super) fn into_app_info(self, pid: u32, active: bool, hidden: bool) -> crate::protocol::AppInfo {
         let fallback_name = if self.exe_name.is_empty() { "unknown".to_string() } else { self.exe_name };
@@ -598,6 +647,29 @@ impl ProcessIdentity {
             hidden,
         }
     }
+
+    /// True when this process matches any app/security blocklist rule by executable name, any
+    /// enclosing `.app`/`.appex`/`.xpc` bundle stem or bundle ID, signing ID, or code identity
+    /// (fails closed when the executable path could not be resolved).
+    #[must_use]
+    pub(super) fn is_blocked(&self, pid: u32) -> bool {
+        if !self.exec_path_present {
+            return true;
+        }
+        if crate::policy::blocked_app_reason(&self.exe_name).is_some()
+            || crate::policy::blocked_app_reason(&self.bundle_name).is_some()
+        {
+            return true;
+        }
+        for (stem, bid) in &self.enclosing_bundles {
+            if crate::policy::blocked_app_reason(stem).is_some()
+                || bid.as_deref().and_then(crate::policy::blocked_app_reason).is_some()
+            {
+                return true;
+            }
+        }
+        crate::policy::blocked_app_info_reason(&self.to_app_info(pid, true, false)).is_some()
+    }
 }
 
 #[must_use]
@@ -607,34 +679,54 @@ pub(super) fn resolve_process_identity_from_exec(pid: u32, exec_path: Option<&st
         .and_then(|n| n.to_str())
         .unwrap_or_default()
         .to_string();
+    let roots = exec_path.map(enclosing_bundle_roots).unwrap_or_default();
+    let enclosing_bundles: Vec<(String, Option<String>)> = roots
+        .iter()
+        .map(|root| {
+            let stem = std::path::Path::new(root).file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+            let bid = bundle_identifier_for_path(root);
+            (stem, bid)
+        })
+        .collect();
     let bundle_path = exec_path.and_then(bundle_root_from_exec);
-    let bundle_name = bundle_path
-        .as_deref()
-        .and_then(|p| std::path::Path::new(p).file_stem())
-        .and_then(|s| s.to_str())
-        .unwrap_or_default()
-        .to_string();
-    let bundle_id = bundle_path.as_deref().and_then(bundle_identifier_for_path);
+    let primary_root = bundle_path.as_deref().or_else(|| roots.first().map(String::as_str));
+    let primary_idx = primary_root.and_then(|p| roots.iter().position(|r| r == p));
+    let bundle_name = primary_idx.map(|i| enclosing_bundles[i].0.clone()).unwrap_or_default();
+    let bundle_id = primary_idx.and_then(|i| enclosing_bundles[i].1.clone());
     let code_info = pid_code_identity(pid);
     let signing_id = code_info.as_ref().filter(|c| !c.signing_id.is_empty()).map(|c| c.signing_id.clone());
     let code_identity = code_info.map(|c| c.code_identity);
-    ProcessIdentity { exe_name, bundle_path, bundle_name, bundle_id, signing_id, code_identity }
+    ProcessIdentity {
+        exec_path_present: exec_path.is_some(),
+        exe_name,
+        bundle_path,
+        bundle_name,
+        bundle_id,
+        enclosing_bundles,
+        signing_id,
+        code_identity,
+    }
 }
 
-type PidIdentityCache = Mutex<HashMap<(u32, u64, u64), PidCodeIdentity>>;
+const PID_IDENTITY_CACHE_TTL: Duration = Duration::from_secs(2);
+type PidIdentityKey = (u32, u64, u64, String);
+type PidIdentityCache = Mutex<HashMap<PidIdentityKey, (Instant, PidCodeIdentity)>>;
 
-/// Look up or compute a validated code identity keyed by `(pid, start_sec, start_usec)`.
+/// Look up or compute a validated code identity keyed by `(pid, start_sec, start_usec, exec_path)`
+/// with a bounded TTL so `execve()` and post-launch `CS_VALID` invalidation cannot stay cached.
 ///
 /// Only positive `Some(identity)` results are inserted into the cache; transient `None` failures
 /// (e.g. during cold app launch before `SecCodeCopyGuestWithAttributes` succeeds) are never
 /// negatively cached and will be re-queried on the next call.
 fn cached_pid_code_identity(
     cache: &PidIdentityCache,
-    key: (u32, u64, u64),
+    key: PidIdentityKey,
+    now: Instant,
     compute: impl FnOnce() -> Option<PidCodeIdentity>,
 ) -> Option<PidCodeIdentity> {
     if let Ok(guard) = cache.lock()
-        && let Some(hit) = guard.get(&key)
+        && let Some((at, hit)) = guard.get(&key)
+        && now.saturating_duration_since(*at) < PID_IDENTITY_CACHE_TTL
     {
         return Some(hit.clone());
     }
@@ -643,12 +735,12 @@ fn cached_pid_code_identity(
         if guard.len() > 512 {
             guard.clear();
         }
-        guard.insert(key, computed.clone());
+        guard.insert(key, (now, computed.clone()));
     }
     Some(computed)
 }
 
-/// Fast PID-based dynamic code signing lookup cached per `(pid, start_time)`.
+/// Fast PID-based dynamic code signing lookup cached briefly per `(pid, start_time, exec_path)`.
 ///
 /// Checks live kernel `CS_VALID` dynamic status via `SecCodeCopyGuestWithAttributes` +
 /// `SecCodeCopySigningInformation(kSecCSSigningInformation | kSecCSDynamicInformation)` without
@@ -657,19 +749,40 @@ fn cached_pid_code_identity(
 pub(super) fn pid_code_identity(pid: u32) -> Option<PidCodeIdentity> {
     static CACHE: OnceLock<PidIdentityCache> = OnceLock::new();
     let start = process_start_time(pid)?;
-    let key = (pid, start.0, start.1);
+    let exec = process_path(pid)?;
+    let key = (pid, start.0, start.1, exec);
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    cached_pid_code_identity(cache, key, || query_pid_code_identity_uncached(pid, false))
+    cached_pid_code_identity(cache, key, Instant::now(), || query_pid_code_identity_uncached(pid, false))
 }
 
-/// Strict PID-based dynamic validity check (`SecCodeCheckValidity`) cached per `(pid, start_time)`.
+/// Strict PID-based dynamic validity check (`SecCodeCheckValidity`).
+///
+/// Always queries live kernel `CS_VALID` + `cdhash` first (catching `execve()` and post-launch
+/// dynamic signature invalidation immediately), and caches only the expensive disk
+/// `SecCodeCheckValidity` proof per `(pid, start_time, exec_path, code_identity)`.
 #[must_use]
 pub(super) fn verify_pid_code_identity(pid: u32) -> Option<PidCodeIdentity> {
-    static VERIFIED_CACHE: OnceLock<PidIdentityCache> = OnceLock::new();
+    type VerifiedDiskKey = (u32, u64, u64, String, String);
+    static VERIFIED_DISK_CACHE: OnceLock<Mutex<HashSet<VerifiedDiskKey>>> = OnceLock::new();
     let start = process_start_time(pid)?;
-    let key = (pid, start.0, start.1);
-    let cache = VERIFIED_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    cached_pid_code_identity(cache, key, || query_pid_code_identity_uncached(pid, true))
+    let exec = process_path(pid)?;
+    let live = query_pid_code_identity_uncached(pid, false)?;
+    let key = (pid, start.0, start.1, exec, live.code_identity.clone());
+    let cache = VERIFIED_DISK_CACHE.get_or_init(|| Mutex::new(HashSet::new()));
+    if cache.lock().is_ok_and(|g| g.contains(&key)) {
+        return Some(live);
+    }
+    let verified = query_pid_code_identity_uncached(pid, true)?;
+    if verified.code_identity != live.code_identity {
+        return None;
+    }
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 512 {
+            guard.clear();
+        }
+        guard.insert(key);
+    }
+    Some(verified)
 }
 
 fn query_pid_code_identity_uncached(pid: u32, check_validity: bool) -> Option<PidCodeIdentity> {
@@ -783,17 +896,22 @@ mod tests {
     use std::cell::Cell;
     use std::collections::HashMap;
     use std::sync::Mutex;
+    use std::time::{Duration, Instant};
 
-    use super::{PidCodeIdentity, cached_pid_code_identity, frontmost_application_pid, optional_spis};
+    use super::{
+        PidCodeIdentity, bundle_root_from_exec, cached_pid_code_identity, enclosing_bundle_roots,
+        frontmost_application_pid, optional_spis,
+    };
 
     #[test]
-    fn code_identity_cache_never_caches_none_and_caches_some() -> Result<(), &'static str> {
+    fn code_identity_cache_never_caches_none_and_invalidates_on_exec_or_ttl() -> Result<(), &'static str> {
         let cache = Mutex::new(HashMap::new());
-        let key = (4242, 1_700_000_000, 123_456);
+        let key = (4242, 1_700_000_000, 123_456, "/Applications/Notes.app/Contents/MacOS/Notes".to_string());
         let calls = Cell::new(0);
+        let t0 = Instant::now();
 
         // Transient cold-launch failure returns None and must NOT populate the cache.
-        let first = cached_pid_code_identity(&cache, key, || {
+        let first = cached_pid_code_identity(&cache, key.clone(), t0, || {
             calls.set(calls.get() + 1);
             None
         });
@@ -801,35 +919,62 @@ mod tests {
         assert_eq!(calls.get(), 1);
         assert!(cache.lock().map_err(|_| "cache lock")?.is_empty());
 
-        // Second lookup for the same (pid, start_time) re-queries and caches Some(id).
+        // Second lookup for the same (pid, start_time, exec) re-queries and caches Some(id).
         let expected = PidCodeIdentity {
             signing_id: "com.example.App".to_string(),
             code_identity: "TEAM123:com.example.App:deadbeef".to_string(),
         };
-        let second = cached_pid_code_identity(&cache, key, || {
+        let second = cached_pid_code_identity(&cache, key.clone(), t0, || {
             calls.set(calls.get() + 1);
             Some(expected.clone())
         });
         assert_eq!(second, Some(expected.clone()));
         assert_eq!(calls.get(), 2);
 
-        // Third lookup hits the positive cache without re-querying.
-        let third = cached_pid_code_identity(&cache, key, || {
+        // Third lookup within TTL hits the positive cache without re-querying.
+        let third = cached_pid_code_identity(&cache, key.clone(), t0 + Duration::from_millis(500), || {
             calls.set(calls.get() + 1);
             None
         });
         assert_eq!(third, Some(expected));
         assert_eq!(calls.get(), 2);
 
-        // A recycled PID with a different start time misses the cache.
-        let other_key = (4242, 1_700_000_001, 0);
-        let fourth = cached_pid_code_identity(&cache, other_key, || {
+        // Past TTL or after execve() into another binary misses the cache.
+        let expired = cached_pid_code_identity(&cache, key.clone(), t0 + Duration::from_secs(3), || {
+            calls.set(calls.get() + 1);
+            None
+        });
+        assert_eq!(expired, None);
+        assert_eq!(calls.get(), 3);
+
+        let exec_changed = (4242, 1_700_000_000, 123_456, "/Applications/Other.app/Contents/MacOS/Other".to_string());
+        let fourth = cached_pid_code_identity(&cache, exec_changed, t0, || {
             calls.set(calls.get() + 1);
             None
         });
         assert_eq!(fourth, None);
-        assert_eq!(calls.get(), 3);
+        assert_eq!(calls.get(), 4);
         Ok(())
+    }
+
+    #[test]
+    fn bundle_root_picks_innermost_app_and_collects_nested_enclosing_bundles() {
+        let nested_app = "/Users/alice/foo.app/KeePassXC.app/Contents/MacOS/KeePassXC";
+        assert_eq!(bundle_root_from_exec(nested_app).as_deref(), Some("/Users/alice/foo.app/KeePassXC.app"));
+        assert_eq!(
+            enclosing_bundle_roots(nested_app),
+            vec!["/Users/alice/foo.app/KeePassXC.app".to_string(), "/Users/alice/foo.app".to_string()]
+        );
+
+        let ext = "/Applications/Host.app/Contents/PlugIns/Auth.appex/Contents/MacOS/Auth";
+        assert_eq!(bundle_root_from_exec(ext), None, ".appex helper must not inherit outer .app as standalone app");
+        assert_eq!(
+            enclosing_bundle_roots(ext),
+            vec![
+                "/Applications/Host.app/Contents/PlugIns/Auth.appex".to_string(),
+                "/Applications/Host.app".to_string()
+            ]
+        );
     }
 
     #[test]

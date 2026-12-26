@@ -62,3 +62,22 @@ pub(super) fn new_tap_keeps_keyboard_events(before: &[u32], tap_point: u32) -> b
     let self_pid = i32::try_from(std::process::id()).unwrap_or(-1);
     event_tap_rows().is_some_and(|rows| new_event_tap_grants(before, &rows, self_pid, tap_point, KEYBOARD_EVENTS_MASK))
 }
+
+/// Poll `CGGetEventTapList` briefly until the just-created tap at `tap_point` appears with
+/// keyboard event bits intact, smoothing WindowServer registration lag on rapid re-entry.
+pub(super) fn wait_for_new_tap_keyboard_events(
+    before: &[u32],
+    tap_point: u32,
+    attempts: usize,
+    poll_interval: Duration,
+) -> bool {
+    for attempt in 0..attempts.max(1) {
+        if attempt > 0 {
+            thread::sleep(poll_interval);
+        }
+        if new_tap_keeps_keyboard_events(before, tap_point) {
+            return true;
+        }
+    }
+    false
+}

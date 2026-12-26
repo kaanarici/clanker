@@ -39,7 +39,7 @@ use super::ffi::{
 };
 #[cfg(any(test, feature = "test-hooks"))]
 use super::ffi::{CGEventCreateKeyboardEvent, CGEventSourceCreate};
-use super::tap_list::{new_tap_keeps_keyboard_events, tap_ids_before};
+use super::tap_list::{tap_ids_before, wait_for_new_tap_keyboard_events, wait_for_own_tap_drain};
 
 const ESCAPE_KEYCODE: i64 = 0x35;
 const KEYBOARD_QUIET_SECS: f64 = 0.5;
@@ -447,6 +447,7 @@ impl ForegroundGuard {
                     on_escape,
                 });
                 let ctx_ptr: *mut TapContext = (&raw const *tap_ctx).cast_mut();
+                wait_for_own_tap_drain(K_CG_HID_EVENT_TAP, Duration::from_millis(80));
                 let Some(taps_before) = tap_ids_before() else {
                     return signal(Err(denied("CGGetEventTapList failed before creating HID event tap")));
                 };
@@ -468,7 +469,8 @@ impl ForegroundGuard {
                     return signal(Err(denied("failed to create HID event tap (grant Input Monitoring permission)")));
                 }
                 // Quartz strips keyboard bits it will not deliver: without them Escape cannot abort.
-                let keys_granted = new_tap_keeps_keyboard_events(&taps_before, K_CG_HID_EVENT_TAP);
+                let keys_granted =
+                    wait_for_new_tap_keyboard_events(&taps_before, K_CG_HID_EVENT_TAP, 12, Duration::from_millis(10));
                 let src = if keys_granted {
                     // SAFETY: `tap` is a live owned CFMachPortRef.
                     unsafe { CFMachPortCreateRunLoopSource(ptr::null(), tap, 0) }

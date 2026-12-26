@@ -34,7 +34,7 @@ use super::ffi::{
 use super::ffi::{CGEventCreate, CGEventSetIntegerValueField, CGEventSetType, GetProcessForPID};
 use crate::driver::RevocationFence;
 
-use super::tap_list::{new_tap_keeps_keyboard_events, tap_ids_before, wait_for_own_tap_drain};
+use super::tap_list::{tap_ids_before, wait_for_new_tap_keyboard_events, wait_for_own_tap_drain};
 
 const MAX_SWALLOWED_FOCUS_EVENTS: usize = 16;
 const TAP_STARTUP_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -633,16 +633,12 @@ impl MutationTap {
                     return;
                 }
                 // Without key down/up the tap could not redirect stray keystrokes: fail closed.
-                let mut keys_granted = false;
-                for poll in 0..TAP_LIST_POLL_ATTEMPTS {
-                    if poll > 0 {
-                        thread::sleep(Duration::from_millis(10));
-                    }
-                    if new_tap_keeps_keyboard_events(&taps_before, K_CG_ANNOTATED_SESSION_EVENT_TAP) {
-                        keys_granted = true;
-                        break;
-                    }
-                }
+                let keys_granted = wait_for_new_tap_keyboard_events(
+                    &taps_before,
+                    K_CG_ANNOTATED_SESSION_EVENT_TAP,
+                    TAP_LIST_POLL_ATTEMPTS,
+                    Duration::from_millis(10),
+                );
                 let src = if keys_granted {
                     // SAFETY: `tap` is a live owned CFMachPortRef.
                     unsafe { CFMachPortCreateRunLoopSource(ptr::null(), tap, 0) }

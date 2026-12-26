@@ -16,7 +16,6 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::ptr;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
@@ -70,7 +69,7 @@ struct CaptureLock {
 }
 
 impl CaptureLock {
-    const MAX_WAIT: Duration = Duration::from_secs(4);
+    const MAX_WAIT: Duration = Duration::from_secs(6);
     const POLL_SLICE: Duration = Duration::from_millis(5);
 
     fn acquire() -> Result<Self, DriverError> {
@@ -449,7 +448,7 @@ fn hit_window_at_point(x: f64, y: f64, mut below_backdrop: Option<&mut BackdropS
             return ControlFlow::Continue(());
         };
         let owner = cf_string_to_rust(cf_dict_get(dict, "kCGWindowOwnerName"));
-        if layer < 0 || is_pointer_window(layer, owner.as_deref()) || is_attended_host_window(pid) {
+        if layer < 0 || is_pointer_window(layer, owner.as_deref()) {
             return ControlFlow::Continue(());
         }
         let alpha = cf_number_f64(cf_dict_get(dict, "kCGWindowAlpha")).unwrap_or(1.0);
@@ -506,14 +505,6 @@ fn hit_window_at_point(x: f64, y: f64, mut below_backdrop: Option<&mut BackdropS
     backdrop
 }
 
-/// In attended mode the host app that launched this driver draws click-through overlays (agent
-/// cursor, ink, labels) over every display; a hit test looks through the host's windows.
-fn is_attended_host_window(pid: u32) -> bool {
-    static HOST: OnceLock<u32> = OnceLock::new();
-    // SAFETY: `getppid` has no preconditions.
-    crate::policy::attended() && pid == *HOST.get_or_init(|| u32::try_from(unsafe { libc::getppid() }).unwrap_or(0))
-}
-
 /// The hardware pointer: a tiny top-layer window (`kCGCursorWindowLevel`) owned by the window server. It never takes
 /// input, and a hit test that stopped at it would call the point under it covered.
 fn is_pointer_window(layer: i64, owner_name: Option<&str>) -> bool {
@@ -558,22 +549,29 @@ pub(super) fn capture_window(pid: u32, window_id: u64) -> Result<CapturedImage, 
             Ok(()) => DriverError::refused(RefusalCode::PermissionDenied, what.to_string()),
         }
     };
-    let skylight = || capture_via_skylight(pid, wid_u32, bounds_before);
-    let cg = || capture_via_cg_window_list(wid_u32);
-
-    let (cg_image, backend_name) = {
-        let _capture_lock = CaptureLock::acquire()?;
-        capture_auto_with(
-            || verify_window_unchanged(pid, window_id, bounds_before),
-            skylight,
-            || capture_via_screencapture_cli(wid_u32),
-            cg,
-            || thread::sleep(Duration::from_millis(150)),
-        )?
-        .ok_or_else(|| {
-            fail("window capture failed (grant Screen Recording permission or verify window backing store)")
-        })?
+    // Acquire the cross-process capture lock per individual capture tier (releasing before
+    // `verify_window_unchanged` and retry sleeps) so sibling processes never wait across fallbacks.
+    let skylight = || {
+        let _lock = CaptureLock::acquire()?;
+        Ok(capture_via_skylight(pid, wid_u32, bounds_before))
     };
+    let cli = || {
+        let _lock = CaptureLock::acquire()?;
+        Ok(capture_via_screencapture_cli(wid_u32))
+    };
+    let cg = || {
+        let _lock = CaptureLock::acquire()?;
+        Ok(capture_via_cg_window_list(wid_u32))
+    };
+
+    let (cg_image, backend_name) = capture_auto_with(
+        || verify_window_unchanged(pid, window_id, bounds_before),
+        skylight,
+        cli,
+        cg,
+        || thread::sleep(Duration::from_millis(150)),
+    )?
+    .ok_or_else(|| fail("window capture failed (grant Screen Recording permission or verify window backing store)"))?;
 
     // Verify window did not disappear, change owner, or move/resize during capture!
     verify_window_unchanged(pid, window_id, bounds_before)?;
@@ -597,29 +595,29 @@ pub(super) fn capture_window(pid: u32, window_id: u64) -> Result<CapturedImage, 
 
 fn capture_auto_with<T>(
     mut verify: impl FnMut() -> Result<(), DriverError>,
-    mut skylight: impl FnMut() -> Option<T>,
-    mut screencapture_cli: impl FnMut() -> Option<T>,
-    mut cg: impl FnMut() -> Option<T>,
+    mut skylight: impl FnMut() -> Result<Option<T>, DriverError>,
+    mut screencapture_cli: impl FnMut() -> Result<Option<T>, DriverError>,
+    mut cg: impl FnMut() -> Result<Option<T>, DriverError>,
     mut on_retry_sleep: impl FnMut(),
 ) -> Result<Option<(T, &'static str)>, DriverError> {
-    if let Some(img) = skylight() {
+    if let Some(img) = skylight()? {
         return Ok(Some((img, "skylight")));
     }
     verify()?;
     // ScreenCaptureKit inside a long-lived helper that is not an app itself reconnects to `replayd` without end, so
     // the next choice is Apple's own `/usr/sbin/screencapture`, then `CGWindowListCreateImage`, then one more try after
     // a pause to ride out a brief `replayd` stall.
-    if let Some(img) = screencapture_cli() {
+    if let Some(img) = screencapture_cli()? {
         return Ok(Some((img, "screencapture_cli")));
     }
     verify()?;
-    if let Some(img) = cg() {
+    if let Some(img) = cg()? {
         return Ok(Some((img, "cg_window_list")));
     }
     verify()?;
     on_retry_sleep();
     verify()?;
-    Ok(screencapture_cli().map(|img| (img, "screencapture_cli")))
+    Ok(screencapture_cli()?.map(|img| (img, "screencapture_cli")))
 }
 
 fn verify_window_unchanged(pid: u32, window_id: u64, bounds_before: Rect) -> Result<(), DriverError> {
@@ -1087,14 +1085,14 @@ mod tests {
         let cg_calls = Cell::new(0);
         let res = capture_auto_with(
             || Ok(()),
-            || None,
+            || Ok(None),
             || {
                 cli_calls.set(cli_calls.get() + 1);
-                None
+                Ok(None)
             },
             || {
                 cg_calls.set(cg_calls.get() + 1);
-                Some("cg-frame")
+                Ok(Some("cg-frame"))
             },
             || {},
         );
@@ -1106,13 +1104,13 @@ mod tests {
         let slept = Cell::new(0);
         let res = capture_auto_with(
             || Ok(()),
-            || None,
+            || Ok(None),
             || {
                 let n = cli_calls.get() + 1;
                 cli_calls.set(n);
-                (n == 2).then_some("cli-retry-frame")
+                Ok((n == 2).then_some("cli-retry-frame"))
             },
-            || None,
+            || Ok(None),
             || slept.set(slept.get() + 1),
         );
         assert_eq!(res.ok().flatten(), Some(("cli-retry-frame", "screencapture_cli")));
@@ -1127,10 +1125,10 @@ mod tests {
                 verify_calls.set(n);
                 if n == 2 { Err(DriverError::refused(RefusalCode::WindowMoved, "moved")) } else { Ok(()) }
             },
-            || None,
+            || Ok(None),
             || {
                 cli_calls.set(cli_calls.get() + 1);
-                None
+                Ok(None)
             },
             || panic!("must not fall back to CG after WindowMoved"),
             || panic!("must not sleep after WindowMoved"),

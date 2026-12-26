@@ -14,12 +14,12 @@ use crate::protocol::DeliveryMode;
 use crate::receipt::{ActionEffect, RefusalCode};
 
 use super::ax::{
-    APP_MESSAGING_TIMEOUT_SECS, attached_sheet_window_ids, copy_ax_element, copy_ax_string, element_window_id,
-    find_ax_window,
+    APP_MESSAGING_TIMEOUT_SECS, attached_sheet_window_ids, copy_ax_string, element_window_id, find_ax_window,
 };
 use super::ax_actions::try_select_via_parent_selected_children;
 use super::ax_filters::{
-    ancestors, ax_app, ax_element_pid, ax_hit, ax_perform, is_same, set_ax_timeout_secs, set_ax_true,
+    ancestors, ax_app, ax_element_pid, ax_hit, ax_perform, copy_ax_raw, copy_ax_ui_element, is_same,
+    set_ax_timeout_secs, set_ax_true,
 };
 use super::ax_security::check_live_element;
 use super::capture::{
@@ -27,11 +27,12 @@ use super::capture::{
 };
 use super::cf_helpers::{
     ax_window_id, bundle_identifier_for_path, bundle_root_from_exec, frontmost_application_pid, optional_spis,
-    process_path, query_session_security,
+    process_path, query_session_security, resolve_process_identity_from_exec,
 };
 use super::fence::check_fence;
 use super::ffi::{
-    AXUIElementCreateSystemWide, CfRef, GetProcessForPID, K_AX_ERROR_INVALID_UI_ELEMENT, ProcessSerialNumber,
+    AXUIElementCreateSystemWide, AXUIElementGetTypeID, AXUIElementRef, CFGetTypeID, CfRef, GetProcessForPID,
+    K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_INVALID_UI_ELEMENT, ProcessSerialNumber,
 };
 use super::objc_rt::{AutoreleasePool, ensure_appkit_loaded, objc_class, objc_msgSend, objc_sel};
 
@@ -276,13 +277,20 @@ pub(super) fn ensure_foreground_mouse_target(pid: u32, window_id: u64, pt: (f64,
     }
     let (top, is_target) = current_hit();
     if !is_target {
-        return Err(ActionEffect::refused_covered(
-            format!(
-                "point ({:.1}, {:.1}) is covered by window {top:?} instead of leased ({pid}, {window_id})",
+        // Scope `covering_window_id` strictly to same-PID windows so foreign or blocked apps are
+        // never leaked in refusal metadata or auto-retargeted by callers.
+        let same_app_wid = top.filter(|&(top_pid, _)| top_pid == pid).map(|(_, wid)| wid);
+        let detail = match same_app_wid {
+            Some(wid) => format!(
+                "point ({:.1}, {:.1}) is covered by same-app window {wid} instead of leased ({pid}, {window_id})",
                 pt.0, pt.1
             ),
-            top.map(|(_, wid)| wid),
-        ));
+            None => format!(
+                "point ({:.1}, {:.1}) is covered by another application's window instead of leased ({pid}, {window_id})",
+                pt.0, pt.1
+            ),
+        };
+        return Err(ActionEffect::refused_covered(detail, same_app_wid));
     }
     Ok(())
 }
@@ -355,7 +363,9 @@ pub(super) fn ensure_background_keyboard_target(
     let Some(expected) = target_el else {
         return verify_untargeted_focused_element(pid, window_id, DeliveryMode::Background);
     };
-    let holds_focus = || app_focused_element(pid).is_some_and(|f| element_matches_or_descends_from(&f, expected));
+    let holds_focus = || {
+        app_focused_element_checked(pid).ok().flatten().is_some_and(|f| element_matches_or_descends_from(&f, expected))
+    };
     if !holds_focus() {
         focus_element(expected)?;
         thread::sleep(Duration::from_millis(15));
@@ -370,49 +380,66 @@ pub(super) fn ensure_background_keyboard_target(
             thread::sleep(Duration::from_millis(15));
         }
     }
-    let focused = app_focused_element(pid).ok_or_else(|| {
-        ActionEffect::refused(
-            RefusalCode::BackgroundUnavailable,
-            "no AXFocusedUIElement exists in target app for targeted background keyboard delivery",
-        )
-    })?;
+    let focused = match app_focused_element_checked(pid) {
+        Ok(Some(el)) => el,
+        Ok(None) => {
+            return Err(ActionEffect::refused(
+                RefusalCode::BackgroundUnavailable,
+                "no AXFocusedUIElement exists in target app for targeted background keyboard delivery",
+            ));
+        }
+        Err(rc) => {
+            return Err(ActionEffect::refused(
+                RefusalCode::CoveredTarget,
+                format!(
+                    "AXFocusedUIElement query failed (AXError {rc}); refusing targeted background keyboard delivery"
+                ),
+            ));
+        }
+    };
     verify_focused_element(pid, window_id, &focused, Some(expected), DeliveryMode::Background)
 }
 
 /// Verify untargeted (window-level) keyboard focus, retrying up to 2 times after a 25 ms settle
-/// when `app_focused_element` returns a transient inline editor destroyed mid-transition (e.g.
-/// `kAXErrorInvalidUIElement / -25202` right after `Tab` or `Enter` in a spreadsheet/table).
-/// Policy/password/covered refusals are never retried.
+/// when `keyboard_focus_checked` returns a transient inline editor destroyed mid-transition
+/// (`kAXErrorInvalidUIElement / -25202`) or transient AX timeout (`kAXErrorCannotComplete / -25204`).
+/// AX errors NEVER fall through to `verify_window_level_keyboard_focus` (fail closed).
 fn verify_untargeted_focused_element(pid: u32, window_id: u64, mode: DeliveryMode) -> Result<(), ActionEffect> {
     for attempt in 0..3 {
         if attempt > 0 {
             thread::sleep(Duration::from_millis(25));
             check_fence()?;
         }
-        let res = if let Some(focused_el) = keyboard_focus(pid, mode) {
-            verify_focused_element(pid, window_id, &focused_el, None, mode)
-        } else {
-            verify_window_level_keyboard_focus(pid, window_id, None)
+        let (res, transient_ax_err) = match keyboard_focus_checked(pid, mode) {
+            Ok(Some(focused_el)) => (verify_focused_element(pid, window_id, &focused_el, None, mode), false),
+            Ok(None) => (verify_window_level_keyboard_focus(pid, window_id, None), false),
+            Err(rc) => (
+                Err(ActionEffect::refused(
+                    RefusalCode::CoveredTarget,
+                    format!("AXFocusedUIElement query failed (AXError {rc}); refusing keyboard input fail-closed"),
+                )),
+                matches!(rc, K_AX_ERROR_CANNOT_COMPLETE | K_AX_ERROR_INVALID_UI_ELEMENT),
+            ),
         };
         match res {
             Ok(()) => return Ok(()),
             Err(eff)
                 if attempt < 2
-                    && (eff.refusal_code() == Some(RefusalCode::StaleElement)
+                    && (transient_ax_err
+                        || eff.refusal_code() == Some(RefusalCode::StaleElement)
                         || (mode == DeliveryMode::Foreground
                             && eff.refusal_code() == Some(RefusalCode::CoveredTarget)
                             && super::ax::ax_focused_window_id(pid) == Some(window_id))) => {}
             Err(eff) => return Err(eff),
         }
     }
-    verify_window_level_keyboard_focus(pid, window_id, None)
+    Err(ActionEffect::refused(RefusalCode::CoveredTarget, "keyboard focus could not be verified"))
 }
 
 /// Read-only recheck between keyboard chunks: never activates or focuses anything, only proves
 /// the keyboard recipient is still the leased PID/window/(optional element) and still non-secure.
-/// Retries once after a brief settle when an app transiently replaces its inline editor AX object
-/// (`StaleElement` or momentary `None` focus) mid-typing (e.g. Tab between spreadsheet cells).
-/// Returns the verified live focused element when there is one, so callers can write to it without asking again.
+/// Retries after a brief settle when an app transiently replaces its inline editor AX object
+/// (`StaleElement` or transient AX timeout) mid-typing. AX errors never fall back to window-level approval.
 pub(super) fn recheck_keyboard_recipient(
     pid: u32,
     window_id: u64,
@@ -431,39 +458,68 @@ pub(super) fn recheck_keyboard_recipient(
                 format!("leased app pid {pid} lost frontmost status mid-typing"),
             ));
         }
-        if let Some(focused) = keyboard_focus(pid, mode) {
-            match verify_focused_element(pid, window_id, &focused, target_el, mode) {
+        match keyboard_focus_checked(pid, mode) {
+            Ok(Some(focused)) => match verify_focused_element(pid, window_id, &focused, target_el, mode) {
                 Ok(()) => return Ok(Some(focused)),
                 Err(eff) if attempt == 0 && eff.refusal_code() == Some(RefusalCode::StaleElement) => {
                     continue;
                 }
                 Err(eff) => return Err(eff),
+            },
+            Ok(None) => {
+                if target_el.is_none() {
+                    verify_window_level_keyboard_focus(pid, window_id, None)?;
+                    return Ok(None);
+                }
             }
-        }
-        if target_el.is_none() {
-            verify_window_level_keyboard_focus(pid, window_id, None)?;
-            return Ok(None);
+            Err(rc) => {
+                if attempt < 2 && matches!(rc, K_AX_ERROR_CANNOT_COMPLETE | K_AX_ERROR_INVALID_UI_ELEMENT) {
+                    continue;
+                }
+                return Err(ActionEffect::refused(
+                    RefusalCode::CoveredTarget,
+                    format!("AXFocusedUIElement query failed mid-typing (AXError {rc}); refusing keyboard input"),
+                ));
+            }
         }
     }
     Err(ActionEffect::refused(RefusalCode::CoveredTarget, "keyboard recipient could not be re-verified mid-typing"))
 }
 
-pub(super) fn keyboard_focus(pid: u32, mode: DeliveryMode) -> Option<CfRef> {
-    if mode == DeliveryMode::Background {
-        app_focused_element(pid)
-    } else {
-        system_focused_element().or_else(|| app_focused_element(pid))
+fn copy_ax_ui_element_checked(el: AXUIElementRef, attr: &str) -> Result<Option<CfRef>, i32> {
+    match copy_ax_raw(el, attr)? {
+        None => Ok(None),
+        Some(val) => {
+            // SAFETY: `val` is a valid live CF object.
+            if unsafe { CFGetTypeID(val.as_ptr()) == AXUIElementGetTypeID() } {
+                Ok(Some(val))
+            } else {
+                Err(K_AX_ERROR_CANNOT_COMPLETE)
+            }
+        }
     }
 }
 
-fn app_focused_element(pid: u32) -> Option<CfRef> {
-    copy_ax_element(ax_app(pid, APP_MESSAGING_TIMEOUT_SECS)?.as_ptr(), "AXFocusedUIElement")
+fn keyboard_focus_checked(pid: u32, mode: DeliveryMode) -> Result<Option<CfRef>, i32> {
+    if mode == DeliveryMode::Background {
+        app_focused_element_checked(pid)
+    } else {
+        match system_focused_element_checked()? {
+            Some(el) => Ok(Some(el)),
+            None => app_focused_element_checked(pid),
+        }
+    }
+}
+
+fn app_focused_element_checked(pid: u32) -> Result<Option<CfRef>, i32> {
+    let app = ax_app(pid, APP_MESSAGING_TIMEOUT_SECS).ok_or(K_AX_ERROR_CANNOT_COMPLETE)?;
+    copy_ax_ui_element_checked(app.as_ptr(), "AXFocusedUIElement")
 }
 
 /// A sheet can have a distinct CG window while AX focus stays on its document.
 /// Never infer that relationship from overlap or a shared PID alone.
 pub(super) fn focused_parent_owns_sheet(pid: u32, leased: u64) -> bool {
-    let Some(focused) = app_focused_element(pid) else {
+    let Ok(Some(focused)) = app_focused_element_checked(pid) else {
         return false;
     };
     let Some(parent) = element_window_id(focused.as_ptr()) else {
@@ -473,7 +529,10 @@ pub(super) fn focused_parent_owns_sheet(pid: u32, leased: u64) -> bool {
 }
 
 pub(super) fn focus_is_on_remote_sheet(pid: u32, leased: u64) -> bool {
-    app_focused_element(pid).is_some_and(|el| super::ax_security::on_remote_sheet(&el, pid, leased))
+    app_focused_element_checked(pid)
+        .ok()
+        .flatten()
+        .is_some_and(|el| super::ax_security::on_remote_sheet(&el, pid, leased))
 }
 
 fn owns_sheet(parent: u64, leased: u64, sheets: impl FnOnce() -> Vec<u64>) -> bool {
@@ -519,19 +578,32 @@ fn verify_window_level_keyboard_focus(pid: u32, window_id: u64, target: Option<&
         return Err(ActionEffect::refused(RefusalCode::CoveredTarget, "failed to open AX app handle"));
     };
     for attr in ["AXFocusedWindow", "AXMainWindow"] {
-        if let Some(win) = copy_ax_element(app_el.as_ptr(), attr)
-            && let Some(id) = ax_window_id(win.as_ptr())
-        {
-            if let Some(expected) = target {
-                return verify_target_window(pid, window_id, id, expected);
+        match copy_ax_ui_element_checked(app_el.as_ptr(), attr) {
+            Err(rc) => {
+                return Err(ActionEffect::refused(
+                    RefusalCode::CoveredTarget,
+                    format!("{attr} query failed (AXError {rc}); refusing window-level keyboard delivery"),
+                ));
             }
-            if window_matches_or_overlays(pid, window_id, id) {
-                return Ok(());
+            Ok(Some(win)) => {
+                let Some(id) = ax_window_id(win.as_ptr()) else {
+                    return Err(ActionEffect::refused(
+                        RefusalCode::CoveredTarget,
+                        format!("{attr} has no verifiable CGWindowID; refusing window-level keyboard delivery"),
+                    ));
+                };
+                if let Some(expected) = target {
+                    return verify_target_window(pid, window_id, id, expected);
+                }
+                if window_matches_or_overlays(pid, window_id, id) {
+                    return Ok(());
+                }
+                return Err(ActionEffect::refused(
+                    RefusalCode::CoveredTarget,
+                    format!("{attr} is {id}, not leased window {window_id}"),
+                ));
             }
-            return Err(ActionEffect::refused(
-                RefusalCode::CoveredTarget,
-                format!("{attr} is {id}, not leased window {window_id}"),
-            ));
+            Ok(None) => {}
         }
     }
     if matches!(find_nonnegative_layer_window_by_id(pid, window_id), Ok(Some(_))) {
@@ -563,44 +635,14 @@ fn verify_target_window(pid: u32, leased: u64, focused: u64, expected: &CfRef) -
     ))
 }
 
-/// Pure identity check for attended cross-app keystrokes, mirroring `MacosDriver::list_apps` so
-/// password managers and `.xpc`/`.appex` auth/TCC prompts cannot bypass the blocklist by bundle ID
-/// or code-signing identity.
-fn attended_target_identity_blocked(
-    exe: &str,
-    bundle_name: &str,
-    bundle_path: Option<String>,
-    bundle_id: Option<String>,
-    signing_id: Option<String>,
-    code_identity: Option<String>,
-    pid: u32,
-) -> bool {
-    if crate::policy::blocked_app_reason(exe).is_some() || crate::policy::blocked_app_reason(bundle_name).is_some() {
-        return true;
-    }
-    let app_id = bundle_id.or(signing_id).unwrap_or_else(|| exe.to_string());
-    let name = if bundle_name.is_empty() { exe.to_string() } else { bundle_name.to_string() };
-    let app = crate::protocol::AppInfo { app_id, name, pid, bundle_path, code_identity, active: true, hidden: false };
-    crate::policy::blocked_app_info_reason(&app).is_some()
-}
-
 /// True when `pid` resolves to a blocked app, password manager, or auth/TCC prompt (or when its
-/// executable path cannot be resolved — fails closed). Shared across attended keystrokes and
-/// floating-overlay hit-testing.
+/// executable path cannot be resolved — fails closed). Shared across app inventory, attended
+/// keystrokes, and floating-overlay hit-testing.
 pub(super) fn is_pid_blocked(pid: u32) -> bool {
-    let Some(exec_path) = super::cf_helpers::process_path(pid) else {
+    let Some(exec_path) = process_path(pid) else {
         return true;
     };
-    let id = super::cf_helpers::resolve_process_identity_from_exec(pid, Some(&exec_path));
-    attended_target_identity_blocked(
-        &id.exe_name,
-        &id.bundle_name,
-        id.bundle_path,
-        id.bundle_id,
-        id.signing_id,
-        id.code_identity,
-        pid,
-    )
+    resolve_process_identity_from_exec(pid, Some(&exec_path)).is_blocked(pid)
 }
 
 /// Attended cross-app keystrokes: the focused app must not be blocked and the focused element must
@@ -725,7 +767,7 @@ pub(super) fn element_matches_or_descends_from(focused: &CfRef, expected: &CfRef
         return true;
     }
     set_ax_timeout_secs(focused.as_ptr(), 0.35);
-    copy_ax_element(focused.as_ptr(), "AXWindow").is_some_and(|window| is_it(&window))
+    copy_ax_ui_element(focused.as_ptr(), "AXWindow").is_some_and(|window| is_it(&window))
         || ancestors(focused.as_ptr(), Instant::now() + Duration::from_millis(500))
             .take(MAX_FOCUS_DESCENDANT_HOPS)
             .any(|up| is_it(&up))
@@ -739,8 +781,9 @@ fn focus_element(el: &CfRef) -> Result<(), ActionEffect> {
     Ok(())
 }
 
-fn system_focused_element() -> Option<CfRef> {
-    copy_ax_element(system_wide()?.as_ptr(), "AXFocusedUIElement")
+fn system_focused_element_checked() -> Result<Option<CfRef>, i32> {
+    let sys = system_wide().ok_or(K_AX_ERROR_CANNOT_COMPLETE)?;
+    copy_ax_ui_element_checked(sys.as_ptr(), "AXFocusedUIElement")
 }
 
 /// True when `observed` is a standard app-reformatted form of `expected` (whitespace, leading
@@ -931,72 +974,79 @@ mod tests {
 
     #[test]
     fn attended_keystroke_blocks_password_managers_and_auth_extensions_by_bundle_and_signing_id() {
-        use super::attended_target_identity_blocked;
+        use super::super::cf_helpers::ProcessIdentity;
+
+        let make = |exe: &str,
+                    bundle_name: &str,
+                    bundle_path: Option<&str>,
+                    bundle_id: Option<&str>,
+                    enclosing: Vec<(&str, Option<&str>)>,
+                    signing_id: Option<&str>,
+                    code_identity: Option<&str>| {
+            ProcessIdentity {
+                exec_path_present: true,
+                exe_name: exe.into(),
+                bundle_path: bundle_path.map(str::to_string),
+                bundle_name: bundle_name.into(),
+                bundle_id: bundle_id.map(str::to_string),
+                enclosing_bundles: enclosing.into_iter().map(|(s, b)| (s.into(), b.map(str::to_string))).collect(),
+                signing_id: signing_id.map(str::to_string),
+                code_identity: code_identity.map(str::to_string),
+            }
+        };
+
         // Blocked via bundle ID even with a generic executable/app stem.
-        assert!(attended_target_identity_blocked(
-            "App",
-            "App",
-            Some("/Applications/App.app".into()),
-            Some("com.apple.keychainaccess".into()),
-            None,
-            None,
-            100
-        ));
-        assert!(attended_target_identity_blocked(
-            "ProtonPass",
-            "App",
-            Some("/Applications/App.app".into()),
-            Some("me.proton.pass.electron".into()),
-            None,
-            None,
-            101
-        ));
-        assert!(attended_target_identity_blocked(
-            "App",
-            "App",
-            Some("/Applications/App.app".into()),
-            Some("com.nordpass.macos".into()),
-            None,
-            None,
-            102
-        ));
-        assert!(attended_target_identity_blocked(
-            "App",
-            "App",
-            Some("/Applications/App.app".into()),
-            Some("com.mcguill.strongbox.mac".into()),
-            None,
-            None,
-            103
-        ));
-        assert!(attended_target_identity_blocked(
-            "App",
-            "App",
-            Some("/Applications/App.app".into()),
-            Some("com.agilebits.onepassword7".into()),
-            None,
-            None,
-            104
-        ));
+        for (pid, exe, bid) in [
+            (100, "App", "com.apple.keychainaccess"),
+            (101, "ProtonPass", "me.proton.pass.electron"),
+            (102, "App", "com.nordpass.macos"),
+            (103, "App", "com.mcguill.strongbox.mac"),
+            (104, "App", "com.agilebits.onepassword7"),
+        ] {
+            assert!(make(exe, "App", Some("/Applications/App.app"), Some(bid), vec![], None, None).is_blocked(pid));
+        }
         // Blocked via code-signing identity (`team:signing_id:cdhash`) even without a `.app` bundle or matching exe name.
-        assert!(attended_target_identity_blocked(
-            "HelperXPC",
-            "",
-            None,
-            None,
-            None,
-            Some("APPLE:com.apple.SecurityAgent:deadbeef".into()),
-            105
-        ));
+        assert!(
+            make("HelperXPC", "", None, None, vec![], None, Some("APPLE:com.apple.SecurityAgent:deadbeef"))
+                .is_blocked(105)
+        );
+        // Blocked when nested inside a blocked outer `.app` OR when a benign outer `.app` wraps a blocked `.appex`.
+        assert!(
+            make(
+                "Helper",
+                "Helper",
+                None,
+                Some("com.example.helper"),
+                vec![("Helper", Some("com.example.helper")), ("1Password", Some("com.1password.1password"))],
+                None,
+                None
+            )
+            .is_blocked(107)
+        );
+        // Missing exec path fails closed.
+        let missing = ProcessIdentity {
+            exec_path_present: false,
+            exe_name: String::new(),
+            bundle_path: None,
+            bundle_name: String::new(),
+            bundle_id: None,
+            enclosing_bundles: vec![],
+            signing_id: None,
+            code_identity: None,
+        };
+        assert!(missing.is_blocked(108));
         // Ordinary non-sensitive apps (e.g. Notes, Spotlight) stay allowed in attended mode.
-        assert!(!attended_target_identity_blocked(
-            "Notes",
-            "Notes",
-            Some("/System/Applications/Notes.app".into()),
-            Some("com.apple.Notes".into()),
-            Some("com.apple.Notes".into()),
-            Some("APPLE:com.apple.Notes:0123456789abcdef".into()),
-            106
-        ));
+        assert!(
+            !make(
+                "Notes",
+                "Notes",
+                Some("/System/Applications/Notes.app"),
+                Some("com.apple.Notes"),
+                vec![("Notes", Some("com.apple.Notes"))],
+                Some("com.apple.Notes"),
+                Some("APPLE:com.apple.Notes:0123456789abcdef")
+            )
+            .is_blocked(106)
+        );
     }
 }

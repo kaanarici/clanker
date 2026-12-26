@@ -20,8 +20,8 @@ use super::ax::{attached_sheet_window_ids, copy_ax_bool_or_int, element_window_i
 use super::ax_filters::{
     Visited, apply_deadline_timeout, ax_app, ax_element_pid_checked, ax_hit, batch_bool, batch_i64_checked,
     batch_optional_label_checked, batch_string_checked, batch_subrole_checked, cf_array_to_ax_elements, copy_attrs,
-    copy_ax_element_array_paged, copy_ax_raw, copy_ax_string, copy_ax_ui_element, is_attr_settable,
-    read_element_bounds, set_ax_attr, set_ax_timeout_secs,
+    copy_ax_element_array_paged, copy_ax_raw, copy_ax_string, is_attr_settable, read_element_bounds, set_ax_attr,
+    set_ax_timeout_secs,
 };
 use super::capture::{find_nonnegative_layer_window_by_id, find_window_by_id, query_above_window_records};
 use super::cf_helpers::{
@@ -255,7 +255,7 @@ fn verify_point_via_exhaustive_window_scan(
             rec.owner_pid == pid
                 && u64::from(rec.window_id) != expected_window_id
                 && rec.bounds.contains(pt.0, pt.1)
-                && (rec.layer > 0 || sheets.contains(&u64::from(rec.window_id)))
+                && (rec.layer >= 0 || sheets.contains(&u64::from(rec.window_id)))
         });
         if covered_by_same_pid_overlay {
             return Err(original_err);
@@ -1138,18 +1138,16 @@ pub(super) enum MenuShortcutLookup {
 }
 
 const MENU_SHORTCUT_LOOKUP_BUDGET: Duration = Duration::from_millis(600);
-const MAX_MENU_SHORTCUT_NODES: usize = 384;
-const MAX_MENU_SHORTCUT_DEPTH: usize = 4;
+const MAX_MENU_SHORTCUT_NODES: usize = 768;
+const MAX_MENU_SHORTCUT_DEPTH: usize = 7;
 
-/// Pure matcher verifying a menu item's decoded shortcut matches `target_normalized` without
-/// conflating `Fn`/Globe (`1 << 4`) modifiers with plain Command shortcuts.
+/// Pure matcher verifying any of a menu item's decoded shortcut candidates matches
+/// `target_normalized` without conflating `Fn`/Globe (`1 << 4`) modifiers with plain Command shortcuts.
 #[must_use]
 fn menu_item_matches_shortcut(target_normalized: &str, key: &MenuKey) -> Option<String> {
     if key.mods.is_some_and(|m| (m & (1 << 4)) != 0) {
         return None;
     }
-    let raw = select_menu_shortcut(key)?;
-    let norm = normalize_key_chord(&raw).ok()?;
     let canon = |s: &str| {
         s.strip_suffix("+delete").map_or_else(
             || {
@@ -1158,7 +1156,8 @@ fn menu_item_matches_shortcut(target_normalized: &str, key: &MenuKey) -> Option<
             |p| format!("{p}+backspace"),
         )
     };
-    (canon(&norm) == canon(target_normalized)).then_some(raw)
+    let want = canon(target_normalized);
+    key.candidates().into_iter().find(|raw| normalize_key_chord(raw).ok().is_some_and(|norm| canon(&norm) == want))
 }
 
 /// Walk `pid`'s native `AXMenuBar` in menu-bar DFS order (App -> File -> Edit -> View -> ...,
@@ -1172,13 +1171,25 @@ pub(super) fn find_background_menu_shortcut_item(pid: u32, normalized: &str, mod
         return MenuShortcutLookup::None;
     };
     if !apply_deadline_timeout(app_el.as_ptr(), deadline) {
-        return MenuShortcutLookup::None;
+        return MenuShortcutLookup::Blocked("menu bar policy lookup timed out".into());
     }
-    let Some(bar) = copy_ax_ui_element(app_el.as_ptr(), "AXMenuBar") else {
-        return MenuShortcutLookup::None;
+    let bar = match copy_ax_raw(app_el.as_ptr(), "AXMenuBar") {
+        Ok(Some(val)) => {
+            // SAFETY: Verifies `val` is an AXUIElementRef before using it as an AX handle.
+            if unsafe { CFGetTypeID(val.as_ptr()) != AXUIElementGetTypeID() } {
+                return MenuShortcutLookup::Blocked("AXMenuBar returned non-AXUIElement".into());
+            }
+            val
+        }
+        Ok(None) => return MenuShortcutLookup::None,
+        Err(rc) => {
+            return MenuShortcutLookup::Blocked(format!(
+                "AXMenuBar query failed (AXError {rc}); refusing background command shortcut fail-closed"
+            ));
+        }
     };
     if ax_element_pid_checked(bar.as_ptr()).ok() != Some(pid) || !apply_deadline_timeout(bar.as_ptr(), deadline) {
-        return MenuShortcutLookup::None;
+        return MenuShortcutLookup::Blocked("AXMenuBar ownership or deadline could not be verified".into());
     }
 
     let mut top_items: Vec<CfRef> = Vec::new();
@@ -1187,7 +1198,7 @@ pub(super) fn find_background_menu_shortcut_item(pid: u32, normalized: &str, mod
             continue;
         }
         if Instant::now() >= deadline {
-            break;
+            return MenuShortcutLookup::Blocked("menu bar policy scan timed out".into());
         }
         if ax_element_pid_checked(top_item.as_ptr()).ok() != Some(pid) {
             continue;
@@ -1203,35 +1214,52 @@ pub(super) fn find_background_menu_shortcut_item(pid: u32, normalized: &str, mod
     let mut stack: Vec<(CfRef, usize)> = top_items.into_iter().rev().map(|el| (el, 1)).collect();
     let mut visited = 0usize;
     while let Some((el, depth)) = stack.pop() {
-        if visited >= MAX_MENU_SHORTCUT_NODES || Instant::now() >= deadline {
-            break;
+        if Instant::now() >= deadline || !apply_deadline_timeout(el.as_ptr(), deadline) {
+            return MenuShortcutLookup::Blocked("menu bar policy scan timed out".into());
+        }
+        if visited >= MAX_MENU_SHORTCUT_NODES {
+            return MenuShortcutLookup::Blocked("menu bar policy scan exceeded node budget".into());
         }
         visited += 1;
-        if !apply_deadline_timeout(el.as_ptr(), deadline) {
-            break;
-        }
-        if depth >= 3
-            && let Ok(batch) = copy_attrs(el.as_ptr(), MENU_ITEM_ATTRS)
-            && batch_string_checked(&batch, 0).ok().flatten().as_deref() == Some("AXMenuItem")
-        {
-            match evaluate_menu_shortcut_attrs(
-                normalized,
-                mode,
-                batch_string_checked(&batch, 1),
-                batch_string_checked(&batch, 3),
-                batch_i64_checked(&batch, 4),
-                batch_i64_checked(&batch, 5),
-                batch_i64_checked(&batch, 6),
-                batch_bool(&batch, 2),
-            ) {
-                MenuAttrMatch::NoMatch => {}
-                MenuAttrMatch::Blocked(reason) => return MenuShortcutLookup::Blocked(reason),
-                MenuAttrMatch::Matched { title, enabled } => {
-                    if ax_element_pid_checked(el.as_ptr()).ok() != Some(pid) {
-                        return MenuShortcutLookup::Blocked("menu item process identity could not be verified".into());
-                    }
-                    if enabled == Some(true) {
-                        return MenuShortcutLookup::Found { element: el, title };
+        if depth >= 3 {
+            let batch = match copy_attrs(el.as_ptr(), MENU_ITEM_ATTRS) {
+                Ok(batch) => batch,
+                Err(rc) => {
+                    return MenuShortcutLookup::Blocked(format!(
+                        "menu item attribute batch failed (AXError {rc}); refusing background command shortcut fail-closed"
+                    ));
+                }
+            };
+            let role = match batch_string_checked(&batch, 0) {
+                Ok(role) => role,
+                Err(rc) => {
+                    return MenuShortcutLookup::Blocked(format!(
+                        "menu item AXRole read failed (AXError {rc}); refusing background command shortcut fail-closed"
+                    ));
+                }
+            };
+            if role.as_deref() == Some("AXMenuItem") {
+                match evaluate_menu_shortcut_attrs(
+                    normalized,
+                    mode,
+                    batch_string_checked(&batch, 1),
+                    batch_string_checked(&batch, 3),
+                    batch_i64_checked(&batch, 4),
+                    batch_i64_checked(&batch, 5),
+                    batch_i64_checked(&batch, 6),
+                    batch_bool(&batch, 2),
+                ) {
+                    MenuAttrMatch::NoMatch => {}
+                    MenuAttrMatch::Blocked(reason) => return MenuShortcutLookup::Blocked(reason),
+                    MenuAttrMatch::Matched { title, enabled } => {
+                        if ax_element_pid_checked(el.as_ptr()).ok() != Some(pid) {
+                            return MenuShortcutLookup::Blocked(
+                                "menu item process identity could not be verified".into(),
+                            );
+                        }
+                        if enabled == Some(true) {
+                            return MenuShortcutLookup::Found { element: el, title };
+                        }
                     }
                 }
             }
@@ -1243,7 +1271,7 @@ pub(super) fn find_background_menu_shortcut_item(pid: u32, normalized: &str, mod
         let children = copy_ax_element_array_paged(el.as_ptr(), "AXChildren", max_children);
         for child in children.into_iter().rev() {
             if Instant::now() >= deadline {
-                break;
+                return MenuShortcutLookup::Blocked("menu bar policy scan timed out".into());
             }
             if depth == 1
                 && (!apply_deadline_timeout(child.as_ptr(), deadline)
@@ -1367,6 +1395,19 @@ mod tests {
             Some(true),
         );
         assert_eq!(allowed, MenuAttrMatch::Matched { title: "Save".into(), enabled: Some(true) });
+
+        // Multi-candidate shortcut (cmd_char + virtual_key) matches either candidate so policy cannot miss.
+        let via_vk = evaluate_menu_shortcut_attrs(
+            "cmd+backspace",
+            DeliveryMode::Background,
+            Ok(Some("Delete".into())),
+            Ok(Some("D".into())),
+            Ok(Some(0)),
+            Ok(Some(51)), // kVK_Delete (backspace)
+            Ok(None),
+            Some(true),
+        );
+        assert!(matches!(via_vk, MenuAttrMatch::Matched { .. } | MenuAttrMatch::Blocked(_)));
     }
 
     fn key(cmd_char: &str, mods: i64, virtual_key: Option<i64>) -> MenuKey {

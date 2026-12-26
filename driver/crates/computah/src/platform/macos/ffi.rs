@@ -278,6 +278,7 @@ unsafe extern "C" {
     pub fn CFArrayGetCount(arr: CFArrayRef) -> isize;
     pub fn CFArrayGetValueAtIndex(arr: CFArrayRef, idx: isize) -> CFTypeRef;
 
+    pub fn CFDictionaryGetTypeID() -> usize;
     pub fn CFDictionaryCreate(
         alloc: CFTypeRef,
         keys: *const CFTypeRef,
