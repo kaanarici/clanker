@@ -11,7 +11,6 @@ public final class FixtureComputahDriver: ComputahDriverBridge, @unchecked Senda
     public var simulateDisconnectAfterNextDispatch: Bool = false
 
     public var onDocumentChanged: (@Sendable (String) -> Void)?
-    public var onButtonClicked: (@Sendable (String) -> Void)?
 
     public init() {}
 
@@ -105,7 +104,6 @@ public final class FixtureComputahDriver: ComputahDriverBridge, @unchecked Senda
 
         case .click, .doubleClick, .rightClick:
             let label = proposal.payload.targetLabel ?? proposal.payload.elementToken ?? "point"
-            onButtonClicked?(label)
             let elapsed = LiveClock.elapsedMilliseconds(since: startNS)
             coordinator.markActionCompleted(proposal.commandID)
             return ComputahActionReceipt(

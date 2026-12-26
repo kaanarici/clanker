@@ -26,6 +26,10 @@ public final class PhysicalInputMonitor {
         self.controller = controller
     }
 
+    isolated deinit {
+        stop()
+    }
+
     public func start() {
         stop()
 

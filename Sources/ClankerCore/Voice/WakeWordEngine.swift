@@ -34,6 +34,8 @@ public final class WakeWordEngine: ObservableObject {
     private var screenLocked = false
     private var sleeping = false
     private var observing = false
+    private var distributedObservers: [NSObjectProtocol] = []
+    private var workspaceObservers: [NSObjectProtocol] = []
     /// A device that just changed, or a Mac that just woke, may refuse the microphone at first.
     private static let retryDelays: [Duration] = [.milliseconds(100), .milliseconds(400), .seconds(1), .seconds(2), .seconds(5)]
     private var retry: Task<Void, Never>?
@@ -44,6 +46,14 @@ public final class WakeWordEngine: ObservableObject {
         self.source = source
         wireBackend()
         wireSource()
+    }
+
+    isolated deinit {
+        retry?.cancel()
+        let distributed = DistributedNotificationCenter.default()
+        for token in distributedObservers { distributed.removeObserver(token) }
+        let workspace = NSWorkspace.shared.notificationCenter
+        for token in workspaceObservers { workspace.removeObserver(token) }
     }
 
     public var wakeWords: [String] { matcher.phrases }
@@ -168,19 +178,27 @@ public final class WakeWordEngine: ObservableObject {
         guard !observing else { return }
         observing = true
         let distributed = DistributedNotificationCenter.default()
-        distributed.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.setScreenLocked(true) }
-        }
-        distributed.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.setScreenLocked(false) }
-        }
+        distributedObservers.append(
+            distributed.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.setScreenLocked(true) }
+            }
+        )
+        distributedObservers.append(
+            distributed.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.setScreenLocked(false) }
+            }
+        )
         let workspace = NSWorkspace.shared.notificationCenter
-        workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.setSleeping(true) }
-        }
-        workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.setSleeping(false) }
-        }
+        workspaceObservers.append(
+            workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.setSleeping(true) }
+            }
+        )
+        workspaceObservers.append(
+            workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.setSleeping(false) }
+            }
+        )
     }
 }
 

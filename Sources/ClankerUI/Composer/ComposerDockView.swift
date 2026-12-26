@@ -18,6 +18,7 @@ public struct ComposerDockView: View {
     @FocusState private var fieldFocused: Bool
     @State private var speakingHeld = false
     @State private var speakToken = 0
+    @State private var refocusTask: Task<Void, Never>?
     @State private var barHeight: CGFloat = 0
     /// The expanded editor: the bar's own glass opened up into a card.
     @State private var editing = false
@@ -254,7 +255,11 @@ public struct ComposerDockView: View {
         .animation(motion, value: controller.pendingReview?.id)
         // The overlay leaves out its strip exactly while this card is drawn, so one surface always shows.
         .onChange(of: shownReview?.id, initial: true) { _, id in controller.composerShowsReviewCard = id != nil }
-        .onDisappear { controller.composerShowsReviewCard = false }
+        .onDisappear {
+            refocusTask?.cancel()
+            refocusTask = nil
+            controller.composerShowsReviewCard = false
+        }
     }
 
     /// The review shown as this composer's card: only once its confirmation is live, never over the editor,
@@ -281,14 +286,19 @@ public struct ComposerDockView: View {
     /// After a task the field comes back. Asked while the old one is still on its way out, focus goes with it and the
     /// new one is never told. So this keeps an eye on it for a moment, also when all looks well.
     private func keepForNextWords(looks: Int = 12) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-            guard looks > 0, !controller.isSessionRunning, hasKeyboard else { return }
-            if !(host.window?.firstResponder is NSTextView) {
-                // Noted, but never given: it has to be asked for anew.
-                fieldFocused = false
-                DispatchQueue.main.async { takeNextWords() }
+        refocusTask?.cancel()
+        refocusTask = Task { @MainActor in
+            for _ in 0..<looks {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard !Task.isCancelled, !controller.isSessionRunning, hasKeyboard else { return }
+                if !(host.window?.firstResponder is NSTextView) {
+                    // Noted, but never given: it has to be asked for anew.
+                    fieldFocused = false
+                    await Task.yield()
+                    guard !Task.isCancelled, !controller.isSessionRunning else { return }
+                    takeNextWords()
+                }
             }
-            keepForNextWords(looks: looks - 1)
         }
     }
 
@@ -746,6 +756,8 @@ public struct ComposerDockView: View {
 
     /// A new task starts fresh: whatever speech was being held belongs to the request just sent.
     private func taskStarted() {
+        refocusTask?.cancel()
+        refocusTask = nil
         speakToken += 1
         speakingHeld = false
     }

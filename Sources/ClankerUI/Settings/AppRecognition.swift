@@ -50,9 +50,18 @@ enum AppNames {
         parts.count > 1 || !(everyday.contains(parts[0]) || isWord(parts[0]))
     }
 
+    private static let spellLock = NSLock()
+    nonisolated(unsafe) private static var spellCache: [String: Bool] = [:]
+
     /// Whether the system dictionary knows the word, so it's likely meant as a word, not an app.
     static func isDictionaryWord(_ w: String) -> Bool {
-        NSSpellChecker.shared.checkSpelling(of: w, startingAt: 0).location == NSNotFound
+        if let cached = spellLock.withLock({ spellCache[w] }) { return cached }
+        let known = NSSpellChecker.shared.checkSpelling(of: w, startingAt: 0).location == NSNotFound
+        spellLock.withLock {
+            if spellCache.count > 4096 { spellCache.removeAll(keepingCapacity: true) }
+            spellCache[w] = known
+        }
+        return known
     }
 
     /// Apps whose names are what people say about the screen, not the app.
@@ -81,18 +90,17 @@ final class AppLexicon {
 
     private init() { reload() }
 
+    static let folders: [URL] = [
+        URL(fileURLWithPath: "/Applications"),
+        URL(fileURLWithPath: "/System/Applications"),
+        URL(fileURLWithPath: "/System/Applications/Utilities"),
+        URL(fileURLWithPath: NSHomeDirectory() + "/Applications")
+    ]
+
     func reload() {
         var found: [String: URL] = [:]
-        let folders = ["/Applications", "/System/Applications", "/System/Applications/Utilities", NSHomeDirectory() + "/Applications"]
-        for folder in folders {
-            let items = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
-            for item in items where item.hasSuffix(".app") {
-                let url = URL(fileURLWithPath: folder).appendingPathComponent(item)
-                let info = Bundle(url: url)?.infoDictionary
-                let name = (info?["CFBundleDisplayName"] as? String) ?? (info?["CFBundleName"] as? String)
-                    ?? FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
-                for spoken in AppNames.spoken(name) where found[spoken] == nil { found[spoken] = url }
-            }
+        for (name, url) in MentionCatalog.scanAppBundles(in: Self.folders, preferBundleName: true) {
+            for spoken in AppNames.spoken(name) where found[spoken] == nil { found[spoken] = url }
         }
         for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
             if let name = app.localizedName, let url = app.bundleURL, found[name] == nil { found[name] = url }

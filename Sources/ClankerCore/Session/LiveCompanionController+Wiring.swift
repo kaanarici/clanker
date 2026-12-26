@@ -316,7 +316,6 @@ extension LiveCompanionController {
             }
         }
         fixtureDriver.onDocumentChanged = onMain { $0.practiceDocumentText = $1 }
-        fixtureDriver.onButtonClicked = onMain { $0.practiceLastButtonClicked = $1 }
     }
 
     private func voiceIsUnavailable(_ why: LiveIssue) {

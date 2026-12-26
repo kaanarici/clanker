@@ -19,6 +19,7 @@ public final class AppleOnDeviceWakeRecognizer: WakeWordSpeechBackend, @unchecke
     private var task: SFSpeechRecognitionTask?
     private var generation = 0
     private var handler: ((String) -> Void)?
+    private var cachedFormat: (sampleRate: Double, format: AVAudioFormat)?
 
     public var onTranscript: ((String) -> Void)? {
         get { lock.withLock { handler } }
@@ -50,8 +51,21 @@ public final class AppleOnDeviceWakeRecognizer: WakeWordSpeechBackend, @unchecke
     }
 
     public func append(_ samples: [Float], sampleRate: Double) {
-        guard let req = lock.withLock({ request }), !samples.isEmpty,
-              let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false),
+        guard !samples.isEmpty else { return }
+        let pair: (SFSpeechAudioBufferRecognitionRequest, AVAudioFormat)? = lock.withLock {
+            guard let req = request else { return nil }
+            let format: AVAudioFormat
+            if let cached = cachedFormat, cached.sampleRate == sampleRate {
+                format = cached.format
+            } else if let created = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false) {
+                cachedFormat = (sampleRate, created)
+                format = created
+            } else {
+                return nil
+            }
+            return (req, format)
+        }
+        guard let (req, format) = pair,
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
               let dst = buffer.floatChannelData?[0]
         else { return }

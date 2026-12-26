@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ClankerCore
 import SwiftUI
 
@@ -15,9 +16,15 @@ public final class OverlayStageManager {
     private var screenObserver: NSObjectProtocol?
     private var recordingObserver: NSObjectProtocol?
     private var hoverMonitors: [Any] = []
+    private var cursorRetirementWatch: AnyCancellable?
+    private var previousCursorActivity: CursorActivity?
 
     public init(controller: LiveCompanionController) {
         self.controller = controller
+    }
+
+    isolated deinit {
+        stop()
     }
 
     public func start() {
@@ -40,6 +47,65 @@ public final class OverlayStageManager {
         }
 
         startFrameTicker()
+        observeCursorRetirement()
+    }
+
+    private func observeCursorRetirement() {
+        cursorRetirementWatch?.cancel()
+        let active = Publishers.CombineLatest4(
+            controller.$cursorActionRevision.removeDuplicates(),
+            controller.$isSessionRunning.removeDuplicates(),
+            controller.$isUserSpeaking.removeDuplicates(),
+            controller.$haltState.map { $0 == .stopped }.removeDuplicates()
+        )
+        let strokesDone = controller.frame.$snapshot
+            .map { !($0.strokes.contains { !$0.isCancelled && $0.revealedCount < $0.samples.count }) }
+            .removeDuplicates()
+        let currentActivity = { [weak self] () -> CursorActivity? in
+            guard let self else { return nil }
+            let retire = CursorRetirement.shouldRetire(
+                sessionRunning: self.controller.isSessionRunning || self.controller.isUserSpeaking,
+                strokes: self.controller.renderSnapshot.strokes
+            )
+            return CursorActivity(revision: self.controller.cursorActionRevision, retiring: retire, stopped: self.controller.stoppedByUser)
+        }
+        previousCursorActivity = currentActivity()
+        cursorRetirementWatch = Publishers.CombineLatest(active, strokesDone)
+            .map { tuple, done in
+                let (revision, running, speaking, stopped) = tuple
+                return CursorActivity(revision: revision, retiring: !(running || speaking) && done, stopped: stopped)
+            }
+            .removeDuplicates()
+            .sink { [weak self] current in
+                guard let self else { return }
+                let previous = self.previousCursorActivity ?? current
+                self.previousCursorActivity = current
+                let home = CursorHome.shared
+                let now = max(self.controller.renderSnapshot.timestampSec, LiveClock.monotonicSeconds())
+                guard current.update(home, from: previous, now: now) else { return }
+                let engine = self.controller.overlayEngine.cursorEngine
+                home.retire(
+                    stopped: current.stopped,
+                    idle: { [weak self] in
+                        guard let self else { return true }
+                        return CursorRetirement.shouldRetire(
+                            sessionRunning: self.controller.isSessionRunning || self.controller.isUserSpeaking,
+                            strokes: self.controller.renderSnapshot.strokes
+                        )
+                    },
+                    moving: { engine.hasActiveAnimation() },
+                    park: { [weak self] in self?.parkCursor() }
+                )
+            }
+    }
+
+    private func parkCursor() {
+        let engine = controller.overlayEngine.cursorEngine
+        if let orb = CursorHome.shared.orbCenterCG {
+            let off = AgentCursorRenderer.bodyCentreOffset
+            _ = engine.moveTo(CGPoint(x: orb.x - off.width, y: orb.y - off.height), preset: .fast, reduceMotion: true)
+        }
+        engine.hide()
     }
 
     /// The render loop runs on the display's own refresh (120 Hz on ProMotion) only while something on
@@ -139,6 +205,9 @@ public final class OverlayStageManager {
     }
 
     public func stop() {
+        cursorRetirementWatch?.cancel()
+        cursorRetirementWatch = nil
+        previousCursorActivity = nil
         controller.onOverlayActivity = nil
         CursorHome.shared.onActivity = nil
         for monitor in hoverMonitors { NSEvent.removeMonitor(monitor) }
@@ -218,8 +287,7 @@ public final class OverlayStageManager {
                 rootView: LiveDisplayOverlayHost(
                     controller: controller,
                     frame: controller.frame,
-                    stageOriginCG: cgOrigin,
-                    isPrimaryDisplay: screen == screens.first
+                    stageOriginCG: cgOrigin
                 )
             )
             hostView.frame = CGRect(origin: .zero, size: frame.size)
@@ -378,7 +446,7 @@ final class LabelHover: ObservableObject {
 /// Where the × is clicked and the drag handle on the label or drawing under the pointer: clicking × removes just that one,
 /// and dragging a label pill moves it freely anywhere on screen.
 private struct LabelCloseButton: View {
-    @ObservedObject var controller: LiveCompanionController
+    let controller: LiveCompanionController
     let stageOriginCG: CGPoint
     @ObservedObject private var hover = LabelHover.shared
     @State private var dragStartAnchorCG: CGPoint?
@@ -437,55 +505,35 @@ private struct LabelCloseButton: View {
 }
 
 private struct LiveDisplayOverlayHost: View {
-    @ObservedObject var controller: LiveCompanionController
+    let controller: LiveCompanionController
     /// The per-frame picture; only this makes the overlay redraw every frame.
     @ObservedObject var frame: OverlayFrame
     let stageOriginCG: CGPoint
-    let isPrimaryDisplay: Bool
     @ObservedObject private var home = CursorHome.shared
     @ObservedObject private var hover = LabelHover.shared
+    @State private var composerShowsReviewCard: Bool
 
-    private var retire: Bool {
-        CursorRetirement.shouldRetire(
-            sessionRunning: controller.isSessionRunning || controller.isUserSpeaking,
-            strokes: controller.renderSnapshot.strokes
-        )
+    init(controller: LiveCompanionController, frame: OverlayFrame, stageOriginCG: CGPoint) {
+        self.controller = controller
+        self.frame = frame
+        self.stageOriginCG = stageOriginCG
+        _composerShowsReviewCard = State(initialValue: controller.composerShowsReviewCard)
     }
 
     var body: some View {
-        canvas.overlay(alignment: .topLeading) { LabelCloseButton(controller: controller, stageOriginCG: stageOriginCG) }
-    }
-
-    private var canvas: some View {
         OverlayCanvasView(
-            snapshot: controller.renderSnapshot,
+            snapshot: frame.snapshot,
             stageOriginCG: stageOriginCG,
-            cursorOpacity: home.opacity(now: controller.renderSnapshot.timestampSec),
-            cursorScale: home.flightScale(now: controller.renderSnapshot.timestampSec),
+            cursorOpacity: home.opacity(now: frame.snapshot.timestampSec),
+            cursorScale: home.flightScale(now: frame.snapshot.timestampSec),
             reduceMotion: controller.effectiveReduceMotion,
             closeMarkFor: hover.hit?.id,
-            composerShowsReviewCard: controller.composerShowsReviewCard
+            composerShowsReviewCard: composerShowsReviewCard
         )
-        .onChange(of: CursorActivity(revision: controller.cursorActionRevision, retiring: retire,
-                                     stopped: controller.stoppedByUser)) { previous, current in
-            // All displays read the same home state. Only one may schedule or cancel retirement.
-            // The render clock is stale while the overlay is paused, so never date a change before now.
-            let now = max(controller.renderSnapshot.timestampSec, LiveClock.monotonicSeconds())
-            guard isPrimaryDisplay, current.update(home, from: previous, now: now) else { return }
-            let engine = controller.overlayEngine.cursorEngine
-            home.retire(stopped: current.stopped, idle: { retire }, moving: { engine.hasActiveAnimation() }, park: park)
+        .onReceive(controller.$composerShowsReviewCard.removeDuplicates()) { shows in
+            if composerShowsReviewCard != shows { composerShowsReviewCard = shows }
         }
-    }
-
-    /// Back into the orb unseen: the pointer jumps to where the orb's resting mark is drawn and is hidden,
-    /// so the next action lifts off from the orb without a frame of motion now.
-    private func park() {
-        let engine = controller.overlayEngine.cursorEngine
-        if let orb = home.orbCenterCG {
-            let off = AgentCursorRenderer.bodyCentreOffset
-            _ = engine.moveTo(CGPoint(x: orb.x - off.width, y: orb.y - off.height), preset: .fast, reduceMotion: true)
-        }
-        engine.hide()
+        .overlay(alignment: .topLeading) { LabelCloseButton(controller: controller, stageOriginCG: stageOriginCG) }
     }
 }
 

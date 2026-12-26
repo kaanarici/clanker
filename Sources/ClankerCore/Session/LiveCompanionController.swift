@@ -265,9 +265,8 @@ public final class LiveCompanionController: ObservableObject {
     @Published public var composerShowsReviewCard = false
     @Published public var permissions: PermissionSnapshot = PermissionSnapshot.currentReadOnly()
     @Published public var driverHealth = ComputahHealthSummary(ok: true, protocolVersion: 1, backend: "fixture-computah-driver", detail: "Ready")
-    @Published public var practiceDocumentText: String = "Quarterly review notes:\n- Export final deck\n- Confirm Q4 milestones"
-    @Published public var practiceLastButtonClicked: String = ""
-    @Published public var practiceMutationRevision: UInt64 = 1
+    var practiceDocumentText: String = "Quarterly review notes:\n- Export final deck\n- Confirm Q4 milestones"
+    var practiceMutationRevision: UInt64 = 1
 
     /// The overlay's picture for this frame. Not @Published: it changes every frame, and publishing it
     /// here made every view watching the controller (the whole composer) redraw at the frame rate.
@@ -747,17 +746,5 @@ public final class LiveCompanionController: ObservableObject {
 
     public var effectiveReduceMotion: Bool {
         preferences.reduceMotionOverride
-    }
-
-    /// Practice: shows what a request does, and with `correction` what steering it halfway does.
-    public func runDemo(_ request: String, correction: String? = nil) {
-        clearOverlay()
-        submitOrSteerPrompt(request)
-        guard let correction else { return }
-        Task { [weak self] in
-            // Steer while the first drawing is about half done.
-            try? await Task.sleep(nanoseconds: 110_000_000)
-            self?.submitOrSteerPrompt(correction)
-        }
     }
 }

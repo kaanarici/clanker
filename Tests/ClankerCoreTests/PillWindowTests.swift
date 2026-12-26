@@ -95,7 +95,8 @@ final class PillWindowTests: XCTestCase {
         c.issue = nil
         run { !takes(100) }
         XCTAssertFalse(takes(100), "gone with the banner")
-        c.runDemo("Send report externally")
+        c.clearOverlay()
+        c.submitOrSteerPrompt("Send report externally")
         run { c.pendingReview != nil && takes(130) }
         XCTAssertNotNil(c.pendingReview)
         XCTAssertTrue(takes(130), "the approval card")

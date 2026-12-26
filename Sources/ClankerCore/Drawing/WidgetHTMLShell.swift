@@ -6,21 +6,22 @@ public enum WidgetHTMLShell {
     public static let contentSecurityPolicy =
         "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src -apple-system;"
 
+    private static let stripRegexes: [NSRegularExpression] = [
+        #"(?is)<iframe\b[^>]*>.*?</iframe>"#,
+        #"(?is)<iframe\b[^>]*/>"#,
+        #"(?is)<object\b[^>]*>.*?</object>"#,
+        #"(?is)<embed\b[^>]*>"#,
+        #"(?is)<script\b[^>]*\bsrc\s*=[^>]*>.*?</script>"#,
+        #"(?is)<link\b[^>]*\bhref\s*=\s*['\"]?https?://[^>]*>"#
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
+    private static let styleRegex = try? NSRegularExpression(pattern: #"(?is)<style\b[^>]*>.*?</style>"#)
+
     public static func sanitize(_ raw: String) -> String {
         var html = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let patterns = [
-            #"(?is)<iframe\b[^>]*>.*?</iframe>"#,
-            #"(?is)<iframe\b[^>]*/>"#,
-            #"(?is)<object\b[^>]*>.*?</object>"#,
-            #"(?is)<embed\b[^>]*>"#,
-            #"(?is)<script\b[^>]*\bsrc\s*=[^>]*>.*?</script>"#,
-            #"(?is)<link\b[^>]*\bhref\s*=\s*['\"]?https?://[^>]*>"#
-        ]
-        for pattern in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern) {
-                let range = NSRange(html.startIndex..<html.endIndex, in: html)
-                html = regex.stringByReplacingMatches(in: html, range: range, withTemplate: "")
-            }
+        for regex in stripRegexes {
+            let range = NSRange(html.startIndex..<html.endIndex, in: html)
+            html = regex.stringByReplacingMatches(in: html, range: range, withTemplate: "")
         }
         return html
     }
@@ -97,7 +98,7 @@ public enum WidgetHTMLShell {
               bodyOpen.upperBound <= bodyClose.lowerBound
         else { return html }
         var styles = ""
-        if let regex = try? NSRegularExpression(pattern: #"(?is)<style\b[^>]*>.*?</style>"#) {
+        if let regex = styleRegex {
             let headRange = NSRange(html.startIndex..<bodyOpen.lowerBound, in: html)
             for m in regex.matches(in: html, range: headRange) {
                 if let r = Range(m.range, in: html) { styles += String(html[r]) + "\n" }

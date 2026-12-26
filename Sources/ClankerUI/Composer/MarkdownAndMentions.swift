@@ -269,21 +269,29 @@ public struct MentionApp: Identifiable, Hashable, Sendable {
 public enum MentionCatalog {
     public static let folders = [URL(fileURLWithPath: "/Applications"), URL(fileURLWithPath: "/System/Applications")]
 
+    static func scanAppBundles(in folders: [URL], preferBundleName: Bool = false) -> [(name: String, url: URL)] {
+        let fm = FileManager.default
+        return folders.flatMap { folder in
+            ((try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
+                .filter { $0.pathExtension == "app" }
+                .map { url in
+                    let info = preferBundleName ? Bundle(url: url)?.infoDictionary : nil
+                    let raw = (info?["CFBundleDisplayName"] as? String)
+                        ?? (info?["CFBundleName"] as? String)
+                        ?? fm.displayName(atPath: url.path)
+                    let name = raw.hasSuffix(".app") ? String(raw.dropLast(4)) : raw
+                    return (name, url)
+                }
+        }
+    }
+
     /// Running apps first, then everything installed, each alphabetical, one entry per name.
     @MainActor
     public static func load() -> [MentionApp] {
         let running = NSWorkspace.shared.runningApplications
             .filter { $0.activationPolicy == .regular && $0 != .current }
             .compactMap { app in app.localizedName.map { MentionApp(name: $0, url: app.bundleURL, isRunning: true) } }
-        let fm = FileManager.default
-        let installed = folders.flatMap { folder in
-            ((try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
-                .filter { $0.pathExtension == "app" }
-                .map { url in
-                    let name = fm.displayName(atPath: url.path)
-                    return MentionApp(name: name.hasSuffix(".app") ? String(name.dropLast(4)) : name, url: url)
-                }
-        }
+        let installed = scanAppBundles(in: folders).map { MentionApp(name: $0.name, url: $0.url) }
         return merge(running: running, installed: installed)
     }
 

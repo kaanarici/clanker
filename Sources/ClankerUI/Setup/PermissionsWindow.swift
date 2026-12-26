@@ -121,6 +121,33 @@ package enum PermissionKind: CaseIterable, Identifiable {
     }
 }
 
+/// One shared 0.5 s heartbeat for all visible permission views instead of one timer per section.
+@MainActor
+private final class PermissionPoll: ObservableObject {
+    static let shared = PermissionPoll()
+    @Published private(set) var tick = Date()
+    private var subscribers = 0
+    private var timer: Timer?
+
+    func retain() {
+        subscribers += 1
+        guard timer == nil else { return }
+        let t = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick = Date() }
+        }
+        t.tolerance = 0.1
+        timer = t
+    }
+
+    func release() {
+        subscribers = max(0, subscribers - 1)
+        if subscribers == 0 {
+            timer?.invalidate()
+            timer = nil
+        }
+    }
+}
+
 /// One row per permission: what it's for, and a button, waiting, or a checkmark. It keeps itself up to date.
 package struct PermissionRows: View {
     let kinds: [PermissionKind]
@@ -129,7 +156,6 @@ package struct PermissionRows: View {
     @State private var granted: Set<PermissionKind>
     @State private var askedAt: [PermissionKind: Date]
     @State private var now = Date()
-    private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
     package init(kinds: [PermissionKind], leads: Bool = false, askedAt: [PermissionKind: Date] = [:]) {
         self.kinds = kinds
@@ -140,10 +166,12 @@ package struct PermissionRows: View {
 
     package var body: some View {
         ForEach(kinds) { row($0) }
-            .onReceive(timer) { _ in
+            .onAppear { PermissionPoll.shared.retain() }
+            .onDisappear { PermissionPoll.shared.release() }
+            .onReceive(PermissionPoll.shared.$tick) { tick in
                 let current = Set(kinds.filter(\.isGranted))
                 if current != granted { granted = current }
-                if !askedAt.isEmpty { now = Date() }
+                if !askedAt.isEmpty { now = tick }
             }
     }
 
@@ -203,7 +231,6 @@ struct PermissionsView: View {
     @State private var screenWasMissing = !PermissionKind.screen.isGranted
     @State private var granted = PermissionKind.allCases.filter(\.isGranted)
     @State private var relaunchFailed = false
-    private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
     var body: some View {
         SetupSheet(title: "Permissions", subtitle: status) {
@@ -221,11 +248,15 @@ struct PermissionsView: View {
             }
         }
         .onExitCommand(perform: close)
-        .onReceive(timer) { _ in
+        .onAppear { PermissionPoll.shared.retain() }
+        .onReceive(PermissionPoll.shared.$tick) { _ in
             let current = PermissionKind.allCases.filter(\.isGranted)
             if current != granted { granted = current }
         }
-        .onDisappear { PermissionGuide.shared.dismiss() }
+        .onDisappear {
+            PermissionPoll.shared.release()
+            PermissionGuide.shared.dismiss()
+        }
     }
 
     private var needsRelaunch: Bool { screenWasMissing && granted.contains(.screen) }

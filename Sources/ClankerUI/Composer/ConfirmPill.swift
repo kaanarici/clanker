@@ -10,18 +10,24 @@ import SwiftUI
 /// Every surface reads the same: the action, then [tab] Allow [esc] Cancel. Tab turns the keycap into an
 /// emerald check; Esc gives a brief "no" shake and unwinds.
 enum ConfirmPill {
+    @discardableResult
     static func draw(_ prompts: [ConfirmPromptState], now: Double, canvas: CGSize, dark: Bool = false,
                      reduceMotion: Bool = false, composerShowsCard: Bool = false,
-                     toLocal: (CGPoint) -> CGPoint, context: inout GraphicsContext) {
+                     toLocal: (CGPoint) -> CGPoint, context: inout GraphicsContext) -> [CGRect] {
+        var occupied: [CGRect] = []
         for prompt in onOverlay(prompts, composerShowsCard: composerShowsCard) {
             guard let layout = layout(prompt, canvas: canvas, toLocal: toLocal) else { continue }
+            if let well = layout.well { occupied.append(well.rect) }
+            if let hint = layout.hint { occupied.append(hint.rect) }
             if let strip = layout.strip {
+                occupied.append(strip.rect)
                 drawStrip(prompt, strip: strip, now: now, dark: dark, reduceMotion: reduceMotion, context: &context)
             } else if let well = layout.well, let hint = layout.hint {
                 drawOne(prompt, button: well.button, hint: hint, canvas: canvas, now: now, dark: dark,
                         reduceMotion: reduceMotion, context: &context)
             }
         }
+        return occupied
     }
 
     /// Regions currently occupied by confirmation wells, hints and strips (exactly as drawn at rest),

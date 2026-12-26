@@ -107,6 +107,12 @@ public final class GlobalShortcut {
         }
     }
 
+    isolated deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        if GlobalShortcut.current === self { GlobalShortcut.current = nil }
+        suspend()
+    }
+
     /// Temporarily release the key so the onboarding can record a new one.
     public func suspend() {
         if let ref { UnregisterEventHotKey(ref) }
@@ -157,6 +163,10 @@ final class ConfirmTabKey {
     init(approve: @escaping () -> Void) {
         self.approve = approve
         HotKeyCenter.on(id: 2) { [weak self] in self?.approve() }
+    }
+
+    isolated deinit {
+        setActive(false)
     }
 
     var isActive: Bool { ref != nil }

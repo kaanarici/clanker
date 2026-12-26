@@ -395,14 +395,17 @@ enum LabelInk {
 
 /// Text measurement is the hot path of wrapping; widths are cached per string and font.
 enum WidthCache {
+    private static let lock = NSLock()
     nonisolated(unsafe) private static var cache: [String: CGFloat] = [:]
 
     static func width(_ text: String, font: Font, size: CGFloat, key: String, context: GraphicsContext) -> CGFloat {
-        let key = "\(size)|\(key)|\(text)"
-        if let w = cache[key] { return w }
+        let cacheKey = "\(size)|\(key)|\(text)"
+        if let w = lock.withLock({ cache[cacheKey] }) { return w }
         let w = context.resolve(Text(text).font(font)).measure(in: CGSize(width: 10_000, height: 1_000)).width
-        if cache.count > 4000 { cache.removeAll(keepingCapacity: true) }
-        cache[key] = w
+        lock.withLock {
+            if cache.count > 4000 { cache.removeAll(keepingCapacity: true) }
+            cache[cacheKey] = w
+        }
         return w
     }
 }

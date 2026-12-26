@@ -83,12 +83,9 @@ public struct OverlayCanvasView: View {
                 if let id = closeMarkFor, let hit = hits.last(where: { $0.id == id }) {
                     LabelHits.drawCloseMark(at: localPoint(fromCG: hit.closeAt), context: &context)
                 }
-                ConfirmPill.draw(snapshot.confirms, now: snapshot.timestampSec, canvas: size, dark: colorScheme == .dark,
-                                 reduceMotion: reduceMotion, composerShowsCard: composerShowsReviewCard,
-                                 toLocal: localPoint(fromCG:), context: &context)
-                let confirmRects = ConfirmPill.occupiedRects(snapshot.confirms, canvas: size,
-                                                             composerShowsCard: composerShowsReviewCard,
-                                                             toLocal: localPoint(fromCG:))
+                let confirmRects = ConfirmPill.draw(snapshot.confirms, now: snapshot.timestampSec, canvas: size, dark: colorScheme == .dark,
+                                                    reduceMotion: reduceMotion, composerShowsCard: composerShowsReviewCard,
+                                                    toLocal: localPoint(fromCG:), context: &context)
                 HelperShardsRenderer.draw(snapshot.helpers, now: snapshot.timestampSec, canvas: size,
                                           toLocal: localPoint(fromCG:), avoiding: pills.map(\.rect) + confirmRects,
                                           reduceMotion: reduceMotion, context: &context)

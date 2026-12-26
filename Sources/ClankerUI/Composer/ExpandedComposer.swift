@@ -523,7 +523,7 @@ struct MentionPopover: View {
 /// The big glass editor: Markdown styled as you type over a plain String, `@` to mention an app.
 /// Return sends, Shift-Return starts a new line, Esc closes the app list or collapses.
 public struct ExpandedComposerView: View {
-    public static let size = CGSize(width: 640, height: 420)
+    public nonisolated static let size = CGSize(width: 640, height: 420)
 
     @Binding var text: String
     let onSend: () -> Void

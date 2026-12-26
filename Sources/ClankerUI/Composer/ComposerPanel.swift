@@ -185,6 +185,15 @@ public final class ComposerPanelController: NSObject {
         super.init()
     }
 
+    isolated deinit {
+        for obs in [enterKeyObserver, activeObserver, onboardingObserver, apiKeyObserver, recordingObserver].compactMap({ $0 }) {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        (swipeMonitors + pointerMonitors).forEach(NSEvent.removeMonitor)
+        hoverTimer?.invalidate()
+        displayLink?.invalidate()
+    }
+
     /// Display the composer is on; tasks act on this display.
     public var displayID: CGDirectDisplayID? {
         (panel?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value

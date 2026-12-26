@@ -37,15 +37,21 @@ final class InterruptedConversationTests: XCTestCase {
             let settled = await waitUntil { !model.isBusy }
             XCTAssertTrue(settled)
             let messages = try XCTUnwrap(http.recordedRequests.last?.jsonBody()?["messages"] as? [[String: Any]])
-            let end = Array(messages.suffix(3))
-            guard end.count == 3 else { return XCTFail("Missing messages") }
-            let blocks = end.map { $0["content"] as? [[String: Any]] ?? [] }
-            XCTAssertEqual(blocks[0].compactMap { $0["id"] as? String }, ids)
-            XCTAssertEqual(blocks[1].compactMap { $0["tool_use_id"] as? String }, ids)
-            let results = blocks[1].compactMap { ($0["content"] as? [[String: Any]])?.first?["text"] as? String }
+            let roles = messages.compactMap { $0["role"] as? String }
+            XCTAssertFalse(zip(roles, roles.dropFirst()).contains { $0 == $1 }, "Anthropic messages must strictly alternate roles: \(roles)")
+            let end = Array(messages.suffix(2))
+            guard end.count == 2 else { return XCTFail("Missing messages") }
+            let assistantBlocks = end[0]["content"] as? [[String: Any]] ?? []
+            let userBlocks = end[1]["content"] as? [[String: Any]] ?? []
+            XCTAssertEqual(assistantBlocks.compactMap { $0["id"] as? String }, ids)
+            let toolResults = userBlocks.filter { ($0["type"] as? String) == "tool_result" }
+            XCTAssertEqual(toolResults.compactMap { $0["tool_use_id"] as? String }, ids)
+            // Anthropic requires tool_result blocks to precede trailing user text in the merged user message.
+            XCTAssertEqual(Array(userBlocks.prefix(ids.count)).compactMap { $0["type"] as? String }, Array(repeating: "tool_result", count: ids.count))
+            let results = toolResults.compactMap { ($0["content"] as? [[String: Any]])?.first?["text"] as? String }
             XCTAssertEqual(results.first, #"{"ok":true}"#)
             XCTAssertEqual(results.last?.contains("stopped_by_user"), stopped)
-            XCTAssertTrue((blocks[2].first?["text"] as? String)?.contains("summary \(i)") == true)
+            XCTAssertTrue(userBlocks.dropFirst(ids.count).contains { ($0["text"] as? String)?.contains("summary \(i)") == true })
         }
         XCTAssertEqual(http.recordedRequests.count, 40)
         await model.disconnect()

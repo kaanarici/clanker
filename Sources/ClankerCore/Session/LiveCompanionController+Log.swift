@@ -60,12 +60,16 @@ extension LiveCompanionController {
         let watch = logLock.withLock { _logWatch }
         watch?(line)
         guard let url = resolveLogURL() else { return }
-        let stamp = ISO8601DateFormatter()
-        stamp.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        appendLogLine("\(stamp.string(from: Date())) \(line)\n", to: url)
+        let stamp = logLock.withLock { timestampFormatter.string(from: Date()) }
+        appendLogLine("\(stamp) \(line)\n", to: url)
     }
 
     nonisolated private static let logLock = NSLock()
+    nonisolated(unsafe) private static let timestampFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
 
     /// live.log stays under this size; the previous file is kept once as live.log.1.
     nonisolated static let logCapBytes = 5 * 1024 * 1024

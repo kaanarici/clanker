@@ -31,7 +31,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     public private(set) var activePreviews: [String: ActivePreviewCommand] = [:]
     /// The one question waiting for the person, and the action their yes lets go.
     private var waiting: (review: ActionReviewRequest, action: ValidatedActionProposal)?
-    public var pendingReview: ActionReviewRequest? { waiting?.review }
+    public var pendingReview: ActionReviewRequest? { withLock { waiting?.review } }
     var pendingReviewToolCallID: String? { withLock { waiting.map { $0.action.payload.toolCallID ?? $0.review.commandID } } }
     public var pendingReviewTargetPointCG: CGPoint? { withLock { waiting?.action.targetPointCG } }
 
@@ -41,7 +41,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     private var lastPhysicalClickNS: UInt64 = 0
 
     // Labels of controls whose click is destructive or external and always requires Action Review.
-    private static let guardedKeywords: [String] = [
+    private static let guardedKeywords: Set<String> = [
         "send", "delete", "trash", "erase", "purchase", "buy",
         "pay", "checkout", "publish", "post", "transfer", "wire", "discard",
         "gönder", "sil", "öde", "yayınla", "paylaş",
@@ -182,7 +182,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
             } else if update.kind == .task, let title = update.payload.taskTitle, !title.isEmpty {
                 outcome = .taskStatusUpdated(title)
             } else if update.kind == .cancelConfirmation {
-                outcome = isReady ? .reviewCancelled(pendingReview?.commandID ?? update.commandID) : .taskStatusUpdated("Cancelling confirmation")
+                outcome = isReady ? .reviewCancelled(waiting?.review.commandID ?? update.commandID) : .taskStatusUpdated("Cancelling confirmation")
                 if isReady { waiting = nil }
             } else if update.op == .cancelled {
                 activePreviews[update.commandID] = nil
@@ -403,6 +403,6 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
         // Only what is being clicked or pressed counts; ordinary typed prose never triggers a review.
         guard kind.isClick else { return false }
         let corpus = [payload.targetLabel, payload.reviewSummary].compactMap { $0?.lowercased() }.joined(separator: " ")
-        return Self.guardedKeywords.contains { corpus.range(of: "\\b\($0)\\b", options: .regularExpression) != nil }
+        return corpus.split { !$0.isLetter && !$0.isNumber && $0 != "_" }.contains { Self.guardedKeywords.contains(String($0)) }
     }
 }

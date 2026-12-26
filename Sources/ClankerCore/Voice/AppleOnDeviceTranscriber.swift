@@ -164,10 +164,25 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
         }
     }
 
+    private static let formatLock = NSLock()
+    nonisolated(unsafe) private static var cachedFormats: [Double: AVAudioFormat] = [:]
+
+    private static func pcmFormat(sampleRate: Double) -> AVAudioFormat? {
+        formatLock.withLock {
+            if let existing = cachedFormats[sampleRate] { return existing }
+            guard let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: sampleRate, channels: 1, interleaved: true) else {
+                return nil
+            }
+            if cachedFormats.count > 16 { cachedFormats.removeAll() }
+            cachedFormats[sampleRate] = format
+            return format
+        }
+    }
+
     private static func pcmBuffer(from chunk: AudioChunk) -> AVAudioPCMBuffer? {
         let frameCount = chunk.pcm16Data.count / 2
         guard frameCount > 0,
-              let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: chunk.sampleRate, channels: 1, interleaved: true),
+              let format = pcmFormat(sampleRate: chunk.sampleRate),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frameCount))
         else { return nil }
         buffer.frameLength = AVAudioFrameCount(frameCount)

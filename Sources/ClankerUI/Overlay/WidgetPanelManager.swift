@@ -30,6 +30,10 @@ public final class WidgetPanelManager {
         self.controller = controller
     }
 
+    isolated deinit {
+        stop()
+    }
+
     public func start() {
         cancellable = controller.$activeWidgets
             .receive(on: RunLoop.main)

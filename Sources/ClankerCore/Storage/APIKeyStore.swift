@@ -143,23 +143,25 @@ public enum SecretScrubber {
         #"(https?://[^/\s:@]+:)[^/\s@]+@"#
     ]
 
+    private static let compiledRules: [(regex: NSRegularExpression, template: String)] = patterns.compactMap { pattern in
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let template: String
+        if regex.numberOfCaptureGroups >= 1 {
+            template = pattern.hasSuffix("@") ? "$1[redacted]@" : "$1[redacted]"
+        } else {
+            template = "[redacted]"
+        }
+        return (regex, template)
+    }
+
     public static func scrub(_ text: String, knownSecrets: [String] = []) -> String {
         var out = text
         for secret in knownSecrets where secret.count >= 6 {
             out = out.replacingOccurrences(of: secret, with: "[redacted]")
         }
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+        for (regex, template) in compiledRules {
             let range = NSRange(out.startIndex..., in: out)
-            if regex.numberOfCaptureGroups >= 1 {
-                if pattern.hasSuffix("@") {
-                    out = regex.stringByReplacingMatches(in: out, range: range, withTemplate: "$1[redacted]@")
-                } else {
-                    out = regex.stringByReplacingMatches(in: out, range: range, withTemplate: "$1[redacted]")
-                }
-            } else {
-                out = regex.stringByReplacingMatches(in: out, range: range, withTemplate: "[redacted]")
-            }
+            out = regex.stringByReplacingMatches(in: out, range: range, withTemplate: template)
         }
         return out
     }
