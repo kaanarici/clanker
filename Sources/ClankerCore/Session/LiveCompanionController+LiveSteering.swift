@@ -65,9 +65,6 @@ enum StatusTitle {
 /// Listening while it works: a correction stops the next action while it is still being said, and whatever
 /// was queued under the old instruction goes back to the model as not done.
 extension LiveCompanionController {
-    /// After the last live word, how long held work waits for the finished sentence before carrying on.
-    static var speechHoldGraceNS: UInt64 = 3_000_000_000
-
     public var isHeldForSpeech: Bool { speechHoldUntilNS != nil }
 
     /// Speech counts as steering only over a running task that isn't waiting on a yes or no.
@@ -83,7 +80,7 @@ extension LiveCompanionController {
         switch SpokenCue.read(partial) {
         case .correct, .pause:
             if speechHoldUntilNS == nil { Self.log("voice: held work for a correction") }
-            speechHoldUntilNS = LiveClock.monotonicNanoseconds() + Self.speechHoldGraceNS
+            speechHoldUntilNS = LiveClock.monotonicNanoseconds() + speechHoldGraceNS
         case .none, .resume:
             // "Don't…" became "don't forget to save": nothing to wait for after all.
             if speechHoldUntilNS != nil { releaseSpeechHold() }

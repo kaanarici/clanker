@@ -168,7 +168,8 @@ extension LiveCompanionController {
         action.inOverlay = true
         guard preferences.preferForegroundControl else { throw Self.refusal("foreground_disabled", "System search requires Take focus for actions.") }
         let receipt = await SystemOverlayKeyboard.deliver(proposal: action.proposal, expectedPID: pid, startNS: action.startNS,
-                                                          focusedPIDProvider: { [weak self] in self?.systemFocusedPID?() })
+                                                          focusedPIDProvider: { [weak self] in self?.systemFocusedPID?() },
+                                                          deliverOverride: deliverOverlayKey)
         if receipt.ok {
             keyboardTarget = nil
             keysFollowFocus = true

@@ -7,9 +7,6 @@ enum Navigation {
     case offSpace(ComputahWindowInfo)
     case minimized(ComputahWindowInfo)
 
-    /// Brings back a window that stays minimized or on another desktop although its app is in front. Tests replace it.
-    @MainActor static var surfaceOffSpaceWindow: (_ pid: UInt32, _ title: String) -> Bool = AppLaunch.surfaceOffSpaceWindow
-
     /// A thin strip is a full-screen browser's toolbar, and a higher layer is an overlay.
     static func isUsableWindow(_ w: ComputahWindowInfo, pid: UInt32) -> Bool {
         w.pid == pid && w.layer == 0 && w.bounds.width > 90 && w.bounds.height > 90
@@ -50,7 +47,7 @@ extension LiveCompanionController {
                 case .offSpace(let window) where isFrontmost() && !surfaced, .minimized(let window) where !surfaced:
                     guard tick > 0 else { break } // it may be on its way
                     surfaced = true
-                    _ = Navigation.surfaceOffSpaceWindow(pid, window.title)
+                    _ = surfaceOffSpaceWindow(pid, window.title)
                     (nextHelp, last) = (tick + 24, tick + 64)
                 case .onScreen(let window) where !raised, .offSpace(let window) where !raised:
                     raised = true

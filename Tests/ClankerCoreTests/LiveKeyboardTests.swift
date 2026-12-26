@@ -61,13 +61,12 @@ final class LiveKeyboardTests: LiveTestCase {
         ctrl.systemFocusedPID = { focus.get() }
 
         var overlayCalls: [(pid: UInt32, kind: CommandKind, text: String?, chord: String?)] = []
-        SystemOverlayKeyboard.testOverride = { proposal, pid in
+        ctrl.deliverOverlayKey = { proposal, pid in
             overlayCalls.append((pid, proposal.kind, proposal.payload.text, proposal.payload.hotkeyChord))
             return ComputahActionReceipt(ok: true, commandID: proposal.commandID, toolCallID: proposal.toolCallID,
                                          method: proposal.kind.rawValue, elapsedMS: 1,
                                          typedTextCommitted: proposal.payload.text)
         }
-        defer { SystemOverlayKeyboard.testOverride = nil }
 
         await start("Open Spotlight and search Safari")
         try await call("k_spot", "key", ["keys": "cmd+space"])

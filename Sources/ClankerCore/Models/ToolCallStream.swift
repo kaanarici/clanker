@@ -23,7 +23,7 @@ struct ToolCallBatch<Output> {
     /// Calls after `callID` in this reply whose results carry a screenshot.
     func screenshotCalls(after callID: String) -> [String] {
         callIDs.drop(while: { $0 != callID }).dropFirst()
-            .filter { tools[$0].map(OpenAIResponsesWebSocketAdapter.screenshotTools.contains) ?? false }
+            .filter { tools[$0].map(TerraToolCatalog.screenshotTools.contains) ?? false }
     }
 
     /// The screenshot calls after `callID` in its reply; empty for an unknown call or after `timeoutMS`. A step that

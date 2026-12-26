@@ -47,7 +47,7 @@ public enum HTTPProviderDialect: String, Equatable, Sendable {
 
     /// Maps the canonical tool schemas into Anthropic's `{name, description, input_schema}` format.
     public static func anthropicTools(includeHelpers: Bool) -> [[String: Any]] {
-        OpenAIResponsesWebSocketAdapter.toolSchemas(includeHelpers: includeHelpers).map { schema in
+        TerraToolCatalog.toolSchemas(includeHelpers: includeHelpers).map { schema in
             [
                 "name": schema["name"] ?? "",
                 "description": schema["description"] ?? "",
@@ -58,7 +58,7 @@ public enum HTTPProviderDialect: String, Equatable, Sendable {
 
     /// Maps the canonical tool schemas into OpenAI Chat Completions `{type: "function", function: ...}` format.
     public static func openAIChatTools(includeHelpers: Bool) -> [[String: Any]] {
-        OpenAIResponsesWebSocketAdapter.toolSchemas(includeHelpers: includeHelpers).map { schema in
+        TerraToolCatalog.toolSchemas(includeHelpers: includeHelpers).map { schema in
             [
                 "type": "function",
                 "function": [
@@ -72,7 +72,7 @@ public enum HTTPProviderDialect: String, Equatable, Sendable {
 
     /// Maps the canonical tool schemas into Gemini `functionDeclarations`, removing unsupported JSON Schema keys.
     public static func geminiTools(includeHelpers: Bool) -> [[String: Any]] {
-        let decls: [[String: Any]] = OpenAIResponsesWebSocketAdapter.toolSchemas(includeHelpers: includeHelpers).map { schema in
+        let decls: [[String: Any]] = TerraToolCatalog.toolSchemas(includeHelpers: includeHelpers).map { schema in
             let params = sanitizeForGeminiSchema(schema["parameters"] ?? ["type": "object", "properties": [:]])
             return [
                 "name": schema["name"] ?? "",

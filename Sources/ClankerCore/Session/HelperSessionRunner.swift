@@ -48,7 +48,7 @@ final class HelperSessionRunner {
     func start() {
         guard !cancelled, let controller else { return }
         // Helpers act one tool at a time: their loop doesn't check that a later target is still there.
-        let instructions = OpenAIResponsesWebSocketAdapter.opening + OpenAIResponsesWebSocketAdapter.desktopInstructions(scripted: false)
+        let instructions = TerraToolCatalog.opening + TerraToolCatalog.desktopInstructions(scripted: false)
             + "\nYou are helper agent \"\(name)\" working in parallel on a focused sub-task."
             + "\nAll drawings, frost spotlights, and labels you create are tinted \(color.rawValue)."
             + "\nFinish concisely and stop calling tools once your sub-task is done."

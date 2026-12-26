@@ -9,7 +9,6 @@ extension Shots {
     /// reaches the network, and permissions are made up. Each set of windows waits once, together.
     static func setup(in dir: URL) async throws {
         defer {
-            KeySource.load = { APIKeyStore.load(for: $0) }
             PermissionSource.status = PermissionSource.system
         }
         let fakeKey = "sk-preview-00000000000000ab12"
@@ -31,8 +30,7 @@ extension Shots {
         typealias Outcome = APIKeyValidator.ProviderCheckResult
         /// `answer` nil leaves the check running. It never succeeds, so nothing is saved.
         func setup(_ ctrl: LiveCompanionController, saved: Bool, answer: Outcome? = nil, _ change: (KeySetup) -> Void = { _ in }) -> KeySetup {
-            KeySource.load = { _ in saved ? fakeKey : nil }
-            let setup = KeySetup(controller: ctrl) { _, _, _, _ in
+            let setup = KeySetup(controller: ctrl, loadKey: { _ in saved ? fakeKey : nil }) { _, _, _, _ in
                 if let answer { return answer }
                 try? await Task.sleep(for: .seconds(60))
                 return Outcome(result: .unreachable(""))
@@ -40,6 +38,7 @@ extension Shots {
             change(setup)
             return setup
         }
+        func noKeySetup(_ ctrl: LiveCompanionController) -> KeySetup { KeySetup(controller: ctrl, loadKey: { _ in nil }) }
         func typeAndSubmit(_ s: KeySetup) { s.entry = fakeKey; s.submit() }
 
         func shoot(_ named: [(name: String, window: NSWindow)]) async throws {
@@ -94,12 +93,12 @@ extension Shots {
                 if let win = key.window { windows.append(("key_\(name)_\(look)", show(win, light: light))) }
             }
             for step in OnboardingStep.allCases where step != .apiKey {
-                KeySource.load = { _ in nil }
+                let c = app()
                 windows.append(("onboarding_\(step.rawValue)_\(step)_\(look)", show(plain(
-                    OnboardingView(controller: app(), shortcut: nil, startAt: step, finish: {}), OnboardingView.size), light: light)))
+                    OnboardingView(controller: c, shortcut: nil, startAt: step, setup: noKeySetup(c), finish: {}), OnboardingView.size), light: light)))
             }
             // The app's own window, with its hidden title bar.
-            let real = OnboardingWindowController(controller: app(), shortcut: nil) {}
+            let real = OnboardingWindowController(controller: app(), shortcut: nil, loadKey: { _ in nil }) {}
             real.show(hidden: true)
             if let win = real.shownWindow { windows.append(("onboarding_window_\(look)", show(win, light: light))) }
             // Moments inside a step.
@@ -111,7 +110,7 @@ extension Shots {
             for (name, ctrl, step) in [("recording", app(), .shortcut), ("listening", listening, .voice),
                                        ("practised", practised, .practice)] as [(String, LiveCompanionController, OnboardingStep)] {
                 windows.append(("onboarding_\(name)_\(look)", show(plain(
-                    OnboardingView(controller: ctrl, shortcut: nil, startAt: step, recording: name == "recording", finish: {}),
+                    OnboardingView(controller: ctrl, shortcut: nil, startAt: step, setup: noKeySetup(ctrl), recording: name == "recording", finish: {}),
                     OnboardingView.size), light: light)))
             }
             try await shoot(windows)
@@ -124,8 +123,9 @@ extension Shots {
                 grant(name == "relaunch" ? [] : kinds)
                 let standalone = PermissionsWindowController()
                 standalone.show(hidden: true)
+                let permCtrl = app()
                 var windows = [("onboarding_permissions_\(name)_\(look)", show(plain(
-                    OnboardingView(controller: app(), shortcut: nil, startAt: .permissions, finish: {}), OnboardingView.size), light: light))]
+                    OnboardingView(controller: permCtrl, shortcut: nil, startAt: .permissions, setup: noKeySetup(permCtrl), finish: {}), OnboardingView.size), light: light))]
                 if let win = standalone.window { windows.append(("permissions_\(name)_\(look)", show(win, light: light))) }
                 if name == "relaunch" {
                     try await Task.sleep(for: .milliseconds(100))

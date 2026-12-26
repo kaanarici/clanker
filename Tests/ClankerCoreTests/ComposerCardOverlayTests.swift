@@ -39,12 +39,9 @@ final class ComposerCardOverlayTests: XCTestCase {
     }
 
     func testSharedFlagDrivesDefaultsAndFoldsBackToStrip() {
-        let saved = ConfirmPill.composerShowsCard
-        defer { ConfirmPill.composerShowsCard = saved }
         let p = prompt(id: "c", target: false, card: true)
-        ConfirmPill.composerShowsCard = true
-        XCTAssertTrue(ConfirmPill.occupiedRects([p], canvas: canvas, toLocal: { $0 }).isEmpty)
-        ConfirmPill.composerShowsCard = false
         XCTAssertEqual(ConfirmPill.occupiedRects([p], canvas: canvas, toLocal: { $0 }).count, 1)
+        XCTAssertTrue(ConfirmPill.occupiedRects([p], canvas: canvas, composerShowsCard: true, toLocal: { $0 }).isEmpty)
+        XCTAssertEqual(ConfirmPill.occupiedRects([p], canvas: canvas, composerShowsCard: false, toLocal: { $0 }).count, 1)
     }
 }

@@ -317,9 +317,7 @@ final class LivePointerTests: LiveTestCase {
         XCTAssertGreaterThanOrEqual(gapMS, 180.0, "must wait for user quiet instead of retrying immediately; got \(gapMS)ms")
 
         // If the user keeps moving the mouse past the max backoff wait, back off without slamming a retry.
-        let prevMax = LiveCompanionController.userActiveMaxWaitSeconds
-        LiveCompanionController.userActiveMaxWaitSeconds = 0.2
-        defer { LiveCompanionController.userActiveMaxWaitSeconds = prevMax }
+        ctrl.userActiveMaxWaitSeconds = 0.2
         idle.set(0.05)
         queue.set([["effect": "refused", "code": "user_active", "reason": "human still moving mouse"]])
         let beforeCount = actTimes.get().count

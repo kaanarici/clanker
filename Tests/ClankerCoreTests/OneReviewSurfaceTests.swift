@@ -18,8 +18,6 @@ final class OneReviewSurfaceTests: XCTestCase {
 
     @MainActor func testExactlyOneSurfaceWhileEditorOpensAndClosesAndComposerFolds() throws {
         _ = NSApplication.shared
-        let saved = ConfirmPill.composerShowsCard
-        defer { ConfirmPill.composerShowsCard = saved }
         let c = LiveCompanionController(deltaIntervalMS: 0)
         let review = ActionReviewRequest(commandID: "quit-1", kind: .hotkey, title: Self.title, summary: Self.summary,
                                          sourceObservation: c.publishFreshFixtureObservation())
@@ -29,14 +27,14 @@ final class OneReviewSurfaceTests: XCTestCase {
         c.taskLabel = "Waiting for you"
         let flight = ComposerFlight()
         // The composer is open and landed, as the panel reports it; the user has the expanded editor open.
-        ConfirmPill.composerShowsCard = true
+        c.composerShowsReviewCard = true
         let view = ComposerDockView(controller: c, flight: flight)
         let window = NSWindow(contentRect: CGRect(x: -10_000, y: -10_000, width: 680, height: 420),
                               styleMask: .borderless, backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: view)
         defer { window.contentView = nil }
-        func strips() -> Int { ConfirmPill.onOverlay([policyPrompt(review.commandID)], composerShowsCard: ConfirmPill.composerShowsCard).count }
+        func strips() -> Int { ConfirmPill.onOverlay([policyPrompt(review.commandID)], composerShowsCard: c.composerShowsReviewCard).count }
         func settle(_ done: () -> Bool) {
             let deadline = Date().addingTimeInterval(4)
             repeat { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) } while !done() && Date() < deadline
@@ -63,8 +61,8 @@ final class OneReviewSurfaceTests: XCTestCase {
         XCTAssertEqual(strips(), 0)
         c.activeConfirm = nil
         c.pendingReview = nil
-        settle { !ConfirmPill.composerShowsCard }
-        XCTAssertFalse(ConfirmPill.composerShowsCard, "resolved review leaves no card claim behind")
+        settle { !c.composerShowsReviewCard }
+        XCTAssertFalse(c.composerShowsReviewCard, "resolved review leaves no card claim behind")
         // A targeted well or a model's own confirm is never suppressed by the card.
         var well = policyPrompt("w"); well.hasTarget = true
         var model = policyPrompt("m"); model.usesComposerCard = false

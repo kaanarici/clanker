@@ -48,11 +48,17 @@ extension LiveCompanionController {
     }
 
     /// Sees every line before it is written (tests check that none carries a key or anyone's words).
-    nonisolated(unsafe) static var logWatch: (@Sendable (String) -> Void)?
+    nonisolated(unsafe) private static var _logWatch: (@Sendable (String) -> Void)?
+
+    nonisolated static var logWatch: (@Sendable (String) -> Void)? {
+        get { logLock.withLock { _logWatch } }
+        set { logLock.withLock { _logWatch = newValue } }
+    }
 
     /// Appends one line per action to ~/Library/Logs/ComputahLive/live.log (timings and outcomes, never typed text).
     nonisolated public static func log(_ line: String) {
-        logWatch?(line)
+        let watch = logLock.withLock { _logWatch }
+        watch?(line)
         guard let url = resolveLogURL() else { return }
         let stamp = ISO8601DateFormatter()
         stamp.formatOptions = [.withInternetDateTime, .withFractionalSeconds]

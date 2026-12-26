@@ -5,7 +5,7 @@ final class OptionalReviewWireTests: XCTestCase {
     func testActionReviewsHaveAnExplicitNoReviewValue() throws {
         for helpers in [false, true] {
             for name in ["click", "drag", "type", "key"] {
-                let tool = try XCTUnwrap(OpenAIResponsesWebSocketAdapter.toolSchemas(includeHelpers: helpers).first { $0["name"] as? String == name })
+                let tool = try XCTUnwrap(TerraToolCatalog.toolSchemas(includeHelpers: helpers).first { $0["name"] as? String == name })
                 let params = try XCTUnwrap(tool["parameters"] as? [String: Any])
                 let props = try XCTUnwrap(params["properties"] as? [String: Any])
                 let review = try XCTUnwrap(props["review"] as? [String: Any])

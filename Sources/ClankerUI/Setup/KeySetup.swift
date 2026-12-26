@@ -3,18 +3,14 @@ import Combine
 import Foundation
 import SwiftUI
 
-/// Where the UI reads saved keys. Design shots swap in a fake one so no real key is ever read or shown.
-@MainActor
-package enum KeySource {
-    package static var load: (ModelProviderKind) -> String? = { APIKeyStore.load(for: $0) }
-}
-
 /// Choosing a provider and giving it a key, for onboarding and the key window alike.
 /// Nothing the person has working changes until a new choice passes its check.
 @MainActor
 package final class KeySetup: ObservableObject {
     /// Asks the provider about a key: provider, key, server address, model.
     package typealias Checker = (ModelProviderKind, String, String, String) async -> APIKeyValidator.ProviderCheckResult
+    /// Reads a saved key for a provider. Tests and design shots inject a stub so no real key is ever read.
+    package typealias KeyLoader = (ModelProviderKind) -> String?
 
     @Published private(set) var provider: ModelProviderKind
     @Published var modelID = ""
@@ -27,11 +23,17 @@ package final class KeySetup: ObservableObject {
     private var request: Task<Void, Never>?
     private let controller: LiveCompanionController
     private let checker: Checker
+    private let loadKey: KeyLoader
 
-    package init(controller: LiveCompanionController, checker: @escaping Checker = {
-        await APIKeyValidator().check(provider: $0, rawKey: $1, endpointURL: $2, modelID: $3)
-    }) {
+    package init(
+        controller: LiveCompanionController,
+        loadKey: @escaping KeyLoader = { APIKeyStore.load(for: $0) },
+        checker: @escaping Checker = {
+            await APIKeyValidator().check(provider: $0, rawKey: $1, endpointURL: $2, modelID: $3)
+        }
+    ) {
         self.controller = controller
+        self.loadKey = loadKey
         self.checker = checker
         let active = controller.preferences.model.provider
         provider = active == .offlineRehearsal ? .openAIResponses : active
@@ -175,7 +177,7 @@ package final class KeySetup: ObservableObject {
         let start = isActive ? active : .defaultConfiguration(for: provider)
         modelID = start.modelID
         endpointURL = start.endpointURL
-        saved = KeySource.load(provider).map(APIKeyValidator.masked)
+        saved = loadKey(provider).map(APIKeyValidator.masked)
         entry = ""
         replacing = keyRefused
     }
@@ -184,7 +186,7 @@ package final class KeySetup: ObservableObject {
         guard canCheck else { return }
         let selection = provider
         let typed = asksForKey || isLocal
-        let key = (typed ? entry : KeySource.load(selection) ?? "").trimmed
+        let key = (typed ? entry : loadKey(selection) ?? "").trimmed
         guard !selection.requiresAPIKey || !key.isEmpty else {
             check.fail("No key found. Paste a key and try again.")
             return

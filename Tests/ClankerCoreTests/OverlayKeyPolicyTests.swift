@@ -6,18 +6,18 @@ final class OverlayKeyPolicyTests: XCTestCase {
     func testTheWholeRunIsCheckedBeforeAnyOverlayDelivery() async {
         let observation = LiveCompanionController().publishFreshFixtureObservation()
         var delivered: [String] = []
-        SystemOverlayKeyboard.testOverride = { action, _ in
+        let recorder: (ValidatedActionProposal, UInt32) -> ComputahActionReceipt = { action, _ in
             delivered.append(action.payload.hotkeyChord ?? "")
             return ComputahActionReceipt(ok: true, commandID: action.commandID, toolCallID: action.toolCallID,
                                          method: "hotkey", elapsedMS: 0)
         }
-        defer { SystemOverlayKeyboard.testOverride = nil }
         func deliver(_ run: String) async -> ComputahActionReceipt {
             let action = ValidatedActionProposal(commandID: "overlay", toolCallID: "keys", kind: .hotkey,
                 sourceObservation: observation,
                 payload: CommandPayload(hotkeyChord: run), targetPointCG: nil, approvedByReview: nil)
             return await SystemOverlayKeyboard.deliver(proposal: action, expectedPID: 41,
-                                                       startNS: LiveClock.monotonicNanoseconds(), focusedPIDProvider: { 41 })
+                                                       startNS: LiveClock.monotonicNanoseconds(), focusedPIDProvider: { 41 },
+                                                       deliverOverride: recorder)
         }
         for run in ["cmd+tab", "ctrl+cmd+Q", "shift+command+q", "alt+shift+cmd+q",
                     "command+option+esc", "cmd+space", "control+opt+delete", "ctrl+alt+forwarddelete",
@@ -43,14 +43,13 @@ final class OverlayKeyPolicyTests: XCTestCase {
             payload: CommandPayload(hotkeyChord: "cmd+opt+esc")), liveObservation: observation)
         guard case .reviewRequired = outcome else { return XCTFail("Expected a review before delivery") }
         let reviewed = try session.resolvePendingReview(decision: .approved).get()
-        SystemOverlayKeyboard.testOverride = { action, _ in
-            XCTFail("A blocked shortcut reached the overlay")
-            return ComputahActionReceipt(ok: true, commandID: action.commandID, toolCallID: action.toolCallID,
-                                         method: "hotkey", elapsedMS: 0)
-        }
-        defer { SystemOverlayKeyboard.testOverride = nil }
         let result = await SystemOverlayKeyboard.deliver(proposal: reviewed, expectedPID: 41,
-            startNS: LiveClock.monotonicNanoseconds(), focusedPIDProvider: { 41 })
+            startNS: LiveClock.monotonicNanoseconds(), focusedPIDProvider: { 41 },
+            deliverOverride: { action, _ in
+                XCTFail("A blocked shortcut reached the overlay")
+                return ComputahActionReceipt(ok: true, commandID: action.commandID, toolCallID: action.toolCallID,
+                                             method: "hotkey", elapsedMS: 0)
+            })
         XCTAssertEqual(result.refusalCode, "blocked_key_chord")
     }
 

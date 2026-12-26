@@ -135,10 +135,8 @@ final class LiveSteeringTests: XCTestCase {
     }
 
     func testAMisheardCorrectionThatNeverFinishesLetsTheWorkCarryOn() async throws {
-        let grace = LiveCompanionController.speechHoldGraceNS
-        LiveCompanionController.speechHoldGraceNS = 700_000_000
-        defer { LiveCompanionController.speechHoldGraceNS = grace }
         let (c, voice, _, model) = try await working()
+        c.speechHoldGraceNS = 700_000_000
         defer { c.stopSession() }
         voice.hear("no")
         let held = await waitUntil(0.5) { c.isHeldForSpeech }

@@ -74,7 +74,7 @@ enum StepProbe {
     }
 
     /// The instructions before this change, for `--before`.
-    static let previousInstructions = OpenAIResponsesWebSocketAdapter.instructions
+    static let previousInstructions = TerraToolCatalog.instructions
         .replacingOccurrences(of: "One ink call takes many strokes.",
                               with: "Drawing can be batched: one ink call takes many strokes, and you may call several drawing tools at once.")
 }

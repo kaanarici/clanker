@@ -11,12 +11,6 @@ final class NavigationTests: XCTestCase {
     private static let mainBounds = CGRect(x: 0, y: 0, width: 1800, height: 1169)
     private static let secondBounds = CGRect(x: -1440, y: 0, width: 1440, height: 900)
 
-    private let surfacer = Navigation.surfaceOffSpaceWindow
-
-    /// No test may reach for the menus of a real app that happens to have a made-up process number.
-    override func setUp() async throws { Navigation.surfaceOffSpaceWindow = { _, _ in false } }
-    override func tearDown() async throws { Navigation.surfaceOffSpaceWindow = surfacer }
-
     private struct FakeWin: Sendable {
         let id: Int
         let pid: Int
@@ -140,6 +134,7 @@ final class NavigationTests: XCTestCase {
         let ws = MockLiveWebSocketTransport()
         let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: ws)
         let ctrl = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: adapter, transcriber: OfflineStubTranscriber())
+        ctrl.surfaceOffSpaceWindow = { _, _ in false }
         ctrl.displayForNewTask = { 1 }
         ctrl.displayScreenshotProvider = { _ in (jpeg, 1800, 1169, Self.mainBounds) }
         let time = time
@@ -415,13 +410,13 @@ final class NavigationTests: XCTestCase {
         for minimized in [true, false] {
             let wins = TestBox<[FakeWin]>(minimized ? [FakeWin(id: 603, pid: 208, title: "Draft.rtf", rect: rect, onScreen: false, minimized: true)] : [])
             let asked = TestBox<[String]>([]), time = time
-            Navigation.surfaceOffSpaceWindow = { _, title in
+            let (ctrl, adapter, ws) = try await makeLiveController(
+                driver: makeDriver(displays: [displayDict(1, Self.mainBounds, main: true)], windowsProvider: { wins.get() }))
+            ctrl.surfaceOffSpaceWindow = { _, title in
                 asked.mutate { $0.append(title) }
                 time.after(0.3) { wins.set([up]) }
                 return true
             }
-            let (ctrl, adapter, ws) = try await makeLiveController(
-                driver: makeDriver(displays: [displayDict(1, Self.mainBounds, main: true)], windowsProvider: { wins.get() }))
             ctrl.frontAppPID = { 208 }
             ctrl.systemFrontWindow = { _ in wins.get().first { $0.onScreen }?.info }
             ctrl.launchApp = { _ in
@@ -527,7 +522,14 @@ final class NavigationTests: XCTestCase {
         ])
         let frontPID = TestBox<UInt32?>(207)
         let surfaceCalls = TestBox<[(UInt32, String)]>([])
-        Navigation.surfaceOffSpaceWindow = { pid, title in
+
+        let d = makeDriver(
+            displays: [displayDict(1, Self.mainBounds, main: true)],
+            windowsProvider: { winState.get() },
+            foregroundError: { _ in ("refused", "covered_target", "already frontmost without on-screen window") }
+        )
+        let (ctrl, adapter, ws) = try await makeLiveController(driver: d)
+        ctrl.surfaceOffSpaceWindow = { pid, title in
             surfaceCalls.mutate { $0.append((pid, title)) }
             self.time.after(0.120) {
                 winState.set([
@@ -537,13 +539,6 @@ final class NavigationTests: XCTestCase {
             }
             return true
         }
-
-        let d = makeDriver(
-            displays: [displayDict(1, Self.mainBounds, main: true)],
-            windowsProvider: { winState.get() },
-            foregroundError: { _ in ("refused", "covered_target", "already frontmost without on-screen window") }
-        )
-        let (ctrl, adapter, ws) = try await makeLiveController(driver: d)
         ctrl.frontAppPID = { frontPID.get() }
         ctrl.systemFocusedPID = { frontPID.get() }
         ctrl.systemFrontWindow = { pid in

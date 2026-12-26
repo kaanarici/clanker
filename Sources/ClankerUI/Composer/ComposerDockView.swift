@@ -256,8 +256,8 @@ public struct ComposerDockView: View {
         .animation(motion, value: controller.isSessionRunning)
         .animation(motion, value: controller.pendingReview?.id)
         // The overlay leaves out its strip exactly while this card is drawn, so one surface always shows.
-        .onChange(of: shownReview?.id, initial: true) { _, id in ConfirmPill.composerShowsCard = id != nil }
-        .onDisappear { ConfirmPill.composerShowsCard = false }
+        .onChange(of: shownReview?.id, initial: true) { _, id in controller.composerShowsReviewCard = id != nil }
+        .onDisappear { controller.composerShowsReviewCard = false }
     }
 
     /// The review shown as this composer's card: only once its confirmation is live, never over the editor,

@@ -586,7 +586,7 @@ public final class ComposerPanelController: NSObject {
         if !flying, flight.progress == 1 { openOrigin = panel.frame.origin }
         prepareFlight()
         isOpen = false
-        ConfirmPill.composerShowsCard = false
+        controller.composerShowsReviewCard = false
         dragging = false
         if stopSession || !controller.isSessionRunning {
             Self.retireComposer(controller)

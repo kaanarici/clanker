@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   check:
-    # app: warnings as errors, every test, offline qualification. release: the optimised build. driver: the Rust crate.
+    # app: warnings as errors, every test, fault check. release: the optimised build. driver: the Rust crate.
     strategy:
       fail-fast: false
       matrix:

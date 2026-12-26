@@ -1274,4 +1274,95 @@ extension ClankerTests {
         XCTAssertFalse(String(describing: socket.sentJSONObjects().last?["input"]).contains("earlier context is gone"))
         await adapter.disconnect()
     }
+
+    // MARK: - Migrated from Qualification.swift
+
+    private func percentile(_ values: [Double], p: Double) -> Double {
+        guard !values.isEmpty else { return 0 }
+        let sorted = values.sorted()
+        return sorted[min(sorted.count - 1, max(0, Int(ceil(p * Double(sorted.count))) - 1))]
+    }
+
+    @MainActor
+    func testMidStrokeSteeringCancellationLatencyAndZeroStaleBleed() {
+        let ctrl = LiveCompanionController(deltaIntervalMS: 0)
+        var cancelTimesMS: [Double] = []
+        for iter in 0..<50 {
+            let obs = ctrl.publishFreshFixtureObservation(signature: "bench-steer-\(iter)")
+            let revBefore = ctrl.coordinator.steeringRevision
+            let seqBase = UInt64(iter * 10 + 1)
+            let halfCircle = Array(PracticeFixtureTargets.circlePoints(around: PracticeFixtureTargets.exportButton, segments: 24).prefix(10))
+            ctrl.handleIncomingUpdate(CommandUpdate(
+                connectionNamespace: ctrl.coordinator.connectionNamespace,
+                sequenceID: seqBase,
+                commandID: "export-\(iter)",
+                op: .begin,
+                kind: .circle,
+                sourceFrameID: obs.frameID,
+                steeringRevision: revBefore,
+                displayGeneration: ctrl.coordinator.displayGeneration,
+                payload: CommandPayload(points: halfCircle, inkKind: .circle)
+            ))
+            ctrl.stepRenderClock(nowSec: Double(iter) + 0.016)
+            let steered = LiveClock.monotonicNanoseconds()
+            ctrl.coordinator.steer()
+            cancelTimesMS.append(LiveClock.elapsedMilliseconds(since: steered))
+            ctrl.overlayEngine.cancelActiveInProgress(immediateRemove: true)
+            let lateOutcome = ctrl.coordinator.ingest(CommandUpdate(
+                connectionNamespace: ctrl.coordinator.connectionNamespace,
+                sequenceID: seqBase + 1,
+                commandID: "export-\(iter)",
+                op: .delta,
+                kind: .circle,
+                sourceFrameID: obs.frameID,
+                steeringRevision: revBefore,
+                displayGeneration: ctrl.coordinator.displayGeneration,
+                payload: CommandPayload(points: [CGPoint(x: 0.72, y: 0.12)], inkKind: .circle)
+            ), liveObservation: obs)
+            guard case .rejected(_, .staleSteeringRevision) = lateOutcome else {
+                return XCTFail("Expected staleSteeringRevision on iter \(iter), got \(lateOutcome)")
+            }
+        }
+        XCTAssertLessThan(percentile(cancelTimesMS, p: 0.95), 2.0)
+    }
+
+    @MainActor
+    func testOverlayStageEngine120HzTickBudget() {
+        let engine = OverlayStageEngine()
+        let pts = InkPenPhysics.ellipseControlPoints(in: CGRect(x: 200, y: 120, width: 220, height: 70), segments: 48)
+        engine.upsertStroke(id: "bench-stroke", kind: .circle, pointsCG: pts, style: InkStyle(), isFinalized: true)
+        engine.upsertLabel(id: "bench-label", anchorCG: CGPoint(x: 310, y: 210), text: "Export PDF")
+        _ = engine.cursorEngine.moveTo(CGPoint(x: 680, y: 420), preset: .balanced, nowSec: 0)
+        var frameTimesMS: [Double] = []
+        for f in 0..<240 {
+            let t0 = LiveClock.monotonicNanoseconds()
+            _ = engine.tick(nowSec: Double(f) * (1.0 / 120.0))
+            frameTimesMS.append(LiveClock.elapsedMilliseconds(since: t0))
+        }
+        XCTAssertLessThan(percentile(frameTimesMS, p: 0.95), 1.0)
+    }
+
+    func testAudioVoicePipelineRejects80msTransientAndDetectsSustainedSpeech() {
+        let audio = AudioVoicePipeline()
+        let silent = [Float](repeating: 0.001, count: 480)
+        func speechChunk(_ index: Int) -> [Float] {
+            var samples = [Float](repeating: 0, count: 480)
+            for i in 0..<480 {
+                let t = Float(index * 480 + i) / 24_000.0
+                samples[i] = 0.14 * sin(2.0 * Float.pi * 180.0 * t)
+                    + 0.11 * sin(2.0 * Float.pi * 360.0 * t)
+                    + 0.08 * sin(2.0 * Float.pi * 540.0 * t)
+                    + 0.05 * sin(2.0 * Float.pi * 900.0 * t)
+            }
+            return samples
+        }
+        for _ in 0..<4 { _ = audio.ingestFloatSamples(silent) }
+        XCTAssertFalse(audio.meter.isSpeaking)
+        for k in 0..<4 { _ = audio.ingestFloatSamples(speechChunk(k)) }
+        XCTAssertFalse(audio.meter.isSpeaking, "80 ms transient must stay quiet")
+        for k in 4..<8 { _ = audio.ingestFloatSamples(speechChunk(k)) }
+        XCTAssertTrue(audio.meter.isSpeaking, "sustained voiced speech must start a turn")
+        for _ in 0..<200 { _ = audio.ingestFloatSamples(silent) }
+        XCTAssertFalse(audio.meter.isSpeaking, "silence must release speech detection")
+    }
 }

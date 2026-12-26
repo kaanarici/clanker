@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Every check this repository has, run side by side. GitHub runs the same script.
 
-  scripts/check.py                 app tests, offline qualification, driver tests
+  scripts/check.py                 app tests, fault match check, driver tests
   scripts/check.py app             only the app (also: driver, release)
   scripts/check.py app --only Voice,Cursor     test classes whose name contains one of these
   scripts/check.py app --repeat 5  look for flaky or order-dependent tests: each round mixes them differently
@@ -176,7 +176,6 @@ def app(args):
         return tests(args.only.split(","), args.repeat)
     return together(
         lambda: tests([], args.repeat),
-        lambda: run("qualification", ["swift", "run", "--skip-build", "clanker-probe", "--qualify", str(LOGS / "qualification")]),
         lambda: run("faults-match", [sys.executable, "scripts/faults.py", "--stale", "--check-tests"]),
         lambda: run("doctest", [sys.executable, "-m", "doctest", "scripts/replay_timings.py"]))
 

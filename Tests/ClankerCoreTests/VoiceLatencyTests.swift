@@ -281,7 +281,7 @@ final class VoiceLatencyTests: XCTestCase {
         XCTAssertEqual(session["output_modalities"] as? [String], ["text"])
         XCTAssertEqual((session["reasoning"] as? [String: Any])?["effort"] as? String, "low")
         let names = (session["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String }
-        XCTAssertEqual(names, OpenAIResponsesWebSocketAdapter.toolSchemas.compactMap { $0["name"] as? String })
+        XCTAssertEqual(names, TerraToolCatalog.toolSchemas.compactMap { $0["name"] as? String })
         let input = try XCTUnwrap((session["audio"] as? [String: Any])?["input"] as? [String: Any])
         XCTAssertTrue(input["turn_detection"] is NSNull)
         XCTAssertEqual((input["format"] as? [String: Any])?["rate"] as? Int, 24_000)

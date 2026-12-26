@@ -18,6 +18,7 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
 
     private let controller: LiveCompanionController
     private let shortcut: GlobalShortcut?
+    private let loadKey: KeySetup.KeyLoader
     private let onFinish: () -> Void
     private var window: NSWindow?
     /// The real window, for design shots.
@@ -26,6 +27,15 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
     public init(controller: LiveCompanionController, shortcut: GlobalShortcut?, onFinish: @escaping () -> Void) {
         self.controller = controller
         self.shortcut = shortcut
+        self.loadKey = { APIKeyStore.load(for: $0) }
+        self.onFinish = onFinish
+        super.init()
+    }
+
+    package init(controller: LiveCompanionController, shortcut: GlobalShortcut?, loadKey: @escaping KeySetup.KeyLoader, onFinish: @escaping () -> Void) {
+        self.controller = controller
+        self.shortcut = shortcut
+        self.loadKey = loadKey
         self.onFinish = onFinish
         super.init()
     }
@@ -52,6 +62,7 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
         let host = NSHostingView(rootView: OnboardingView(
             controller: controller,
             shortcut: shortcut,
+            setup: KeySetup(controller: controller, loadKey: loadKey),
             finish: { [weak self] in self?.finish() },
             dismiss: { [weak self] in self?.window?.close() }
         ))

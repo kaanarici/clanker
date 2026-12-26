@@ -11,7 +11,7 @@ import SwiftUI
 /// emerald check; Esc gives a brief "no" shake and unwinds.
 enum ConfirmPill {
     static func draw(_ prompts: [ConfirmPromptState], now: Double, canvas: CGSize, dark: Bool = false,
-                     reduceMotion: Bool = false, composerShowsCard: Bool = ConfirmPill.composerShowsCard,
+                     reduceMotion: Bool = false, composerShowsCard: Bool = false,
                      toLocal: (CGPoint) -> CGPoint, context: inout GraphicsContext) {
         for prompt in onOverlay(prompts, composerShowsCard: composerShowsCard) {
             guard let layout = layout(prompt, canvas: canvas, toLocal: toLocal) else { continue }
@@ -29,22 +29,13 @@ enum ConfirmPill {
     static func occupiedRects(
         _ prompts: [ConfirmPromptState],
         canvas: CGSize,
-        composerShowsCard: Bool = ConfirmPill.composerShowsCard,
+        composerShowsCard: Bool = false,
         toLocal: (CGPoint) -> CGPoint
     ) -> [CGRect] {
         onOverlay(prompts, composerShowsCard: composerShowsCard).compactMap { layout($0, canvas: canvas, toLocal: toLocal) }.flatMap { l in
             [l.well?.rect, l.hint?.rect, l.strip?.rect].compactMap { $0 }
         }
     }
-
-    /// True exactly while the composer draws a policy review as its own card. Set by the composer view from
-    /// the same check that draws the card (cleared at once on fold), read while the overlay draws, hence the lock.
-    static var composerShowsCard: Bool {
-        get { composerLock.lock(); defer { composerLock.unlock() }; return composerCardFlag }
-        set { composerLock.lock(); composerCardFlag = newValue; composerLock.unlock() }
-    }
-    private static let composerLock = NSLock()
-    nonisolated(unsafe) private static var composerCardFlag = false
 
     /// Prompts the overlay draws: an untargeted review the open composer already shows as a card is left out;
     /// with the composer folded or hidden the strip is the fallback. Real target wells always draw.

@@ -8,15 +8,13 @@ enum SystemOverlayKeyboard {
     private static let syntheticEventMarker: Int64 = 0x434D_5054_4148_5359
     private static let blockedBundleTokens = ["loginwindow", "keychain", "password"] + LiveCompanionController.promptOwners.map { $0.lowercased() }
 
-    /// Test hook so unit tests verify overlay routing without posting real OS keystrokes.
-    @MainActor static var testOverride: ((_ proposal: ValidatedActionProposal, _ pid: UInt32) -> ComputahActionReceipt)?
-
     @MainActor
     static func deliver(
         proposal: ValidatedActionProposal,
         expectedPID: UInt32,
         startNS: UInt64,
-        focusedPIDProvider: @MainActor () -> UInt32?
+        focusedPIDProvider: @MainActor () -> UInt32?,
+        deliverOverride: ((_ proposal: ValidatedActionProposal, _ pid: UInt32) -> ComputahActionReceipt)? = nil
     ) async -> ComputahActionReceipt {
         func fail(_ code: String, _ message: String) -> ComputahActionReceipt {
             .refused(proposal, method: proposal.kind.rawValue, since: startNS, code: code, message: message)
@@ -37,7 +35,7 @@ enum SystemOverlayKeyboard {
             }
             guard !keys.isEmpty else { return fail("invalid_action", "No key chord provided.") }
         }
-        if let testOverride { return testOverride(proposal, expectedPID) }
+        if let deliverOverride { return deliverOverride(proposal, expectedPID) }
         if IsSecureEventInputEnabled() {
             return fail("secure_input", "OS Secure Event Input is active; refusing system overlay keyboard input.")
         }

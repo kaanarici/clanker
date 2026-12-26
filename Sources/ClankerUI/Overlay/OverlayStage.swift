@@ -457,7 +457,8 @@ private struct LiveDisplayOverlayHost: View {
             cursorOpacity: home.opacity(now: controller.renderSnapshot.timestampSec),
             cursorScale: home.flightScale(now: controller.renderSnapshot.timestampSec),
             reduceMotion: controller.effectiveReduceMotion,
-            closeMarkFor: hover.hit?.id
+            closeMarkFor: hover.hit?.id,
+            composerShowsReviewCard: controller.composerShowsReviewCard
         )
         .onChange(of: CursorActivity(revision: controller.cursorActionRevision, retiring: retire,
                                      stopped: controller.stoppedByUser)) { previous, current in

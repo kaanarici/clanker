@@ -17,6 +17,7 @@ public struct OverlayCanvasView: View {
     /// The label or drawing whose × shows. It's drawn here, in the same pass as what it closes, so it
     /// moves with it in the same frame.
     public let closeMarkFor: String?
+    public let composerShowsReviewCard: Bool
     @Environment(\.colorScheme) private var colorScheme
     @State private var idle = CursorIdle()
 
@@ -26,9 +27,11 @@ public struct OverlayCanvasView: View {
         cursorOpacity: Double = 1,
         cursorScale: CGFloat = 1,
         reduceMotion: Bool = false,
-        closeMarkFor: String? = nil
+        closeMarkFor: String? = nil,
+        composerShowsReviewCard: Bool = false
     ) {
         self.closeMarkFor = closeMarkFor
+        self.composerShowsReviewCard = composerShowsReviewCard
         self.cursorOpacity = cursorOpacity
         self.cursorScale = reduceMotion ? 1 : cursorScale
         self.reduceMotion = reduceMotion
@@ -81,8 +84,11 @@ public struct OverlayCanvasView: View {
                     LabelHits.drawCloseMark(at: localPoint(fromCG: hit.closeAt), context: &context)
                 }
                 ConfirmPill.draw(snapshot.confirms, now: snapshot.timestampSec, canvas: size, dark: colorScheme == .dark,
-                                 reduceMotion: reduceMotion, toLocal: localPoint(fromCG:), context: &context)
-                let confirmRects = ConfirmPill.occupiedRects(snapshot.confirms, canvas: size, toLocal: localPoint(fromCG:))
+                                 reduceMotion: reduceMotion, composerShowsCard: composerShowsReviewCard,
+                                 toLocal: localPoint(fromCG:), context: &context)
+                let confirmRects = ConfirmPill.occupiedRects(snapshot.confirms, canvas: size,
+                                                             composerShowsCard: composerShowsReviewCard,
+                                                             toLocal: localPoint(fromCG:))
                 HelperShardsRenderer.draw(snapshot.helpers, now: snapshot.timestampSec, canvas: size,
                                           toLocal: localPoint(fromCG:), avoiding: pills.map(\.rect) + confirmRects,
                                           reduceMotion: reduceMotion, context: &context)

@@ -45,12 +45,11 @@ extension LiveCompanionController {
     /// Quiet-window backoff after a driver `user_active` refusal: exceeds the driver's 0.5 s
     /// keyboard quiet window while capping total wait so continuous human activity backs off cleanly.
     static let userActiveQuietSeconds: Double = 0.6
-    static var userActiveMaxWaitSeconds: Double = 3.0
 
     /// Waits until the user leaves mouse and keyboard alone for a moment. False if they stay active too long, or the task
     /// is over.
     func waitForUserQuiet(epoch: UInt64) async -> Bool {
-        let deadlineNS = LiveClock.monotonicNanoseconds() + UInt64(Self.userActiveMaxWaitSeconds * 1_000_000_000)
+        let deadlineNS = LiveClock.monotonicNanoseconds() + UInt64(userActiveMaxWaitSeconds * 1_000_000_000)
         while isCurrent(epoch) {
             if userIdleSeconds() >= Self.userActiveQuietSeconds { return true }
             if LiveClock.monotonicNanoseconds() >= deadlineNS { return false }
@@ -175,9 +174,6 @@ extension LiveCompanionController {
 
     nonisolated static let ownPID = UInt32(ProcessInfo.processInfo.processIdentifier)
 
-    /// How long an action gets to show its effect before the next one in the same reply aims.
-    static var settleBeforeAimNS: UInt64 = 100_000_000
-
     /// Several actions can be aimed from one screenshot. Once the first has run, the next goes ahead only if its
     /// target still looks the way it did: a menu that opened or a list that moved would take the click instead.
     /// A highlight or a focus ring beside it changes the picture and moves nothing, so the app has the last word: the
@@ -185,7 +181,7 @@ extension LiveCompanionController {
     func movedAway(from spot: CGPoint, in source: Observation, aim: Task<(control: ControlUnderPoint, readNS: UInt64)?, Never>?, at point: CGPoint?) async -> Bool {
         guard let last = lastInput, last.frameID == source.frameID,
               let seen = reviewScenes.last(where: { $0.frameID == source.frameID })?.grid else { return false }
-        let ready = last.doneNS + Self.settleBeforeAimNS, now = LiveClock.monotonicNanoseconds()
+        let ready = last.doneNS + settleBeforeAimNS, now = LiveClock.monotonicNanoseconds()
         if ready > now { try? await Task.sleep(nanoseconds: ready - now) }
         guard let shot = try? await captureScreen(source.transform.displayID, minFrameNS: last.doneNS), let grid = LumaGrid(jpeg: shot.jpegData) else { return true }
         guard !seen.matches(grid, around: spot) else { return false }

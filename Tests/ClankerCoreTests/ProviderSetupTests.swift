@@ -99,17 +99,17 @@ final class ProviderSetupTests: XCTestCase {
 
     // MARK: The key window
 
+    private let stubKeyLoader: KeySetup.KeyLoader = { $0 == .openAIResponses ? "sk-test-0000000000000000old1" : nil }
+
     @MainActor
     private func connected(_ checker: @escaping KeySetup.Checker = { _, _, _, _ in .init(result: .rejected) })
         -> (LiveCompanionController, OpenAIResponsesWebSocketAdapter, KeySetup) {
-        KeySource.load = { $0 == .openAIResponses ? "sk-test-0000000000000000old1" : nil }
-        addTeardownBlock { @MainActor in KeySource.load = { APIKeyStore.load(for: $0) } }
         let adapter = OpenAIResponsesWebSocketAdapter(transport: MockLiveWebSocketTransport())
         var prefs = CompanionPreferences()
         prefs.model = .defaultConfiguration(for: .openAIResponses)
         prefs.model.allowNetworkTransmission = true
         let ctrl = LiveCompanionController(preferences: prefs, modelAdapter: adapter, transcriber: OfflineStubTranscriber())
-        return (ctrl, adapter, KeySetup(controller: ctrl, checker: checker))
+        return (ctrl, adapter, KeySetup(controller: ctrl, loadKey: stubKeyLoader, checker: checker))
     }
 
     @MainActor
@@ -125,7 +125,7 @@ final class ProviderSetupTests: XCTestCase {
         XCTAssertFalse(before.asksForKey)
         adapter.onAuthRejected?()
         await settle { ctrl.issue?.kind == .keyRejected }
-        let setup = KeySetup(controller: ctrl)
+        let setup = KeySetup(controller: ctrl, loadKey: stubKeyLoader)
         XCTAssertFalse(setup.ready)
         XCTAssertTrue(setup.asksForKey)
         XCTAssertFalse(setup.canKeepKey, "a refused key is nothing to go back to")
@@ -209,7 +209,7 @@ final class ProviderSetupTests: XCTestCase {
     func testTheOnboardingWindowIsExactlyItsContent() throws {
         _ = NSApplication.shared
         let (ctrl, _, _) = connected()
-        let onboarding = OnboardingWindowController(controller: ctrl, shortcut: nil) {}
+        let onboarding = OnboardingWindowController(controller: ctrl, shortcut: nil, loadKey: stubKeyLoader) {}
         onboarding.show(hidden: true)
         let window = try XCTUnwrap(onboarding.shownWindow)
         window.contentView?.layoutSubtreeIfNeeded()

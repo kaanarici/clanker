@@ -20,7 +20,7 @@ final class LabelPolicyTests: XCTestCase {
         XCTAssertEqual(strokes[0].payload.fillHex, "#000000")
         XCTAssertEqual(strokes[1].payload.labelStyle, .dark)
         XCTAssertEqual(strokes[1].payload.fillHex, "#000000", "a label's fill is its pill colour")
-        let schema = "\(OpenAIResponsesWebSocketAdapter.toolSchemas.first { ($0["name"] as? String) == "ink" } ?? [:])"
+        let schema = "\(TerraToolCatalog.toolSchemas.first { ($0["name"] as? String) == "ink" } ?? [:])"
         for property in ["color", "fill", "opacity", "width", "style", "size", "font", "weight", "radius"] {
             XCTAssertTrue(schema.contains("\"\(property)\""), property)
         }

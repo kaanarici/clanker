@@ -215,6 +215,16 @@ public final class LiveCompanionController: ObservableObject {
     public var reconnectTimeoutMS = 5_000
     public var driverRestartDelayMS = 500
     public var laterActionsTimeoutMS = 30_000
+    /// Quiet-window backoff cap after a driver `user_active` refusal.
+    public var userActiveMaxWaitSeconds: Double = 3.0
+    /// How long an action gets to show its effect before the next one in the same reply aims.
+    public var settleBeforeAimNS: UInt64 = 100_000_000
+    /// After the last live word, how long held work waits for the finished sentence before carrying on.
+    public var speechHoldGraceNS: UInt64 = 3_000_000_000
+    /// Brings back a window that stays minimized or on another desktop although its app is in front (tests inject it).
+    var surfaceOffSpaceWindow: (_ pid: UInt32, _ title: String) -> Bool = AppLaunch.surfaceOffSpaceWindow
+    /// Optional test override for foreground system-overlay keyboard delivery.
+    var deliverOverlayKey: ((_ proposal: ValidatedActionProposal, _ pid: UInt32) -> ComputahActionReceipt)?
 
     /// Replies slower than this, twice in a row, mean a slow connection.
     public var slowReplyMS: Double = 4_000
@@ -252,6 +262,8 @@ public final class LiveCompanionController: ObservableObject {
     @Published public var voiceBands: [Float] = Array(repeating: 0, count: 8)
     @Published public var isUserSpeaking: Bool = false
     @Published public var pendingReview: ActionReviewRequest?
+    /// True exactly while the composer draws a policy review as its own card (overlay hides its strip).
+    @Published public var composerShowsReviewCard = false
     @Published public var permissions: PermissionSnapshot = PermissionSnapshot.currentReadOnly()
     @Published public var driverHealth = ComputahHealthSummary(ok: true, protocolVersion: 1, backend: "fixture-computah-driver", detail: "Ready")
     @Published public var practiceDocumentText: String = "Quarterly review notes:\n- Export final deck\n- Confirm Q4 milestones"
