@@ -155,6 +155,7 @@ public struct ComputahActionReceipt: Equatable, Codable, Sendable {
     public let message: String?
     public let typedTextCommitted: String?
     public let effectKind: String?
+    public let coveringWindowID: UInt64?
     /// Sent, but the control doesn't hold what was asked for, or only part of it.
     var readBackDiffers: Bool { effectKind == "suspected_noop" || effectKind == "partial" }
 
@@ -167,19 +168,20 @@ public struct ComputahActionReceipt: Equatable, Codable, Sendable {
         refusalCode: String? = nil,
         message: String? = nil,
         typedTextCommitted: String? = nil,
-        effectKind: String? = nil
+        effectKind: String? = nil,
+        coveringWindowID: UInt64? = nil
     ) {
         self.ok = ok; self.commandID = commandID; self.toolCallID = toolCallID
         self.method = method; self.elapsedMS = elapsedMS; self.refusalCode = refusalCode
         self.message = message; self.typedTextCommitted = typedTextCommitted
-        self.effectKind = effectKind
+        self.effectKind = effectKind; self.coveringWindowID = coveringWindowID
     }
 
     /// The same receipt with more to say.
     func saying(_ more: String) -> ComputahActionReceipt {
         ComputahActionReceipt(ok: ok, commandID: commandID, toolCallID: toolCallID, method: method, elapsedMS: elapsedMS, refusalCode: refusalCode,
                               message: [message, more].compactMap { $0 }.joined(separator: " "), typedTextCommitted: typedTextCommitted,
-                              effectKind: effectKind)
+                              effectKind: effectKind, coveringWindowID: coveringWindowID)
     }
 
     /// A refusal of `proposal`, timed from `startNS`.
@@ -914,7 +916,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
             return try await runInForeground(leaseID: leaseID, foregroundID: fg.foregroundID, startEpoch: startEpoch, coordinator: coordinator, proposal: proposal)
         }
         let initial = try await actRaw(proposal: proposal, deliveryMode: .background)
-        guard case .refused(let code, let reason) = initial.effect,
+        guard case .refused(let code, let reason, _) = initial.effect,
               // The driver leaves the clipboard alone from the background. Copy and paste, by key or by menu, work in front.
               code == "background_unavailable" || code == "blocked_key_chord" && reason.contains("clipboard"),
               !Task.isCancelled,
@@ -997,7 +999,8 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
             refusalCode: driverReceipt.effect.refusalCode,
             message: messageParts.isEmpty ? nil : messageParts.joined(separator: "; "),
             typedTextCommitted: (ok && proposal.kind == .text) ? proposal.payload.text : nil,
-            effectKind: driverReceipt.effect.effectName
+            effectKind: driverReceipt.effect.effectName,
+            coveringWindowID: driverReceipt.effect.coveringWindowID
         )
     }
 

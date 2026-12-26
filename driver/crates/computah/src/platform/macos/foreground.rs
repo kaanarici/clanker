@@ -25,8 +25,7 @@ use super::cf_helpers::frontmost_application_pid;
 use super::ffi::{
     CFMachPortCreateRunLoopSource, CFMachPortInvalidate, CFRelease, CFRunLoopAddSource, CFRunLoopGetCurrent,
     CFRunLoopRemoveSource, CFRunLoopRunInMode, CFRunLoopStop, CGAssociateMouseAndMouseCursorPosition, CGEventCreate,
-    CGEventCreateKeyboardEvent, CGEventGetIntegerValueField, CGEventGetLocation, CGEventGetType, CGEventPost,
-    CGEventRef, CGEventSetIntegerValueField, CGEventSourceButtonState, CGEventSourceCreate,
+    CGEventGetIntegerValueField, CGEventGetLocation, CGEventGetType, CGEventPost, CGEventRef, CGEventSourceButtonState,
     CGEventSourceSecondsSinceLastEventType, CGEventTapCreate, CGEventTapEnable, CGPoint, CGWarpMouseCursorPosition,
     COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef, K_CG_ANNOTATED_SESSION_EVENT_TAP, K_CG_ANY_INPUT_EVENT_TYPE,
     K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP, K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_UP,
@@ -37,6 +36,8 @@ use super::ffi::{
     K_CG_HEAD_INSERT_EVENT_TAP, K_CG_HID_EVENT_TAP, K_CG_KEYBOARD_EVENT_KEYCODE, K_CG_MOUSE_BUTTON_LEFT,
     K_CG_TAIL_APPEND_EVENT_TAP, kCFRunLoopDefaultMode,
 };
+#[cfg(any(test, feature = "test-hooks"))]
+use super::ffi::{CGEventCreateKeyboardEvent, CGEventSetIntegerValueField, CGEventSourceCreate};
 use super::tap_list::{new_tap_keeps_keyboard_events, tap_ids_before};
 
 const ESCAPE_KEYCODE: i64 = 0x35;
@@ -271,6 +272,7 @@ extern "C" fn foreground_hid_tap_cb(
 }
 
 /// Result of driving a synthetic `CGEvent` directly through `foreground_hid_tap_cb` in tests.
+#[cfg(any(test, feature = "test-hooks"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HidTapTestOutcome {
     pub passed_through: bool,
@@ -284,6 +286,7 @@ pub struct HidTapTestOutcome {
 /// Drive real CoreGraphics keyboard events directly through `foreground_hid_tap_cb` to verify
 /// Escape revocation (latched by `foreground_id`, fence tripped on the tap thread), the
 /// Escape-only key-up drain, and strict `source_pid == self_pid` filtering.
+#[cfg(any(test, feature = "test-hooks"))]
 #[must_use]
 pub fn test_hid_tap_sequence(self_pid: i64, events: &[(u32, u16, i64)]) -> Option<Vec<HidTapTestOutcome>> {
     let fence = RevocationFence::for_foreground("fg-test");

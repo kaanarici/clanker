@@ -1,5 +1,5 @@
-//! Hidden-window macOS timing & correctness harness for typing (200-char string into native
-//! `NSTextField` + WebKit `WKWebView`) and foreground click latency on a hidden `NSWindow`.
+//! Hidden-window macOS correctness harness for typing (200-char string into native
+//! `NSTextField` + WebKit `WKWebView`) via the driver's real `CGEvent` delivery path.
 //!
 //! Safety: uses `NSApplicationActivationPolicyProhibited`, `alphaValue = 0.0`, offscreen frame
 //! `(-10000, -10000)`, `orderBack(nil)`, and dispatches built `CGEvent`s directly to the hidden
@@ -17,12 +17,10 @@ fn main() {
 mod macos_harness {
     use std::ffi::{CString, c_char, c_void};
     use std::ptr;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use computah::platform::macos::input::benchmark_foreground_click_release_for_test;
+    use computah::DeliveryMode;
     use computah::platform::macos::keyboard::deliver_text_events_for_test;
-    use computah::{DeliveryMode, Rect};
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -50,47 +48,8 @@ mod macos_harness {
         fn objc_getClass(name: *const c_char) -> *mut c_void;
         fn sel_registerName(name: *const c_char) -> *mut c_void;
         fn objc_msgSend();
-        fn objc_allocateClassPair(superclass: *mut c_void, name: *const c_char, extra_bytes: usize) -> *mut c_void;
-        fn objc_registerClassPair(cls: *mut c_void);
-        fn class_addMethod(cls: *mut c_void, sel: *mut c_void, imp: *const c_void, types: *const c_char) -> u8;
         fn objc_autoreleasePoolPush() -> *mut c_void;
         fn objc_autoreleasePoolPop(pool: *mut c_void);
-    }
-
-    static HIDDEN_MOUSE_DOWNS: AtomicUsize = AtomicUsize::new(0);
-    static HIDDEN_MOUSE_UPS: AtomicUsize = AtomicUsize::new(0);
-
-    extern "C" fn accepts_first_mouse_imp(_this: *mut c_void, _cmd: *mut c_void, _ev: *mut c_void) -> u8 {
-        1
-    }
-    extern "C" fn mouse_down_imp(_this: *mut c_void, _cmd: *mut c_void, _ev: *mut c_void) {
-        HIDDEN_MOUSE_DOWNS.fetch_add(1, Ordering::SeqCst);
-    }
-    extern "C" fn mouse_up_imp(_this: *mut c_void, _cmd: *mut c_void, _ev: *mut c_void) {
-        HIDDEN_MOUSE_UPS.fetch_add(1, Ordering::SeqCst);
-    }
-
-    fn click_target_class() -> Result<*mut c_void, String> {
-        let name = CString::new("ComputahHiddenClickTarget").map_err(|e| e.to_string())?;
-        // SAFETY: Registers a minimal NSView subclass that accepts clicks on an inactive hidden window.
-        unsafe {
-            let existing = objc_getClass(name.as_ptr());
-            if !existing.is_null() {
-                return Ok(existing);
-            }
-            let sup = cls("NSView")?;
-            let sub = objc_allocateClassPair(sup, name.as_ptr(), 0);
-            if sub.is_null() {
-                return Err("objc_allocateClassPair failed".to_string());
-            }
-            let t_bool = CString::new("B@:@").map_err(|e| e.to_string())?;
-            let t_void = CString::new("v@:@").map_err(|e| e.to_string())?;
-            class_addMethod(sub, sel("acceptsFirstMouse:")?, accepts_first_mouse_imp as *const c_void, t_bool.as_ptr());
-            class_addMethod(sub, sel("mouseDown:")?, mouse_down_imp as *const c_void, t_void.as_ptr());
-            class_addMethod(sub, sel("mouseUp:")?, mouse_up_imp as *const c_void, t_void.as_ptr());
-            objc_registerClassPair(sub);
-            Ok(sub)
-        }
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -176,13 +135,6 @@ mod macos_harness {
         f(obj, s)
     }
 
-    unsafe fn msg0_isize(obj: *mut c_void, s: *mut c_void) -> isize {
-        // SAFETY: Caller ensures valid ObjC object and selector returning isize.
-        let f: extern "C" fn(*mut c_void, *mut c_void) -> isize =
-            unsafe { std::mem::transmute(objc_msgSend as *const c_void) };
-        f(obj, s)
-    }
-
     unsafe fn msg0_u8(obj: *mut c_void, s: *mut c_void) -> u8 {
         // SAFETY: Caller ensures valid ObjC object and selector returning BOOL.
         let f: extern "C" fn(*mut c_void, *mut c_void) -> u8 =
@@ -249,43 +201,6 @@ mod macos_harness {
         Ok(())
     }
 
-    fn send_local_mouse_event_to_window(
-        win: *mut c_void,
-        win_num: isize,
-        ev_type: usize,
-        local_pt: CGPoint,
-        click_count: isize,
-    ) -> Result<(), String> {
-        let cls_ev = cls("NSEvent")?;
-        let sel_mouse = sel(
-            "mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
-        )?;
-        let sel_send = sel("sendEvent:")?;
-        let pressure: f32 = if ev_type == 1 { 1.0 } else { 0.0 };
-        // SAFETY: Creates a window-local AppKit mouse event and dispatches it directly to the hidden NSWindow.
-        unsafe {
-            let f: extern "C" fn(
-                *mut c_void,
-                *mut c_void,
-                usize,
-                CGPoint,
-                usize,
-                f64,
-                isize,
-                *mut c_void,
-                isize,
-                isize,
-                f32,
-            ) -> *mut c_void = std::mem::transmute(objc_msgSend as *const c_void);
-            let ns_ev =
-                f(cls_ev, sel_mouse, ev_type, local_pt, 0, 0.0, win_num, ptr::null_mut(), 1, click_count, pressure);
-            if !ns_ev.is_null() {
-                msg1_void_ptr(win, sel_send, ns_ev);
-            }
-        }
-        Ok(())
-    }
-
     pub fn run() -> Result<(), String> {
         dlopen_framework("/System/Library/Frameworks/AppKit.framework/AppKit")?;
         dlopen_framework("/System/Library/Frameworks/WebKit.framework/WebKit")?;
@@ -302,7 +217,6 @@ mod macos_harness {
         let cls_app = cls("NSApplication")?;
         let cls_win = cls("NSWindow")?;
         let cls_tf = cls("NSTextField")?;
-        let cls_click_view = click_target_class()?;
         let cls_wv = cls("WKWebView")?;
 
         let sel_shared = sel("sharedApplication")?;
@@ -317,9 +231,6 @@ mod macos_harness {
         let sel_make_fr = sel("makeFirstResponder:")?;
         let sel_str_val = sel("stringValue")?;
         let sel_set_str_val = sel("setStringValue:")?;
-        let sel_field_editor = sel("fieldEditor:forObject:")?;
-        let sel_set_ax_sel = sel("setAccessibilitySelectedText:")?;
-        let sel_win_num = sel("windowNumber")?;
         let sel_load_html = sel("loadHTMLString:baseURL:")?;
         let sel_is_loading = sel("isLoading")?;
         let sel_title = sel("title")?;
@@ -327,11 +238,10 @@ mod macos_harness {
         let win_rect =
             CGRect { origin: CGPoint { x: -10_000.0, y: -10_000.0 }, size: CGSize { width: 520.0, height: 420.0 } };
         let tf_rect = CGRect { origin: CGPoint { x: 10.0, y: 370.0 }, size: CGSize { width: 480.0, height: 30.0 } };
-        let btn_rect = CGRect { origin: CGPoint { x: 10.0, y: 325.0 }, size: CGSize { width: 140.0, height: 30.0 } };
         let wv_rect = CGRect { origin: CGPoint { x: 10.0, y: 10.0 }, size: CGSize { width: 480.0, height: 300.0 } };
 
-        // SAFETY: Initializes hidden offscreen AppKit NSWindow + NSTextField + click view + WKWebView on main thread.
-        let (win, win_num, tf, wv) = unsafe {
+        // SAFETY: Initializes hidden offscreen AppKit NSWindow + NSTextField + WKWebView on main thread.
+        let (win, tf, wv) = unsafe {
             let app = msg0_ptr(cls_app, sel_shared);
             // NSApplicationActivationPolicyProhibited = 2 (no Dock icon, no menu bar, never activates)
             msg1_void_isize(app, sel_policy, 2);
@@ -345,16 +255,13 @@ mod macos_harness {
             let f_init_frame: extern "C" fn(*mut c_void, *mut c_void, CGRect) -> *mut c_void =
                 std::mem::transmute(objc_msgSend as *const c_void);
             let tf = f_init_frame(msg0_ptr(cls_tf, sel_alloc), sel_init_frame, tf_rect);
-            let click_view = f_init_frame(msg0_ptr(cls_click_view, sel_alloc), sel_init_frame, btn_rect);
             let wv = f_init_frame(msg0_ptr(cls_wv, sel_alloc), sel_init_frame, wv_rect);
 
             let content = msg0_ptr(win, sel_content);
             msg1_void_ptr(content, sel_add_sub, tf);
-            msg1_void_ptr(content, sel_add_sub, click_view);
             msg1_void_ptr(content, sel_add_sub, wv);
             msg1_void_ptr(win, sel_order_back, ptr::null_mut());
-            let win_num = msg0_isize(win, sel_win_num);
-            (win, win_num, tf, wv)
+            (win, tf, wv)
         };
 
         // 200-character realistic payload (URL + query + punctuation + text)
@@ -386,27 +293,7 @@ mod macos_harness {
         let native_got = unsafe { ns_string_to_rust(msg0_ptr(tf, sel_str_val)) };
         assert_eq!(native_got, payload, "native NSTextField text mismatch (len {} vs 200)", native_got.len());
 
-        // 2. Native NSTextField AXSelectedText insertion path
-        // SAFETY: Clears NSTextField and inserts via setAccessibilitySelectedText: on its field editor.
-        let ax_native_ms = unsafe {
-            let empty = ns_string("")?;
-            msg1_void_ptr(tf, sel_set_str_val, empty);
-            CFRelease(empty);
-            let _ = msg1_ptr_ptr(win, sel_make_fr, tf);
-            let f_fe: extern "C" fn(*mut c_void, *mut c_void, u8, *mut c_void) -> *mut c_void =
-                std::mem::transmute(objc_msgSend as *const c_void);
-            let editor = f_fe(win, sel_field_editor, 1, tf);
-            let cf_payload = ns_string(&payload)?;
-            let t0 = Instant::now();
-            msg1_void_ptr(editor, sel_set_ax_sel, cf_payload);
-            let ms = t0.elapsed().as_secs_f64() * 1000.0;
-            CFRelease(cf_payload);
-            let got = ns_string_to_rust(msg0_ptr(tf, sel_str_val));
-            assert_eq!(got, payload, "AXSelectedText native text mismatch");
-            ms
-        };
-
-        // 3. WebKit WKWebView <input type="text"> typing via driver's CGEvent delivery path
+        // 2. WebKit WKWebView <input type="text"> typing via driver's CGEvent delivery path
         let html = r#"<!doctype html><html><body>
 <input id="inp" type="text" autofocus style="width:450px;height:30px" />
 <script>
@@ -467,48 +354,15 @@ document.title = "READY";
             .ok_or_else(|| format!("WKWebView input event did not update title: {web_title:?}"))?;
         assert_eq!(web_got, payload, "WebKit <input> text mismatch (len {} vs 200)", web_got.len());
 
-        // 4. Foreground click latency on hidden test window (including MOUSE_UP release path!)
-        HIDDEN_MOUSE_DOWNS.store(0, Ordering::SeqCst);
-        HIDDEN_MOUSE_UPS.store(0, Ordering::SeqCst);
-        let btn_center_local = CGPoint { x: 80.0, y: 340.0 };
-        let hidden_bounds = Rect { x: -10_000.0, y: -10_000.0, width: 520.0, height: 420.0 };
-        let t_click = Instant::now();
-        let mut click_ev_idx = 0usize;
-        let click_res = benchmark_foreground_click_release_for_test(
-            std::process::id(),
-            win_num as u64,
-            hidden_bounds,
-            (-9920.0, -9660.0),
-            |_cg| {
-                // Deliver matching window-local mouse events through AppKit NSWindow hit-testing.
-                let (ev_type, clicks) = match click_ev_idx {
-                    0 => (5usize, 0isize), // mouseMoved
-                    1 => (1usize, 1isize), // leftMouseDown
-                    _ => (2usize, 1isize), // leftMouseUp
-                };
-                click_ev_idx += 1;
-                assert!(send_local_mouse_event_to_window(win, win_num, ev_type, btn_center_local, clicks).is_ok());
-            },
-        );
-        let click_ms = t_click.elapsed().as_secs_f64() * 1000.0;
-        let downs = HIDDEN_MOUSE_DOWNS.load(Ordering::SeqCst);
-        let ups = HIDDEN_MOUSE_UPS.load(Ordering::SeqCst);
         eprintln!(
             "[harness] native_200c: post={native_post_ms:.2}ms pairs={native_pairs} exact=true | \
-             native_ax_selected_text={ax_native_ms:.2}ms | \
-             webkit_200c: post={web_post_ms:.2}ms total={web_total_ms:.2}ms pairs={web_pairs} {cnt_part} exact=true | \
-             fg_click_hidden: {click_ms:.2}ms ok={} downs={downs} ups={ups}",
-            click_res.is_ok()
+             webkit_200c: post={web_post_ms:.2}ms total={web_total_ms:.2}ms pairs={web_pairs} {cnt_part} exact=true"
         );
-        assert_eq!((downs, ups), (1, 1), "hidden click target must receive exactly 1 mouseDown and 1 mouseUp");
-
         assert!(
             native_pairs <= 12,
             "native typing must be batched (<=12 pairs), got {native_pairs} ({native_post_ms:.2}ms)"
         );
         assert!(web_pairs <= 12, "WebKit typing must be batched (<=12 pairs), got {web_pairs} ({web_post_ms:.2}ms)");
-        assert!(click_res.is_ok(), "foreground click release failed: {click_res:?} ({click_ms:.2}ms)");
-        assert!(click_ms < 50.0, "foreground click on hidden window took {click_ms:.2}ms (expected <50ms)");
         Ok(())
     }
 }

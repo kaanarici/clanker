@@ -18,7 +18,7 @@ use crate::receipt::{ActionEffect, RefusalCode};
 
 use super::ax::{attached_sheet_window_ids, copy_ax_bool_or_int, element_window_id, find_ax_window};
 use super::ax_filters::{
-    Visited, apply_deadline_timeout, ax_app, ax_element_pid_checked, ax_hit, batch_bool, batch_i64, batch_i64_checked,
+    Visited, apply_deadline_timeout, ax_app, ax_element_pid_checked, ax_hit, batch_bool, batch_i64_checked,
     batch_optional_label_checked, batch_string_checked, batch_subrole_checked, cf_array_to_ax_elements, copy_attrs,
     copy_ax_element_array_paged, copy_ax_raw, copy_ax_string, copy_ax_ui_element, is_attr_settable,
     read_element_bounds, set_ax_attr, set_ax_timeout_secs,
@@ -574,7 +574,7 @@ fn check_live_point_target_once(
                         )
                     }
                 };
-                return Err(ActionEffect::refused(RefusalCode::CoveredTarget, detail).into());
+                return Err(ActionEffect::refused_covered(detail, resolved_wid).into());
             }
         }
     }
@@ -1206,14 +1206,26 @@ pub(super) fn find_background_menu_shortcut_item(pid: u32, normalized: &str, mod
             && let Ok(batch) = copy_attrs(el.as_ptr(), MENU_ITEM_ATTRS)
             && batch_string_checked(&batch, 0).ok().flatten().as_deref() == Some("AXMenuItem")
         {
-            let title = batch_string_checked(&batch, 1).ok().flatten().unwrap_or_default();
-            let enabled = batch_bool(&batch, 2);
-            let key = MenuKey {
-                cmd_char: batch_string_checked(&batch, 3).ok().flatten(),
-                mods: batch_i64(&batch, 4),
-                virtual_key: batch_i64(&batch, 5),
-                glyph: batch_i64(&batch, 6),
+            // Fail closed on AX errors for title or shortcut attributes so an unreadable title cannot bypass
+            // blocked-title checks and unreadable modifiers cannot default to plain Cmd+<char>.
+            let Ok(title_opt) = batch_string_checked(&batch, 1) else {
+                continue;
             };
+            let title = title_opt.unwrap_or_default();
+            let Ok(cmd_char) = batch_string_checked(&batch, 3) else {
+                continue;
+            };
+            let Ok(mods) = batch_i64_checked(&batch, 4) else {
+                continue;
+            };
+            let Ok(virtual_key) = batch_i64_checked(&batch, 5) else {
+                continue;
+            };
+            let Ok(glyph) = batch_i64_checked(&batch, 6) else {
+                continue;
+            };
+            let enabled = batch_bool(&batch, 2);
+            let key = MenuKey { cmd_char, mods, virtual_key, glyph };
             if let Some(raw_sc) = menu_item_matches_shortcut(normalized, &key) {
                 if ax_element_pid_checked(el.as_ptr()).ok() != Some(pid) {
                     continue;

@@ -1013,7 +1013,15 @@ pub(super) fn perform_select_option(
     let _popup_z_guard = scope.as_ref().and_then(super::focus::BackgroundFocusScope::start_popup_z_order_guard);
 
     let (mut menu_el, mut items) = collect_popup_option_items(el, pid);
-    let mut opener_thread: Option<thread::JoinHandle<bool>> = None;
+    struct PopupOpenerGuard(Option<thread::JoinHandle<bool>>);
+    impl Drop for PopupOpenerGuard {
+        fn drop(&mut self) {
+            if let Some(h) = self.0.take() {
+                drop(h.join());
+            }
+        }
+    }
+    let mut opener_guard = PopupOpenerGuard(None);
     if let Some(parent) = &host {
         let menus = || {
             copy_ax_element_array_paged(parent.as_ptr(), "AXChildren", 8).into_iter().filter(|node| {
@@ -1055,7 +1063,7 @@ pub(super) fn perform_select_option(
             return eff;
         }
         if let Some(el_owned) = CfRef::retain_borrowed(el) {
-            opener_thread = thread::Builder::new()
+            opener_guard.0 = thread::Builder::new()
                 .name("computah-popup-open".to_string())
                 .spawn(move || {
                     set_ax_timeout_secs(el_owned.as_ptr(), 0.35);
@@ -1081,8 +1089,8 @@ pub(super) fn perform_select_option(
                 items = found_items;
                 break;
             }
-            if opener_thread.as_ref().is_some_and(thread::JoinHandle::is_finished)
-                && let Some(h) = opener_thread.take()
+            if opener_guard.0.as_ref().is_some_and(thread::JoinHandle::is_finished)
+                && let Some(h) = opener_guard.0.take()
                 && !h.join().unwrap_or(false)
             {
                 return ActionEffect::refused(
@@ -1147,6 +1155,11 @@ pub(super) fn perform_select_option(
     set_ax_timeout_secs(chosen_el.as_ptr(), DISPATCH_MUTATE_TIMEOUT_SECS);
     let mut press_rc = ax_perform(chosen_el.as_ptr(), "AXPress");
     if action_definitely_unrun(press_rc) {
+        if let Err(eff) = check_fence() {
+            set_ax_timeout_secs(chosen_el.as_ptr(), DISPATCH_READ_TIMEOUT_SECS);
+            cancel_open_popup(menu_el.as_ref(), el);
+            return eff;
+        }
         press_rc = ax_perform(chosen_el.as_ptr(), "AXPick");
     }
     set_ax_timeout_secs(chosen_el.as_ptr(), DISPATCH_READ_TIMEOUT_SECS);
@@ -1168,7 +1181,7 @@ pub(super) fn perform_select_option(
     loop {
         if let Some(observed) = read_value() {
             if observed.trim() == chosen_label {
-                if let Some(h) = opener_thread.take() {
+                if let Some(h) = opener_guard.0.take() {
                     drop(h.join());
                 }
                 // Wait briefly for the transient NSMenu AX children to finish tearing down while
@@ -1201,7 +1214,7 @@ pub(super) fn perform_select_option(
         }
         thread::sleep(Duration::from_millis(10));
     }
-    if let Some(h) = opener_thread.take() {
+    if let Some(h) = opener_guard.0.take() {
         drop(h.join());
     }
 

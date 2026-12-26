@@ -21,16 +21,18 @@ use super::ax::{check_live_point_target_hit, copy_ax_bool_or_int, copy_ax_string
 use super::ax_actions::{is_element_in_modal, perform_select_option, try_focus_element_background};
 use super::cf_helpers::{frontmost_application_pid, optional_spis};
 use super::fence::{check_fence, check_pointer_on_space};
+#[cfg(any(test, feature = "test-hooks"))]
+use super::ffi::CGEventGetIntegerValueField;
 use super::ffi::{
-    CGEventCreateCopy, CGEventCreateMouseEvent, CGEventGetIntegerValueField, CGEventPostToPid, CGEventRef,
-    CGEventSetFlags, CGEventSetIntegerValueField, CGEventSetLocation, CGEventSourceCreate, CGPoint,
-    COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef, K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAG_MASK_SHIFT,
-    K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_EVENT_MOUSE_ENTERED,
-    K_CG_EVENT_MOUSE_MOVED, K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_UP, K_CG_EVENT_RIGHT_MOUSE_DOWN,
-    K_CG_EVENT_RIGHT_MOUSE_UP, K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID,
-    K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_WINDOW_ID, K_CG_MOUSE_BUTTON_CENTER, K_CG_MOUSE_BUTTON_LEFT,
-    K_CG_MOUSE_BUTTON_RIGHT, K_CG_MOUSE_EVENT_BUTTON_NUMBER, K_CG_MOUSE_EVENT_CLICK_STATE, K_CG_MOUSE_EVENT_DELTA_X,
-    K_CG_MOUSE_EVENT_DELTA_Y, K_CG_MOUSE_EVENT_NUMBER, K_CG_MOUSE_EVENT_PAIR_NUMBER, K_CG_MOUSE_EVENT_SUBTYPE,
+    CGEventCreateCopy, CGEventCreateMouseEvent, CGEventPostToPid, CGEventRef, CGEventSetFlags,
+    CGEventSetIntegerValueField, CGEventSetLocation, CGEventSourceCreate, CGPoint, COMPUTAH_SYNTHETIC_EVENT_MAGIC,
+    CfRef, K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAG_MASK_SHIFT, K_CG_EVENT_LEFT_MOUSE_DOWN,
+    K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_EVENT_MOUSE_ENTERED, K_CG_EVENT_MOUSE_MOVED,
+    K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_UP, K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_UP,
+    K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA,
+    K_CG_EVENT_WINDOW_ID, K_CG_MOUSE_BUTTON_CENTER, K_CG_MOUSE_BUTTON_LEFT, K_CG_MOUSE_BUTTON_RIGHT,
+    K_CG_MOUSE_EVENT_BUTTON_NUMBER, K_CG_MOUSE_EVENT_CLICK_STATE, K_CG_MOUSE_EVENT_DELTA_X, K_CG_MOUSE_EVENT_DELTA_Y,
+    K_CG_MOUSE_EVENT_NUMBER, K_CG_MOUSE_EVENT_PAIR_NUMBER, K_CG_MOUSE_EVENT_SUBTYPE,
     K_CG_MOUSE_EVENT_WINDOW_UNDER_POINTER, K_CG_MOUSE_EVENT_WINDOW_UNDER_POINTER_CAN_HANDLE, K_CG_MOUSE_SUBTYPE_TOUCH,
 };
 use super::focus::{BackgroundFocusScope, MakeKeyState};
@@ -103,64 +105,6 @@ fn avoid_display_hot_corner(pt: (f64, f64), win_bounds: Rect, mode: DeliveryMode
     }
 }
 
-/// Hidden-window test & timing hook: builds the real foreground click `CGEvent` sequence
-/// (`mouseMoved` -> settle -> `leftMouseDown` -> `leftMouseUp`) and measures `ensure_foreground_mouse_target`
-/// / `PressedButton::release` latency without touching the user's real screen or cursor.
-pub fn benchmark_foreground_click_release_for_test(
-    pid: u32,
-    window_id: u64,
-    win_bounds: Rect,
-    pt: (f64, f64),
-    mut on_event: impl FnMut(CGEventRef),
-) -> Result<Duration, ActionEffect> {
-    let start = Instant::now();
-    let ev_num = next_mouse_event_number();
-    let mv = build_mouse_event(
-        window_id,
-        win_bounds,
-        K_CG_EVENT_MOUSE_MOVED,
-        K_CG_MOUSE_BUTTON_LEFT,
-        pt,
-        0,
-        None,
-        None,
-        DeliveryMode::Foreground,
-    )?;
-    on_event(mv.as_mut_ptr());
-    thread::sleep(FG_MOVE_SETTLE);
-    let down = build_mouse_event(
-        window_id,
-        win_bounds,
-        K_CG_EVENT_LEFT_MOUSE_DOWN,
-        K_CG_MOUSE_BUTTON_LEFT,
-        pt,
-        1,
-        Some(ev_num),
-        None,
-        DeliveryMode::Foreground,
-    )?;
-    on_event(down.as_mut_ptr());
-    let target = MouseTarget { pid, window_id, win_bounds, mode: DeliveryMode::Foreground, flags: 0 };
-    // Simulate foreground MOUSE_UP after MOUSE_DOWN shifted focus/opened a popup: runs the real
-    // foreground `release` verification path without posting to the global HID tap.
-    let res = verify_mouse_event_target(&target, K_CG_EVENT_LEFT_MOUSE_UP, pt);
-    let up = build_mouse_event(
-        window_id,
-        win_bounds,
-        K_CG_EVENT_LEFT_MOUSE_UP,
-        K_CG_MOUSE_BUTTON_LEFT,
-        pt,
-        1,
-        Some(ev_num),
-        None,
-        DeliveryMode::Foreground,
-    )?;
-    on_event(up.as_mut_ptr());
-    let elapsed = start.elapsed();
-    res?;
-    Ok(elapsed)
-}
-
 fn verify_mouse_event_target(target: &MouseTarget, event_type: u32, pt: (f64, f64)) -> Result<(), ActionEffect> {
     if target.mode == DeliveryMode::Background {
         if optional_spis().cg_event_set_window_location.is_none() {
@@ -193,6 +137,7 @@ fn verify_mouse_event_target(target: &MouseTarget, event_type: u32, pt: (f64, f6
 }
 
 /// Construct a real `CGEventRef` for testing field stamping without posting it to the OS.
+#[cfg(any(test, feature = "test-hooks"))]
 #[must_use]
 pub fn inspect_mouse_event_fields_for_test(
     window_id: u64,

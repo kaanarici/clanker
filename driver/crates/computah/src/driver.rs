@@ -124,6 +124,10 @@ pub trait SurfaceDriver: Send + Sync {
         Ok(Vec::new())
     }
     fn list_windows(&self, pid: Option<u32>) -> Result<Vec<WindowInfo>, DriverError>;
+    /// Single-enumeration desktop inventory: returns all apps and matching windows without scanning WindowServer twice.
+    fn list_apps_and_windows(&self, pid: Option<u32>) -> Result<(Vec<AppInfo>, Vec<WindowInfo>), DriverError> {
+        Ok((self.list_apps()?, self.list_windows(pid)?))
+    }
     /// Lightweight check that `(pid, window_id)` exists (default scans `list_windows`).
     fn has_window(&self, pid: u32, window_id: u64) -> Result<bool, DriverError> {
         Ok(self.list_windows(Some(pid))?.iter().any(|win| win.pid == pid && win.window_id == window_id))

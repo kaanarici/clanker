@@ -216,8 +216,8 @@ final class LiveKeyboardTests: LiveTestCase {
         for name in ["", "Save"] {
             let front = Win(id: 11, pid: 101, title: name, rect: CGRect(x: 25, y: 122, width: 280, height: 168))
             let d = driver([front, paper], displays: TestBox([Self.display(1, Self.page, main: true)])) { lease, _ in
-                lease == "lease-11" ? ["effect": "refused", "code": "covered_target",
-                                       "reason": "live pointer hit-test resolved same-app window 10 “Letter”, not leased window 11"] : nil
+                lease == "lease-11" ? ["effect": "refused", "code": "covered_target", "covering_window_id": 10,
+                                       "reason": "covered by another same-app window"] : nil
             }
             try await live(d)
             ctrl.displayScreenshotProvider = { _ in (Self.screen([]), 1440, 900, Self.page) }

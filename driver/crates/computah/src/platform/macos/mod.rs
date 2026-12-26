@@ -343,31 +343,10 @@ fn disambiguate_macos_apps(apps: &mut [AppInfo], title_by_pid: &HashMap<u32, Str
     }
 }
 
-impl SurfaceDriver for MacOsDriver {
-    fn permissions(&self) -> PermissionStatus {
-        // SAFETY: Pure read-only TCC preflight queries taking no pointers.
-        let (ax_ok, screen_ok, listen_ok) = unsafe {
-            (AXIsProcessTrusted() != 0, CGPreflightScreenCaptureAccess() != 0, CGPreflightListenEventAccess() != 0)
-        };
-        let (screen_locked, secure_input_active) = query_session_security();
-        PermissionStatus {
-            accessibility_trusted: ax_ok,
-            screen_recording_trusted: screen_ok,
-            input_monitoring_trusted: listen_ok,
-            screen_locked,
-            secure_input_active,
-            responsible_self: is_responsible_self(),
-        }
-    }
-
-    fn session_security(&self) -> (bool, bool) {
-        query_session_security()
-    }
-
-    fn list_apps(&self) -> Result<Vec<AppInfo>, DriverError> {
-        let windows = capture::list_windows(None)?;
+impl MacOsDriver {
+    fn build_apps_from_windows(windows: &[WindowInfo]) -> Vec<AppInfo> {
         let mut by_pid: HashMap<u32, (bool, bool)> = HashMap::new();
-        for win in &windows {
+        for win in windows {
             let entry = by_pid.entry(win.pid).or_insert((false, true));
             entry.0 |= win.focused;
             entry.1 &= !win.on_screen;
@@ -378,7 +357,7 @@ impl SurfaceDriver for MacOsDriver {
         }
         let title_by_pid = by_pid
             .keys()
-            .filter_map(|&pid| representative_window_title(&windows, pid).map(|title| (pid, title)))
+            .filter_map(|&pid| representative_window_title(windows, pid).map(|title| (pid, title)))
             .collect();
         let mut apps = Vec::with_capacity(by_pid.len());
         for (pid, (active, hidden)) in by_pid {
@@ -416,15 +395,10 @@ impl SurfaceDriver for MacOsDriver {
         }
         disambiguate_macos_apps(&mut apps, &title_by_pid);
         apps.sort_by(|a, b| a.name.cmp(&b.name).then(a.pid.cmp(&b.pid)));
-        Ok(apps)
+        apps
     }
 
-    fn list_displays(&self) -> Result<Vec<DisplayInfo>, DriverError> {
-        capture::list_displays()
-    }
-
-    fn list_windows(&self, pid: Option<u32>) -> Result<Vec<WindowInfo>, DriverError> {
-        let mut windows = capture::list_windows(pid)?;
+    fn finalize_windows(mut windows: Vec<WindowInfo>, pid: Option<u32>) -> Vec<WindowInfo> {
         if let Some(target_pid) = pid {
             capture::mark_focused_window(&mut windows, ax::ax_focused_window_id(target_pid));
         }
@@ -438,7 +412,53 @@ impl SurfaceDriver for MacOsDriver {
         windows.sort_by(|a, b| {
             b.on_screen.cmp(&a.on_screen).then((b.layer == 0).cmp(&(a.layer == 0))).then(b.focused.cmp(&a.focused))
         });
-        Ok(windows)
+        windows
+    }
+}
+
+impl SurfaceDriver for MacOsDriver {
+    fn permissions(&self) -> PermissionStatus {
+        // SAFETY: Pure read-only TCC preflight queries taking no pointers.
+        let (ax_ok, screen_ok, listen_ok) = unsafe {
+            (AXIsProcessTrusted() != 0, CGPreflightScreenCaptureAccess() != 0, CGPreflightListenEventAccess() != 0)
+        };
+        let (screen_locked, secure_input_active) = query_session_security();
+        PermissionStatus {
+            accessibility_trusted: ax_ok,
+            screen_recording_trusted: screen_ok,
+            input_monitoring_trusted: listen_ok,
+            screen_locked,
+            secure_input_active,
+            responsible_self: is_responsible_self(),
+        }
+    }
+
+    fn session_security(&self) -> (bool, bool) {
+        query_session_security()
+    }
+
+    fn list_apps(&self) -> Result<Vec<AppInfo>, DriverError> {
+        let windows = capture::list_windows(None)?;
+        Ok(Self::build_apps_from_windows(&windows))
+    }
+
+    fn list_displays(&self) -> Result<Vec<DisplayInfo>, DriverError> {
+        capture::list_displays()
+    }
+
+    fn list_windows(&self, pid: Option<u32>) -> Result<Vec<WindowInfo>, DriverError> {
+        let windows = capture::list_windows(pid)?;
+        Ok(Self::finalize_windows(windows, pid))
+    }
+
+    fn list_apps_and_windows(&self, pid: Option<u32>) -> Result<(Vec<AppInfo>, Vec<WindowInfo>), DriverError> {
+        let all_windows = capture::list_windows(None)?;
+        let apps = Self::build_apps_from_windows(&all_windows);
+        let filtered: Vec<WindowInfo> = match pid {
+            Some(target_pid) => all_windows.into_iter().filter(|w| w.pid == target_pid).collect(),
+            None => all_windows,
+        };
+        Ok((apps, Self::finalize_windows(filtered, pid)))
     }
 
     fn has_window(&self, pid: u32, window_id: u64) -> Result<bool, DriverError> {

@@ -538,7 +538,7 @@ public enum ComputahActionEffect: Equatable, Sendable {
     case partial(deliveredCount: UInt32, reason: String)
     case unverifiable(reason: String, deliveryUncertain: Bool)
     case suspectedNoop(reason: String)
-    case refused(code: String, reason: String)
+    case refused(code: String, reason: String, coveringWindowID: UInt64? = nil)
 
     public var effectName: String {
         switch self {
@@ -560,7 +560,7 @@ public enum ComputahActionEffect: Equatable, Sendable {
 
     public var refusalCode: String? {
         switch self {
-        case .refused(let code, _): return code
+        case .refused(let code, _, _): return code
         case .partial: return "partial_delivery"
         case .suspectedNoop: return "suspected_noop"
         case .unverifiable(_, true): return "delivery_uncertain"
@@ -568,11 +568,16 @@ public enum ComputahActionEffect: Equatable, Sendable {
         }
     }
 
+    public var coveringWindowID: UInt64? {
+        if case .refused(_, _, let id) = self { return id }
+        return nil
+    }
+
     public var detailMessage: String? {
         switch self {
         case .confirmed(let count): return "Confirmed (\(count) readback evidence)"
         case .partial(let count, let reason): return "Partial (\(count)): \(reason)"
-        case .unverifiable(let reason, _), .suspectedNoop(let reason), .refused(_, let reason): return reason
+        case .unverifiable(let reason, _), .suspectedNoop(let reason), .refused(_, let reason, _): return reason
         }
     }
 }
@@ -592,6 +597,7 @@ public struct ComputahDriverActionReceipt: Equatable, Decodable, Sendable {
         case deliveryMode = "delivery_mode"
         case deliveredCount = "delivered_count"
         case deliveryUncertain = "delivery_uncertain"
+        case coveringWindowID = "covering_window_id"
     }
 
     private struct AnyEvidenceItem: Decodable {}
@@ -615,7 +621,11 @@ public struct ComputahDriverActionReceipt: Equatable, Decodable, Sendable {
         case "suspected_noop":
             effect = .suspectedNoop(reason: try c.decode(String.self, forKey: .reason))
         case "refused":
-            effect = .refused(code: try c.decode(String.self, forKey: .code), reason: try c.decode(String.self, forKey: .reason))
+            effect = .refused(
+                code: try c.decode(String.self, forKey: .code),
+                reason: try c.decode(String.self, forKey: .reason),
+                coveringWindowID: try c.decodeIfPresent(UInt64.self, forKey: .coveringWindowID)
+            )
         default:
             throw DecodingError.dataCorruptedError(forKey: .effect, in: c, debugDescription: "Unknown ActionEffect: \(tag)")
         }

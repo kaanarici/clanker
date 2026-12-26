@@ -619,6 +619,13 @@ mod tests {
     fn attended_mode_only_unblocks_switch_chords_in_foreground() {
         use super::{refused_key_chord_in_mode as refused, set_attended};
         use crate::protocol::DeliveryMode::{Background, Foreground};
+        struct ResetAttended;
+        impl Drop for ResetAttended {
+            fn drop(&mut self) {
+                set_attended(false);
+            }
+        }
+        let _guard = ResetAttended;
         assert!(refused("cmd+space", Foreground).is_some());
         set_attended(true);
         assert!(refused("cmd+space", Foreground).is_none());
@@ -627,6 +634,7 @@ mod tests {
         assert!(refused("ctrl+cmd+q", Foreground).is_some());
         assert!(refused("shift+cmd+delete", Foreground).is_some());
         set_attended(false);
+        assert!(refused("cmd+space", Foreground).is_some());
         assert!(refused("cmd+tab", Foreground).is_some());
     }
 }

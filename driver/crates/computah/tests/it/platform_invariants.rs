@@ -1,11 +1,9 @@
 //! Pure rules taken from how macOS behaves:
 //! - SkyLight layer > 0 child-window compositing filter (`collect_composited_window_ids`)
-//! - Occluded native spinner filter (`classify_spinner_occlusion`) & OS sharing pill detector
+//! - OS window-sharing pill detector (`is_sharing_indicator_children`)
 
 use computah::Rect;
-use computah::platform::planner::{
-    WindowOverlayRecord, classify_spinner_occlusion, collect_composited_window_ids, is_sharing_indicator_children,
-};
+use computah::platform::planner::{WindowOverlayRecord, collect_composited_window_ids, is_sharing_indicator_children};
 
 #[test]
 fn skylight_compositing_includes_only_same_pid_layer_gt_zero_intersecting_overlays() {
@@ -57,21 +55,7 @@ fn skylight_compositing_includes_only_same_pid_layer_gt_zero_intersecting_overla
 }
 
 #[test]
-fn occluded_spinner_and_sharing_indicator_filters_match_ground_truth() {
-    // Directly hit spinner -> visible (NOT hidden)
-    assert!(!classify_spinner_occlusion(true, true, &[], true));
-    // Hit belongs to a different window -> NOT hidden by native same-window view
-    assert!(!classify_spinner_occlusion(false, false, &[(Some("AXGroup"), false)], true));
-    // Hit landed on spinner's own enclosing container -> visible (NOT hidden)
-    assert!(!classify_spinner_occlusion(false, true, &[(Some("AXGroup"), true), (Some("AXWindow"), false)], true));
-    // Spinner lives inside AXWebArea -> NEVER dismiss web spinners via native hit-test occlusion
-    assert!(!classify_spinner_occlusion(false, true, &[(Some("AXGroup"), false), (Some("AXWebArea"), false)], true));
-    // Unrelated same-window native view occluded spinner and parent walk reached root -> HIDDEN!
-    assert!(classify_spinner_occlusion(false, true, &[(Some("AXGroup"), false), (Some("AXWindow"), false)], true));
-    // Chain did not reach root (32-hop budget hit) -> conservative false
-    assert!(!classify_spinner_occlusion(false, true, &[(Some("AXGroup"), false)], false));
-
-    // OS window sharing pill detector
+fn sharing_indicator_filter_matches_ground_truth() {
     assert!(is_sharing_indicator_children(&[Some("WindowSharingSessionButton")]));
     assert!(!is_sharing_indicator_children(&[Some("WindowSharingSessionButton"), Some("Other")]));
     assert!(!is_sharing_indicator_children(&[Some("Close")]));

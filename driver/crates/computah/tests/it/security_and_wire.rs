@@ -1,6 +1,6 @@
 //! Security guardrails and full NDJSON stdio wire tests.
 
-mod common;
+use crate::common;
 
 use std::io::Cursor;
 use std::sync::Arc;

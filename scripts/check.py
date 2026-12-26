@@ -185,8 +185,8 @@ def driver():
     """One after the other: they share a build folder and would only wait for each other."""
     crate = ["--manifest-path", "driver/Cargo.toml"]
     return all([run("driver-format", ["cargo", "fmt", *crate, "--check"]),
-                run("driver-lint", ["cargo", "clippy", *crate, "--all-targets", "--", "-D", "warnings"]),
-                run("driver", ["cargo", "test", *crate, "--no-fail-fast"])])
+                run("driver-lint", ["cargo", "clippy", *crate, "--all-targets", "--features", "test-hooks", "--", "-D", "warnings"]),
+                run("driver", ["cargo", "test", *crate, "--features", "test-hooks", "--no-fail-fast"])])
 
 
 def main():

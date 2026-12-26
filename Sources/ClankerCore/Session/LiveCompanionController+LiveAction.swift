@@ -388,7 +388,7 @@ extension LiveCompanionController {
         // Helpers such as Siri's writing panel or an address bar's suggestions sit in front of the window without
         // being what is under the point or has the keyboard. The app says which window is.
         let isHelper = receipt.refusalCode == "window_moved" ? !action.usesPointer
-            : receipt.refusalCode == "covered_target" && Self.coveringWindowID(receipt.message) != nil
+            : receipt.refusalCode == "covered_target" && receipt.coveringWindowID != nil
         if isHelper, target.title.isEmpty, !isPassedOver(target.windowID) {
             let frame = action.source.frameID
             passedOver = (frame, (passedOver.frameID == frame ? passedOver.windows : []).union([target.windowID]))
@@ -397,7 +397,7 @@ extension LiveCompanionController {
         receipt = try await afterAnotherLook(action, &delivery, receipt)
         guard receipt.refusalCode == "covered_target", !receipt.ok, !delivery.offSpace, action.usesPointer, isCurrent(action.epoch) else { return (receipt, target) }
         var acted = target
-        if action.kind != .text, let topID = Self.coveringWindowID(receipt.message), topID != target.windowID,
+        if action.kind != .text, let topID = receipt.coveringWindowID, topID != target.windowID,
            let anchor = action.anchor, let top = coveringPointerWindow(topID, at: anchor, in: action.windows) {
             let onTop = try await observeWindow(top, client: action.client)
             windowSnapshots[top.windowID] = onTop

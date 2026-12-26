@@ -15,9 +15,18 @@ path = "src/lib.rs"
 name = "computah"
 path = "src/main.rs"
 
+[features]
+test-hooks = []
+
 [[test]]
 name = "typing_and_click_harness"
 harness = false
+required-features = ["test-hooks"]
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["test-hooks"]
 
 [dependencies]
 base64 = "0.22"

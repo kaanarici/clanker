@@ -1,6 +1,6 @@
 //! Falsifying contract tests for receipts, lease fencing, snapshot pinning, and human-activity yield.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

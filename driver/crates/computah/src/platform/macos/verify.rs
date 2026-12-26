@@ -276,12 +276,12 @@ pub(super) fn ensure_foreground_mouse_target(pid: u32, window_id: u64, pt: (f64,
     }
     let top = current_hit();
     if !target_hit(top) {
-        return Err(ActionEffect::refused(
-            RefusalCode::CoveredTarget,
+        return Err(ActionEffect::refused_covered(
             format!(
                 "point ({:.1}, {:.1}) is covered by window {top:?} instead of leased ({pid}, {window_id})",
                 pt.0, pt.1
             ),
+            top.map(|(_, wid)| wid),
         ));
     }
     Ok(())
@@ -557,23 +557,59 @@ fn verify_target_window(pid: u32, leased: u64, focused: u64, expected: &CfRef) -
     if focused == target && window_matches_or_overlays(pid, leased, target) {
         return Ok(());
     }
-    Err(ActionEffect::refused(
-        RefusalCode::CoveredTarget,
+    Err(ActionEffect::refused_covered(
         format!("Window {focused} has keyboard focus. Target window {target}, leased window {leased}."),
+        Some(focused),
     ))
+}
+
+/// Pure identity check for attended cross-app keystrokes, mirroring `MacosDriver::list_apps` so
+/// password managers and `.xpc`/`.appex` auth/TCC prompts cannot bypass the blocklist by bundle ID
+/// or code-signing identity.
+fn attended_target_identity_blocked(
+    exe: &str,
+    bundle_name: &str,
+    bundle_path: Option<String>,
+    bundle_id: Option<String>,
+    signing_id: Option<String>,
+    code_identity: Option<String>,
+    pid: u32,
+) -> bool {
+    if crate::policy::blocked_app_reason(exe).is_some() || crate::policy::blocked_app_reason(bundle_name).is_some() {
+        return true;
+    }
+    let app_id = bundle_id.or(signing_id).unwrap_or_else(|| exe.to_string());
+    let name = if bundle_name.is_empty() { exe.to_string() } else { bundle_name.to_string() };
+    let app = crate::protocol::AppInfo { app_id, name, pid, bundle_path, code_identity, active: true, hidden: false };
+    crate::policy::blocked_app_info_reason(&app).is_some()
 }
 
 /// Attended cross-app keystrokes: the focused app must not be blocked and the focused element must
 /// pass the same live security check as any target (no secure/password or sensitive fields).
 fn attended_keystroke_target_allowed(focused_pid: u32, focused: &CfRef) -> bool {
-    let blocked = super::cf_helpers::process_path(focused_pid).is_none_or(|path| {
-        let path = std::path::Path::new(&path);
+    let blocked = super::cf_helpers::process_path(focused_pid).is_none_or(|exec_path| {
+        let path = std::path::Path::new(&exec_path);
         let exe = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        let bundle = path
-            .ancestors()
-            .find_map(|p| p.extension().filter(|e| *e == "app").and(p.file_stem()?.to_str()))
+        let bundle_path = bundle_root_from_exec(&exec_path);
+        let bundle_id = bundle_path.as_deref().and_then(bundle_identifier_for_path);
+        let bundle_name = bundle_path
+            .as_deref()
+            .and_then(|p| std::path::Path::new(p).file_stem())
+            .and_then(|s| s.to_str())
+            .map(ToString::to_string)
             .unwrap_or_default();
-        crate::policy::blocked_app_reason(exe).is_some() || crate::policy::blocked_app_reason(bundle).is_some()
+        let code_info = super::cf_helpers::pid_code_identity(focused_pid);
+        let signing_id = code_info.as_ref().filter(|c| !c.signing_id.is_empty()).map(|c| c.signing_id.clone());
+        let code_identity = code_info.map(|c| c.code_identity);
+        attended_target_identity_blocked(
+            exe,
+            &bundle_name,
+            bundle_path,
+            bundle_id,
+            signing_id,
+            code_identity,
+            focused_pid,
+        )
     });
     !blocked && check_live_element(focused.as_ptr(), DeliveryMode::Foreground).is_ok()
 }
@@ -630,9 +666,9 @@ fn verify_focused_element(
                 let bare_parent_lag = copy_ax_string(focused.as_ptr(), "AXRole").as_deref() == Some("AXWindow")
                     && verify_window_level_keyboard_focus(pid, window_id, None).is_ok();
                 if !bare_parent_lag {
-                    return Err(ActionEffect::refused(
-                        RefusalCode::CoveredTarget,
+                    return Err(ActionEffect::refused_covered(
                         format!("AXFocusedUIElement belongs to window {fwid}, not leased window {window_id}"),
+                        Some(fwid),
                     ));
                 }
             }
@@ -896,5 +932,76 @@ mod tests {
                 "{role} must not match unrelated descendants as a virtual focus container"
             );
         }
+    }
+
+    #[test]
+    fn attended_keystroke_blocks_password_managers_and_auth_extensions_by_bundle_and_signing_id() {
+        use super::attended_target_identity_blocked;
+        // Blocked via bundle ID even with a generic executable/app stem.
+        assert!(attended_target_identity_blocked(
+            "App",
+            "App",
+            Some("/Applications/App.app".into()),
+            Some("com.apple.keychainaccess".into()),
+            None,
+            None,
+            100
+        ));
+        assert!(attended_target_identity_blocked(
+            "ProtonPass",
+            "App",
+            Some("/Applications/App.app".into()),
+            Some("me.proton.pass.electron".into()),
+            None,
+            None,
+            101
+        ));
+        assert!(attended_target_identity_blocked(
+            "App",
+            "App",
+            Some("/Applications/App.app".into()),
+            Some("com.nordpass.macos".into()),
+            None,
+            None,
+            102
+        ));
+        assert!(attended_target_identity_blocked(
+            "App",
+            "App",
+            Some("/Applications/App.app".into()),
+            Some("com.mcguill.strongbox.mac".into()),
+            None,
+            None,
+            103
+        ));
+        assert!(attended_target_identity_blocked(
+            "App",
+            "App",
+            Some("/Applications/App.app".into()),
+            Some("com.agilebits.onepassword7".into()),
+            None,
+            None,
+            104
+        ));
+        // Blocked via code-signing identity (`team:signing_id:cdhash`) even without a `.app` bundle or matching exe name.
+        assert!(attended_target_identity_blocked(
+            "HelperXPC",
+            "",
+            None,
+            None,
+            None,
+            Some("APPLE:com.apple.SecurityAgent:deadbeef".into()),
+            105
+        ));
+        // Ordinary non-sensitive apps (e.g. Notes, Spotlight) stay allowed in attended mode.
+        assert!(!attended_target_identity_blocked(
+            "Notes",
+            "Notes",
+            Some("/System/Applications/Notes.app".into()),
+            Some("com.apple.Notes".into()),
+            Some("com.apple.Notes".into()),
+            Some("com.apple.Notes:apple".into()),
+            106
+        ));
     }
 }

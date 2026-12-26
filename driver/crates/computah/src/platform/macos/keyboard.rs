@@ -15,9 +15,11 @@ use super::ax_actions::{action_definitely_unrun, web_area};
 use super::ax_security::{MenuShortcutLookup, check_live_element, find_background_menu_shortcut_item};
 use super::cf_helpers::{cf_string, frontmost_application_pid, is_secure_event_input_enabled, optional_spis};
 use super::fence::check_fence;
+#[cfg(any(test, feature = "test-hooks"))]
+use super::ffi::CGEventRef;
 use super::ffi::{
     AXUIElementCreateApplication, AXUIElementPerformAction, AXUIElementSetAttributeValue, CGEventCreateKeyboardEvent,
-    CGEventKeyboardSetUnicodeString, CGEventPostToPid, CGEventRef, CGEventSetFlags, CGEventSetIntegerValueField,
+    CGEventKeyboardSetUnicodeString, CGEventPostToPid, CGEventSetFlags, CGEventSetIntegerValueField,
     COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef, K_AX_ERROR_ACTION_UNSUPPORTED, K_AX_ERROR_ATTRIBUTE_UNSUPPORTED,
     K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_SUCCESS, K_CG_EVENT_FLAG_MASK_ALTERNATE,
     K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAG_MASK_CONTROL, K_CG_EVENT_FLAG_MASK_NUMERIC_PAD,
@@ -344,6 +346,7 @@ pub(super) fn post_text_char(pid: u32, window_id: u64, mode: DeliveryMode, ch: c
 /// Hidden-window test & timing hook: runs the driver's real text segmentation, pacing, and
 /// `build_keyboard_event_pair` construction, delivering each `(down, up)` `CGEventRef` to `on_pair`
 /// instead of posting to the global HID tap. Returns the number of key event pairs emitted.
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn deliver_text_events_for_test(
     text: &str,
     mode: DeliveryMode,
@@ -511,7 +514,8 @@ fn attempt_ax_attr_insert(
     el: &CfRef,
     attr_name: &str,
     text: &str,
-    before: &str,
+    before_raw: &str,
+    before_comparable: &str,
     kept: usize,
     element_id: Option<u32>,
     last_self_input: &Mutex<Option<Instant>>,
@@ -521,7 +525,7 @@ fn attempt_ax_attr_insert(
     };
     check_fence()?;
     check_secure_event_input()?;
-    check_field_unchanged(before, copy_ax_string(el.as_ptr(), "AXValue").as_deref())?;
+    check_field_unchanged(before_raw, copy_ax_string(el.as_ptr(), "AXValue").as_deref())?;
     set_ax_timeout_secs(el.as_ptr(), 0.5);
     // SAFETY: `el`, `attr`, and `cf_text` are live verified CF objects belonging to the leased target.
     let rc = unsafe { AXUIElementSetAttributeValue(el.as_ptr(), attr.as_ptr(), cf_text.as_ptr()) };
@@ -539,7 +543,7 @@ fn attempt_ax_attr_insert(
     }
     if rc != K_AX_ERROR_SUCCESS && rc != K_AX_ERROR_CANNOT_COMPLETE {
         // Non-success error: fall back ONLY if AXValue is provably unchanged.
-        return if copy_ax_string(el.as_ptr(), "AXValue").as_deref() == Some(before) {
+        return if copy_ax_string(el.as_ptr(), "AXValue").as_deref() == Some(before_raw) {
             Ok(None)
         } else {
             Ok(Some(ActionEffect::unverifiable(format!(
@@ -552,7 +556,7 @@ fn attempt_ax_attr_insert(
     let mut attempt = 0u32;
     let mut observed = loop {
         let sample = read_ax_value_without_autocomplete(el);
-        let outcome = classify_ax_selected_text_readback(text, kept, before, sample.as_deref(), element_id);
+        let outcome = classify_ax_selected_text_readback(text, kept, before_comparable, sample.as_deref(), element_id);
         if matches!(outcome, AxInsertOutcome::Confirmed(_)) || Instant::now() >= deadline || check_fence().is_err() {
             break sample;
         }
@@ -564,7 +568,7 @@ fn attempt_ax_attr_insert(
     // React/SPA controlled inputs that revert synthetic AX writes on their next render frame.
     if attempt == 0
         && matches!(
-            classify_ax_selected_text_readback(text, kept, before, observed.as_deref(), element_id),
+            classify_ax_selected_text_readback(text, kept, before_comparable, observed.as_deref(), element_id),
             AxInsertOutcome::Confirmed(_)
         )
         && matches!(web_area(el.as_ptr()), Ok(Some(_)))
@@ -574,7 +578,7 @@ fn attempt_ax_attr_insert(
         observed = read_ax_value_without_autocomplete(el);
     }
 
-    match classify_ax_selected_text_readback(text, kept, before, observed.as_deref(), element_id) {
+    match classify_ax_selected_text_readback(text, kept, before_comparable, observed.as_deref(), element_id) {
         AxInsertOutcome::Confirmed(value) => {
             if let Ok(mut guard) = last_self_input.lock() {
                 *guard = Some(Instant::now());
@@ -637,19 +641,29 @@ fn try_ax_selected_text_insert(
     if before.len() > AX_INSERT_MAX_BEFORE_BYTES {
         return Ok(None);
     }
+    let before_comparable = read_ax_value_without_autocomplete(el).unwrap_or_else(|| before.clone());
     let Some(kept) = kept_chars(el, Some(&before)) else {
         return Ok(None);
     };
 
     if selected_settable
-        && let Some(effect) =
-            attempt_ax_attr_insert(el, "AXSelectedText", text, &before, kept, element_id, last_self_input)?
+        && let Some(effect) = attempt_ax_attr_insert(
+            el,
+            "AXSelectedText",
+            text,
+            &before,
+            &before_comparable,
+            kept,
+            element_id,
+            last_self_input,
+        )?
     {
         return Ok(Some(effect));
     }
 
     if can_use_ax_value_tier(text, kept, value_settable)
-        && let Some(effect) = attempt_ax_attr_insert(el, "AXValue", text, &before, kept, element_id, last_self_input)?
+        && let Some(effect) =
+            attempt_ax_attr_insert(el, "AXValue", text, &before, &before_comparable, kept, element_id, last_self_input)?
     {
         return Ok(Some(effect));
     }
@@ -737,8 +751,10 @@ pub(super) fn post_unicode_text_acquired(
         }
     }
 
-    let before_val = readback_target.and_then(|(el, _)| copy_ax_string(el.as_ptr(), "AXValue"));
-    let kept = readback_target.and_then(|(el, _)| kept_chars(el, before_val.as_deref()));
+    let before_raw = readback_target.and_then(|(el, _)| copy_ax_string(el.as_ptr(), "AXValue"));
+    let before_val =
+        readback_target.and_then(|(el, _)| read_ax_value_without_autocomplete(el)).or_else(|| before_raw.clone());
+    let kept = readback_target.and_then(|(el, _)| kept_chars(el, before_raw.as_deref()));
 
     // Tier 2: Batched Unicode CGEvent delivery (up to 20 UTF-16 code units per event).
     let letter_by_letter =

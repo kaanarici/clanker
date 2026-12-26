@@ -40,18 +40,6 @@ extension LiveCompanionController {
         return c == "cmd+space" || spacesChords.contains(c)
     }
 
-    /// The window id the driver reports as actually on top in a covered_target refusal.
-    nonisolated static func coveringWindowID(_ message: String?) -> UInt64? {
-        guard let message else { return nil }
-        for pattern in [#"same-app window (\d+)"#, #"AXFocusedUIElement belongs to window (\d+)"#, #"covered by window Some\(\(\d+, (\d+)\)\)"#] {
-            if let r = message.range(of: pattern, options: .regularExpression) {
-                let digits = message[r].split(whereSeparator: { !$0.isNumber }).last
-                if let digits, let id = UInt64(digits) { return id }
-            }
-        }
-        return nil
-    }
-
     static let reobserveRefusals: Set<String> = ["stale_snapshot", "window_moved", "stale_element", "lease_revoked", "unknown_lease", "user_active"]
 
     /// Quiet-window backoff after a driver `user_active` refusal: exceeds the driver's 0.5 s

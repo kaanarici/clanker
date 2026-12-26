@@ -1,6 +1,6 @@
 //! Regression tests for leases, snapshots, foreground reservations and the watchdog.
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};

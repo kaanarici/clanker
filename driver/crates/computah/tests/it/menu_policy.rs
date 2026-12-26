@@ -4,7 +4,7 @@
 //! - Unclipped sensitive-label redaction past display length
 //! - `RootKind::Menu` screenshot pinning (`WindowMoved` on mismatched capture bounds)
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -141,7 +141,7 @@ impl SurfaceDriver for MenuDriver {
 
 #[test]
 fn element_verbs_table() {
-    let long_sensitive = format!("{} one-time code", "a".repeat(140));
+    let long_sensitive = format!("{} one-time code", "a".repeat(250));
     let tree = AxTree {
         root_kind: RootKind::Window,
         window_id: 42,

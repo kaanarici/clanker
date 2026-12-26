@@ -318,10 +318,11 @@ impl TargetPidLock {
                         if let Ok(mut map) = pid_locks().lock() {
                             if let Some(existing) = map.get_mut(&target_pid) {
                                 if existing.refcount == 0 {
+                                    let old = std::mem::replace(&mut existing.file, file);
                                     existing.owner = Some(me);
                                     existing.refcount = 1;
                                     drop(map);
-                                    drop(file);
+                                    drop(old);
                                     return Ok(Some(Self { target_pid }));
                                 }
                             } else {

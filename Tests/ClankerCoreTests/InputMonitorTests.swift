@@ -6,13 +6,16 @@ import XCTest
 
 final class InputMonitorTests: XCTestCase {
 
-    /// When windows overlap, the driver names the window really on top; the app retries on it.
-    func testCoveringWindowIsParsedFromDriverRefusals() {
-        XCTAssertEqual(LiveCompanionController.coveringWindowID(
-            "live pointer hit-test resolved same-app window 10788 “Untitled”, not leased window 10789"), 10788)
-        XCTAssertEqual(LiveCompanionController.coveringWindowID(
-            "point (900.0, 584.5) is covered by window Some((80976, 8888)) instead of leased (65892, 10083)"), 8888)
-        XCTAssertNil(LiveCompanionController.coveringWindowID("frontmost application changed"))
+    /// When windows overlap, the driver sends the structured covering window ID on the refusal receipt;
+    /// changing diagnostic text never changes retargeting, and missing IDs refuse retargeting.
+    func testCoveringWindowIsDecodedFromStructuredDriverReceipts() throws {
+        let withID = #"{"snapshot_id":"s1","lease_id":"l1","generation":1,"delivery_mode":"background","effect":"refused","code":"covered_target","reason":"arbitrary human text","covering_window_id":10788}"#
+        let decoded = try JSONDecoder().decode(ComputahDriverActionReceipt.self, from: Data(withID.utf8))
+        XCTAssertEqual(decoded.effect.coveringWindowID, 10788)
+
+        let withoutID = #"{"snapshot_id":"s1","lease_id":"l1","generation":1,"delivery_mode":"background","effect":"refused","code":"covered_target","reason":"covered by window Some((1, 8888))"}"#
+        let decodedNoID = try JSONDecoder().decode(ComputahDriverActionReceipt.self, from: Data(withoutID.utf8))
+        XCTAssertNil(decodedNoID.effect.coveringWindowID, "diagnostic strings must never be regex-parsed for window IDs")
     }
 
     /// When Terra replies without asking for any action, the task is over: the pill says Done.

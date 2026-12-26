@@ -1,6 +1,6 @@
 //! What happens when a stop, an Escape or a replacement races an action.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

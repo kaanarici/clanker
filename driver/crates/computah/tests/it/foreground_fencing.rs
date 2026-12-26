@@ -1,7 +1,7 @@
 //! Who holds the foreground, for how long, and who may end it. Also the single in-window check for pointer targets, the
 //! event-tap mask, and the clipboard shortcuts.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

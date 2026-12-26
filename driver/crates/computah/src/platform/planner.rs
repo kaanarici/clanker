@@ -159,29 +159,6 @@ pub fn drag_duration_secs(distance_pt: f64) -> f64 {
     (bounded * 0.65).clamp(0.05, 0.20)
 }
 
-/// Pure decision predicate for occluded native `AXBusyIndicator` filtering.
-///
-/// Returns `true` (spinner is hidden/occluded and should be ignored) iff the center hit-test
-/// landed on a *different* element in the *same* window, and walking the spinner's `AXParent`
-/// chain reached the root (`reached_root`) without hitting the hit-tested element or an `AXWebArea`.
-#[must_use]
-pub fn classify_spinner_occlusion(
-    same_element: bool,
-    same_window: bool,
-    ancestor_roles_and_hit: &[(Option<&str>, bool)],
-    reached_root: bool,
-) -> bool {
-    if same_element || !same_window {
-        return false;
-    }
-    for &(role, is_hit) in ancestor_roles_and_hit {
-        if is_hit || role == Some("AXWebArea") {
-            return false;
-        }
-    }
-    reached_root
-}
-
 /// Returns `true` when an AX window's children match macOS's native window-sharing pill
 /// (`children.len() == 1 && child.AXTitle == "WindowSharingSessionButton"`).
 #[must_use]

@@ -91,6 +91,8 @@ pub enum ActionEffect {
     Refused {
         code: RefusalCode,
         reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        covering_window_id: Option<u64>,
     },
 }
 
@@ -121,7 +123,12 @@ impl ActionEffect {
 
     #[must_use]
     pub fn refused(code: RefusalCode, reason: impl Into<String>) -> Self {
-        Self::Refused { code, reason: reason.into() }
+        Self::Refused { code, reason: reason.into(), covering_window_id: None }
+    }
+
+    #[must_use]
+    pub fn refused_covered(reason: impl Into<String>, covering_window_id: Option<u64>) -> Self {
+        Self::Refused { code: RefusalCode::CoveredTarget, reason: reason.into(), covering_window_id }
     }
 
     #[must_use]

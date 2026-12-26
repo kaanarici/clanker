@@ -1,7 +1,7 @@
 //! What a snapshot stays good for: its screenshot scale, its elements and their handles, how many are kept, and where a
 //! click at a point may land.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

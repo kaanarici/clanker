@@ -131,16 +131,26 @@ impl ComputerEngine {
     /// List windows, omitting windows belonging to blocked apps so sensitive titles never leak.
     pub fn list_windows(&self, req: &WindowsRequest) -> Result<Vec<WindowInfo>, DriverError> {
         self.inner.touch_activity();
-        let all_apps = self.inner.driver.list_apps()?;
+        // Fast path: when querying by explicit pid or all windows, fetch apps + windows from one OS enumeration.
+        let (all_apps, preloaded_windows) = if req.lease_id.is_none() && req.app_id.is_none() {
+            let (apps, wins) = self.inner.driver.list_apps_and_windows(req.pid)?;
+            (apps, Some(wins))
+        } else {
+            (self.inner.driver.list_apps()?, None)
+        };
         let blocked_pids: HashSet<u32> =
             all_apps.iter().filter(|a| blocked_app_info_reason(a).is_some()).map(|a| a.pid).collect();
 
-        let pid = if let Some(pid) = req.pid {
-            if blocked_pids.contains(&pid) {
+        if let Some(windows) = preloaded_windows {
+            if let Some(pid) = req.pid
+                && blocked_pids.contains(&pid)
+            {
                 return Ok(Vec::new());
             }
-            Some(pid)
-        } else if let Some(lease_id) = &req.lease_id {
+            return Ok(windows.into_iter().filter(|w| !blocked_pids.contains(&w.pid)).collect());
+        }
+
+        let pid = if let Some(lease_id) = &req.lease_id {
             let app = {
                 let guard = self.lock_leases()?;
                 guard

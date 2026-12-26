@@ -213,8 +213,8 @@ final class LivePointerTests: LiveTestCase {
         let front = Win(id: 20, pid: 102, title: "Front", rect: CGRect(x: 300, y: 200, width: 400, height: 300))
         let bothCovered = TestBox(false)
         let covered: @Sendable (Int) -> [String: Any] = { id in
-            ["effect": "refused", "code": "covered_target",
-             "reason": "point (500.0, 350.0) is covered by window Some((9, \(id))) instead of leased (9, 0)"]
+            ["effect": "refused", "code": "covered_target", "covering_window_id": id,
+             "reason": "covered by another window"]
         }
         let d = driver([back, front]) { lease, n in
             // The back window is covered for clicks only: typing there would succeed, which is the bug to catch.
