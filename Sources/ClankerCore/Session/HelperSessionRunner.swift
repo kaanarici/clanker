@@ -11,7 +11,7 @@ final class HelperSessionRunner {
     let color: AgentColor
     private weak var controller: LiveCompanionController?
     private var adapter: LiveModelLifecycle?
-    private let activeTasks = Mutex<(tail: Task<Void, Never>?, tasks: [UUID: Task<Void, Never>])?>((nil, [:]))
+    private let activeTasks = Mutex<(tail: Task<Void, Never>?, start: Task<Void, Never>?, tasks: [UUID: Task<Void, Never>])?>((nil, nil, [:]))
     private var cancelled = false
     /// The window it last clicked.
     private var workWindow: ComputahWindowInfo?
@@ -32,7 +32,7 @@ final class HelperSessionRunner {
 
     // Serialize onto a per-helper tail task on the caller's thread so multi-step tool calls
     // (e.g. click then type, or delta then ready) run strictly in order without racing `workWindow`.
-    private nonisolated func submit(_ operation: @escaping @MainActor @Sendable (HelperSessionRunner) async -> Void) {
+    private nonisolated func submit(isStart: Bool = false, _ operation: @escaping @MainActor @Sendable (HelperSessionRunner) async -> Void) {
         activeTasks.withLock { state in
             guard var current = state else { return }
             let token = UUID()
@@ -49,6 +49,7 @@ final class HelperSessionRunner {
                 await operation(self)
             }
             current.tail = task
+            if isStart { current.start = task }
             current.tasks[token] = task
             state = current
         }
@@ -83,7 +84,7 @@ final class HelperSessionRunner {
         adapter.onAuthRejected = { finish { _ in "Not finished: the API key was refused." } }
         adapter.onServerError = { _, message in finish { _ in message } }
 
-        submit { runner in
+        submit(isStart: true) { runner in
             guard let controller = runner.controller else { return }
             guard controller.helpersCanConnect else {
                 // Offline practice mode: move shard cleanly onto the practice window and stay active until stopped.
@@ -120,12 +121,31 @@ final class HelperSessionRunner {
     }
 
     func steer(_ direction: String) {
-        guard !cancelled, let controller, let adapter else { return }
-        let context = controller.helperContext()
-        controller.updateHelperState(id: id, phase: .thinking)
-        submit { runner in
-            guard (try? await Self.connect(adapter)) != nil, !runner.cancelled, !Task.isCancelled else { return }
-            await adapter.submit(direction, in: context)
+        guard !cancelled, let adapter else { return }
+        // Wait only for initial startup (not an in-flight `.confirm`/`.wait` on `tail`) so steering
+        // reaches the model immediately without head-of-line blocking or snapshotting stale context.
+        activeTasks.withLock { state in
+            guard var current = state else { return }
+            let token = UUID()
+            let startTask = current.start
+            let task = Task { @MainActor [weak self] in
+                await startTask?.value
+                guard let self else { return }
+                defer {
+                    self.activeTasks.withLock { state in
+                        state?.tasks[token] = nil
+                    }
+                }
+                guard !self.cancelled, !Task.isCancelled, let controller = self.controller else { return }
+                guard (try? await Self.connect(adapter)) != nil, !self.cancelled, !Task.isCancelled else { return }
+                let context = controller.helperContext()
+                if controller.activeHelpers.first(where: { $0.id == self.id })?.phase != .waitingForConfirm {
+                    controller.updateHelperState(id: self.id, phase: .thinking)
+                }
+                await adapter.submit(direction, in: context)
+            }
+            current.tasks[token] = task
+            state = current
         }
     }
 

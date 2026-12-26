@@ -31,6 +31,7 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
     private var wanted = false
     /// The turn being said, then turns waiting for their words. Said again if the connection drops.
     private var turns: [(audio: [Data], window: (onsetNS: UInt64, endNS: UInt64)?)] = []
+    private var uncommittedTurnVersion: UInt64 = 0
     private static let maxTurnChunks = 3_000
     var reconnectDelayNS: UInt64 = 250_000_000
 
@@ -160,12 +161,13 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
         staleReader?.cancel()
         if !keep {
             reader.cancel()
-            transport.close()
+            if !lock.withLock({ wanted }) { transport.close() }
         }
     }
 
     private func resetSessionStateLocked() {
         turns.removeAll()
+        uncommittedTurnVersion &+= 1
         pendingCommittedItemQueue.removeAll()
         itemWindows.removeAll()
         accumulatedTextByItem.removeAll()
@@ -184,12 +186,12 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
     private func open(_ url: URL, _ headers: [String: String], generation: UInt64) async throws -> Bool {
         try await transport.connect(url: url, headers: headers)
         try await send(buildSessionUpdatePayload())
-        let connected = lock.withLock { () -> Bool in
+        let (connected, shouldClose) = lock.withLock { () -> (Bool, Bool) in
             let ok = wanted && sessionGeneration == generation
             if ok { isConnected = true }
-            return ok
+            return (ok, !wanted)
         }
-        if !connected { transport.close() }
+        if shouldClose { transport.close() }
         return connected
     }
 
@@ -215,15 +217,16 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
             do {
                 try await transport.connect(url: url, headers: headers)
                 try await send(buildSessionUpdatePayload())
-                guard lock.withLock({ () -> Bool in
-                    guard wanted && sessionGeneration == generation else { return false }
+                guard let startVersion = lock.withLock({ () -> UInt64? in
+                    guard wanted && sessionGeneration == generation else { return nil }
                     pendingCommittedItemQueue = turns.compactMap(\.window)
                     itemWindows.removeAll(); accumulatedTextByItem.removeAll(); timedWordsByItem.removeAll(); pendingWordFragmentByItem.removeAll()
-                    return true
+                    return uncommittedTurnVersion
                 }) else { break }
                 // Someone may go on talking meanwhile: it is connected only once nothing is left to say again.
-                var turn = 0, piece = 0
-                while let next = lock.withLock({ nextUnsaidLocked(&turn, &piece) }) { try await send(next) }
+                var turn = 0, piece = 0, version = startVersion
+                var startedUncommittedAt: Int?
+                while let next = lock.withLock({ nextUnsaidLocked(&turn, &piece, version: &version, startedUncommittedAt: &startedUncommittedAt, generation: generation) }) { try await send(next) }
                 guard lock.withLock({ isConnected && sessionGeneration == generation }) else { break }
                 LiveCompanionController.log("voice: reconnected after \(attempt)")
                 return true
@@ -238,8 +241,25 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
         return false
     }
 
-    private func nextUnsaidLocked(_ turn: inout Int, _ piece: inout Int) -> [String: Any]? {
+    private func nextUnsaidLocked(
+        _ turn: inout Int,
+        _ piece: inout Int,
+        version: inout UInt64,
+        startedUncommittedAt: inout Int?,
+        generation: UInt64
+    ) -> [String: Any]? {
+        guard wanted, sessionGeneration == generation else { return nil }
+        if version != uncommittedTurnVersion {
+            version = uncommittedTurnVersion
+            if let rewind = startedUncommittedAt {
+                turn = min(rewind, turns.count)
+                piece = 0
+                startedUncommittedAt = nil
+                return ["type": "input_audio_buffer.clear"]
+            }
+        }
         if turn < turns.count, piece < turns[turn].audio.count {
+            if turns[turn].window == nil, startedUncommittedAt == nil { startedUncommittedAt = turn }
             piece += 1
             return buildAudioAppendPayload(pcm16Data: turns[turn].audio[piece - 1])
         }
@@ -247,7 +267,7 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
             (turn, piece) = (turn + 1, 0)
             return buildAudioCommitPayload()
         }
-        isConnected = wanted
+        isConnected = true
         return nil
     }
 
@@ -293,6 +313,7 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
                 let held = quietMS >= quietAfterMS ? preroll : []
                 quietMS = 0
                 turns.removeAll { $0.window == nil }
+                uncommittedTurnVersion &+= 1
                 turns.append((preroll.map(\.pcm16Data) + [chunk.pcm16Data], nil))
                 preroll.removeAll()
                 appendedAudioBytes += chunk.pcm16Data.count

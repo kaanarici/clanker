@@ -93,12 +93,13 @@ extension OpenAIResponsesWebSocketAdapter {
                     awaitingResponse = false
                     // Only consume `queuedUserItems` when we actually steer immediately; if a
                     // tool batch is open, keep them for `flushReadyBatchLocked` to send.
-                    guard batches.isEmpty else { return [] }
+                    guard batches.isEmpty, !queuedUserItems.isEmpty else { return [] }
+                    pendingSteers += 1
                     defer { queuedUserItems.removeAll() }
                     return queuedUserItems
                 }
                 if !late.isEmpty {
-                    Task { await self.steer(respID, input: late) }
+                    Task { await self.steer(respID, input: late, tracked: true) }
                 }
             }
 
@@ -152,7 +153,7 @@ extension OpenAIResponsesWebSocketAdapter {
                     previousResponseID = respID
                     repliesSoFar += 1
                     // Streamed calls can still be pending when completion omits the output array.
-                    return type == "response.completed" && !stoppedByUser && batches.isEmpty
+                    return type == "response.completed" && !stoppedByUser && batches.isEmpty && pendingSteers == 0
                         && !output.contains { ($0["type"] as? String) == "function_call" }
                 }
                 finishBatch(responseID: respID)

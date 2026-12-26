@@ -91,17 +91,15 @@ public final class LiveBudget: @unchecked Sendable {
 
     public func add(_ cost: Double) {
         guard cost.isFinite, cost > 0 else { return }
-        let total = lock.withLock { () -> Double in
-            spent += cost
-            return spent
-        }
+        lock.withLock { spent += cost }
         let url = fileURL
         writeQueue.sync {
-            if let data = try? JSONEncoder().encode(["spent_usd": total]) {
+            let latest = lock.withLock { spent }
+            if let data = try? JSONEncoder().encode(["spent_usd": latest]) {
                 try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try? data.write(to: url, options: .atomic)
             }
         }
-        onChange?(total)
+        onChange?(lock.withLock { spent })
     }
 }

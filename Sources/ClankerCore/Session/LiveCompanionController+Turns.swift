@@ -20,6 +20,7 @@ extension LiveCompanionController {
         }
         if waitForDialogIfBlocked() { return }
         priorDialogContext = nil
+        pageWatchers.removeAll()
         isSessionRunning = false
         frontAtRest = frontAppPID()
         taskLabel = "Done"

@@ -320,7 +320,7 @@ public struct OverlayCanvasView: View {
                 Self.platterFitCache[key] = label.fontSize
             } else {
                 var lo = 11
-                var hi = max(11, Int(floor(label.fontSize)) - 1)
+                var hi = max(11, Int(ceil(label.fontSize)) - 1)
                 var bestSize: CGFloat = 11
                 var bestResolved = initial
                 var bestMeasured = initialSize

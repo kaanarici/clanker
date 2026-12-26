@@ -162,11 +162,8 @@ package enum DockIcon {
     /// tile into the full one, which is the orb's shadow.
     static func cutOut(home: CGImage, out: CGImage, px: Int) -> CGImage? {
         guard let a = bitmap(px, drawing: home), let b = bitmap(px, drawing: out), let made = bitmap(px),
-              let full = a.data?.assumingMemoryBound(to: UInt8.self), let empty = b.data?.assumingMemoryBound(to: UInt8.self),
-              let to = made.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
-        let full32 = a.data!.assumingMemoryBound(to: UInt32.self)
-        let empty32 = b.data!.assumingMemoryBound(to: UInt32.self)
-        let to32 = made.data!.assumingMemoryBound(to: UInt32.self)
+              let aData = a.data, let bData = b.data, let to = made.data else { return nil }
+        let full = UnsafeRawPointer(aData), empty = UnsafeRawPointer(bData)
         let size = Double(px), half = size * 0.5
         let radius = size * EmptyDockIconArt.orbFraction * 0.5, rise = size * DockGeometry.orbRise
         let innerR = max(0.0, radius - 0.5), outerR = radius + 0.5
@@ -178,27 +175,26 @@ package enum DockIcon {
             let row = y * px
             for x in 0..<px {
                 let p = row + x
+                let i = p &* 4
                 let dx = Double(x) + 0.5 - half
                 let d2 = dx * dx + dy2
                 if d2 <= innerR2 {
                     // Solid sphere interior: alpha = 1, RGB = full, A = 255.
-                    let i = p &* 4
-                    to[i] = full[i]
-                    to[i &+ 1] = full[i &+ 1]
-                    to[i &+ 2] = full[i &+ 2]
-                    to[i &+ 3] = 255
+                    to.storeBytes(of: full.load(fromByteOffset: i, as: UInt8.self), toByteOffset: i, as: UInt8.self)
+                    to.storeBytes(of: full.load(fromByteOffset: i &+ 1, as: UInt8.self), toByteOffset: i &+ 1, as: UInt8.self)
+                    to.storeBytes(of: full.load(fromByteOffset: i &+ 2, as: UInt8.self), toByteOffset: i &+ 2, as: UInt8.self)
+                    to.storeBytes(of: UInt8(255), toByteOffset: i &+ 3, as: UInt8.self)
                     continue
                 }
-                if d2 >= outerR2 && full32[p] == empty32[p] {
+                if d2 >= outerR2 && full.load(fromByteOffset: i, as: UInt32.self) == empty.load(fromByteOffset: i, as: UInt32.self) {
                     // Identical pixel outside sphere anti-alias fringe: transparent (0,0,0,0).
-                    to32[p] = 0
+                    to.storeBytes(of: UInt32(0), toByteOffset: i, as: UInt32.self)
                     continue
                 }
                 var alpha = d2 < outerR2 ? min(1.0, max(0.0, radius - sqrt(d2) + 0.5)) : 0.0
-                let i = p &* 4
-                let f0 = full[i], e0 = empty[i]
-                let f1 = full[i &+ 1], e1 = empty[i &+ 1]
-                let f2 = full[i &+ 2], e2 = empty[i &+ 2]
+                let f0 = full.load(fromByteOffset: i, as: UInt8.self), e0 = empty.load(fromByteOffset: i, as: UInt8.self)
+                let f1 = full.load(fromByteOffset: i &+ 1, as: UInt8.self), e1 = empty.load(fromByteOffset: i &+ 1, as: UInt8.self)
+                let f2 = full.load(fromByteOffset: i &+ 2, as: UInt8.self), e2 = empty.load(fromByteOffset: i &+ 2, as: UInt8.self)
                 if f0 != e0 {
                     let w = Double(f0), h = Double(e0)
                     alpha = max(alpha, w > h ? (w - h) / (255.0 - h) : (h - w) / h)
@@ -213,10 +209,10 @@ package enum DockIcon {
                 }
                 let aByte = UInt8((alpha * 255.0).rounded(.up))
                 let inv = 1.0 - Double(aByte) / 255.0
-                to[i] = UInt8(min(255.0, max(0.0, (Double(f0) - inv * Double(e0)).rounded())))
-                to[i &+ 1] = UInt8(min(255.0, max(0.0, (Double(f1) - inv * Double(e1)).rounded())))
-                to[i &+ 2] = UInt8(min(255.0, max(0.0, (Double(f2) - inv * Double(e2)).rounded())))
-                to[i &+ 3] = aByte
+                to.storeBytes(of: UInt8(min(255.0, max(0.0, (Double(f0) - inv * Double(e0)).rounded()))), toByteOffset: i, as: UInt8.self)
+                to.storeBytes(of: UInt8(min(255.0, max(0.0, (Double(f1) - inv * Double(e1)).rounded()))), toByteOffset: i &+ 1, as: UInt8.self)
+                to.storeBytes(of: UInt8(min(255.0, max(0.0, (Double(f2) - inv * Double(e2)).rounded()))), toByteOffset: i &+ 2, as: UInt8.self)
+                to.storeBytes(of: aByte, toByteOffset: i &+ 3, as: UInt8.self)
             }
         }
         return made.makeImage()

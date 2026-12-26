@@ -15,6 +15,7 @@ final class PageWatcher: @unchecked Sendable {
     private let app: AXUIElement
     /// The web area found last time; reads run one at a time.
     private let lock = NSLock()
+    private var cachedWindow: AXUIElement?
     private var web: AXUIElement?
 
     init(pid: UInt32) {
@@ -28,7 +29,11 @@ final class PageWatcher: @unchecked Sendable {
 
     private func readLocked() -> PageState? {
         guard let window = app.element(kAXFocusedWindowAttribute) ?? app.element(kAXMainWindowAttribute) else { return nil }
-        if web.map({ $0.value("AXURL") == nil && $0.role.isEmpty }) ?? true { web = Self.webArea(in: window) }
+        let sameWindow = cachedWindow.map { CFEqual($0, window) } ?? false
+        if !sameWindow || (web.map({ $0.value("AXURL") == nil && $0.role.isEmpty }) ?? true) {
+            cachedWindow = window
+            web = Self.webArea(in: window)
+        }
         guard let web else { return nil }
         let busy = web.value("AXElementBusy") as? Bool == true || web.value("AXLoaded") as? Bool == false
         let url = (web.value("AXURL") as? URL)?.absoluteString ?? ""

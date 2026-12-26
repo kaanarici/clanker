@@ -402,8 +402,11 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             return
         }
 
-        if isToolOutputFollowUp { onOutputsSent?() }
-        let responseID = lock.withLock { () -> String in
+        let responseID = lock.withLock { () -> String? in
+            guard !stoppedByUser else {
+                awaitingResponse = false
+                return nil
+            }
             let id = "http_resp_\(nextResponseSeq)"
             nextResponseSeq += 1
             activeResponseID = id
@@ -411,6 +414,8 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             unsentNeedsRetry = false
             return id
         }
+        guard let responseID else { return }
+        if isToolOutputFollowUp { onOutputsSent?() }
         let sentNS = LiveClock.monotonicNanoseconds()
 
         let task = Task { [weak self] in
@@ -479,7 +484,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
     }
 
     func completeResponse(responseID: String, assistantText: String, completedCalls: [CompletedToolCall]) async {
-        enum NextStep { case ignore, unusable, done(TurnContext, silent: Bool), sendOutputs, waitForOutputs }
+        enum NextStep { case ignore, unusable, done(TurnContext, silent: Bool), sendQueuedTurns(TurnContext, silent: Bool), sendOutputs, waitForOutputs }
         let (cancelled, next): ([CommandUpdate], NextStep) = lock.withLock {
             guard !Task.isCancelled, !stoppedByUser, activeResponseID == responseID else { return ([], .ignore) }
             let leftover = cancelOpenCallsLocked(responseID: responseID)
@@ -492,10 +497,12 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             history.append(.assistant(text: assistantText.isEmpty ? nil : assistantText, calls: completedCalls))
             guard !completedCalls.isEmpty else {
                 if !queuedUserTurns.isEmpty {
+                    let replyContext = activeContext
                     for turn in queuedUserTurns { history.append(.user(text: turn.text, images: turn.images)) }
                     queuedUserTurns.removeAll()
                     activeContext = lastSentContext
-                    return (leftover, .sendOutputs)
+                    awaitingResponse = true
+                    return (leftover, .sendQueuedTurns(replyContext, silent: silent))
                 }
                 return (leftover, .done(activeContext, silent: silent))
             }
@@ -517,6 +524,10 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             if !silent { onTextReply?(reply, context) }
             LiveCompanionController.log("turn ended: no more actions")
             onTaskFinished?()
+        case .sendQueuedTurns(let context, let silent):
+            let reply = SecretScrubber.scrub(assistantText, knownSecrets: runtimeAPIKey.map { [$0] } ?? [])
+            if !silent { onTextReply?(reply, context) }
+            await startStreamingTurn(isToolOutputFollowUp: false)
         case .sendOutputs:
             await startStreamingTurn(isToolOutputFollowUp: true)
         case .waitForOutputs:

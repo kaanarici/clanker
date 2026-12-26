@@ -131,8 +131,9 @@ class LiveTestCase: XCTestCase {
         ctrl = LiveCompanionController(preferences: preferences, deltaIntervalMS: 0, modelAdapter: adapter, transcriber: OfflineStubTranscriber(),
                                        runtimeAPIKey: key, budget: budget)
         ctrl.outcomeTimeScale = 0
-        // Never the real mouse and keyboard: someone using this Mac must not change a result.
+        // Never the real mouse, keyboard, or AX tree: live macOS processes must not change a result.
         ctrl.userIdleSeconds = { 10 }
+        ctrl.pageState = { _ in nil }
         ctrl.displayForNewTask = { 1 }
         ctrl.displayScreenshotProvider = { _ in (shots.get() ?? jpeg, 1440, 900, .zero) }
         if let windows { ctrl.systemWindowAt = { p in windows.first { $0.rect.contains(p) }?.info } }

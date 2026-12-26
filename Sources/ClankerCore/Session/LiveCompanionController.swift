@@ -37,11 +37,12 @@ public final class LiveCompanionController: ObservableObject {
     /// Latest full screenshot, used to crop what the user points at ("this one").
     private var _latestFrameCGImage: CGImage?
     private var _latestFrameCGImageID: UInt64?
+    private var _latestFrameCGImageOverride = false
     /// Latest captured screenshot as a `CGImage`, decoded lazily on demand (deictic crops / tests)
     /// rather than synchronously on `@MainActor` for every screenshot.
     public var latestFrameCGImage: CGImage? {
         get {
-            if let cached = _latestFrameCGImage { return cached }
+            if _latestFrameCGImageOverride { return _latestFrameCGImage }
             guard let frame = capturePipeline.latestFrame, let jpeg = frame.jpegData else { return nil }
             if _latestFrameCGImageID == frame.frameID { return _latestFrameCGImage }
             _latestFrameCGImageID = frame.frameID
@@ -53,12 +54,14 @@ public final class LiveCompanionController: ObservableObject {
         set {
             _latestFrameCGImage = newValue
             _latestFrameCGImageID = nil
+            _latestFrameCGImageOverride = true
         }
     }
 
     func invalidateLatestFrameCGImage() {
         _latestFrameCGImage = nil
         _latestFrameCGImageID = nil
+        _latestFrameCGImageOverride = false
     }
 
     @Published private var currentPreferences: CompanionPreferences
@@ -521,10 +524,22 @@ public final class LiveCompanionController: ObservableObject {
     }
 
     isolated deinit {
+        if let obs = screenReconfigObserver {
+            NotificationCenter.default.removeObserver(obs)
+            screenReconfigObserver = nil
+        }
         pathMonitor?.cancel()
         pathMonitor = nil
         preload.cancel()
         cancelAllInFlightTasks()
+        actionTail?.cancel()
+        actionTail = nil
+        requestedDelay?.cancel()
+        requestedDelay = nil
+        briefIssue?.timer.cancel()
+        briefIssue = nil
+        aims.values.forEach { $0.cancel() }
+        aims.removeAll()
         helperRetireTasks.values.forEach { $0.cancel() }
         helperRetireTasks.removeAll()
         helperRunners.values.forEach { $0.cancel() }
@@ -533,6 +548,9 @@ public final class LiveCompanionController: ObservableObject {
         closingEar = nil
         earStopped?.cancel()
         earStopped = nil
+        slowWatch = nil
+        steerNoteTask = nil
+        dialogTimeout = nil
         wakeRearmTask = nil
         lostReplyWatch = nil
         reconnectTask = nil
@@ -755,6 +773,7 @@ public final class LiveCompanionController: ObservableObject {
         let scale: CGFloat = 2
         let frame = capturePipeline.publishFixtureFrame(
             width: Int(targetWindowBoundsCG.width * scale), height: Int(targetWindowBoundsCG.height * scale), jpegData: jpegData)
+        if jpegData != nil { invalidateLatestFrameCGImage() }
         let obs = Observation(
             frameID: frame.frameID,
             epoch: coordinator.stateEpoch,

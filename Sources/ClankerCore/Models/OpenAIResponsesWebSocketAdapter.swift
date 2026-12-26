@@ -67,6 +67,8 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     /// User messages that arrived while tool outputs were pending; they go out with those outputs,
     /// or steer the next reply if it was already requested.
     var queuedUserItems: [[String: Any]] = []
+    /// Queued steers handed off from `response.created` whose async `steer(...)` task has not started yet.
+    var pendingSteers = 0
     /// A turn was requested and its `response.created` hasn't arrived yet.
     var awaitingResponse = false
     /// Function calls Terra issued whose outputs have not been sent yet.
@@ -498,8 +500,19 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         if let payload { await sendOutputs(payload) }
     }
 
-    func steer(_ responseID: String, input: [[String: Any]]) async {
-        do { try await sendJSON(Self.buildSteerPayload(previousResponseID: responseID, input: input)) } catch { sayAgain(input) }
+    func steer(_ responseID: String, input: [[String: Any]], tracked: Bool = false) async {
+        enum SteerAction { case drop, send, requeue }
+        let action: SteerAction = lock.withLock {
+            if tracked { pendingSteers = max(0, pendingSteers - 1) }
+            guard !stoppedByUser else { return .drop }
+            return activeResponseID == responseID ? .send : .requeue
+        }
+        switch action {
+        case .drop: return
+        case .requeue: sayAgain(input)
+        case .send:
+            do { try await sendJSON(Self.buildSteerPayload(previousResponseID: responseID, input: input)) } catch { sayAgain(input) }
+        }
     }
 
     /// Words the running reply couldn't take in go with the next turn, or start one if nothing is running. Queued at once:
@@ -657,6 +670,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             awaitingResponse = false
             batches.removeAll()
             queuedUserItems.removeAll()
+            pendingSteers = 0
         }
     }
 
@@ -684,6 +698,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             activeResponseID = nil
             supersededResponses.removeAll()
             unattributedItems.removeAll()
+            pendingSteers = 0
             contextLostAfterStop = keepingAudio
             previousResponseID = nil
             repliesSoFar = 0

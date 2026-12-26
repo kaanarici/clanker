@@ -230,6 +230,27 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
         // Terminate child first so any blocked kernel `write()` on a full pipe unblocks with EPIPE
         // before `closeStdinPipe` acquires `writeLock`.
         if let proc, proc.isRunning { proc.terminate() }
-        closeStdinPipe(inPipe)
+        if let inPipe {
+            if writeLock.try() {
+                try? inPipe.fileHandleForWriting.close()
+                writeLock.unlock()
+            } else {
+                // If a wedged child ignores SIGTERM while `writeLine` is blocked on a full pipe,
+                // escalate to SIGKILL after 50 ms so `terminate()` / `deinit` cannot hang indefinitely.
+                if let proc, proc.isRunning {
+                    let deadline = LiveClock.monotonicNanoseconds() + 50_000_000
+                    while proc.isRunning, LiveClock.monotonicNanoseconds() < deadline {
+                        if writeLock.try() {
+                            try? inPipe.fileHandleForWriting.close()
+                            writeLock.unlock()
+                            return
+                        }
+                        usleep(2_000)
+                    }
+                    if proc.isRunning { _ = kill(proc.processIdentifier, SIGKILL) }
+                }
+                closeStdinPipe(inPipe)
+            }
+        }
     }
 }
