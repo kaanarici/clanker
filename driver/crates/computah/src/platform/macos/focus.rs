@@ -306,9 +306,12 @@ impl TargetPidLock {
                     }
                 } else {
                     drop(map);
-                    let Ok(file) = open_lockfile(&lock_path) else {
-                        return Ok(None);
-                    };
+                    let file = open_lockfile(&lock_path).map_err(|err| {
+                        ActionEffect::refused(
+                            RefusalCode::BackgroundUnavailable,
+                            format!("could not open per-process lock for pid {target_pid}: {}", err.message),
+                        )
+                    })?;
                     match file.try_lock() {
                         Ok(()) => {
                             if let Ok(mut map) = pid_locks().lock() {
@@ -336,7 +339,12 @@ impl TargetPidLock {
                             }
                         }
                         Err(TryLockError::WouldBlock) => {}
-                        Err(TryLockError::Error(_)) => return Ok(None),
+                        Err(TryLockError::Error(err)) => {
+                            return Err(ActionEffect::refused(
+                                RefusalCode::BackgroundUnavailable,
+                                format!("failed to lock pid {target_pid}: {err}"),
+                            ));
+                        }
                     }
                 }
             }
@@ -376,14 +384,25 @@ struct ActiveFocusSession {
     tap: MutationTap,
 }
 
-fn focus_sessions() -> &'static Mutex<HashMap<u32, Arc<ActiveFocusSession>>> {
-    static SESSIONS: OnceLock<Mutex<HashMap<u32, Arc<ActiveFocusSession>>>> = OnceLock::new();
-    SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Default)]
+struct FocusSessionTable {
+    sessions: HashMap<u32, Arc<ActiveFocusSession>>,
+    stop_epoch: u64,
+    pid_stop_epochs: HashMap<u32, u64>,
+}
+
+fn focus_sessions() -> &'static Mutex<FocusSessionTable> {
+    static SESSIONS: OnceLock<Mutex<FocusSessionTable>> = OnceLock::new();
+    SESSIONS.get_or_init(|| Mutex::new(FocusSessionTable::default()))
 }
 
 fn remove_session_if_matching(target_pid: u32, session_id: u64) -> Option<Arc<ActiveFocusSession>> {
-    let mut map = focus_sessions().lock().ok()?;
-    if map.get(&target_pid).is_some_and(|s| s.id == session_id) { map.remove(&target_pid) } else { None }
+    let mut table = focus_sessions().lock().ok()?;
+    if table.sessions.get(&target_pid).is_some_and(|s| s.id == session_id) {
+        table.sessions.remove(&target_pid)
+    } else {
+        None
+    }
 }
 
 /// Flush any captured `0x4000` focus-lost events: if `user_pid` is genuinely frontmost and the
@@ -447,9 +466,9 @@ impl ActiveFocusSession {
         target_window_id: u64,
         action_fence: Option<RevocationFence>,
     ) -> Option<Arc<Self>> {
-        let stale: Option<Arc<Self>> = {
-            let mut map = focus_sessions().lock().ok()?;
-            if let Some(existing) = map.get(&target_pid) {
+        let (stale, start_global_epoch, start_pid_epoch): (Option<Arc<Self>>, u64, u64) = {
+            let mut table = focus_sessions().lock().ok()?;
+            if let Some(existing) = table.sessions.get(&target_pid) {
                 let reusable = existing.user_pid == user_pid
                     && existing.state.load(Ordering::Acquire) == SESSION_STATE_RUNNING
                     && !existing.shared.user_took_over.load(Ordering::Acquire)
@@ -461,9 +480,10 @@ impl ActiveFocusSession {
                     existing.shared.set_action_fence(action_fence);
                     return Some(Arc::clone(existing));
                 }
-                map.remove(&target_pid)
+                let old = table.sessions.remove(&target_pid);
+                (old, table.stop_epoch, table.pid_stop_epochs.get(&target_pid).copied().unwrap_or(0))
             } else {
-                None
+                (None, table.stop_epoch, table.pid_stop_epochs.get(&target_pid).copied().unwrap_or(0))
             }
         };
         if let Some(old) = stale {
@@ -482,7 +502,7 @@ impl ActiveFocusSession {
             (Arc::clone(&shared), Arc::clone(&state), Arc::clone(&last_activity_ms));
         let should_idle_stop = move || {
             let stop_under_lock = |mark_takeover: bool, require_idle_scopes: bool, require_timeout: bool| -> bool {
-                let Ok(mut map) = focus_sessions().lock() else {
+                let Ok(mut table) = focus_sessions().lock() else {
                     if mark_takeover {
                         shared_idle.user_took_over.store(true, Ordering::Release);
                     }
@@ -501,8 +521,8 @@ impl ActiveFocusSession {
                     shared_idle.user_took_over.store(true, Ordering::Release);
                 }
                 state_idle.store(SESSION_STATE_STOPPING, Ordering::Release);
-                if map.get(&target_pid).is_some_and(|s| s.id == id) {
-                    map.remove(&target_pid);
+                if table.sessions.get(&target_pid).is_some_and(|s| s.id == id) {
+                    table.sessions.remove(&target_pid);
                 }
                 true
             };
@@ -548,11 +568,25 @@ impl ActiveFocusSession {
         )?;
 
         let session = Arc::new(Self { id, target_pid, user_pid, shared, state, last_activity_ms, tap });
-        let displaced = focus_sessions().lock().ok().and_then(|mut map| map.insert(target_pid, Arc::clone(&session)));
-        if let Some(old) = displaced {
-            old.stop_immediate();
+        let outcome = focus_sessions().lock().ok().map(|mut table| {
+            let pid_epoch = table.pid_stop_epochs.get(&target_pid).copied().unwrap_or(0);
+            if table.stop_epoch != start_global_epoch || pid_epoch != start_pid_epoch {
+                return Err(());
+            }
+            Ok(table.sessions.insert(target_pid, Arc::clone(&session)))
+        });
+        match outcome {
+            Some(Ok(displaced)) => {
+                if let Some(old) = displaced {
+                    old.stop_immediate();
+                }
+                Some(session)
+            }
+            _ => {
+                session.stop_immediate();
+                None
+            }
         }
-        Some(session)
     }
 
     fn stop_immediate(&self) {
@@ -562,7 +596,12 @@ impl ActiveFocusSession {
 }
 
 pub(super) fn stop_session_for_pid(pid: u32) {
-    if let Some(session) = focus_sessions().lock().ok().and_then(|mut map| map.remove(&pid)) {
+    let removed = focus_sessions().lock().ok().and_then(|mut table| {
+        let entry = table.pid_stop_epochs.entry(pid).or_insert(0);
+        *entry = entry.wrapping_add(1);
+        table.sessions.remove(&pid)
+    });
+    if let Some(session) = removed {
         session.stop_immediate();
     }
     evict_pid_lock(pid);
@@ -573,12 +612,13 @@ pub(super) fn stop_idle_sessions() {
     let idle: Vec<Arc<ActiveFocusSession>> = focus_sessions()
         .lock()
         .ok()
-        .map(|mut map| {
-            let pids: Vec<u32> = map
+        .map(|mut table| {
+            let pids: Vec<u32> = table
+                .sessions
                 .iter()
                 .filter_map(|(&p, s)| (s.shared.active_scopes.load(Ordering::Acquire) == 0).then_some(p))
                 .collect();
-            pids.into_iter().filter_map(|p| map.remove(&p)).collect()
+            pids.into_iter().filter_map(|p| table.sessions.remove(&p)).collect()
         })
         .unwrap_or_default();
     for session in idle {
@@ -588,8 +628,14 @@ pub(super) fn stop_idle_sessions() {
 }
 
 pub(super) fn stop_all_sessions() {
-    let sessions: Vec<Arc<ActiveFocusSession>> =
-        focus_sessions().lock().ok().map(|mut map| map.drain().map(|(_, s)| s).collect()).unwrap_or_default();
+    let sessions: Vec<Arc<ActiveFocusSession>> = focus_sessions()
+        .lock()
+        .ok()
+        .map(|mut table| {
+            table.stop_epoch = table.stop_epoch.wrapping_add(1);
+            table.sessions.drain().map(|(_, s)| s).collect()
+        })
+        .unwrap_or_default();
     for session in sessions {
         session.stop_immediate();
     }

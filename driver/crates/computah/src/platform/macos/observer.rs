@@ -203,6 +203,7 @@ struct AxObserverHandle {
     stop_flag: Arc<AtomicBool>,
     run_loop: Arc<Mutex<Option<CfRef>>>,
     ready: Arc<(Mutex<bool>, Condvar)>,
+    thread: Option<thread::JoinHandle<()>>,
 }
 
 impl AxObserverHandle {
@@ -216,7 +217,7 @@ impl AxObserverHandle {
             if let Ok(mut g) = ready.0.lock() {
                 *g = true;
             }
-            return Self { state, stop_flag, run_loop, ready };
+            return Self { state, stop_flag, run_loop, ready, thread: None };
         };
         let (state_bg, stop_bg, rl_bg, ready_bg) =
             (Arc::clone(&state), Arc::clone(&stop_flag), Arc::clone(&run_loop), Arc::clone(&ready));
@@ -304,13 +305,17 @@ impl AxObserverHandle {
             drop(ctx);
         });
 
-        if spawned.is_err() {
-            state.attach_failed.store(true, Ordering::Release);
-            if let Ok(mut g) = ready.0.lock() {
-                *g = true;
+        let thread = match spawned {
+            Ok(h) => Some(h),
+            Err(_) => {
+                state.attach_failed.store(true, Ordering::Release);
+                if let Ok(mut g) = ready.0.lock() {
+                    *g = true;
+                }
+                None
             }
-        }
-        Self { state, stop_flag, run_loop, ready }
+        };
+        Self { state, stop_flag, run_loop, ready, thread }
     }
 
     fn wait_ready(&self) {
@@ -321,11 +326,16 @@ impl AxObserverHandle {
         }
     }
 
-    fn stop(&self) {
+    fn stop(&mut self) {
         self.stop_flag.store(true, Ordering::Release);
         if let Some(rl) = self.run_loop.lock().ok().and_then(|mut g| g.take()) {
-            // SAFETY: `rl` is CFRetain-owned; `CFRunLoopStop` wakes the detached observer thread.
+            // SAFETY: `rl` is CFRetain-owned; `CFRunLoopStop` wakes the observer thread.
             unsafe { CFRunLoopStop(rl.as_mut_ptr()) };
+        }
+        if let Some(handle) = self.thread.take()
+            && handle.thread().id() != thread::current().id()
+        {
+            drop(handle.join());
         }
     }
 }
@@ -337,37 +347,56 @@ impl Drop for AxObserverHandle {
 }
 
 #[derive(Default)]
+struct ObserverTable {
+    handles: HashMap<u32, AxObserverHandle>,
+    stop_epoch: u64,
+    pid_stop_epochs: HashMap<u32, u64>,
+}
+
+#[derive(Default)]
 pub(super) struct AxObserverRegistry {
-    handles: Mutex<HashMap<u32, AxObserverHandle>>,
+    table: Mutex<ObserverTable>,
 }
 
 impl AxObserverRegistry {
     fn state_for_pid(&self, pid: u32, wait_for_attach: bool) -> (Arc<ObserverState>, Arc<AtomicBool>) {
-        if let Ok(map) = self.handles.lock()
-            && let Some(existing) = map.get(&pid)
-        {
-            let pair = (Arc::clone(&existing.state), Arc::clone(&existing.stop_flag));
-            let ready = Arc::clone(&existing.ready);
-            drop(map);
-            if wait_for_attach
-                && let Ok(guard) = ready.0.lock()
-                && !*guard
-            {
-                drop(ready.1.wait_timeout_while(guard, STARTUP_WAIT, |done| !*done));
+        let (start_global_epoch, start_pid_epoch) = {
+            let Ok(table) = self.table.lock() else {
+                let stop_flag = Arc::new(AtomicBool::new(true));
+                let state = Arc::new(ObserverState::default());
+                state.attach_failed.store(true, Ordering::Release);
+                return (state, stop_flag);
+            };
+            if let Some(existing) = table.handles.get(&pid) {
+                let pair = (Arc::clone(&existing.state), Arc::clone(&existing.stop_flag));
+                let ready = Arc::clone(&existing.ready);
+                drop(table);
+                if wait_for_attach
+                    && let Ok(guard) = ready.0.lock()
+                    && !*guard
+                {
+                    drop(ready.1.wait_timeout_while(guard, STARTUP_WAIT, |done| !*done));
+                }
+                return pair;
             }
-            return pair;
-        }
-        // Start outside `handles` lock so observer thread startup never blocks action dispatch.
+            (table.stop_epoch, table.pid_stop_epochs.get(&pid).copied().unwrap_or(0))
+        };
+        // Start outside `table` lock so observer thread startup never blocks action dispatch.
         let handle = AxObserverHandle::start(pid);
         if wait_for_attach {
             handle.wait_ready();
         }
         let pair = (Arc::clone(&handle.state), Arc::clone(&handle.stop_flag));
-        let displaced = self.handles.lock().ok().and_then(|mut map| {
-            if let Some(existing) = map.get(&pid) {
+        let displaced = self.table.lock().ok().and_then(|mut table| {
+            let pid_epoch = table.pid_stop_epochs.get(&pid).copied().unwrap_or(0);
+            if table.stop_epoch != start_global_epoch || pid_epoch != start_pid_epoch {
+                // `stop_pid` or `stop_all` raced with startup: never insert an orphaned observer.
+                return Some((handle, None));
+            }
+            if let Some(existing) = table.handles.get(&pid) {
                 return Some((handle, Some((Arc::clone(&existing.state), Arc::clone(&existing.stop_flag)))));
             }
-            map.insert(pid, handle);
+            table.handles.insert(pid, handle);
             None
         });
         if let Some((unused, existing_pair)) = displaced {
@@ -389,7 +418,7 @@ impl AxObserverRegistry {
     }
 
     pub(super) fn note_input_finished(&self, pid: u32, delivered: bool) {
-        let state = self.handles.lock().ok().and_then(|map| map.get(&pid).map(|h| Arc::clone(&h.state)));
+        let state = self.table.lock().ok().and_then(|t| t.handles.get(&pid).map(|h| Arc::clone(&h.state)));
         if let Some(state) = state {
             if delivered {
                 state.input_ended_at_ms.store(monotonic_ms(), Ordering::Release);
@@ -400,10 +429,10 @@ impl AxObserverRegistry {
     }
 
     pub(super) fn is_menu_open(&self, pid: u32) -> bool {
-        self.handles
+        self.table
             .lock()
             .ok()
-            .and_then(|m| m.get(&pid).map(|h| h.state.menu_open.load(Ordering::Acquire)))
+            .and_then(|t| t.handles.get(&pid).map(|h| h.state.menu_open.load(Ordering::Acquire)))
             .unwrap_or(false)
     }
 
@@ -434,12 +463,24 @@ impl AxObserverRegistry {
     }
 
     pub(super) fn stop_pid(&self, pid: u32) {
-        drop(self.handles.lock().ok().and_then(|mut map| map.remove(&pid)));
+        let removed = self.table.lock().ok().and_then(|mut t| {
+            let entry = t.pid_stop_epochs.entry(pid).or_insert(0);
+            *entry = entry.wrapping_add(1);
+            t.handles.remove(&pid)
+        });
+        drop(removed);
     }
 
     pub(super) fn stop_all(&self) {
-        let handles: Vec<AxObserverHandle> =
-            self.handles.lock().ok().map(|mut map| map.drain().map(|(_, h)| h).collect()).unwrap_or_default();
+        let handles: Vec<AxObserverHandle> = self
+            .table
+            .lock()
+            .ok()
+            .map(|mut t| {
+                t.stop_epoch = t.stop_epoch.wrapping_add(1);
+                t.handles.drain().map(|(_, h)| h).collect()
+            })
+            .unwrap_or_default();
         drop(handles);
     }
 }

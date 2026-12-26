@@ -315,6 +315,11 @@ pub(super) fn copy_ax_string(el: AXUIElementRef, attr: &str) -> Option<String> {
     copy_ax_element(el, attr).and_then(|val| cf_string_to_rust(val.as_ptr()))
 }
 
+/// Copy a string attribute distinguishing absence (`Ok(None)`) from AX errors (`Err(rc)`).
+pub(super) fn copy_ax_string_checked(el: AXUIElementRef, attr: &str) -> Result<Option<String>, i32> {
+    Ok(copy_ax_raw(el, attr)?.and_then(|val| cf_string_to_rust(val.as_ptr())))
+}
+
 /// Copy an attribute distinguishing "absent" (`Ok(None)`: no value / unsupported) from AX failures
 /// such as timeouts or a dead element (`Err(rc)`).
 pub(super) fn copy_ax_raw(el: AXUIElementRef, attr: &str) -> Result<Option<CfRef>, i32> {
@@ -368,18 +373,30 @@ pub(super) fn copy_ax_ui_element(el: AXUIElementRef, attr: &str) -> Option<CfRef
     unsafe { (CFGetTypeID(val.as_ptr()) == AXUIElementGetTypeID()).then_some(val) }
 }
 
-/// Page up to `max_items` `AXUIElementRef` items from an AX array attribute without bulk-copying.
-pub(super) fn copy_ax_element_array_paged(el: AXUIElementRef, attr: &str, max_items: usize) -> Vec<CfRef> {
-    let (Some(cf_attr), Ok(limit)) = (cf_string(attr), isize::try_from(max_items)) else {
-        return Vec::new();
-    };
+/// Page up to `max_items` `AXUIElementRef` items from an AX array attribute, distinguishing
+/// absence (`Ok(vec![])`) from AX errors such as timeouts or IPC failures (`Err(rc)`).
+pub(super) fn copy_ax_element_array_paged_checked(
+    el: AXUIElementRef,
+    attr: &str,
+    max_items: usize,
+) -> Result<Vec<CfRef>, i32> {
+    let cf_attr = cf_string(attr).ok_or(K_AX_ERROR_NO_VALUE)?;
+    let limit = isize::try_from(max_items).map_err(|_| K_AX_ERROR_NO_VALUE)?;
     let mut out: CFTypeRef = ptr::null();
     // SAFETY: `el` and `cf_attr` are valid live CF objects; `out` receives an owned CFArrayRef.
     let rc = unsafe { AXUIElementCopyAttributeValues(el, cf_attr.as_ptr(), 0, limit, &mut out) };
-    if rc != K_AX_ERROR_SUCCESS {
-        return Vec::new();
+    match rc {
+        K_AX_ERROR_SUCCESS => {
+            Ok(CfRef::from_owned(out).map(|arr| cf_array_to_ax_elements(arr.as_ptr())).unwrap_or_default())
+        }
+        K_AX_ERROR_NO_VALUE | K_AX_ERROR_ATTRIBUTE_UNSUPPORTED => Ok(Vec::new()),
+        err => Err(err),
     }
-    CfRef::from_owned(out).map(|arr| cf_array_to_ax_elements(arr.as_ptr())).unwrap_or_default()
+}
+
+/// Page up to `max_items` `AXUIElementRef` items from an AX array attribute without bulk-copying.
+pub(super) fn copy_ax_element_array_paged(el: AXUIElementRef, attr: &str, max_items: usize) -> Vec<CfRef> {
+    copy_ax_element_array_paged_checked(el, attr, max_items).unwrap_or_default()
 }
 
 pub(super) fn read_element_bounds(el: AXUIElementRef) -> Option<Rect> {

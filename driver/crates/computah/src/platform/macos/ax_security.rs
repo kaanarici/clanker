@@ -20,8 +20,8 @@ use super::ax::{attached_sheet_window_ids, copy_ax_bool_or_int, element_window_i
 use super::ax_filters::{
     Visited, apply_deadline_timeout, ax_app, ax_element_pid_checked, ax_hit, batch_bool, batch_i64_checked,
     batch_optional_label_checked, batch_string_checked, batch_subrole_checked, cf_array_to_ax_elements, copy_attrs,
-    copy_ax_element_array_paged, copy_ax_raw, copy_ax_string, is_attr_settable, read_element_bounds, set_ax_attr,
-    set_ax_timeout_secs,
+    copy_ax_element_array_paged, copy_ax_element_array_paged_checked, copy_ax_raw, copy_ax_string,
+    copy_ax_string_checked, is_attr_settable, read_element_bounds, set_ax_attr, set_ax_timeout_secs,
 };
 use super::capture::{find_nonnegative_layer_window_by_id, find_window_by_id, query_above_window_records};
 use super::cf_helpers::{
@@ -35,7 +35,7 @@ use super::ffi::{
 };
 
 const HIT_PARENT_TIMEOUT_SECS: f32 = 0.35;
-const MAX_HIT_PARENT_HOPS: usize = 24;
+const MAX_HIT_PARENT_HOPS: usize = 64;
 const MAX_REBIND_PARENT_HOPS: usize = 12;
 const MAX_REBIND_WINDOW_NODES: usize = 1200;
 const MAX_FALLBACK_SCAN_NODES: usize = 256;
@@ -469,9 +469,13 @@ fn check_live_point_target_once(
     let mut ancestor_wid: Option<u64> = if hit_role == "AXWindow" { ax_window_id(hit.as_ptr()) } else { None };
     if !matches!(hit_role.as_str(), "AXMenu" | "AXWindow" | "AXApplication") {
         let mut cur = hit.clone();
+        let mut reached_root = false;
         for _ in 0..MAX_HIT_PARENT_HOPS {
             match copy_ax_parent_strict(cur.as_ptr(), deadline) {
-                Ok(None) => break,
+                Ok(None) => {
+                    reached_root = true;
+                    break;
+                }
                 Ok(Some(parent)) => {
                     check_same_process(
                         &parent,
@@ -490,12 +494,16 @@ fn check_live_point_target_once(
                         ancestor_wid = ax_window_id(parent.as_ptr());
                     }
                     if matches!(role.as_str(), "AXMenu" | "AXWindow" | "AXApplication") {
+                        reached_root = true;
                         break;
                     }
                     cur = parent;
                 }
                 Err(err) => return Err(PointProbeError::Ax("ancestor walk", err)),
             }
+        }
+        if !reached_root {
+            return Err(PointProbeError::Ax("ancestor walk exceeded hop limit", K_AX_ERROR_CANNOT_COMPLETE));
         }
     }
     if !saw_menu {
@@ -844,7 +852,8 @@ fn verify_rebind_ancestors(el: &CfRef, pid: u32, mode: DeliveryMode, deadline: I
             Err(_) => return Ok(false),
         }
     }
-    Ok(true)
+    // Fail closed if ancestor walk exhausts MAX_HIT_PARENT_HOPS without reaching AXWindow/AXApplication.
+    Ok(false)
 }
 
 /// Finds again a control whose handle the app threw away (`kAXErrorInvalidUIElement`), as pages do when they redraw.
@@ -1193,7 +1202,15 @@ pub(super) fn find_background_menu_shortcut_item(pid: u32, normalized: &str, mod
     }
 
     let mut top_items: Vec<CfRef> = Vec::new();
-    for (idx, top_item) in copy_ax_element_array_paged(bar.as_ptr(), "AXChildren", 32).into_iter().enumerate() {
+    let bar_children = match copy_ax_element_array_paged_checked(bar.as_ptr(), "AXChildren", 32) {
+        Ok(children) => children,
+        Err(rc) => {
+            return MenuShortcutLookup::Blocked(format!(
+                "AXMenuBar children query failed (AXError {rc}); refusing background command shortcut fail-closed"
+            ));
+        }
+    };
+    for (idx, top_item) in bar_children.into_iter().enumerate() {
         if idx == 0 {
             continue;
         }
@@ -1268,17 +1285,34 @@ pub(super) fn find_background_menu_shortcut_item(pid: u32, normalized: &str, mod
             continue;
         }
         let max_children = if depth == 1 { 4 } else { 64 };
-        let children = copy_ax_element_array_paged(el.as_ptr(), "AXChildren", max_children);
+        let children = match copy_ax_element_array_paged_checked(el.as_ptr(), "AXChildren", max_children) {
+            Ok(children) => children,
+            Err(rc) => {
+                return MenuShortcutLookup::Blocked(format!(
+                    "menu children query failed (AXError {rc}); refusing background command shortcut fail-closed"
+                ));
+            }
+        };
         for child in children.into_iter().rev() {
             if Instant::now() >= deadline {
                 return MenuShortcutLookup::Blocked("menu bar policy scan timed out".into());
             }
-            if depth == 1
-                && (!apply_deadline_timeout(child.as_ptr(), deadline)
-                    || ax_element_pid_checked(child.as_ptr()).ok() != Some(pid)
-                    || copy_ax_string(child.as_ptr(), "AXRole").as_deref() != Some("AXMenu"))
-            {
-                continue;
+            if depth == 1 {
+                if !apply_deadline_timeout(child.as_ptr(), deadline) {
+                    return MenuShortcutLookup::Blocked("menu bar policy scan timed out".into());
+                }
+                if ax_element_pid_checked(child.as_ptr()).ok() != Some(pid) {
+                    continue;
+                }
+                match copy_ax_string_checked(child.as_ptr(), "AXRole") {
+                    Ok(role) if role.as_deref() == Some("AXMenu") => {}
+                    Ok(_) => continue,
+                    Err(rc) => {
+                        return MenuShortcutLookup::Blocked(format!(
+                            "menu AXRole read failed (AXError {rc}); refusing background command shortcut fail-closed"
+                        ));
+                    }
+                }
             }
             stack.push((child, depth + 1));
         }

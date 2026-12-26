@@ -111,9 +111,21 @@ pub const K_CG_EVENT_SOURCE_UNIX_PROCESS_ID: u32 = 41;
 /// events across sibling helper processes so parallel agents never mistake each other for human input.
 pub const K_CG_EVENT_SOURCE_USER_DATA: u32 = 42;
 pub const COMPUTAH_SYNTHETIC_EVENT_MAGIC: i64 = 0x434D_5054_4148_5359;
-/// Distinct `kCGEventSourceUserData` tag set by `foreground::post_hid` so `delivered_tap_cb`
-/// only counts foreground HID events in `HID_IN_FLIGHT`, never concurrent `CGEventPostToPid` posts.
-pub const COMPUTAH_HID_EVENT_MAGIC: i64 = 0x434D_5054_4148_4849;
+/// Distinct `kCGEventSourceUserData` tag prefix set by `foreground::post_hid` (low 16 bits carry
+/// a per-reservation generation) so `delivered_tap_cb` only counts the current reservation's
+/// foreground HID events and never concurrent `CGEventPostToPid` or stale prior-reservation events.
+pub const COMPUTAH_HID_EVENT_MAGIC_BASE: i64 = 0x434D_5054_4148_0000;
+const COMPUTAH_HID_EVENT_MAGIC_MASK: i64 = !0xFFFF;
+
+#[must_use]
+pub const fn computah_hid_event_tag(generation: u16) -> i64 {
+    COMPUTAH_HID_EVENT_MAGIC_BASE | (generation as i64)
+}
+
+#[must_use]
+pub const fn is_computah_hid_event_tag(user_data: i64) -> bool {
+    (user_data & COMPUTAH_HID_EVENT_MAGIC_MASK) == COMPUTAH_HID_EVENT_MAGIC_BASE
+}
 /// `kCGEventTargetUnixProcessID` (`CGEventTypes.h`); `45` is `kCGEventSourceStateID`.
 pub const K_CG_EVENT_TARGET_UNIX_PROCESS_ID: u32 = 40;
 pub const K_CG_EVENT_WINDOW_ID: u32 = 51;

@@ -148,24 +148,28 @@ impl ComputerEngine {
             }
             return self.inner.driver.list_windows(Some(app.pid));
         }
-        // Single OS enumeration for all-windows, explicit-pid, and app_id lookups.
-        let filter_pid = if req.app_id.is_some() { None } else { req.pid };
-        let (all_apps, windows) = self.inner.driver.list_apps_and_windows(filter_pid)?;
-        let blocked_pids: HashSet<u32> =
-            all_apps.iter().filter(|a| blocked_app_info_reason(a).is_some()).map(|a| a.pid).collect();
+        // Single-PID lookup: check only that PID's policy and fetch its focused window state directly.
+        if let Some(pid) = req.pid
+            && req.app_id.is_none()
+        {
+            if self.inner.driver.is_pid_blocked(pid)? {
+                return Ok(Vec::new());
+            }
+            return self.inner.driver.list_windows(Some(pid));
+        }
+        // App-name or full-desktop inventory.
+        let (all_apps, windows) = self.inner.driver.list_apps_and_windows(None)?;
         if let Some(app_id) = &req.app_id {
             let allowed: Vec<AppInfo> =
                 all_apps.iter().filter(|a| blocked_app_info_reason(a).is_none()).cloned().collect();
-            let Ok(app) = resolve_app(&allowed, Some(app_id), None) else {
+            let Ok(app) = resolve_app(&allowed, Some(app_id), req.pid) else {
                 return Ok(Vec::new());
             };
-            return Ok(windows.into_iter().filter(|w| w.pid == app.pid).collect());
+            // Route through `list_windows(Some(app.pid))` so per-PID AX focused-window state is accurate.
+            return self.inner.driver.list_windows(Some(app.pid));
         }
-        if let Some(pid) = req.pid
-            && blocked_pids.contains(&pid)
-        {
-            return Ok(Vec::new());
-        }
+        let blocked_pids: HashSet<u32> =
+            all_apps.iter().filter(|a| blocked_app_info_reason(a).is_some()).map(|a| a.pid).collect();
         Ok(windows.into_iter().filter(|w| !blocked_pids.contains(&w.pid)).collect())
     }
 

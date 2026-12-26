@@ -22,7 +22,7 @@ use super::ax_filters::{
 use super::ax_security::{check_live_element, rebind_stale_ax_element};
 use super::capture::{find_nonnegative_layer_window_by_id, query_above_window_records};
 use super::cf_helpers::{cf_array_from_refs, cf_number_from_f64, cf_string, frontmost_application_pid};
-use super::fence::check_fence;
+use super::fence::{active_fence, check_fence};
 use super::ffi::{
     AXUIElementRef, CfRef, K_AX_ERROR_ACTION_UNSUPPORTED, K_AX_ERROR_ATTRIBUTE_UNSUPPORTED, K_AX_ERROR_CANNOT_COMPLETE,
     K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_NOT_IMPLEMENTED, K_AX_ERROR_SUCCESS,
@@ -1020,15 +1020,30 @@ pub(super) fn perform_select_option(
     let _popup_z_guard = scope.as_ref().and_then(super::focus::BackgroundFocusScope::start_popup_z_order_guard);
 
     let (mut menu_el, mut items) = collect_popup_option_items(el, pid);
-    struct PopupOpenerGuard(Option<thread::JoinHandle<bool>>);
-    impl Drop for PopupOpenerGuard {
-        fn drop(&mut self) {
-            if let Some(h) = self.0.take() {
-                drop(h.join());
+    struct PopupOpenerGuard {
+        handle: Option<thread::JoinHandle<bool>>,
+        restore_timeout: Option<CfRef>,
+    }
+    impl PopupOpenerGuard {
+        fn join_if_live(&mut self) {
+            if let Some(h) = self.handle.take() {
+                if check_fence().is_ok() {
+                    drop(h.join());
+                } else {
+                    drop(h);
+                }
+            }
+            if let Some(el_ref) = self.restore_timeout.take() {
+                set_ax_timeout_secs(el_ref.as_ptr(), DISPATCH_READ_TIMEOUT_SECS);
             }
         }
     }
-    let mut opener_guard = PopupOpenerGuard(None);
+    impl Drop for PopupOpenerGuard {
+        fn drop(&mut self) {
+            self.join_if_live();
+        }
+    }
+    let mut opener_guard = PopupOpenerGuard { handle: None, restore_timeout: None };
     if let Some(parent) = &host {
         let menus = || {
             copy_ax_element_array_paged(parent.as_ptr(), "AXChildren", 8).into_iter().filter(|node| {
@@ -1069,16 +1084,24 @@ pub(super) fn perform_select_option(
         if let Err(eff) = check_fence() {
             return eff;
         }
+        let worker_fence = active_fence();
         if let Some(el_owned) = CfRef::retain_borrowed(el) {
-            opener_guard.0 = thread::Builder::new()
+            // Set timeout once before spawning so the worker and polling thread never race
+            // `AXUIElementSetMessagingTimeout` on the same `AXUIElementRef`.
+            set_ax_timeout_secs(el, 0.35);
+            opener_guard.restore_timeout = CfRef::retain_borrowed(el);
+            opener_guard.handle = thread::Builder::new()
                 .name("computah-popup-open".to_string())
                 .spawn(move || {
-                    set_ax_timeout_secs(el_owned.as_ptr(), 0.35);
-                    let opened = ["AXShowMenu", "AXPress"]
-                        .iter()
-                        .any(|action| !action_definitely_unrun(ax_perform(el_owned.as_ptr(), action)));
-                    set_ax_timeout_secs(el_owned.as_ptr(), DISPATCH_READ_TIMEOUT_SECS);
-                    opened
+                    for action in ["AXShowMenu", "AXPress"] {
+                        if worker_fence.as_ref().is_some_and(crate::driver::RevocationFence::is_revoked) {
+                            return false;
+                        }
+                        if !action_definitely_unrun(ax_perform(el_owned.as_ptr(), action)) {
+                            return true;
+                        }
+                    }
+                    false
                 })
                 .ok();
         }
@@ -1096,8 +1119,8 @@ pub(super) fn perform_select_option(
                 items = found_items;
                 break;
             }
-            if opener_guard.0.as_ref().is_some_and(thread::JoinHandle::is_finished)
-                && let Some(h) = opener_guard.0.take()
+            if opener_guard.handle.as_ref().is_some_and(thread::JoinHandle::is_finished)
+                && let Some(h) = opener_guard.handle.take()
                 && !h.join().unwrap_or(false)
             {
                 return ActionEffect::refused(
@@ -1186,11 +1209,12 @@ pub(super) fn perform_select_option(
     let readback_deadline = Instant::now() + Duration::from_millis(400);
     let mut last_observed: Option<String> = None;
     loop {
+        if check_fence().is_err() {
+            break;
+        }
         if let Some(observed) = read_value() {
             if observed.trim() == chosen_label {
-                if let Some(h) = opener_guard.0.take() {
-                    drop(h.join());
-                }
+                opener_guard.join_if_live();
                 // Wait briefly for the transient NSMenu AX children to finish tearing down while
                 // the background focus / Z-order guards remain active so immediate post-action
                 // readback does not index stale AXMenuItem nodes.
@@ -1221,9 +1245,7 @@ pub(super) fn perform_select_option(
         }
         thread::sleep(Duration::from_millis(10));
     }
-    if let Some(h) = opener_guard.0.take() {
-        drop(h.join());
-    }
+    opener_guard.join_if_live();
 
     if let Some(observed) = last_observed {
         if observed.trim() != chosen_label {

@@ -15,20 +15,20 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::cf_helpers::optional_spis;
+use super::fence::check_fence;
 use super::ffi::{
     CFMachPortCreateRunLoopSource, CFMachPortInvalidate, CFRelease, CFRunLoopAddSource, CFRunLoopGetCurrent,
     CFRunLoopRemoveSource, CFRunLoopRunInMode, CFRunLoopStop, CGEventCreateCopy, CGEventGetFlags,
     CGEventGetIntegerValueField, CGEventPostToPid, CGEventRef, CGEventTapCreate, CGEventTapCreateForPid,
-    CGEventTapEnable, COMPUTAH_HID_EVENT_MAGIC, COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef,
-    K_CG_ANNOTATED_SESSION_EVENT_TAP, K_CG_EVENT_APPKIT_DEFINED, K_CG_EVENT_COMPOUND_SUBTYPE,
-    K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_FOCUS_CAUSING_PID, K_CG_EVENT_FOCUS_CHANGE,
-    K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_FOCUS_CLAIM, K_CG_EVENT_KEY_UP, K_CG_EVENT_LEFT_MOUSE_DOWN,
-    K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID,
-    K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT, K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT,
-    K_CG_EVENT_TAP_OPTION_DEFAULT, K_CG_EVENT_TARGET_UNIX_PROCESS_ID, K_CG_HEAD_INSERT_EVENT_TAP,
-    K_CG_KEYBOARD_EVENT_KEYCODE, K_CG_MOUSE_EVENT_NUMBER, K_CG_TAIL_APPEND_EVENT_TAP, K_VK_TAB, ProcessSerialNumber,
-    SUBTYPE_APP_DEACTIVATED, SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST, SUBTYPE_FOCUS_WINDOW_LOST,
-    SUBTYPE_KEY_FOCUS_CLAIM, kCFRunLoopDefaultMode,
+    CGEventTapEnable, COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef, K_CG_ANNOTATED_SESSION_EVENT_TAP,
+    K_CG_EVENT_APPKIT_DEFINED, K_CG_EVENT_COMPOUND_SUBTYPE, K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAGS_CHANGED,
+    K_CG_EVENT_FOCUS_CAUSING_PID, K_CG_EVENT_FOCUS_CHANGE, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_FOCUS_CLAIM,
+    K_CG_EVENT_KEY_UP, K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_DOWN,
+    K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT,
+    K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT, K_CG_EVENT_TAP_OPTION_DEFAULT, K_CG_EVENT_TARGET_UNIX_PROCESS_ID,
+    K_CG_HEAD_INSERT_EVENT_TAP, K_CG_KEYBOARD_EVENT_KEYCODE, K_CG_MOUSE_EVENT_NUMBER, K_CG_TAIL_APPEND_EVENT_TAP,
+    K_VK_TAB, ProcessSerialNumber, SUBTYPE_APP_DEACTIVATED, SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST,
+    SUBTYPE_FOCUS_WINDOW_LOST, SUBTYPE_KEY_FOCUS_CLAIM, is_computah_hid_event_tag, kCFRunLoopDefaultMode,
 };
 #[cfg(any(test, feature = "test-hooks"))]
 use super::ffi::{CGEventCreate, CGEventSetIntegerValueField, CGEventSetType, GetProcessForPID};
@@ -64,23 +64,44 @@ fn presses() -> &'static Presses {
     PRESSES.get_or_init(Presses::default)
 }
 
-/// `None` stops watching.
+/// `None` stops watching; `Some(number)` advances monotonically so out-of-order or restart events never regress.
 fn note_press(pid: u32, number: Option<i64>) {
     if let Ok(mut arrived) = presses().arrived.lock() {
         match number {
-            Some(number) => arrived.insert(pid, number),
-            None => arrived.remove(&pid),
-        };
+            Some(number) => {
+                arrived.entry(pid).and_modify(|prev| *prev = (*prev).max(number)).or_insert(number);
+            }
+            None => {
+                arrived.remove(&pid);
+            }
+        }
         presses().news.notify_all();
     }
 }
 
-/// Waits until the press with this number has reached the app. Returns at once when no session watches that app.
+/// Waits until the press with this number has reached the app, aborting promptly if the active fence is revoked.
 pub(super) fn wait_for_press(pid: u32, number: i64) {
-    if let Ok(arrived) = presses().arrived.lock() {
-        drop(presses().news.wait_timeout_while(arrived, PRESS_ARRIVAL_TIMEOUT, |arrived| {
-            arrived.get(&pid).is_some_and(|&last| last < number)
-        }));
+    wait_for_press_with_timeout(pid, number, PRESS_ARRIVAL_TIMEOUT);
+}
+
+fn wait_for_press_with_timeout(pid: u32, number: i64, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    let Ok(mut arrived) = presses().arrived.lock() else {
+        return;
+    };
+    while arrived.get(&pid).is_some_and(|&last| last < number) {
+        if check_fence().is_err() {
+            return;
+        }
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            return;
+        }
+        let slice = rem.min(Duration::from_millis(20));
+        let Ok((guard, _)) = presses().news.wait_timeout(arrived, slice) else {
+            return;
+        };
+        arrived = guard;
     }
 }
 
@@ -278,7 +299,7 @@ extern "C" fn focus_guard_tap_cb(
     // Pass sibling `computah` synthetic events straight through so concurrent agents never
     // mistake each other for human input or revoke each other's action fences.
     if source_pid != ctx.self_pid
-        && (user_data == COMPUTAH_SYNTHETIC_EVENT_MAGIC || user_data == COMPUTAH_HID_EVENT_MAGIC)
+        && (user_data == COMPUTAH_SYNTHETIC_EVENT_MAGIC || is_computah_hid_event_tag(user_data))
     {
         return event;
     }
@@ -1055,5 +1076,25 @@ mod tests {
         assert!(passes(&context, K_CG_EVENT_LEFT_MOUSE_DOWN, &[(K_CG_EVENT_TARGET_UNIX_PROCESS_ID, TARGET)],));
         assert!(context.shared.user_took_over.load(Ordering::Acquire));
         assert!(fence.is_revoked());
+    }
+
+    #[test]
+    fn note_press_is_monotonic_and_wait_for_press_aborts_on_revoked_fence() {
+        use super::super::fence::FenceScope;
+        const APP: u32 = 0x7fff_ff05;
+        super::note_press(APP, Some(10));
+        super::note_press(APP, Some(0)); // simulated replacement tap startup
+        super::note_press(APP, Some(7)); // out-of-order lower event number
+        let started = Instant::now();
+        super::wait_for_press_with_timeout(APP, 10, Duration::from_millis(200));
+        assert!(started.elapsed() < Duration::from_millis(25), "monotonic progress must not regress");
+
+        let fence = crate::driver::RevocationFence::new();
+        fence.revoke();
+        let _scope = FenceScope::install(&fence);
+        let started = Instant::now();
+        super::wait_for_press_with_timeout(APP, 99, Duration::from_secs(2));
+        assert!(started.elapsed() < Duration::from_millis(50), "revoked fence must abort wait_for_press promptly");
+        super::note_press(APP, None);
     }
 }

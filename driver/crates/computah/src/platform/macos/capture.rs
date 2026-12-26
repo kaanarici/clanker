@@ -25,7 +25,7 @@ use base64::Engine as _;
 
 use crate::driver::DriverError;
 use crate::lease::WINDOW_MOVED_TOLERANCE_PT;
-use crate::platform::foreground_lease::{computah_lock_dir, open_lockfile};
+use crate::platform::foreground_lease::{computah_lock_dir, open_lockfile, private_capture_dir};
 use crate::platform::planner::{
     WindowOverlayRecord, collect_composited_window_ids, compute_downscale_dimensions, compute_scale_factors,
 };
@@ -879,10 +879,11 @@ impl Drop for TempCaptureFile {
     }
 }
 
-/// Out-of-process fallback using Apple's signed `/usr/sbin/screencapture`. Bounded, and uses a private `0o600` temp file that is always unlinked on drop.
+/// Out-of-process fallback using Apple's signed `/usr/sbin/screencapture`. Bounded, and uses a private `0o600` temp file inside a `0o700` user-only directory that is always unlinked on drop.
 fn capture_via_screencapture_cli(wid: u32) -> Option<CfRef> {
+    let dir = private_capture_dir().ok()?;
     let seq = SCREENCAPTURE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!("computah-cap-{}-{seq}.png", std::process::id()));
+    let path = dir.join(format!("computah-cap-{}-{seq}.png", std::process::id()));
     let _file = OpenOptions::new().create_new(true).write(true).mode(0o600).open(&path).ok()?;
     drop(_file);
     let guard = TempCaptureFile(path);

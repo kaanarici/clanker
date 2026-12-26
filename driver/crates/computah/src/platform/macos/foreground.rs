@@ -8,7 +8,7 @@
 
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -27,15 +27,15 @@ use super::ffi::{
     CFRunLoopRemoveSource, CFRunLoopRunInMode, CFRunLoopStop, CGAssociateMouseAndMouseCursorPosition, CGEventCreate,
     CGEventGetIntegerValueField, CGEventGetLocation, CGEventGetType, CGEventPost, CGEventRef,
     CGEventSetIntegerValueField, CGEventSourceButtonState, CGEventSourceSecondsSinceLastEventType, CGEventTapCreate,
-    CGEventTapEnable, CGPoint, CGWarpMouseCursorPosition, COMPUTAH_HID_EVENT_MAGIC, COMPUTAH_SYNTHETIC_EVENT_MAGIC,
-    CfRef, K_CG_ANNOTATED_SESSION_EVENT_TAP, K_CG_ANY_INPUT_EVENT_TYPE, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP,
+    CGEventTapEnable, CGPoint, CGWarpMouseCursorPosition, COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef,
+    K_CG_ANNOTATED_SESSION_EVENT_TAP, K_CG_ANY_INPUT_EVENT_TYPE, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP,
     K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_UP,
     K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_UP, K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION,
     K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA,
     K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT, K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT, K_CG_EVENT_TAP_OPTION_DEFAULT,
     K_CG_EVENT_TAP_OPTION_LISTEN_ONLY, K_CG_EVENT_TARGET_UNIX_PROCESS_ID, K_CG_HEAD_INSERT_EVENT_TAP,
     K_CG_HID_EVENT_TAP, K_CG_KEYBOARD_EVENT_KEYCODE, K_CG_MOUSE_BUTTON_LEFT, K_CG_TAIL_APPEND_EVENT_TAP,
-    kCFRunLoopDefaultMode,
+    computah_hid_event_tag, kCFRunLoopDefaultMode,
 };
 #[cfg(any(test, feature = "test-hooks"))]
 use super::ffi::{CGEventCreateKeyboardEvent, CGEventSourceCreate};
@@ -85,8 +85,24 @@ pub(super) fn record_self_hid_key() {
     LAST_SELF_HID_KEY_EPOCH_MS.store(now_epoch_ms(), Ordering::Release);
 }
 
-/// Keys and button presses this process posted as hardware input that have yet to come out at the far end.
-static HID_IN_FLIGHT: AtomicI64 = AtomicI64::new(0);
+/// Per-reservation HID delivery tracker: isolates each foreground reservation's event tag and
+/// in-flight counter so late deliveries from an earlier reservation can never underflow a new one.
+struct ActiveHidDelivery {
+    event_tag: i64,
+    in_flight: Arc<AtomicI64>,
+}
+
+static HID_GENERATION: AtomicU16 = AtomicU16::new(1);
+
+fn active_hid_delivery() -> &'static Mutex<Option<ActiveHidDelivery>> {
+    static ACTIVE: OnceLock<Mutex<Option<ActiveHidDelivery>>> = OnceLock::new();
+    ACTIVE.get_or_init(|| Mutex::new(None))
+}
+
+fn dec_in_flight(counter: &AtomicI64) {
+    let _ = counter.fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| (v > 0).then_some(v - 1)).ok();
+}
+
 /// Another program's event tap can hold our input this long between two events, or swallow one for good.
 const DELIVERY_PATIENCE: Duration = Duration::from_millis(300);
 const DELIVERY_LIMIT: Duration = Duration::from_secs(5);
@@ -101,12 +117,17 @@ const DELIVERED_EVENTS_MASK: u64 = 1 << K_CG_EVENT_KEY_DOWN
 
 /// Posts `event` as hardware input. It reaches whichever app is in front when it is delivered, not when it is posted.
 pub(super) fn post_hid(event: &CfRef) {
+    let (event_tag, in_flight) = active_hid_delivery()
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|d| (d.event_tag, Arc::clone(&d.in_flight))))
+        .unwrap_or_else(|| (computah_hid_event_tag(0), Arc::new(AtomicI64::new(0))));
     // SAFETY: `event` is an owned live CGEventRef.
     unsafe {
-        CGEventSetIntegerValueField(event.as_mut_ptr(), K_CG_EVENT_SOURCE_USER_DATA, COMPUTAH_HID_EVENT_MAGIC);
+        CGEventSetIntegerValueField(event.as_mut_ptr(), K_CG_EVENT_SOURCE_USER_DATA, event_tag);
         let ev_type = CGEventGetType(event.as_mut_ptr());
         if ev_type < 64 && (DELIVERED_EVENTS_MASK & (1u64 << ev_type)) != 0 {
-            HID_IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
+            in_flight.fetch_add(1, Ordering::AcqRel);
         }
         CGEventPost(K_CG_HID_EVENT_TAP, event.as_mut_ptr());
     }
@@ -119,16 +140,17 @@ extern "C" fn delivered_tap_cb(
     event: CGEventRef,
     user_info: *mut c_void,
 ) -> CGEventRef {
+    if user_info.is_null() {
+        return event;
+    }
+    // SAFETY: `user_info` points to heap-pinned `TapContext` alive until tap invalidation.
+    let ctx = unsafe { &*(user_info.cast::<TapContext>()) };
     if event_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT || event_type == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT {
-        if !user_info.is_null() {
-            // SAFETY: `user_info` points to heap-pinned `TapContext` alive until tap invalidation.
-            let ctx = unsafe { &*(user_info.cast::<TapContext>()) };
-            if !ctx.stop_flag.load(Ordering::Acquire) {
-                let port = ctx.delivered_tap_port.load(Ordering::Acquire);
-                if port != 0 {
-                    // SAFETY: `port` is this tap's live CFMachPortRef while not stopping.
-                    unsafe { CGEventTapEnable(port as *mut c_void, 1) };
-                }
+        if !ctx.stop_flag.load(Ordering::Acquire) {
+            let port = ctx.delivered_tap_port.load(Ordering::Acquire);
+            if port != 0 {
+                // SAFETY: `port` is this tap's live CFMachPortRef while not stopping.
+                unsafe { CGEventTapEnable(port as *mut c_void, 1) };
             }
         }
         return event;
@@ -137,10 +159,10 @@ extern "C" fn delivered_tap_cb(
         // SAFETY: Quartz passes a live event, or null when it disables the tap.
         && unsafe {
             CGEventGetIntegerValueField(event, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID) == i64::from(std::process::id())
-                && CGEventGetIntegerValueField(event, K_CG_EVENT_SOURCE_USER_DATA) == COMPUTAH_HID_EVENT_MAGIC
+                && CGEventGetIntegerValueField(event, K_CG_EVENT_SOURCE_USER_DATA) == ctx.event_tag
         }
     {
-        HID_IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
+        dec_in_flight(&ctx.in_flight);
         // The idle timers count a key from here, so this is when we last typed.
         if event_type == K_CG_EVENT_KEY_DOWN || event_type == K_CG_EVENT_KEY_UP {
             record_self_hid_key();
@@ -185,12 +207,15 @@ pub(super) struct ForegroundGuard {
     run_loop: Arc<Mutex<Option<CfRef>>>,
     fences: Arc<Mutex<EscapeFences>>,
     last_non_self_hid_ms: Arc<AtomicU64>,
+    in_flight: Arc<AtomicI64>,
     thread: Option<JoinHandle<()>>,
     cross_agent: Option<CrossAgentForegroundLease>,
 }
 
 struct TapContext {
     self_pid: i64,
+    event_tag: i64,
+    in_flight: Arc<AtomicI64>,
     foreground_id: String,
     escaped: EscapeLatch,
     fences: Arc<Mutex<EscapeFences>>,
@@ -320,6 +345,8 @@ pub fn test_hid_tap_sequence(self_pid: i64, events: &[(u32, u16, i64)]) -> Optio
     fences.armed.push(fence.downgrade());
     let ctx = Box::new(TapContext {
         self_pid,
+        event_tag: computah_hid_event_tag(0),
+        in_flight: Arc::new(AtomicI64::new(0)),
         foreground_id: "fg-test".to_string(),
         escaped: Arc::default(),
         fences: Arc::new(Mutex::new(fences)),
@@ -418,11 +445,14 @@ impl ForegroundGuard {
         let run_loop: Arc<Mutex<Option<CfRef>>> = Arc::new(Mutex::new(None));
         let fences: Arc<Mutex<EscapeFences>> = Arc::default();
         let last_non_self_hid_ms = Arc::new(AtomicU64::new(0));
+        let in_flight = Arc::new(AtomicI64::new(0));
+        let event_tag = computah_hid_event_tag(HID_GENERATION.fetch_add(1, Ordering::AcqRel).max(1));
         let (sender, ready) = mpsc::channel();
         let signal = move |result| drop(sender.send(result));
 
         let fences_clone = Arc::clone(&fences);
         let non_self_hid_clone = Arc::clone(&last_non_self_hid_ms);
+        let in_flight_clone = Arc::clone(&in_flight);
         let foreground_id = foreground_id.to_string();
         let stop_clone = Arc::clone(&stop_flag);
         let rl_clone = Arc::clone(&run_loop);
@@ -435,6 +465,8 @@ impl ForegroundGuard {
             .spawn(move || {
                 let tap_ctx = Box::new(TapContext {
                     self_pid,
+                    event_tag,
+                    in_flight: in_flight_clone,
                     foreground_id,
                     escaped,
                     fences: fences_clone,
@@ -570,13 +602,16 @@ impl ForegroundGuard {
             return Err(err);
         }
 
-        HID_IN_FLIGHT.store(0, Ordering::Release);
+        if let Ok(mut active) = active_hid_delivery().lock() {
+            *active = Some(ActiveHidDelivery { event_tag, in_flight: Arc::clone(&in_flight) });
+        }
         Ok(Self {
             saved_cursor,
             stop_flag,
             run_loop,
             fences,
             last_non_self_hid_ms,
+            in_flight,
             thread: Some(handle),
             cross_agent: Some(cross_agent),
         })
@@ -601,7 +636,12 @@ impl ForegroundGuard {
     pub(super) fn release(&mut self) {
         // Keys still on their way would go to the next app that comes to the front.
         let stopped = || self.stop_flag.load(Ordering::Acquire);
-        wait_for_delivery(DELIVERY_PATIENCE, DELIVERY_LIMIT, stopped, || HID_IN_FLIGHT.load(Ordering::Acquire));
+        wait_for_delivery(DELIVERY_PATIENCE, DELIVERY_LIMIT, stopped, || self.in_flight.load(Ordering::Acquire));
+        if let Ok(mut active) = active_hid_delivery().lock()
+            && active.as_ref().is_some_and(|cur| Arc::ptr_eq(&cur.in_flight, &self.in_flight))
+        {
+            *active = None;
+        }
         self.stop_flag.store(true, Ordering::Release);
         let retained_rl = self.run_loop.lock().ok().and_then(|mut guard| guard.take());
         if let Some(rl) = retained_rl {
@@ -787,5 +827,29 @@ mod tests {
         assert!(classify_hid_activity(0.50, 5.0, Some(0.10), true));
         // No activity since observe.
         assert!(!classify_hid_activity(0.50, 1.2, None, false));
+    }
+
+    #[test]
+    fn hid_in_flight_decrement_never_underflows_and_tags_distinguish_generations() {
+        use super::super::ffi::{computah_hid_event_tag, is_computah_hid_event_tag};
+        use super::dec_in_flight;
+        use std::sync::atomic::{AtomicI64, Ordering};
+
+        let counter = AtomicI64::new(0);
+        dec_in_flight(&counter);
+        assert_eq!(counter.load(Ordering::Acquire), 0);
+        counter.fetch_add(2, Ordering::AcqRel);
+        dec_in_flight(&counter);
+        assert_eq!(counter.load(Ordering::Acquire), 1);
+        dec_in_flight(&counter);
+        dec_in_flight(&counter);
+        assert_eq!(counter.load(Ordering::Acquire), 0);
+
+        let tag1 = computah_hid_event_tag(1);
+        let tag2 = computah_hid_event_tag(2);
+        assert_ne!(tag1, tag2);
+        assert!(is_computah_hid_event_tag(tag1));
+        assert!(is_computah_hid_event_tag(tag2));
+        assert!(!is_computah_hid_event_tag(0));
     }
 }

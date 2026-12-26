@@ -168,10 +168,13 @@ impl NdjsonServer {
             let _done = on_worker_exit;
             while let Ok(job) = data_rx.recv() {
                 if !worker_output.wait_for_data_slot(&job.in_flight.0.shutting_down) {
-                    worker_output.push_control(error_reply(
+                    if !worker_output.push_control(error_reply(
                         job.envelope.request_id,
                         DriverError::refused(RefusalCode::LeaseRevoked, "helper shutting down"),
-                    ));
+                    )) {
+                        job.in_flight.0.request_stop(StopReason::WriterFailed);
+                        break;
+                    }
                     continue;
                 }
                 let (encoded, poisoned) = worker_server.dispatch_guarded(job.envelope);
@@ -215,7 +218,10 @@ impl NdjsonServer {
                 let env = match env {
                     Ok(env) => env,
                     Err(message) => {
-                        output.push_control(encode(&ServerMessage::<()>::ProtocolError { message }));
+                        if !output.push_control(encode(&ServerMessage::<()>::ProtocolError { message })) {
+                            control.request_stop(StopReason::WriterFailed);
+                            break;
+                        }
                         continue;
                     }
                 };
@@ -238,14 +244,21 @@ impl NdjsonServer {
                             mpsc::TrySendError::Full(job) => (job, "data-plane worker queue full"),
                             mpsc::TrySendError::Disconnected(job) => (job, "data-plane worker channel closed"),
                         };
-                        output.push_control(error_reply(job.envelope.request_id, DriverError::new(message)));
+                        if !output.push_control(error_reply(job.envelope.request_id, DriverError::new(message))) {
+                            control.request_stop(StopReason::WriterFailed);
+                            break;
+                        }
                     }
                 } else if env.method == "shutdown" {
                     return Ok(Some(env.request_id));
                 } else {
                     let (encoded, poisoned) = server.dispatch_guarded(env);
-                    output.push_control(encoded);
+                    if !output.push_control(encoded) {
+                        control.request_stop(StopReason::WriterFailed);
+                        break;
+                    }
                     if poisoned {
+                        control.request_stop(StopReason::InputFinished);
                         break;
                     }
                 }
@@ -522,18 +535,18 @@ impl WriterQueue {
         self.frames.lock().unwrap_or_else(|err| err.into_inner())
     }
 
-    fn push_control(&self, frame: Vec<u8>) {
-        self.push_control_inner(frame, false);
+    fn push_control(&self, frame: Vec<u8>) -> bool {
+        self.push_control_inner(frame, false)
     }
 
     fn push_critical_event(&self, frame: Vec<u8>) {
-        self.push_control_inner(frame, true);
+        let _ = self.push_control_inner(frame, true);
     }
 
-    fn push_control_inner(&self, frame: Vec<u8>, critical: bool) {
+    fn push_control_inner(&self, frame: Vec<u8>, critical: bool) -> bool {
         let mut frames = self.lock();
         if frames.closed || self.broken.load(Ordering::Acquire) {
-            return;
+            return false;
         }
         let soft_cap = MAX_QUEUED_CONTROL_REPLIES.saturating_sub(RESERVED_CRITICAL_CONTROL_SLOTS);
         if critical {
@@ -543,9 +556,20 @@ impl WriterQueue {
             }
             frames.control.push_back(frame);
             self.changed.notify_all();
+            true
         } else if frames.control.len() < soft_cap {
             frames.control.push_back(frame);
             self.changed.notify_all();
+            true
+        } else {
+            // Never silently discard an RPC reply (which would hang the waiting client forever);
+            // fail the stalled writer lane so the server tears down cleanly and the client sees EOF.
+            self.broken.store(true, Ordering::Release);
+            frames.closed = true;
+            frames.control.clear();
+            frames.data.clear();
+            self.changed.notify_all();
+            false
         }
     }
 
@@ -1340,5 +1364,16 @@ mod tests {
             assert_eq!(lines[1]["ok"], true);
         }
         Ok(())
+    }
+
+    #[test]
+    fn writer_queue_overflow_fails_closed_instead_of_silently_dropping_control_replies() {
+        let q = WriterQueue::default();
+        let soft_cap = MAX_QUEUED_CONTROL_REPLIES - RESERVED_CRITICAL_CONTROL_SLOTS;
+        for _ in 0..soft_cap {
+            assert!(q.push_control(b"{\"ok\":true}\n".to_vec()));
+        }
+        assert!(!q.push_control(b"{\"ok\":true}\n".to_vec()), "overflow must fail closed, not silently drop");
+        assert!(q.broken.load(Ordering::Acquire));
     }
 }

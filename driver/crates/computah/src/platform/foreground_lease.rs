@@ -5,9 +5,9 @@
 //! (`0600`) serializes foreground screen control across the agents sharing one desktop. If the
 //! holding process dies, the kernel releases the lock immediately.
 
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -27,9 +27,25 @@ pub(crate) fn computah_lock_dir() -> PathBuf {
     std::env::home_dir().map_or_else(std::env::temp_dir, |home| home.join("Library/Application Support/Computah"))
 }
 
+pub(crate) fn ensure_private_dir(dir: &Path) -> Result<(), DriverError> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|err| DriverError::new(format!("failed to create private dir {}: {err}", dir.display())))?;
+    drop(std::fs::set_permissions(dir, Permissions::from_mode(0o700)));
+    Ok(())
+}
+
+pub(crate) fn private_capture_dir() -> Result<PathBuf, DriverError> {
+    let dir = computah_lock_dir().join("captures");
+    ensure_private_dir(&dir)?;
+    Ok(dir)
+}
+
 pub(crate) fn open_lockfile(path: &Path) -> Result<File, DriverError> {
     if let Some(parent) = path.parent() {
-        drop(std::fs::create_dir_all(parent));
+        ensure_private_dir(parent)?;
     }
     let mut opts = OpenOptions::new();
     opts.read(true).write(true).create(true).truncate(false);

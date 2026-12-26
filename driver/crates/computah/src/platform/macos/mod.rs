@@ -456,6 +456,10 @@ impl SurfaceDriver for MacOsDriver {
         Ok((apps, Self::finalize_windows(filtered, pid)))
     }
 
+    fn is_pid_blocked(&self, pid: u32) -> Result<bool, DriverError> {
+        Ok(verify::is_pid_blocked(pid))
+    }
+
     fn has_window(&self, pid: u32, window_id: u64) -> Result<bool, DriverError> {
         let Some(win) = capture::find_nonnegative_layer_window_by_id(pid, window_id)? else {
             return Ok(false);

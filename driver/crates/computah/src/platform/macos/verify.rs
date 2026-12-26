@@ -87,34 +87,40 @@ fn activate_via_set_front_process(pid: i32) {
     }
 }
 
-fn activate_app_and_raise_window_inner(pid: u32, window_id: Option<u64>, fenced: bool) -> Result<(), ActionEffect> {
-    if fenced {
-        check_fence()?;
+fn activate_app_and_raise_window_inner(
+    pid: u32,
+    window_id: Option<u64>,
+    is_live: &dyn Fn() -> bool,
+) -> Result<(), ActionEffect> {
+    if !is_live() {
+        return Ok(());
     }
     let Ok(pid_i32) = i32::try_from(pid) else {
         return Ok(());
     };
     activate_via_set_front_process(pid_i32);
     if let Some(app) = ax_app(pid, APP_MESSAGING_TIMEOUT_SECS) {
-        if fenced {
-            check_fence()?;
+        if !is_live() {
+            return Ok(());
         }
         let _ = set_ax_true(app.as_ptr(), "AXFrontmost");
     }
-    if let Some(window) = window_id.and_then(|wid| find_ax_window(pid, wid)) {
-        if fenced {
-            check_fence()?;
+    if let Some(window) = window_id.and_then(|wid| is_live().then(|| find_ax_window(pid, wid)).flatten()) {
+        if !is_live() {
+            return Ok(());
         }
         let _ = ax_perform(window.as_ptr(), "AXRaise");
     }
     // Off the main thread `activateWithOptions:` blocks for a second, so it is only for when the calls above did nothing.
     let deadline = Instant::now() + Duration::from_millis(100);
     while frontmost_application_pid() != Some(pid) {
-        if fenced {
-            check_fence()?;
+        if !is_live() {
+            return Ok(());
         }
         if Instant::now() >= deadline {
-            activate_running_application(pid_i32, NS_APP_ACTIVATE_ALL_AND_IGNORING_OTHERS);
+            if is_live() {
+                activate_running_application(pid_i32, NS_APP_ACTIVATE_ALL_AND_IGNORING_OTHERS);
+            }
             break;
         }
         thread::sleep(Duration::from_millis(5));
@@ -123,13 +129,18 @@ fn activate_app_and_raise_window_inner(pid: u32, window_id: Option<u64>, fenced:
 }
 
 fn activate_app_and_raise_window(pid: u32, window_id: u64) -> Result<(), ActionEffect> {
-    activate_app_and_raise_window_inner(pid, Some(window_id), true)
+    let fence_live = || check_fence().is_ok();
+    activate_app_and_raise_window_inner(pid, Some(window_id), &fence_live)?;
+    check_fence()
 }
 
 /// Final fallback when macOS 14+ Cooperative Activation ignores `NSRunningApplication` /
 /// `SetFrontProcessWithOptions` from an `LSUIElement` helper: activate the already-running bundle
 /// through LaunchServices (`/usr/bin/open -b <bundle_id>` or `<bundle_path>`) with a bounded wait.
-fn activate_via_launch_services(pid: u32) {
+fn activate_via_launch_services(pid: u32, is_live: &dyn Fn() -> bool) {
+    if !is_live() {
+        return;
+    }
     let Some(exec_path) = process_path(pid) else {
         return;
     };
@@ -146,10 +157,24 @@ fn activate_via_launch_services(pid: u32) {
     let Ok(mut child) = cmd.spawn() else {
         return;
     };
+    let reap = |child: &mut std::process::Child| {
+        let reap_deadline = Instant::now() + Duration::from_millis(40);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => return,
+                Ok(None) if Instant::now() >= reap_deadline => {
+                    drop(child.kill());
+                    drop(child.wait());
+                    return;
+                }
+                Ok(None) => thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    };
     let deadline = Instant::now() + Duration::from_millis(300);
     loop {
-        if frontmost_application_pid() == Some(pid) || check_fence().is_err() {
-            drop(child.try_wait());
+        if frontmost_application_pid() == Some(pid) || !is_live() {
+            reap(&mut child);
             break;
         }
         if let Ok(Some(_)) = child.try_wait() {
@@ -173,12 +198,14 @@ pub(super) fn activate_foreground_app(pid: u32, window_id: Option<u64>, is_live:
         return true;
     }
     if frontmost_application_pid() == Some(pid) {
-        if let Some(window) = window_id.and_then(|wid| find_ax_window(pid, wid)) {
+        if let Some(window) = window_id.and_then(|wid| find_ax_window(pid, wid))
+            && is_live()
+        {
             let _ = ax_perform(window.as_ptr(), "AXRaise");
         }
         return true;
     }
-    drop(activate_app_and_raise_window_inner(pid, window_id, false));
+    drop(activate_app_and_raise_window_inner(pid, window_id, is_live));
     for attempt in 0..25 {
         if !is_live() || frontmost_application_pid() == Some(pid) {
             break;
@@ -186,12 +213,12 @@ pub(super) fn activate_foreground_app(pid: u32, window_id: Option<u64>, is_live:
         if attempt == 3 || attempt == 7 {
             match i32::try_from(pid) {
                 Ok(pid_i32) if attempt == 3 => activate_via_set_front_process(pid_i32),
-                _ => activate_via_launch_services(pid),
+                _ => activate_via_launch_services(pid, is_live),
             }
             if !is_live() {
                 break;
             }
-            drop(activate_app_and_raise_window_inner(pid, window_id, false));
+            drop(activate_app_and_raise_window_inner(pid, window_id, is_live));
         }
         thread::sleep(Duration::from_millis(8));
     }
@@ -260,7 +287,7 @@ pub(super) fn ensure_foreground_mouse_target(pid: u32, window_id: u64, pt: (f64,
         }
         check_fence()?;
         if attempt == 4 && frontmost_application_pid() != Some(pid) {
-            activate_via_launch_services(pid);
+            activate_via_launch_services(pid, &|| check_fence().is_ok());
             activate_app_and_raise_window(pid, window_id)?;
             if is_clear() {
                 return Ok(());
@@ -334,7 +361,7 @@ pub(super) fn ensure_foreground_keyboard_target(pid: u32, window_id: u64) -> Res
             }
             if attempt == 6 {
                 check_fence()?;
-                activate_via_launch_services(pid);
+                activate_via_launch_services(pid, &|| check_fence().is_ok());
                 activate_app_and_raise_window(pid, window_id)?;
             }
             thread::sleep(Duration::from_millis(15));
