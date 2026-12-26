@@ -308,9 +308,12 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         requestID: String,
         wireData: Data,
         timeoutSeconds: Double? = nil,
-        ignoreCancellation: Bool = false
+        ignoreCancellation: Bool = false,
+        startIfNeeded: Bool = true
     ) async throws -> (ok: Bool, lineData: Data, error: ComputahProtocolError?) {
-        try ensureStarted()
+        if startIfNeeded {
+            try ensureStarted()
+        }
         if !ignoreCancellation { try Task.checkCancellation() }
         let timeout = timeoutSeconds ?? defaultTimeoutSeconds
         let msg: ComputahServerMessage = try await withTaskCancellationHandler {
@@ -318,13 +321,16 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                 let timeoutWork: DispatchWorkItem? = timeout > 0 ? DispatchWorkItem { [weak self] in
                     self?.takePending(requestID)?.resume(throwing: ComputahClientError.timeout(requestID))
                 } : nil
-                let alreadyCancelled: Bool = lock.withLock {
-                    if !ignoreCancellation && Task.isCancelled { return true }
+                let earlyError: Error? = lock.withLock {
+                    if !startIfNeeded && !started {
+                        return ComputahClientError.transportClosed("driver not running")
+                    }
+                    if !ignoreCancellation && Task.isCancelled { return CancellationError() }
                     pending[requestID] = PendingRequest(continuation: cont, timeoutWork: timeoutWork)
-                    return false
+                    return nil
                 }
-                if alreadyCancelled {
-                    cont.resume(throwing: CancellationError())
+                if let earlyError {
+                    cont.resume(throwing: earlyError)
                     return
                 }
                 if let timeoutWork {
@@ -359,10 +365,17 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         prefix: String,
         timeout: Double? = nil,
         ignoreCancellation: Bool = false,
+        startIfNeeded: Bool = true,
         encode: (String) throws -> Data
     ) async throws -> T {
         let reqID = nextRequestID(prefix: prefix)
-        let resp = try await sendRawRequest(requestID: reqID, wireData: try encode(reqID), timeoutSeconds: timeout, ignoreCancellation: ignoreCancellation)
+        let resp = try await sendRawRequest(
+            requestID: reqID,
+            wireData: try encode(reqID),
+            timeoutSeconds: timeout,
+            ignoreCancellation: ignoreCancellation,
+            startIfNeeded: startIfNeeded
+        )
         if !resp.ok {
             throw ComputahClientError.driverError(
                 resp.error ?? ComputahProtocolError(code: "driver_error", message: "computah returned ok=false")
@@ -453,14 +466,14 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
 
     public func endForeground(leaseID: String, foregroundID: String? = nil, reason: String? = nil) async throws -> ComputahEndForegroundResponse {
         defer { invalidateWindowListCache() }
-        return try await call(prefix: "endfg", timeout: 5.0, ignoreCancellation: true) {
+        return try await call(prefix: "endfg", timeout: 5.0, ignoreCancellation: true, startIfNeeded: false) {
             try ComputahNDJSONWire.encodeEndForegroundEnvelope(requestID: $0, leaseID: leaseID, foregroundID: foregroundID, reason: reason)
         }
     }
 
     public func stopLease(leaseID: String, reason: String? = nil, userInitiated: Bool = true) async throws -> ComputahStopResponse {
         defer { invalidateWindowListCache() }
-        return try await call(prefix: "stop", timeout: 5.0, ignoreCancellation: true) {
+        return try await call(prefix: "stop", timeout: 5.0, ignoreCancellation: true, startIfNeeded: false) {
             try ComputahNDJSONWire.encodeStopEnvelope(requestID: $0, leaseID: leaseID, reason: reason ?? "stopped", userInitiated: userInitiated)
         }
     }
@@ -477,7 +490,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         guard lock.withLock({ started }) else { return }
         let reqID = nextRequestID(prefix: "shutdown")
         if let wire = try? ComputahNDJSONWire.encodeEnvelope(requestID: reqID, method: "shutdown") {
-            _ = try? await sendRawRequest(requestID: reqID, wireData: wire, timeoutSeconds: 2.0, ignoreCancellation: true)
+            _ = try? await sendRawRequest(requestID: reqID, wireData: wire, timeoutSeconds: 2.0, ignoreCancellation: true, startIfNeeded: false)
         }
         terminate()
     }

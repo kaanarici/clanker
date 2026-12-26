@@ -123,9 +123,10 @@ public struct ControlUnderPoint: Equatable, Sendable {
 
     /// Whether an Open or Save panel has the keyboard. Its shortcuts are its own: ⇧⌘D is the Desktop.
     static func isInFilePanel(pid: UInt32) -> Bool {
+        let deadline = LiveClock.monotonicNanoseconds() + 250_000_000
         var at = element(kAXFocusedUIElementAttribute, of: pid, timeout: 0.15)
         for _ in 0..<12 {
-            guard let here = at else { return false }
+            guard let here = at, LiveClock.monotonicNanoseconds() < deadline else { return false }
             AXUIElementSetMessagingTimeout(here, 0.15)
             if ["save-panel", "open-panel", "SavePanel", "OpenPanel"].contains(here.text(kAXIdentifierAttribute)) { return true }
             at = here.parent
@@ -135,7 +136,8 @@ public struct ControlUnderPoint: Equatable, Sendable {
 
     private static func element(_ name: String, of pid: UInt32, timeout: Float = 0.6) -> AXUIElement? {
         var found: CFTypeRef?
-        guard ask(pid, { AXUIElementCopyAttributeValue($0, name as CFString, &found) }),
+        let patience = timeout < 0.6 ? [timeout] : [Float(0.15), timeout]
+        guard ask(pid, patience: patience, { AXUIElementCopyAttributeValue($0, name as CFString, &found) }),
               let found, CFGetTypeID(found) == AXUIElementGetTypeID() else { return nil }
         let element = found as! AXUIElement
         AXUIElementSetMessagingTimeout(element, timeout)
@@ -143,10 +145,10 @@ public struct ControlUnderPoint: Equatable, Sendable {
     }
 
     /// Puts a question to an app. A busy one gets a second, longer moment: what it doesn't say can't be checked.
-    private static func ask(_ pid: UInt32, _ question: (AXUIElement) -> AXError) -> Bool {
+    private static func ask(_ pid: UInt32, patience: [Float] = [0.15, 0.6], _ question: (AXUIElement) -> AXError) -> Bool {
         let app = AXUIElementCreateApplication(pid_t(pid))
-        for patience in [Float(0.15), 0.6] {
-            AXUIElementSetMessagingTimeout(app, patience)
+        for timeout in patience {
+            AXUIElementSetMessagingTimeout(app, timeout)
             let answer = question(app)
             if answer != .cannotComplete { return answer == .success }
         }

@@ -12,10 +12,13 @@ extension AppLaunch {
         func comesForward(within ticks: Int) async -> Bool {
             var seen = 0
             for _ in 0..<ticks {
-                if let covered = await Task.detached(priority: .userInitiated, operation: { isCovered(pid) }).value {
+                if var covered = await Task.detached(priority: .userInitiated, operation: { isCovered(pid) }).value {
                     if seen == 0 || seen == 2 {
                         await Task.detached(priority: .userInitiated) { raiseAX(pid) }.value
                         app.activate()
+                        if covered {
+                            covered = await Task.detached(priority: .userInitiated, operation: { isCovered(pid) }).value ?? covered
+                        }
                     }
                     seen += 1
                     let isFront = app.isActive || NSWorkspace.shared.frontmostApplication?.pid == pid

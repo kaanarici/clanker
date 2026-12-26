@@ -135,7 +135,7 @@ fn moved_window_refuses_action_before_dispatch() -> Result<(), String> {
         delivery_mode: None,
         kind: ActionKind::Click {
             held: None,
-            target: ActionTarget::Element(target),
+            target: ActionTarget::Element(target.clone()),
             button: MouseButton::Left,
             click_count: 1,
         },
@@ -148,6 +148,33 @@ fn moved_window_refuses_action_before_dispatch() -> Result<(), String> {
     assert_eq!(win_bounds, vec![Rect { x: 115.0, y: 100.0, width: 800.0, height: 600.0 }]);
     let el_bounds = driver.dispatched_element_bounds.lock().map(|g| g.clone()).unwrap_or_default();
     assert_eq!(el_bounds, vec![Some(Rect { x: 155.0, y: 180.0, width: 240.0, height: 30.0 })]);
+
+    // When the window also resizes, semantic element actions drop stale cached point and element bounds
+    // while passing the live window bounds.
+    if let Ok(mut b) = driver.window_bounds.lock() {
+        b.width += 50.0;
+    }
+    let resized = engine.act(&ActRequest {
+        lease_id: lease_id.clone(),
+        snapshot_id: snap_id.clone(),
+        generation: None,
+        permission_fingerprint: None,
+        delivery_mode: None,
+        kind: ActionKind::Click {
+            held: None,
+            target: ActionTarget::Element(target),
+            button: MouseButton::Left,
+            click_count: 1,
+        },
+    });
+    assert_eq!(resized.effect.refusal_code(), None);
+    assert_eq!(driver.dispatched(), 2);
+    let points = driver.dispatched_points.lock().map(|g| g.clone()).unwrap_or_default();
+    assert_eq!(points[1], (None, None));
+    let win_bounds = driver.dispatched_window_bounds.lock().map(|g| g.clone()).unwrap_or_default();
+    assert_eq!(win_bounds[1], Rect { x: 115.0, y: 100.0, width: 850.0, height: 600.0 });
+    let el_bounds = driver.dispatched_element_bounds.lock().map(|g| g.clone()).unwrap_or_default();
+    assert_eq!(el_bounds[1], None);
 
     // Explicit coordinate target refuses as WindowMoved after the 15 pt drift.
     let receipt = engine.act(&ActRequest {
@@ -164,7 +191,7 @@ fn moved_window_refuses_action_before_dispatch() -> Result<(), String> {
         },
     });
     assert_eq!(receipt.effect.refusal_code(), Some(RefusalCode::WindowMoved));
-    assert_eq!(driver.dispatched(), 1);
+    assert_eq!(driver.dispatched(), 2);
     Ok(())
 }
 
@@ -271,11 +298,44 @@ fn observe_never_inherits_elements_or_handles_across_root_kinds() -> Result<(), 
         tree.nodes.clear();
     }
     let menu = engine
-        .observe(&ObserveRequest { lease_id: st.lease_id, include_screenshot: true, ..ObserveRequest::default() })
+        .observe(&ObserveRequest {
+            lease_id: st.lease_id.clone(),
+            include_screenshot: true,
+            ..ObserveRequest::default()
+        })
         .map_err(|e| e.message)?;
     assert_eq!(menu.root_kind, computah::RootKind::Menu);
     assert!(menu.elements.is_empty(), "menu snapshot must not inherit window elements: {:?}", menu.elements);
+    // Nor should Menu A inherit elements into a subsequent empty Menu B on the same window_id.
+    if let Ok(mut tree) = driver.tree.lock() {
+        tree.nodes.push(computah::AxNode {
+            id: 99,
+            parent_id: None,
+            depth: 0,
+            role: "AXMenuItem".to_string(),
+            label: "File Item".to_string(),
+            value: None,
+            bounds: Some(Rect { x: 120.0, y: 120.0, width: 100.0, height: 22.0 }),
+            flags: computah::AxFlags { enabled: true, ..Default::default() },
+            shortcut: None,
+        });
+    }
+    let menu_a = engine
+        .observe(&ObserveRequest {
+            lease_id: st.lease_id.clone(),
+            include_screenshot: true,
+            ..ObserveRequest::default()
+        })
+        .map_err(|e| e.message)?;
+    assert_eq!(menu_a.elements.len(), 1);
+    if let Ok(mut tree) = driver.tree.lock() {
+        tree.nodes.clear();
+    }
+    let menu_b = engine
+        .observe(&ObserveRequest { lease_id: st.lease_id, include_screenshot: true, ..ObserveRequest::default() })
+        .map_err(|e| e.message)?;
+    assert!(menu_b.elements.is_empty(), "second menu snapshot must not inherit first menu's elements");
     let inherited = driver.inherited_snapshots.lock().map(|g| g.clone()).unwrap_or_default();
-    assert!(inherited.is_empty(), "must not inherit AX handles across root_kinds: {inherited:?}");
+    assert!(inherited.is_empty(), "must not inherit AX handles across non-Window snapshots: {inherited:?}");
     Ok(())
 }

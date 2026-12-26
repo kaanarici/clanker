@@ -15,7 +15,7 @@ use crate::policy::blocked_app_info_reason;
 use crate::protocol::{
     AppInfo, AsyncEvent, CapturedImage, DEFAULT_FOREGROUND_DURATION_MS, DisplayInfo, EndForegroundRequest,
     EndForegroundResponse, ForegroundRequest, ForegroundResponse, MAX_FOREGROUND_DURATION_MS, ObserveRequest,
-    ObserveResponse, PermissionStatus, StartRequest, StartResponse, StopRequest, StopResponse, WindowInfo,
+    ObserveResponse, PermissionStatus, RootKind, StartRequest, StartResponse, StopRequest, StopResponse, WindowInfo,
     WindowsRequest,
 };
 use crate::receipt::RefusalCode;
@@ -449,7 +449,8 @@ impl ComputerEngine {
         let inherited_from_snap = if req.include_screenshot {
             self.inner.leases.lock().ok().and_then(|g| {
                 let prev = g.latest_snapshot_for_window(&lease.lease_id, tree.window_id)?;
-                if prev.root_kind != tree.root_kind
+                if prev.root_kind != RootKind::Window
+                    || tree.root_kind != RootKind::Window
                     || prev.window_bounds.moved_beyond(&tree.bounds, WINDOW_MOVED_TOLERANCE_PT)
                 {
                     return None;

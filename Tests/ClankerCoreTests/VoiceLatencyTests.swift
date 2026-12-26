@@ -137,8 +137,7 @@ final class VoiceLatencyTests: XCTestCase {
             await adapter.submitInstruction("Go", observation: a.observation, frame: a.frame, deicticCrop: nil,
                                             steeringRevision: 1, displayGeneration: 1, connectionNamespace: 1)
         }
-        await Task.yield()
-        await Task.yield()
+        try await Task.sleep(nanoseconds: 20_000_000)
         XCTAssertEqual(ws.sentJSONObjects().count, 1, "nothing goes out before the preload has an id")
         complete(ws, "resp_late")
         await turn.value

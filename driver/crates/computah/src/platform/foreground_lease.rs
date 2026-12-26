@@ -191,7 +191,14 @@ mod tests {
 
     #[test]
     fn foreground_lease_blocks_second_holder_then_grants_after_release() -> Result<(), String> {
+        struct CleanupDir(std::path::PathBuf);
+        impl Drop for CleanupDir {
+            fn drop(&mut self) {
+                drop(std::fs::remove_dir_all(&self.0));
+            }
+        }
         let dir = unique_lock_dir("contend");
+        let _cleanup = CleanupDir(dir.clone());
         let path = dir.join("fg.lock");
         let acquire = |wait_ms, id| CrossAgentForegroundLease::acquire(&path, Duration::from_millis(wait_ms), id);
 
@@ -209,7 +216,6 @@ mod tests {
         let second = acquire(2_500, "fg-3").map_err(|e| e.message)?;
         drop(second);
         drop(releaser.join());
-        drop(std::fs::remove_dir_all(&dir));
         Ok(())
     }
 }

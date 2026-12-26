@@ -188,7 +188,11 @@ extension LiveCompanionController {
             guard ![kAXSheetRole, kAXWindowRole].contains(here.role) else { break }
             at = here.parent
         }
-        if at.map({ [kAXSheetRole, kAXWindowRole].contains($0.role) }) != true { at = hit.element(kAXWindowAttribute) }
+        if let cur = at { AXUIElementSetMessagingTimeout(cur, 0.25) }
+        if at.map({ [kAXSheetRole, kAXWindowRole].contains($0.role) }) != true {
+            at = hit.element(kAXWindowAttribute)
+            if let win = at { AXUIElementSetMessagingTimeout(win, 0.25) }
+        }
         return WindowHit(pid: UInt32(pid), frame: at?.frame)
     }
 
@@ -559,7 +563,8 @@ extension LiveCompanionController {
     /// driver still calibrates points to window coordinates, and the fresh snapshot id passes its stale checks.
     private func observeWindowWithImage(_ w: ComputahWindowInfo, client: ComputahProcessClient,
                                         screenshot: Bool) async throws -> (Observation, ComputahCapturedImage?) {
-        let cachedLeaseID = leases[w.windowID]?.leaseID
+        let hadCachedLease = leases[w.windowID] != nil
+        var attemptedLeaseID: String?
         func clearLeaseIfUnchanged(_ failedLeaseID: String?) {
             if let failedLeaseID, leases[w.windowID]?.leaseID == failedLeaseID {
                 leases[w.windowID] = nil
@@ -581,6 +586,7 @@ extension LiveCompanionController {
                 }
             }
             guard let lease else { throw ComputahClientError.missingLease }
+            attemptedLeaseID = lease.leaseID
             let seen = try await client.observe(ComputahObserveRequest(
                 leaseID: lease.leaseID, generation: lease.generation, windowID: w.windowID,
                 // Over there a point has to be turned into the control under it, and only a whole look says where controls are.
@@ -594,7 +600,7 @@ extension LiveCompanionController {
                 computahImageWidth: seen.imageWidth, computahImageHeight: seen.imageHeight), seen.screenshot)
         }
         let shouldRetryOnCachedLease: (Error) -> Bool = { error in
-            guard cachedLeaseID != nil, !Task.isCancelled, !(error is CancellationError) else { return false }
+            guard hadCachedLease, !Task.isCancelled, !(error is CancellationError) else { return false }
             switch error {
             case ComputahClientError.timeout, ComputahClientError.transportClosed, ComputahClientError.binaryNotFound:
                 return false
@@ -607,15 +613,15 @@ extension LiveCompanionController {
         do {
             return try await look()
         } catch {
-            clearLeaseIfUnchanged(cachedLeaseID)
+            clearLeaseIfUnchanged(attemptedLeaseID)
             guard shouldRetryOnCachedLease(error) else { throw error }
         }
         // A cached lease can have ended on the driver's side: retry once on a fresh lease.
-        let retryLeaseID = leases[w.windowID]?.leaseID
+        attemptedLeaseID = nil
         do {
             return try await look()
         } catch {
-            clearLeaseIfUnchanged(leases[w.windowID]?.leaseID ?? retryLeaseID)
+            clearLeaseIfUnchanged(attemptedLeaseID)
             throw error
         }
     }

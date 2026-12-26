@@ -518,12 +518,12 @@ impl ForegroundGuard {
                 if src.is_null() {
                     let dying_ids =
                         own_tap_ids.unwrap_or_else(|| new_own_tap_ids_any(&taps_before, K_CG_HID_EVENT_TAP));
+                    note_stopped_tap_ids(K_CG_HID_EVENT_TAP, &dying_ids);
                     // SAFETY: Invalidates and releases the tap we own before reporting failure.
                     unsafe {
                         CFMachPortInvalidate(tap);
                         CFRelease(tap.cast());
                     }
-                    note_stopped_tap_ids(K_CG_HID_EVENT_TAP, &dying_ids);
                     drop(setup_guard);
                     return signal(Err(denied(if keys_granted {
                         "failed to create HID event tap run-loop source"
@@ -561,11 +561,20 @@ impl ForegroundGuard {
                 };
                 let delivered_tap_ids = if delivered.is_null() {
                     Vec::new()
+                } else if let Some(before) = session_taps_before.as_deref() {
+                    // Poll briefly so WindowServer publishes the new session tap before releasing
+                    // `SESSION_LOCK`; otherwise a concurrent `MutationTap` could misattribute it.
+                    let mut ids = Vec::new();
+                    for attempt in 0..12 {
+                        ids = new_own_tap_ids_any(before, K_CG_ANNOTATED_SESSION_EVENT_TAP);
+                        if !ids.is_empty() || attempt == 11 {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    ids
                 } else {
-                    session_taps_before
-                        .as_deref()
-                        .map(|before| new_own_tap_ids_any(before, K_CG_ANNOTATED_SESSION_EVENT_TAP))
-                        .unwrap_or_default()
+                    Vec::new()
                 };
                 drop(session_setup_guard);
                 if !delivered.is_null() {
@@ -593,17 +602,17 @@ impl ForegroundGuard {
                     }
                     CGEventTapEnable(tap, 0);
                     CFRunLoopRemoveSource(rl, src, kCFRunLoopDefaultMode);
-                    CFMachPortInvalidate(tap);
                     if let Some(ids) = &own_tap_ids {
                         note_stopped_tap_ids(K_CG_HID_EVENT_TAP, ids);
                     }
+                    CFMachPortInvalidate(tap);
                     if !delivered.is_null() {
                         CGEventTapEnable(delivered, 0);
                         if !delivered_src.is_null() {
                             CFRunLoopRemoveSource(rl, delivered_src, kCFRunLoopDefaultMode);
                         }
-                        CFMachPortInvalidate(delivered);
                         note_stopped_tap_ids(K_CG_ANNOTATED_SESSION_EVENT_TAP, &delivered_tap_ids);
+                        CFMachPortInvalidate(delivered);
                         tap_ctx.delivered_tap_port.store(0, Ordering::Release);
                         CFRelease(delivered.cast());
                     }

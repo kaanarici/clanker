@@ -173,8 +173,14 @@ public actor ConfirmTurn {
         advance()
     }
 
-    public func cancelAll(for ownerID: String) {
+    /// Drops only queued waiters for `ownerID` without revoking an active holder out-of-band.
+    /// Active holders release their own token as they unwind on `@MainActor`, preserving mutex exclusivity.
+    public func cancelWaiting(for ownerID: String) {
         giveUp(Set(waiting.filter { $0.ownerID == ownerID }.map(\.token)))
+    }
+
+    public func cancelAll(for ownerID: String) {
+        cancelWaiting(for: ownerID)
         if active?.ownerID == ownerID { advance() }
     }
 

@@ -104,7 +104,7 @@ extension LiveCompanionController {
                 activeConfirm = nil
             }
             overlayEngine.cancelOwner(id, toOrbCG: marbleHomeCG(for: id), reduceMotion: effectiveReduceMotion)
-            Task { await self.confirmTurn.cancelAll(for: id) }
+            Task { await self.confirmTurn.cancelWaiting(for: id) }
         }
         activeHelpers.removeAll { ids.contains($0.id) }
         redrawOverlay()

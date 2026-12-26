@@ -15,6 +15,7 @@ extension LiveCompanionController {
     /// Removes only the named drawings (or one display's, or all when asked). Returns -1 if nothing was named.
     func clearDrawings(_ p: CommandPayload) -> Int {
         if p.clearAll {
+            clearCardReading()
             drawQueue.removeAll()
             previewedCommandIDs.removeAll()
             overlayEngine.clearAllAnnotations()
@@ -31,8 +32,14 @@ extension LiveCompanionController {
             removed = overlayEngine.removeAnnotations { id, _ in wanted.contains(drawingAliases[id] ?? "") || wanted.contains(id) }
         } else if let display = p.targetDisplayID, let bounds = displayBounds(display) {
             drawQueue.removeAll { cmd in
+                if let rect = cmd.payload.targetRectCG(on: cmd.sourceObservation) {
+                    return bounds.contains(CGPoint(x: rect.midX, y: rect.midY))
+                }
                 let pts = cmd.payload.pointsCG(on: cmd.sourceObservation)
-                return !pts.isEmpty && pts.allSatisfy { bounds.contains($0) }
+                guard !pts.isEmpty else { return false }
+                let sum = pts.reduce(CGPoint.zero) { CGPoint(x: $0.x + $1.x, y: $0.y + $1.y) }
+                let center = CGPoint(x: sum.x / CGFloat(pts.count), y: sum.y / CGFloat(pts.count))
+                return bounds.contains(center)
             }
             activeWidgets.removeAll { bounds.contains($0.anchorCG) }
             removed = overlayEngine.removeAnnotations { _, center in bounds.contains(center) }
@@ -90,6 +97,7 @@ extension LiveCompanionController {
     }
 
     public func clearOverlay() {
+        clearCardReading()
         drawQueue.removeAll()
         previewedCommandIDs.removeAll()
         drawingAliases.removeAll()

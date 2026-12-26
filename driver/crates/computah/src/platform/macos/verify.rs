@@ -229,7 +229,7 @@ pub(super) fn activate_foreground_app(pid: u32, window_id: Option<u64>, is_live:
 /// PID equals leased PID, and verify the topmost window at `(x, y)` in z-order IS the leased
 /// window or a verified same-PID overlay/sheet stacked above it (never another app or unrelated
 /// sibling window).
-pub(super) fn ensure_foreground_mouse_target(pid: u32, window_id: u64, pt: (f64, f64)) -> Result<(), ActionEffect> {
+fn foreground_mouse_hit(pid: u32, window_id: u64, pt: (f64, f64)) -> (Option<(u32, u64)>, bool) {
     let target_hit = |top: Option<(u32, u64)>| -> bool {
         let Some((top_pid, top_wid)) = top else {
             return false;
@@ -249,28 +249,36 @@ pub(super) fn ensure_foreground_mouse_target(pid: u32, window_id: u64, pt: (f64,
             || super::popup_host::popup_host_window(pid, top_wid, Instant::now() + super::popup_host::PROBE_BUDGET)
                 == Some(window_id)
     };
-    let current_hit = || -> (Option<(u32, u64)>, bool) {
-        let (top, below_backdrop, backdrop_kind) = foreground_window_hits(pt.0, pt.1, pid, window_id);
-        if target_hit(top) {
-            return (top, true);
-        }
-        // WindowServer can place display-sized click-through system backdrops (Dock,
-        // NotificationCenter, ControlCenter, WindowManager) or click-through floating HUDs
-        // (`ignoresMouseEvents`, layer > 0) above uncovered apps. Skip them only when the window
-        // immediately underneath is our target and global AX hit-testing confirms no real UI
-        // intercepts `pt`.
-        if let Some((backdrop_pid, _)) = top
-            && let Some(below) = below_backdrop
-            && let Some(kind) = backdrop_kind
-            && target_hit(Some(below))
-            && should_skip_system_backdrop(pid, backdrop_pid, kind, system_ax_hit_pid(pt))
-        {
-            (Some(below), true)
-        } else {
-            (top, false)
-        }
-    };
-    let is_clear = || frontmost_application_pid() == Some(pid) && current_hit().1;
+    let (top, below_backdrop, backdrop_kind) = foreground_window_hits(pt.0, pt.1, pid, window_id);
+    if target_hit(top) {
+        return (top, true);
+    }
+    // WindowServer can place display-sized click-through system backdrops (Dock,
+    // NotificationCenter, ControlCenter, WindowManager) or click-through floating HUDs
+    // (`ignoresMouseEvents`, layer > 0) above uncovered apps. Skip them only when the window
+    // immediately underneath is our target and global AX hit-testing confirms no real UI
+    // intercepts `pt`.
+    if let Some((backdrop_pid, _)) = top
+        && let Some(below) = below_backdrop
+        && let Some(kind) = backdrop_kind
+        && target_hit(Some(below))
+        && should_skip_system_backdrop(pid, backdrop_pid, kind, system_ax_hit_pid(pt))
+    {
+        (Some(below), true)
+    } else {
+        (top, false)
+    }
+}
+
+/// Read-only single check (no activation, raising, or retries) used to screen optional points like drag overshoot.
+pub(super) fn is_foreground_mouse_target_clear(pid: u32, window_id: u64, pt: (f64, f64)) -> bool {
+    frontmost_application_pid() == Some(pid) && foreground_mouse_hit(pid, window_id, pt).1
+}
+
+/// Verify that `pid` is frontmost and `(pid, window_id)` owns screen point `pt`, activating and
+/// raising the window if needed.
+pub(super) fn ensure_foreground_mouse_target(pid: u32, window_id: u64, pt: (f64, f64)) -> Result<(), ActionEffect> {
+    let is_clear = || is_foreground_mouse_target_clear(pid, window_id, pt);
     if is_clear() {
         return Ok(());
     }
@@ -297,7 +305,7 @@ pub(super) fn ensure_foreground_mouse_target(pid: u32, window_id: u64, pt: (f64,
             format!("leased app pid {pid} is not frontmost (frontmost={front_pid:?}); refusing foreground mouse input"),
         ));
     }
-    let (top, is_target) = current_hit();
+    let (top, is_target) = foreground_mouse_hit(pid, window_id, pt);
     if !is_target {
         // Scope `covering_window_id` strictly to same-PID windows so foreign or blocked apps are
         // never leaked in refusal metadata or auto-retargeted by callers.

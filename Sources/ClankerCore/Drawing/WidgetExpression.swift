@@ -23,8 +23,8 @@ public enum WidgetExpression {
     public static func format(_ value: Double, style: String?) -> String {
         switch style?.lowercased() {
         case "currency", "$":
-            let maxDigits = abs(value) >= 100 ? 0 : 2
-            return value.formatted(.currency(code: "USD").precision(.fractionLength(0...maxDigits)))
+            let digits = abs(value) >= 100 ? 0 : 2
+            return value.formatted(.currency(code: "USD").precision(.fractionLength(digits)))
         case "currency_delta":
             let sign = value >= 0 ? "+" : "-"
             let absV = abs(value)

@@ -220,11 +220,8 @@ pub(super) fn dispatch_action(ctx: &ActionContext<'_>, make_key: &MakeKeyState) 
                     {
                         return eff;
                     }
-                    // SAFETY: `el` is a live retained AXUIElementRef.
-                    let key_id = ctx
-                        .resolved_element
-                        .map_or_else(|| (unsafe { super::ffi::CFHash(el.as_ptr()) } as u32), |e| e.element_id);
-                    return perform_select_option(el.as_ptr(), key_id, value, mode, pid, window_id);
+                    let element_id = ctx.resolved_element.map_or(0, |e| e.element_id);
+                    return perform_select_option(el.as_ptr(), element_id, value, mode, pid, window_id);
                 }
                 at = super::ax_filters::copy_ax_ui_element(el.as_ptr(), "AXParent");
             }

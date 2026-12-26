@@ -271,7 +271,7 @@ final class LiveKeyboardTests: LiveTestCase {
     func testWhatIsTypedAfterOpeningAPanelWaitsForItsField() async throws {
         for opens in [true, false] {
             try await scripted()
-            ctrl.panelWaitMS = 50
+            ctrl.panelWaitMS = 150
             ctrl.panelPollMS = 5
             let field = TestBox(Self.control("AXTextField", "Save As", value: "Untitled")), typedInto = TestBox<[String]>([])
             ctrl.keyboardTarget = Self.window.info

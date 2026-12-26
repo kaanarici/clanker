@@ -26,7 +26,7 @@ use super::input::{
     MouseTarget, PressedButton, background_scope, create_synthetic_event_source, next_mouse_event_number,
     post_single_background_click, stamp_background_routing,
 };
-use super::verify::ensure_foreground_mouse_target;
+use super::verify::{ensure_foreground_mouse_target, is_foreground_mouse_target_clear};
 
 const DRAG_POST_PRESS_SETTLE: Duration = Duration::from_millis(40);
 const DRAG_BREAKOUT_SETTLE: Duration = Duration::from_millis(35);
@@ -341,19 +341,30 @@ pub(super) fn perform_drag(
 
     let draws =
         !via.is_empty() || from_hit.as_ref().is_some_and(|(_, role)| matches!(role.as_str(), "AXCanvas" | "AXImage"));
-    let overshoot = (!draws)
-        .then(|| just_past(from, to, target.win_bounds))
-        .flatten()
-        .map(|past| super::input::avoid_display_hot_corner(past, target.win_bounds, target.mode))
-        .filter(|&past| {
-            (past.0 - to.0).hypot(past.1 - to.1) >= 1.0
-                && check_live_point_target(target.pid, target.window_id, past, target.mode).is_ok()
-                && if watch_native_drag {
+    let mut overshoot = None;
+    if !draws
+        && let Some(past) = just_past(from, to, target.win_bounds)
+            .map(|p| super::input::avoid_display_hot_corner(p, target.win_bounds, target.mode))
+            .filter(|&p| (p.0 - to.0).hypot(p.1 - to.1) >= 1.0)
+    {
+        if let Err(eff) = check_fence() {
+            return eff;
+        }
+        match check_live_point_target(target.pid, target.window_id, past, target.mode) {
+            Ok(()) => {
+                let clear = if watch_native_drag {
                     !drop_point_covered_by_other_app(target, past)
                 } else {
-                    ensure_foreground_mouse_target(target.pid, target.window_id, past).is_ok()
+                    is_foreground_mouse_target_clear(target.pid, target.window_id, past)
+                };
+                if clear {
+                    overshoot = Some(past);
                 }
-        });
+            }
+            Err(eff) if eff.refusal_code() == Some(RefusalCode::LeaseRevoked) => return eff,
+            Err(_) => {}
+        }
+    }
 
     let tracked_el = from_hit
         .as_ref()

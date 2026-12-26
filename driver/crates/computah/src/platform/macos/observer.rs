@@ -412,7 +412,7 @@ impl AxObserverRegistry {
     }
 
     pub(super) fn note_input(&self, pid: u32, was_navigation: bool) {
-        let (state, _) = self.state_for_pid(pid, false);
+        let (state, _) = self.state_for_pid(pid, true);
         let now = monotonic_ms();
         state.input_was_nav.store(was_navigation, Ordering::Release);
         state.input_began_at_ms.store(now, Ordering::Release);
@@ -444,18 +444,27 @@ impl AxObserverRegistry {
             t.handles.get(&pid).and_then(|h| {
                 (h.state.pending_settle.load(Ordering::Acquire)
                     && h.state.input_began_at_ms.load(Ordering::Acquire) != 0)
-                    .then(|| (Arc::clone(&h.state), Arc::clone(&h.stop_flag)))
+                    .then(|| (Arc::clone(&h.state), Arc::clone(&h.stop_flag), Arc::clone(&h.ready)))
             })
         });
-        let Some((state, stop_flag)) = existing else {
+        let Some((state, stop_flag, ready)) = existing else {
             return;
         };
+        if let Ok(guard) = ready.0.lock()
+            && !*guard
+        {
+            drop(ready.1.wait_timeout_while(guard, STARTUP_WAIT, |done| !*done));
+        }
         if state.attach_failed.load(Ordering::Acquire) {
             state.pending_settle.store(false, Ordering::Release);
             return;
         }
         loop {
             if stop_flag.load(Ordering::Acquire) || check_fence().is_err() {
+                break;
+            }
+            if state.attach_failed.load(Ordering::Acquire) {
+                state.pending_settle.store(false, Ordering::Release);
                 break;
             }
             let snap = state.snapshot();

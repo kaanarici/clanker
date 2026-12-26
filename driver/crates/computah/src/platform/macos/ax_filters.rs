@@ -538,7 +538,17 @@ pub(super) fn batch_bool(batch: &CfRef, idx: isize) -> Option<bool> {
 
 /// Distinguish absent boolean batch attributes from IPC failures or malformed non-boolean values.
 pub(super) fn batch_bool_checked(batch: &CfRef, idx: isize) -> Result<Option<bool>, i32> {
-    batch_ref_checked(batch, idx, false)?.map(|val| cf_bool(val).ok_or(-1)).transpose()
+    batch_ref_checked(batch, idx, false)?
+        .map(|val| {
+            cf_bool(val)
+                .or_else(|| match cf_number_i64(val) {
+                    Some(0) => Some(false),
+                    Some(1) => Some(true),
+                    _ => None,
+                })
+                .ok_or(-1)
+        })
+        .transpose()
 }
 
 pub(super) fn batch_i64(batch: &CfRef, idx: isize) -> Option<i64> {

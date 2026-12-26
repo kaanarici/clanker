@@ -699,7 +699,7 @@ fn web_popup_host(el: AXUIElementRef, area: &CfRef) -> Result<CfRef, ActionEffec
 
 const WEB_SELECT_TYPEAHEAD_RESET: Duration = Duration::from_millis(1_050);
 
-type WebSelectKey = (u32, u64, u32);
+type WebSelectKey = (u32, u64, u64);
 
 fn last_web_select_times() -> &'static Mutex<HashMap<WebSelectKey, Instant>> {
     static TIMES: OnceLock<Mutex<HashMap<WebSelectKey, Instant>>> = OnceLock::new();
@@ -805,7 +805,11 @@ fn select_web_popup_background(
     }
     thread::sleep(Duration::from_millis(25));
 
-    let prev_at = last_web_select_times().lock().ok().and_then(|map| map.get(&(pid, window_id, element_id)).copied());
+    // Key the per-dropdown typeahead cooldown by CFHash rather than snapshot element_id so
+    // coordinate-targeted selections (`element_id == 0`) do not collide or leak raw hashes.
+    // SAFETY: `el` is a live verified AXUIElementRef.
+    let cache_key: WebSelectKey = (pid, window_id, unsafe { super::ffi::CFHash(el) } as u64);
+    let prev_at = last_web_select_times().lock().ok().and_then(|map| map.get(&cache_key).copied());
     let mut last_observed: Option<String> = None;
 
     for attempt in 0..2 {
@@ -837,7 +841,7 @@ fn select_web_popup_background(
             if map.len() > 64 {
                 map.retain(|_, ts| ts.elapsed() < Duration::from_secs(10));
             }
-            map.insert((pid, window_id, element_id), Instant::now());
+            map.insert(cache_key, Instant::now());
         }
 
         let deadline = Instant::now() + Duration::from_millis(250);

@@ -12,31 +12,36 @@ public enum WidgetHTMLShell {
         #"(?is)<object\b[^>]*>.*?</object>"#,
         #"(?is)<object\b[^>]*>"#,
         #"(?is)<embed\b[^>]*>"#,
-        #"(?is)<script\b[^>]*\bsrc\s*=[^>]*>.*?</script>"#,
-        #"(?is)<link\b[^>]*\bhref\s*=\s*['\"]?https?://[^>]*>"#
+        #"(?is)<script\b[^>]*\bsrc\s*=[^>]*>.*?</script\s*>"#,
+        #"(?is)<script\b[^>]*\bsrc\s*=[^>]*>"#,
+        #"(?is)<link\b[^>]*\bhref\s*=\s*['\"]?(?:https?:)?//[^>]*>"#
     ].compactMap { try? NSRegularExpression(pattern: $0) }
-
-    private static let hexAccentRegex = try? NSRegularExpression(pattern: #"^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$"#)
 
     private static let styleRegex = try? NSRegularExpression(pattern: #"(?is)<style\b[^>]*>.*?</style>"#)
 
+    private static func isValidHexAccent(_ value: String) -> Bool {
+        guard (value.count == 7 || value.count == 9), value.first == "#" else { return false }
+        return value.dropFirst().allSatisfy { ch in
+            ("0"..."9").contains(ch) || ("a"..."f").contains(ch) || ("A"..."F").contains(ch)
+        }
+    }
+
     public static func sanitize(_ raw: String) -> String {
         var html = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        for regex in stripRegexes {
-            let range = NSRange(html.startIndex..<html.endIndex, in: html)
-            html = regex.stringByReplacingMatches(in: html, range: range, withTemplate: "")
+        for _ in 0..<4 {
+            let before = html
+            for regex in stripRegexes {
+                let range = NSRange(html.startIndex..<html.endIndex, in: html)
+                html = regex.stringByReplacingMatches(in: html, range: range, withTemplate: "")
+            }
+            if html == before { break }
         }
         return html
     }
 
     public static func wrap(html rawHTML: String, title: String, accentHex: String = AgentColor.cobalt.hex) -> String {
         let bodyContent = extractBody(from: sanitize(rawHTML))
-        let safeAccent: String = if let regex = hexAccentRegex,
-                                    regex.firstMatch(in: accentHex, range: NSRange(accentHex.startIndex..., in: accentHex)) != nil {
-            accentHex
-        } else {
-            "#2B6AF5"
-        }
+        let safeAccent = isValidHexAccent(accentHex) ? accentHex : "#2B6AF5"
         let escapedTitle = title
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")

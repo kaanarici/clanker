@@ -675,6 +675,28 @@ final class ComputahDriverTests: XCTestCase {
         XCTAssertTrue(released, "cancelling a foreground action must still send end_foreground instead of leaking the HID lock")
         fgClient.terminate()
 
+        // 2b. Crash mid-foreground action must NOT respawn a zombie driver for end_foreground or stopLease.
+        let fgCrashTransport = MockComputahNDJSONTransport { req in
+            switch req["method"] as? String {
+            case "foreground":
+                return FakeComputahRPC.ok(req, ["lease_id": "lease-1", "foreground_id": "fg-crash", "active": true, "max_duration_ms": 5000])
+            case "act":
+                return [] // hold until simulated crash
+            default:
+                return FakeComputahRPC.ok(req, [:])
+            }
+        }
+        let fgCrashClient = ComputahProcessClient(transport: fgCrashTransport)
+        fgCrashClient.foregroundPerAction = true
+        let fgCrashTask = Task { await fgCrashClient.execute(proposal: prop, liveObservation: obs, coordinator: coord) }
+        let actInFlight = await waitUntil(2) { fgCrashTransport.sentRequests.contains { ($0["method"] as? String) == "act" } }
+        XCTAssertTrue(actInFlight)
+        fgCrashTransport.simulateClose("crashed mid-foreground")
+        _ = await fgCrashTask.value
+        _ = try? await fgCrashClient.stopLease(leaseID: "lease-1")
+        XCTAssertEqual(fgCrashTransport.startCount, 1, "end_foreground and stopLease after crash must never respawn the driver")
+        fgCrashClient.terminate()
+
         // 3. Key run stops on delivery_uncertain and submitAfterTyping propagates uncertain Return.
         let actStep = TestBox(0)
         let chainTransport = MockComputahNDJSONTransport { req in
@@ -882,7 +904,7 @@ final class ComputahDriverTests: XCTestCase {
         let sentAtStop = mockWS.sentJSONObjects().count
         let stopped6 = await waitUntil(3) { !ctrl.hasWaitingConfirm && ctrl.haltState == .stopped }
         XCTAssertTrue(stopped6)
-        await Task.yield()
+        try await Task.sleep(nanoseconds: 15_000_000)
         XCTAssertFalse(ctrl.hasWaitingConfirm)
         XCTAssertEqual(ctrl.haltState, .stopped)
         XCTAssertEqual(mockWS.sentJSONObjects().count, sentAtStop, "Stop must silence all further WebSocket sends")

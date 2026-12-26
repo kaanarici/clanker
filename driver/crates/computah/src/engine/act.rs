@@ -92,8 +92,9 @@ impl ComputerEngine {
             Err(v) => return fail(v.code, v.reason),
         };
 
-        let uses_point_target =
-            (resolved.point.is_some() && resolved.element.is_none()) || resolved.secondary_point.is_some();
+        let uses_point_target = (resolved.point.is_some() && resolved.element.is_none())
+            || resolved.secondary_point.is_some()
+            || !resolved.via.is_empty();
         let mut shifted_element: Option<ElementSummary> = None;
         let mut shifted_snapshot: Option<SnapshotRecord> = None;
         match self.inner.driver.window_bounds(lease.app.pid, snapshot.window_id) {

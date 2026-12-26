@@ -441,7 +441,10 @@ pub(super) fn on_remote_sheet(el: &CfRef, pid: u32, window_id: u64, deadline: In
         if !apply_deadline_timeout(node.as_ptr(), deadline) {
             return false;
         }
-        if ax_element_pid_checked(node.as_ptr()) != Ok(pid) {
+        let Ok(node_pid) = ax_element_pid_checked(node.as_ptr()) else {
+            return false;
+        };
+        if node_pid != pid && !super::capture::is_owned_panel_service(node_pid, pid) {
             return false;
         }
         if copy_ax_string(node.as_ptr(), "AXRole").as_deref() == Some("AXSheet") {
@@ -498,6 +501,8 @@ fn check_live_point_target_once(
     let hit_role = check_live_element_probe(hit.as_ptr(), mode)?;
     let mut saw_menu = is_menu_role(&hit_role) || hit_role == "AXMenu";
     let mut saw_menubar = hit_role == "AXMenuBar";
+    let mut saw_window = hit_role == "AXWindow";
+    let mut saw_web_area = hit_role == "AXWebArea";
     let mut saw_attached_overlay = matches!(hit_role.as_str(), "AXSheet" | "AXPopover");
     let mut ancestor_wid: Option<u64> = if hit_role == "AXWindow" { ax_window_id(hit.as_ptr()) } else { None };
     if !matches!(hit_role.as_str(), "AXWindow" | "AXApplication") {
@@ -523,10 +528,14 @@ fn check_live_point_target_once(
                     if role == "AXMenuBar" {
                         saw_menubar = true;
                     }
+                    if role == "AXWebArea" {
+                        saw_web_area = true;
+                    }
                     if matches!(role.as_str(), "AXSheet" | "AXPopover") {
                         saw_attached_overlay = true;
                     }
                     if role == "AXWindow" {
+                        saw_window = true;
                         ancestor_wid = ax_window_id(parent.as_ptr());
                     }
                     if matches!(role.as_str(), "AXWindow" | "AXApplication") {
@@ -542,7 +551,7 @@ fn check_live_point_target_once(
             return Err(PointProbeError::Ax("ancestor walk exceeded hop limit", K_AX_ERROR_CANNOT_COMPLETE));
         }
     }
-    if !saw_menubar {
+    if !is_native_app_menubar(saw_menubar, saw_window, saw_web_area, ancestor_wid) {
         let mut hit_wid = element_window_id(hit.as_ptr());
         if mode == DeliveryMode::Foreground
             && ancestor_wid == Some(expected_window_id)
@@ -611,7 +620,15 @@ fn check_live_point_target_once(
                         .map(|w| w.bounds);
                     let above =
                         u32::try_from(expected_window_id).ok().map(query_above_window_records).unwrap_or_default();
-                    detached_hit_belongs_to_unobscured_window(pid, expected_window_id, pt, on_screen_bounds, &above)
+                    let detached_menu = saw_menu && !saw_window && !saw_web_area;
+                    detached_hit_belongs_to_unobscured_window(
+                        pid,
+                        expected_window_id,
+                        pt,
+                        on_screen_bounds,
+                        &above,
+                        detached_menu,
+                    )
                 }
                 None => false,
             };
@@ -646,16 +663,40 @@ fn nested_toolbar(pid: u32, outer: u64, inner: u64) -> bool {
     })
 }
 
+/// Only a top-level macOS menu bar (`AXMenuBar` directly under `AXApplication`, never inside an
+/// `AXWindow` or `AXWebArea` such as HTML ARIA `role="menubar"`) may skip window-ID isolation.
+#[must_use]
+fn is_native_app_menubar(saw_menubar: bool, saw_window: bool, saw_web_area: bool, ancestor_wid: Option<u64>) -> bool {
+    saw_menubar && !saw_window && !saw_web_area && ancestor_wid.is_none()
+}
+
 fn detached_hit_belongs_to_unobscured_window(
     pid: u32,
     expected_window_id: u64,
     pt: (f64, f64),
     expected_on_screen_bounds: Option<Rect>,
     above: &[WindowOverlayRecord],
+    detached_menu: bool,
 ) -> bool {
     let Some(bounds) = expected_on_screen_bounds else {
         return false;
     };
+    if detached_menu {
+        let covered_by_layer0_sibling = above.iter().any(|rec| {
+            rec.owner_pid == pid
+                && u64::from(rec.window_id) != expected_window_id
+                && rec.layer == 0
+                && rec.bounds.width >= 48.0
+                && rec.bounds.height >= 48.0
+                && rec.bounds.contains(pt.0, pt.1)
+        });
+        if covered_by_layer0_sibling {
+            return false;
+        }
+        let has_same_pid_overlay =
+            above.iter().any(|rec| rec.owner_pid == pid && rec.layer > 0 && rec.bounds.contains(pt.0, pt.1));
+        return has_same_pid_overlay || bounds.contains(pt.0, pt.1);
+    }
     if !bounds.contains(pt.0, pt.1) {
         return false;
     }
@@ -964,23 +1005,26 @@ pub(super) fn rebind_stale_ax_element(
     visited.insert(&window);
     let mut queue = VecDeque::from([window]);
     let mut found: Option<(CfRef, String)> = None;
-    let mut truncated = false;
     for _ in 0..MAX_REBIND_WINDOW_NODES {
         let Some(cur) = queue.pop_front() else { break };
         check_fence()?;
         if !apply_deadline_timeout(cur.as_ptr(), deadline) {
-            truncated = true;
-            break;
+            return Ok(None);
         }
-        if ax_element_pid_checked(cur.as_ptr()) != Ok(pid) {
-            continue;
+        match ax_element_pid_checked(cur.as_ptr()) {
+            Ok(actual) if actual == pid => {}
+            Ok(_) => continue,
+            Err(_) => return Ok(None),
         }
-        let role = copy_ax_string(cur.as_ptr(), "AXRole").unwrap_or_default();
+        let Ok(role_opt) = copy_ax_string_checked(cur.as_ptr(), "AXRole") else {
+            return Ok(None);
+        };
+        let role = role_opt.unwrap_or_default();
         if roles_match_ax(&role, expected_role) && named(&cur) {
             let role = match check_live_element_probe(cur.as_ptr(), mode) {
                 Ok(role) => role,
                 Err(PointProbeError::Refusal(refusal)) => return Err(refusal),
-                Err(PointProbeError::Ax(..)) => continue,
+                Err(PointProbeError::Ax(..)) => return Ok(None),
             };
             if in_place(&cur)? && found.replace((cur.clone(), role)).is_some() {
                 return Ok(None);
@@ -988,15 +1032,17 @@ pub(super) fn rebind_stale_ax_element(
         }
         // Asking a page for the label is one call; walking its groups would use up the time.
         let hits = if role == "AXWebArea" { search_page(&cur, expected_label) } else { Vec::new() };
-        if hits.len() >= 32 {
-            truncated = true;
+        if hits.len() > 32 {
+            return Ok(None);
         }
         if hits.is_empty() {
-            let children = copy_ax_element_array_paged(cur.as_ptr(), "AXChildren", 65);
+            let Ok(children) = copy_ax_element_array_paged_checked(cur.as_ptr(), "AXChildren", 65) else {
+                return Ok(None);
+            };
             if children.len() > 64 {
-                truncated = true;
+                return Ok(None);
             }
-            queue.extend(children.into_iter().take(64).filter(|c| visited.insert(c)));
+            queue.extend(children.into_iter().filter(|c| visited.insert(c)));
         }
         for hit in hits {
             let mut up = copy_ax_parent_strict(hit.as_ptr(), deadline).ok().flatten();
@@ -1016,14 +1062,14 @@ pub(super) fn rebind_stale_ax_element(
             }
         }
     }
-    if truncated || !queue.is_empty() {
+    if !queue.is_empty() {
         return Ok(None);
     }
     Ok(found)
 }
 
 fn search_page(page: &CfRef, label: &str) -> Vec<CfRef> {
-    let search = |query: &str| super::ax::web_area_search_predicate(page.as_ptr(), 32, false, Some(query));
+    let search = |query: &str| super::ax::web_area_search_predicate(page.as_ptr(), 33, false, Some(query));
     let query = rebind_search_query(label);
     if query.is_empty() {
         return Vec::new();
@@ -1235,7 +1281,7 @@ pub(super) fn find_background_menu_shortcut_item(pid: u32, normalized: &str, mod
             ));
         }
     };
-    for top_item in bar_children {
+    for (idx, top_item) in bar_children.into_iter().enumerate() {
         if Instant::now() >= deadline {
             return MenuShortcutLookup::Blocked("menu bar policy scan timed out".into());
         }
@@ -1250,7 +1296,9 @@ pub(super) fn find_background_menu_shortcut_item(pid: u32, normalized: &str, mod
         }
         match read_menubar_item_labels(top_item.as_ptr(), deadline) {
             Ok((title, desc)) => {
-                if title.as_deref().is_some_and(is_apple_menu_label) || desc.as_deref().is_some_and(is_apple_menu_label)
+                if (idx == 0 && is_blocked_menubar_labels(title.as_deref(), desc.as_deref()))
+                    || title.as_deref().is_some_and(is_apple_menu_label)
+                    || desc.as_deref().is_some_and(is_apple_menu_label)
                 {
                     continue;
                 }
@@ -1783,15 +1831,52 @@ mod tests {
             layer: 3,
             bounds: Rect { x: 640.0, y: 250.0, width: 40.0, height: 20.0 },
         };
+        let context_menu = WindowOverlayRecord {
+            window_id: 101,
+            owner_pid: 42,
+            layer: 101,
+            bounds: Rect { x: 640.0, y: 250.0, width: 180.0, height: 220.0 },
+        };
         // Uncovered point inside on-screen window with non-overlapping sibling popup passes.
-        assert!(detached_hit_belongs_to_unobscured_window(42, 62, (660.0, 268.0), Some(win), &[sibling_aside]));
+        assert!(detached_hit_belongs_to_unobscured_window(42, 62, (660.0, 268.0), Some(win), &[sibling_aside], false));
         // Tiny non-window tooltip does not falsely block.
-        assert!(detached_hit_belongs_to_unobscured_window(42, 62, (660.0, 268.0), Some(win), &[tiny_tooltip]));
+        assert!(detached_hit_belongs_to_unobscured_window(42, 62, (660.0, 268.0), Some(win), &[tiny_tooltip], false));
         // Real same-PID dialog covering the point fails closed.
-        assert!(!detached_hit_belongs_to_unobscured_window(42, 62, (660.0, 268.0), Some(win), &[covering_dialog]));
+        assert!(!detached_hit_belongs_to_unobscured_window(
+            42,
+            62,
+            (660.0, 268.0),
+            Some(win),
+            &[covering_dialog],
+            false
+        ));
+        // Non-menu detached hit under a large same-PID layer>0 overlay still fails closed.
+        assert!(!detached_hit_belongs_to_unobscured_window(42, 62, (660.0, 268.0), Some(win), &[context_menu], false));
+        // Detached native context menu (`AXMenu -> AXApplication`) over its own layer=101 overlay is allowed,
+        // while a layer=0 sibling window covering the point still fails closed.
+        assert!(detached_hit_belongs_to_unobscured_window(42, 62, (660.0, 268.0), Some(win), &[context_menu], true));
+        assert!(!detached_hit_belongs_to_unobscured_window(
+            42,
+            62,
+            (660.0, 268.0),
+            Some(win),
+            &[covering_dialog, context_menu],
+            true
+        ));
         // Off-screen / inactive-Space window (`None` bounds) fails closed.
-        assert!(!detached_hit_belongs_to_unobscured_window(42, 62, (660.0, 268.0), None, &[]));
-        // Point outside window bounds fails closed.
-        assert!(!detached_hit_belongs_to_unobscured_window(42, 62, (100.0, 100.0), Some(win), &[]));
+        assert!(!detached_hit_belongs_to_unobscured_window(42, 62, (660.0, 268.0), None, &[], false));
+        assert!(!detached_hit_belongs_to_unobscured_window(42, 62, (660.0, 268.0), None, &[context_menu], true));
+        // Point outside window bounds fails closed for non-menus.
+        assert!(!detached_hit_belongs_to_unobscured_window(42, 62, (100.0, 100.0), Some(win), &[], false));
+    }
+
+    #[test]
+    fn aria_menubar_inside_window_or_web_area_never_skips_window_isolation() {
+        assert!(is_native_app_menubar(true, false, false, None));
+        assert!(!is_native_app_menubar(false, false, false, None));
+        assert!(!is_native_app_menubar(true, true, false, None));
+        assert!(!is_native_app_menubar(true, false, true, None));
+        assert!(!is_native_app_menubar(true, true, true, Some(200)));
+        assert!(!is_native_app_menubar(true, false, false, Some(200)));
     }
 }

@@ -151,8 +151,20 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         XCTAssertNotNil(balance)
         XCTAssertGreaterThan(balance ?? 0, 200_000)
         XCTAssertEqual(WidgetExpression.format(500, style: "currency"), "$500")
+        XCTAssertEqual(WidgetExpression.format(12.5, style: "currency"), "$12.50")
+        XCTAssertEqual(WidgetExpression.format(12.0, style: "currency"), "$12.00")
         XCTAssertEqual(WidgetExpression.format(7.0, style: "percent"), "7.0%")
         XCTAssertEqual(WidgetExpression.format(142_000, style: "currency_delta"), "+$142k")
+
+        let tricky = #"<ifr<iframe src="https://evil.example">ame src="https://evil.example"><script src="https://evil.example/x.js"><link href="//evil.example/a.css"><div>ok</div>"#
+        let cleaned = WidgetHTMLShell.sanitize(tricky)
+        XCTAssertFalse(cleaned.localizedCaseInsensitiveContains("iframe"))
+        XCTAssertFalse(cleaned.localizedCaseInsensitiveContains("script"))
+        XCTAssertFalse(cleaned.localizedCaseInsensitiveContains("evil.example"))
+        XCTAssertTrue(cleaned.contains("<div>ok</div>"))
+        let wrappedNewlineAccent = WidgetHTMLShell.wrap(html: "<p>hi</p>", title: "Test", accentHex: "#123456\n")
+        XCTAssertTrue(wrappedNewlineAccent.contains("--cl-accent: #2B6AF5;"))
+        XCTAssertFalse(wrappedNewlineAccent.contains("#123456"))
     }
 
     @MainActor
@@ -449,9 +461,63 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
 
         let sentBefore = ws.sentJSONObjects().count
         releaseRead.get()?.resume(returning: .unclear)
-        await Task.yield()
-        await Task.yield()
+        try? await Task.sleep(nanoseconds: 15_000_000)
+        XCTAssertFalse(ctrl.isSessionRunning)
         XCTAssertEqual(ws.sentJSONObjects().count, sentBefore, "stale card readAnswer must never steer after card dismissal")
+
+        // Also verify direct overlayEngine resolution (without handleConfirmTabKey cancelling cardReading) blocks stale steering.
+        let releaseRead2 = TestBox<CheckedContinuation<SpokenAnswer?, Never>?>(nil)
+        ctrl.readAnswerOverride = { _, _ in
+            await withCheckedContinuation { cont in releaseRead2.set(cont) }
+        }
+        let directConfirm = Task {
+            await ctrl.awaitOverlayConfirm(id: "h-conf-direct", target: CGPoint(x: 400, y: 300), on: obs,
+                                           label: "Post update", startEpoch: ctrl.coordinator.stateEpoch,
+                                           ownerID: "helper-1", accentColor: .teal)
+        }
+        let shown2 = await waitUntil(2) { ctrl.activeConfirm?.id == "h-conf-direct" }
+        XCTAssertTrue(shown2)
+        let now2 = LiveClock.monotonicNanoseconds()
+        XCTAssertTrue(ctrl.answerCard(with: TranscriptUtterance(itemID: "u2", text: "wait maybe", words: [], isFinal: true, speechOnsetNS: now2 + 10_000_000, completedNS: now2 + 20_000_000)))
+        let waitingRead2 = await waitUntil(2) { releaseRead2.get() != nil }
+        XCTAssertTrue(waitingRead2)
+        // Resolve directly in overlayEngine BEFORE awaitOverlayConfirm unwinds; cardReading is NOT cancelled yet.
+        XCTAssertEqual(ctrl.overlayEngine.resolveConfirm(id: "h-conf-direct", approved: true), .approved)
+        releaseRead2.get()?.resume(returning: .unclear)
+        let outcome2 = await directConfirm.value
+        XCTAssertEqual(outcome2, .approved)
+        try? await Task.sleep(nanoseconds: 15_000_000)
+        XCTAssertFalse(ctrl.isSessionRunning)
+        XCTAssertEqual(ws.sentJSONObjects().count, sentBefore, "resolved overlay card must block stale readAnswer before awaitOverlayConfirm unwinds")
+
+        // Stopping an active helper holding ConfirmTurn while a second confirm is queued must keep mutex exclusivity,
+        // preserve the queued confirm's instant onConfirmResolved callback, and restore main's original taskLabel.
+        ctrl.taskLabel = "Editing report"
+        ctrl.activeHelpers = [HelperSummary(id: "helper-stop", name: "Mail", task: "Send mail", color: .teal, phase: .waitingForConfirm)]
+        let c1 = Task {
+            await ctrl.awaitOverlayConfirm(id: "h-stop-1", target: CGPoint(x: 400, y: 300), on: obs,
+                                           label: "Send mail", startEpoch: ctrl.coordinator.stateEpoch,
+                                           ownerID: "helper-stop", accentColor: .teal)
+        }
+        let shownStop1 = await waitUntil(2) { ctrl.activeConfirm?.id == "h-stop-1" }
+        XCTAssertTrue(shownStop1)
+        let c2 = Task {
+            await ctrl.awaitOverlayConfirm(id: "h-queued-2", target: CGPoint(x: 420, y: 320), on: obs,
+                                           label: "Save file", startEpoch: ctrl.coordinator.stateEpoch,
+                                           ownerID: "helper-2", accentColor: .amber)
+        }
+        let queued2 = await waitUntilAsync(2) { await ctrl.confirmTurn.waitingCount == 1 }
+        XCTAssertTrue(queued2)
+        ctrl.stopHelper(id: "helper-stop")
+        let shownQueued2 = await waitUntil(2) { ctrl.activeConfirm?.id == "h-queued-2" }
+        XCTAssertTrue(shownQueued2)
+        XCTAssertEqual(ctrl.taskLabel, "Confirm: Save file")
+        XCTAssertTrue(ctrl.handleConfirmTabKey())
+        let res1 = await c1.value
+        let res2 = await c2.value
+        XCTAssertEqual(res1, .cancelled)
+        XCTAssertEqual(res2, .approved)
+        XCTAssertEqual(ctrl.taskLabel, "Editing report", "stopping a helper mid-confirm must not poison queued confirm's saved taskLabel")
 
         // 2. clearDrawings by display prunes stale aliases so a later explicitly named drawing keeps named- persistence.
         ctrl.cachedDisplays = [ComputahDisplayInfo(displayID: 1, bounds: ComputahRect(x: 0, y: 0, width: 1440, height: 900), scale: 2, isMain: true)]
@@ -460,7 +526,7 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
             payload: CommandPayload(points: [CGPoint(x: 0.2, y: 0.2), CGPoint(x: 0.4, y: 0.4)], inkKind: .circle)
         )
         ctrl.renderPreviewOnOverlay(circle, isFinalized: true)
-        XCTAssertNotNil(ctrl.drawingsSummary()?.contains("d1"))
+        XCTAssertEqual(ctrl.drawingsSummary()?.contains("d1"), true)
         _ = ctrl.clearDrawings(CommandPayload(targetDisplayID: 1))
         var namedPayload = CommandPayload(points: [CGPoint(x: 0.3, y: 0.3), CGPoint(x: 0.5, y: 0.5)], inkKind: .circle)
         namedPayload.drawingID = "d1"

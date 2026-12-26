@@ -351,14 +351,21 @@ pub(super) fn find_nonnegative_layer_window_by_id(pid: u32, window_id: u64) -> R
     lookup_window_by_id(Some(pid), window_id, |layer| layer >= 0)
 }
 
+const OPEN_AND_SAVE_PANEL_SERVICE: &str = "/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/com.apple.appkit.xpc.openAndSavePanelService.xpc/Contents/MacOS/com.apple.appkit.xpc.openAndSavePanelService";
+
+pub(super) fn is_owned_panel_service(service_pid: u32, host_pid: u32) -> bool {
+    if service_pid == host_pid || process_path(service_pid).as_deref() != Some(OPEN_AND_SAVE_PANEL_SERVICE) {
+        return false;
+    }
+    let Some(service_resp) = super::cf_helpers::responsible_pid_for(service_pid) else {
+        return false;
+    };
+    service_resp == host_pid || Some(service_resp) == super::cf_helpers::responsible_pid_for(host_pid)
+}
+
 pub(super) fn panel_service_pid(pid: u32, host_id: u64, proxy_id: u64) -> Option<u32> {
-    const SERVICE: &str = "/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/com.apple.appkit.xpc.openAndSavePanelService.xpc/Contents/MacOS/com.apple.appkit.xpc.openAndSavePanelService";
     let proxy = lookup_window_by_id(None, proxy_id, |layer| layer == 0).ok()??;
-    if proxy.on_screen
-        || proxy.pid == pid
-        || process_path(proxy.pid).as_deref() != Some(SERVICE)
-        || super::cf_helpers::responsible_pid_for(proxy.pid)? != super::cf_helpers::responsible_pid_for(pid)?
-    {
+    if proxy.on_screen || !is_owned_panel_service(proxy.pid, pid) {
         return None;
     }
     let host = find_window_by_id(pid, host_id).ok()??;
