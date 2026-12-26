@@ -128,7 +128,7 @@ public final class OverlayStageManager {
     /// WindowServer burn ~0% CPU.
     private func startFrameTicker() {
         ticker?.stop()
-        guard let view = panelsByDisplayID.values.first?.contentView else { return }
+        guard let view = panelsByDisplayID[CGMainDisplayID()]?.contentView ?? panelsByDisplayID.values.first?.contentView else { return }
         ticker = FrameTicker(view: view) { [weak self] presentAt in
             guard let self else { return }
             let now = LiveClock.monotonicSeconds() + presentAt
@@ -162,7 +162,11 @@ public final class OverlayStageManager {
         guard hoverMonitors.isEmpty else { return }
         let handler: (NSEvent) -> Void = { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.controller.overlayEngine.hasInteractiveMarks() || LabelHover.shared.hit != nil else { return }
+                guard let self,
+                      self.controller.overlayEngine.hasInteractiveMarks()
+                        || LabelHover.shared.hit != nil
+                        || LabelHover.shared.isDragging
+                        || self.panelsByDisplayID.values.contains(where: { !$0.ignoresMouseEvents }) else { return }
                 let before = LabelHover.shared.hit
                 self.updateLabelHover()
                 if LabelHover.shared.hit != before {
@@ -189,15 +193,22 @@ public final class OverlayStageManager {
         let m = NSEvent.mouseLocation
         let p = CGPoint(x: m.x, y: controller.primaryDisplayHeight - m.y)
         if hover.isDragging {
-            for panel in panelsByDisplayID.values {
-                let wantsClicks = panel.frame.contains(m)
-                if panel.ignoresMouseEvents == wantsClicks {
-                    panel.ignoresMouseEvents = !wantsClicks
+            if (NSEvent.pressedMouseButtons & 1) == 0 {
+                hover.isDragging = false
+            } else {
+                for panel in panelsByDisplayID.values {
+                    let wantsClicks = panel.frame.contains(m)
+                    if panel.ignoresMouseEvents == wantsClicks {
+                        panel.ignoresMouseEvents = !wantsClicks
+                    }
                 }
+                return
             }
-            return
         }
-        let hit = LabelHits.hit(p)
+        let rawHit = LabelHits.hit(p)
+        let hit = rawHit.flatMap { candidate in
+            candidate.isLabel ? (controller.overlayEngine.label(id: candidate.id) != nil ? candidate : nil) : candidate
+        }
         if hover.hit != hit { hover.hit = hit }
         // Showing a × never blocks what's under the pointer; only being on the thing itself (or its ×) does,
         // and only on the display panel under the pointer so other displays stay click-through.
@@ -431,6 +442,14 @@ enum LabelHits {
 
     static func reset() { lock.withLock { byDisplay.removeAll() } }
 
+    static func remove(id: String) {
+        lock.withLock {
+            for key in byDisplay.keys {
+                byDisplay[key]?.removeAll { $0.id == id }
+            }
+        }
+    }
+
     /// The × itself: a small white disc with a soft shadow.
     static func drawCloseMark(at c: CGPoint, context: inout GraphicsContext) {
         let disc = Path(ellipseIn: CGRect(x: c.x - 10, y: c.y - 10, width: 20, height: 20))
@@ -513,6 +532,7 @@ private struct LabelCloseButton: View {
                     Button {
                         if hit.isLabel { controller.overlayEngine.dismissLabel(id: hit.id) }
                         else { controller.overlayEngine.removeAnnotations { id, _ in id == hit.id } }
+                        LabelHits.remove(id: hit.id)
                         dragStartAnchorCG = nil
                         LabelHover.shared.isDragging = false
                         LabelHover.shared.hit = nil

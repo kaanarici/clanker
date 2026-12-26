@@ -165,10 +165,18 @@ public enum Updater {
     }
 
     /// Opens `app` a moment after this process exits, so the new copy starts clean.
-    public static func relaunch(_ app: URL) throws {
+    public static func relaunch(_ app: URL, arguments: [String] = []) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", "while kill -0 \(ProcessInfo.processInfo.processIdentifier) 2>/dev/null; do sleep 0.2; done; /usr/bin/open \"$0\"", app.path]
+        var shellArgs = [
+            "-c",
+            "pid=\"$1\"; app=\"$2\"; shift 2; while kill -0 \"$pid\" 2>/dev/null; do sleep 0.2; done; if [ \"$#\" -gt 0 ]; then /usr/bin/open \"$app\" --args \"$@\"; else /usr/bin/open \"$app\"; fi",
+            "_",
+            "\(ProcessInfo.processInfo.processIdentifier)",
+            app.path
+        ]
+        shellArgs.append(contentsOf: arguments)
+        process.arguments = shellArgs
         try process.run()
     }
 

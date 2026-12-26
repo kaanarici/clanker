@@ -185,8 +185,9 @@ package final class KeySetup: ObservableObject {
     package func submit() {
         guard canCheck else { return }
         let selection = provider
-        let typed = asksForKey || isLocal
-        let key = (typed ? entry : loadKey(selection) ?? "").trimmed
+        let entered = entry.trimmed
+        let typed = asksForKey || (isLocal && !entered.isEmpty)
+        let key = typed ? entered : (loadKey(selection) ?? "").trimmed
         guard !selection.requiresAPIKey || !key.isEmpty else {
             check.fail("No key found. Paste a key and try again.")
             return

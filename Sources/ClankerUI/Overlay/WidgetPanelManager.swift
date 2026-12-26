@@ -116,12 +116,13 @@ public final class WidgetPanelManager {
                     host.rootView = makeRootView(for: widget, hoverState: hoverState)
                 }
                 if abs(existing.frame.width - panelFrame.width) > 1 || abs(existing.frame.height - panelFrame.height) > 1 {
-                    let resized = NSRect(
-                        x: existing.frame.midX - panelFrame.width / 2,
-                        y: existing.frame.midY - panelFrame.height / 2,
-                        width: panelFrame.width,
-                        height: panelFrame.height
-                    )
+                    var x = existing.frame.midX - panelFrame.width / 2
+                    var y = existing.frame.midY - panelFrame.height / 2
+                    if let visible = (existing.screen ?? NSScreen.main)?.visibleFrame.insetBy(dx: 16, dy: 16) {
+                        x = min(max(x, visible.minX), max(visible.minX, visible.maxX - panelFrame.width))
+                        y = min(max(y, visible.minY), max(visible.minY, visible.maxY - panelFrame.height))
+                    }
+                    let resized = NSRect(x: x, y: y, width: panelFrame.width, height: panelFrame.height)
                     existing.setFrame(resized, display: true, animate: !controller.effectiveReduceMotion)
                 }
             } else {

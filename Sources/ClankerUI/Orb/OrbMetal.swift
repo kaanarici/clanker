@@ -30,7 +30,16 @@ struct MetalOrbView: NSViewRepresentable {
         view.isPaused = !isVisible || reduceMotion
         view.enableSetNeedsDisplay = false
         view.delegate = context.coordinator
+        context.coordinator?.voiceTarget = voiceLevel
+        context.coordinator?.colourOnly = colourOnly
+        context.coordinator?.listenTarget = isListening ? 1 : 0
+        context.coordinator?.reduceMotion = reduceMotion
         context.coordinator?.pulse = pulse
+        if reduceMotion && isVisible {
+            DispatchQueue.main.async {
+                if view.window != nil && view.drawableSize.width > 0 { view.draw() }
+            }
+        }
         return view
     }
 
@@ -63,15 +72,16 @@ final class OrbPulse: @unchecked Sendable {
 }
 
 package final class OrbRenderer: NSObject, MTKViewDelegate {
-    static let shared: (MTLDevice, MTLRenderPipelineState)? = {
+    static let shared: (MTLDevice, MTLRenderPipelineState, MTLCommandQueue)? = {
         guard let device = MTLCreateSystemDefaultDevice(),
+              let queue = device.makeCommandQueue(),
               let library = try? device.makeLibrary(source: shaderSource, options: nil) else { return nil }
         let desc = MTLRenderPipelineDescriptor()
         desc.vertexFunction = library.makeFunction(name: "orbVertex")
         desc.fragmentFunction = library.makeFunction(name: "orbFragment")
         desc.colorAttachments[0].pixelFormat = .bgra8Unorm
         guard let pipeline = try? device.makeRenderPipelineState(descriptor: desc) else { return nil }
-        return (device, pipeline)
+        return (device, pipeline, queue)
     }()
 
     let device: MTLDevice
@@ -102,7 +112,7 @@ package final class OrbRenderer: NSObject, MTKViewDelegate {
     }
 
     static func make() -> OrbRenderer? {
-        guard let (device, pipeline) = shared, let queue = device.makeCommandQueue() else { return nil }
+        guard let (device, pipeline, queue) = shared else { return nil }
         return OrbRenderer(device: device, pipeline: pipeline, queue: queue)
     }
 
@@ -115,7 +125,11 @@ package final class OrbRenderer: NSObject, MTKViewDelegate {
 
     func resetClock() { lastTime = CACurrentMediaTime() }
 
-    package func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+    package func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        if reduceMotion && !Self.broken && size.width > 0 && size.height > 0 {
+            view.draw()
+        }
+    }
 
     /// Checks stop every orb from drawing, as a graphics fault would.
     package nonisolated(unsafe) static var broken = false

@@ -157,6 +157,7 @@ package struct OnboardingView: View {
         .onChange(of: step) { _, new in enter(new) }
         .onDisappear {
             PermissionPoll.shared.release()
+            setup.cancelCheck()
             stopRecording()
         }
     }
@@ -417,6 +418,7 @@ package struct OnboardingView: View {
     }
 
     private func startRecording() {
+        stopRecording()
         recording = true
         candidate = nil
         shortcut?.suspend()

@@ -47,6 +47,7 @@ public final class PhysicalInputMonitor {
         // Always monitor Escape & ⌘. locally inside our companion windows
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
             guard let self else { return event }
+            if event.keyCode != 48 { self.personTyped() }
             if event.keyCode == 53 { // Escape
                 // Esc declines a waiting confirmation before anything else.
                 self.controller.overlayEngine.resolveConfirm(approved: false)
@@ -105,7 +106,7 @@ public final class PhysicalInputMonitor {
         if cardWaits { armTab() }
     }
 
-    var tabAnswersCard: Bool { confirmKey?.isActive == true }
+    public var tabAnswersCard: Bool { confirmKey?.isActive == true }
 
     /// The driver stamps every event it posts with this marker (and posts from its own process);
     /// those are the agent's own clicks and keystrokes, never the user taking over.

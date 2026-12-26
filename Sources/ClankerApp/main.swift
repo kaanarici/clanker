@@ -121,19 +121,20 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
 
         confirmLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
             guard let self, self.controller.hasWaitingConfirm else { return event }
-            if event.type == .keyDown, event.keyCode == 48 { // Tab
+            if event.type == .keyDown,
+               event.keyCode == 48, // Tab
+               !event.isARepeat,
+               event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+               self.inputMonitor?.tabAnswersCard == true {
                 if self.controller.handleConfirmTabKey() {
                     return nil
                 }
             } else if event.type == .leftMouseDown {
-                var ownControls = self.widgetManager?.widgetWindowNumbers ?? []
-                if let compWin = self.composerController?.windowNumber {
-                    ownControls.insert(compWin)
-                }
-                guard LiveCompanionController.shouldInterceptConfirmClick(
-                    windowNumber: event.window?.windowNumber,
-                    excludedControlWindowNumbers: ownControls
-                ) else { return event }
+                // Only intercept clicks targeting the overlay confirm strip, never Settings, Onboarding, Permissions, or Key windows.
+                guard let winNum = event.window?.windowNumber,
+                      winNum > 0,
+                      self.overlayManager?.overlayWindowNumbers.contains(CGWindowID(winNum)) == true
+                else { return event }
                 let loc = NSEvent.mouseLocation
                 let primaryH = NSScreen.screens.first?.frame.height ?? self.controller.primaryDisplayHeight
                 let cgPt = CGPoint(x: loc.x, y: primaryH - loc.y)
@@ -186,11 +187,6 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
         }
         RunLoop.main.add(timer, forMode: .common)
         cursorLogTimer = timer
-    }
-
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        composerController?.show()
-        return true
     }
 
     private func buildMainMenu() -> NSMenu {

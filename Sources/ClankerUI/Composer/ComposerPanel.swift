@@ -174,6 +174,8 @@ public final class ComposerPanelController: NSObject {
     private var dragStartProgress: CGFloat = 0
     private var dragDistance: CGFloat = 0
     private var lastScrollTime: TimeInterval = 0
+    private var lastScrollWallTime: CFTimeInterval = 0
+    private var registeredReopenHandler = false
     /// Finger travel (points) that maps to a full open or close.
     private let pullTravel: CGFloat = 240
 
@@ -194,10 +196,14 @@ public final class ComposerPanelController: NSObject {
         (swipeMonitors + pointerMonitors).forEach(NSEvent.removeMonitor)
         hoverTimer?.invalidate()
         displayLink?.invalidate()
-        NSAppleEventManager.shared().removeEventHandler(
-            forEventClass: AEEventClass(kCoreEventClass),
-            andEventID: AEEventID(kAEReopenApplication)
-        )
+        DockTileLocator.stopFollowing()
+        cover.hide()
+        if registeredReopenHandler {
+            NSAppleEventManager.shared().removeEventHandler(
+                forEventClass: AEEventClass(kCoreEventClass),
+                andEventID: AEEventID(kAEReopenApplication)
+            )
+        }
     }
 
     /// Display the composer is on; tasks act on this display.
@@ -428,6 +434,7 @@ public final class ComposerPanelController: NSObject {
             forEventClass: AEEventClass(kCoreEventClass),
             andEventID: AEEventID(kAEReopenApplication)
         )
+        registeredReopenHandler = true
     }
 
     // MARK: Open / close
@@ -620,6 +627,7 @@ public final class ComposerPanelController: NSObject {
         home.orbVisible = false
         home.orbCenterCG = nil
         home.fadeStart = -.infinity
+        home.settling = false
         home.isHome = true
         controller.overlayEngine.cursorEngine.hide()
     }
@@ -659,7 +667,13 @@ public final class ComposerPanelController: NSObject {
     }
 
     private func animate(to value: CGFloat) {
-        leaving = false
+        if leaving {
+            leaving = false
+            if let panel {
+                coverDimple(emptyState, .below, panel)
+                DockIcon.set(emptyState)
+            }
+        }
         target = value
         motion = DockFlight(from: flight.progress, to: value, velocity: flight.velocity, scale: flightScale)
         flightStart = CACurrentMediaTime()
@@ -692,7 +706,14 @@ public final class ComposerPanelController: NSObject {
             leave(panel)
             return
         }
-        if dragging { layout(); return }
+        if dragging {
+            if CACurrentMediaTime() - lastScrollWallTime > 2.0 {
+                finishDrag()
+                return
+            }
+            layout()
+            return
+        }
         guard flying else {
             if !cover.isUp { stopDisplayLink() }
             return
@@ -810,7 +831,7 @@ public final class ComposerPanelController: NSObject {
     }
 
     private func isOverComposer(_ location: CGPoint) -> Bool {
-        guard let panel, panel.isVisible, flight.progress > 0.9 else { return false }
+        guard let panel, panel.isVisible, flight.progress > 0.9, flight.contentWidth <= 420 else { return false }
         let f = panel.frame, at = CGPoint(x: location.x - f.minX, y: f.maxY - location.y)
         guard CGRect(x: f.midX - 180, y: f.maxY - 140, width: 360, height: 140).contains(location), flight.catches(at) else { return false }
         // Over a long draft or approval the fingers are reading, not throwing.
@@ -831,6 +852,11 @@ public final class ComposerPanelController: NSObject {
     }
 
     private func handleScroll(_ event: NSEvent) {
+        let ending = event.phase.contains(.ended) || event.phase.contains(.cancelled)
+        if ending && dragging {
+            finishDrag()
+            return
+        }
         guard event.hasPreciseScrollingDeltas, event.momentumPhase.isEmpty, !reduceMotion else { return }
         // Positive when the fingers move up the trackpad, regardless of natural scrolling.
         let fingerUp = event.isDirectionInvertedFromDevice ? -event.scrollingDeltaY : event.scrollingDeltaY
@@ -853,6 +879,7 @@ public final class ComposerPanelController: NSObject {
             dragStartProgress = flight.progress
             dragDistance = 0
             lastScrollTime = event.timestamp
+            lastScrollWallTime = CACurrentMediaTime()
             startDisplayLink()
             return
         }
@@ -868,18 +895,21 @@ public final class ComposerPanelController: NSObject {
             flight.velocity = flight.velocity * 0.6 + instant * 0.4
             flight.progress = p
             lastScrollTime = event.timestamp
-        } else if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
-            dragging = false
-            // Project where the throw would glide, then commit to the nearer end.
-            let projected = flight.progress + flight.velocity * 0.18
-            if projected > 0.5 {
-                isOpen = true
-                CursorHome.shared.orbVisible = true
-                panel?.allowKeyFocus = true
-                animate(to: 1)
-            } else {
-                hide()
-            }
+            lastScrollWallTime = CACurrentMediaTime()
+        }
+    }
+
+    private func finishDrag() {
+        dragging = false
+        // Project where the throw would glide, then commit to the nearer end.
+        let projected = flight.progress + flight.velocity * 0.18
+        if projected > 0.5 {
+            isOpen = true
+            CursorHome.shared.orbVisible = true
+            panel?.allowKeyFocus = true
+            animate(to: 1)
+        } else {
+            hide()
         }
     }
 }

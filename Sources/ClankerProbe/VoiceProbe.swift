@@ -89,9 +89,10 @@ enum VoiceProbe {
         }
 
         let obs = screenObservation(jpeg: jpeg)
+        let audioLine = AudioLine()
         pipeline.onAudioChunk = { chunk, onset in
             if onset { box.mutate { $0.onset = chunk.captureMonotonicNS } }
-            if native { adapter.streamAudio(chunk, speechOnset: onset) } else { Task { await transcriber.appendAudioChunk(chunk, speechOnset: onset) } }
+            if native { adapter.streamAudio(chunk, speechOnset: onset) } else { audioLine.add { await transcriber.appendAudioChunk(chunk, speechOnset: onset) } }
             if onset && mode != "before" && !transcribeOnly { Task { await adapter.preload(observation: obs.observation, frame: obs.frame) } }
         }
         pipeline.onSpeechEnd = { endNS in
@@ -99,7 +100,7 @@ enum VoiceProbe {
             if native {
                 Task { await adapter.submitAudioTurn(observation: obs.observation, steeringRevision: 1, displayGeneration: 1, connectionNamespace: 1) }
             } else {
-                Task { await transcriber.commitTurn(endedAtMonotonicNS: endNS) }
+                audioLine.add { await transcriber.commitTurn(endedAtMonotonicNS: endNS) }
             }
         }
 
@@ -142,7 +143,8 @@ enum VoiceProbe {
 
     /// 24 kHz mono samples of `text` from `say`.
     private static func say(_ text: String) -> [Float]? {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("voice-probe.wav")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("voice-probe-\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/say")
         p.arguments = ["-o", url.path, "--file-format=WAVE", "--data-format=LEI16@24000", text]

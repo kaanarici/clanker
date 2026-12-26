@@ -43,7 +43,7 @@ public struct LuminousVoiceOrbView: View {
                     MetalOrbView(voiceLevel: voiceLevel, isListening: isListening, reduceMotion: !animated, isVisible: isVisible, colourOnly: colourOnly, pulse: pulse)
                         .id(renderer)
                 }
-                .task(id: isVisible) { await keepDrawing() }
+                .task(id: isVisible ? (animated ? 2 : 1) : 0) { await keepDrawing() }
             } else if animated && isVisible {
                 TimelineView(.animation) { tl in core(phase: tl.date.timeIntervalSinceReferenceDate) }
             } else {

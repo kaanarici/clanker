@@ -92,13 +92,12 @@ public final class GlobalShortcut {
     public private(set) var registrationFailed = false
     private var observer: NSObjectProtocol?
     private let action: () -> Void
-    nonisolated(unsafe) private static var current: GlobalShortcut?
 
     public init(action: @escaping () -> Void) {
         self.action = action
-        GlobalShortcut.current = self
-        HotKeyCenter.on(id: 1) {
-            GlobalShortcut.current?.action()
+        HotKeyCenter.on(id: 1) { [weak self] in
+            guard let self else { return }
+            self.action()
             NotificationCenter.default.post(name: GlobalShortcut.pressed, object: nil)
         }
         register(LiveShortcut.saved)
@@ -109,7 +108,6 @@ public final class GlobalShortcut {
 
     isolated deinit {
         if let observer { NotificationCenter.default.removeObserver(observer) }
-        if GlobalShortcut.current === self { GlobalShortcut.current = nil }
         suspend()
     }
 

@@ -22,17 +22,34 @@ struct PillLabel: View {
     /// frame, so they can never drift apart.
     @State private var lineWidth: CGFloat = 0
     @State private var follower = LineFollower()
+    @State private var settled = false
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !(isHearing && animated) || follower.isSettled(at: lineWidth))) { tl in
-            let shown = isHearing && animated ? follower.step(toward: lineWidth, at: tl.date.timeIntervalSinceReferenceDate) : lineWidth
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !(isHearing && animated) || settled)) { tl in
+            let shown = isHearing && animated ? stepFollower(at: tl.date.timeIntervalSinceReferenceDate) : lineWidth
             sizer(shown: shown).hidden()
                 .overlay { ZStack { visible(shown: shown) } }
         }
         .font(.system(size: fontSize, weight: .medium))
         .foregroundStyle(.primary)
         .lineLimit(1)
-        .onChange(of: isHearing) { _, hearing in if hearing { follower.reset(to: fontSize * 3) } }
+        .onChange(of: isHearing) { _, hearing in
+            settled = false
+            if hearing { follower.reset(to: fontSize * 3) }
+        }
+        .onChange(of: lineWidth) { _, _ in
+            if settled { settled = false }
+        }
+    }
+
+    private func stepFollower(at t: Double) -> CGFloat {
+        let shown = follower.step(toward: lineWidth, at: t)
+        if !settled && follower.isSettled(at: lineWidth) {
+            DispatchQueue.main.async {
+                if follower.isSettled(at: lineWidth) { settled = true }
+            }
+        }
+        return shown
     }
 
     /// The pill's width while hearing: the shown part of the line, from a short minimum up to its room.
@@ -166,16 +183,22 @@ struct SpeechLine: View {
 
     /// Plenty for one utterance; past this the oldest words, long out of sight, are let go.
     private static let keep = 80
+    @State private var lineCache = LineCache()
+
+    private final class LineCache {
+        var text = ""
+        var fontSize: CGFloat = 0
+        var rendered = Text(verbatim: "")
+    }
 
     var body: some View {
-        let all = text.split(separator: " ").map(String.init)
         let scroll = max(0, shown - width)
         let feather = min(fontSize * 2, width / 2)
         // The right edge fades exactly like the left: fully soft whenever words run past it, easing off over
         // the last few points as the line catches up, so a settled line ends crisp.
         let arriving = min(1, max(0, (natural - shown) / 3))
         let leaving = min(1, scroll / feather)
-        line(all, from: max(0, all.count - Self.keep))
+        renderedLine()
             .fixedSize()
             .onGeometryChange(for: CGFloat.self, of: \.size.width) { natural = $0 }
             .offset(x: -scroll)
@@ -189,6 +212,18 @@ struct SpeechLine: View {
                     .init(color: .black.opacity(1 - arriving), location: 1),
                 ], startPoint: .leading, endPoint: .trailing)
             }
+    }
+
+    private func renderedLine() -> Text {
+        if lineCache.text == text && lineCache.fontSize == fontSize {
+            return lineCache.rendered
+        }
+        let all = text.split(separator: " ").map(String.init)
+        let rendered = line(all, from: max(0, all.count - Self.keep))
+        lineCache.text = text
+        lineCache.fontSize = fontSize
+        lineCache.rendered = rendered
+        return rendered
     }
 
     /// The words, with a named app's icon before its name.

@@ -29,7 +29,10 @@ class Script:
 
     def answer(self, messages):
         def words(m): return m["content"] if isinstance(m.get("content"), str) else " ".join(p.get("text", "") for p in m.get("content") or [])
-        start = max(i for i, m in enumerate(messages) if m["role"] == "user" and any(k in words(m).lower() for k in self.plans))
+        start = max((i for i, m in enumerate(messages) if m["role"] == "user" and any(k in words(m).lower() for k in self.plans)), default=None)
+        if start is None:
+            self.note("unmatched")
+            return {"content": "OK"}
         steps = next(s for k, s in self.plans.items() if k in words(messages[start]).lower())
         answers = [words(m) for m in messages[start:] if m["role"] == "tool"]
         self.note(f"answer {answers[-1]}" if answers else "request")

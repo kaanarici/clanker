@@ -7,9 +7,9 @@ import SwiftUI
 
 /// Shared by onboarding and the standalone permissions menu.
 @MainActor
-public final class PermissionsWindowController {
+public final class PermissionsWindowController: NSObject, NSWindowDelegate {
     package private(set) var window: NSWindow?
-    public init() {}
+    public override init() { super.init() }
 
     public static let openRequest = Notification.Name("ComputahLive.openPermissions")
 
@@ -19,8 +19,13 @@ public final class PermissionsWindowController {
 
     package func show(hidden: Bool) {
         let win = window ?? SetupWindow.make("Permissions", PermissionsView { [weak self] in self?.window?.close() })
+        win.delegate = self
         window = win
         SetupWindow.present(win, hidden: hidden)
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        window = nil
     }
 }
 

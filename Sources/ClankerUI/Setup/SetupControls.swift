@@ -1,4 +1,5 @@
 import AppKit
+import ClankerCore
 import SwiftUI
 
 // Shared by onboarding, the key window and the permissions window: one set of buttons, rows and small windows.
@@ -195,15 +196,13 @@ package enum SetupWindow {
     }
 }
 
-/// Opens a fresh copy of the app and quits this one, or says it couldn't.
+/// Opens a fresh copy of the app after this copy exits, or says it couldn't.
 @MainActor
 func relaunchApp(onFailure: @escaping @MainActor () -> Void) {
-    let config = NSWorkspace.OpenConfiguration()
-    config.createsNewApplicationInstance = true
-    config.arguments = Array(CommandLine.arguments.dropFirst())
-    NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { app, error in
-        DispatchQueue.main.async {
-            if app != nil && error == nil { NSApp.terminate(nil) } else { onFailure() }
-        }
+    do {
+        try Updater.relaunch(Bundle.main.bundleURL, arguments: Array(CommandLine.arguments.dropFirst()))
+        NSApp.terminate(nil)
+    } catch {
+        onFailure()
     }
 }

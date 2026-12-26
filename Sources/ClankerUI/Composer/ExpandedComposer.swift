@@ -44,8 +44,8 @@ final class ExpandedComposerModel: ObservableObject {
         }
         if mention == nil { apps = MentionCatalog.load() }
         if mention?.query != query.query { highlighted = 0 }
-        mention = query
-        self.anchor = anchor
+        if mention != query { mention = query }
+        if self.anchor != anchor { self.anchor = anchor }
     }
 
     func move(_ delta: Int) {
@@ -207,9 +207,11 @@ struct MarkdownEditor: NSViewRepresentable {
         }
         context.coordinator.restyle()
         DispatchQueue.main.async {
-            tv.window?.makeFirstResponder(tv)
-            tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
-            tv.scrollToEndOfDocument(nil)
+            if tv.window?.firstResponder !== tv {
+                tv.window?.makeFirstResponder(tv)
+                tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+                tv.scrollToEndOfDocument(nil)
+            }
             context.coordinator.refreshMention()
         }
         return scroll
@@ -680,9 +682,10 @@ public struct ExpandedComposerView: View {
         alpha.withUnsafeMutableBytes { buf in
             guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
                                       space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue) else { return }
+            NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
             image.draw(in: CGRect(x: 0, y: 0, width: w, height: h))
-            NSGraphicsContext.current = nil
+            NSGraphicsContext.restoreGraphicsState()
         }
         let inset: CGFloat = (control - image.size.width) / 2
         for x in 0..<w {

@@ -227,9 +227,14 @@ def failing(filters):
             wanted.append(f"--filter={f}")
     out = sh("swift", "test", "--skip-build", *wanted)
     text = out.stdout + out.stderr
-    # A test that started and never passed failed, or took the whole process down with it.
-    ran, passed = (re.findall(rf"Test Case '-\[\S+ (\w+)\]' {how}", text) for how in ("started", "passed"))
-    return ran, [t for t in ran if t not in passed]
+    # A test that started and neither passed nor was skipped failed, or took the whole process down with it.
+    started, passed, skipped = (
+        re.findall(rf"Test Case '-\[(\S+) (\w+)\]' {how}", text)
+        for how in ("started", "passed", "skipped")
+    )
+    passed_set, skipped_set = set(passed), set(skipped)
+    ran = [t for t in started if t not in skipped_set]
+    return [f"{c}.{m}" for c, m in ran], [f"{c}.{m}" for c, m in ran if (c, m) not in passed_set]
 
 
 def main():

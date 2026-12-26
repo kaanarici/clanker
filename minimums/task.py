@@ -46,7 +46,11 @@ def start(patience=10):
 
 def used():
     """Processor seconds so far, and megabytes now."""
-    clock, kb = subprocess.run(["ps", "-o", "cputime=,rss=", "-p", pid()], capture_output=True, text=True).stdout.split()
+    raw = [p for p in pid().splitlines() if p.strip().isdigit()]
+    if not raw: return 0.0, 0.0
+    parts = subprocess.run(["ps", "-o", "cputime=,rss=", "-p", raw[0]], capture_output=True, text=True).stdout.split()
+    if len(parts) < 2: return 0.0, 0.0
+    clock, kb = parts[0], parts[1]
     return sum(float(x) * 60 ** i for i, x in enumerate(reversed(clock.split(":")))), int(kb) / 1024
 
 

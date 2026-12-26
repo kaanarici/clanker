@@ -130,6 +130,7 @@ final class PageDesktop: NSObject, WKNavigationDelegate, ComputahNDJSONTransport
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded?.resume(returning: true); loaded = nil }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { loaded?.resume(returning: false); loaded = nil }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { loaded?.resume(returning: false); loaded = nil }
 
     func eval(_ js: String, _ arguments: [String: Any] = [:]) async -> Any? {
         do { return try await web.callAsyncJavaScript(js, arguments: arguments, contentWorld: .page) } catch { print("js error: \(error)"); return nil }

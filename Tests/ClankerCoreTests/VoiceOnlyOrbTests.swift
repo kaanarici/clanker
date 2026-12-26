@@ -130,7 +130,7 @@ final class VoiceOnlyOrbTests: XCTestCase {
     /// The colour inside the glass orb visibly flows, a voice stirs it more, no frame jumps, and its edge stays clear
     /// for the glass. Drawn offscreen by the real shader.
     func testTheOrbsColourKeepsFlowing() throws {
-        guard let (device, pipeline) = OrbRenderer.shared, let queue = device.makeCommandQueue() else { throw XCTSkip("no GPU here") }
+        guard let (device, pipeline, queue) = OrbRenderer.shared else { throw XCTSkip("no GPU here") }
         let n = 32
         let about = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: n, height: n, mipmapped: false)
         about.usage = [.renderTarget]

@@ -48,8 +48,11 @@ final class UpdateFlow {
                     return
                 }
                 let defaults = UserDefaults.standard
-                if !userAsked, !UpdateSchedule.mayOffer(release.version.description, declined: defaults.string(forKey: Self.skippedKey),
-                                                        at: defaults.object(forKey: Self.skippedAtKey) as? Date) { return }
+                if !userAsked {
+                    guard isQuiet(),
+                          UpdateSchedule.mayOffer(release.version.description, declined: defaults.string(forKey: Self.skippedKey),
+                                                  at: defaults.object(forKey: Self.skippedAtKey) as? Date) else { return }
+                }
                 offer(release, current: current)
             } catch {
                 if userAsked { alert("Couldn’t check for updates", error.localizedDescription) }
@@ -83,6 +86,8 @@ final class UpdateFlow {
                 try Updater.relaunch(app)
                 NSApp.terminate(nil)
             } catch {
+                installing?.close()
+                installing = nil
                 alert("Couldn’t install the update", error.localizedDescription)
             }
         }

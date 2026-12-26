@@ -27,6 +27,8 @@ enum LabelPen {
 
     // MARK: Layout
 
+    private static let availableFontFamilies = Set(NSFontManager.shared.availableFontFamilies)
+
     static func font(_ label: CalloutLabelState) -> Font {
         let weight: Font.Weight = switch label.weight {
         case .regular: .regular
@@ -37,7 +39,7 @@ enum LabelPen {
         }
         // A requested installed font, or the system font.
         if let name = label.fontName,
-           NSFont(name: name, size: label.fontSize) != nil || NSFontManager.shared.availableFontFamilies.contains(name) {
+           NSFont(name: name, size: label.fontSize) != nil || availableFontFamilies.contains(name) {
             return .custom(name, size: label.fontSize).weight(weight)
         }
         return .system(size: label.fontSize, weight: weight)

@@ -37,8 +37,12 @@ class Driver:
 
     def call(self, method, **params):
         self.n += 1; self.p.stdin.write(json.dumps({"request_id": str(self.n), "method": method, "params": params}) + "\n"); self.p.stdin.flush()
-        while (r := json.loads(self.p.stdout.readline())).get("request_id") != str(self.n): pass
-        return r
+        while True:
+            line = self.p.stdout.readline()
+            if not line:
+                raise RuntimeError(f"computah driver exited unexpectedly (rc={self.p.poll()}) while waiting for {method}")
+            r = json.loads(line)
+            if r.get("request_id") == str(self.n): return r
 
     def work_in(self, title):
         self.w = next(w for w in self.call("windows")["result"] if title in w["title"] and w["on_screen"])
@@ -82,5 +86,8 @@ try:
             print("ok  " if ok else "LOST", mode, what, field, "" if ok else f"page heard {heard[:60]!r}, shows {shown[:60]!r}", flush=True)
             if not ok: shot(f"page {mode} {what} {field}"); print("the driver said:", json.dumps([clicked, typed])[:1500], flush=True)
 finally:
-    driver.p.terminate(); chrome.terminate()
+    for proc in (driver.p, chrome):
+        proc.terminate()
+        try: proc.wait(timeout=3)
+        except subprocess.TimeoutExpired: proc.kill(); proc.wait(timeout=2)
 print(f"{right} of {len(results)} right")

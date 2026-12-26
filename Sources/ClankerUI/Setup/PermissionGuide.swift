@@ -25,12 +25,18 @@ package final class PermissionGuide {
     private var timer: Timer?
     private var kind: PermissionKind?
     private var side: Side?
+    private var shownAt = Date.distantPast
+    private var seenSettings = false
+    private var leftSettingsAt: Date?
     static let cardSize = CGSize(width: 296, height: 158)
 
     func show(for kind: PermissionKind) {
         guard !kind.isGranted else { return }
         self.kind = kind
         side = nil
+        shownAt = Date()
+        seenSettings = false
+        leftSettingsAt = nil
         if panel == nil {
             let p = NSPanel(contentRect: CGRect(origin: .zero, size: ShadowSafe.windowSize(for: Self.cardSize)),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -55,15 +61,27 @@ package final class PermissionGuide {
         timer = nil
         panel?.orderOut(nil)
         kind = nil
+        seenSettings = false
+        leftSettingsAt = nil
     }
 
     private func follow() {
         guard let kind, let panel else { return dismiss() }
         if kind.isGranted { return dismiss() }
-        guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.systempreferences" else {
+        let now = Date()
+        let inSettings = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.systempreferences"
+        if !inSettings {
             panel.orderOut(nil)
+            if seenSettings {
+                if leftSettingsAt == nil { leftSettingsAt = now }
+                if let left = leftSettingsAt, now.timeIntervalSince(left) > 5 { dismiss() }
+            } else if now.timeIntervalSince(shownAt) > 15 {
+                dismiss()
+            }
             return
         }
+        seenSettings = true
+        leftSettingsAt = nil
         guard let settings = Self.systemSettingsFrame() else {
             panel.orderOut(nil)
             return

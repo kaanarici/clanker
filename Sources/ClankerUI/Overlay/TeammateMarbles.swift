@@ -9,16 +9,18 @@ import SwiftUI
 package struct TeammateMarbles: View {
     let helpers: [HelperSummary]
     var animated = true
+    var isVisible = true
     /// The one under the pointer, as the panel polls it: tracking areas don't fire in a background panel.
     var hoveredID: String?
     /// Where each marble rests from the orb's centre: its shoulders by default, beside the bar when typing.
     var offset: (Int, Int) -> CGVector = TeammateSlots.offset(index:count:)
     let onStop: (String) -> Void
 
-    package init(helpers: [HelperSummary], animated: Bool = true, hoveredID: String? = nil,
+    package init(helpers: [HelperSummary], animated: Bool = true, isVisible: Bool = true, hoveredID: String? = nil,
                  offset: @escaping (Int, Int) -> CGVector = TeammateSlots.offset(index:count:), onStop: @escaping (String) -> Void) {
         self.helpers = helpers
         self.animated = animated
+        self.isVisible = isVisible
         self.hoveredID = hoveredID
         self.offset = offset
         self.onStop = onStop
@@ -69,7 +71,7 @@ package struct TeammateMarbles: View {
     private func sphere(_ helper: HelperSummary) -> some View {
         let d = TeammateSlots.marbleDiameter
         let tint = helper.color.swiftUIColor
-        return LuminousVoiceOrbView(voiceLevel: 0.15, isListening: false, phase: 0.8, size: d, animated: animated)
+        return LuminousVoiceOrbView(voiceLevel: 0.15, isListening: false, phase: 0.8, size: d, animated: animated, isVisible: isVisible)
             .hueRotation(helper.color.hueAngle)
             .saturation(helper.phase == .done ? 0.55 : 1.1)
             .background {
