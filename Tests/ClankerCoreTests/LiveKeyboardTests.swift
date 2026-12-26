@@ -403,4 +403,56 @@ final class LiveKeyboardTests: LiveTestCase {
             XCTAssertEqual(typed?["soft_line_breaks"] as? Bool, soft, name)
         }
     }
+
+    /// When a multi-step action (click+type+return or a key run) fails partway through with a retryable
+    /// code like stale_snapshot or user_active, automatic retry must NEVER replay already-delivered input.
+    /// First-step refusals (zero delivery) still retry normally.
+    func testPartialDeliveryNeverReplaysAlreadyTypedTextOrPressedKeys() async throws {
+        // 1. Focus click + type succeed, then Return fails with stale_snapshot: must NOT replay click or type.
+        do {
+            let d = driver([Self.notes]) { _, n in
+                n == 3 ? ["effect": "refused", "code": "stale_snapshot", "reason": "snapshot superseded before return"] : nil
+            }
+            try await live(d)
+            await start("Type hello and submit")
+            let r = try await call("t_sub", "type", ["x": 0.25, "y": 0.25, "text": "hello", "submit": true])
+            XCTAssertFalse(r.ok)
+            XCTAssertTrue(r.partialDelivery)
+            XCTAssertEqual(r.typedTextCommitted, "hello")
+            XCTAssertTrue(r.message?.contains("already typed") == true)
+            XCTAssertEqual(acts.map(\.action), ["click", "type_text", "press_key"], "must never replay click or type_text")
+        }
+
+        // 2. Key run "left,down,right": left and down succeed, right fails with user_active: must NOT replay left/down.
+        do {
+            let d = driver([Self.notes]) { _, n in
+                // act 1 = focus click, act 2 = left, act 3 = down, act 4 = right (refused)
+                n == 4 ? ["effect": "refused", "code": "user_active", "reason": "user touched keyboard"] : nil
+            }
+            try await live(d)
+            ctrl.userActiveMaxWaitSeconds = 0.05
+            await start("Move cursor")
+            _ = try await call("aim", "click", at(400, 350))
+            let r = try await call("k_run", "key", ["keys": "left,down,right"])
+            XCTAssertFalse(r.ok)
+            XCTAssertTrue(r.partialDelivery)
+            XCTAssertTrue(r.message?.contains("Already pressed: left,down") == true)
+            XCTAssertEqual(acts.map(\.action), ["click", "press_key", "press_key", "press_key"], "must never replay already-pressed keys")
+        }
+
+        // 3. First-step refusal (zero delivery) in a key run STILL retries once on a fresh snapshot and succeeds.
+        do {
+            let d = driver([Self.notes]) { _, n in
+                // act 1 = focus click, act 2 = first key refused (stale_snapshot), retry -> act 3 = left, act 4 = down
+                n == 2 ? ["effect": "refused", "code": "stale_snapshot", "reason": "stale before first key"] : nil
+            }
+            try await live(d)
+            await start("Move left then down")
+            _ = try await call("aim", "click", at(400, 350))
+            let r = try await call("k_retry", "key", ["keys": "left,down"])
+            XCTAssertTrue(r.ok)
+            XCTAssertFalse(r.partialDelivery)
+            XCTAssertEqual(acts.map(\.action), ["click", "press_key", "press_key", "press_key"])
+        }
+    }
 }

@@ -369,8 +369,9 @@ extension LiveCompanionController {
     }
 
     /// Where what the driver knew of the window was out of date, or the person was using it: once more, on a fresh look.
+    /// Never retries if an earlier substep of this action already landed (partial delivery).
     func afterAnotherLook(_ action: LiveAction, _ delivery: inout Delivery, _ receipt: ComputahActionReceipt) async throws -> ComputahActionReceipt {
-        guard !receipt.ok, let code = receipt.refusalCode, Self.reobserveRefusals.contains(code), isCurrent(action.epoch) else { return receipt }
+        guard !receipt.ok, !receipt.partialDelivery, let code = receipt.refusalCode, Self.reobserveRefusals.contains(code), isCurrent(action.epoch) else { return receipt }
         if code == "user_active", await !waitForUserQuiet(epoch: action.epoch) { return receipt }
         guard isCurrent(action.epoch) else { return receipt }
         delivery.observation = try await observeWindow(delivery.target, client: action.client)
@@ -384,7 +385,7 @@ extension LiveCompanionController {
         var delivery = first
         let target = delivery.target
         var receipt = try await sendInPlace(action, delivery)
-        guard !receipt.ok, !action.reviewed, isCurrent(action.epoch) else { return (receipt, target) }
+        guard !receipt.ok, !receipt.partialDelivery, !action.reviewed, isCurrent(action.epoch) else { return (receipt, target) }
 
         // Helpers such as Siri's writing panel or an address bar's suggestions sit in front of the window without
         // being what is under the point or has the keyboard. The app says which window is.

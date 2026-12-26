@@ -156,6 +156,9 @@ public struct ComputahActionReceipt: Equatable, Codable, Sendable {
     public let typedTextCommitted: String?
     public let effectKind: String?
     public let coveringWindowID: UInt64?
+    /// True when an earlier substep of this action (focus click, typed text, or earlier keys in a run)
+    /// already landed before a later substep failed, so automatic whole-action retry must not replay it.
+    public let partialDelivery: Bool
     /// Sent, but the control doesn't hold what was asked for, or only part of it.
     var readBackDiffers: Bool { effectKind == "suspected_noop" || effectKind == "partial" }
 
@@ -169,28 +172,31 @@ public struct ComputahActionReceipt: Equatable, Codable, Sendable {
         message: String? = nil,
         typedTextCommitted: String? = nil,
         effectKind: String? = nil,
-        coveringWindowID: UInt64? = nil
+        coveringWindowID: UInt64? = nil,
+        partialDelivery: Bool = false
     ) {
         self.ok = ok; self.commandID = commandID; self.toolCallID = toolCallID
         self.method = method; self.elapsedMS = elapsedMS; self.refusalCode = refusalCode
         self.message = message; self.typedTextCommitted = typedTextCommitted
         self.effectKind = effectKind; self.coveringWindowID = coveringWindowID
+        self.partialDelivery = partialDelivery
     }
 
     /// The same receipt with more to say.
     func saying(_ more: String) -> ComputahActionReceipt {
         ComputahActionReceipt(ok: ok, commandID: commandID, toolCallID: toolCallID, method: method, elapsedMS: elapsedMS, refusalCode: refusalCode,
                               message: [message, more].compactMap { $0 }.joined(separator: " "), typedTextCommitted: typedTextCommitted,
-                              effectKind: effectKind, coveringWindowID: coveringWindowID)
+                              effectKind: effectKind, coveringWindowID: coveringWindowID, partialDelivery: partialDelivery)
     }
 
     /// A refusal of `proposal`, timed from `startNS`.
     static func refused(_ proposal: ValidatedActionProposal, method: String? = nil, since startNS: UInt64,
-                        code: String, message: String) -> ComputahActionReceipt {
+                        code: String, message: String, partialDelivery: Bool = false, typedTextCommitted: String? = nil) -> ComputahActionReceipt {
         ComputahActionReceipt(
             ok: false, commandID: proposal.commandID, toolCallID: proposal.toolCallID,
             method: method ?? proposal.kind.rawValue, elapsedMS: LiveClock.elapsedMilliseconds(since: startNS),
-            refusalCode: code, message: message, effectKind: "refused")
+            refusalCode: code, message: message, typedTextCommitted: typedTextCommitted, effectKind: "refused",
+            partialDelivery: partialDelivery)
     }
 }
 
@@ -799,6 +805,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         let startEpoch = coordinator.stateEpoch
         guard !Task.isCancelled else { return refused("cancelled", "Cancelled before dispatch.") }
         coordinator.markActionDispatched(proposal.commandID, kind: proposal.kind)
+        var deliveredSubsteps = 0
 
         do {
             // Typing at a point clicks it first. A field named in a window on another desktop is given the focus instead.
@@ -822,27 +829,37 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                 if case .refused = clickReceipt.effect {
                     return mapReceipt(clickReceipt, proposal: proposal, startNS: startNS, coordinator: coordinator)
                 }
+                deliveredSubsteps += 1
                 if proposal.payload.replacesField {
-                    guard !Task.isCancelled, coordinator.stateEpoch == startEpoch else { return refused("cancelled", "Cancelled before typing.") }
+                    guard !Task.isCancelled, coordinator.stateEpoch == startEpoch else {
+                        return ComputahActionReceipt.refused(proposal, method: "act", since: startNS, code: "cancelled", message: "Cancelled before typing.", partialDelivery: true)
+                    }
                     let selectAll = ValidatedActionProposal(
                         commandID: "\(proposal.commandID)-all", toolCallID: "\(proposal.toolCallID)-all", kind: .hotkey,
                         sourceObservation: proposal.sourceObservation,
                         payload: CommandPayload(hotkeyChord: "cmd+a"), targetPointCG: nil,
                         approvedByReview: proposal.approvedByReview, stayInBackground: proposal.stayInBackground)
                     let selected = try await dispatchWithForegroundFallback(selectAll, startEpoch: startEpoch, coordinator: coordinator)
-                    if isRefused(selected) { return mapReceipt(selected, proposal: proposal, startNS: startNS, coordinator: coordinator) }
+                    if isRefused(selected) {
+                        return mapReceipt(selected, proposal: proposal, startNS: startNS, coordinator: coordinator, partialDelivery: true)
+                    }
+                    deliveredSubsteps += 1
                 }
             }
 
             guard !Task.isCancelled, coordinator.stateEpoch == startEpoch else {
-                return refused("cancelled", "Cancelled before dispatch.")
+                return ComputahActionReceipt.refused(proposal, method: "act", since: startNS, code: "cancelled",
+                                                     message: "Cancelled before dispatch.", partialDelivery: deliveredSubsteps > 0)
             }
             // A run of keys ("left,down,left") plays back to back; the first refusal stops it.
             let chords = proposal.kind == .hotkey ? Self.keyRun(proposal.payload.hotkeyChord) : []
             if chords.count > 1 {
                 var last: ComputahDriverActionReceipt?
                 for (i, chord) in chords.enumerated() {
-                    guard !Task.isCancelled, coordinator.stateEpoch == startEpoch else { return refused("cancelled", "Cancelled after \(i) of \(chords.count) keys.") }
+                    guard !Task.isCancelled, coordinator.stateEpoch == startEpoch else {
+                        return ComputahActionReceipt.refused(proposal, method: "act", since: startNS, code: "cancelled",
+                                                             message: "Cancelled after \(i) of \(chords.count) keys.", partialDelivery: i > 0)
+                    }
                     var payload = proposal.payload
                     payload.hotkeyChord = chord
                     let step = ValidatedActionProposal(
@@ -851,30 +868,52 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                         payload: payload, targetPointCG: nil, approvedByReview: proposal.approvedByReview, stayInBackground: proposal.stayInBackground)
                     let receipt = try await dispatchWithForegroundFallback(step, startEpoch: startEpoch, coordinator: coordinator)
                     last = receipt
-                    if isRefused(receipt) { break }
+                    if isRefused(receipt) {
+                        let note = i > 0
+                            ? "Already pressed: \(chords[..<i].joined(separator: ",")). Left: \(chords[i...].joined(separator: ",")). Don't press the first ones again."
+                            : nil
+                        return mapReceipt(receipt, proposal: proposal, startNS: startNS, coordinator: coordinator,
+                                          partialDelivery: i > 0, extraNote: note)
+                    }
+                    deliveredSubsteps += 1
                     try? await Task.sleep(nanoseconds: keyRunGapNS)
                 }
                 return mapReceipt(last!, proposal: proposal, startNS: startNS, coordinator: coordinator)
             }
             let driverReceipt = try await dispatchWithForegroundFallback(proposal, startEpoch: startEpoch, coordinator: coordinator)
             let submits = proposal.kind == .text && proposal.payload.submitAfterTyping
-            let done = mapReceipt(driverReceipt, proposal: proposal, startNS: startNS, coordinator: coordinator, withheldReturn: submits)
+            let done = mapReceipt(driverReceipt, proposal: proposal, startNS: startNS, coordinator: coordinator,
+                                  markCompleted: !submits, withheldReturn: submits, partialDelivery: deliveredSubsteps > 0)
             // type with submit: return goes to the same window once the text is in, and never after half of it.
             if submits, done.ok, !done.readBackDiffers {
-                guard !Task.isCancelled, coordinator.stateEpoch == startEpoch else { return refused("cancelled", "Cancelled before return.") }
+                deliveredSubsteps += 1
+                guard !Task.isCancelled, coordinator.stateEpoch == startEpoch else {
+                    return ComputahActionReceipt.refused(proposal, method: "act", since: startNS, code: "cancelled",
+                                                         message: "Text was already typed; cancelled before Return.",
+                                                         partialDelivery: true, typedTextCommitted: done.typedTextCommitted)
+                }
                 let submit = ValidatedActionProposal(
                     commandID: "\(proposal.commandID)-submit", toolCallID: "\(proposal.toolCallID)-submit", kind: .hotkey,
                     sourceObservation: proposal.sourceObservation,
                     payload: CommandPayload(hotkeyChord: "return"), targetPointCG: nil,
                     approvedByReview: proposal.approvedByReview, stayInBackground: proposal.stayInBackground)
                 let keyReceipt = try await dispatchWithForegroundFallback(submit, startEpoch: startEpoch, coordinator: coordinator)
-                if isRefused(keyReceipt) { return mapReceipt(keyReceipt, proposal: proposal, startNS: startNS, coordinator: coordinator) }
+                if isRefused(keyReceipt) {
+                    return mapReceipt(keyReceipt, proposal: proposal, startNS: startNS, coordinator: coordinator,
+                                      markCompleted: false, partialDelivery: true, committedText: done.typedTextCommitted,
+                                      extraNote: "Text was already typed; Return was not pressed.")
+                }
+                coordinator.markActionCompleted(proposal.commandID)
+            } else if submits, done.ok {
+                coordinator.markActionCompleted(proposal.commandID)
             }
             return done
         } catch let ComputahClientError.driverError(err) {
-            return refused(err.refusal ?? err.code, err.message)
+            return ComputahActionReceipt.refused(proposal, method: "act", since: startNS, code: err.refusal ?? err.code,
+                                                 message: err.message, partialDelivery: deliveredSubsteps > 0)
         } catch {
-            return refused("transport_error", error.localizedDescription)
+            return ComputahActionReceipt.refused(proposal, method: "act", since: startNS, code: "transport_error",
+                                                 message: error.localizedDescription, partialDelivery: deliveredSubsteps > 0)
         }
     }
 
@@ -977,18 +1016,23 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         proposal: ValidatedActionProposal,
         startNS: UInt64,
         coordinator: LiveSessionCoordinator,
-        withheldReturn: Bool = false
+        markCompleted: Bool = true,
+        withheldReturn: Bool = false,
+        partialDelivery: Bool = false,
+        committedText: String? = nil,
+        extraNote: String? = nil
     ) -> ComputahActionReceipt {
         let elapsed = LiveClock.elapsedMilliseconds(since: startNS)
         // Only a refusal is a failure. Delivered input whose read-back was uncertain (web fields update
         // late) still landed; the agent checks the fresh screenshot instead of retyping.
         let ok: Bool
         if case .refused = driverReceipt.effect { ok = false } else { ok = true }
-        if ok {
+        if ok && markCompleted {
             coordinator.markActionCompleted(proposal.commandID)
         }
         let unsure = switch driverReceipt.effect { case .partial, .suspectedNoop: true; default: false }
-        let messageParts = [driverReceipt.effect.detailMessage, driverReceipt.summary, withheldReturn && unsure ? "return was not pressed" : nil]
+        let messageParts = [driverReceipt.effect.detailMessage, driverReceipt.summary,
+                            withheldReturn && unsure ? "return was not pressed" : nil, extraNote]
             .compactMap { $0 }.filter { !$0.isEmpty }
         return ComputahActionReceipt(
             ok: ok,
@@ -998,9 +1042,10 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
             elapsedMS: elapsed,
             refusalCode: driverReceipt.effect.refusalCode,
             message: messageParts.isEmpty ? nil : messageParts.joined(separator: "; "),
-            typedTextCommitted: (ok && proposal.kind == .text) ? proposal.payload.text : nil,
+            typedTextCommitted: committedText ?? ((ok && proposal.kind == .text) ? proposal.payload.text : nil),
             effectKind: driverReceipt.effect.effectName,
-            coveringWindowID: driverReceipt.effect.coveringWindowID
+            coveringWindowID: driverReceipt.effect.coveringWindowID,
+            partialDelivery: !ok && partialDelivery
         )
     }
 
