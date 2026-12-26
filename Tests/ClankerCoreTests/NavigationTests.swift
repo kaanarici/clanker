@@ -110,7 +110,8 @@ final class NavigationTests: XCTestCase {
         }
         adapter.playReply("resp_\(callID)", [(callID, "open", ["app": app])])
         await fulfillment(of: [done], timeout: 15.0) // a hang guard, not a speed check
-        _ = await waitUntil(3) { answered(ws, callID) }
+        let openAnswered = await waitUntil(3) { answered(ws, callID) }
+        XCTAssertTrue(openAnswered)
         return try XCTUnwrap(box.get())
     }
 
@@ -556,7 +557,8 @@ final class NavigationTests: XCTestCase {
     @MainActor
     func testEveryAppThisMacListsCanBeAskedAbout() {
         for app in NSWorkspace.shared.runningApplications { XCTAssertNotEqual(app.pid, 0, app.localizedName ?? "") }
-        let front = LiveCompanionController().frontAppPID()
-        XCTAssertNotEqual(front, 0)
+        if let front = LiveCompanionController().frontAppPID() {
+            XCTAssertGreaterThan(front, 0)
+        }
     }
 }

@@ -57,6 +57,7 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         let r = ctrl.renderSnapshot.frosts[0].targetRectCG
         XCTAssertGreaterThan(r.width, 100)
         XCTAssertGreaterThan(r.height, 40)
+        await adapter.disconnect()
     }
 
     // MARK: - Interactive Glass Widgets (Streaming Skeleton -> Ready)
@@ -86,6 +87,17 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         let policy = WidgetHTMLShell.contentSecurityPolicy
         XCTAssertTrue(policy.hasPrefix("default-src 'none'"), policy)
         for opening in ["connect-src", "frame-src", "http", "*", "unsafe-eval"] { XCTAssertFalse(policy.contains(opening), opening) }
+
+        // Malicious accent CSS injection and unclosed iframe/object tags are rejected/stripped.
+        let hostile = WidgetHTMLShell.wrap(
+            html: "<iframe src=\"https://evil.example\"><object data=\"https://evil.example\"><div>ok</div>",
+            title: "Safe",
+            accentHex: "#2B6AF5; background: url(https://evil.example)"
+        )
+        XCTAssertTrue(hostile.contains("--cl-accent: #2B6AF5;"))
+        XCTAssertFalse(hostile.contains("evil.example"))
+        XCTAssertFalse(hostile.contains("<iframe"))
+        XCTAssertFalse(hostile.contains("<object"))
     }
 
     @MainActor
@@ -128,6 +140,7 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
 
         ctrl.dismissWidget(id: "calc")
         XCTAssertTrue(ctrl.activeWidgets.isEmpty)
+        await adapter.disconnect()
     }
 
     // MARK: - Native SwiftUI Widget Blocks & Expression Engine
@@ -172,6 +185,7 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
             ctrl.activeWidgets.first?.phase == .ready && ctrl.activeWidgets.first?.blocks.count == 4
         }
         XCTAssertTrue(ready)
+        await adapter.disconnect()
     }
 
     // MARK: - Helpers
@@ -238,7 +252,8 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
             record("helper-2")
             await turn.release(ownerID: "helper-2")
         }
-        try? await Task.sleep(nanoseconds: 20_000_000)
+        let queued1 = await waitUntilAsync(2) { await turn.waitingCount == 1 }
+        XCTAssertTrue(queued1)
 
         let tHelper3 = Task {
             let ok = await turn.acquire(ownerID: "helper-3", isMain: false)
@@ -246,7 +261,8 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
             record("helper-3")
             await turn.release(ownerID: "helper-3")
         }
-        try? await Task.sleep(nanoseconds: 20_000_000)
+        let queued2 = await waitUntilAsync(2) { await turn.waitingCount == 2 }
+        XCTAssertTrue(queued2)
 
         let tMain = Task {
             let ok = await turn.acquire(ownerID: "main", isMain: true)
@@ -254,13 +270,39 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
             record("main")
             await turn.release(ownerID: "main")
         }
-        try? await Task.sleep(nanoseconds: 20_000_000)
+        let queued3 = await waitUntilAsync(2) { await turn.waitingCount == 3 }
+        XCTAssertTrue(queued3)
 
         await turn.release(ownerID: "helper-1")
         _ = await (tHelper2.value, tHelper3.value, tMain.value)
 
         // Main jumps ahead of queued helpers; helpers stay FIFO behind main.
         XCTAssertEqual(order, ["main", "helper-2", "helper-3"])
+
+        // Same-owner concurrent acquire must queue (no re-entry) and stale tokens cannot unlock a newer lease.
+        let tok1 = await turn.acquireToken(ownerID: "main", isMain: true)
+        XCTAssertNotNil(tok1)
+        let enteredSecond = TestBox(false)
+        let tSecondMain = Task { () -> UUID? in
+            let tok = await turn.acquireToken(ownerID: "main", isMain: true)
+            enteredSecond.set(tok != nil)
+            return tok
+        }
+        let mainQueued = await waitUntilAsync(2) { await turn.waitingCount == 1 }
+        XCTAssertTrue(mainQueued)
+        XCTAssertFalse(enteredSecond.get(), "second main confirm must wait rather than re-enter")
+        if let tok1 { await turn.release(token: tok1) }
+        let tok2 = await tSecondMain.value
+        XCTAssertNotNil(tok2)
+        // Releasing stale tok1 again must not revoke tok2.
+        if let tok1 { await turn.release(token: tok1) }
+        let tThird = Task { await turn.acquireToken(ownerID: "helper-after", isMain: false) }
+        let thirdQueued = await waitUntilAsync(2) { await turn.waitingCount == 1 }
+        XCTAssertTrue(thirdQueued)
+        if let tok2 { await turn.release(token: tok2) }
+        let tok3 = await tThird.value
+        XCTAssertNotNil(tok3)
+        if let tok3 { await turn.release(token: tok3) }
     }
 
     // MARK: - Passive Overlay Filter, Luna Pill Summarizer, Anti-Stacking & Draggable Labels
@@ -367,6 +409,66 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         let flushed = await waitUntil(2) { !ws.sentJSONObjects().isEmpty }
         XCTAssertTrue(flushed)
         XCTAssertTrue(ctrl.pendingHelperReports.isEmpty)
+        await adapter.disconnect()
+    }
+
+    @MainActor
+    func testStaleSpokenAnswerNeverSteersAfterCardResolvedAndHelperConfirmRestoresLabel() async throws {
+        let ws = MockLiveWebSocketTransport()
+        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, runtimeAPIKey: "sk-test", transport: ws)
+        try await adapter.ensureConnected()
+        let ctrl = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: adapter)
+        let obs = ctrl.publishFreshFixtureObservation()
+
+        // 1. Stale async readAnswer returning .unclear after card resolution must not submit a steering turn.
+        let releaseRead = TestBox<CheckedContinuation<SpokenAnswer?, Never>?>(nil)
+        ctrl.readAnswerOverride = { _, _ in
+            await withCheckedContinuation { cont in releaseRead.set(cont) }
+        }
+        ctrl.taskLabel = "Editing report"
+        let helperConfirm = Task {
+            await ctrl.awaitOverlayConfirm(id: "h-conf", target: CGPoint(x: 400, y: 300), on: obs,
+                                           label: "Send message", startEpoch: ctrl.coordinator.stateEpoch,
+                                           ownerID: "helper-1", accentColor: .teal)
+        }
+        let shown = await waitUntil(2) { ctrl.activeConfirm?.id == "h-conf" }
+        XCTAssertTrue(shown)
+        XCTAssertEqual(ctrl.taskLabel, "Confirm: Send message")
+
+        let now = LiveClock.monotonicNanoseconds()
+        let handled = ctrl.answerCard(with: TranscriptUtterance(itemID: "u1", text: "hmm wait a sec", words: [], isFinal: true, speechOnsetNS: now + 10_000_000, completedNS: now + 20_000_000))
+        XCTAssertTrue(handled)
+        let waitingRead = await waitUntil(2) { releaseRead.get() != nil }
+        XCTAssertTrue(waitingRead)
+
+        // User approves via Tab before readAnswer returns; helper confirm exits and restores main's taskLabel.
+        XCTAssertTrue(ctrl.handleConfirmTabKey())
+        let outcome = await helperConfirm.value
+        XCTAssertEqual(outcome, .approved)
+        XCTAssertEqual(ctrl.taskLabel, "Editing report", "helper confirm must restore the main agent's taskLabel")
+
+        let sentBefore = ws.sentJSONObjects().count
+        releaseRead.get()?.resume(returning: .unclear)
+        await Task.yield()
+        await Task.yield()
+        XCTAssertEqual(ws.sentJSONObjects().count, sentBefore, "stale card readAnswer must never steer after card dismissal")
+
+        // 2. clearDrawings by display prunes stale aliases so a later explicitly named drawing keeps named- persistence.
+        ctrl.cachedDisplays = [ComputahDisplayInfo(displayID: 1, bounds: ComputahRect(x: 0, y: 0, width: 1440, height: 900), scale: 2, isMain: true)]
+        let circle = ActivePreviewCommand(
+            commandID: "cmd-unnamed", kind: .circle, sourceObservation: obs,
+            payload: CommandPayload(points: [CGPoint(x: 0.2, y: 0.2), CGPoint(x: 0.4, y: 0.4)], inkKind: .circle)
+        )
+        ctrl.renderPreviewOnOverlay(circle, isFinalized: true)
+        XCTAssertNotNil(ctrl.drawingsSummary()?.contains("d1"))
+        _ = ctrl.clearDrawings(CommandPayload(targetDisplayID: 1))
+        var namedPayload = CommandPayload(points: [CGPoint(x: 0.3, y: 0.3), CGPoint(x: 0.5, y: 0.5)], inkKind: .circle)
+        namedPayload.drawingID = "d1"
+        let namedAgain = ActivePreviewCommand(commandID: "cmd-named", kind: .circle, sourceObservation: obs, payload: namedPayload)
+        ctrl.renderPreviewOnOverlay(namedAgain, isFinalized: true)
+        XCTAssertTrue(ctrl.overlayEngine.annotationSummaries().contains { $0.id == "named-d1" },
+                      "pruned alias must not shadow a later explicitly named d1 with a transient command ID")
+        await adapter.disconnect()
     }
 
     func testAppRoleClassificationIdentifiesCustomBrowsersAndSkipsLinkRouters() {

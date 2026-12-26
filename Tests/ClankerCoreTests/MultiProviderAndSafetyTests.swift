@@ -44,14 +44,9 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         ctrl.stopSession()
     }
 
-    private func observation() -> Observation {
-        Observation(frameID: 1, epoch: 0, displayGeneration: 0, windowID: 1, windowBoundsCG: Self.mainBounds,
-                    transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 900, targetBoundsCG: Self.mainBounds,
-                                                   imagePixelSize: Self.mainBounds.size),
-                    snapshotID: "s", contentID: 1)
+    private func observation(windowID: UInt64 = 1, title: String = "Notes", bounds: CGRect = mainBounds) -> Observation {
+        Observation.fixture(windowID: windowID, title: title, bounds: bounds, primaryHeight: 900, snapshotID: "s1")
     }
-
-    private func makeJPEG() throws -> Data { FrameChangeDetector.makeSyntheticJPEG() }
 
     private func makeScriptedDriver(appName: String = "Notes", bounds: CGRect = notesRect) -> MockComputahNDJSONTransport {
         FakeComputahRPC.scriptedDriver(
@@ -59,6 +54,30 @@ final class MultiProviderAndSafetyTests: XCTestCase {
             windows: { [FakeComputahRPC.window(id: 10, pid: 101, title: appName, bounds: bounds, focused: true)] },
             apps: { [FakeComputahRPC.app(101, name: appName, appID: "com.apple.\(appName.lowercased())")] }
         )
+    }
+
+    @MainActor
+    private func makeLiveController(
+        config: ModelConfiguration,
+        transport: MockLiveHTTPStreamTransport,
+        apiKey: String? = nil,
+        budget: LiveBudget? = nil,
+        appName: String = "Notes",
+        windowBounds: CGRect = notesRect
+    ) async -> (ctrl: LiveCompanionController, adapter: HTTPStreamingModelAdapter, driver: MockComputahNDJSONTransport) {
+        let jpeg = FrameChangeDetector.makeSyntheticJPEG()
+        let adapter = HTTPStreamingModelAdapter(configuration: config, runtimeAPIKey: apiKey, transport: transport)
+        adapter.budget = budget
+        var prefs = CompanionPreferences()
+        prefs.model = config
+        prefs.transcriptionBackend = .appleOnDevice
+        let d = makeScriptedDriver(appName: appName, bounds: windowBounds)
+        let ctrl = LiveCompanionController(preferences: prefs, deltaIntervalMS: 0, modelAdapter: adapter,
+                                           transcriber: OfflineStubTranscriber(), runtimeAPIKey: apiKey, budget: budget)
+        ctrl.displayForNewTask = { 1 }
+        ctrl.displayScreenshotProvider = { _ in (jpeg, 1440, 900, Self.mainBounds) }
+        await ctrl.startLiveSession(driver: ComputahProcessClient(transport: d))
+        return (ctrl, adapter, d)
     }
 
     @MainActor
@@ -75,17 +94,10 @@ final class MultiProviderAndSafetyTests: XCTestCase {
             } else {
                 http.enqueueJSON(["choices": [["message": message, "finish_reason": "length"]]])
             }
-            var prefs = CompanionPreferences()
-            prefs.model = .defaultLocalCompatible
-            prefs.model.modelID = "fixture"
-            prefs.model.allowNetworkTransmission = true
-            let adapter = HTTPStreamingModelAdapter(configuration: prefs.model, transport: http)
-            let ctrl = LiveCompanionController(preferences: prefs, modelAdapter: adapter, transcriber: OfflineStubTranscriber())
-            let d = makeScriptedDriver(bounds: Self.mainBounds)
-            let jpeg = try makeJPEG()
-            ctrl.displayForNewTask = { 1 }
-            ctrl.displayScreenshotProvider = { _ in (jpeg, 1440, 900, Self.mainBounds) }
-            await ctrl.startLiveSession(driver: ComputahProcessClient(transport: d))
+            var cfg = ModelConfiguration.defaultLocalCompatible
+            cfg.modelID = "fixture"
+            cfg.allowNetworkTransmission = true
+            let (ctrl, adapter, d) = await makeLiveController(config: cfg, transport: http, windowBounds: Self.mainBounds)
             let receipts = ctrl.receipts()
             ctrl.submitOrSteerPrompt("Check the message")
             let stopped = await waitUntil { !ctrl.isSessionRunning }
@@ -115,7 +127,8 @@ final class MultiProviderAndSafetyTests: XCTestCase {
             adapter.onTaskFinished = { ended.mutate { $0.append("finished") } }
             await adapter.submitInstruction("Open the report", observation: observation(), frame: nil, deicticCrop: nil,
                                             steeringRevision: 1, displayGeneration: 0, connectionNamespace: 1)
-            _ = await waitUntil { !ended.get().isEmpty }
+            let gotEnd = await waitUntil { !ended.get().isEmpty }
+            XCTAssertTrue(gotEnd, config.provider.shortName)
             XCTAssertEqual(ended.get(), ["output_truncated"], config.provider.shortName)
         }
     }
@@ -136,7 +149,8 @@ final class MultiProviderAndSafetyTests: XCTestCase {
             adapter.onReplyLatency = { _ in began.set(true) }
             await adapter.submitInstruction("Read this", observation: observation(), frame: nil, deicticCrop: nil,
                                             steeringRevision: 1, displayGeneration: 0, connectionNamespace: 1)
-            _ = await waitUntil { began.get() }
+            let sawLatency = await waitUntil { began.get() }
+            XCTAssertTrue(sawLatency)
             adapter.silenceImmediately()
             let counted = await waitUntil(1) { budget.spentUSD > 0 }
             XCTAssertTrue(counted, "try \(attempt): the spending limit never hears of it")
@@ -151,26 +165,17 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         }
         XCTAssertEqual(InstantCommand("Scroll up a bit."), .scroll(direction: "up", amount: 1))
         XCTAssertEqual(InstantCommand("scroll down 5"), .scroll(direction: "down", amount: 5))
-        let jpeg = try makeJPEG()
         let http = MockLiveHTTPStreamTransport()
-        var prefs = CompanionPreferences()
-        prefs.model = .defaultLocalCompatible
-        prefs.model.allowNetworkTransmission = true
-        prefs.model.modelID = "fixture"
-        let adapter = HTTPStreamingModelAdapter(configuration: prefs.model, transport: http)
-        let driver = makeScriptedDriver(bounds: Self.mainBounds)
-        let ctrl = LiveCompanionController(preferences: prefs, modelAdapter: adapter, transcriber: OfflineStubTranscriber())
-        ctrl.displayForNewTask = { 1 }
-        ctrl.displayScreenshotProvider = { _ in (jpeg, 1440, 900, Self.mainBounds) }
-        await ctrl.startLiveSession(driver: ComputahProcessClient(transport: driver))
+        var cfg = ModelConfiguration.defaultLocalCompatible
+        cfg.allowNetworkTransmission = true
+        cfg.modelID = "fixture"
+        let (ctrl, _, driver) = await makeLiveController(config: cfg, transport: http, windowBounds: Self.mainBounds)
         var receipts = [ComputahActionReceipt]()
         ctrl.onActionReceipt = { receipts.append($0) }
         for text in ["next tab", "scroll down", "previous tab", "Scroll up a bit."] {
             let before = receipts.count
-            let start = ContinuousClock.now
             ctrl.submitOrSteerPrompt(text)
             let done = await waitUntil(2) { !ctrl.isSessionRunning }
-            print("Fixture navigation", text, start.duration(to: .now))
             XCTAssertTrue(done)
             XCTAssertEqual(receipts.count, before + 1)
             XCTAssertEqual(receipts.last?.ok, true, receipts.last?.refusalCode ?? "missing receipt")
@@ -197,7 +202,6 @@ final class MultiProviderAndSafetyTests: XCTestCase {
 
     @MainActor
     func testAnthropicStreamingToolLoopExecutesClickDrawsInkAndTracksSpend() async throws {
-        let jpeg = try makeJPEG()
         let http = MockLiveHTTPStreamTransport()
         // Turn 1: stream ink circle + click tool_use blocks
         http.enqueueAnthropicSSE([
@@ -224,17 +228,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         let budgetURL = FileManager.default.temporaryDirectory.appendingPathComponent("budget-ant-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: budgetURL) }
         let budget = LiveBudget(capUSD: 30, fileURL: budgetURL)
-        let adapter = HTTPStreamingModelAdapter(configuration: cfg, runtimeAPIKey: "sk-ant-test-0000000000001234", transport: http)
-        adapter.budget = budget
-
-        var prefs = CompanionPreferences()
-        prefs.model = cfg
-        prefs.transcriptionBackend = .appleOnDevice
-        let d = makeScriptedDriver()
-        let ctrl = LiveCompanionController(preferences: prefs, deltaIntervalMS: 0, modelAdapter: adapter, transcriber: OfflineStubTranscriber(), runtimeAPIKey: "sk-ant-test-0000000000001234", budget: budget)
-        ctrl.displayForNewTask = { 1 }
-        ctrl.displayScreenshotProvider = { _ in (jpeg, 1440, 900, Self.mainBounds) }
-        await ctrl.startLiveSession(driver: ComputahProcessClient(transport: d))
+        let (ctrl, _, d) = await makeLiveController(config: cfg, transport: http, apiKey: "sk-ant-test-0000000000001234", budget: budget)
 
         ctrl.submitOrSteerPrompt("Circle and click the note")
         let finished = await waitUntil(4) { http.recordedRequests.count == 2 && !ctrl.isSessionRunning }
@@ -269,7 +263,6 @@ final class MultiProviderAndSafetyTests: XCTestCase {
 
     @MainActor
     func testGeminiStreamingToolLoopSanitizesSchemaPreservesThoughtSignatureAndRendersWidget() async throws {
-        let jpeg = try makeJPEG()
         let http = MockLiveHTTPStreamTransport()
         http.enqueueSSE([
             [
@@ -303,15 +296,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
 
         var cfg = ModelConfiguration.defaultGemini
         cfg.allowNetworkTransmission = true
-        let adapter = HTTPStreamingModelAdapter(configuration: cfg, runtimeAPIKey: "AIzaSyTestFakeGeminiKey0000001234", transport: http)
-        var prefs = CompanionPreferences()
-        prefs.model = cfg
-        prefs.transcriptionBackend = .appleOnDevice
-        let d = makeScriptedDriver()
-        let ctrl = LiveCompanionController(preferences: prefs, deltaIntervalMS: 0, modelAdapter: adapter, transcriber: OfflineStubTranscriber(), runtimeAPIKey: "AIzaSyTestFakeGeminiKey0000001234")
-        ctrl.displayForNewTask = { 1 }
-        ctrl.displayScreenshotProvider = { _ in (jpeg, 1440, 900, Self.mainBounds) }
-        await ctrl.startLiveSession(driver: ComputahProcessClient(transport: d))
+        let (ctrl, _, _) = await makeLiveController(config: cfg, transport: http, apiKey: "AIzaSyTestFakeGeminiKey0000001234")
 
         ctrl.submitOrSteerPrompt("Show a flight summary widget")
         let finished = await waitUntil(4) { http.recordedRequests.count == 2 && !ctrl.isSessionRunning }
@@ -368,8 +353,6 @@ final class MultiProviderAndSafetyTests: XCTestCase {
 
     @MainActor
     func testOpenRouterStreamingAndLocalKeylessCompatibleServer() async throws {
-        let jpeg = try makeJPEG()
-
         // A. OpenRouter streaming SSE with chunked tool arguments
         let orTransport = MockLiveHTTPStreamTransport()
         orTransport.enqueueSSE([
@@ -383,15 +366,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
 
         var orCfg = ModelConfiguration.defaultOpenRouter
         orCfg.allowNetworkTransmission = true
-        let orAdapter = HTTPStreamingModelAdapter(configuration: orCfg, runtimeAPIKey: "sk-or-v1-test-0000000000009999", transport: orTransport)
-        var orPrefs = CompanionPreferences()
-        orPrefs.model = orCfg
-        orPrefs.transcriptionBackend = .appleOnDevice
-        let d1 = makeScriptedDriver()
-        let ctrl1 = LiveCompanionController(preferences: orPrefs, deltaIntervalMS: 0, modelAdapter: orAdapter, transcriber: OfflineStubTranscriber(), runtimeAPIKey: "sk-or-v1-test-0000000000009999")
-        ctrl1.displayForNewTask = { 1 }
-        ctrl1.displayScreenshotProvider = { _ in (jpeg, 1440, 900, Self.mainBounds) }
-        await ctrl1.startLiveSession(driver: ComputahProcessClient(transport: d1))
+        let (ctrl1, _, d1) = await makeLiveController(config: orCfg, transport: orTransport, apiKey: "sk-or-v1-test-0000000000009999")
         ctrl1.submitOrSteerPrompt("Click Notes")
         let orDone = await waitUntil(4) { orTransport.recordedRequests.count == 2 && !ctrl1.isSessionRunning }
         XCTAssertTrue(orDone)
@@ -424,18 +399,8 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         let budgetURL = FileManager.default.temporaryDirectory.appendingPathComponent("budget-local-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: budgetURL) }
         let localBudget = LiveBudget(capUSD: 30, fileURL: budgetURL)
-        let localAdapter = HTTPStreamingModelAdapter(configuration: localCfg, runtimeAPIKey: nil, transport: localTransport)
-        localAdapter.budget = localBudget
+        let (ctrl2, localAdapter, _) = await makeLiveController(config: localCfg, transport: localTransport, apiKey: nil, budget: localBudget)
         XCTAssertNoThrow(try localAdapter.validateRequestPreconditions())
-
-        var localPrefs = CompanionPreferences()
-        localPrefs.model = localCfg
-        localPrefs.transcriptionBackend = .appleOnDevice
-        let d2 = makeScriptedDriver()
-        let ctrl2 = LiveCompanionController(preferences: localPrefs, deltaIntervalMS: 0, modelAdapter: localAdapter, transcriber: OfflineStubTranscriber(), runtimeAPIKey: nil, budget: localBudget)
-        ctrl2.displayForNewTask = { 1 }
-        ctrl2.displayScreenshotProvider = { _ in (jpeg, 1440, 900, Self.mainBounds) }
-        await ctrl2.startLiveSession(driver: ComputahProcessClient(transport: d2))
         ctrl2.submitOrSteerPrompt("Check my notes")
         let localDone = await waitUntil(4) { localTransport.recordedRequests.count == 2 && !ctrl2.isSessionRunning }
         XCTAssertTrue(localDone)
@@ -498,16 +463,13 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         }
         let pruneAdapter = HTTPStreamingModelAdapter(configuration: antCfg, runtimeAPIKey: "sk-ant-test-0000000000000000", transport: pruneTransport)
         pruneAdapter.maxRetainedImageTurns = 2
-        let jpeg = try makeJPEG()
-        let obs = Observation(
-            frameID: 1, epoch: 0, displayGeneration: 0, windowID: 1, windowBoundsCG: Self.mainBounds,
-            transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 900, targetBoundsCG: Self.mainBounds, imagePixelSize: Self.mainBounds.size),
-            snapshotID: "s1", contentID: 1
-        )
+        let jpeg = FrameChangeDetector.makeSyntheticJPEG()
+        let obs = observation()
         let frame = CapturedFrame(frameID: 1, width: 64, height: 40, jpegData: jpeg)
         for n in 1...4 {
             await pruneAdapter.submitInstruction("Turn \(n)", observation: obs, frame: frame, deicticCrop: nil, steeringRevision: UInt64(n), displayGeneration: 0, connectionNamespace: 1)
-            _ = await waitUntil(2) { pruneTransport.recordedRequests.count == n && !pruneAdapter.isBusy }
+            let settled = await waitUntil(2) { pruneTransport.recordedRequests.count == n && !pruneAdapter.isBusy }
+            XCTAssertTrue(settled)
         }
         let lastBody = try XCTUnwrap(pruneTransport.recordedRequests.last?.jsonBody())
         let lastMsgs = try XCTUnwrap(lastBody["messages"] as? [[String: Any]])
@@ -668,11 +630,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
 
     func testDestructiveKeyboardShortcutsRequireActionReviewWhileBenignChordsPass() {
         let coordinator = LiveSessionCoordinator()
-        let obs = Observation(
-            frameID: 1, epoch: 0, displayGeneration: 0, windowID: 10, windowTitle: "Mail", windowBoundsCG: Self.notesRect,
-            transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 900, targetBoundsCG: Self.notesRect, imagePixelSize: Self.notesRect.size),
-            snapshotID: "s1", contentID: 1
-        )
+        let obs = observation(windowID: 10, title: "Mail", bounds: Self.notesRect)
         coordinator.registerObservation(obs)
 
         var seq: UInt64 = 1
@@ -715,6 +673,15 @@ final class MultiProviderAndSafetyTests: XCTestCase {
                 continue
             }
         }
+
+        // Click review gate aligns with isConsequential: phrases, guarded names, CJK labels, and underscore-joined tokens.
+        for label in ["Place Order", "Don't Save", "Quit", "Close window", "发送", "删除", "delete_account"] {
+            XCTAssertTrue(coordinator.shouldRequireActionReview(kind: .click, payload: CommandPayload(targetLabel: label)),
+                          "Expected review required for consequential label '\(label)'")
+        }
+        XCTAssertFalse(coordinator.shouldRequireActionReview(kind: .click, payload: CommandPayload(targetLabel: "Cancel")))
+        XCTAssertTrue(ControlUnderPoint(role: "AXSearchField", name: "Search", frame: .zero, isControl: true, value: "cats").isFilledOneLineField)
+        XCTAssertEqual(SecretScrubber.scrub("wss://alice:s3cr3t@relay.example.com/ws"), "wss://alice:[redacted]@relay.example.com/ws")
     }
 
     // MARK: - 7. Per-App Notes Privacy, Scoping & Guide-Only Context
@@ -740,7 +707,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         XCTAssertNil(AppNotesStore.promptSection(forActiveApps: ["Safari [default browser]"], notes: notes))
 
         // Controller injects matching notes + Guide-only instruction into deskMap when enabled
-        let jpeg = try makeJPEG()
+        let jpeg = FrameChangeDetector.makeSyntheticJPEG()
         let d = makeScriptedDriver(appName: "Mail")
         let ctrl = LiveCompanionController(deltaIntervalMS: 0, transcriber: OfflineStubTranscriber())
         ctrl.displayForNewTask = { 1 }
@@ -765,7 +732,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
     func testSharedAppOmitsUnrelatedDesktopMetadataAfterPreferenceReplacement() async throws {
         let prefs = AppLaunch.parsePreferences(["app", "--share-app", "org.example.Shared"], hasKey: false)
         let ctrl = LiveCompanionController(preferences: prefs, transcriber: OfflineStubTranscriber())
-        let jpeg = try makeJPEG()
+        let jpeg = FrameChangeDetector.makeSyntheticJPEG()
         ctrl.displayForNewTask = { 1 }
         ctrl.displayScreenshotProvider = { _ in (jpeg, 1440, 900, Self.mainBounds) }
         let driver = ComputahProcessClient(transport: makeScriptedDriver(appName: "PrivateMail"))
@@ -785,7 +752,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
 
     @MainActor
     func testHTTPProviderFollowUpCancelsInFlightStreamAndReplansCleanly() async throws {
-        let jpeg = try makeJPEG()
+        let jpeg = FrameChangeDetector.makeSyntheticJPEG()
         let http = MockLiveHTTPStreamTransport()
         // Slow first stream that gets superseded mid-turn
         http.enqueueAnthropicSSE([
@@ -805,11 +772,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         var cfg = ModelConfiguration.defaultAnthropic
         cfg.allowNetworkTransmission = true
         let adapter = HTTPStreamingModelAdapter(configuration: cfg, runtimeAPIKey: "sk-ant-test-0000000000001234", transport: http)
-        let obs = Observation(
-            frameID: 1, epoch: 0, displayGeneration: 0, windowID: 1, windowBoundsCG: Self.mainBounds,
-            transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 900, targetBoundsCG: Self.mainBounds, imagePixelSize: Self.mainBounds.size),
-            snapshotID: "s1", contentID: 1
-        )
+        let obs = observation()
         let frame = CapturedFrame(frameID: 1, width: 64, height: 40, jpegData: jpeg)
 
         let started = expectation(description: "tool call is open")

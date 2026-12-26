@@ -39,7 +39,6 @@ final class LiveKeyboardTests: LiveTestCase {
         try await call("c_mail", "click", at(1100, 350))
         try await call("t_mail", "type", ["text": "Hi"])
         XCTAssertEqual(acts.suffix(2).map(\.lease), ["lease-20", "lease-20"])
-        try? await Task.sleep(nanoseconds: 60_000_000)
 
         // Only the one system chord ran in the foreground, wrapped in foreground / end_foreground.
         a = acts
@@ -272,8 +271,8 @@ final class LiveKeyboardTests: LiveTestCase {
     func testWhatIsTypedAfterOpeningAPanelWaitsForItsField() async throws {
         for opens in [true, false] {
             try await scripted()
-            ctrl.panelWaitMS = 200
-            ctrl.panelPollMS = 10
+            ctrl.panelWaitMS = 50
+            ctrl.panelPollMS = 5
             let field = TestBox(Self.control("AXTextField", "Save As", value: "Untitled")), typedInto = TestBox<[String]>([])
             ctrl.keyboardTarget = Self.window.info
             ctrl.focusedField = { _ in field.get() }
@@ -283,7 +282,7 @@ final class LiveKeyboardTests: LiveTestCase {
             await expect(4) {
                 if opens, openedAt == nil, acts.count == 1 {
                     openedAt = Date()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { field.set(Self.control("AXTextField", "Go to")) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.015) { field.set(Self.control("AXTextField", "Go to")) }
                 }
                 if acts.count == 2, typedInto.get().isEmpty { typedInto.set([field.get().name]) }
                 return outputItem("s") != nil
@@ -301,6 +300,8 @@ final class LiveKeyboardTests: LiveTestCase {
         let provider = ctrl.displayScreenshotProvider
         ctrl.displayScreenshotProvider = { id in shots.mutate { $0 += 1 }; return try await provider!(id) }
 
+        XCTAssertEqual(ctrl.computahClient?.keyRunGapNS, 40_000_000, "a steady, visible pace")
+        ctrl.computahClient?.keyRunGapNS = 0
         let r = try await call("k1", "key", ["keys": "left, down,left,up"])
         XCTAssertTrue(r.ok, "\(r.refusalCode ?? "") \(r.message ?? "")")
         XCTAssertEqual(acts.suffix(4).map(\.chord), ["left", "down", "left", "up"])
@@ -308,8 +309,6 @@ final class LiveKeyboardTests: LiveTestCase {
         XCTAssertEqual(shots.get(), 1)
         XCTAssertEqual(outputItem("k1")?.image, true)
 
-        XCTAssertEqual(ctrl.computahClient?.keyRunGapNS, 40_000_000, "a steady, visible pace")
-        ctrl.computahClient?.keyRunGapNS = 1_000_000
         let long = Array(repeating: "up", count: 40).joined(separator: ",")
         let before = acts.count
         _ = try await call("k2", "key", ["keys": long])
@@ -433,6 +432,7 @@ final class LiveKeyboardTests: LiveTestCase {
                 n == 4 ? ["effect": "refused", "code": "user_active", "reason": "user touched keyboard"] : nil
             }
             try await live(d)
+            ctrl.computahClient?.keyRunGapNS = 0
             ctrl.userActiveMaxWaitSeconds = 0.05
             await start("Move cursor")
             _ = try await call("aim", "click", at(400, 350))
@@ -450,6 +450,7 @@ final class LiveKeyboardTests: LiveTestCase {
                 n == 2 ? ["effect": "refused", "code": "stale_snapshot", "reason": "stale before first key"] : nil
             }
             try await live(d)
+            ctrl.computahClient?.keyRunGapNS = 0
             await start("Move left then down")
             _ = try await call("aim", "click", at(400, 350))
             let r = try await call("k_retry", "key", ["keys": "left,down"])
@@ -480,6 +481,7 @@ final class LiveKeyboardTests: LiveTestCase {
                 n == 3 ? ["effect": "refused", "code": "window_moved", "reason": "popup vanished mid-run"] : nil
             }
             try await live(d, on: [popup, Self.notes])
+            ctrl.computahClient?.keyRunGapNS = 0
             await start("Move cursor")
             _ = try await call("aim_pop", "click", at(400, 350))
             let r = try await call("k_pop", "key", ["keys": "left,down"])

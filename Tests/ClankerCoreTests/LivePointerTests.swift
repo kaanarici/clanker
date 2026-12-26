@@ -56,7 +56,8 @@ final class LivePointerTests: LiveTestCase {
         ctrl.onActionReceipt = { if $0.toolCallID == "k_search" { focus.set(102); done.fulfill() } }
         adapter.playReply("resp_k_search", [("k_search", "key", ["keys": "cmd+space"])])
         await fulfillment(of: [done], timeout: 3.0)
-        _ = await waitUntil(3) { ctrl.shownDisplayID == 2 }
+        let switched = await waitUntil(3) { ctrl.shownDisplayID == 2 }
+        XCTAssertTrue(switched)
         XCTAssertEqual(ctrl.shownDisplayID, 2)
         assertCleanLabels()
     }
@@ -115,7 +116,8 @@ final class LivePointerTests: LiveTestCase {
         ctrl.onActionReceipt = { if $0.toolCallID == "c_focus" { focus.set(102); done.fulfill() } }
         adapter.playReply("resp_c_focus", [("c_focus", "click", args)])
         await fulfillment(of: [done], timeout: 3.0)
-        _ = await waitUntil(3) { answered(ws, "c_focus") }
+        let focusAnswered = await waitUntil(3) { answered(ws, "c_focus") }
+        XCTAssertTrue(focusAnswered)
 
         let m = methods
         let fgIndex = try XCTUnwrap(m.firstIndex(of: "foreground"))
@@ -295,37 +297,41 @@ final class LivePointerTests: LiveTestCase {
         let queue = TestBox<[[String: Any]]>([
             ["effect": "refused", "code": "user_active", "reason": "human interacted with target"]
         ])
-        let actTimes = TestBox<[UInt64]>([])
+        let actCount = TestBox(0)
+        let polls = TestBox(0)
         let d = driver([Self.notes]) { _, _ in
-            actTimes.mutate { $0.append(LiveClock.monotonicNanoseconds()) }
+            actCount.mutate { $0 += 1 }
             return queue.mutate { q -> [String: Any]? in q.isEmpty ? nil : q.removeFirst() }
         }
         try await live(d)
         ctrl.userIdleSeconds = { idle.get() }
-        await start("Click Notes")
-
-        // Simulate user touching the mouse for 200ms then stopping (idle rises past quiet window).
-        Task {
-            try? await Task.sleep(for: .milliseconds(220))
-            idle.set(0.8)
+        ctrl.pollPause = { _ in
+            let tick = polls.mutate { $0 += 1; return $0 }
+            if tick == 4 { idle.set(0.8) }
+            await Task.yield()
         }
+        await start("Click Notes")
 
         let r = try await call("c_quiet", "click", at(400, 350))
         XCTAssertTrue(r.ok)
-        let times = actTimes.get()
-        XCTAssertEqual(times.count, 2, "must retry once after quiet window")
-        let gapMS = Double(times[1] - times[0]) / 1_000_000.0
-        XCTAssertGreaterThanOrEqual(gapMS, 180.0, "must wait for user quiet instead of retrying immediately; got \(gapMS)ms")
+        XCTAssertEqual(actCount.get(), 2, "must retry once after quiet window")
+        XCTAssertEqual(polls.get(), 4, "must wait for user quiet instead of retrying immediately")
 
         // If the user keeps moving the mouse past the max backoff wait, back off without slamming a retry.
         ctrl.userActiveMaxWaitSeconds = 0.2
         idle.set(0.05)
+        polls.set(0)
+        ctrl.pollPause = { _ in
+            polls.mutate { $0 += 1 }
+            await Task.yield()
+        }
         queue.set([["effect": "refused", "code": "user_active", "reason": "human still moving mouse"]])
-        let beforeCount = actTimes.get().count
+        let beforeCount = actCount.get()
         let rBusy = try await call("c_busy", "click", at(400, 350))
         XCTAssertFalse(rBusy.ok)
         XCTAssertEqual(rBusy.refusalCode, "user_active")
-        XCTAssertEqual(actTimes.get().count, beforeCount + 1, "must not retry while the user is still actively moving the mouse")
+        XCTAssertEqual(actCount.get(), beforeCount + 1, "must not retry while the user is still actively moving the mouse")
+        XCTAssertEqual(polls.get(), 4, "must wait through full 200 ms budget (4 x 50 ms ticks) before giving up")
         assertCleanLabels()
     }
 
@@ -349,36 +355,37 @@ final class LivePointerTests: LiveTestCase {
         assertCleanLabels()
     }
 
-    /// Typing at a point clicks it first; an unverified focus click still counts, so the text is typed.
+    /// Typing at a point clicks it first, whether the focus click is confirmed or unverified (`suspected_noop`).
     func testUnverifiedFocusClickStillTypes() async throws {
-        let transport = MockComputahNDJSONTransport { req in
-            let reqID = (req["request_id"] as? String) ?? "req"
-            let action = (((req["params"] as? [String: Any])?["kind"] as? [String: Any])?["action"] as? String) ?? ""
-            var result: [String: Any] = ["snapshot_id": "snap-1", "lease_id": "lease-1", "generation": 1,
-                                         "delivery_mode": "background", "effect": "confirmed", "evidence": [], "elapsed_ms": 1]
-            if action == "click" { result["effect"] = "suspected_noop"; result["reason"] = "no focus change seen" }
-            return [["type": "result", "request_id": reqID, "ok": true, "result": result]]
+        for clickEffect in ["confirmed", "suspected_noop"] {
+            let transport = MockComputahNDJSONTransport { req in
+                let reqID = (req["request_id"] as? String) ?? "req"
+                let action = (((req["params"] as? [String: Any])?["kind"] as? [String: Any])?["action"] as? String) ?? ""
+                var result: [String: Any] = ["snapshot_id": "snap-1", "lease_id": "lease-1", "generation": 1,
+                                             "delivery_mode": "background", "effect": "confirmed", "evidence": [], "elapsed_ms": 1]
+                if action == "click" {
+                    result["effect"] = clickEffect
+                    if clickEffect == "suspected_noop" { result["reason"] = "no focus change seen" }
+                }
+                return [["type": "result", "request_id": reqID, "ok": true, "result": result]]
+            }
+            let client = ComputahProcessClient(transport: transport)
+            let coord = LiveSessionCoordinator()
+            let bounds = CGRect(x: 100, y: 100, width: 800, height: 600)
+            let obs = Observation.fixture(windowID: 77, title: "Web form", bounds: bounds, leaseID: "lease-1", snapshotID: "snap-1")
+            coord.registerObservation(obs)
+            let prop = ValidatedActionProposal(
+                commandID: "c-type-\(clickEffect)", toolCallID: "t-type-\(clickEffect)", kind: .text, sourceObservation: obs,
+                payload: CommandPayload(points: [CGPoint(x: 0.5, y: 0.5)], text: "hi"),
+                targetPointCG: CGPoint(x: 500, y: 400), approvedByReview: nil
+            )
+            let receipt = await client.execute(proposal: prop, liveObservation: obs, coordinator: coord)
+            XCTAssertTrue(receipt.ok, clickEffect)
+            let actions = transport.sentRequests.compactMap { (($0["params"] as? [String: Any])?["kind"] as? [String: Any])?["action"] as? String }
+            XCTAssertEqual(actions, ["click", "type_text"], "the text really is typed, so typedTextCommitted is honest (\(clickEffect))")
+            XCTAssertEqual(receipt.typedTextCommitted, "hi", clickEffect)
+            client.terminate()
         }
-        let client = ComputahProcessClient(transport: transport)
-        let coord = LiveSessionCoordinator()
-        let bounds = CGRect(x: 100, y: 100, width: 800, height: 600)
-        let obs = Observation(
-            frameID: 1, epoch: 0, displayGeneration: 0, windowID: 77, windowTitle: "Web form", windowBoundsCG: bounds,
-            transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 1080, targetBoundsCG: bounds, imagePixelSize: bounds.size),
-            leaseID: "lease-1", leaseGeneration: 1, snapshotID: "snap-1", contentID: 1, computahElements: []
-        )
-        coord.registerObservation(obs)
-        let prop = ValidatedActionProposal(
-            commandID: "c-type", toolCallID: "t-type", kind: .text, sourceObservation: obs,
-            payload: CommandPayload(points: [CGPoint(x: 0.5, y: 0.5)], text: "hi"),
-            targetPointCG: CGPoint(x: 500, y: 400), approvedByReview: nil
-        )
-        let receipt = await client.execute(proposal: prop, liveObservation: obs, coordinator: coord)
-        XCTAssertTrue(receipt.ok)
-        let actions = transport.sentRequests.compactMap { (($0["params"] as? [String: Any])?["kind"] as? [String: Any])?["action"] as? String }
-        XCTAssertEqual(actions, ["click", "type_text"], "the text really is typed, so typedTextCommitted is honest")
-        XCTAssertEqual(receipt.typedTextCommitted, "hi")
-        client.terminate()
     }
 
     /// The user swipes to another desktop while the agent works in Notes. Terra then sees Notes' own
@@ -533,7 +540,8 @@ final class LivePointerTests: LiveTestCase {
         ctrl.approvePendingReview()
         await expect(3, "asked and approved, it is picked") { acts.last?.action == "choose_option" && acts.count == 3 }
         ctrl.controlAt = { _, _ in Self.control("AXPopUpButton", "Send by", Self.page, answersLate: true) }
-        _ = await waitUntil(3) { outputItem("s3") != nil }
+        let s3Done = await waitUntil(3) { outputItem("s3") != nil }
+        XCTAssertTrue(s3Done)
         adapter.playReply("r4", [("s4", "act", ["script": "choose 640 515 Post"])])
         await expect(3, "a web form's list only fills in the form") { acts.count == 4 }
     }

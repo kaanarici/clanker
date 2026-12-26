@@ -575,7 +575,8 @@ final class DesignTests: XCTestCase {
         let epoch = controller.coordinator.stateEpoch, panels = controller.capturePipeline.currentExcludedWindowNumbers
         XCTAssertFalse(panels.isEmpty)
         NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
-        for _ in 0..<20 { try? await Task.sleep(for: .milliseconds(5)) }
+        await Task.yield()
+        await Task.yield()
         XCTAssertEqual(controller.coordinator.stateEpoch, epoch, "a step under way goes on")
         XCTAssertEqual(controller.capturePipeline.currentExcludedWindowNumbers, panels, "the drawing layer is not rebuilt")
     }

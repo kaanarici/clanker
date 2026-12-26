@@ -37,7 +37,7 @@ final class ClankerTests: XCTestCase {
         )
     }
 
-    func testMidStrokeSteeringHaltsFirstCircleAndRejectsLateDeltas() {
+    func testMidStrokeSteeringHaltsFirstCircleAndRejectsLateDeltas() throws {
         let coord = LiveSessionCoordinator()
         let stage = OverlayStageEngine()
         let obs1 = makeObservation(frameID: 1, epoch: 0, displayGeneration: 0)
@@ -76,10 +76,9 @@ final class ClankerTests: XCTestCase {
 
         // Verify cancelled stroke NEVER reveals even one extra sample
         let afterCancelSnap = stage.tick(nowSec: 0.066)
-        if let cancelledStroke = afterCancelSnap.strokes.first(where: { $0.id == "circle-export" }) {
-            XCTAssertTrue(cancelledStroke.isCancelled)
-            XCTAssertLessThanOrEqual(cancelledStroke.samples.count, revealedBeforeCancel)
-        }
+        let cancelledStroke = try XCTUnwrap(afterCancelSnap.strokes.first(where: { $0.id == "circle-export" }))
+        XCTAssertTrue(cancelledStroke.isCancelled)
+        XCTAssertLessThanOrEqual(cancelledStroke.samples.count, revealedBeforeCancel)
 
         // Late delta from the old Export circle arrives after steering -> rejected
         let lateDelta = coord.ingest(
@@ -936,7 +935,7 @@ final class ClankerTests: XCTestCase {
         adapter.handleServerEventJSON("{\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"click\"}}")
 
         ctrl.triggerPhysicalTakeover(reason: .stopButton)
-        try? await Task.sleep(nanoseconds: 20_000_000)
+        await Task.yield()
         let sentBefore = mockWS.sentJSONObjects().count
 
         adapter.handleServerEventJSON("{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_run\"}}")
@@ -952,6 +951,7 @@ final class ClankerTests: XCTestCase {
         let first = try XCTUnwrap((next["input"] as? [[String: Any]])?.first)
         XCTAssertEqual(first["type"] as? String, "function_call_output")
         XCTAssertEqual(first["call_id"] as? String, "call_1")
+        await adapter.disconnect()
     }
 
     @MainActor
@@ -968,7 +968,8 @@ final class ClankerTests: XCTestCase {
         // The document changes in place before Terra's click (grounded on obs1) arrives.
         ctrl.mutatePracticeContentInPlace(note: "Content changed under pointer!")
         adapter.playReply("resp_stale", [("call_stale_click", "click", ["x": 0.72, "y": 0.13])])
-        _ = await waitUntil(3) { answered(mockWS, "call_stale_click") }
+        let staleAnswered = await waitUntil(3) { answered(mockWS, "call_stale_click") }
+        XCTAssertTrue(staleAnswered)
 
         XCTAssertTrue(ctrl.fixtureDriver.executedToolCallIDs.isEmpty)
         let toolOutMsg = try XCTUnwrap(mockWS.sentJSONObjects().last)
@@ -977,6 +978,7 @@ final class ClankerTests: XCTestCase {
         let inputs = try XCTUnwrap(toolOutMsg["input"] as? [[String: Any]])
         XCTAssertEqual(inputs.first?["call_id"] as? String, "call_stale_click")
         XCTAssertTrue((inputs.first?["output"] as? String ?? "").contains("target_moved_or_content_changed"))
+        await adapter.disconnect()
     }
 
     func testGPTLiveTranscribePayloadsWordTimingAndAppleSegmentMapping() async throws {
@@ -1108,7 +1110,8 @@ final class ClankerTests: XCTestCase {
         // Feed utterance through controller -> verifies Terra receives the crop image + deictic coordinates
         let turnsBefore = modelTurnCount(mockWS)
         ctrl.handleFinalTranscript(utterance)
-        _ = await waitUntil(3) { modelTurnCount(mockWS) > turnsBefore }
+        let turned = await waitUntil(3) { modelTurnCount(mockWS) > turnsBefore }
+        XCTAssertTrue(turned)
 
         let sent = try XCTUnwrap(mockWS.sentJSONObjects().last)
         XCTAssertEqual(sent["type"] as? String, "response.create")
@@ -1120,6 +1123,7 @@ final class ClankerTests: XCTestCase {
         let spot = String(format: "x=%.0f y=%.0f", resolved.normalizedPoint.x * size.width, resolved.normalizedPoint.y * size.height)
         XCTAssertTrue(textPart.contains("\"this one\" points at \(spot)"), textPart)
         XCTAssertTrue(content.contains { ($0["type"] as? String) == "input_image" })
+        await adapter.disconnect()
     }
 
     @MainActor
@@ -1135,7 +1139,8 @@ final class ClankerTests: XCTestCase {
                                         connectionNamespace: ctrl.coordinator.connectionNamespace)
 
         adapter.playReply("resp_act_1", [("call_click_ok", "click", ["x": 0.58, "y": 0.13])])
-        _ = await waitUntil(3) { answered(mockWS, "call_click_ok") }
+        let clicked = await waitUntil(3) { answered(mockWS, "call_click_ok") }
+        XCTAssertTrue(clicked)
 
         XCTAssertEqual(ctrl.fixtureDriver.executedToolCallIDs, ["call_click_ok"])
         let sent = try XCTUnwrap(mockWS.sentJSONObjects().last)
@@ -1146,6 +1151,7 @@ final class ClankerTests: XCTestCase {
         XCTAssertEqual(inputs[0]["call_id"] as? String, "call_click_ok")
         let fnParts = try XCTUnwrap(inputs[0]["output"] as? [[String: Any]])
         XCTAssertTrue(fnParts.contains { ($0["type"] as? String) == "input_image" })
+        await adapter.disconnect()
     }
 }
 
@@ -1213,7 +1219,8 @@ extension ClankerTests {
         let count = ws.sentJSONObjects().count
         XCTAssertTrue(adapter.isBusy)
         adapter.handleServerEventJSON(#"{"type":"error","error":{"code":"validation_error","param":"input[0].content","message":"untrusted detail"}}"#)
-        for _ in 0..<40 where c.isSessionRunning { try await Task.sleep(for: .milliseconds(5)) }
+        let ended = await waitUntil(2) { !c.isSessionRunning }
+        XCTAssertTrue(ended)
         XCTAssertFalse(adapter.isBusy)
         XCTAssertFalse(c.isSessionRunning)
         await send("second-fresh-3206")

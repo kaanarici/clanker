@@ -16,6 +16,16 @@ func waitUntil(_ timeout: TimeInterval = 2, isolation: isolated (any Actor)? = #
     return true
 }
 
+/// Waits up to `timeout` for an async `condition`, polling every 5 ms.
+func waitUntilAsync(_ timeout: TimeInterval = 2, _ condition: () async -> Bool) async -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while await !condition() {
+        if Date() > deadline { return false }
+        try? await Task.sleep(nanoseconds: 5_000_000)
+    }
+    return true
+}
+
 /// Pumps the main RunLoop in 10 ms slices until `done()` holds or `seconds` elapse.
 @MainActor
 func runMainLoop(upTo seconds: Double = 6, until done: () -> Bool) {
@@ -200,8 +210,12 @@ final class MockComputahNDJSONTransport: ComputahNDJSONTransport, @unchecked Sen
     private var onLine: (@Sendable (Data) -> Void)?
     private var onClosed: (@Sendable (String) -> Void)?
     private var handler: (@Sendable ([String: Any]) -> [[String: Any]])?
-    public private(set) var sentRequests: [[String: Any]] = []
-    public private(set) var terminated: Bool = false
+    private var _sentRequests: [[String: Any]] = []
+    private var _startCount = 0
+    private var _terminated = false
+    public var sentRequests: [[String: Any]] { lock.withLock { _sentRequests } }
+    public var startCount: Int { lock.withLock { _startCount } }
+    public var terminated: Bool { lock.withLock { _terminated } }
 
     public init(handler: @escaping @Sendable ([String: Any]) -> [[String: Any]]) {
         self.handler = handler
@@ -212,6 +226,7 @@ final class MockComputahNDJSONTransport: ComputahNDJSONTransport, @unchecked Sen
         onClosed: @escaping @Sendable (String) -> Void
     ) throws {
         lock.lock()
+        _startCount += 1
         self.onLine = onLine
         self.onClosed = onClosed
         lock.unlock()
@@ -226,7 +241,7 @@ final class MockComputahNDJSONTransport: ComputahNDJSONTransport, @unchecked Sen
             throw ComputahClientError.protocolError("Outgoing NDJSON line is not a JSON object")
         }
         let (cb, respHandler) = lock.withLock { () -> ((@Sendable (Data) -> Void)?, (@Sendable ([String: Any]) -> [[String: Any]])?) in
-            sentRequests.append(obj)
+            _sentRequests.append(obj)
             return (onLine, handler)
         }
         guard let cb, let respHandler else { return }
@@ -240,9 +255,14 @@ final class MockComputahNDJSONTransport: ComputahNDJSONTransport, @unchecked Sen
         }
     }
 
+    public func simulateClose(_ reason: String) {
+        let closed = lock.withLock { onClosed }
+        closed?(reason)
+    }
+
     public func terminate() {
         let closed = lock.withLock { () -> (@Sendable (String) -> Void)? in
-            terminated = true
+            _terminated = true
             return onClosed
         }
         closed?("mock terminated")
@@ -450,5 +470,50 @@ extension FrameChangeDetector {
 
     static func makeSyntheticJPEG(width: Int = 64, height: Int = 40, seed: UInt8 = 42) -> Data {
         makeSyntheticCGImage(width: width, height: height, seed: seed).flatMap { encodeJPEG(cgImage: $0) }!
+    }
+}
+
+extension Observation {
+    static func fixture(
+        frameID: UInt64 = 1,
+        epoch: UInt64 = 0,
+        displayGeneration: UInt64 = 0,
+        windowID: UInt64 = 1,
+        title: String = "Notes",
+        bounds: CGRect = CGRect(x: 0, y: 0, width: 1440, height: 900),
+        imageSize: CGSize? = nil,
+        primaryHeight: CGFloat = 1080,
+        backingScale: CGFloat = 1.0,
+        leaseID: String? = nil,
+        leaseGeneration: UInt64? = nil,
+        snapshotID: String? = nil,
+        contentID: UInt64 = 1,
+        elementToken: String? = nil,
+        desktopContext: String? = nil,
+        elements: [ComputahElementSummary] = []
+    ) -> Observation {
+        Observation(
+            frameID: frameID,
+            epoch: epoch,
+            displayGeneration: displayGeneration,
+            windowID: windowID,
+            windowTitle: title,
+            windowBoundsCG: bounds,
+            transform: CoordinateTransform(
+                displayGeneration: displayGeneration,
+                displayID: 1,
+                primaryDisplayHeight: primaryHeight,
+                targetBoundsCG: bounds,
+                imagePixelSize: imageSize ?? bounds.size,
+                backingScaleFactor: backingScale
+            ),
+            leaseID: leaseID,
+            leaseGeneration: leaseGeneration ?? (leaseID == nil ? nil : 1),
+            snapshotID: snapshotID ?? "snap-\(frameID)",
+            contentID: contentID,
+            elementToken: elementToken,
+            computahElements: elements,
+            desktopContext: desktopContext
+        )
     }
 }

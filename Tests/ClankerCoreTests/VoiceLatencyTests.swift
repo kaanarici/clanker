@@ -73,6 +73,7 @@ final class VoiceLatencyTests: XCTestCase {
             XCTAssertEqual(turn[key] as? String, pre[key] as? String, key)
         }
         XCTAssertEqual((turn["tools"] as? [[String: Any]])?.count, (pre["tools"] as? [[String: Any]])?.count)
+        await adapter.disconnect()
     }
 
     func testAChangedScreenIsResentAloneAndChainedOnThePreload() async throws {
@@ -80,7 +81,8 @@ final class VoiceLatencyTests: XCTestCase {
         let a = screen(1, jpeg: try jpeg(seed: 1)), b = screen(2, jpeg: try jpeg(seed: 2))
         await adapter.preload(observation: a.observation, frame: a.frame)
         complete(ws, "resp_a")
-        _ = await waitUntil { adapter.preloadedFrameID == 1 }
+        let preA = await waitUntil { adapter.preloadedFrameID == 1 }
+        XCTAssertTrue(preA)
 
         await adapter.preload(observation: b.observation, frame: b.frame)
         let refresh = try XCTUnwrap(ws.sentJSONObjects().last)
@@ -88,13 +90,15 @@ final class VoiceLatencyTests: XCTestCase {
         XCTAssertEqual(refresh["previous_response_id"] as? String, "resp_a")
         XCTAssertEqual(Self.types(Self.content(refresh)), ["input_text", "input_image"])
         complete(ws, "resp_b")
-        _ = await waitUntil { adapter.preloadedFrameID == 2 }
+        let preB = await waitUntil { adapter.preloadedFrameID == 2 }
+        XCTAssertTrue(preB)
 
         await adapter.submitInstruction("Send it", observation: b.observation, frame: b.frame, deicticCrop: nil,
                                         steeringRevision: 1, displayGeneration: 1, connectionNamespace: 1)
         let turn = try XCTUnwrap(ws.sentJSONObjects().last)
         XCTAssertEqual(turn["previous_response_id"] as? String, "resp_b")
         XCTAssertEqual(Self.types(Self.content(turn)), ["input_text"])
+        await adapter.disconnect()
     }
 
     func testTheSameScreenIsNotPreloadedTwice() async throws {
@@ -102,10 +106,12 @@ final class VoiceLatencyTests: XCTestCase {
         let a = screen(3, jpeg: try jpeg())
         await adapter.preload(observation: a.observation, frame: a.frame)
         complete(ws, "resp_a")
-        _ = await waitUntil { adapter.preloadedFrameID == 3 }
+        let preA = await waitUntil { adapter.preloadedFrameID == 3 }
+        XCTAssertTrue(preA)
         let again = await adapter.preload(observation: a.observation, frame: a.frame)
         XCTAssertFalse(again)
         XCTAssertEqual(ws.sentJSONObjects().count, 1)
+        await adapter.disconnect()
     }
 
     func testATurnOnAnotherScreenCarriesItsScreenshot() async throws {
@@ -113,12 +119,14 @@ final class VoiceLatencyTests: XCTestCase {
         let a = screen(1, jpeg: try jpeg(seed: 1)), b = screen(2, jpeg: try jpeg(seed: 2))
         await adapter.preload(observation: a.observation, frame: a.frame)
         complete(ws, "resp_a")
-        _ = await waitUntil { adapter.preloadedFrameID == 1 }
+        let preA = await waitUntil { adapter.preloadedFrameID == 1 }
+        XCTAssertTrue(preA)
         await adapter.submitInstruction("Click", observation: b.observation, frame: b.frame, deicticCrop: nil,
                                         steeringRevision: 1, displayGeneration: 1, connectionNamespace: 1)
         let turn = try XCTUnwrap(ws.sentJSONObjects().last)
         XCTAssertEqual(turn["previous_response_id"] as? String, "resp_a")
         XCTAssertEqual(Self.types(Self.content(turn)), ["input_text", "input_image"])
+        await adapter.disconnect()
     }
 
     func testTheTurnWaitsForAPreloadStillInFlight() async throws {
@@ -129,7 +137,8 @@ final class VoiceLatencyTests: XCTestCase {
             await adapter.submitInstruction("Go", observation: a.observation, frame: a.frame, deicticCrop: nil,
                                             steeringRevision: 1, displayGeneration: 1, connectionNamespace: 1)
         }
-        try await Task.sleep(nanoseconds: 60_000_000)
+        await Task.yield()
+        await Task.yield()
         XCTAssertEqual(ws.sentJSONObjects().count, 1, "nothing goes out before the preload has an id")
         complete(ws, "resp_late")
         await turn.value
@@ -137,6 +146,7 @@ final class VoiceLatencyTests: XCTestCase {
         XCTAssertEqual(sent.count, 2)
         XCTAssertEqual(sent.last?["previous_response_id"] as? String, "resp_late")
         XCTAssertEqual(Self.types(Self.content(try XCTUnwrap(sent.last))), ["input_text"])
+        await adapter.disconnect()
     }
 
     func testNoPreloadWhileTheModelIsWorking() async throws {
@@ -145,10 +155,12 @@ final class VoiceLatencyTests: XCTestCase {
         await adapter.submitInstruction("Do it", observation: a.observation, frame: a.frame, deicticCrop: nil,
                                         steeringRevision: 1, displayGeneration: 1, connectionNamespace: 1)
         ws.pushIncomingJSON(["type": "response.created", "response": ["id": "resp_task"]])
-        _ = await waitUntil { adapter.activeResponseID == "resp_task" }
+        let active = await waitUntil { adapter.activeResponseID == "resp_task" }
+        XCTAssertTrue(active)
         let sent = await adapter.preload(observation: b.observation, frame: b.frame)
         XCTAssertFalse(sent)
         XCTAssertEqual(ws.sentJSONObjects().count, 1)
+        await adapter.disconnect()
     }
 
     func testAPreloadAfterStopAnswersTheCallsStopLeftOpen() async throws {
@@ -163,6 +175,7 @@ final class VoiceLatencyTests: XCTestCase {
         XCTAssertEqual(input.first?["type"] as? String, "function_call_output")
         XCTAssertEqual(input.first?["call_id"] as? String, "call_1")
         XCTAssertEqual(pre["previous_response_id"] as? String, "resp_1")
+        await adapter.disconnect()
     }
 
     // MARK: - Screen change
@@ -276,6 +289,7 @@ final class VoiceLatencyTests: XCTestCase {
         XCTAssertTrue((session["instructions"] as? String)?.contains("talks to you directly") == true)
         XCTAssertTrue((session["instructions"] as? String)?.hasPrefix("You are Clanker") == true)
         XCTAssertFalse(adapter.isBusy)
+        await adapter.disconnect()
     }
 
     func testNativeTurnSendsScreenAtOnsetThenAudioThenCommitAndReply() async throws {
@@ -308,6 +322,7 @@ final class VoiceLatencyTests: XCTestCase {
         XCTAssertEqual(audio, [Data([1, 0]), Data([2, 0]), Data([3, 0])].map { $0.base64EncodedString() }, "pre-roll first, in order")
         XCTAssertEqual(sent.last?.count, 1, "the session holds the config; response.create is bare")
         XCTAssertTrue(adapter.isBusy)
+        await adapter.disconnect()
     }
 
     func testNativeToolCallsRouteLikeTerraAndOutputsComeBackAsItems() async throws {
@@ -353,6 +368,7 @@ final class VoiceLatencyTests: XCTestCase {
         ws.pushIncomingJSON(["type": "response.done", "response": ["id": "resp_rt2", "status": "completed", "output": []]])
         let done = await waitUntil { finished.get() == 1 }
         XCTAssertTrue(done, "a reply with no tool calls ends the task")
+        await adapter.disconnect()
     }
 
     func testNativeSpeechWhileBusyIsCommittedForTheNextReply() async throws {
@@ -360,10 +376,12 @@ final class VoiceLatencyTests: XCTestCase {
         let s = screen(4, jpeg: try jpeg())
         await adapter.submitAudioTurn(observation: s.observation, steeringRevision: 1, displayGeneration: 1, connectionNamespace: 1)
         ws.pushIncomingJSON(["type": "response.created", "response": ["id": "resp_rt"]])
-        _ = await waitUntil { adapter.activeResponseID == "resp_rt" }
+        let activeRT = await waitUntil { adapter.activeResponseID == "resp_rt" }
+        XCTAssertTrue(activeRT)
         let before = ws.sentJSONObjects().count
         await adapter.submitAudioTurn(observation: s.observation, steeringRevision: 1, displayGeneration: 1, connectionNamespace: 1)
         XCTAssertEqual(ws.sentJSONObjects().dropFirst(before).compactMap { $0["type"] as? String }, ["input_audio_buffer.commit"])
+        await adapter.disconnect()
     }
 
     // MARK: - Timing and cost

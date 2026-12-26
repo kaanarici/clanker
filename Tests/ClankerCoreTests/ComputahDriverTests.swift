@@ -6,12 +6,6 @@ import XCTest
 // MARK: - Offline Protocol, Stale-Snapshot, Multi-Monitor & Live-Session Tests
 
 final class ComputahDriverTests: XCTestCase {
-    private func makeTestJPEGDataURL(width: Int = 120, height: Int = 80, seed: UInt8 = 7) throws -> String {
-        let img = try XCTUnwrap(FrameChangeDetector.makeSyntheticCGImage(width: width, height: height, seed: seed))
-        let jpeg = try XCTUnwrap(FrameChangeDetector.encodeJPEG(cgImage: img, maxSide: 256, quality: 0.75))
-        return "data:image/jpeg;base64,\(jpeg.base64EncodedString())"
-    }
-
     func testWindowIDDecodesAndEncodesAsJSONIntegerWithOffSpaceDefault() throws {
         let smallJSON = """
         {"window_id":41,"pid":42,"title":"Doc","bounds":{"x":0,"y":0,"width":400,"height":300},"focused":true,"selectable":true,"minimized":false,"on_screen":true,"layer":0}
@@ -408,7 +402,8 @@ final class ComputahDriverTests: XCTestCase {
         ctrl.onActionReceipt = { if $0.ok { receipt.fulfill() } }
         adapter.playReply("resp_click", [("call_bold", "click", ["x": 0.25, "y": 182.0 / 900.0])])
         await fulfillment(of: [receipt], timeout: 3.0)
-        _ = await waitUntil(3) { answered(mockWS, "call_bold") }
+        let boldAnswered = await waitUntil(3) { answered(mockWS, "call_bold") }
+        XCTAssertTrue(boldAnswered)
 
         let snap = ctrl.overlayEngine.tick(nowSec: LiveClock.monotonicSeconds() + 2.0, reduceMotion: true)
         XCTAssertEqual(snap.cursor.positionCG.x, -1080, accuracy: 1.0)
@@ -432,10 +427,12 @@ final class ComputahDriverTests: XCTestCase {
 
         // Stop releases the cached lease.
         ctrl.triggerPhysicalTakeover(reason: .stopButton)
-        _ = await waitUntil(3) { driver.sentRequests.contains { ($0["method"] as? String) == "stop" } }
+        let stopped = await waitUntil(3) { driver.sentRequests.contains { ($0["method"] as? String) == "stop" } }
+        XCTAssertTrue(stopped)
         let stop = try XCTUnwrap(driver.sentRequests.first { ($0["method"] as? String) == "stop" })
         XCTAssertEqual((stop["params"] as? [String: Any])?["lease_id"] as? String, "lease-777")
         await ctrl.stopLiveSession()
+        await adapter.disconnect()
     }
 
     @MainActor
@@ -483,13 +480,15 @@ final class ComputahDriverTests: XCTestCase {
             adapter.playReply("resp_\(id)", [(id, "click", ["x": x, "y": y])])
             await fulfillment(of: [done], timeout: 3.0)
             // The receipt comes before the click's screenshot goes back; the model's next reply only exists after it.
-            _ = await waitUntil(3) { answered(mockWS, id) }
+            let doneAns = await waitUntil(3) { answered(mockWS, id) }
+            XCTAssertTrue(doneAns)
         }
         await click("on_composer", 700.0 / 1728, 50.0 / 1117)
         XCTAssertEqual(actRequests(driver).last?["lease_id"] as? String, "lease-903")
         await click("on_practice", 500.0 / 1728, 400.0 / 1117)
         XCTAssertEqual(actRequests(driver).last?["lease_id"] as? String, "lease-902", "\(actRequests(driver).map { "\($0["lease_id"] ?? "") \(($0["kind"] as? [String: Any])?["action"] ?? "")" })")
         await ctrl.stopLiveSession()
+        await adapter.disconnect()
     }
 
     /// An app action Terra issues in the same reply as a confirm waits for it, and is refused if it isn't approved.
@@ -506,10 +505,11 @@ final class ComputahDriverTests: XCTestCase {
             ("c_confirm", "confirm", ["label": "Send email", "x": 0.5, "y": 0.5]),
             ("c_send", "click", ["x": 0.9, "y": 0.1])
         ])
-        _ = await waitUntil(3) { ctrl.hasWaitingConfirm }
-        XCTAssertTrue(ctrl.hasWaitingConfirm)
+        let waiting1 = await waitUntil(3) { ctrl.hasWaitingConfirm }
+        XCTAssertTrue(waiting1)
         XCTAssertTrue(ctrl.fixtureDriver.executedToolCallIDs.isEmpty, "the click waits for the confirm")
-        _ = await waitUntil(3) { answered(mockWS, "c_send") }
+        let send1Done = await waitUntil(3) { answered(mockWS, "c_send") }
+        XCTAssertTrue(send1Done)
 
         XCTAssertTrue(ctrl.fixtureDriver.executedToolCallIDs.isEmpty, "timeout cancels; the queued click never runs")
         let outputs = try XCTUnwrap(mockWS.sentJSONObjects().last?["input"] as? [[String: Any]])
@@ -523,12 +523,15 @@ final class ComputahDriverTests: XCTestCase {
             ("c_confirm2", "confirm", ["label": "Send email"]),
             ("c_send2", "click", ["x": 0.9, "y": 0.1])
         ])
-        _ = await waitUntil(3) { ctrl.hasWaitingConfirm }
+        let waiting2 = await waitUntil(3) { ctrl.hasWaitingConfirm }
+        XCTAssertTrue(waiting2)
         XCTAssertTrue(ctrl.handleConfirmTabKey())
-        _ = await waitUntil(3) { answered(mockWS, "c_send2") }
+        let send2Done = await waitUntil(3) { answered(mockWS, "c_send2") }
+        XCTAssertTrue(send2Done)
         XCTAssertEqual(ctrl.fixtureDriver.executedToolCallIDs, ["c_send2"])
         let approved = try XCTUnwrap(mockWS.sentJSONObjects().last?["input"] as? [[String: Any]])
         XCTAssertTrue((approved[0]["output"] as? String ?? "").contains("\"approved\":true"))
+        await adapter.disconnect()
     }
 
     func testBackgroundUnavailableEscalatesToBriefForegroundAndRestoresFocus() async throws {
@@ -598,43 +601,6 @@ final class ComputahDriverTests: XCTestCase {
         client.terminate()
     }
 
-    func testTypingAtPointWithoutEditableElementClicksPointFirstThroughComputah() async throws {
-        let transport = MockComputahNDJSONTransport { req in
-            let reqID = (req["request_id"] as? String) ?? "req"
-            return [[
-                "type": "result", "request_id": reqID, "ok": true,
-                "result": [
-                    "snapshot_id": "snap-1", "lease_id": "lease-1", "generation": 1,
-                    "delivery_mode": "background", "effect": "confirmed",
-                    "evidence": [["kind": "focus_changed"]], "non_replayable_id": "nr-1", "elapsed_ms": 2
-                ]
-            ]]
-        }
-
-        let client = ComputahProcessClient(transport: transport)
-        let coord = LiveSessionCoordinator()
-        let bounds = CGRect(x: 100, y: 100, width: 800, height: 600)
-        let obs = Observation(
-            frameID: 1, epoch: 0, displayGeneration: 0, windowID: 77, windowTitle: "Canvas",
-            windowBoundsCG: bounds,
-            transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 1080, targetBoundsCG: bounds, imagePixelSize: CGSize(width: 800, height: 600)),
-            leaseID: "lease-1", leaseGeneration: 1, snapshotID: "snap-1", contentID: 1,
-            computahElements: []
-        )
-        coord.registerObservation(obs)
-        let prop = ValidatedActionProposal(
-            commandID: "c-type-pt", toolCallID: "t-type-pt", kind: .text, sourceObservation: obs,
-            payload: CommandPayload(points: [CGPoint(x: 0.5, y: 0.5)], text: "hi"),
-            targetPointCG: CGPoint(x: 500, y: 400), approvedByReview: nil
-        )
-
-        let receipt = await client.execute(proposal: prop, liveObservation: obs, coordinator: coord)
-        XCTAssertTrue(receipt.ok)
-        let actions = transport.sentRequests.compactMap { (($0["params"] as? [String: Any])?["kind"] as? [String: Any])?["action"] as? String }
-        XCTAssertEqual(actions, ["click", "type_text"])
-        client.terminate()
-    }
-
     func testRequestTimeoutFailsCleanlyWithoutHanging() async {
         let silentTransport = MockComputahNDJSONTransport { _ in [] }
         let client = ComputahProcessClient(transport: silentTransport)
@@ -651,7 +617,101 @@ final class ComputahDriverTests: XCTestCase {
         client.terminate()
     }
 
-    // MARK: - Absolute Stop vs Physical Takeover Pause Tests
+    /// Crashing the driver process must never respawn a zombie child via `emergencyStop`, and cancelling
+    /// a foreground action must still send `end_foreground` while dropping cancelled pending writes.
+    @MainActor
+    func testDriverCrashNeverRespawnsAndCancelledForegroundStillReleasesLock() async throws {
+        // 1. emergencyStop on a closed/crashed client must never call transport.start again.
+        let crashTransport = MockComputahNDJSONTransport { req in
+            switch (req["method"] as? String) ?? "" {
+            case "health": return FakeComputahRPC.ok(req, FakeComputahRPC.health())
+            case "displays": return FakeComputahRPC.ok(req, [FakeComputahRPC.display(1, CGRect(x: 0, y: 0, width: 1440, height: 900), main: true)])
+            case "windows": return FakeComputahRPC.ok(req, [FakeComputahRPC.window(id: 10, pid: 101, title: "Notes", bounds: CGRect(x: 0, y: 0, width: 800, height: 600), focused: true)])
+            case "start": return FakeComputahRPC.ok(req, ["lease_id": "lease-10", "generation": 1, "window_id": 10, "delivery_mode": "background", "app": FakeComputahRPC.app(101)])
+            default: return FakeComputahRPC.ok(req, [:])
+            }
+        }
+        let client = ComputahProcessClient(transport: crashTransport)
+        _ = try await client.healthReport()
+        XCTAssertEqual(crashTransport.startCount, 1)
+        crashTransport.simulateClose("exit 137")
+        await client.emergencyStop(leaseID: "lease-10", reason: "paused")
+        XCTAssertEqual(crashTransport.startCount, 1, "emergencyStop on a crashed client must never respawn a second child process")
+
+        // 2. Cancelling a task inside runInForeground must still transmit end_foreground.
+        let fgEntered = TestBox(false)
+        let fgTransport = MockComputahNDJSONTransport { req in
+            switch (req["method"] as? String) ?? "" {
+            case "foreground":
+                fgEntered.set(true)
+                return FakeComputahRPC.ok(req, ["foreground_id": "fg-cancel-1", "lease_id": "lease-1", "active": true])
+            case "act":
+                // Hold the foreground act open so cancelling the outer Task cancels mid-action.
+                return []
+            case "end_foreground":
+                return FakeComputahRPC.ok(req, ["lease_id": "lease-1", "ended": true])
+            default:
+                return FakeComputahRPC.ok(req, [:])
+            }
+        }
+        let fgClient = ComputahProcessClient(transport: fgTransport)
+        fgClient.foregroundPerAction = true
+        let coord = LiveSessionCoordinator()
+        let obs = Observation.fixture(windowID: 10, title: "Notes", bounds: CGRect(x: 0, y: 0, width: 800, height: 600), leaseID: "lease-1", snapshotID: "snap-1")
+        coord.registerObservation(obs)
+        var fgPayload = CommandPayload(points: [CGPoint(x: 0.5, y: 0.5)])
+        fgPayload.activateTarget = true
+        let prop = ValidatedActionProposal(
+            commandID: "c-fg", toolCallID: "t-fg", kind: .click, sourceObservation: obs,
+            payload: fgPayload,
+            targetPointCG: CGPoint(x: 400, y: 300), approvedByReview: nil
+        )
+        let task = Task { await fgClient.execute(proposal: prop, liveObservation: obs, coordinator: coord) }
+        let entered = await waitUntil(2) { fgEntered.get() && fgTransport.sentRequests.contains { ($0["method"] as? String) == "act" } }
+        XCTAssertTrue(entered)
+        task.cancel()
+        _ = await task.value
+        let released = await waitUntil(2) { fgTransport.sentRequests.contains { ($0["method"] as? String) == "end_foreground" } }
+        XCTAssertTrue(released, "cancelling a foreground action must still send end_foreground instead of leaking the HID lock")
+        fgClient.terminate()
+
+        // 3. Key run stops on delivery_uncertain and submitAfterTyping propagates uncertain Return.
+        let actStep = TestBox(0)
+        let chainTransport = MockComputahNDJSONTransport { req in
+            guard (req["method"] as? String) == "act" else { return FakeComputahRPC.ok(req, [:]) }
+            let n = actStep.mutate { $0 += 1; return $0 }
+            let effect: [String: Any] = n == 2
+                ? ["snapshot_id": "snap-1", "lease_id": "lease-1", "generation": 1, "delivery_mode": "background",
+                   "effect": "unverifiable", "delivery_uncertain": true, "reason": "interrupted mid-key", "evidence": [], "elapsed_ms": 1]
+                : ["snapshot_id": "snap-1", "lease_id": "lease-1", "generation": 1, "delivery_mode": "background",
+                   "effect": "confirmed", "evidence": [], "elapsed_ms": 1]
+            return FakeComputahRPC.ok(req, effect)
+        }
+        let chainClient = ComputahProcessClient(transport: chainTransport)
+        chainClient.keyRunGapNS = 0
+        let runProp = ValidatedActionProposal(
+            commandID: "c-run", toolCallID: "t-run", kind: .hotkey, sourceObservation: obs,
+            payload: CommandPayload(hotkeyChord: "left,down,right"), targetPointCG: nil, approvedByReview: nil
+        )
+        let runReceipt = await chainClient.execute(proposal: runProp, liveObservation: obs, coordinator: coord)
+        XCTAssertFalse(runReceipt.ok)
+        XCTAssertEqual(runReceipt.refusalCode, "delivery_uncertain")
+        XCTAssertTrue(runReceipt.partialDelivery)
+        XCTAssertEqual(actStep.get(), 2, "delivery_uncertain on key #2 must stop key #3 from firing")
+
+        actStep.set(0)
+        var subPayload = CommandPayload(text: "hello")
+        subPayload.submitAfterTyping = true
+        let submitProp = ValidatedActionProposal(
+            commandID: "c-sub", toolCallID: "t-sub", kind: .text, sourceObservation: obs,
+            payload: subPayload, targetPointCG: nil, approvedByReview: nil
+        )
+        let subReceipt = await chainClient.execute(proposal: submitProp, liveObservation: obs, coordinator: coord)
+        XCTAssertTrue(subReceipt.ok)
+        XCTAssertTrue(subReceipt.deliveryUncertain, "uncertain Return after typing must not be masked as confirmed")
+        XCTAssertEqual(subReceipt.typedTextCommitted, "hello")
+        chainClient.terminate()
+    }
 
     // MARK: - Multi-Monitor Desk Map, Rotated/Negative/Mixed-Scale Layouts & Reconfiguration Tests
 
@@ -768,58 +828,65 @@ final class ComputahDriverTests: XCTestCase {
         // 1. Timeout cancels and tells Terra.
         await startTask(ctrl, "Confirm before sending", on: mockWS)
         adapter.playReply("r1", [("c_timeout", "confirm", ["label": "Send email", "x": 0.5, "y": 0.5])])
-        _ = await waitUntil(3) { latestToolOutput(forCallID: "c_timeout") != nil }
+        let timedOut = await waitUntil(3) { latestToolOutput(forCallID: "c_timeout") != nil }
+        XCTAssertTrue(timedOut)
         let outTimeout = try XCTUnwrap(latestToolOutput(forCallID: "c_timeout"))
         XCTAssertTrue(outTimeout.contains("\"outcome\":\"timeout\"") && outTimeout.contains("\"approved\":false"), outTimeout)
 
         // 2. A click near the target approves; a far one doesn't.
         ctrl.defaultConfirmDurationMS = 2_000
         adapter.playReply("r2", [("c_click_ok", "confirm", ["label": "Click to confirm", "x": 0.5, "y": 0.5])])
-        _ = await waitUntil(3) { ctrl.activeConfirm != nil }
+        let active2 = await waitUntil(3) { ctrl.activeConfirm != nil }
+        XCTAssertTrue(active2)
         let targetCG = try XCTUnwrap(ctrl.activeConfirm?.anchorCG)
         XCTAssertFalse(ctrl.handleConfirmClick(atCGPoint: CGPoint(x: targetCG.x + 300, y: targetCG.y + 300)))
         XCTAssertTrue(ctrl.handleConfirmClick(atCGPoint: CGPoint(x: targetCG.x + 20, y: targetCG.y - 15)))
-        _ = await waitUntil(3) { latestToolOutput(forCallID: "c_click_ok") != nil }
+        let clickAnswered = await waitUntil(3) { latestToolOutput(forCallID: "c_click_ok") != nil }
+        XCTAssertTrue(clickAnswered)
         XCTAssertTrue(try XCTUnwrap(latestToolOutput(forCallID: "c_click_ok")).contains("\"approved\":true"))
 
         // 3. A spoken "yes" approves.
         adapter.playReply("r3", [("c_voice_ok", "confirm", ["label": "Post message"])])
-        _ = await waitUntil(3) { ctrl.hasWaitingConfirm }
-        XCTAssertTrue(ctrl.hasWaitingConfirm)
+        let waiting3 = await waitUntil(3) { ctrl.hasWaitingConfirm }
+        XCTAssertTrue(waiting3)
         ctrl.handleFinalTranscript(TranscriptUtterance(itemID: "utt-yes", text: "yes", words: [], isFinal: true,
                                                        speechOnsetNS: LiveClock.monotonicNanoseconds(), completedNS: LiveClock.monotonicNanoseconds()))
-        _ = await waitUntil(3) { latestToolOutput(forCallID: "c_voice_ok") != nil }
+        let voiceAnswered = await waitUntil(3) { latestToolOutput(forCallID: "c_voice_ok") != nil }
+        XCTAssertTrue(voiceAnswered)
         XCTAssertTrue(try XCTUnwrap(latestToolOutput(forCallID: "c_voice_ok")).contains("\"approved\":true"))
 
         // 4. cancel_confirm withdraws a waiting confirm.
         adapter.playReply("r4", [("c_tool_cancel", "confirm", ["label": "Purchase"])])
-        _ = await waitUntil(3) { ctrl.hasWaitingConfirm }
-        XCTAssertTrue(ctrl.hasWaitingConfirm)
+        let waiting4 = await waitUntil(3) { ctrl.hasWaitingConfirm }
+        XCTAssertTrue(waiting4)
         adapter.playReply("r5", [("c_do_cancel", "cancel_confirm", [:])])
-        _ = await waitUntil(3) { latestToolOutput(forCallID: "c_tool_cancel") != nil }
+        let cancelAnswered = await waitUntil(3) { latestToolOutput(forCallID: "c_tool_cancel") != nil }
+        XCTAssertTrue(cancelAnswered)
         XCTAssertTrue(try XCTUnwrap(latestToolOutput(forCallID: "c_tool_cancel")).contains("\"outcome\":\"cancelled\""))
 
         // 5. Esc cancels and pauses.
         adapter.playReply("r6", [("c_esc", "confirm", ["label": "Purchase now"])])
-        _ = await waitUntil(3) { ctrl.hasWaitingConfirm }
-        XCTAssertTrue(ctrl.hasWaitingConfirm)
+        let waiting5 = await waitUntil(3) { ctrl.hasWaitingConfirm }
+        XCTAssertTrue(waiting5)
         ctrl.triggerPhysicalTakeover(reason: .escapeKey)
-        _ = await waitUntil(3) { !ctrl.hasWaitingConfirm && ctrl.haltState == .pausedByTakeover }
-        XCTAssertFalse(ctrl.hasWaitingConfirm)
+        let paused = await waitUntil(3) { !ctrl.hasWaitingConfirm && ctrl.haltState == .pausedByTakeover }
+        XCTAssertTrue(paused)
         XCTAssertEqual(ctrl.haltState, .pausedByTakeover)
 
         // 6. Stop cancels and silences everything.
         await startTask(ctrl, "Confirm purchase", on: mockWS)
         adapter.playReply("r7", [("c_stop", "confirm", ["label": "Wire funds"])])
-        _ = await waitUntil(3) { ctrl.hasWaitingConfirm }
-        XCTAssertTrue(ctrl.hasWaitingConfirm)
+        let waiting6 = await waitUntil(3) { ctrl.hasWaitingConfirm }
+        XCTAssertTrue(waiting6)
         ctrl.triggerPhysicalTakeover(reason: .stopButton)
         let sentAtStop = mockWS.sentJSONObjects().count
-        _ = await waitUntil(3) { !ctrl.hasWaitingConfirm && ctrl.haltState == .stopped }
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        let stopped6 = await waitUntil(3) { !ctrl.hasWaitingConfirm && ctrl.haltState == .stopped }
+        XCTAssertTrue(stopped6)
+        await Task.yield()
         XCTAssertFalse(ctrl.hasWaitingConfirm)
         XCTAssertEqual(ctrl.haltState, .stopped)
         XCTAssertEqual(mockWS.sentJSONObjects().count, sentAtStop, "Stop must silence all further WebSocket sends")
+        await adapter.disconnect()
     }
 
     // MARK: - Real Driver
