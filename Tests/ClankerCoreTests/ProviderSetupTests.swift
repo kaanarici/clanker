@@ -199,7 +199,6 @@ final class ProviderSetupTests: XCTestCase {
         let tall = height()
         XCTAssertGreaterThan(tall, small)
         XCTAssertEqual(tall, content.fittingSize.height, accuracy: 1)
-        XCTAssertFalse(PracticeSurfaces.windowNumbers.contains(UInt32(window.windowNumber)))
         window.close()
         XCTAssertTrue(closed)
     }

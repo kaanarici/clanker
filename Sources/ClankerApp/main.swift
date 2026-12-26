@@ -12,7 +12,6 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
     private var overlayManager: OverlayStageManager?
     private var widgetManager: WidgetPanelManager?
     private var composerController: ComposerPanelController?
-    private var studioController: PracticeStudioWindowController?
     private var inputMonitor: PhysicalInputMonitor?
     private var confirmLocalMonitor: Any?
     private var composerShown = false
@@ -38,13 +37,7 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
         widgets.start()
         self.widgetManager = widgets
 
-        let studio = PracticeStudioWindowController(controller: controller)
-        self.studioController = studio
-
         let composer = ComposerPanelController(controller: controller)
-        composer.onOpenPracticeStudio = { [weak studio] in
-            studio?.show()
-        }
         composer.show()
         self.composerController = composer
         // Asked while Clanker is still starting, macOS would switch desktops after all.
@@ -109,7 +102,6 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
         if OnboardingWindowController.isCompleted && !PermissionsWindowController.allGranted {
             permissions.show()
         }
-        controller.agentVisibleOwnWindowNumbers = { PracticeSurfaces.windowNumbers }
         controller.displayForNewTask = { [weak self] in
             if let id = self?.composerController?.displayID { return id }
             let mouse = NSEvent.mouseLocation
@@ -212,7 +204,6 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(item("Show Composer", #selector(showComposer), "k"))
         menu.addItem(item("Settings…", #selector(showSettings), ","))
         menu.addItem(item("Permissions…", #selector(showPermissions), ""))
-        menu.addItem(item("Practice Studio", #selector(showPractice), ""))
         menu.addItem(item("Copy Bug Report", #selector(copyBugReport), ""))
         menu.addItem(.separator())
         menu.addItem(withTitle: "Hide Clanker", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
@@ -249,7 +240,6 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { NotificationCenter.default.post(name: .openClankerSettings, object: nil) }
     }
     @objc private func showPermissions() { permissions.show() }
-    @objc private func showPractice() { studioController?.show() }
     @objc private func copyBugReport() { BugReport.copy(for: controller) }
     @objc private func checkForUpdates() { updates.check(userAsked: true) }
 

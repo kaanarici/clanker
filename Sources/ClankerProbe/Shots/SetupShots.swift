@@ -102,13 +102,9 @@ extension Shots {
             real.show(hidden: true)
             if let win = real.shownWindow { windows.append(("onboarding_window_\(look)", show(win, light: light))) }
             // Moments inside a step.
-            let listening = app(), practised = app()
+            let listening = app()
             listening.voiceState = .listening
-            practised.overlayEngine.upsertStroke(id: "ring", kind: .circle, pointsCG: [.zero, CGPoint(x: 9, y: 9)],
-                                                 style: InkStyle(colorHex: "#FFD60A", strokeWidth: 4), isFinalized: true, reduceMotion: true)
-            practised.stepRenderClock()
-            for (name, ctrl, step) in [("recording", app(), .shortcut), ("listening", listening, .voice),
-                                       ("practised", practised, .practice)] as [(String, LiveCompanionController, OnboardingStep)] {
+            for (name, ctrl, step) in [("recording", app(), .shortcut), ("listening", listening, .voice)] as [(String, LiveCompanionController, OnboardingStep)] {
                 windows.append(("onboarding_\(name)_\(look)", show(plain(
                     OnboardingView(controller: ctrl, shortcut: nil, startAt: step, setup: noKeySetup(ctrl), recording: name == "recording", finish: {}),
                     OnboardingView.size), light: light)))

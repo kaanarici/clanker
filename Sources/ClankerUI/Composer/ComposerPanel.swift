@@ -128,7 +128,6 @@ public final class ComposerPanelController: NSObject {
     private let controller: LiveCompanionController
     package private(set) var panel: NonActivatingComposerPanel?
     package let flight: ComposerFlight = { let f = ComposerFlight(); f.isOpen = false; return f }()
-    public var onOpenPracticeStudio: (() -> Void)?
 
     /// Room for the orb, the composer opened up into the expanded editor, and a banner under it. Empty
     /// space is transparent and lets clicks through (`catchPointer`).
@@ -375,7 +374,6 @@ public final class ComposerPanelController: NSObject {
             controller: controller,
             flight: flight,
             onRequestFocus: { [weak p] in p?.makeKey() },
-            onOpenPracticeStudio: { [weak self] in self?.onOpenPracticeStudio?() },
             onHide: { [weak self] in self?.hide() },
             onClose: { [weak self] in self?.close() }
         )

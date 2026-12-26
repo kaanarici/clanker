@@ -29,10 +29,6 @@ public struct SettingsPopover: View {
                 section("Memory and spending") { appNotes; spendingLimit }
                 HStack(spacing: 8) {
                     Button("Permissions…") { NotificationCenter.default.post(name: PermissionsWindowController.openRequest, object: nil) }
-                    if controller.preferences.model.provider != .offlineRehearsal {
-                        Button("Practice offline") { controller.setProviderConfiguration(.defaultConfiguration(for: .offlineRehearsal), apiKey: nil) }
-                            .help("Try Clanker with a scripted model that sends nothing anywhere")
-                    }
                 }
                 .buttonStyle(.setup(.secondary, small: true))
             }

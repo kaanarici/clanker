@@ -3,7 +3,7 @@ import AppKit
 import ClankerCore
 import SwiftUI
 
-/// First-run setup: welcome, permissions, shortcut, voice, a few live practice tasks, done.
+/// First-run setup: welcome, API key, permissions, shortcut, voice, done.
 /// One window with only a close button. Every step has the same shape: something live on the sky, a line
 /// about it, and the buttons in a bar that never moves.
 @MainActor
@@ -79,8 +79,6 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
             return
         }
         win.makeKeyAndOrderFront(nil)
-        // The practice tasks live in this window, so the agent must be able to see and act on it.
-        PracticeSurfaces.add(win.windowNumber)
         NSApp.activate()
     }
 
@@ -90,7 +88,6 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
     }
 
     public func windowWillClose(_ notification: Notification) {
-        if let number = window?.windowNumber { PracticeSurfaces.remove(number) }
         shortcut?.register(LiveShortcut.saved)
         window = nil
         onFinish()
@@ -100,37 +97,10 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
 // MARK: - Steps
 
 package enum OnboardingStep: Int, CaseIterable {
-    case welcome, apiKey, permissions, shortcut, voice, practice, finish
+    case welcome, apiKey, permissions, shortcut, voice, finish
 
     var previous: OnboardingStep? { OnboardingStep(rawValue: rawValue - 1) }
 }
-
-struct PracticeTask: Identifiable {
-    let id: Int
-    let say: String
-    let why: String
-    let check: @MainActor (LiveCompanionController, PracticeBaseline) -> Bool
-}
-
-struct PracticeBaseline {
-    var strokes = 0
-    var labels = 0
-}
-
-@MainActor private let practiceTasks: [PracticeTask] = [
-    PracticeTask(id: 0, say: "Circle the Export button",
-                 why: "It can point things out on your screen.",
-                 check: { c, b in c.renderSnapshot.strokes.count > b.strokes }),
-    PracticeTask(id: 1, say: "Label the 2 PM meeting “moved to Friday”",
-                 why: "It can label things on your screen.",
-                 check: { c, b in c.renderSnapshot.labels.count > b.labels }),
-    PracticeTask(id: 2, say: "Save the draft",
-                 why: "It finds the button and clicks it.",
-                 check: { c, _ in c.practiceLastButtonClicked == "Save Draft" }),
-    PracticeTask(id: 3, say: "Add “Ship it Friday” to the notes",
-                 why: "It can type into the app you’re using.",
-                 check: { c, _ in c.practiceDocumentText.localizedCaseInsensitiveContains("ship it friday") })
-]
 
 package struct OnboardingView: View {
     package static let size = CGSize(width: 680, height: 496)
@@ -142,9 +112,6 @@ package struct OnboardingView: View {
 
     @State private var step: OnboardingStep
     @StateObject private var setup: KeySetup
-    @State private var taskIndex = 0
-    @State private var taskDone = false
-    @State private var baseline = PracticeBaseline()
     @State private var allGranted: Bool
     @State private var relaunchFailed = false
     @State private var screenWasMissing = !PermissionKind.screen.isGranted
@@ -184,7 +151,6 @@ package struct OnboardingView: View {
         .ignoresSafeArea()
         .background(Color(nsColor: .windowBackgroundColor))
         .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.85), value: step)
-        .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.8), value: taskDone)
         .onReceive(poll) { _ in onPoll() }
         .onReceive(NotificationCenter.default.publisher(for: GlobalShortcut.pressed)) { _ in
             if step == .shortcut { tries += 1 }
@@ -245,11 +211,6 @@ package struct OnboardingView: View {
                     LuminousVoiceOrbView(voiceLevel: max(controller.voiceLevel, 0.15),
                                          isListening: controller.voiceState == .listening, size: 96, animated: true)
                 }
-            case .practice:
-                PracticeFixture(controller: controller, task: practiceTasks[taskIndex].id)
-                    .padding(.horizontal, 40)
-                    .padding(.top, 52)
-                    .padding(.bottom, 20)
             case .finish:
                 VStack(spacing: 14) {
                     LuminousVoiceOrbView(voiceLevel: 0.2, isListening: false, size: 96, animated: true)
@@ -306,15 +267,9 @@ package struct OnboardingView: View {
                 .foregroundStyle(.quiet)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 440)
-            if step == .practice, !taskDone {
-                ShimmerText("\(taskIndex + 1) of \(practiceTasks.count) · Waiting for you to ask…", active: !controller.effectiveReduceMotion)
-                    .font(.system(size: 13, weight: .medium))
-                    .opacity(0.7)
-                    .padding(.top, 4)
-            }
         }
         .multilineTextAlignment(.center)
-        .id("\(step)-\(taskIndex)")
+        .id(step)
         .transition(.opacity)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.top, 8)
@@ -356,7 +311,6 @@ package struct OnboardingView: View {
         case .apiKey: return setup.ready ? "Connected" : setup.replacing ? "Replace your key" : "Connect a model"
         case .shortcut: return recording ? "Press your new shortcut" : "Keyboard shortcut"
         case .voice: return "Voice"
-        case .practice: return taskDone ? "Done" : "Say “\(practiceTasks[taskIndex].say)”"
         case .finish: return "You’re set"
         }
     }
@@ -383,8 +337,6 @@ package struct OnboardingView: View {
             return controller.voiceState == .listening
                 ? "Listening. Say what you want done."
                 : "Speak your request instead of typing it."
-        case .practice:
-            return taskDone ? "Clanker did it." : practiceTasks[taskIndex].why
         case .finish:
             return "Press \(keys) to open Clanker, and Esc to stop a task."
         }
@@ -425,16 +377,10 @@ package struct OnboardingView: View {
             }
         case .voice:
             if controller.voiceState == .listening {
-                primary("Continue") { step = .practice }
+                primary("Continue") { step = .finish }
             } else {
-                quiet("Skip") { step = .practice }
+                quiet("Skip") { step = .finish }
                 primary("Use voice") { controller.toggleVoice() }
-            }
-        case .practice:
-            if taskDone {
-                primary(taskIndex + 1 < practiceTasks.count ? "Next" : "Finish") { nextTask() }
-            } else {
-                Button("Skip") { nextTask() }.buttonStyle(.setup(.secondary))
             }
         case .finish:
             primary("Done") { finish() }
@@ -453,7 +399,6 @@ package struct OnboardingView: View {
 
     private func enter(_ new: OnboardingStep) {
         if new != .permissions { PermissionGuide.shared.dismiss() }
-        if new == .practice { startTask(0) }
         if new != .shortcut { stopRecording() }
     }
 
@@ -467,20 +412,6 @@ package struct OnboardingView: View {
                 step = .shortcut
             }
         }
-        if step == .practice, !taskDone, practiceTasks[taskIndex].check(controller, baseline) {
-            taskDone = true
-        }
-    }
-
-    private func startTask(_ index: Int) {
-        taskIndex = index
-        taskDone = false
-        baseline = PracticeBaseline(strokes: controller.renderSnapshot.strokes.count, labels: controller.renderSnapshot.labels.count)
-        controller.practiceLastButtonClicked = ""
-    }
-
-    private func nextTask() {
-        if taskIndex + 1 < practiceTasks.count { startTask(taskIndex + 1) } else { step = .finish }
     }
 
     private func startRecording() {

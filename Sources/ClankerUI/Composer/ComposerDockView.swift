@@ -36,7 +36,6 @@ public struct ComposerDockView: View {
     @Namespace private var glassNS
     @ObservedObject private var flight: ComposerFlight
     public var onRequestFocus: (() -> Void)?
-    public var onOpenPracticeStudio: (() -> Void)?
     public var onHide: (() -> Void)?
     private let onClose: (() -> Void)?
 
@@ -56,7 +55,6 @@ public struct ComposerDockView: View {
         initialEditing: Bool = false,
         flight: ComposerFlight = ComposerFlight(),
         onRequestFocus: (() -> Void)? = nil,
-        onOpenPracticeStudio: (() -> Void)? = nil,
         onHide: (() -> Void)? = nil,
         onClose: (() -> Void)? = nil
     ) {
@@ -64,7 +62,6 @@ public struct ComposerDockView: View {
         self._isEditingPrompt = State(initialValue: initialEditing)
         self._flight = ObservedObject(wrappedValue: flight)
         self.onRequestFocus = onRequestFocus
-        self.onOpenPracticeStudio = onOpenPracticeStudio
         self.onHide = onHide
         self.onClose = onClose ?? onHide
     }
@@ -371,7 +368,6 @@ public struct ComposerDockView: View {
             Toggle("Guide Only (No Clicks)", isOn: $controller.preferences.guideOnly)
                 .disabled(controller.preferences.readOnlyGuidanceOnly)
             Button("Permissions…") { NotificationCenter.default.post(name: PermissionsWindowController.openRequest, object: nil) }
-            Button("Practice Studio") { onOpenPracticeStudio?() }
             ShowInRecordingsToggle()
             Button("Model & API Key…") { NotificationCenter.default.post(name: OnboardingWindowController.apiKeyRequest, object: nil) }
             Button("Set Up Again…") { NotificationCenter.default.post(name: OnboardingWindowController.openRequest, object: nil) }

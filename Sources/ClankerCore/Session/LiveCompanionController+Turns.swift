@@ -267,9 +267,20 @@ extension LiveCompanionController {
         }
     }
 
-    /// The screen a request goes with, or the practice window. Nil once it is said that it can't be captured.
+    /// The screen a request goes with, or the fixture frame when offline. Nil once it is said that it can't be captured.
     func screenForTurn(live: Bool, preloaded: Bool = false) async -> (observation: Observation, frame: CapturedFrame?)? {
-        guard live else { return (publishFreshFixtureObservation(), capturePipeline.latestFrame) }
+        if !live {
+            // Production live network providers must never silently receive a synthetic fixture window while
+            // the driver or capture pipeline is unavailable.
+            if preferences.model.allowNetworkTransmission && autoRecover {
+                if !stoppedByUser {
+                    handleCaptureFailure()
+                    refreshUIState()
+                }
+                return nil
+            }
+            return (publishFreshFixtureObservation(), capturePipeline.latestFrame)
+        }
         if preloaded, let screen = await takePreloadedScreen() { return screen }
         if let screen = try? await observeScreen() { return screen }
         if !stoppedByUser {

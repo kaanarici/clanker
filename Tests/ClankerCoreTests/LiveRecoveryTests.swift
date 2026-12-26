@@ -425,4 +425,23 @@ final class LiveRecoveryTests: LiveTestCase {
         // Zero refused acts: Swift evicted A's stale lease/snapshot when B took PID 101's lease.
         XCTAssertEqual(acts.count, 3, "no wasted refused act against evicted lease")
     }
+
+    /// A live network provider in production mode must never silently receive a synthetic fixture
+    /// window (9001) when the driver is not live yet.
+    func testLiveProviderNeverSilentlyFallsBackToSyntheticFixtureWindowWhenDriverOffline() async {
+        let localWS = MockLiveWebSocketTransport()
+        var cfg = ModelConfiguration.preferredTerraFast
+        cfg.allowNetworkTransmission = true
+        let localAdapter = OpenAIResponsesWebSocketAdapter(configuration: cfg, runtimeAPIKey: "test", transport: localWS)
+        var prefs = CompanionPreferences()
+        prefs.model = cfg
+        let c = LiveCompanionController(preferences: prefs, deltaIntervalMS: 0, modelAdapter: localAdapter, transcriber: OfflineStubTranscriber())
+        c.autoRecover = true
+        // Driver intentionally not started (isLive == false).
+        c.submitOrSteerPrompt("Open Safari")
+        let failed = await waitUntil(2) { !c.isSessionRunning && c.issue != nil }
+        XCTAssertTrue(failed, "must surface capture/driver failure instead of sending synthetic fixture")
+        XCTAssertEqual(modelTurnCount(localWS), 0, "must never send synthetic window 9001 to a live provider")
+        await localAdapter.disconnect()
+    }
 }
