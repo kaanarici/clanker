@@ -94,6 +94,29 @@ final class UpdaterTests: XCTestCase {
         XCTAssertTrue(UpdateSchedule.mayOffer("1.2.1", declined: "1.2.0", at: now, now: now))
     }
 
+    func testReleaseRejectsInsecureHTTPDownloadURLsAndInstallRejectsHTTP500() async throws {
+        let insecure = """
+        {"tag_name":"v0.2.0","html_url":"http://example.com/release","assets":[
+          {"name":"Clanker-0.2.0-macOS-arm64.zip.sha256","browser_download_url":"https://example.com/a.zip.sha256"},
+          {"name":"Clanker-0.2.0-macOS-arm64.zip","browser_download_url":"http://example.com/a.zip"}]}
+        """
+        XCTAssertNil(try Updater.release(fromGitHubJSON: Data(insecure.utf8)))
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("updater-500-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let installed = try makeApp(in: root.appendingPathComponent("Applications"), id: "io.example.mine")
+        let http = MockHTTP(status: 500, body: Data("Internal Server Error".utf8))
+        let url = URL(string: "https://example.com/a.zip")!
+        let release = Updater.Release(version: try XCTUnwrap(AppVersion("9.9.9")), zipURL: url, checksumURL: url, pageURL: url)
+        do {
+            _ = try await Updater.install(release, replacing: installed, bundleID: "io.example.mine", session: http.session)
+            XCTFail("expected HTTP 500 to fail")
+        } catch Updater.Failure.cannotReplace(let detail) {
+            XCTAssertTrue(detail.contains("500"), detail)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: installed.path))
+    }
+
     private func makeApp(in folder: URL, id: String) throws -> URL {
         let app = folder.appendingPathComponent("Clanker.app")
         let contents = app.appendingPathComponent("Contents")

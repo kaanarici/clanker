@@ -14,8 +14,11 @@ final class LiveDrawingTests: LiveTestCase {
         adapter.playReply("resp_draw", [("ink_a", "ink", ["strokes": [flower, stem, leaf]])], complete: false)
         _ = await waitUntil(3) { !ctrl.renderSnapshot.strokes.isEmpty }
         ctrl.submitOrSteerPrompt("also draw a sun")
-        _ = await waitUntil(3) { ws.sentJSONObjects().contains { ($0["type"] as? String) == "response.steer" } }
-        XCTAssertEqual(ws.sentJSONObjects().filter { ($0["type"] as? String) == "response.steer" }.count, 1)
+        ctrl.submitOrSteerPrompt("make them more detailed")
+        _ = await waitUntil(3) { ws.sentJSONObjects().filter { ($0["type"] as? String) == "response.steer" }.count == 2 }
+        let steers = ws.sentJSONObjects().filter { ($0["type"] as? String) == "response.steer" }
+        XCTAssertEqual(steers.count, 2)
+        XCTAssertTrue(steers.allSatisfy { ($0["previous_response_id"] as? String) == "resp_draw" })
         playPen()
         let ids = { self.ctrl.renderSnapshot.strokes.map(\.id) }
         XCTAssertEqual(ids(), ["ink_a/0", "ink_a/1", "ink_a/2"])

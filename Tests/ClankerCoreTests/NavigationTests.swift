@@ -63,50 +63,12 @@ final class NavigationTests: XCTestCase {
         windowsProvider: @escaping @Sendable () -> [FakeWin],
         foregroundError: (@Sendable (UInt64) -> (code: String, refusal: String, message: String)?)? = nil
     ) -> MockComputahNDJSONTransport {
-        let observeCount = TestBox(0)
-        return MockComputahNDJSONTransport { req in
-            let params = (req["params"] as? [String: Any]) ?? [:]
-            let wins = windowsProvider()
-            let wid = (params["window_id"] as? NSNumber)?.uint64Value ?? 0
-            let window = wins.first { UInt64($0.id) == wid }
-            let leaseID = (params["lease_id"] as? String) ?? "lease-\(wid)"
-            switch (req["method"] as? String) ?? "" {
-            case "health":
-                return FakeComputahRPC.ok(req, FakeComputahRPC.health())
-            case "displays":
-                return FakeComputahRPC.ok(req, displays)
-            case "apps":
-                return FakeComputahRPC.ok(req, Set(wins.map(\.pid)).map { FakeComputahRPC.app($0) })
-            case "windows":
-                return FakeComputahRPC.ok(req, wins.map(\.dict))
-            case "start":
-                let pid = (params["pid"] as? NSNumber)?.intValue ?? 0
-                return FakeComputahRPC.ok(req, [
-                    "lease_id": "lease-\(wid)", "generation": 1, "window_id": wid, "delivery_mode": "background",
-                    "app": FakeComputahRPC.app(pid)
-                ])
-            case "observe":
-                let n = observeCount.mutate { v -> Int in v += 1; return v }
-                let r = window?.rect ?? CGRect(x: 0, y: 0, width: 100, height: 100)
-                return FakeComputahRPC.ok(req, [
-                    "snapshot_id": "snap-\(wid)-\(n)", "lease_id": leaseID, "generation": 1, "window_id": wid,
-                    "title": window?.title ?? "", "bounds": FakeComputahRPC.rect(r),
-                    "scale_x": 1.0, "scale_y": 1.0, "root_kind": "window",
-                    "elements": [], "elapsed_ms": 1
-                ])
-            case "foreground":
-                if let failure = foregroundError?(wid) {
-                    return FakeComputahRPC.err(req, code: failure.code, refusal: failure.refusal, message: failure.message)
-                }
-                return FakeComputahRPC.ok(req, ["foreground_id": "fg-\(leaseID)", "lease_id": leaseID, "active": true])
-            case "end_foreground":
-                return FakeComputahRPC.ok(req, ["ended": true, "lease_id": leaseID])
-            case "stop":
-                return FakeComputahRPC.ok(req, ["stopped": true, "lease_id": leaseID, "stop_generation": 2])
-            default:
-                return FakeComputahRPC.ok(req, ["ok": true, "shutdown": true])
-            }
-        }
+        nonisolated(unsafe) let displays = displays
+        return FakeComputahRPC.scriptedDriver(
+            displays: { displays },
+            windows: { windowsProvider().map(\.dict) },
+            foregroundError: foregroundError
+        )
     }
 
     @MainActor

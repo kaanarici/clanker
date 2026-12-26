@@ -105,7 +105,7 @@ FAULTS = [
     ('approval card leaves early', 'defaultConfirmDurationMS: Int = 30_000', 'defaultConfirmDurationMS: Int = 5_000', '/testACard'),
     ('quit ignores an open review', '              coordinator.allowsNamedAppQuit,\n', '', 'NamedAppQuitTests'),
     ('takeover keeps the lease', 'for id in leaseIDs {', 'for id in leaseIDs where reason == InterruptionReason.stopButton.rawValue {', '/testStopAndTakeover'),
-    ('stop wipes finished drawings', '        halt(.stopped, reason: reason)\n', '        halt(.stopped, reason: reason)\n        overlayEngine.clearAllAnnotations()\n', '/testStopButton'),
+    ('stop wipes finished drawings', '        halt(.stopped, reason: reason)\n', '        halt(.stopped, reason: reason)\n        overlayEngine.clearAllAnnotations()\n', 'LiveDrawingTests/testDrawingSurvivesSteeringAndClearRemovesOnlyWhatIsNamed'),
     ('never reconnects', 'await self?.attemptReconnect()', '_ = self', '/testADroppedSocket'),
     ('keeps looking at a lost display', 'this.shownDisplayID = nil', '_ = this', '/testLosingTheShownDisplay'),
     ('audio sent out of order', 'this.audioLine.add { await ear.appendAudioChunk(chunk, speechOnset: speechOnset) }', 'Task { await ear.appendAudioChunk(chunk, speechOnset: speechOnset) }', '/testBursts'),

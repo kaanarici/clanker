@@ -217,4 +217,35 @@ final class ProviderSetupTests: XCTestCase {
         window.delegate = nil
         window.orderOut(nil)
     }
+
+    @MainActor
+    func testLocalServerKeepsSavedKeyWhenChangingModelWithoutRetyping() async {
+        var asked: [String] = []
+        let ctrl = LiveCompanionController(deltaIntervalMS: 0)
+        var prefs = ctrl.preferences
+        prefs.model = .defaultLocalCompatible
+        prefs.model.modelID = "qwen2.5vl:7b"
+        ctrl.preferences = prefs
+        let setup = KeySetup(
+            controller: ctrl,
+            loadKey: { $0 == .customCompatible ? "local-bearer-secret" : nil },
+            checker: { _, key, _, _ in asked.append(key); return .init(result: .connected) }
+        )
+        XCTAssertTrue(setup.isLocal)
+        setup.modelID = "llama3.2-vision"
+        setup.submit()
+        await settle { !setup.check.checking }
+        XCTAssertEqual(asked, ["local-bearer-secret"], "switching local model without retyping must preserve the saved key")
+    }
+
+    @MainActor
+    func testGlobalShortcutDeallocatesWithoutRetainCycle() {
+        weak var weakShortcut: GlobalShortcut?
+        do {
+            let shortcut = GlobalShortcut {}
+            weakShortcut = shortcut
+            XCTAssertNotNil(weakShortcut)
+        }
+        XCTAssertNil(weakShortcut, "GlobalShortcut must not retain itself via a static reference")
+    }
 }

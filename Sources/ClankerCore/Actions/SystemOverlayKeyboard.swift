@@ -154,8 +154,9 @@ enum SystemOverlayKeyboard {
     }
 
     static func isBlockedProcess(pid: UInt32) -> Bool {
-        let app = NSRunningApplication(processIdentifier: pid_t(pid))
-        let execPath = executablePath(for: pid) ?? app?.executableURL?.path
+        guard let pidT = pid_t(exactly: pid), pidT > 0 else { return true }
+        let app = NSRunningApplication(processIdentifier: pidT)
+        let execPath = executablePath(for: pidT) ?? app?.executableURL?.path
         let outerBundleID = outerAppBundleID(from: execPath)
         let bundleID = app?.bundleIdentifier ?? outerBundleID
         let processName = app?.localizedName
@@ -190,9 +191,9 @@ enum SystemOverlayKeyboard {
         return false
     }
 
-    private static func executablePath(for pid: UInt32) -> String? {
+    private static func executablePath(for pid: pid_t) -> String? {
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
-        let len = proc_pidpath(pid_t(pid), &buffer, UInt32(buffer.count))
+        let len = proc_pidpath(pid, &buffer, UInt32(buffer.count))
         guard len > 0 else { return nil }
         return String(decoding: buffer.prefix(Int(len)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }

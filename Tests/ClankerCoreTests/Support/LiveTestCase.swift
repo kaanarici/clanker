@@ -66,54 +66,28 @@ class LiveTestCase: XCTestCase {
     /// window id, and a window screenshot when asked for one.
     func driver(_ windows: [Win] = [], displays: TestBox<[[String: Any]]> = TestBox([display(1, main, main: true)]),
                 offSpace: TestBox<Set<Int>> = TestBox([]), closed: TestBox<Set<Int>> = TestBox([]), elements: [Int: [[String: Any]]] = [:],
-                fields: TestBox<[[String: Any]]>? = nil, typing: TestBox<Int> = TestBox(0),
+                fields: TestBox<[[String: Any]]>? = nil, typing: TestBox<Int> = TestBox(0), evictSamePID: Bool = false,
                 effect: (@Sendable (String, Int) -> [String: Any]?)? = nil) -> MockComputahNDJSONTransport {
-        let actCount = TestBox(0), observeCount = TestBox(0), shot = Self.syntheticJPEG
         nonisolated(unsafe) let elements = elements
-        return MockComputahNDJSONTransport { req in
-            let params = (req["params"] as? [String: Any]) ?? [:]
-            let wid = (params["window_id"] as? NSNumber)?.intValue ?? 0
-            let leaseID = (params["lease_id"] as? String) ?? "lease-\(wid)"
-            switch (req["method"] as? String) ?? "" {
-            case "health":
-                return FakeComputahRPC.ok(req, FakeComputahRPC.health())
-            case "displays":
-                return FakeComputahRPC.ok(req, displays.get())
-            case "apps":
-                return FakeComputahRPC.ok(req, Set(windows.map(\.pid)).map { FakeComputahRPC.app($0) })
-            case "windows":
+        return FakeComputahRPC.scriptedDriver(
+            displays: { displays.get() },
+            windows: {
                 let away = offSpace.get(), gone = closed.get()
-                return FakeComputahRPC.ok(req, windows.filter { !gone.contains($0.id) }.map {
+                return windows.filter { !gone.contains($0.id) }.map {
                     FakeComputahRPC.window(id: $0.id, pid: $0.pid, title: $0.title, bounds: $0.rect,
                                            onScreen: !away.contains($0.id), offSpace: away.contains($0.id))
-                })
-            case "start":
-                return FakeComputahRPC.ok(req, ["lease_id": "lease-\(wid)", "generation": 1, "window_id": wid, "delivery_mode": "background",
-                                                "app": FakeComputahRPC.app((params["pid"] as? NSNumber)?.intValue ?? 0)])
-            case "observe":
-                let n = observeCount.mutate { n -> Int in n += 1; return n }
-                let window = windows.first { $0.id == wid }, bounds = FakeComputahRPC.rect(window?.rect ?? CGRect(x: 0, y: 0, width: 10, height: 10))
-                var result: [String: Any] = [
-                    "snapshot_id": "snap-\(wid)-\(n)", "lease_id": leaseID, "generation": 1, "window_id": wid, "title": window?.title ?? "", "bounds": bounds,
-                    "scale_x": 1.0, "scale_y": 1.0, "root_kind": "window", "elements": fields?.get() ?? elements[wid] ?? [], "elapsed_ms": 1]
-                if (params["include_screenshot"] as? Bool) == true {
-                    result["screenshot"] = ["data_url": "data:image/jpeg;base64,\(shot.base64EncodedString())", "width": 600, "height": 500,
-                                            "scale_x": 1.0, "scale_y": 1.0, "window_id": wid, "captured_bounds": bounds]
                 }
-                return FakeComputahRPC.ok(req, result)
-            case "act":
-                let n = actCount.mutate { n -> Int in n += 1; return n }
-                let result: [String: Any] = ["snapshot_id": params["snapshot_id"] ?? "", "lease_id": leaseID, "generation": 1,
-                                             "delivery_mode": params["delivery_mode"] ?? "background", "effect": "confirmed", "evidence": [], "elapsed_ms": 1]
-                return FakeComputahRPC.ok(req, result.merging(effect?(leaseID, n) ?? [:]) { $1 })
-            case "foreground" where typing.mutate({ n -> Int in n -= 1; return n }) >= 0:
-                return FakeComputahRPC.err(req, code: "driver_error", refusal: "user_active", message: "wait for typing to stop")
-            case "foreground": return FakeComputahRPC.ok(req, ["foreground_id": "fg-\(leaseID)", "lease_id": leaseID, "active": true])
-            case "end_foreground": return FakeComputahRPC.ok(req, ["ended": true, "lease_id": leaseID])
-            case "stop": return FakeComputahRPC.ok(req, ["stopped": true, "lease_id": leaseID, "stop_generation": 2])
-            default: return FakeComputahRPC.ok(req, ["ok": true, "shutdown": true])
+            },
+            evictSamePID: evictSamePID,
+            elements: { wid in fields?.get() ?? elements[Int(wid)] ?? [] },
+            screenshotJPEG: Self.syntheticJPEG,
+            actEffect: effect,
+            foregroundError: { _ in
+                typing.mutate({ n -> Int in n -= 1; return n }) >= 0
+                    ? (code: "driver_error", refusal: "user_active", message: "wait for typing to stop")
+                    : nil
             }
-        }
+        )
     }
 
     // MARK: - A session

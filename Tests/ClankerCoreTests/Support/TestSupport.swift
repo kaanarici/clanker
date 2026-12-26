@@ -78,6 +78,103 @@ enum FakeComputahRPC {
             "on_screen": onScreen, "off_space": offSpace, "layer": layer
         ]
     }
+
+    /// Shared scripted driver for unit tests: one lease per window (or per-PID eviction when `evictSamePID` is set),
+    /// configurable display/window providers, optional screenshot & elements, and act/foreground hooks.
+    static func scriptedDriver(
+        displays: @escaping @Sendable () -> [[String: Any]],
+        windows: @escaping @Sendable () -> [[String: Any]],
+        apps: (@Sendable () -> [[String: Any]])? = nil,
+        scale: Double = 1.0,
+        evictSamePID: Bool = false,
+        elements: (@Sendable (UInt64) -> [[String: Any]])? = nil,
+        screenshotJPEG: Data? = nil,
+        actEffect: (@Sendable (_ leaseID: String, _ actNumber: Int) -> [String: Any]?)? = nil,
+        foregroundError: (@Sendable (_ windowID: UInt64) -> (code: String, refusal: String, message: String)?)? = nil
+    ) -> MockComputahNDJSONTransport {
+        let observeCount = TestBox(0)
+        let actCount = TestBox(0)
+        let leaseSerial = TestBox(0)
+        let activeByPID = TestBox<[Int: String]>([:])
+        let pidByLease = TestBox<[String: Int]>([:])
+        return MockComputahNDJSONTransport { req in
+            let params = (req["params"] as? [String: Any]) ?? [:]
+            let wins = windows()
+            let wid = (params["window_id"] as? NSNumber)?.uint64Value ?? 0
+            let window = wins.first { ($0["window_id"] as? NSNumber)?.uint64Value == wid }
+            let leaseID = (params["lease_id"] as? String) ?? "lease-\(wid)"
+            let activeLease = { !evictSamePID || pidByLease.get()[leaseID].map { activeByPID.get()[$0] == leaseID } == true }
+            switch (req["method"] as? String) ?? "" {
+            case "health":
+                return ok(req, health())
+            case "displays":
+                return ok(req, displays())
+            case "apps":
+                if let apps { return ok(req, apps()) }
+                let pids = Set(wins.compactMap { ($0["pid"] as? NSNumber)?.intValue })
+                return ok(req, pids.map { app($0) })
+            case "windows":
+                return ok(req, wins)
+            case "start":
+                let pid = (params["pid"] as? NSNumber)?.intValue ?? 0
+                let id: String
+                if evictSamePID {
+                    let n = leaseSerial.mutate { v -> Int in v += 1; return v }
+                    id = "lease-\(pid)-\(n)"
+                    activeByPID.mutate { $0[pid] = id }
+                    pidByLease.mutate { $0[id] = pid }
+                } else {
+                    id = "lease-\(wid)"
+                }
+                let appObj = apps?().first { ($0["pid"] as? NSNumber)?.intValue == pid } ?? app(pid)
+                return ok(req, ["lease_id": id, "generation": 1, "window_id": wid, "delivery_mode": "background", "app": appObj])
+            case "observe":
+                guard activeLease() else {
+                    return err(req, code: "driver_error", refusal: "lease_revoked", message: "evicted")
+                }
+                let n = observeCount.mutate { v -> Int in v += 1; return v }
+                let bounds = window?["bounds"] ?? ["x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0]
+                var result: [String: Any] = [
+                    "snapshot_id": "snap-\(wid)-\(n)", "lease_id": leaseID, "generation": 1, "window_id": wid,
+                    "title": window?["title"] ?? "", "bounds": bounds, "scale_x": scale, "scale_y": scale,
+                    "root_kind": "window", "elements": elements?(wid) ?? [], "elapsed_ms": 1
+                ]
+                if (params["include_screenshot"] as? Bool) == true, let shot = screenshotJPEG {
+                    result["screenshot"] = [
+                        "data_url": "data:image/jpeg;base64,\(shot.base64EncodedString())", "width": 600, "height": 500,
+                        "scale_x": scale, "scale_y": scale, "window_id": wid, "captured_bounds": bounds
+                    ]
+                }
+                return ok(req, result)
+            case "act":
+                guard activeLease() else {
+                    return ok(req, [
+                        "snapshot_id": params["snapshot_id"] ?? "", "lease_id": leaseID, "generation": 1,
+                        "delivery_mode": params["delivery_mode"] ?? "background", "effect": "refused",
+                        "code": "lease_revoked", "reason": "evicted by same-app window lease", "evidence": [], "elapsed_ms": 1
+                    ])
+                }
+                let n = actCount.mutate { v -> Int in v += 1; return v }
+                let base: [String: Any] = [
+                    "snapshot_id": params["snapshot_id"] ?? "", "lease_id": leaseID, "generation": 1,
+                    "delivery_mode": params["delivery_mode"] ?? "background", "effect": "confirmed",
+                    "evidence": [], "elapsed_ms": 1
+                ]
+                return ok(req, base.merging(actEffect?(leaseID, n) ?? [:]) { $1 })
+            case "foreground":
+                if let failure = foregroundError?(wid) {
+                    return err(req, code: failure.code, refusal: failure.refusal, message: failure.message)
+                }
+                return ok(req, ["foreground_id": "fg-\(leaseID)", "lease_id": leaseID, "active": true])
+            case "end_foreground":
+                return ok(req, ["ended": true, "lease_id": leaseID])
+            case "stop":
+                return ok(req, ["stopped": true, "lease_id": leaseID, "stop_generation": 2])
+            default:
+                return ok(req, ["ok": true, "shutdown": true])
+            }
+        }
+    }
 }
 
 // MARK: - Deterministic In-Memory NDJSON Transport

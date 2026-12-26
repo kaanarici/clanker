@@ -335,49 +335,8 @@ final class ComputahDriverTests: XCTestCase {
     /// A scripted `computah` driver with fixed displays and windows. Each window gets its own lease;
     /// observe reports the window's bounds at `scale` screenshot pixels per point.
     private func scriptedDriver(displays: [[String: Any]], windows: [[String: Any]], scale: Double = 1.0) -> MockComputahNDJSONTransport {
-        let observeCount = TestBox<Int>(0)
-        return MockComputahNDJSONTransport { req in
-            let reqID = (req["request_id"] as? String) ?? "req"
-            let params = (req["params"] as? [String: Any]) ?? [:]
-            func ok(_ result: Any) -> [[String: Any]] { [["type": "result", "request_id": reqID, "ok": true, "result": result]] }
-            let wid = (params["window_id"] as? NSNumber)?.uint64Value ?? 0
-            let window = windows.first { ($0["window_id"] as? NSNumber)?.uint64Value == wid }
-            let leaseID = (params["lease_id"] as? String) ?? "lease-\(wid)"
-            switch (req["method"] as? String) ?? "" {
-            case "health":
-                return ok(["ok": true, "protocol_version": 1, "pid": 1, "uptime_ms": 1, "active_leases": 0, "idle": true,
-                           "permissions": ["accessibility_trusted": true, "screen_recording_trusted": true, "input_monitoring_trusted": true,
-                                           "screen_locked": false, "secure_input_active": false, "responsible_self": false]])
-            case "displays":
-                return ok(displays)
-            case "apps":
-                let pids = Set(windows.compactMap { ($0["pid"] as? NSNumber)?.uint32Value })
-                return ok(pids.map { ["app_id": "app.\($0)", "name": "App\($0)", "pid": $0, "active": true, "hidden": false] })
-            case "windows":
-                return ok(windows)
-            case "start":
-                let pid = (params["pid"] as? NSNumber)?.uint32Value ?? 0
-                return ok(["lease_id": "lease-\(wid)", "generation": 1, "window_id": wid, "delivery_mode": "background",
-                           "app": ["app_id": "app.\(pid)", "name": "App\(pid)", "pid": pid, "active": true, "hidden": false]])
-            case "observe":
-                let n = observeCount.mutate { n -> Int in n += 1; return n }
-                let bounds = window?["bounds"] ?? ["x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0]
-                return ok(["snapshot_id": "snap-\(wid)-\(n)", "lease_id": leaseID, "generation": 1, "window_id": wid,
-                           "title": window?["title"] ?? "", "bounds": bounds, "scale_x": scale, "scale_y": scale,
-                           "root_kind": "window", "elements": [], "elapsed_ms": 1])
-            case "act":
-                return ok(["snapshot_id": params["snapshot_id"] ?? "", "lease_id": leaseID, "generation": 1,
-                           "delivery_mode": "foreground", "effect": "confirmed", "evidence": [], "elapsed_ms": 1])
-            case "foreground":
-                return ok(["foreground_id": "fg-\(leaseID)", "lease_id": leaseID, "active": true])
-            case "end_foreground":
-                return ok(["ended": true, "lease_id": leaseID])
-            case "stop":
-                return ok(["stopped": true, "lease_id": leaseID, "stop_generation": 2])
-            default:
-                return ok(["ok": true, "shutdown": true])
-            }
-        }
+        nonisolated(unsafe) let displays = displays, windows = windows
+        return FakeComputahRPC.scriptedDriver(displays: { displays }, windows: { windows }, scale: scale)
     }
 
     private func display(_ id: Int, _ x: Double, _ y: Double, _ w: Double, _ h: Double, main: Bool = false) -> [String: Any] {
@@ -479,71 +438,6 @@ final class ComputahDriverTests: XCTestCase {
         await ctrl.stopLiveSession()
     }
 
-    /// With the composer on one display and the target on another, every action must map
-    /// through the screenshot Terra was looking at, never the composer's display.
-    @MainActor
-    func testLookSwitchesDisplayAndClicksMapThroughThatScreenshot() async throws {
-        let driver = scriptedDriver(
-            displays: [
-                display(1, 0, 0, 1728, 1117, main: true),
-                display(2, -1440, -200, 1440, 2560),     // rotated portrait, left of and above the main origin
-                display(3, 0, -1080, 1920, 1080)         // above, negative y
-            ],
-            windows: [
-                window(10, pid: 101, "Composer side", 100, 100, 900, 700),
-                window(20, pid: 102, "Onboarding", -1300, 100, 1200, 1600),
-                window(30, pid: 103, "Above", 200, -900, 900, 600)
-            ]
-        )
-        let (ctrl, adapter, mockWS) = try await liveController(driver, composer: 1)
-        ctrl.displayDescriptorsOverride = [
-            ComputahDisplayDescriptor(info: ComputahDisplayInfo(displayID: 1, bounds: ComputahRect(x: 0, y: 0, width: 1728, height: 1117), scale: 2, isMain: true), name: "ASUS"),
-            ComputahDisplayDescriptor(info: ComputahDisplayInfo(displayID: 2, bounds: ComputahRect(x: -1440, y: -200, width: 1440, height: 2560), scale: 2, isMain: false), name: "Dell", rotationDegrees: 90),
-            ComputahDisplayDescriptor(info: ComputahDisplayInfo(displayID: 3, bounds: ComputahRect(x: 0, y: -1080, width: 1920, height: 1080), scale: 2, isMain: false), name: "Top")
-        ]
-        ctrl.submitOrSteerPrompt("Click Continue in the onboarding window")
-        await waitForTurn(mockWS)
-        XCTAssertEqual(ctrl.shownDisplayID, 1)
-
-        func step(_ id: String, _ name: String, _ args: [String: Any]) async {
-            let done = expectation(description: id)
-            ctrl.onActionReceipt = { if $0.toolCallID == id { done.fulfill() } }
-            adapter.playReply("resp_\(id)", [(id, name, args)])
-            await fulfillment(of: [done], timeout: 3.0)
-            // The next call is grounded on the screenshot this one sends back, so wait until it went out.
-            _ = await waitUntil(3) { answered(mockWS, id) }
-            try? await Task.sleep(nanoseconds: 20_000_000)
-        }
-
-        await step("look_dell", "look", ["display": 2])
-        XCTAssertEqual(ctrl.shownDisplayID, 2)
-        let lookOut = try XCTUnwrap((mockWS.sentJSONObjects().last?["input"] as? [[String: Any]])?.first?["output"] as? [[String: Any]])
-        XCTAssertTrue((lookOut.first?["text"] as? String ?? "").contains("Display \"Dell\" [id=2"))
-
-        // The center of the Dell screenshot is (-720, 1080): inside the onboarding window on display 2.
-        await step("click_dell", "click", ["x": 0.5, "y": 0.5])
-        var act = try XCTUnwrap(actRequests(driver).last)
-        XCTAssertEqual(act["lease_id"] as? String, "lease-20")
-        var target = try XCTUnwrap((act["kind"] as? [String: Any])?["target"] as? [String: Any])
-        XCTAssertEqual(target["x"] as? Double ?? 0, 580, accuracy: 0.5)  // -720 - -1300
-        XCTAssertEqual(target["y"] as? Double ?? 0, 980, accuracy: 0.5)  // 1080 - 100
-
-        // Follow-up screenshots stay on the display Terra looked at.
-        XCTAssertEqual(ctrl.shownDisplayID, 2)
-        XCTAssertEqual(ctrl.coordinator.latestObservation?.windowID, 2)
-
-        await step("look_top", "look", ["display": 3])
-        await step("click_top", "click", ["x": 0.25, "y": 0.5]) // (480, -540)
-        act = try XCTUnwrap(actRequests(driver).last)
-        XCTAssertEqual(act["lease_id"] as? String, "lease-30")
-        target = try XCTUnwrap((act["kind"] as? [String: Any])?["target"] as? [String: Any])
-        XCTAssertEqual(target["x"] as? Double ?? 0, 280, accuracy: 0.5)
-        XCTAssertEqual(target["y"] as? Double ?? 0, 360, accuracy: 0.5)
-
-        XCTAssertFalse(actRequests(driver).contains { ($0["lease_id"] as? String) == "lease-10" }, "nothing lands on the composer's display")
-        await ctrl.stopLiveSession()
-    }
-
     @MainActor
     func testWindowUnderPointPrefersFloatingWindowsAndKeysGoToTheFocusedApp() {
         let ctrl = LiveCompanionController(deltaIntervalMS: 0)
@@ -596,50 +490,6 @@ final class ComputahDriverTests: XCTestCase {
         await click("on_practice", 500.0 / 1728, 400.0 / 1117)
         XCTAssertEqual(actRequests(driver).last?["lease_id"] as? String, "lease-902", "\(actRequests(driver).map { "\($0["lease_id"] ?? "") \(($0["kind"] as? [String: Any])?["action"] ?? "")" })")
         await ctrl.stopLiveSession()
-    }
-
-    /// Kaan's continuity bug: steering while Terra draws must not stop anything. The steers go out as
-    /// `response.steer` on the running reply, the ink call is acknowledged at once, and queued strokes finish.
-    @MainActor
-    func testSteeringMidDrawIsAdditiveAndQueuedStrokesFinish() async throws {
-        let mockWS = MockLiveWebSocketTransport()
-        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: mockWS)
-        let ctrl = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: adapter)
-        try await adapter.ensureConnected()
-        await startTask(ctrl, "Draw flowers", on: mockWS)
-
-        let flower: [String: Any] = ["shape": "circle", "points": [[0.2, 0.2], [0.3, 0.3]]]
-        let stem: [String: Any] = ["shape": "line", "points": [[0.25, 0.3], [0.25, 0.6]]]
-        let leaf: [String: Any] = ["shape": "arrow", "points": [[0.25, 0.45], [0.35, 0.4]]]
-        adapter.playReply("resp_draw", [("call_ink", "ink", ["strokes": [flower, stem, leaf]])], complete: false)
-        _ = await waitUntil(3) { !ctrl.renderSnapshot.strokes.isEmpty }
-
-        // The pen plays one stroke at a time; the rest wait in order.
-        XCTAssertEqual(ctrl.renderSnapshot.strokes.map(\.id), ["call_ink/0"])
-
-        ctrl.submitOrSteerPrompt("also draw a sun and clouds")
-        ctrl.submitOrSteerPrompt("make them all more detailed")
-        _ = await waitUntil(3) { mockWS.sentJSONObjects().filter { ($0["type"] as? String) == "response.steer" }.count == 2 }
-
-        let steers = mockWS.sentJSONObjects().filter { ($0["type"] as? String) == "response.steer" }
-        XCTAssertEqual(steers.count, 2)
-        XCTAssertTrue(steers.allSatisfy { ($0["previous_response_id"] as? String) == "resp_draw" })
-
-        var now = LiveClock.monotonicSeconds()
-        for _ in 0..<400 {
-            now += 1.0 / 60
-            ctrl.stepRenderClock(nowSec: now)
-        }
-        let strokes = ctrl.renderSnapshot.strokes
-        XCTAssertEqual(strokes.map(\.id), ["call_ink/0", "call_ink/1", "call_ink/2"])
-        XCTAssertTrue(strokes.allSatisfy { !$0.isCancelled && $0.revealedCount == $0.samples.count })
-
-        // The reply ends: its ink call was already acknowledged, so the output leaves at once in one create.
-        adapter.handleServerEventJSON("{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_draw\"}}")
-        _ = await waitUntil(3) { answered(mockWS, "call_ink") }
-        let last = try XCTUnwrap(mockWS.sentJSONObjects().last)
-        XCTAssertEqual(last["previous_response_id"] as? String, "resp_draw")
-        XCTAssertEqual((last["input"] as? [[String: Any]])?.compactMap { $0["call_id"] as? String }, ["call_ink"])
     }
 
     /// An app action Terra issues in the same reply as a confirm waits for it, and is refused if it isn't approved.
@@ -802,115 +652,6 @@ final class ComputahDriverTests: XCTestCase {
     }
 
     // MARK: - Absolute Stop vs Physical Takeover Pause Tests
-
-    @MainActor
-    func testStopButtonAndPointerTakeoverHaltAbsolutelyAndResumeCleanly() async throws {
-        let mockWS = MockLiveWebSocketTransport()
-        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: mockWS)
-        adapter.stream.pixels = false  // raw wire JSON below, in fractions
-        let ctrl = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: adapter)
-        ctrl.fixtureDriver.perCharDelayMS = 10
-
-        try await adapter.ensureConnected()
-        adapter.handleServerEventJSON("{\"type\":\"response.created\",\"response\":{\"id\":\"resp_warm\"}}")
-        adapter.handleServerEventJSON("{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_warm\"}}")
-
-        // --- Part 1: Stop button ends task, stops voice, clears overlays, expands composer, sends NOTHING ---
-        ctrl.voiceState = .listening
-        ctrl.isCompactVoiceMode = true
-        ctrl.promptText = "draft"
-        await startTask(ctrl, "Click Export PDF", on: mockWS)
-        ctrl.overlayEngine.upsertStroke(
-            id: "s1", kind: .circle,
-            pointsCG: [CGPoint(x: 100, y: 100), CGPoint(x: 140, y: 120)],
-            style: InkStyle(), isFinalized: true
-        )
-        _ = ctrl.overlayEngine.tick(nowSec: LiveClock.monotonicSeconds() + 5, reduceMotion: true)
-
-        let obs1 = try XCTUnwrap(ctrl.coordinator.latestObservation)
-        adapter.handleServerEventJSON("{\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}")
-        adapter.handleServerEventJSON("""
-        {"type":"response.output_item.added","item":{"id":"it_stop","type":"function_call","call_id":"call_stop","name":"click"}}
-        """)
-
-        // User presses Stop BEFORE Terra's click completes
-        ctrl.triggerPhysicalTakeover(reason: .stopButton)
-        let sentAtStop = mockWS.sentJSONObjects().count
-        let actsAtStop = ctrl.fixtureDriver.executedToolCallIDs.count
-
-        XCTAssertEqual(ctrl.haltState, .stopped)
-        XCTAssertEqual(ctrl.voiceState, .off)
-        XCTAssertFalse(ctrl.isCompactVoiceMode)
-        XCTAssertEqual(ctrl.promptText, "")
-        XCTAssertFalse(ctrl.isSessionRunning)
-        // Stop halts drawing in progress but keeps finished drawings on screen.
-        XCTAssertEqual(ctrl.overlayEngine.tick(reduceMotion: true).strokes.map(\.id), ["s1"])
-
-        // Late click arguments + completion arrive after Stop -> ZERO driver acts and ZERO WebSocket sends!
-        adapter.handleServerEventJSON("""
-        {"type":"response.function_call_arguments.done","item_id":"it_stop","arguments":"{\\"x\\":0.74,\\"y\\":0.13,\\"target\\":\\"Export PDF\\",\\"source_frame_id\\":\(obs1.frameID)}"}
-        """)
-        adapter.handleServerEventJSON("{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\"}}")
-        try? await Task.sleep(nanoseconds: 60_000_000)
-
-        XCTAssertEqual(ctrl.fixtureDriver.executedToolCallIDs.count, actsAtStop, "No driver act may run after Stop")
-        XCTAssertEqual(mockWS.sentJSONObjects().count, sentAtStop, "No WebSocket send may leave after Stop")
-
-        // Next user prompt resumes cleanly
-        await startTask(ctrl, "Click Save Draft", on: mockWS)
-        XCTAssertEqual(ctrl.haltState, .active)
-        XCTAssertTrue(ctrl.isSessionRunning)
-        XCTAssertGreaterThan(mockWS.sentJSONObjects().count, sentAtStop)
-
-        let obs2 = try XCTUnwrap(ctrl.coordinator.latestObservation)
-        adapter.handleServerEventJSON("{\"type\":\"response.created\",\"response\":{\"id\":\"resp_2\"}}")
-        adapter.handleServerEventJSON("""
-        {"type":"response.output_item.added","item":{"id":"it_save","type":"function_call","call_id":"call_save","name":"click"}}
-        """)
-        adapter.handleServerEventJSON("""
-        {"type":"response.function_call_arguments.done","item_id":"it_save","arguments":"{\\"x\\":0.58,\\"y\\":0.13,\\"target\\":\\"Save Draft\\",\\"source_frame_id\\":\(obs2.frameID)}"}
-        """)
-        adapter.handleServerEventJSON("{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\"}}")
-        _ = await waitUntil(3) { answered(mockWS, "call_save") }
-        XCTAssertEqual(ctrl.fixtureDriver.executedToolCallIDs, ["call_save"])
-        // Terra answers the click's result with an empty reply: the task is done.
-        adapter.playReply("resp_2_done", [])
-
-        // --- Part 2: Physical takeover by pointer move PAUSES (mic stays listening!), zero acts/sends until next prompt ---
-        ctrl.voiceState = .listening
-        ctrl.isCompactVoiceMode = true
-        await startTask(ctrl, "Click Export again", on: mockWS)
-
-        let obs3 = try XCTUnwrap(ctrl.coordinator.latestObservation)
-        adapter.handleServerEventJSON("{\"type\":\"response.created\",\"response\":{\"id\":\"resp_3\"}}")
-        adapter.handleServerEventJSON("""
-        {"type":"response.output_item.added","item":{"id":"it_ptr","type":"function_call","call_id":"call_ptr","name":"click"}}
-        """)
-
-        ctrl.triggerPhysicalTakeover(reason: .physicalPointerMoved)
-        let sentAtTakeover = mockWS.sentJSONObjects().count
-        let actsAtTakeover = ctrl.fixtureDriver.executedToolCallIDs.count
-
-        XCTAssertEqual(ctrl.haltState, .pausedByTakeover)
-        XCTAssertEqual(ctrl.voiceState, .listening, "Physical takeover must leave mic/voice state unchanged")
-        XCTAssertTrue(ctrl.isCompactVoiceMode)
-        XCTAssertFalse(ctrl.isSessionRunning)
-
-        // Late click + staleEpoch arrival MUST NOT trigger driver act OR staleEpoch WebSocket reply!
-        adapter.handleServerEventJSON("""
-        {"type":"response.function_call_arguments.done","item_id":"it_ptr","arguments":"{\\"x\\":0.74,\\"y\\":0.13,\\"target\\":\\"Export PDF\\",\\"source_frame_id\\":\(obs3.frameID)}"}
-        """)
-        adapter.handleServerEventJSON("{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_3\"}}")
-        try? await Task.sleep(nanoseconds: 60_000_000)
-
-        XCTAssertEqual(ctrl.fixtureDriver.executedToolCallIDs.count, actsAtTakeover, "No driver act may run after pointer takeover")
-        XCTAssertEqual(mockWS.sentJSONObjects().count, sentAtTakeover, "No staleEpoch rejection or tool output may send after pointer takeover")
-
-        // Next user prompt resumes cleanly again
-        await startTask(ctrl, "Click Export PDF now", on: mockWS)
-        XCTAssertEqual(ctrl.haltState, .active)
-        XCTAssertGreaterThan(mockWS.sentJSONObjects().count, sentAtTakeover)
-    }
 
     // MARK: - Multi-Monitor Desk Map, Rotated/Negative/Mixed-Scale Layouts & Reconfiguration Tests
 
@@ -1079,59 +820,6 @@ final class ComputahDriverTests: XCTestCase {
         XCTAssertFalse(ctrl.hasWaitingConfirm)
         XCTAssertEqual(ctrl.haltState, .stopped)
         XCTAssertEqual(mockWS.sentJSONObjects().count, sentAtStop, "Stop must silence all further WebSocket sends")
-    }
-
-    // MARK: - Ink Kit (Shapes, Highlight, Label, Eraser)
-
-    @MainActor
-    func testInkStrokesDrawHighlightLabelAndErase() async throws {
-        let mockWS = MockLiveWebSocketTransport()
-        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: mockWS)
-        let ctrl = LiveCompanionController(preferences: { var p = CompanionPreferences(); p.reduceMotionOverride = true; return p }(),
-                                           deltaIntervalMS: 0, modelAdapter: adapter)
-        try await adapter.ensureConnected()
-        await startTask(ctrl, "Box, highlight, label, then erase", on: mockWS)
-
-        adapter.playReply("r_ink", [("ink_1", "ink", ["strokes": [
-            ["shape": "rect", "points": [[0.1, 0.1], [0.5, 0.5]], "color": "#22C55E"],
-            ["shape": "highlight", "points": [[0.1, 0.6], [0.8, 0.6]], "color": "#FACC15"],
-            ["shape": "label", "points": [[0.5, 0.25]], "text": "Key Metric", "color": "#FDE047"]
-        ]])])
-        _ = await waitUntil(3) { answered(mockWS, "ink_1") }
-        for _ in 0..<5 { ctrl.stepRenderClock() }
-
-        let snap = ctrl.renderSnapshot
-        let box = try XCTUnwrap(snap.strokes.first { $0.id == "ink_1/0" })
-        XCTAssertEqual(box.kind, .rect)
-        XCTAssertEqual(box.style.colorHex, "#22C55E")
-        XCTAssertTrue(try XCTUnwrap(snap.strokes.first { $0.id == "ink_1/1" }).highlighter)
-        let label = try XCTUnwrap(snap.labels.first { $0.id == "ink_1/2" })
-        XCTAssertEqual(label.fullText, "Key Metric")
-        XCTAssertEqual(label.colorHex, "#FDE047")
-
-        adapter.playReply("r_erase", [("ink_2", "ink", ["strokes": [["shape": "eraser", "points": [[0.2, 0.6], [0.6, 0.6]]]]])])
-        _ = await waitUntil(3) { answered(mockWS, "ink_2") }
-        ctrl.stepRenderClock()
-        XCTAssertFalse(try XCTUnwrap(ctrl.renderSnapshot.strokes.first { $0.id == "ink_1/1" }).erasedSamples.isEmpty)
-
-        // Clearing one drawing by its id keeps every other drawing.
-        adapter.playReply("r_clear_one", [("clear_1", "clear", ["ids": ["d2"]])])
-        _ = await waitUntil(3) { answered(mockWS, "clear_1") }
-        ctrl.stepRenderClock()
-        XCTAssertNil(ctrl.renderSnapshot.strokes.first { $0.id == "ink_1/1" })
-        XCTAssertNotNil(ctrl.renderSnapshot.strokes.first { $0.id == "ink_1/0" })
-        XCTAssertNotNil(ctrl.renderSnapshot.labels.first { $0.id == "ink_1/2" })
-
-        // A bare clear names nothing, so nothing is removed.
-        adapter.playReply("r_clear_none", [("clear_2", "clear", [:])])
-        _ = await waitUntil(3) { answered(mockWS, "clear_2") }
-        ctrl.stepRenderClock()
-        XCTAssertNotNil(ctrl.renderSnapshot.labels.first { $0.id == "ink_1/2" })
-
-        adapter.playReply("r_clear_all", [("clear_3", "clear", ["all": true])])
-        _ = await waitUntil(3) { answered(mockWS, "clear_3") }
-        ctrl.stepRenderClock()
-        XCTAssertTrue(ctrl.renderSnapshot.strokes.isEmpty && ctrl.renderSnapshot.labels.isEmpty)
     }
 
     // MARK: - Real Driver

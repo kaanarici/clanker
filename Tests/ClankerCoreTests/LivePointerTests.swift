@@ -28,6 +28,7 @@ final class LivePointerTests: LiveTestCase {
         XCTAssertEqual(ctrl.shownDisplayID, 1)
 
         try await call("look_portrait", "look", ["display": 2])
+        XCTAssertTrue(outputItem("look_portrait")?.text.contains("Display \"Portrait\" [id=2") == true)
         try await call("c_mid", "click", ["x": 0.5, "y": 0.5]) // (-540, 360)
         XCTAssertEqual(acts.last?.lease, "lease-20")
         XCTAssertEqual(target().0, 460, accuracy: 0.5)

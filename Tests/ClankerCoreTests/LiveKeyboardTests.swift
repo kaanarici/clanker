@@ -554,4 +554,63 @@ final class LiveKeyboardTests: LiveTestCase {
             XCTAssertEqual(try keyboardLayout(id).keyCode(typing: letter).map(Int.init), position, "\(letter) on \(id)")
         }
     }
+
+    func testSystemOverlayKeyboardGuardsBlocklistFailClosedOverlayWindowAndCRLF() async throws {
+        // Password managers, system auth agents, and unresolvable identities are blocked fail-closed.
+        XCTAssertTrue(SystemOverlayKeyboard.isBlockedIdentity(bundleID: "com.1password.1password", processName: "1Password", executablePath: nil))
+        XCTAssertTrue(SystemOverlayKeyboard.isBlockedIdentity(bundleID: "com.bitwarden.desktop", processName: nil, executablePath: nil))
+        XCTAssertTrue(SystemOverlayKeyboard.isBlockedIdentity(bundleID: "org.keepassxc.keepassxc", processName: nil, executablePath: nil))
+        XCTAssertTrue(SystemOverlayKeyboard.isBlockedIdentity(bundleID: nil, processName: nil, executablePath: "/usr/local/bin/pinentry-mac"))
+        XCTAssertTrue(SystemOverlayKeyboard.isBlockedIdentity(bundleID: nil, processName: "SecurityAgent", executablePath: nil))
+        XCTAssertTrue(SystemOverlayKeyboard.isBlockedIdentity(bundleID: nil, processName: nil, executablePath: nil), "missing identity must fail closed")
+        XCTAssertTrue(SystemOverlayKeyboard.isBlockedProcess(pid: UInt32.max), "overflowing PID must fail closed without trapping")
+        XCTAssertTrue(SystemOverlayKeyboard.isBlockedProcess(pid: 999_999), "unresolvable PID must fail closed")
+        XCTAssertFalse(SystemOverlayKeyboard.isBlockedIdentity(bundleID: "com.apple.Spotlight", processName: "Spotlight", executablePath: "/System/Library/CoreServices/Spotlight.app/Contents/MacOS/Spotlight"))
+        XCTAssertEqual(SystemOverlayKeyboard.normalizeLineEndings("line1\r\nline2\nline3"), "line1\nline2\nline3")
+
+        // A blocked layer-0 app omitted from listWindows() must NOT route to SystemOverlayKeyboard unless it owns a layer > 0 overlay.
+        try await live(driver([Self.notes]))
+        ctrl.frontAppPID = { 101 }
+        ctrl.systemFocusedPID = { 777 }
+        ctrl.hasOverlayWindowForPID = { _ in false }
+        XCTAssertNil(ctrl.systemOverlayKeyboardPID(windows: [Self.notes.info], hasWorkWindow: false))
+        ctrl.hasOverlayWindowForPID = { $0 == 777 }
+        XCTAssertEqual(ctrl.systemOverlayKeyboardPID(windows: [Self.notes.info], hasWorkWindow: false), 777)
+    }
+
+    func testMidDispatchLeaseRevocationAndPartialReceiptsHonestAboutCommit() async throws {
+        let revDriver = driver([Self.notes], effect: { _, n in
+            switch n {
+            case 1:
+                return ["effect": "refused", "code": "lease_revoked", "reason": "revoked mid-dispatch", "non_replayable_id": "nr-42"]
+            default:
+                return ["effect": "partial", "delivered_count": 2, "reason": "stopped after 2 chars", "non_replayable_id": "nr-43"]
+            }
+        })
+        let client = ComputahProcessClient(transport: revDriver)
+        defer { client.terminate() }
+
+        let coord = LiveSessionCoordinator()
+        let bounds = ComputahRect(x: 100, y: 100, width: 600, height: 500)
+        let obs = Observation(
+            frameID: 1, epoch: coord.stateEpoch, displayGeneration: 0, windowID: 10, windowTitle: "Notes",
+            windowBoundsCG: bounds.cgRect,
+            transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 1117,
+                                           targetBoundsCG: bounds.cgRect, imagePixelSize: bounds.cgRect.size),
+            leaseID: "lease-10", leaseGeneration: 1, snapshotID: "snap-10-1", contentID: 1
+        )
+        let p1 = ValidatedActionProposal(commandID: "c1", toolCallID: "t1", kind: .text, sourceObservation: obs,
+                                         payload: CommandPayload(text: "hello world"), targetPointCG: nil, approvedByReview: nil)
+        let r1 = await client.execute(proposal: p1, liveObservation: obs, coordinator: coord)
+        XCTAssertFalse(r1.ok)
+        XCTAssertEqual(r1.refusalCode, "lease_revoked")
+        XCTAssertTrue(r1.partialDelivery, "mid-dispatch lease_revoked carrying non_replayable_id must mark partialDelivery so it is never replayed")
+
+        let p2 = ValidatedActionProposal(commandID: "c2", toolCallID: "t2", kind: .text, sourceObservation: obs,
+                                         payload: CommandPayload(text: "hello world"), targetPointCG: nil, approvedByReview: nil)
+        let r2 = await client.execute(proposal: p2, liveObservation: obs, coordinator: coord)
+        XCTAssertTrue(r2.ok)
+        XCTAssertEqual(r2.effectKind, "partial")
+        XCTAssertNil(r2.typedTextCommitted, "partial text delivery must not report the full text as committed")
+    }
 }

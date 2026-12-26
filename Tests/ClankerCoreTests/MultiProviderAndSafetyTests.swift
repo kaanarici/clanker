@@ -57,27 +57,11 @@ final class MultiProviderAndSafetyTests: XCTestCase {
     }
 
     private func makeScriptedDriver(appName: String = "Notes", bounds: CGRect = notesRect) -> MockComputahNDJSONTransport {
-        return MockComputahNDJSONTransport { req in
-            let params = (req["params"] as? [String: Any]) ?? [:]
-            let app = FakeComputahRPC.app(101, name: appName, appID: "com.apple.\(appName.lowercased())")
-            switch (req["method"] as? String) ?? "" {
-            case "health": return FakeComputahRPC.ok(req, FakeComputahRPC.health())
-            case "displays": return FakeComputahRPC.ok(req, [FakeComputahRPC.display(1, Self.mainBounds, main: true)])
-            case "apps": return FakeComputahRPC.ok(req, [app])
-            case "windows": return FakeComputahRPC.ok(req, [FakeComputahRPC.window(id: 10, pid: 101, title: appName, bounds: bounds, focused: true)])
-            case "start": return FakeComputahRPC.ok(req, ["lease_id": "lease-10", "generation": 1, "window_id": 10, "delivery_mode": "background", "app": app])
-            case "observe":
-                return FakeComputahRPC.ok(req, ["snapshot_id": "snap-10-1", "lease_id": "lease-10", "generation": 1, "window_id": 10,
-                                                "title": appName, "bounds": FakeComputahRPC.rect(bounds), "scale_x": 1.0, "scale_y": 1.0,
-                                                "root_kind": "window", "elements": [], "elapsed_ms": 1])
-            case "act":
-                return FakeComputahRPC.ok(req, ["snapshot_id": params["snapshot_id"] ?? "", "lease_id": "lease-10", "generation": 1,
-                                                "delivery_mode": params["delivery_mode"] ?? "background", "effect": "confirmed",
-                                                "evidence": [], "elapsed_ms": 1])
-            case "stop": return FakeComputahRPC.ok(req, ["stopped": true, "lease_id": "lease-10", "stop_generation": 2])
-            default: return FakeComputahRPC.ok(req, ["ok": true, "shutdown": true])
-            }
-        }
+        FakeComputahRPC.scriptedDriver(
+            displays: { [FakeComputahRPC.display(1, Self.mainBounds, main: true)] },
+            windows: { [FakeComputahRPC.window(id: 10, pid: 101, title: appName, bounds: bounds, focused: true)] },
+            apps: { [FakeComputahRPC.app(101, name: appName, appID: "com.apple.\(appName.lowercased())")] }
+        )
     }
 
     @MainActor
@@ -341,9 +325,26 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         XCTAssertFalse(req1.url?.absoluteString.contains("AIza") ?? true, "Gemini API key must never appear in URL")
         XCTAssertEqual(req1.headers["x-goog-api-key"], "AIzaSyTestFakeGeminiKey0000001234")
 
-        // Gemini tool schema must not contain additionalProperties
+        // Gemini tool schema must not contain additionalProperties or array type unions like ["string", "null"].
         let body1Data = try XCTUnwrap(req1.bodyData)
         XCTAssertFalse(String(decoding: body1Data, as: UTF8.self).contains("additionalProperties"))
+        let body1 = try XCTUnwrap(req1.jsonBody())
+        func assertScalarTypes(_ node: Any) {
+            if let dict = node as? [String: Any] {
+                if let typeVal = dict["type"] {
+                    XCTAssertTrue(typeVal is String, "Gemini rejects non-scalar JSON Schema type: \(typeVal)")
+                }
+                for value in dict.values { assertScalarTypes(value) }
+            } else if let arr = node as? [Any] {
+                for item in arr { assertScalarTypes(item) }
+            }
+        }
+        assertScalarTypes(body1["tools"] ?? [])
+        let decls = try XCTUnwrap(((body1["tools"] as? [[String: Any]])?.first)?["functionDeclarations"] as? [[String: Any]])
+        let clickProps = try XCTUnwrap((decls.first { ($0["name"] as? String) == "click" }?["parameters"] as? [String: Any])?["properties"] as? [String: Any])
+        let reviewSchema = try XCTUnwrap(clickProps["review"] as? [String: Any])
+        XCTAssertEqual(reviewSchema["type"] as? String, "string")
+        XCTAssertEqual(reviewSchema["nullable"] as? Bool, true)
 
         // Native SwiftUI glass widget rendered cleanly
         XCTAssertEqual(ctrl.activeWidgets.first?.id, "summary-card")
@@ -524,10 +525,21 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         try vault.save("AIzaSy33333333333333333333", for: .gemini)
         try vault.save("sk-or-v1-4444444444444444", for: .openRouter)
 
+        let dirPerms = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: dir.path)[.posixPermissions] as? Int)
+        XCTAssertEqual(dirPerms & 0o777, 0o700)
+        let openAIFile = APIKeyStore.fileURL(for: .openAIResponses, directory: dir)
+        let filePerms = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: openAIFile.path)[.posixPermissions] as? Int)
+        XCTAssertEqual(filePerms & 0o777, 0o600)
+
         XCTAssertEqual(try vault.load(.openAIResponses), "sk-openai-1111111111111111")
         XCTAssertEqual(try vault.load(.anthropic), "sk-ant-22222222222222222")
         XCTAssertEqual(try vault.load(.gemini), "AIzaSy33333333333333333333")
         XCTAssertEqual(try vault.load(.openRouter), "sk-or-v1-4444444444444444")
+        XCTAssertNil(try vault.load(.offlineRehearsal))
+        try vault.save(nil, for: .openAIResponses)
+        XCTAssertNil(try vault.load(.openAIResponses))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: openAIFile.path))
+        XCTAssertEqual(try vault.load(.gemini), "AIzaSy33333333333333333333")
         XCTAssertEqual(APIKeyValidator.masked("sk-ant-22222222222222222"), "sk-ant-…2222")
         XCTAssertEqual(APIKeyValidator.masked("sk-or-v1-4444444444444444"), "sk-or-…4444")
 
@@ -809,31 +821,6 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         let blocks = followup.flatMap { $0["content"] as? [[String: Any]] ?? [] }
         XCTAssertFalse(blocks.contains { $0["tool_use_id"] as? String == "toolu_old" })
         XCTAssertFalse(blocks.contains { $0["id"] as? String == "toolu_old" })
-    }
-
-    func testPrivateKeyVaultPersistsWithStrictPermissionsAndDeletesCleanly() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vault-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let store = ProviderKeyVault(directory: dir)
-        try store.save("new", for: .openAIResponses)
-        try store.save("other", for: .gemini)
-
-        let dirPerms = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: dir.path)[.posixPermissions] as? Int)
-        XCTAssertEqual(dirPerms & 0o777, 0o700)
-
-        let openAIFile = APIKeyStore.fileURL(for: .openAIResponses, directory: dir)
-        let filePerms = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: openAIFile.path)[.posixPermissions] as? Int)
-        XCTAssertEqual(filePerms & 0o777, 0o600)
-
-        XCTAssertEqual(try store.load(.openAIResponses), "new")
-        XCTAssertEqual(try store.load(.gemini), "other")
-        XCTAssertNil(try store.load(.offlineRehearsal))
-
-        try store.save(nil, for: .openAIResponses)
-        XCTAssertNil(try store.load(.openAIResponses))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: openAIFile.path))
-        XCTAssertEqual(try store.load(.gemini), "other")
     }
 
     @MainActor

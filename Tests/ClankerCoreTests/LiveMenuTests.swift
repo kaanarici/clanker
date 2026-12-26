@@ -31,6 +31,9 @@ final class LiveMenuTests: LiveTestCase {
         XCTAssertNil(MenuCommand.shortcut(key: "W", code: nil, modifiers: 8), "not with ⌘")
         XCTAssertTrue(MenuCommand.wasSent(.cannotComplete), "a dialog keeps the app from answering; pressing again would open two")
         XCTAssertFalse(MenuCommand.wasSent(.actionUnsupported))
+        XCTAssertTrue(MenuCommand.isClipboardCommand("Copy"))
+        XCTAssertTrue(MenuCommand.isClipboardCommand("Paste and Match Style…"))
+        XCTAssertFalse(MenuCommand.isClipboardCommand("Export"))
     }
 
     /// An app just opened, or one whose window was minimized, is still the one meant, not whatever else is open.
