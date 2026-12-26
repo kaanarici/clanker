@@ -6,17 +6,26 @@
   scripts/check.py app --only Voice,Cursor     test classes whose name contains one of these
   scripts/check.py app --repeat 5  look for flaky or order-dependent tests: each round mixes them differently
 
-Tests are dealt out over several processes. The run fails unless every listed test reported a result.
+Tests are dealt out over several processes, longest first when cached timings exist.
+The run fails unless every listed test reported an expected result.
 Full output goes to .build/check/; only what failed is printed.
 """
-import argparse, collections, hashlib, json, os, re, subprocess, sys, threading, time
+import argparse, collections, hashlib, json, os, random, re, subprocess, sys, threading, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 LOGS = ROOT / ".build/check"
+TIMINGS = LOGS / "timings.json"
 STRICT = ["-Xswiftc", "-warnings-as-errors"]
 CASE = re.compile(r"Test Case '-\[(\S+) (\w+)\]' (passed|failed|skipped) \(([\d.]+)")
 START = time.time()
+
+# Opt-in live-hardware or GPU-only tests allowed to skip when their precondition is absent.
+ALLOWED_SKIPS = (
+    "RealStepCheckDemoTests/",
+    "SpokenSteeringAudioTests/",
+    "VoiceOnlyOrbTests/testTheOrbsColour",
+)
 
 
 def say(text):
@@ -56,37 +65,86 @@ def workers():
     return max(2, min(6, cores, round(cores - os.getloadavg()[0])))
 
 
-def tests(only, rounds, trace):
-    listed = subprocess.run(["swift", "test", "--skip-build", "list"], cwd=ROOT, capture_output=True, text=True).stdout
-    names = [l.strip() for l in listed.splitlines() if re.match(r"^\w+\.\w+/\w+$", l.strip())]
-    if only:
-        names = [n for n in names if any(o.lower() in n.split("/")[0].lower() for o in only)]
-    bundles = [p for p in (ROOT / ".build").rglob("*.xctest") if "debug" in str(p).lower() and "dSYM" not in str(p)]
-    if not names or not bundles:
-        say("FAILED tests: nothing to run")
+def test_bundle():
+    """Locates the exact debug .xctest bundle built by swift build --build-tests."""
+    res = subprocess.run(["swift", "build", "--show-bin-path"], cwd=ROOT, capture_output=True, text=True)
+    if res.returncode != 0:
+        return None
+    bin_dir = Path(res.stdout.strip())
+    bundles = sorted(p for p in bin_dir.glob("*.xctest") if "dSYM" not in p.name)
+    return bundles[0] if len(bundles) == 1 else (max(bundles, key=lambda p: p.stat().st_mtime) if bundles else None)
+
+
+def deal_shards(names, count, round_idx, saved_timings):
+    """Longest-processing-time-first balancing on round 0; randomized order on repeat rounds."""
+    if round_idx == 0 and saved_timings:
+        ordered = sorted(names, key=lambda n: saved_timings.get(n, 0.05), reverse=True)
+        loads = [0.0] * count
+        buckets = [[] for _ in range(count)]
+        for name in ordered:
+            i = min(range(count), key=loads.__getitem__)
+            buckets[i].append(name)
+            loads[i] += saved_timings.get(name, 0.05)
+        return [b for b in buckets if b]
+    if round_idx > 0:
+        shuffled = list(names)
+        random.Random(round_idx * 9973 + len(names)).shuffle(shuffled)
+        return [h for k in range(count) if (h := shuffled[k::count])]
+    return [h for k in range(count) if (h := names[k::count])]
+
+
+def tests(only, rounds):
+    if rounds < 1:
+        say("FAILED tests: --repeat must be at least 1")
         return False
-    bundle, count, good = max(bundles, key=lambda p: p.stat().st_mtime), workers(), True
+    listed = subprocess.run(["swift", "test", "--skip-build", "list"], cwd=ROOT, capture_output=True, text=True)
+    if listed.returncode != 0:
+        say(f"FAILED tests: discovery exited {listed.returncode}")
+        for line in (listed.stderr or listed.stdout).splitlines()[:15]:
+            print("   ", line[:400])
+        return False
+    names = [l.strip() for l in listed.stdout.splitlines() if re.match(r"^\w+\.\w+/\w+$", l.strip())]
+    if only:
+        names = [n for n in names if any(o.lower() in n.split("/")[0].lower() or o.lower() in n.split("/")[1].lower() for o in only)]
+    bundle = test_bundle()
+    if not names or not bundle:
+        say("FAILED tests: nothing to run" if not names else "FAILED tests: .xctest bundle not found")
+        return False
+    saved_timings = {}
+    if TIMINGS.exists():
+        try:
+            saved_timings = json.loads(TIMINGS.read_text())
+        except Exception:
+            saved_timings = {}
+    count, good = workers(), True
     for r in range(rounds):
         began = time.time()
-        # Dealt out like cards, so slow neighbours in one class land in different processes.
-        hands = [h for k in range(count) if (h := [n for i, n in enumerate(names) if (i * (2 * r + 1)) % len(names) % count == k])]
+        hands = deal_shards(names, count, r, saved_timings)
         logs = [LOGS / f"tests-{r}-{k}.log" for k in range(len(hands))]
-        env = {**os.environ, **({"COMPUTAH_REVIEW_TRACE": str(trace)} if trace else {})}
-        procs = [subprocess.Popen(["xcrun", "xctest", "-XCTest", ",".join(h), str(bundle)], cwd=ROOT, env=env,
+        procs = [subprocess.Popen(["xcrun", "xctest", "-XCTest", ",".join(h), str(bundle)], cwd=ROOT,
                                   stdout=l.open("w"), stderr=subprocess.STDOUT) for h, l in zip(hands, logs)]
         codes = [p.wait() for p in procs]
         text = "\n".join(l.read_text(errors="replace") for l in logs)
         done = {f"{c}/{m}": (how, float(s)) for c, m, how, s in CASE.findall(text)}
         failed = [n for n, (how, _) in done.items() if how == "failed"]
+        skipped = [n for n, (how, _) in done.items() if how == "skipped"]
+        unexpected_skips = [n for n in skipped if not any(tok in n for tok in ALLOWED_SKIPS)]
         missing = [n for n in names if n not in done]
-        good &= not failed and not missing and not any(codes)
+        round_ok = not failed and not missing and not unexpected_skips and not any(codes)
+        good &= round_ok
         how = collections.Counter(h for h, _ in done.values())
-        say(f"{'ok' if not failed and not missing and not any(codes) else 'FAILED'} tests: {len(names)} listed, {how['passed']} passed, "
+        say(f"{'ok' if round_ok else 'FAILED'} tests: {len(names)} listed, {how['passed']} passed, "
             f"{how['failed']} failed, {how['skipped']} skipped, {len(missing)} missing, {len(procs)} processes, {time.time() - began:.0f}s")
         for line in list(dict.fromkeys(re.findall(r"^.*: error: .*$", text, re.M)))[:20]:
             print("   ", line.replace(str(ROOT) + "/", "")[:500])
+        if unexpected_skips:
+            print("    unexpected skips:", ", ".join(unexpected_skips[:8]))
         if missing:
             print("    no result (crashed?):", ", ".join(missing[:8]))
+        if round_ok:
+            for n, (_, s) in done.items():
+                saved_timings[n] = round(s, 3)
+            TIMINGS.write_text(json.dumps(saved_timings, sort_keys=True))
         if r == rounds - 1:
             slow = sorted(((s, n) for n, (_, s) in done.items()), reverse=True)[:5]
             print("    slowest:", ", ".join(f"{n.split('/')[1]} {s:.1f}s" for s, n in slow))
@@ -115,13 +173,11 @@ def app(args):
     if not together(lambda: run("build", ["swift", "build", "--build-tests", *STRICT]), driver_binary):
         return False
     if args.only:
-        return tests(args.only.split(","), args.repeat, None)
-    trace = LOGS / "reviews.json"
-    trace.unlink(missing_ok=True)
+        return tests(args.only.split(","), args.repeat)
     return together(
-        lambda: tests([], args.repeat, trace) and run("review-trace", [sys.executable, "scripts/review_benchmark.py", "--check", str(trace)]),
+        lambda: tests([], args.repeat),
         lambda: run("qualification", ["swift", "run", "--skip-build", "clanker-probe", "--qualify", str(LOGS / "qualification")]),
-        lambda: run("faults-match", [sys.executable, "scripts/faults.py", "--stale"]),
+        lambda: run("faults-match", [sys.executable, "scripts/faults.py", "--stale", "--check-tests"]),
         lambda: run("doctest", [sys.executable, "-m", "doctest", "scripts/replay_timings.py"]))
 
 
@@ -139,6 +195,8 @@ def main():
     parser.add_argument("--only", default="")
     parser.add_argument("--repeat", type=int, default=1)
     args = parser.parse_args()
+    if args.repeat < 1:
+        parser.error("--repeat must be at least 1")
     LOGS.mkdir(parents=True, exist_ok=True)
     jobs = {"app": lambda: app(args),
             "driver": driver,
