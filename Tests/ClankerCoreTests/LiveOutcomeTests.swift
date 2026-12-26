@@ -104,7 +104,7 @@ final class LiveOutcomeTests: LiveTestCase {
     /// still screen or a wait the person asked for short.
     func testAWaitEndsWhenWhatItWaitedForHasLoaded() async throws {
         typealias Load = (task: String, seconds: Double, paints: Double?, busyUntil: Double, took: ClosedRange<Double>)
-        for load in [("Open the report", 0.7, 0.04, 0, 0.1...0.55), ("Open the report", 0.7, 0.04, 0.24, 0.24...0.65),
+        for load in [("Open the report", 0.7, 0.04, 0, 0.1...0.55), ("Open the report", 0.8, 0.04, 0.34, 0.34...0.75),
                      ("Open the report", 0.25, nil, 0, 0.24...0.6), ("Wait a second, then look", 0.25, 0.03, 0, 0.24...0.6)] as [Load] {
             try await live(driver([Self.notes]))
             ctrl.outcomeTimeScale = 1.0
@@ -113,11 +113,14 @@ final class LiveOutcomeTests: LiveTestCase {
             ctrl.keyboardTarget = Self.notes.info
             let start = LiveClock.monotonicSeconds()
             let since = { @Sendable in LiveClock.monotonicSeconds() - start }
+            let receiptSec = TestBox<Double?>(nil)
+            ctrl.onActionReceipt = { receipt in receiptSec.set(receipt.elapsedMS / 1_000.0) }
             ctrl.regionLuma = { _, _ in Array(repeating: load.paints.map { since() > $0 } == true ? 200 : 20, count: 64 * 48) }
             ctrl.pageState = { _ in PageState(busy: since() < load.busyUntil, title: "A", url: "a") }
             adapter.playReply("resp_load", [("load", "wait", ["seconds": load.seconds])])
             await expect(5) { outputItem("load") != nil }
-            XCTAssertTrue(load.took.contains(since()), "\(load): took \(since())")
+            let elapsed = try XCTUnwrap(receiptSec.get())
+            XCTAssertTrue(load.took.contains(elapsed), "\(load): wait took \(elapsed)s (wall \(since())s)")
         }
     }
 
