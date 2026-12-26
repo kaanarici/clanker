@@ -10,6 +10,7 @@ import SwiftUI
 @MainActor
 public final class OverlayStageManager {
     private let controller: LiveCompanionController
+    private let cursorHome: CursorHome
     private var panelsByDisplayID: [CGDirectDisplayID: NSPanel] = [:]
     private var builtFor: ScreenLayout?
     private var ticker: FrameTicker?
@@ -18,9 +19,17 @@ public final class OverlayStageManager {
     private var hoverMonitors: [Any] = []
     private var cursorRetirementWatch: AnyCancellable?
     private var previousCursorActivity: CursorActivity?
+    private var isStarted = false
+    private let instanceID = UUID()
+    private static var activeInstanceID: UUID?
 
-    public init(controller: LiveCompanionController) {
+    public convenience init(controller: LiveCompanionController) {
+        self.init(controller: controller, cursorHome: .shared)
+    }
+
+    package init(controller: LiveCompanionController, cursorHome: CursorHome) {
         self.controller = controller
+        self.cursorHome = cursorHome
     }
 
     isolated deinit {
@@ -28,9 +37,12 @@ public final class OverlayStageManager {
     }
 
     public func start() {
-        controller.orbHomeCG = { CursorHome.shared.orbCenterCG }
+        isStarted = true
+        Self.activeInstanceID = instanceID
+        let home = cursorHome
+        controller.orbHomeCG = { [weak home] in home?.orbCenterCG }
         controller.onOverlayActivity = { [weak self] in self?.wakeFrameTicker() }
-        CursorHome.shared.onActivity = { [weak self] in self?.wakeFrameTicker() }
+        cursorHome.onActivity = { [weak self] in self?.wakeFrameTicker() }
         rebuildDisplayPanels()
         observeRecordingVisibility()
         installHoverMonitors()
@@ -56,7 +68,7 @@ public final class OverlayStageManager {
             controller.$cursorActionRevision.removeDuplicates(),
             controller.$isSessionRunning.removeDuplicates(),
             controller.$isUserSpeaking.removeDuplicates(),
-            controller.$haltState.map { $0 == .stopped }.removeDuplicates()
+            controller.$haltState.map { $0 != .active }.removeDuplicates()
         )
         let strokesDone = controller.frame.$snapshot
             .map { !($0.strokes.contains { !$0.isCancelled && $0.revealedCount < $0.samples.count }) }
@@ -76,11 +88,14 @@ public final class OverlayStageManager {
                 return CursorActivity(revision: revision, retiring: !(running || speaking) && done, stopped: stopped)
             }
             .removeDuplicates()
+            // `@Published` emits in `willSet`; hopping one turn onto the main queue ensures
+            // `idle()` reads the post-mutation `isSessionRunning` / `haltState` values.
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] current in
-                guard let self else { return }
+                guard let self, self.isStarted else { return }
                 let previous = self.previousCursorActivity ?? current
                 self.previousCursorActivity = current
-                let home = CursorHome.shared
+                let home = self.cursorHome
                 let now = max(self.controller.renderSnapshot.timestampSec, LiveClock.monotonicSeconds())
                 guard current.update(home, from: previous, now: now) else { return }
                 let engine = self.controller.overlayEngine.cursorEngine
@@ -101,7 +116,7 @@ public final class OverlayStageManager {
 
     private func parkCursor() {
         let engine = controller.overlayEngine.cursorEngine
-        if let orb = CursorHome.shared.orbCenterCG {
+        if let orb = cursorHome.orbCenterCG {
             let off = AgentCursorRenderer.bodyCentreOffset
             _ = engine.moveTo(CGPoint(x: orb.x - off.width, y: orb.y - off.height), preset: .fast, reduceMotion: true)
         }
@@ -135,7 +150,7 @@ public final class OverlayStageManager {
     private func shouldKeepTicking(nowSec: Double) -> Bool {
         if controller.needsOverlayAnimation(at: nowSec) { return true }
         if LabelHover.shared.isDragging { return true }
-        let home = CursorHome.shared
+        let home = cursorHome
         // Keep ticking while the agent cursor is visible on screen, flying home, fading or revealing;
         // parked unseen between turns it needs no frames.
         return home.needsFrames(now: nowSec)
@@ -205,11 +220,11 @@ public final class OverlayStageManager {
     }
 
     public func stop() {
+        guard isStarted else { return }
+        isStarted = false
         cursorRetirementWatch?.cancel()
         cursorRetirementWatch = nil
         previousCursorActivity = nil
-        controller.onOverlayActivity = nil
-        CursorHome.shared.onActivity = nil
         for monitor in hoverMonitors { NSEvent.removeMonitor(monitor) }
         hoverMonitors.removeAll()
         if let recordingObserver { NotificationCenter.default.removeObserver(recordingObserver) }
@@ -224,9 +239,14 @@ public final class OverlayStageManager {
             panel.orderOut(nil)
         }
         panelsByDisplayID.removeAll()
-        LabelHits.reset()
-        LabelHover.shared.hit = nil
-        LabelHover.shared.isDragging = false
+        if Self.activeInstanceID == instanceID {
+            Self.activeInstanceID = nil
+            controller.onOverlayActivity = nil
+            cursorHome.onActivity = nil
+            LabelHits.reset()
+            LabelHover.shared.hit = nil
+            LabelHover.shared.isDragging = false
+        }
     }
 
     public var additionalExcludedWindowNumbers: (() -> Set<CGWindowID>)?
@@ -475,7 +495,7 @@ private struct LabelCloseButton: View {
                                             y: start.y + value.translation.height
                                         )
                                         controller.overlayEngine.moveLabel(id: hit.id, toCG: next)
-                                        controller.renderSnapshot = controller.overlayEngine.tick(reduceMotion: controller.effectiveReduceMotion)
+                                        controller.redrawOverlay()
                                     }
                                     .onEnded { _ in
                                         dragStartAnchorCG = nil
@@ -489,6 +509,7 @@ private struct LabelCloseButton: View {
                         dragStartAnchorCG = nil
                         LabelHover.shared.isDragging = false
                         LabelHover.shared.hit = nil
+                        controller.redrawOverlay()
                     } label: {
                         // The × is drawn with its label on the canvas; this is only where it's clicked.
                         Color.clear.frame(width: 20, height: 20).contentShape(Circle())

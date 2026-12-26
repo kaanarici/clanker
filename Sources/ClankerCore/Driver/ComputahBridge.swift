@@ -219,7 +219,10 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         if lock.withLock({ started }) { return }
         startLock.lock()
         defer { startLock.unlock() }
-        let startGen: UInt64 = lock.withLock {
+        let startGen: UInt64 = try lock.withLock {
+            if closingOnPurpose {
+                throw ComputahClientError.transportClosed("terminated by client")
+            }
             if started { return 0 }
             transportGeneration &+= 1
             return transportGeneration
@@ -229,8 +232,14 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
             onLine: { [weak self] in self?.handleIncomingLine($0) },
             onClosed: { [weak self] in self?.handleTransportClosed($0) }
         )
-        lock.withLock {
-            if transportGeneration == startGen { started = true }
+        let aborted = lock.withLock { () -> Bool in
+            if closingOnPurpose || transportGeneration != startGen { return true }
+            started = true
+            return false
+        }
+        if aborted {
+            transport.terminate()
+            throw ComputahClientError.transportClosed("terminated by client")
         }
     }
 
@@ -743,6 +752,8 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
     }
 
     public func terminate() {
+        startLock.lock()
+        defer { startLock.unlock() }
         lock.withLock { closingOnPurpose = true }
         transport.terminate()
         handleTransportClosed("terminated by client")

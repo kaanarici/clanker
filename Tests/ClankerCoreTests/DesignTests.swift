@@ -1099,4 +1099,51 @@ final class DesignTests: XCTestCase {
         let withIcon = height(Text("open \(SpeechLine.appIcon(icon, fontSize: size))\u{2009}Safari"))
         XCTAssertEqual(withIcon, plain)
     }
+
+    /// OverlayStageManager's Combine observer must run past `@Published` `willSet` so cursor fade-out
+    /// starts on task end / takeover, and an unstarted or replaced manager must never clobber a live one.
+    @MainActor func testOverlayStageManagerRetiresCursorPastWillSetAndDoesNotClobberLiveOwner() async {
+        let controller = LiveCompanionController(deltaIntervalMS: 0)
+        let home = CursorHome()
+        var pending: [(Double, @MainActor @Sendable () -> Void)] = []
+        home.after = { delay, work in pending.append((delay, work)) }
+
+        let live = OverlayStageManager(controller: controller, cursorHome: home)
+        live.start()
+        defer { live.stop() }
+
+        // An unstarted manager deallocating must not clear the live manager's callbacks.
+        do {
+            let unused = OverlayStageManager(controller: controller, cursorHome: home)
+            _ = unused
+        }
+        XCTAssertNotNil(controller.onOverlayActivity)
+        XCTAssertNotNil(home.onActivity)
+
+        // Ending a running task must schedule retirement past `@Published` `willSet`.
+        controller.isSessionRunning = true
+        controller.cursorActionRevision += 1
+        let woke = await waitUntil(1.0) { !home.isHome }
+        XCTAssertTrue(woke)
+
+        pending.removeAll()
+        controller.isSessionRunning = false
+        let scheduled = await waitUntil(1.0) { !pending.isEmpty }
+        XCTAssertTrue(scheduled, "cursor retirement must not bail inside @Published willSet")
+        // Fire the hold timer (first scheduled work) to verify it begins fading.
+        let holdWork = pending.removeFirst().1
+        holdWork()
+        XCTAssertNotNil(home.fadeStart, "firing the hold beat must begin cursor fade-out")
+
+        // Takeover (`pausedByTakeover`) must retire immediately without waiting for the hold beat.
+        controller.isSessionRunning = true
+        controller.cursorActionRevision += 1
+        let wokeAgain = await waitUntil(1.0) { !home.isHome && home.fadeStart == nil }
+        XCTAssertTrue(wokeAgain)
+
+        controller.haltState = .pausedByTakeover
+        controller.isSessionRunning = false
+        let fadedImmediately = await waitUntil(1.0) { home.fadeStart != nil }
+        XCTAssertTrue(fadedImmediately, "takeover must skip the hold beat and start fading immediately")
+    }
 }

@@ -121,21 +121,31 @@ package enum PermissionKind: CaseIterable, Identifiable {
     }
 }
 
-/// One shared 0.5 s heartbeat for all visible permission views instead of one timer per section.
+/// One shared 0.5 s heartbeat for all visible permission views (`.common` RunLoop mode so
+/// updates keep firing during drags/menus), querying each OS permission once per tick.
 @MainActor
-private final class PermissionPoll: ObservableObject {
+final class PermissionPoll: ObservableObject {
     static let shared = PermissionPoll()
+    @Published private(set) var granted: Set<PermissionKind> = Set(PermissionKind.allCases.filter(\.isGranted))
     @Published private(set) var tick = Date()
     private var subscribers = 0
     private var timer: Timer?
 
+    func refresh() {
+        let current = Set(PermissionKind.allCases.filter(\.isGranted))
+        if current != granted { granted = current }
+        tick = Date()
+    }
+
     func retain() {
         subscribers += 1
+        refresh()
         guard timer == nil else { return }
-        let t = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick = Date() }
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
         }
         t.tolerance = 0.1
+        RunLoop.main.add(t, forMode: .common)
         timer = t
     }
 
@@ -153,33 +163,24 @@ package struct PermissionRows: View {
     let kinds: [PermissionKind]
     /// The first one still missing gets the solid button.
     var leads = false
-    @State private var granted: Set<PermissionKind>
+    @ObservedObject private var poll = PermissionPoll.shared
     @State private var askedAt: [PermissionKind: Date]
-    @State private var now = Date()
 
     package init(kinds: [PermissionKind], leads: Bool = false, askedAt: [PermissionKind: Date] = [:]) {
         self.kinds = kinds
         self.leads = leads
-        _granted = State(initialValue: Set(kinds.filter(\.isGranted)))
         _askedAt = State(initialValue: askedAt)
     }
 
     package var body: some View {
         ForEach(kinds) { row($0) }
-            .onAppear { PermissionPoll.shared.retain() }
-            .onDisappear { PermissionPoll.shared.release() }
-            .onReceive(PermissionPoll.shared.$tick) { tick in
-                let current = Set(kinds.filter(\.isGranted))
-                if current != granted { granted = current }
-                if !askedAt.isEmpty { now = tick }
-            }
     }
 
     private func row(_ kind: PermissionKind) -> some View {
-        let isOn = granted.contains(kind)
+        let isOn = poll.granted.contains(kind)
         let asked = isOn ? nil : askedAt[kind]
         // Asked a while ago and still not on: likely switched on for an old copy of the app.
-        let stuck = kind.usesGuide && asked.map { now.timeIntervalSince($0) > 12 } == true
+        let stuck = kind.usesGuide && asked.map { poll.tick.timeIntervalSince($0) > 12 } == true
         return HStack(spacing: 12) {
             Image(systemName: kind.symbol)
                 .font(.system(size: 16))
@@ -202,10 +203,10 @@ package struct PermissionRows: View {
                 if asked != nil, !stuck { Text("Waiting…").font(.system(size: 12)).foregroundStyle(.quiet) }
                 Button(asked != nil && kind.usesGuide ? "Open again" : kind.actionTitle) {
                     askedAt[kind] = Date()
-                    now = Date()
+                    poll.refresh()
                     kind.request()
                 }
-                .buttonStyle(.setup(leads && asked == nil && kind == kinds.first { !granted.contains($0) } ? .primary : .secondary, small: true))
+                .buttonStyle(.setup(leads && asked == nil && kind == kinds.first { !poll.granted.contains($0) } ? .primary : .secondary, small: true))
                 .accessibilityLabel("\(kind.actionTitle) for \(kind.title)")
             }
         }
@@ -228,8 +229,8 @@ package struct PermissionRows: View {
 
 struct PermissionsView: View {
     let close: () -> Void
+    @ObservedObject private var poll = PermissionPoll.shared
     @State private var screenWasMissing = !PermissionKind.screen.isGranted
-    @State private var granted = PermissionKind.allCases.filter(\.isGranted)
     @State private var relaunchFailed = false
 
     var body: some View {
@@ -243,28 +244,24 @@ struct PermissionsView: View {
                     .buttonStyle(.setup(.primary)).keyboardShortcut(.defaultAction)
             } else {
                 Button("Done", action: close)
-                    .buttonStyle(.setup(granted.contains(.screen) && granted.contains(.accessibility) ? .primary : .secondary))
+                    .buttonStyle(.setup(poll.granted.contains(.screen) && poll.granted.contains(.accessibility) ? .primary : .secondary))
                     .keyboardShortcut(.defaultAction)
             }
         }
         .onExitCommand(perform: close)
         .onAppear { PermissionPoll.shared.retain() }
-        .onReceive(PermissionPoll.shared.$tick) { _ in
-            let current = PermissionKind.allCases.filter(\.isGranted)
-            if current != granted { granted = current }
-        }
         .onDisappear {
             PermissionPoll.shared.release()
             PermissionGuide.shared.dismiss()
         }
     }
 
-    private var needsRelaunch: Bool { screenWasMissing && granted.contains(.screen) }
+    private var needsRelaunch: Bool { screenWasMissing && poll.granted.contains(.screen) }
 
     private var status: String {
         if relaunchFailed { return "Couldn’t reopen the app. Quit it and open it again." }
         if needsRelaunch { return "Relaunch Clanker so it can see your screen." }
-        if granted.count == PermissionKind.allCases.count { return "Everything is allowed." }
+        if poll.granted.count == PermissionKind.allCases.count { return "Everything is allowed." }
         return "Choose what Clanker can use."
     }
 

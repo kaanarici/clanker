@@ -113,7 +113,7 @@ package final class PermissionGuide {
     static func systemSettingsFrame() -> CGRect? {
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
         let settings = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences")
-        let pids = Set(settings.map { UInt32($0.processIdentifier) })
+        let pids = Set(settings.compactMap { $0.processIdentifier > 0 ? UInt32($0.processIdentifier) : nil })
         guard let win = WindowServer.windows(layerRange: 0...0).first(where: {
             pids.contains($0.pid) && $0.bounds.width > 300 && $0.bounds.height > 300
         }) else { return nil }

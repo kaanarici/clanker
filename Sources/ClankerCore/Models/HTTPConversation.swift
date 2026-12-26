@@ -14,11 +14,13 @@ struct HTTPConversation {
 
     mutating func append(_ turn: Turn) {
         if case .user(let text, let images, let omitted) = turn,
-           case .user(let prevText, _, _) = turns.last {
+           case .user(let prevText, let prevImages, let prevOmitted) = turns.last {
             let lastIndex = turns.count - 1
             let combined = prevText.isEmpty ? text : "\(prevText)\n\n\(text)"
-            turns[lastIndex] = .user(text: combined, images: images, omitted: omitted)
-            if images.isEmpty {
+            let mergedImages = images.isEmpty ? prevImages : images
+            let mergedOmitted = images.isEmpty ? (omitted || prevOmitted) : omitted
+            turns[lastIndex] = .user(text: combined, images: mergedImages, omitted: mergedOmitted)
+            if mergedImages.isEmpty {
                 imageTurns.removeAll { $0 == lastIndex }
             } else if !imageTurns.contains(lastIndex) {
                 imageTurns.append(lastIndex)

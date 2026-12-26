@@ -407,11 +407,15 @@ public final class OverlayStageEngine: @unchecked Sendable {
         for i in strokes.indices where strokes[i].ownerID == ownerID { strokes[i].isCancelled = true }
         for i in labels.indices where labels[i].ownerID == ownerID { labels[i].isCancelled = true }
         for i in frosts.indices where frosts[i].ownerID == ownerID { frosts[i].isCancelled = true }
+        var cancelledConfirm = false
         for i in confirms.indices where confirms[i].ownerID == ownerID && confirms[i].outcome == .waiting {
             confirms[i].outcome = .cancelled
             confirms[i].resolvedAtSec = nowSec
+            cancelledConfirm = true
         }
+        let cb = cancelledConfirm ? _onConfirmResolved : nil
         lock.unlock()
+        cb?()
         retireHelper(id: ownerID, toOrbCG: toOrbCG, reduceMotion: reduceMotion, nowSec: nowSec)
     }
 
@@ -772,10 +776,12 @@ public final class OverlayStageEngine: @unchecked Sendable {
         }
         labels.removeAll { $0.isCancelled && $0.opacity <= 0 }
 
+        var elapsedConfirm = false
         for i in confirms.indices where confirms[i].outcome == .waiting
             && nowSec >= confirms[i].createdAtSec + confirms[i].durationSec {
             confirms[i].outcome = .elapsed
             confirms[i].resolvedAtSec = confirms[i].createdAtSec + confirms[i].durationSec
+            elapsedConfirm = true
         }
         confirms.removeAll { ($0.resolvedAtSec.map { nowSec - $0 > Self.confirmLingerSec }) ?? false }
 
@@ -793,7 +799,9 @@ public final class OverlayStageEngine: @unchecked Sendable {
         let confirmsCopy = confirms
         let frostsCopy = frosts
         let helpersCopy = helperRecords
+        let confirmCB = elapsedConfirm ? _onConfirmResolved : nil
         lock.unlock()
+        confirmCB?()
 
         if let tip = drawingTipCG {
             cursorEngine.snapToDrawingPoint(tip)

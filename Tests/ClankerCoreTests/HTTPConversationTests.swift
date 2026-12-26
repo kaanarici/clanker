@@ -72,6 +72,22 @@ final class HTTPConversationTests: XCTestCase {
         XCTAssertEqual(gRoles, ["user", "model", "user"], "Gemini requires strictly alternating user/model turns")
     }
 
+    func testTextOnlyFollowUpPreservesEarlierUserScreenshot() {
+        var history = HTTPConversation()
+        let shot = Data("screen-bytes".utf8)
+        history.append(.user(text: "Check the chart", images: [shot]))
+        history.append(.user(text: "Focus on Q4", images: []))
+        let turns = history.snapshot(keepingImagesIn: 5)
+        XCTAssertEqual(turns.count, 1)
+        guard case .user(let text, let images, let omitted) = turns[0] else {
+            return XCTFail("Expected coalesced user turn")
+        }
+        XCTAssertTrue(text.contains("Check the chart"))
+        XCTAssertTrue(text.contains("Focus on Q4"))
+        XCTAssertEqual(images, [shot], "text-only follow-up must keep the earlier screenshot")
+        XCTAssertFalse(omitted)
+    }
+
     /// Reuse one history. Every other turn stops between two results. On the others,
     /// queue a correction and make sure it follows the results, not the tool calls.
     @MainActor func testStopAndReplanKeepEveryCommittedCallPaired() async throws {

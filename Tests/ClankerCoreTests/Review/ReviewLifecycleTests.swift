@@ -358,4 +358,48 @@ final class ReviewLifecycleTests: XCTestCase {
         controller.stopSession()
         XCTAssertNil(controller.pendingStep)
     }
+
+    func testActionReviewBlocksExternalActionAndRechecksLiveTargetOnApprove() {
+        let coord = LiveSessionCoordinator()
+        let bounds = CGRect(x: 0, y: 0, width: 1200, height: 800)
+        func obs(_ frameID: UInt64, _ contentID: UInt64) -> Observation {
+            Observation(
+                frameID: frameID, epoch: 0, displayGeneration: 0, windowID: 1, windowBoundsCG: bounds,
+                transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 800,
+                                               targetBoundsCG: bounds, imagePixelSize: bounds.size),
+                snapshotID: "snap-\(frameID)", contentID: contentID
+            )
+        }
+        let obs1 = obs(1, 0xAAAA)
+        coord.registerObservation(obs1)
+
+        let outcome = coord.ingest(
+            CommandUpdate(
+                connectionNamespace: coord.connectionNamespace,
+                sequenceID: 1,
+                commandID: "send-email",
+                op: .ready,
+                kind: .click,
+                sourceFrameID: 1,
+                steeringRevision: 0,
+                displayGeneration: 0,
+                payload: CommandPayload(
+                    points: [CGPoint(x: 0.85, y: 0.1)],
+                    targetLabel: "Send Email",
+                    requiresReview: true,
+                    reviewSummary: "Send message to external recipient?"
+                )
+            ),
+            liveObservation: obs1
+        )
+        guard case .reviewRequired(let review) = outcome else {
+            return XCTFail("Expected reviewRequired, got \(outcome)")
+        }
+        XCTAssertEqual(review.commandID, "send-email")
+        XCTAssertNotNil(coord.pendingReview)
+
+        let mutated = obs(2, 0xBBBB)
+        let approveMutated = coord.resolvePendingReview(decision: .approved, liveObservation: mutated)
+        XCTAssertEqual(approveMutated, .failure(.targetMovedOrContentChanged))
+    }
 }

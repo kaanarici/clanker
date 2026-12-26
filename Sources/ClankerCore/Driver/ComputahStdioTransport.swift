@@ -178,7 +178,14 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
             }
             if !buffer.isEmpty { onLine(buffer) }
             try? readHandle.close()
-            let isCurrent = self?.lock.withLock { self?.generation == myGen } ?? false
+            let (isCurrent, oldIn) = self?.lock.withLock { () -> (Bool, Pipe?) in
+                guard self?.generation == myGen else { return (false, nil) }
+                let pipe = self?.stdinPipe
+                self?.process = nil
+                self?.stdinPipe = nil
+                return (true, pipe)
+            } ?? (false, nil)
+            try? oldIn?.fileHandleForWriting.close()
             if isCurrent {
                 let status = proc.isRunning ? -1 : proc.terminationStatus
                 onClosed("computah driver stdout closed (exit \(status))")

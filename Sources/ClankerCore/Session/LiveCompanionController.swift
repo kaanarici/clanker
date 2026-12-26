@@ -749,7 +749,7 @@ public final class LiveCompanionController: ObservableObject {
     }
 
     /// Draws the overlay's next frame now, between render-clock ticks.
-    func redrawOverlay() {
+    public func redrawOverlay() {
         renderSnapshot = overlayEngine.tick(reduceMotion: effectiveReduceMotion)
         onOverlayActivity?()
     }

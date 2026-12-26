@@ -100,7 +100,7 @@ extension LiveCompanionController {
                 }
                 let slice = min(0.15, max(0.005, remaining))
                 let timer = Task {
-                    try? await Task.sleep(for: .seconds(slice))
+                    guard (try? await Task.sleep(for: .seconds(slice))) != nil else { return }
                     wake.continuation.yield()
                 }
                 _ = await iterator.next()

@@ -123,8 +123,6 @@ package struct OnboardingView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private let poll = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
-
     package init(controller: LiveCompanionController, shortcut: GlobalShortcut?, startAt: OnboardingStep = .welcome,
          setup: KeySetup? = nil, recording: Bool = false, finish: @escaping () -> Void, dismiss: @escaping () -> Void = {}) {
         self.controller = controller
@@ -151,12 +149,16 @@ package struct OnboardingView: View {
         .ignoresSafeArea()
         .background(Color(nsColor: .windowBackgroundColor))
         .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.85), value: step)
-        .onReceive(poll) { _ in onPoll() }
+        .onAppear { PermissionPoll.shared.retain() }
+        .onReceive(PermissionPoll.shared.$tick) { _ in onPoll() }
         .onReceive(NotificationCenter.default.publisher(for: GlobalShortcut.pressed)) { _ in
             if step == .shortcut { tries += 1 }
         }
         .onChange(of: step) { _, new in enter(new) }
-        .onDisappear { stopRecording() }
+        .onDisappear {
+            PermissionPoll.shared.release()
+            stopRecording()
+        }
     }
 
     // MARK: Hero

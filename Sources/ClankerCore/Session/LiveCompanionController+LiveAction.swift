@@ -397,7 +397,7 @@ extension LiveCompanionController {
             throw StartOver()
         }
         receipt = try await afterAnotherLook(action, &delivery, receipt)
-        guard receipt.refusalCode == "covered_target", !receipt.ok, !delivery.offSpace, action.usesPointer, isCurrent(action.epoch) else { return (receipt, target) }
+        guard receipt.refusalCode == "covered_target", !receipt.ok, !receipt.partialDelivery, !delivery.offSpace, action.usesPointer, isCurrent(action.epoch) else { return (receipt, target) }
         var acted = target
         if action.kind != .text, let topID = receipt.coveringWindowID, topID != target.windowID,
            let anchor = action.anchor, let top = coveringPointerWindow(topID, at: anchor, in: action.windows) {
@@ -406,7 +406,7 @@ extension LiveCompanionController {
             receipt = await run(action, delivery, on: onTop, delivery.payload)
             acted = top
         }
-        if !delivery.inBackground, !receipt.ok, receipt.refusalCode == "covered_target", isCurrent(action.epoch) {
+        if !delivery.inBackground, !receipt.ok, !receipt.partialDelivery, receipt.refusalCode == "covered_target", isCurrent(action.epoch) {
             // Another app's window overlaps the target: bring the target's app forward for this one click.
             var raised = delivery.payload
             raised.activateTarget = true

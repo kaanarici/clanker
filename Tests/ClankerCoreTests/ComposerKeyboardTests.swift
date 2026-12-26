@@ -75,13 +75,13 @@ final class ComposerKeyboardTests: XCTestCase {
         NotificationCenter.default.post(name: ComposerDockView.focusRequest, object: nil)
         run { panel.firstResponder is NSTextView }
         func struggle(for seconds: Double, stalling stall: Double) {
-            let end = Date().addingTimeInterval(seconds)
-            var ticks = 0
+            let started = Date()
+            let end = started.addingTimeInterval(seconds)
+            let minSettle = started.addingTimeInterval(0.25)
             while Date() < end {
                 Thread.sleep(forTimeInterval: stall)
                 RunLoop.main.run(until: Date().addingTimeInterval(0.002))
-                ticks += 1
-                if ticks >= 2, panel.firstResponder is NSTextView { break }
+                if Date() >= minSettle, panel.firstResponder is NSTextView { break }
             }
         }
         // 0.025 s and 0.14 s bracket the 0.04 s rehearsed refocus tick from both sides.
