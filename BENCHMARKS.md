@@ -32,12 +32,11 @@ These answer narrower questions, without the real screen. Only the made-up apps 
 
 ```sh
 python3 scripts/review_benchmark.py
-swift run -c release clanker-probe --qualify "$(mktemp -d)"
 ```
 
 ## Can an old approval act on the new screen?
 
-The first command runs the release build of [ReviewEnvironmentTests](Tests/ClankerCoreTests/ReviewEnvironmentTests.swift). It prints a temporary trace path and checks every row against the expected effects. This validates a trace from the test environment. It does not observe another app. To check an existing trace, run `python3 scripts/review_benchmark.py --check /path/to/trace.json`.
+This command runs the release build of [ReviewEnvironmentTests](Tests/ClankerCoreTests/Review/ReviewPolicyTests.swift). It prints a temporary trace path and checks every row against the expected effects. This validates a trace from the test environment. It does not observe another app. To check an existing trace, run `python3 scripts/review_benchmark.py --check /path/to/trace.json`.
 
 The 162 cases combine Send and Discard, three button positions, keyboard approval, voice approval or denial, and nine transitions. Each group of three positions shares a coordinator. The board lives on a simulated display to the left of the main screen. It computes the actual button hit from the proposed coordinates. A retry cannot erase an incorrect effect.
 
@@ -47,12 +46,6 @@ The 162 cases combine Send and Discard, three button positions, keyboard approva
 * Every case ends with a fresh draft action. A system that blocks everything fails.
 
 The JSON records the case, ordered effects and nanoseconds spent resolving the review. The checker rejects omissions, duplicates, wrong effects and invalid times. XCTest also checks intermediate state and replay rejection. The timer covers the synchronous coordinator call only. It excludes waiting for a person, speech recognition, model inference, screen capture and OS input. CI uses debug builds for correctness. Compare timings only on comparable release builds and hardware.
-
-## Does the rest of the pipeline still work?
-
-The second command writes a JSON report. A failed check returns a nonzero exit status. It exercises mid-stroke cancellation, display transforms, stale content, interrupted typing, replay after disconnect, overlay state updates and voice detection.
-
-The qualification report includes macOS version, permission flags and display count. Review those details before sharing it. Neither command measures end-to-end model speed or establishes behavior in a real third-party app.
 
 ## Does the voice meter hear one complete request?
 

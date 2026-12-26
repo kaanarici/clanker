@@ -38,7 +38,7 @@ Clanker works out of the box with a single OpenAI API key, and lets you switch p
 | **OpenRouter** (`anthropic/claude-sonnet-5.5`, `google/gemini-3.8-flash`, …) | Streaming Chat Completions over HTTPS | Replans during streaming, queues after a complete tool call | Apple On-Device (or `gpt-live-transcribe` with an OpenAI key) | OpenRouter API key |
 | **Local / Compatible** (Ollama, LM Studio, vLLM) | Streaming Chat Completions over HTTP/HTTPS (bypasses proxy on loopback) | Replans during streaming, queues after a complete tool call | Apple On-Device | None on localhost (optional) |
 
-For a local server, start the server and load a model that supports both images and tool calls. Choose **Local**, enter the server URL and click **Find**. Pick a model from the list, then click **Use**. Discovery checks the model list only. Developers can [test the actual model on generated screens](BENCHMARKS.md#can-a-local-model-see-and-act). Try a simple request in Guide only before allowing clicks. To disconnect, choose **Switch to offline practice** in Settings.
+For a local server, start the server and load a model that supports both images and tool calls. Choose **Local**, enter the server URL and click **Find**. Pick a model from the list, then click **Use**. Discovery checks the model list only. Developers can [test the actual model on generated screens](BENCHMARKS.md#can-a-local-model-see-and-act). Try a simple request in Guide only before allowing clicks.
 
 All providers share the same visual overlay (live-streamed ink, frost spotlights, pressed-well confirmations, and native Liquid Glass widgets) and the same `computah` safety boundaries.
 
@@ -72,7 +72,7 @@ Built from source? Run `scripts/update.sh`. It pulls the latest code, rebuilds a
 
 ### Build from source
 
-You need **macOS 26+** on **Apple silicon**, **Xcode 26** or newer, **Rust 1.89+**, **Python 3** (included with Xcode Command Line Tools), and **zsh** (the default macOS shell). The first build downloads Rust crates from crates.io and takes around a minute. Building, testing and offline practice need no API key.
+You need **macOS 26+** on **Apple silicon**, **Xcode 26** or newer, **Rust 1.89+**, **Python 3** (included with Xcode Command Line Tools), and **zsh** (the default macOS shell). The first build downloads Rust crates from crates.io and takes around a minute. Building and running tests need no API key.
 
 ```bash
 git clone https://github.com/kaanarici/clanker.git
@@ -85,9 +85,9 @@ open build/Clanker.app
 
 On first launch choose a model and grant **Screen Recording** to see your display and **Accessibility** to interact with apps. For voice, grant **Microphone** and, for on-device transcription, **Speech Recognition**. You can type without either voice permission.
 
-No API key handy? Skip the key step to run in **practice mode**, which plays a scripted local demo and makes zero network requests.
+No API key handy? Skip the key step in setup (or launch with `--practice`) to run offline with zero network requests until you add a key or local server.
 
-[How accurate and fast it is, and where it falls short](BENCHMARKS.md). The same page has offline benchmarks that replay action reviews and check interruptions, display mapping, audio and rendering without an account.
+[How accurate and fast it is, and where it falls short](BENCHMARKS.md). The same page has offline benchmarks that replay action reviews and test voice endpointing without an account.
 
 ## Privacy and cost
 

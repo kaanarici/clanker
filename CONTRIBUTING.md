@@ -47,13 +47,10 @@ For a new regression, reproduce the event order, record the expected effects aft
 `clanker-probe` holds checks that are not part of the app:
 
 ```bash
-swift run clanker-probe --qualify /tmp/qualify            # offline latency and safety checks
 swift run clanker-probe --step-probe --task "Open the settings page"   # live, mock screen, needs a key
 swift run clanker-probe --voice-probe                     # live voice latency on synthetic speech
 swift run clanker-probe                                   # lists every probe and flag
 ```
-
-The offline qualification command writes `qualification_report.json`. It returns a nonzero exit code if a scenario fails. Steering timings cover coordinator cancellation. Overlay timings cover state updates. Neither clock includes provider inference, real desktop actions or display presentation.
 
 Live probes use your API key and cost money. Each has its own spending cap.
 
