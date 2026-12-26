@@ -205,9 +205,8 @@ public final class OverlayStageManager {
                 return
             }
         }
-        let rawHit = LabelHits.hit(p)
-        let hit = rawHit.flatMap { candidate in
-            candidate.isLabel ? (controller.overlayEngine.label(id: candidate.id) != nil ? candidate : nil) : candidate
+        let hit = LabelHits.hit(p) { [controller] candidate in
+            controller.overlayEngine.hasInteractiveMark(id: candidate.id, isLabel: candidate.isLabel)
         }
         if hover.hit != hit { hover.hit = hit }
         // Showing a × never blocks what's under the pointer; only being on the thing itself (or its ×) does,
@@ -339,7 +338,7 @@ public final class OverlayStageManager {
         }
 
         syncExcludedWindows()
-        if ticker != nil { startFrameTicker() }   // follow the (new) primary display's refresh
+        if isStarted { startFrameTicker() }   // follow the (new) primary display's refresh
         // Labels that move out of each other's way stay on their own display.
         controller.overlayEngine.displayBoundsCG = screens.map {
             CGRect(origin: Self.cgOrigin(ofScreenFrame: $0.frame, primaryHeight: primaryHeight), size: $0.frame.size)
@@ -433,9 +432,9 @@ enum LabelHits {
     }
 
     /// The topmost thing hovered at the point (labels draw above drawings); its × shows.
-    static func hit(_ p: CGPoint) -> Hit? {
+    static func hit(_ p: CGPoint, where valid: (Hit) -> Bool = { _ in true }) -> Hit? {
         lock.withLock {
-            let all = byDisplay.values.flatMap { $0 }
+            let all = byDisplay.values.flatMap { $0 }.filter(valid)
             return all.last { $0.isLabel && $0.shows(p) } ?? all.last { !$0.isLabel && $0.shows(p) }
         }
     }
@@ -549,6 +548,12 @@ private struct LabelCloseButton: View {
             }
         }
         .transaction { $0.animation = nil }
+        .onChange(of: hover.isDragging) { _, dragging in
+            if !dragging { dragStartAnchorCG = nil }
+        }
+        .onChange(of: hover.hit?.id) { _, _ in
+            dragStartAnchorCG = nil
+        }
     }
 }
 

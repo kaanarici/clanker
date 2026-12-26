@@ -34,28 +34,35 @@ struct MetalOrbView: NSViewRepresentable {
         context.coordinator?.colourOnly = colourOnly
         context.coordinator?.listenTarget = isListening ? 1 : 0
         context.coordinator?.reduceMotion = reduceMotion
+        context.coordinator?.isVisible = isVisible
         context.coordinator?.pulse = pulse
         if reduceMotion && isVisible {
             DispatchQueue.main.async {
-                if view.window != nil && view.drawableSize.width > 0 { view.draw() }
+                if view.window?.isVisible == true && view.drawableSize.width > 0 { view.draw() }
             }
         }
         return view
     }
 
     func updateNSView(_ view: MTKView, context: Context) {
+        let prevVisible = context.coordinator?.isVisible ?? false
+        let prevReduce = context.coordinator?.reduceMotion ?? false
+        let prevColourOnly = context.coordinator?.colourOnly ?? false
         context.coordinator?.voiceTarget = voiceLevel
         context.coordinator?.colourOnly = colourOnly
         context.coordinator?.listenTarget = isListening ? 1 : 0
         context.coordinator?.reduceMotion = reduceMotion
+        context.coordinator?.isVisible = isVisible
         if view.preferredFramesPerSecond != framesPerSecond { view.preferredFramesPerSecond = framesPerSecond }
         let shouldPause = !isVisible || reduceMotion
         if view.isPaused != shouldPause {
             view.isPaused = shouldPause
             if !shouldPause { context.coordinator?.resetClock() }
         }
-        if reduceMotion && isVisible {
-            view.draw()
+        if reduceMotion && isVisible && (!prevVisible || !prevReduce || prevColourOnly != colourOnly) {
+            DispatchQueue.main.async {
+                if view.window?.isVisible == true && view.drawableSize.width > 0 { view.draw() }
+            }
         }
     }
 
@@ -91,6 +98,7 @@ package final class OrbRenderer: NSObject, MTKViewDelegate {
     var voiceTarget: Float = 0
     var listenTarget: Float = 0
     var reduceMotion = false
+    var isVisible = true
     var colourOnly = false
     var pulse: OrbPulse?
 
@@ -126,8 +134,12 @@ package final class OrbRenderer: NSObject, MTKViewDelegate {
     func resetClock() { lastTime = CACurrentMediaTime() }
 
     package func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
-        if reduceMotion && !Self.broken && size.width > 0 && size.height > 0 {
-            view.draw()
+        if reduceMotion && isVisible && !Self.broken && size.width > 0 && size.height > 0 {
+            DispatchQueue.main.async { [weak self, weak view] in
+                guard let self, self.reduceMotion, self.isVisible, !Self.broken,
+                      let view, view.window?.isVisible == true, view.drawableSize.width > 0 else { return }
+                view.draw()
+            }
         }
     }
 
@@ -135,8 +147,8 @@ package final class OrbRenderer: NSObject, MTKViewDelegate {
     package nonisolated(unsafe) static var broken = false
 
     package func draw(in view: MTKView) {
-        if Self.broken { return }
-        if let window = view.window, !window.isVisible { return }
+        if Self.broken || !isVisible { return }
+        guard let window = view.window, window.isVisible else { return }
         let now = CACurrentMediaTime()
         let dt = Float(min(1.0 / 20.0, now - lastTime))
         lastTime = now

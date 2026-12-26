@@ -45,11 +45,11 @@ def start(patience=10):
 
 
 def used():
-    """Processor seconds so far, and megabytes now."""
+    """Processor seconds so far, and megabytes now, or None if the app is no longer running."""
     raw = [p for p in pid().splitlines() if p.strip().isdigit()]
-    if not raw: return 0.0, 0.0
+    if not raw: return None
     parts = subprocess.run(["ps", "-o", "cputime=,rss=", "-p", raw[0]], capture_output=True, text=True).stdout.split()
-    if len(parts) < 2: return 0.0, 0.0
+    if len(parts) < 2: return None
     clock, kb = parts[0], parts[1]
     return sum(float(x) * 60 ** i for i, x in enumerate(reversed(clock.split(":")))), int(kb) / 1024
 
@@ -63,8 +63,12 @@ def one_round(r):
     if check("typing lands", seen(at, "request"), "first request"): record("request leaves", round((log[at][0] - began) * 1000))
     finish(at)
     if allow(): return one_round(r)   # macOS asked later than usual, on top of the test window
-    before, _ = used(); time.sleep(5); after, mb = used()
-    record("idle processor", round((after - before) / 5 * 100, 1)); record("memory", round(mb)); note.append(f"idle {(after - before) / 5:.0%} {mb:.0f} MB")
+    before = used(); time.sleep(5); after = used()
+    if before is not None and after is not None:
+        cpu = (after[0] - before[0]) / 5
+        record("idle processor", round(cpu * 100, 1)); record("memory", round(after[1])); note.append(f"idle {cpu:.0%} {after[1]:.0f} MB")
+    else:
+        record("opens", False); note.append("app exited during idle check"); return note
     at, _ = say("Pause a moment"); until(5, lambda: seen(at, "request"))
     if not check("follow-up", seen(at, "request"), "follow-up"): return note
     finish(at)

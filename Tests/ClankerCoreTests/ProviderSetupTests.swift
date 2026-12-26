@@ -236,6 +236,13 @@ final class ProviderSetupTests: XCTestCase {
         setup.submit()
         await settle { !setup.check.checking }
         XCTAssertEqual(asked, ["local-bearer-secret"], "switching local model without retyping must preserve the saved key")
+
+        // Changing to a different server endpoint with blank entry must NOT leak the previous server's bearer token.
+        setup.endpointURL = "http://127.0.0.1:1234/v1"
+        setup.modelID = "qwen3-vl"
+        setup.submit()
+        await settle { !setup.check.checking }
+        XCTAssertEqual(asked, ["local-bearer-secret", ""], "switching to another local server must never leak the prior server's key")
     }
 
     @MainActor

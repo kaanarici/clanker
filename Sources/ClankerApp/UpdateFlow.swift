@@ -14,7 +14,7 @@ final class UpdateFlow {
     var isQuiet: () -> Bool = { false }
 
     func start() {
-        checkQuietly()
+        if isQuiet() { checkQuietly() }
         let timer = Timer(timeInterval: 3_600, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { if let self, self.isQuiet() { self.checkQuietly() } }
         }
@@ -30,6 +30,7 @@ final class UpdateFlow {
 
     func check(userAsked: Bool) {
         guard !checking, installing == nil, let current = AppVersion.current else { return }
+        if !userAsked && !isQuiet() { return }
         if Updater.isSourceBuild() {
             if userAsked {
                 alert("This copy was built from source",
@@ -42,16 +43,19 @@ final class UpdateFlow {
             defer { checking = false }
             do {
                 let found = try await Updater.newerRelease(than: current)
-                UserDefaults.standard.set(Date(), forKey: Self.lastCheckKey)
                 guard let release = found else {
+                    UserDefaults.standard.set(Date(), forKey: Self.lastCheckKey)
                     if userAsked { alert("Clanker is up to date", "You have version \(current), the latest.") }
                     return
                 }
                 let defaults = UserDefaults.standard
                 if !userAsked {
-                    guard isQuiet(),
-                          UpdateSchedule.mayOffer(release.version.description, declined: defaults.string(forKey: Self.skippedKey),
+                    guard isQuiet() else { return }
+                    UserDefaults.standard.set(Date(), forKey: Self.lastCheckKey)
+                    guard UpdateSchedule.mayOffer(release.version.description, declined: defaults.string(forKey: Self.skippedKey),
                                                   at: defaults.object(forKey: Self.skippedAtKey) as? Date) else { return }
+                } else {
+                    UserDefaults.standard.set(Date(), forKey: Self.lastCheckKey)
                 }
                 offer(release, current: current)
             } catch {

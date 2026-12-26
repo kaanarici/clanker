@@ -185,14 +185,22 @@ package final class KeySetup: ObservableObject {
     package func submit() {
         guard canCheck else { return }
         let selection = provider
+        let endpoint = endpointURL.trimmed
         let entered = entry.trimmed
+        // Only carry forward a saved local key when staying on the same endpoint; never send it to a different server.
+        let sameLocalServer = isLocal && isActive && endpoint == active.endpointURL
+        let reuseSavedLocal = sameLocalServer && entered.isEmpty
         let typed = asksForKey || (isLocal && !entered.isEmpty)
-        let key = typed ? entered : (loadKey(selection) ?? "").trimmed
+        let key: String
+        if isLocal {
+            key = reuseSavedLocal ? (loadKey(selection) ?? "").trimmed : entered
+        } else {
+            key = typed ? entered : (loadKey(selection) ?? "").trimmed
+        }
         guard !selection.requiresAPIKey || !key.isEmpty else {
             check.fail("No key found. Paste a key and try again.")
             return
         }
-        let endpoint = endpointURL.trimmed
         let model = modelID.trimmed.isEmpty ? selection.defaultModelID : modelID.trimmed
         let id = check.begin()
         request = Task {
@@ -204,6 +212,9 @@ package final class KeySetup: ObservableObject {
                     return
                 }
                 saved = APIKeyValidator.masked(key)
+            } else if isLocal, key.isEmpty, saved != nil {
+                _ = APIKeyStore.save("", for: selection)
+                saved = nil
             }
             modelID = model
             replacing = false

@@ -156,7 +156,7 @@ public struct ComposerDockView: View {
                         TeammateMarbles(
                             helpers: controller.activeHelpers,
                             animated: !still,
-                            isVisible: cursorHome.orbVisible && orbWeight > 0,
+                            isVisible: cursorHome.orbVisible,
                             hoveredID: flight.hoveredHelperID,
                             offset: { [orb = showsOrb, width = flight.contentWidth] i, n in
                                 VoiceOrb.marbleOffset(index: i, count: n, orb: orb, contentWidth: width)
@@ -541,7 +541,7 @@ public struct ComposerDockView: View {
         let done = {
             // The focus ring comes back softly once the glass is a bar again.
             withAnimation(.easeOut(duration: 0.15)) { editorMounted = false }
-            if controller.promptText.isEmpty || controller.isSessionRunning {
+            if !fieldFocused && (controller.promptText.isEmpty || controller.isSessionRunning) {
                 isEditingPrompt = false
             }
             // Unmounting the editor can hand the field its select-all back; the caret stays where it was.

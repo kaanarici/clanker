@@ -33,11 +33,14 @@ struct PillLabel: View {
         .font(.system(size: fontSize, weight: .medium))
         .foregroundStyle(.primary)
         .lineLimit(1)
-        .onChange(of: isHearing) { _, hearing in
+        .onChange(of: isHearing, initial: true) { _, hearing in
             settled = false
             if hearing { follower.reset(to: fontSize * 3) }
         }
         .onChange(of: lineWidth) { _, _ in
+            if settled { settled = false }
+        }
+        .onChange(of: animated) { _, _ in
             if settled { settled = false }
         }
     }

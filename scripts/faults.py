@@ -222,7 +222,7 @@ def failing(filters):
         if f.startswith("/"):
             wanted.append(f"--filter=/{f[1:]}.*")
         elif "/" in f:
-            wanted.append(f"--filter={f.replace('/', '/.*')}")
+            wanted.append(f"--filter={f}.*")
         else:
             wanted.append(f"--filter={f}")
     out = sh("swift", "test", "--skip-build", *wanted)
@@ -270,7 +270,10 @@ def main():
         rel, count = locate(code, index)
         resolved.append((name, rel, count, code, fault, tests))
     if args.changed:
-        files = set(sh("git", "diff", "--name-only", args.changed, "HEAD").stdout.split())
+        diff = sh("git", "diff", "--name-only", args.changed, "HEAD")
+        if diff.returncode != 0:
+            sys.exit(f"error: git diff {args.changed}..HEAD failed: {diff.stderr.strip()}")
+        files = set(diff.stdout.split())
         resolved = [r for r in resolved if r[1] in files]
     part, of = map(int, args.shard.split("/"))
     chosen = resolved[part - 1::of]

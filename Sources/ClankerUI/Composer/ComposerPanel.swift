@@ -669,7 +669,7 @@ public final class ComposerPanelController: NSObject {
     private func animate(to value: CGFloat) {
         if leaving {
             leaving = false
-            if let panel {
+            if value > 0, let panel {
                 coverDimple(emptyState, .below, panel)
                 DockIcon.set(emptyState)
             }

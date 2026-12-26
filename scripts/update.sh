@@ -6,13 +6,16 @@ cd "$(dirname "$0")/.."
 echo "[1/3] Pulling the latest code…"
 git pull --ff-only
 echo "[2/3] Building…"
-running=$(pgrep -f "build/Clanker.app/Contents/MacOS/Clanker" || true)
+APP_BIN="$PWD/build/Clanker.app/Contents/MacOS/Clanker"
+running=$(pgrep -f "^${APP_BIN}$" || true)
 if [[ -n "$running" ]]; then
-  osascript -e 'tell application id "io.github.kaanarici.computah-live" to quit' || true
+  for p in ${(f)running}; do
+    kill -TERM "$p" 2>/dev/null || true
+  done
   deadline=$((SECONDS + 5))
-  while pgrep -f "build/Clanker.app/Contents/MacOS/Clanker" >/dev/null; do
+  while pgrep -f "^${APP_BIN}$" >/dev/null; do
     if (( SECONDS >= deadline )); then
-      for p in ${(f)"$(pgrep -f "build/Clanker.app/Contents/MacOS/Clanker" || true)"}; do
+      for p in ${(f)"$(pgrep -f "^${APP_BIN}$" || true)"}; do
         kill -9 "$p" 2>/dev/null || true
       done
       break

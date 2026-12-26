@@ -199,8 +199,10 @@ package enum SetupWindow {
 /// Opens a fresh copy of the app after this copy exits, or says it couldn't.
 @MainActor
 func relaunchApp(onFailure: @escaping @MainActor () -> Void) {
+    let target = Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main.bundleURL : Bundle.main.executableURL
+    guard let target else { return onFailure() }
     do {
-        try Updater.relaunch(Bundle.main.bundleURL, arguments: Array(CommandLine.arguments.dropFirst()))
+        try Updater.relaunch(target, arguments: Array(CommandLine.arguments.dropFirst()))
         NSApp.terminate(nil)
     } catch {
         onFailure()

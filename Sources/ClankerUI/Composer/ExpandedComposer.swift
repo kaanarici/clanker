@@ -207,7 +207,7 @@ struct MarkdownEditor: NSViewRepresentable {
         }
         context.coordinator.restyle()
         DispatchQueue.main.async {
-            if tv.window?.firstResponder !== tv {
+            if tv.window != nil, tv.superview != nil, tv.window?.firstResponder == nil {
                 tv.window?.makeFirstResponder(tv)
                 tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
                 tv.scrollToEndOfDocument(nil)

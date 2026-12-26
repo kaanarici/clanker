@@ -47,7 +47,8 @@ public final class PhysicalInputMonitor {
         // Always monitor Escape & ⌘. locally inside our companion windows
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
             guard let self else { return event }
-            if event.keyCode != 48 { self.personTyped() }
+            // Tab approves a waiting card; Return/Enter submits a command whose immediate review card should accept Tab right away.
+            if ![48, 36, 76].contains(event.keyCode) { self.personTyped() }
             if event.keyCode == 53 { // Escape
                 // Esc declines a waiting confirmation before anything else.
                 self.controller.overlayEngine.resolveConfirm(approved: false)

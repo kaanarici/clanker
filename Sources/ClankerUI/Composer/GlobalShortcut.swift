@@ -88,6 +88,7 @@ public final class GlobalShortcut {
     public nonisolated static let pressed = Notification.Name("ComputahLive.shortcutPressed")
 
     private var ref: EventHotKeyRef?
+    private let hotKeyID: UInt32
     /// True when another app already holds the requested shortcut.
     public private(set) var registrationFailed = false
     private var observer: NSObjectProtocol?
@@ -95,7 +96,9 @@ public final class GlobalShortcut {
 
     public init(action: @escaping () -> Void) {
         self.action = action
-        HotKeyCenter.on(id: 1) { [weak self] in
+        let id = HotKeyCenter.nextID()
+        self.hotKeyID = id
+        HotKeyCenter.on(id: id) { [weak self] in
             guard let self else { return }
             self.action()
             NotificationCenter.default.post(name: GlobalShortcut.pressed, object: nil)
@@ -108,6 +111,7 @@ public final class GlobalShortcut {
 
     isolated deinit {
         if let observer { NotificationCenter.default.removeObserver(observer) }
+        HotKeyCenter.remove(id: hotKeyID)
         suspend()
     }
 
@@ -124,7 +128,7 @@ public final class GlobalShortcut {
         if shortcut.flags.contains(.option) { carbon |= UInt32(optionKey) }
         if shortcut.flags.contains(.control) { carbon |= UInt32(controlKey) }
         if shortcut.flags.contains(.shift) { carbon |= UInt32(shiftKey) }
-        let id = EventHotKeyID(signature: OSType(0x434D_5054), id: 1)   // "CMPT"
+        let id = EventHotKeyID(signature: OSType(0x434D_5054), id: hotKeyID)   // "CMPT"
         registrationFailed = RegisterEventHotKey(shortcut.keyCode, carbon, id, GetApplicationEventTarget(), 0, &ref) != noErr
     }
 }
@@ -134,6 +138,16 @@ public final class GlobalShortcut {
 enum HotKeyCenter {
     nonisolated(unsafe) private static var actions: [UInt32: () -> Void] = [:]
     nonisolated(unsafe) private static var installed = false
+    private static var next: UInt32 = 1
+
+    static func nextID() -> UInt32 {
+        defer { next &+= 1; if next == 0 { next = 1 } }
+        return next
+    }
+
+    static func remove(id: UInt32) {
+        actions.removeValue(forKey: id)
+    }
 
     static func on(id: UInt32, perform action: @escaping () -> Void) {
         actions[id] = action
@@ -156,14 +170,18 @@ enum HotKeyCenter {
 @MainActor
 final class ConfirmTabKey {
     private var ref: EventHotKeyRef?
+    private let hotKeyID: UInt32
     private let approve: () -> Void
 
     init(approve: @escaping () -> Void) {
         self.approve = approve
-        HotKeyCenter.on(id: 2) { [weak self] in self?.approve() }
+        let id = HotKeyCenter.nextID()
+        self.hotKeyID = id
+        HotKeyCenter.on(id: id) { [weak self] in self?.approve() }
     }
 
     isolated deinit {
+        HotKeyCenter.remove(id: hotKeyID)
         setActive(false)
     }
 
@@ -171,7 +189,7 @@ final class ConfirmTabKey {
 
     func setActive(_ active: Bool) {
         if active, ref == nil {
-            let id = EventHotKeyID(signature: OSType(0x434D_5054), id: 2)
+            let id = EventHotKeyID(signature: OSType(0x434D_5054), id: hotKeyID)
             RegisterEventHotKey(UInt32(kVK_Tab), 0, id, GetApplicationEventTarget(), 0, &ref)
         } else if !active, let ref {
             UnregisterEventHotKey(ref)

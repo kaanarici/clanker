@@ -59,17 +59,25 @@ public struct LuminousVoiceOrbView: View {
     /// On screen, the moving orb is expected within a moment and to keep going. One that stops is replaced,
     /// a few times at most, and the still orb stands in for it meanwhile.
     private func keepDrawing() async {
-        drawn = false
-        pulse.reset()
-        guard isVisible else { return }
+        guard isVisible else {
+            drawn = false
+            pulse.reset()
+            return
+        }
+        // Keep a freshly completed static frame (Reduce Motion) instead of wiping it and forcing a 1.5 s rebuild.
+        let recentlyDrawn = pulse.age < 0.25
+        drawn = recentlyDrawn
+        if !recentlyDrawn { pulse.reset() }
+        if !animated && drawn { return }
         var replaced = 0
         var waited = 0.0
         while !Task.isCancelled {
             let step = drawn ? 2.0 : 0.03
             do { try await Task.sleep(for: .seconds(step)) } catch { return }
-            // With Reduce Motion one frame is all there is.
+            // With Reduce Motion one frame is all there is; stop polling once it lands.
             let alive = animated ? pulse.age < 1.5 : pulse.age < .infinity
             if alive != drawn { drawn = alive }
+            if !animated && drawn { return }
             waited = alive ? 0 : waited + step
             if waited > 1.5, replaced < 3 {
                 replaced += 1
