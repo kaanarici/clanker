@@ -260,11 +260,20 @@ final class HostileInputTests: XCTestCase {
     }
 
     func testWritingToADriverThatDiedIsAnError() throws {
-        let died = expectation(description: "died")
-        let transport = ComputahStdioProcessTransport(binaryURL: URL(fileURLWithPath: "/usr/bin/false"), arguments: [])
-        try transport.start(onLine: { _ in }, onClosed: { _ in died.fulfill() })
+        // Close the child's stdin while keeping stdout open so `writeLine` hits the live broken pipe
+        // (exercises F_SETNOSIGPIPE before reader EOF tears down `stdinPipe`), then verify exit cleanup.
+        let ready = expectation(description: "stdin closed"), died = expectation(description: "died")
+        let broken = ComputahStdioProcessTransport(binaryURL: URL(fileURLWithPath: "/bin/sh"),
+                                                   arguments: ["-c", "exec 0<&-; echo ready; exec sleep 5"])
+        try broken.start(onLine: { _ in ready.fulfill() }, onClosed: { _ in })
+        wait(for: [ready], timeout: 10)
+        XCTAssertThrowsError(try broken.writeLine(Data("{}\n".utf8)))
+        broken.terminate()
+
+        let exited = ComputahStdioProcessTransport(binaryURL: URL(fileURLWithPath: "/usr/bin/false"), arguments: [])
+        try exited.start(onLine: { _ in }, onClosed: { _ in died.fulfill() })
         wait(for: [died], timeout: 10)
-        XCTAssertThrowsError(try transport.writeLine(Data("{}\n".utf8)))
+        XCTAssertThrowsError(try exited.writeLine(Data("{}\n".utf8)))
     }
 
     func testADriverThatStopsReadingTimesOut() async throws {
