@@ -126,6 +126,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         if let id = displayReconfigToken {
             DisplayReconfigRegistry.shared.remove(id)
         }
+        terminate()
     }
 
     private func registerWindowListInvalidators(observeDisplayReconfig: Bool) {
@@ -309,23 +310,37 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         timeoutSeconds: Double? = nil
     ) async throws -> (ok: Bool, lineData: Data, error: ComputahProtocolError?) {
         try ensureStarted()
+        try Task.checkCancellation()
         let timeout = timeoutSeconds ?? defaultTimeoutSeconds
-        let msg: ComputahServerMessage = try await withCheckedThrowingContinuation { cont in
-            let timeoutWork: DispatchWorkItem? = timeout > 0 ? DispatchWorkItem { [weak self] in
-                self?.takePending(requestID)?.resume(throwing: ComputahClientError.timeout(requestID))
-            } : nil
-            lock.withLock { pending[requestID] = PendingRequest(continuation: cont, timeoutWork: timeoutWork) }
-            if let timeoutWork {
-                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: timeoutWork)
-            }
-            // A driver that has stopped reading blocks whoever writes to it, and the request would outlive its timeout.
-            writes.async { [self] in
-                do {
-                    try transport.writeLine(wireData)
-                } catch {
-                    takePending(requestID)?.resume(throwing: error)
+        let msg: ComputahServerMessage = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                let timeoutWork: DispatchWorkItem? = timeout > 0 ? DispatchWorkItem { [weak self] in
+                    self?.takePending(requestID)?.resume(throwing: ComputahClientError.timeout(requestID))
+                } : nil
+                let alreadyCancelled: Bool = lock.withLock {
+                    if Task.isCancelled { return true }
+                    pending[requestID] = PendingRequest(continuation: cont, timeoutWork: timeoutWork)
+                    return false
+                }
+                if alreadyCancelled {
+                    cont.resume(throwing: CancellationError())
+                    return
+                }
+                if let timeoutWork {
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: timeoutWork)
+                }
+                // A driver that has stopped reading blocks whoever writes to it, and the request would outlive its timeout.
+                writes.async { [weak self] in
+                    guard let self else { return }
+                    do {
+                        try self.transport.writeLine(wireData)
+                    } catch {
+                        self.takePending(requestID)?.resume(throwing: error)
+                    }
                 }
             }
+        } onCancel: { [weak self] in
+            self?.takePending(requestID)?.resume(throwing: CancellationError())
         }
         switch msg {
         case .result(_, let ok, let lineData, let error):
@@ -501,6 +516,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         guard !Task.isCancelled else { return refused("cancelled", "Cancelled before dispatch.") }
         coordinator.markActionDispatched(proposal.commandID, kind: proposal.kind)
         var deliveredSubsteps = 0
+        var committedText: String?
 
         do {
             // Typing at a point clicks it first. A field named in a window on another desktop is given the focus instead.
@@ -571,7 +587,9 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                                           partialDelivery: i > 0, extraNote: note)
                     }
                     deliveredSubsteps += 1
-                    try? await Task.sleep(nanoseconds: keyRunGapNS)
+                    if i + 1 < chords.count {
+                        try? await Task.sleep(nanoseconds: keyRunGapNS)
+                    }
                 }
                 return mapReceipt(last!, proposal: proposal, startNS: startNS, coordinator: coordinator)
             }
@@ -582,6 +600,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
             // type with submit: return goes to the same window once the text is in, and never after half of it.
             if submits, done.ok, !done.readBackDiffers {
                 deliveredSubsteps += 1
+                committedText = done.typedTextCommitted
                 guard !Task.isCancelled, coordinator.stateEpoch == startEpoch else {
                     return ComputahActionReceipt.refused(proposal, method: "act", since: startNS, code: "cancelled",
                                                          message: "Text was already typed; cancelled before Return.",
@@ -605,10 +624,12 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
             return done
         } catch let ComputahClientError.driverError(err) {
             return ComputahActionReceipt.refused(proposal, method: "act", since: startNS, code: err.refusal ?? err.code,
-                                                 message: err.message, partialDelivery: deliveredSubsteps > 0)
+                                                 message: err.message, partialDelivery: deliveredSubsteps > 0,
+                                                 typedTextCommitted: committedText)
         } catch {
             return ComputahActionReceipt.refused(proposal, method: "act", since: startNS, code: "transport_error",
-                                                 message: error.localizedDescription, partialDelivery: deliveredSubsteps > 0)
+                                                 message: error.localizedDescription, partialDelivery: deliveredSubsteps > 0,
+                                                 typedTextCommitted: committedText)
         }
     }
 

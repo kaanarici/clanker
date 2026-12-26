@@ -47,11 +47,20 @@ public final class RealtimeDialectTransport: LiveWebSocketTransport, @unchecked 
         }
     }
 
+    deinit {
+        close()
+    }
+
     public func close() {
-        let reader = lock.withLock { () -> Task<Void, Never>? in defer { pump = nil }; return pump }
+        let (reader, pending) = lock.withLock { () -> (Task<Void, Never>?, [CheckedContinuation<String, Error>]) in
+            let p = pump; pump = nil
+            let w = waiters; waiters.removeAll()
+            if w.isEmpty { inbox.append(.failure(LiveWebSocketTransportError.closed)) }
+            return (p, w)
+        }
         reader?.cancel()
         inner.close()
-        deliver(.failure(LiveWebSocketTransportError.closed))
+        for waiter in pending { waiter.resume(throwing: LiveWebSocketTransportError.closed) }
     }
 
     public func send(text: String) async throws {

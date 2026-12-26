@@ -74,7 +74,8 @@ def plan(ref):
     touched = {f: parts_of(f) for f in files}
     parts = set().union(*touched.values()) if touched else set()
     sys.path.insert(0, str(ROOT / "scripts")); import faults
-    planted = [f for f in faults.FAULTS if f[1] in files]
+    index = faults.source_index()
+    planted = [f for f in faults.FAULTS if faults.locate(f[1], index)[0] in files]
     # Every release gets the first number; the parts that changed get the second.
     machines = {"launch": 3 if "box" in parts else 1, "task": 4 if parts & {"approvals", "driver", "box"} else 2, "page": 3 if "driver" in parts else 1,
                 "panels": 3 if parts & {"approvals", "driver"} else 1, "desktops": 1, "opens": 2 if parts & {"approvals", "driver"} else 1,

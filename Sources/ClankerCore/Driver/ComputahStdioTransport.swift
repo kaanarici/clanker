@@ -150,14 +150,16 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
         proc.standardError = FileHandle.nullDevice
         try proc.run()
 
-        let (prevIn, myGen) = lock.withLock { () -> (Pipe?, UInt64) in
+        let (prevProc, prevIn, myGen) = lock.withLock { () -> (Process?, Pipe?, UInt64) in
+            let oldProc = process
             let oldIn = stdinPipe
             generation += 1
             process = proc
             stdinPipe = inPipe
-            return (oldIn, generation)
+            return (oldProc, oldIn, generation)
         }
-        try? prevIn?.fileHandleForWriting.close()
+        if let prevProc, prevProc.isRunning { prevProc.terminate() }
+        closeStdinPipe(prevIn)
 
         // Only the reader closes its end, once the driver is gone: closed under it, `availableData` ends the app.
         let readHandle = outPipe.fileHandleForReading, longestLine = longestLine
@@ -185,7 +187,7 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
                 self?.stdinPipe = nil
                 return (true, pipe)
             } ?? (false, nil)
-            try? oldIn?.fileHandleForWriting.close()
+            self?.closeStdinPipe(oldIn)
             if isCurrent {
                 let status = proc.isRunning ? -1 : proc.terminationStatus
                 onClosed("computah driver stdout closed (exit \(status))")
@@ -195,12 +197,20 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
         thread.start()
     }
 
+    private func closeStdinPipe(_ pipe: Pipe?) {
+        guard let pipe else { return }
+        // Serialize pipe close with `writeLine` so a POSIX fd cannot be closed and reused mid-write.
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        try? pipe.fileHandleForWriting.close()
+    }
+
     public func writeLine(_ data: Data) throws {
+        writeLock.lock()
+        defer { writeLock.unlock() }
         guard let handle = lock.withLock({ stdinPipe?.fileHandleForWriting }) else {
             throw ComputahClientError.transportClosed("computah stdin pipe unavailable")
         }
-        writeLock.lock()
-        defer { writeLock.unlock() }
         try handle.write(contentsOf: data)
     }
 
@@ -213,7 +223,9 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
             process = nil; stdinPipe = nil
             return state
         }
-        try? inPipe?.fileHandleForWriting.close()
+        // Terminate child first so any blocked kernel `write()` on a full pipe unblocks with EPIPE
+        // before `closeStdinPipe` acquires `writeLock`.
         if let proc, proc.isRunning { proc.terminate() }
+        closeStdinPipe(inPipe)
     }
 }

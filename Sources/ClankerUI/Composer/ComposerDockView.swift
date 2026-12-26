@@ -268,6 +268,10 @@ public struct ComposerDockView: View {
     /// The review shown as this composer's card: only once its confirmation is live, never over the editor,
     /// and only while the composer is open and landed. Otherwise the overlay's strip asks instead.
     var shownReview: ActionReviewRequest? {
+        Self.shownReview(flight: flight, editing: editing, controller: controller)
+    }
+
+    static func shownReview(flight: ComposerFlight, editing: Bool, controller: LiveCompanionController) -> ActionReviewRequest? {
         guard flight.isOpen, flight.progress > 0.9, !editing, let review = controller.pendingReview,
               controller.activeConfirm?.id == review.commandID else { return nil }
         return review

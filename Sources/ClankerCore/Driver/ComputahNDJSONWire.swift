@@ -9,10 +9,10 @@ public enum ComputahNDJSONWire {
     }
 
     public static func encodeEnvelope(requestID: String, method: String, params: [String: Any] = [:]) throws -> Data {
-        var data = try JSONSerialization.data(
-            withJSONObject: ["request_id": requestID, "method": method, "params": params],
-            options: [.sortedKeys]
-        )
+        let envelope: [String: Any] = ["request_id": requestID, "method": method, "params": params]
+        guard var data = SafeJSON.data(envelope, options: [.sortedKeys]) else {
+            throw ComputahClientError.invalidResponse("Non-serializable NDJSON envelope for \(method)")
+        }
         data.append(0x0A)
         return data
     }

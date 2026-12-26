@@ -11,7 +11,7 @@ final class HelperSessionRunner {
     let color: AgentColor
     private weak var controller: LiveCompanionController?
     private var adapter: LiveModelLifecycle?
-    private let activeTasks = Mutex<[UUID: Task<Void, Never>]?>([:])
+    private let activeTasks = Mutex<(tail: Task<Void, Never>?, tasks: [UUID: Task<Void, Never>])?>((nil, [:]))
     private var cancelled = false
     /// The window it last clicked.
     private var workWindow: ComputahWindowInfo?
@@ -30,18 +30,27 @@ final class HelperSessionRunner {
         self.controller = controller
     }
 
-    // Register on the caller's thread so model updates take exactly one hop to MainActor.
-    // Closing the registry prevents late callbacks from launching any more work.
+    // Serialize onto a per-helper tail task on the caller's thread so multi-step tool calls
+    // (e.g. click then type, or delta then ready) run strictly in order without racing `workWindow`.
     private nonisolated func submit(_ operation: @escaping @MainActor @Sendable (HelperSessionRunner) async -> Void) {
-        activeTasks.withLock { tasks in
-            guard tasks != nil else { return }
+        activeTasks.withLock { state in
+            guard var current = state else { return }
             let token = UUID()
-            tasks?[token] = Task { @MainActor [weak self] in
+            let previous = current.tail
+            let task = Task { @MainActor [weak self] in
+                await previous?.value
                 guard let self else { return }
-                defer { self.activeTasks.withLock { $0?[token] = nil } }
+                defer {
+                    self.activeTasks.withLock { state in
+                        state?.tasks[token] = nil
+                    }
+                }
                 guard !self.cancelled, !Task.isCancelled else { return }
                 await operation(self)
             }
+            current.tail = task
+            current.tasks[token] = task
+            state = current
         }
     }
 
@@ -123,12 +132,13 @@ final class HelperSessionRunner {
     func cancel() {
         guard !cancelled else { return }
         cancelled = true
-        let tasks = activeTasks.withLock { pending in
-            defer { pending = nil }
-            return pending
+        let tasks = activeTasks.withLock { pending -> [Task<Void, Never>] in
+            let all = pending.map { Array($0.tasks.values) } ?? []
+            pending = nil
+            return all
         }
         // Cancellation handlers may re-enter the runner. Never call them under the lock.
-        tasks?.values.forEach { $0.cancel() }
+        tasks.forEach { $0.cancel() }
         let activeAdapter = adapter
         adapter = nil
         activeAdapter?.setUpdateHandler { _ in }
@@ -204,7 +214,10 @@ final class HelperSessionRunner {
             try? await Task.sleep(for: .milliseconds(min(30_000, max(0, payload.durationMS ?? 1_000))))
             withScreen = true
 
-        case .move, .clearAnnotations: break
+        case .clearAnnotations:
+            controller.activeWidgets.removeAll { $0.ownerID == id }
+            controller.overlayEngine.clearOwnerAnnotations(id)
+        case .move: break
         case .task: if let title = payload.taskTitle, !title.isEmpty { lastSummaryNote = title }
         default: reply = LiveCompanionController.json(ok: false, error: "unsupported helper tool")
         }

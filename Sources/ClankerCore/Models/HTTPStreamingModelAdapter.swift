@@ -205,11 +205,16 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             activeTask = nil
             activeResponseID = nil
             let cancelled = cancelOpenCallsLocked(responseID: nil)
+            let preserveQueued = !stoppedByUser
             stoppedByUser = false
             batches.removeAll()
+            let priorQueued = preserveQueued ? queuedUserTurns : []
             queuedUserTurns.removeAll()
             activeContext = ctx
             awaitingResponse = true
+            for queued in priorQueued {
+                history.append(.user(text: queued.text, images: queued.images))
+            }
             history.append(.user(text: userTurn.text, images: userTurn.images))
             return .launch(prevTask, cancelled)
         }
@@ -421,8 +426,6 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         do {
             let response = try await transport.stream(request: request)
             if response.statusCode == 401 || response.statusCode == 403 {
-                var bodyLines: [String] = []
-                for try await line in response.lines { bodyLines.append(line) }
                 guard clearActiveResponse(responseID) else { return }
                 onAuthRejected?()
                 return
@@ -488,6 +491,12 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             let silent = history.endsInToolResults && assistantText.trimmingCharacters(in: .whitespacesAndNewlines) == "OK"
             history.append(.assistant(text: assistantText.isEmpty ? nil : assistantText, calls: completedCalls))
             guard !completedCalls.isEmpty else {
+                if !queuedUserTurns.isEmpty {
+                    for turn in queuedUserTurns { history.append(.user(text: turn.text, images: turn.images)) }
+                    queuedUserTurns.removeAll()
+                    activeContext = lastSentContext
+                    return (leftover, .sendOutputs)
+                }
                 return (leftover, .done(activeContext, silent: silent))
             }
             if let i = batches.firstIndex(where: { $0.responseID == responseID }) {
@@ -518,11 +527,13 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
     // MARK: - Shared Tool Call Streaming & Decoding
 
     func beginCall(itemID: String, callID: String, tool: TerraToolName, responseID: String) -> [CommandUpdate] {
-        lock.withLock {
-            guard !stoppedByUser, activeResponseID == responseID else { return [] }
-            onToolCallStarted?()
-            return stream.begin(itemID: itemID, callID: callID, tool: tool, responseID: responseID, context: activeContext)
+        let (updates, startedCB): ([CommandUpdate], (@Sendable () -> Void)?) = lock.withLock {
+            guard !stoppedByUser, activeResponseID == responseID else { return ([], nil) }
+            let begun = stream.begin(itemID: itemID, callID: callID, tool: tool, responseID: responseID, context: activeContext)
+            return (begun, onToolCallStarted)
         }
+        startedCB?()
+        return updates
     }
 
     func ingestDelta(itemID: String, delta: String) -> [CommandUpdate] {
@@ -536,10 +547,17 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         arguments: String,
         thoughtSignature: String? = nil
     ) -> ([CommandUpdate], CompletedToolCall?) {
-        lock.withLock {
-            guard let call = stream.take(itemID), !stoppedByUser, activeResponseID == call.responseID else { return ([], nil) }
-            onToolCallReady?(call.tool.rawValue)
-            guard let args = SafeJSON.object(Data(arguments.utf8)) else { return ([stream.update(call, .cancelled)], nil) }
+        let (updates, completed, readyTool, readyCB): (
+            [CommandUpdate], CompletedToolCall?, String?, (@Sendable (String) -> Void)?
+        ) = lock.withLock {
+            guard let call = stream.take(itemID), !stoppedByUser, activeResponseID == call.responseID else {
+                return ([], nil, nil, nil)
+            }
+            let toolName = call.tool.rawValue
+            let ready = onToolCallReady
+            guard let args = SafeJSON.object(Data(arguments.utf8)) else {
+                return ([stream.update(call, .cancelled)], nil, toolName, ready)
+            }
 
             if let i = batches.firstIndex(where: { $0.responseID == call.responseID }) {
                 batches[i].batch.callIDs.append(call.callID)
@@ -555,8 +573,10 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
                 parsedArguments: args,
                 thoughtSignature: thoughtSignature
             )
-            return (stream.finish(call, args: args), completed)
+            return (stream.finish(call, args: args), completed, toolName, ready)
         }
+        if let readyTool { readyCB?(readyTool) }
+        return (updates, completed)
     }
 
     private func cancelOpenCallsLocked(responseID: String?) -> [CommandUpdate] {

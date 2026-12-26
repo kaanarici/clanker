@@ -25,6 +25,7 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
     private var onDelta: (@Sendable (TranscriptUtterance) -> Void)?
     private var onFinal: (@Sendable (TranscriptUtterance) -> Void)?
     private var receiveTask: Task<Void, Never>?
+    private var sessionGeneration: UInt64 = 0
     private var isConnected: Bool = false
     /// Started and not stopped: a socket that closes now is reopened.
     private var wanted = false
@@ -129,15 +130,16 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
             headers["Authorization"] = "Bearer \(key)"
         }
         // Audio waits its turn behind this, so what is left here belongs to an earlier session.
-        let priorReader = lock.withLock { () -> Task<Void, Never>? in
+        let (priorReader, myGeneration) = lock.withLock { () -> (Task<Void, Never>?, UInt64) in
             wanted = true
+            sessionGeneration &+= 1
             resetSessionStateLocked()
             let prev = receiveTask
             receiveTask = nil
-            return prev
+            return (prev, sessionGeneration)
         }
         priorReader?.cancel()
-        guard try await open(url, headers) else { return }
+        guard try await open(url, headers, generation: myGeneration) else { return }
         let reader = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
@@ -145,12 +147,12 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
                     let text = try await self.transport.receiveText()
                     self.handleServerEventJSON(text, receivedAtMonotonicNS: LiveClock.monotonicNanoseconds())
                 } catch {
-                    guard await self.reopen(url, headers) else { return }
+                    guard !Task.isCancelled, await self.reopen(url, headers, generation: myGeneration) else { return }
                 }
             }
         }
         let (keep, staleReader) = lock.withLock { () -> (Bool, Task<Void, Never>?) in
-            guard wanted else { return (false, nil) }
+            guard wanted, sessionGeneration == myGeneration else { return (false, nil) }
             let prev = receiveTask
             receiveTask = reader
             return (true, prev)
@@ -178,11 +180,15 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
         activeSpeechEndNS = 0
     }
 
-    /// False when voice was turned off while this was opening.
-    private func open(_ url: URL, _ headers: [String: String]) async throws -> Bool {
+    /// False when voice was turned off or superseded while this was opening.
+    private func open(_ url: URL, _ headers: [String: String], generation: UInt64) async throws -> Bool {
         try await transport.connect(url: url, headers: headers)
         try await send(buildSessionUpdatePayload())
-        let connected = lock.withLock { isConnected = wanted; return wanted }
+        let connected = lock.withLock { () -> Bool in
+            let ok = wanted && sessionGeneration == generation
+            if ok { isConnected = true }
+            return ok
+        }
         if !connected { transport.close() }
         return connected
     }
@@ -193,24 +199,32 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
 
     /// The socket closed under us (they last an hour at most). Opens another, however long the network is away,
     /// and says again whatever has no words yet.
-    private func reopen(_ url: URL, _ headers: [String: String]) async -> Bool {
-        lock.withLock { isConnected = false }
+    private func reopen(_ url: URL, _ headers: [String: String], generation: UInt64) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        let stillCurrent = lock.withLock { () -> Bool in
+            guard sessionGeneration == generation else { return false }
+            isConnected = false
+            return wanted
+        }
+        guard stillCurrent else { return false }
         var attempt = 0
-        while lock.withLock({ wanted }), !Task.isCancelled, transport.handshakeStatus != 401 {
+        while lock.withLock({ wanted && sessionGeneration == generation }), !Task.isCancelled, transport.handshakeStatus != 401 {
             try? await Task.sleep(nanoseconds: reconnectDelayNS << UInt64(min(attempt, 4)))
-            guard lock.withLock({ wanted }), !Task.isCancelled else { break }
+            guard lock.withLock({ wanted && sessionGeneration == generation }), !Task.isCancelled else { break }
             attempt += 1
             do {
                 try await transport.connect(url: url, headers: headers)
                 try await send(buildSessionUpdatePayload())
-                lock.withLock {
+                guard lock.withLock({ () -> Bool in
+                    guard wanted && sessionGeneration == generation else { return false }
                     pendingCommittedItemQueue = turns.compactMap(\.window)
                     itemWindows.removeAll(); accumulatedTextByItem.removeAll(); timedWordsByItem.removeAll(); pendingWordFragmentByItem.removeAll()
-                }
+                    return true
+                }) else { break }
                 // Someone may go on talking meanwhile: it is connected only once nothing is left to say again.
                 var turn = 0, piece = 0
                 while let next = lock.withLock({ nextUnsaidLocked(&turn, &piece) }) { try await send(next) }
-                guard lock.withLock({ isConnected }) else { break }
+                guard lock.withLock({ isConnected && sessionGeneration == generation }) else { break }
                 LiveCompanionController.log("voice: reconnected after \(attempt)")
                 return true
             } catch {
@@ -315,8 +329,16 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
         }
         guard connected else { return }
         if shouldClear { try? await send(["type": "input_audio_buffer.clear"]) }
-        bill(toSend.reduce(0.0) { $0 + Self.chunkDurationMS($1) } / 1_000)
-        for c in toSend { try? await send(buildAudioAppendPayload(pcm16Data: c.pcm16Data)) }
+        var sentSeconds = 0.0
+        for c in toSend {
+            do {
+                try await send(buildAudioAppendPayload(pcm16Data: c.pcm16Data))
+                sentSeconds += Self.chunkDurationMS(c) / 1_000
+            } catch {
+                break
+            }
+        }
+        if sentSeconds > 0 { bill(sentSeconds) }
     }
 
     /// In steps of a few seconds: the total is saved to disk each time.
@@ -353,6 +375,7 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
     public func stop() async {
         bill(0, all: true)
         let reader = lock.withLock { () -> Task<Void, Never>? in
+            sessionGeneration &+= 1
             isConnected = false
             wanted = false
             resetSessionStateLocked()

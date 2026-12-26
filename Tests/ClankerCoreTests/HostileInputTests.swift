@@ -344,4 +344,28 @@ final class HostileInputTests: XCTestCase {
         let client = GPTLiveTranscribeClient(transport: MockLiveWebSocketTransport())
         XCTAssertEqual(client.handleServerEventJSON(#"{"type":"conversation.item.input_audio_transcription.failed","item_id":"a\"b"}"#)?.isFinal, true)
     }
+
+    func testBudgetIgnoresNonFiniteOrNegativeCostsAndWireRejectsNaNAndRealtimeCloseWakesAllWaiters() async {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("budget-guard-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let budget = LiveBudget(capUSD: 5, fileURL: file)
+        budget.add(.nan)
+        budget.add(.infinity)
+        budget.add(-10)
+        budget.add(1.25)
+        XCTAssertEqual(budget.spentUSD, 1.25, accuracy: 0.0001)
+        XCTAssertTrue(budget.allowsMore)
+
+        XCTAssertThrowsError(try ComputahNDJSONWire.encodeEnvelope(requestID: "r1", method: "act", params: ["x": Double.nan]))
+
+        let transport = RealtimeDialectTransport(inner: MockLiveWebSocketTransport(), sessionSource: [:])
+        let w1 = Task { try? await transport.receiveText() }
+        let w2 = Task { try? await transport.receiveText() }
+        try? await Task.sleep(for: .milliseconds(20))
+        transport.close()
+        let r1 = await w1.value
+        let r2 = await w2.value
+        XCTAssertNil(r1)
+        XCTAssertNil(r2)
+    }
 }

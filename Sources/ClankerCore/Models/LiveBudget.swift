@@ -9,6 +9,7 @@ public final class LiveBudget: @unchecked Sendable {
 
     private let fileURL: URL
     private let lock = NSLock()
+    private let writeQueue = DispatchQueue(label: "clanker.budget.io", qos: .utility)
     private var spent: Double
     private var cap: Double
     /// Called with the new total after each recorded response (on the socket's thread).
@@ -89,11 +90,17 @@ public final class LiveBudget: @unchecked Sendable {
     public static let transcriptionUSDPerSecond = 0.017 / 60
 
     public func add(_ cost: Double) {
+        guard cost.isFinite, cost > 0 else { return }
         let total = lock.withLock { () -> Double in
             spent += cost
-            try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? JSONEncoder().encode(["spent_usd": spent]).write(to: fileURL)
             return spent
+        }
+        let url = fileURL
+        writeQueue.sync {
+            if let data = try? JSONEncoder().encode(["spent_usd": total]) {
+                try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? data.write(to: url, options: .atomic)
+            }
         }
         onChange?(total)
     }

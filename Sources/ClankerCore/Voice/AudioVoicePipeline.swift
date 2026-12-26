@@ -35,6 +35,10 @@ public final class AudioVoicePipeline: @unchecked Sendable {
 
     public init() {}
 
+    deinit {
+        stopMicrophone(playCue: false)
+    }
+
     public func startMicrophone(playCue: Bool = true) throws {
         guard mayListen() else {
             lock.withLock { state = .unavailable }

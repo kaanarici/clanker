@@ -96,6 +96,7 @@ extension LiveCompanionController {
     private func stopHelpers(_ ids: [String]) {
         guard !ids.isEmpty else { return }
         for id in ids {
+            helperRetireTasks.removeValue(forKey: id)?.cancel()
             helperRunners.removeValue(forKey: id)?.cancel()
             activeWidgets.removeAll { $0.ownerID == id }
             overlayEngine.cancelOwner(id, toOrbCG: marbleHomeCG(for: id), reduceMotion: effectiveReduceMotion)
@@ -125,9 +126,11 @@ extension LiveCompanionController {
         updateHelperState(id: id, phase: .done)
         helperRunners.removeValue(forKey: id)?.cancel()
         enqueueHelperReport(name: name, summary: summary)
-        Task { @MainActor [weak self] in
+        helperRetireTasks[id]?.cancel()
+        helperRetireTasks[id] = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 2_200_000_000)
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
+            self.helperRetireTasks.removeValue(forKey: id)
             self.overlayEngine.retireHelper(id: id, toOrbCG: self.marbleHomeCG(for: id), reduceMotion: self.effectiveReduceMotion)
             self.activeHelpers.removeAll { $0.id == id }
             self.redrawOverlay()
@@ -149,6 +152,6 @@ extension LiveCompanionController {
             + pendingHelperReports.joined(separator: "\n")
         pendingHelperReports.removeAll()
         let context = helperContext()
-        Task { await adapter.submit(note, in: context) }
+        trackTask { _ in await adapter.submit(note, in: context) }
     }
 }

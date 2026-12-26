@@ -59,7 +59,8 @@ final class ApprovalCardTests: XCTestCase {
         let c = LiveCompanionController(deltaIntervalMS: 0)
         c.isSessionRunning = true
         c.taskLabel = "Confirm: Close Spotify"
-        func row() -> ActionReviewRequest? { ComposerDockView(controller: c).shownReview }
+        let flight = ComposerFlight()
+        func row() -> ActionReviewRequest? { ComposerDockView.shownReview(flight: flight, editing: false, controller: c) }
         let pending = review(title: Self.short, summary: Self.short, in: c)
         c.pendingReview = pending
         XCTAssertNil(row(), "row showed before its confirmation was live")

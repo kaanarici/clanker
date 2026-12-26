@@ -203,12 +203,12 @@ extension LiveCompanionController {
             // Register the correction before releasing the wait's output. Never wake a later delay.
             let delay = Self.replacesPendingAction(raw) || SpokenCue.read(raw) == .correct ? requestedDelay : nil
             let held = speechHoldUntilNS
-            Task {
+            trackTask { this in
                 await adapter.submit(raw, crop: deicticCrop, in: context)
                 delay?.cancel()
                 // Only now: the correction is on its way before any held action reports back.
                 // A newer "wait" keeps its own hold.
-                if self.speechHoldUntilNS == held { self.releaseSpeechHold() }
+                if this.speechHoldUntilNS == held { this.releaseSpeechHold() }
             }
             return refreshUIState()
         }
@@ -383,6 +383,8 @@ extension LiveCompanionController {
 
     /// Ends what is running, queued or drawing, and releases held keys and buttons. With `revision` the model's reply ends too.
     func letGo(_ reason: String, cancelling revision: UInt64? = nil) {
+        preload.cancel()
+        preload = Preload()
         cancelAllInFlightTasks()
         actionTail = nil
         drawQueue.removeAll()

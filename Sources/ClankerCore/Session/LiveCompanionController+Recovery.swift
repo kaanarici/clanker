@@ -138,6 +138,7 @@ extension LiveCompanionController {
         trackTask { this in
             guard let screen = await this.screenForTurn(live: live), this.isCurrent(epoch), this.coordinator.steeringRevision == revision,
                   this.isSessionRunning, this.budget?.allowsMore != false else { return }
+            this.awaitAnswer()
             await this.modelAdapter.submit("\(note)\nThe task: \(text)", frame: screen.frame, in: this.coordinator.context(on: screen.observation))
         }
     }
@@ -284,7 +285,16 @@ extension LiveCompanionController {
         guard let adapter = modelAdapter as? LiveModelLifecycle, adapter.hasUnsentTurn else { return }
         isSessionRunning = true
         taskLabel = taskText ?? "Continuing"
-        Task { _ = await adapter.resendUnsent() }
+        awaitAnswer()
+        trackTask { this in
+            let sent = await adapter.resendUnsent()
+            if !sent, this.isSessionRunning {
+                this.gotAnswer()
+                this.isSessionRunning = false
+                this.taskLabel = "Ready"
+                this.refreshUIState()
+            }
+        }
     }
 
     /// The driver process exited: say so, start a new one, and continue the task.

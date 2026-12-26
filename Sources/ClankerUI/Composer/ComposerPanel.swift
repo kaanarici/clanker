@@ -194,6 +194,10 @@ public final class ComposerPanelController: NSObject {
         (swipeMonitors + pointerMonitors).forEach(NSEvent.removeMonitor)
         hoverTimer?.invalidate()
         displayLink?.invalidate()
+        NSAppleEventManager.shared().removeEventHandler(
+            forEventClass: AEEventClass(kCoreEventClass),
+            andEventID: AEEventID(kAEReopenApplication)
+        )
     }
 
     /// Display the composer is on; tasks act on this display.

@@ -109,7 +109,7 @@ public final class LiveCompanionController: ObservableObject {
     /// A finished sentence whose words haven't come back yet.
     var wordsComing = false
     /// Closes the transcriber once the last sentence is in.
-    var closingEar: Task<Void, Never>?
+    var closingEar: Task<Void, Never>? { didSet { oldValue?.cancel() } }
     var earStopped: Task<Void, Never>?
     /// Words the small model is reading as an answer to a card.
     var wordsForCard: (cardID: String, said: TranscriptUtterance)?
@@ -317,6 +317,7 @@ public final class LiveCompanionController: ObservableObject {
     public var helperTransportFactory: (() -> LiveWebSocketTransport)?
 
     var helperRunners: [String: HelperSessionRunner] = [:]
+    var helperRetireTasks: [String: Task<Void, Never>] = [:]
     var nextHelperSeq = 1
 
     /// Window after a voice submission during which resumed speech (before any visible action)
@@ -491,6 +492,31 @@ public final class LiveCompanionController: ObservableObject {
         wakeStateSink = wakeWordEngine.$state.sink { [weak self] in self?.wakeWordState = $0 }
         wakeWordEngine.onWakeTriggered = { [weak self] phrase in self?.wakeWordHeard(phrase) }
         syncWakeWord()
+    }
+
+    isolated deinit {
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        preload.cancel()
+        cancelAllInFlightTasks()
+        helperRetireTasks.values.forEach { $0.cancel() }
+        helperRetireTasks.removeAll()
+        helperRunners.values.forEach { $0.cancel() }
+        helperRunners.removeAll()
+        closingEar?.cancel()
+        closingEar = nil
+        earStopped?.cancel()
+        earStopped = nil
+        wakeRearmTask = nil
+        lostReplyWatch = nil
+        reconnectTask = nil
+        takeoverResumeTask = nil
+        cardReading = nil
+        speechRewrite = nil
+        pillSummaryTask = nil
+        continuationFlushTask = nil
+        dialogCheck = nil
+        localQuitTask = nil
     }
 
     public func syncWakeWord() {

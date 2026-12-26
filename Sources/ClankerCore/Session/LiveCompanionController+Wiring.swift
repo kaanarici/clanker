@@ -365,12 +365,15 @@ extension LiveCompanionController {
     }
 
     private func wireModelAdapterCallbacks() {
-        // A provider can change between the network callback and its turn on the main actor.
+        // FIFO main-queue delivery preserves tool-call sequence order and `onTextReply` before `onTaskFinished`,
+        // while still ignoring callbacks from a superseded model adapter.
         let deliver: @Sendable (@escaping @MainActor @Sendable (LiveCompanionController) -> Void) -> Void = {
             [weak self, weak source = modelAdapter] body in
-            Task { @MainActor [weak self, weak source] in
-                guard let self, let source, self.modelAdapter === source else { return }
-                body(self)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, let source, self.modelAdapter === source else { return }
+                    body(self)
+                }
             }
         }
         modelAdapter.setUpdateHandler { update in deliver { $0.handleIncomingUpdate(update) } }

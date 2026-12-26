@@ -186,20 +186,27 @@ public final class OverlayStageManager {
     /// so its × can be clicked or the label dragged. Checked every frame; nothing else on screen is blocked.
     private func updateLabelHover() {
         let hover = LabelHover.shared
+        let m = NSEvent.mouseLocation
+        let p = CGPoint(x: m.x, y: controller.primaryDisplayHeight - m.y)
         if hover.isDragging {
-            for panel in panelsByDisplayID.values where panel.ignoresMouseEvents {
-                panel.ignoresMouseEvents = false
+            for panel in panelsByDisplayID.values {
+                let wantsClicks = panel.frame.contains(m)
+                if panel.ignoresMouseEvents == wantsClicks {
+                    panel.ignoresMouseEvents = !wantsClicks
+                }
             }
             return
         }
-        let m = NSEvent.mouseLocation
-        let p = CGPoint(x: m.x, y: controller.primaryDisplayHeight - m.y)
         let hit = LabelHits.hit(p)
         if hover.hit != hit { hover.hit = hit }
-        // Showing a × never blocks what's under the pointer; only being on the thing itself (or its ×) does.
+        // Showing a × never blocks what's under the pointer; only being on the thing itself (or its ×) does,
+        // and only on the display panel under the pointer so other displays stay click-through.
         let takesClicks = hit?.contains(p) == true
-        for panel in panelsByDisplayID.values where panel.ignoresMouseEvents == takesClicks {
-            panel.ignoresMouseEvents = !takesClicks
+        for panel in panelsByDisplayID.values {
+            let wantsClicks = takesClicks && panel.frame.contains(m)
+            if panel.ignoresMouseEvents == wantsClicks {
+                panel.ignoresMouseEvents = !wantsClicks
+            }
         }
     }
 

@@ -698,6 +698,15 @@ public final class OverlayStageEngine: @unchecked Sendable {
         notify?()
     }
 
+    /// Removes all strokes, labels, and frosts owned by one helper without retiring its cursor.
+    public func clearOwnerAnnotations(_ ownerID: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        strokes.removeAll { $0.ownerID == ownerID }
+        labels.removeAll { $0.ownerID == ownerID }
+        frosts.removeAll { $0.ownerID == ownerID }
+    }
+
     /// True while any stroke, label, confirm, frost, helper, or cursor transition still needs frame ticks.
     /// Letting the display link pause when false drops idle CPU/WindowServer load to ~0%.
     public func hasActiveAnimation(at nowSec: Double = LiveClock.monotonicSeconds()) -> Bool {

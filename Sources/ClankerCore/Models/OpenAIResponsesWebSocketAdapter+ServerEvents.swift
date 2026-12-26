@@ -91,8 +91,11 @@ extension OpenAIResponsesWebSocketAdapter {
                     unattributedItems.removeAll()
                     active = lastSent
                     awaitingResponse = false
+                    // Only consume `queuedUserItems` when we actually steer immediately; if a
+                    // tool batch is open, keep them for `flushReadyBatchLocked` to send.
+                    guard batches.isEmpty else { return [] }
                     defer { queuedUserItems.removeAll() }
-                    return batches.isEmpty ? queuedUserItems : []
+                    return queuedUserItems
                 }
                 if !late.isEmpty {
                     Task { await self.steer(respID, input: late) }
@@ -237,53 +240,79 @@ extension OpenAIResponsesWebSocketAdapter {
     // During overlap, only the final response can prove ownership of an untagged item.
     // Never use speculative arguments from the draining stream.
     private func finishUnattributedCalls(_ output: [[String: Any]], responseID: String) -> [CommandUpdate] {
-        lock.withLock {
-            guard activeResponseID == responseID, !stoppedByUser, !unattributedItems.isEmpty else { return [] }
+        let (updates, startedCount, readyTools, startedCB, readyCB): (
+            [CommandUpdate], Int, [String], (@Sendable () -> Void)?, (@Sendable (String) -> Void)?
+        ) = lock.withLock {
+            guard activeResponseID == responseID, !stoppedByUser, !unattributedItems.isEmpty else {
+                return ([], 0, [], nil, nil)
+            }
             defer { unattributedItems.removeAll() }
             var updates: [CommandUpdate] = []
+            var startedCount = 0
+            var readyTools: [String] = []
             for item in output {
                 guard item["type"] as? String == "function_call",
                       let id = item["id"] as? String, unattributedItems.remove(id) != nil,
                       let call = item["call_id"] as? String, !unansweredCallIDs.contains(call),
                       let tool = (item["name"] as? String).flatMap(TerraToolName.init(rawValue:)),
                       let arguments = item["arguments"] as? String else { continue }
-                updates += beginCallLocked(itemID: id, callID: call, tool: tool)
-                updates += finishCallLocked(itemID: id, arguments: arguments)
+                let (begun, didStart) = beginCallLocked(itemID: id, callID: call, tool: tool)
+                updates += begun
+                if didStart { startedCount += 1 }
+                updates += finishCallLocked(itemID: id, arguments: arguments, readyTools: &readyTools)
             }
-            return updates
+            return (updates, startedCount, readyTools, onToolCallStarted, onToolCallReady)
         }
+        for _ in 0..<startedCount { startedCB?() }
+        for tool in readyTools { readyCB?(tool) }
+        return updates
     }
 
     func beginCall(itemID: String, callID: String, tool: TerraToolName) -> [CommandUpdate] {
-        lock.withLock { beginCallLocked(itemID: itemID, callID: callID, tool: tool) }
+        let (updates, didStart, startedCB): ([CommandUpdate], Bool, (@Sendable () -> Void)?) = lock.withLock {
+            let (begun, started) = beginCallLocked(itemID: itemID, callID: callID, tool: tool)
+            return (begun, started, onToolCallStarted)
+        }
+        if didStart { startedCB?() }
+        return updates
     }
 
-    private func beginCallLocked(itemID: String, callID: String, tool: TerraToolName) -> [CommandUpdate] {
+    private func beginCallLocked(itemID: String, callID: String, tool: TerraToolName) -> ([CommandUpdate], Bool) {
         unansweredCallIDs.insert(callID)
-        if stoppedByUser { return [] }
-        onToolCallStarted?()
-        return stream.begin(itemID: itemID, callID: callID, tool: tool, responseID: activeResponseID ?? "", context: active)
+        if stoppedByUser { return ([], false) }
+        return (stream.begin(itemID: itemID, callID: callID, tool: tool, responseID: activeResponseID ?? "", context: active), true)
     }
 
     func ingestDelta(itemID: String, delta: String) -> [CommandUpdate] {
-        lock.withLock {
-            stream.newLines(itemID: itemID, delta: delta).flatMap(runLineLocked) + stream.ingest(itemID: itemID, delta: delta)
+        let (updates, readyTools, readyCB): ([CommandUpdate], [String], (@Sendable (String) -> Void)?) = lock.withLock {
+            var readyTools: [String] = []
+            let lineUpdates = stream.newLines(itemID: itemID, delta: delta).flatMap { runLineLocked($0, readyTools: &readyTools) }
+            return (lineUpdates + stream.ingest(itemID: itemID, delta: delta), readyTools, onToolCallReady)
         }
+        for tool in readyTools { readyCB?(tool) }
+        return updates
     }
 
     func finishCall(itemID: String, arguments: String) -> [CommandUpdate] {
-        lock.withLock { finishCallLocked(itemID: itemID, arguments: arguments) }
+        let (updates, readyTools, readyCB): ([CommandUpdate], [String], (@Sendable (String) -> Void)?) = lock.withLock {
+            var readyTools: [String] = []
+            let updates = finishCallLocked(itemID: itemID, arguments: arguments, readyTools: &readyTools)
+            return (updates, readyTools, onToolCallReady)
+        }
+        for tool in readyTools { readyCB?(tool) }
+        return updates
     }
 
-    private func finishCallLocked(itemID: String, arguments: String) -> [CommandUpdate] {
+    private func finishCallLocked(itemID: String, arguments: String, readyTools: inout [String]) -> [CommandUpdate] {
         guard var call = stream.take(itemID) else { return [] }
-        onToolCallReady?(call.tool.rawValue)
+        readyTools.append(call.tool.rawValue)
         guard let args = SafeJSON.object(Data(arguments.utf8)) else {
             refuseUnlessBegun(call, "The arguments were not valid JSON.")
             return [stream.update(call, .cancelled)]
         }
         if call.tool == .act {
-            let rest = ToolCallStream.lines(&call, args["script"] as? String ?? "", finished: true).flatMap(runLineLocked)
+            let rest = ToolCallStream.lines(&call, args["script"] as? String ?? "", finished: true)
+                .flatMap { runLineLocked($0, readyTools: &readyTools) }
             refuseUnlessBegun(call, "No line was an action.")
             return rest
         }
@@ -309,7 +338,7 @@ extension OpenAIResponsesWebSocketAdapter {
     }
 
     /// Starts one line the moment it is complete, while the model is still writing the next.
-    private func runLineLocked(_ step: ToolCallStream.ScriptStep) -> [CommandUpdate] {
+    private func runLineLocked(_ step: ToolCallStream.ScriptStep, readyTools: inout [String]) -> [CommandUpdate] {
         guard !stoppedByUser else { return [] }
         let outer = String(step.call.callID.prefix(upTo: step.call.callID.lastIndex(of: "/")!))
         let i = register(step.call)
@@ -318,7 +347,7 @@ extension OpenAIResponsesWebSocketAdapter {
             batches[i].batch.outputs[step.call.callID] = Self.output(step.call.callID, LiveCompanionController.json(ok: false, error: problem))
             return []
         }
-        onToolCallReady?(step.call.tool.rawValue)
+        readyTools.append(step.call.tool.rawValue)
         return stream.finish(step.call, args: step.args)
     }
 

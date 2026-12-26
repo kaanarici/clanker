@@ -218,6 +218,10 @@ struct MarkdownEditor: NSViewRepresentable {
         }
     }
 
+    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+        NotificationCenter.default.removeObserver(coordinator)
+    }
+
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: MarkdownEditor
@@ -226,6 +230,8 @@ struct MarkdownEditor: NSViewRepresentable {
         var styledQuery: NSRange?
 
         init(_ parent: MarkdownEditor) { self.parent = parent }
+
+        deinit { NotificationCenter.default.removeObserver(self) }
 
         var textView: ComposerTextView? { parent.model.textView }
 
