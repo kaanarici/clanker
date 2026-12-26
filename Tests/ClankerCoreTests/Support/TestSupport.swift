@@ -160,7 +160,12 @@ enum FakeComputahRPC {
                     "delivery_mode": params["delivery_mode"] ?? "background", "effect": "confirmed",
                     "evidence": [], "elapsed_ms": 1
                 ]
-                return ok(req, base.merging(actEffect?(leaseID, n) ?? [:]) { $1 })
+                var merged = base.merging(actEffect?(leaseID, n) ?? [:]) { $1 }
+                // Mirror real Rust act.rs: attach non_replayable_id when input may have been delivered, not on pure pre-delivery refusals.
+                if merged["non_replayable_id"] == nil, (merged["effect"] as? String) != "refused" {
+                    merged["non_replayable_id"] = "nr-\(leaseID)-\(n)"
+                }
+                return ok(req, merged)
             case "foreground":
                 if let failure = foregroundError?(wid) {
                     return err(req, code: failure.code, refusal: failure.refusal, message: failure.message)
@@ -181,6 +186,7 @@ enum FakeComputahRPC {
 
 final class MockComputahNDJSONTransport: ComputahNDJSONTransport, @unchecked Sendable {
     private let lock = NSLock()
+    private let replyQueue = DispatchQueue(label: "test.mock-computah-ndjson", qos: .userInitiated)
     public var isAvailable: Bool = true
     public var description: String = "mock-computah-ndjson"
 
@@ -218,7 +224,7 @@ final class MockComputahNDJSONTransport: ComputahNDJSONTransport, @unchecked Sen
         }
         guard let cb, let respHandler else { return }
         let replies = respHandler(obj)
-        DispatchQueue.global(qos: .userInitiated).async {
+        replyQueue.async {
             for reply in replies {
                 if let encoded = try? JSONSerialization.data(withJSONObject: reply) {
                     cb(encoded)

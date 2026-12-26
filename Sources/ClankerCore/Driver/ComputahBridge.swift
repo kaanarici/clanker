@@ -536,9 +536,15 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                     approvedByReview: proposal.approvedByReview, stayInBackground: proposal.stayInBackground
                 )
                 let clickReceipt = try await dispatchWithForegroundFallback(focusClick, startEpoch: startEpoch, coordinator: coordinator)
-                // Only a refusal stops typing; an unverified click still landed.
-                if case .refused = clickReceipt.effect {
-                    return mapReceipt(clickReceipt, proposal: proposal, startNS: startNS, coordinator: coordinator)
+                if stopsChain(clickReceipt) {
+                    if isRefused(clickReceipt) {
+                        return mapReceipt(clickReceipt, proposal: proposal, startNS: startNS, coordinator: coordinator)
+                    }
+                    return ComputahActionReceipt.refused(
+                        proposal, method: "act", since: startNS, code: "delivery_uncertain",
+                        message: clickReceipt.effect.detailMessage ?? "Focus click delivery was interrupted; refusing to continue typing.",
+                        partialDelivery: true
+                    )
                 }
                 deliveredSubsteps += 1
                 if proposal.payload.replacesField {
@@ -551,8 +557,15 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                         payload: CommandPayload(hotkeyChord: "cmd+a"), targetPointCG: nil,
                         approvedByReview: proposal.approvedByReview, stayInBackground: proposal.stayInBackground)
                     let selected = try await dispatchWithForegroundFallback(selectAll, startEpoch: startEpoch, coordinator: coordinator)
-                    if isRefused(selected) {
-                        return mapReceipt(selected, proposal: proposal, startNS: startNS, coordinator: coordinator, partialDelivery: true)
+                    if stopsChain(selected) {
+                        if isRefused(selected) {
+                            return mapReceipt(selected, proposal: proposal, startNS: startNS, coordinator: coordinator, partialDelivery: true)
+                        }
+                        return ComputahActionReceipt.refused(
+                            proposal, method: "act", since: startNS, code: "delivery_uncertain",
+                            message: selected.effect.detailMessage ?? "Select-all delivery was interrupted; refusing to continue typing.",
+                            partialDelivery: true
+                        )
                     }
                     deliveredSubsteps += 1
                 }
@@ -653,6 +666,13 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         return false
     }
 
+    private func stopsChain(_ receipt: ComputahDriverActionReceipt) -> Bool {
+        switch receipt.effect {
+        case .refused, .partial, .unverifiable(_, true): true
+        case .confirmed, .unverifiable(_, false), .suspectedNoop: false
+        }
+    }
+
     /// With `foregroundPerAction`, holds the foreground lock for this action only. Otherwise acts in the
     /// background and, where the driver says that can't work, comes to the front for a moment and lets go right after.
     private func dispatchWithForegroundFallback(
@@ -748,7 +768,11 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         if ok && markCompleted {
             coordinator.markActionCompleted(proposal.commandID)
         }
-        let unsure = switch driverReceipt.effect { case .partial, .suspectedNoop: true; default: false }
+        let deliveryUncertain = if case .unverifiable(_, true) = driverReceipt.effect { true } else { false }
+        let unsure = switch driverReceipt.effect {
+        case .partial, .suspectedNoop, .unverifiable(_, true): true
+        default: false
+        }
         let messageParts = [driverReceipt.effect.detailMessage,
                             withheldReturn && unsure ? "return was not pressed" : nil, extraNote]
             .compactMap { $0 }.filter { !$0.isEmpty }
@@ -764,7 +788,8 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
             typedTextCommitted: committedText ?? ((ok && !unsure && proposal.kind == .text) ? proposal.payload.text : nil),
             effectKind: driverReceipt.effect.effectName,
             coveringWindowID: driverReceipt.effect.coveringWindowID,
-            partialDelivery: !ok && hadPartial
+            partialDelivery: !ok && hadPartial,
+            deliveryUncertain: deliveryUncertain
         )
     }
 

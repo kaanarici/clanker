@@ -583,8 +583,10 @@ final class LiveKeyboardTests: LiveTestCase {
             switch n {
             case 1:
                 return ["effect": "refused", "code": "lease_revoked", "reason": "revoked mid-dispatch", "non_replayable_id": "nr-42"]
-            default:
+            case 2:
                 return ["effect": "partial", "delivered_count": 2, "reason": "stopped after 2 chars", "non_replayable_id": "nr-43"]
+            default:
+                return ["effect": "unverifiable", "delivery_uncertain": true, "reason": "interrupted after mouse-down", "non_replayable_id": "nr-44"]
             }
         })
         let client = ComputahProcessClient(transport: revDriver)
@@ -612,5 +614,18 @@ final class LiveKeyboardTests: LiveTestCase {
         XCTAssertTrue(r2.ok)
         XCTAssertEqual(r2.effectKind, "partial")
         XCTAssertNil(r2.typedTextCommitted, "partial text delivery must not report the full text as committed")
+
+        // An uncertain focus click (delivery_uncertain: true) must stop before cmd+a / type_text.
+        var payload3 = CommandPayload(text: "should not type")
+        payload3.replacesField = true
+        let p3 = ValidatedActionProposal(commandID: "c3", toolCallID: "t3", kind: .text, sourceObservation: obs,
+                                         payload: payload3,
+                                         targetPointCG: CGPoint(x: 200, y: 200), approvedByReview: nil)
+        let r3 = await client.execute(proposal: p3, liveObservation: obs, coordinator: coord)
+        XCTAssertFalse(r3.ok)
+        XCTAssertEqual(r3.refusalCode, "delivery_uncertain")
+        XCTAssertTrue(r3.partialDelivery)
+        let actCount = revDriver.sentRequests.filter { ($0["method"] as? String) == "act" }.count
+        XCTAssertEqual(actCount, 3, "interrupted focus click must abort before cmd+a or type_text")
     }
 }

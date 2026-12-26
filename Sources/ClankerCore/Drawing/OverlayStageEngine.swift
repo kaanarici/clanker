@@ -736,6 +736,16 @@ public final class OverlayStageEngine: @unchecked Sendable {
         return !labels.isEmpty || !strokes.isEmpty
     }
 
+    /// True when the named label or stroke is still live (not dismissed or cleared).
+    public func hasInteractiveMark(id: String, isLabel: Bool) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if isLabel {
+            return labels.contains { $0.id == id && !$0.isCancelled }
+        }
+        return strokes.contains { $0.id == id && !$0.isCancelled }
+    }
+
     /// Advances ink playback, label reveal clocks, cancel dissolves, and cursor interpolation.
     public func tick(
         nowSec: Double = LiveClock.monotonicSeconds(),

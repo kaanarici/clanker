@@ -12,6 +12,8 @@ enum MenuCommand {
         case disabled(String)
         /// Quits, closes, sends or deletes: the person decides.
         case needsReview(String)
+        /// Security boundary (Secure Event Input, screen lock, or invalid PID): never retry by stealing focus.
+        case blocked(code: String, reason: String)
     }
 
     /// Names as people say them: any case, without the dots that promise a dialog.
@@ -48,7 +50,21 @@ enum MenuCommand {
     /// Background clipboard menu commands are refused until the app is brought forward, matching the driver policy.
     static func isClipboardCommand(_ name: String) -> Bool {
         let plain = name.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .…"))
-        return ["copy", "cut", "paste", "paste and match style", "paste without formatting"].contains(plain)
+        if ["copy", "cut", "paste", "paste and match style", "paste without formatting",
+            "paste and retain style", "paste special"].contains(plain) {
+            return true
+        }
+        return plain.hasPrefix("copy ") || plain.hasPrefix("cut ") || plain.hasPrefix("paste ")
+    }
+
+    /// Recognizes Cmd+C / Cmd+X / Cmd+V (and Shift/Opt+Cmd+V) shortcuts so localized macOS clipboard items are caught too.
+    static func isClipboardShortcut(of item: AXUIElement) -> Bool {
+        let key = item.text(kAXMenuItemCmdCharAttribute).lowercased()
+        let modifiers = item.value(kAXMenuItemCmdModifiersAttribute) as? Int ?? 0
+        guard modifiers & 8 == 0 else { return false } // 8 == no Command key
+        if (key == "c" || key == "x") && (modifiers & 7) == 0 { return true }
+        if key == "v" && (modifiers & 4) == 0 { return true } // Cmd+V, Cmd+Shift+V, Cmd+Opt+Shift+V
+        return false
     }
 
     /// The leftmost item of every macOS menu bar is the Apple menu (title may be localized or ``).
@@ -68,26 +84,49 @@ enum MenuCommand {
     /// Runs it in the app itself. The Apple menu, with its Sleep, Restart and Log Out, isn't on offer.
     /// `mayPress` is asked right before: a busy app takes seconds to find the item in, and the person may stop meanwhile.
     static func run(_ path: [String], pid: UInt32, reviewed: Bool, mayPress: () -> Bool) -> Outcome {
-        guard !IsSecureEventInputEnabled(), !SystemOverlayKeyboard.isScreenLocked() else {
-            return .disabled(path.last ?? "")
+        if SystemOverlayKeyboard.isScreenLocked() {
+            return .blocked(code: "screen_locked", reason: "Screen is locked; refusing menu command.")
         }
-        let app = AXUIElementCreateApplication(pid_t(pid))
+        if IsSecureEventInputEnabled() {
+            return .blocked(code: "secure_input", reason: "OS Secure Event Input is active; refusing menu command.")
+        }
+        guard let pidT = pid_t(exactly: pid), pidT > 0 else {
+            return .blocked(code: "blocked_app", reason: "Invalid target process identifier.")
+        }
+        let app = AXUIElementCreateApplication(pidT)
         AXUIElementSetMessagingTimeout(app, 1)
         guard let bar = app.element(kAXMenuBarAttribute) else { return .missing(path.first ?? "", after: [], found: []) }
-        let isFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid_t(pid)
-        return follow(path, from: bar, reviewed: reviewed, items: { parent in
+        let isFrontmost = DispatchQueue.main.sync {
+            NSWorkspace.shared.frontmostApplication?.processIdentifier == pidT
+        }
+        var securityBlock: (code: String, reason: String)?
+        let outcome = follow(path, from: bar, reviewed: reviewed, items: { parent in
             let isBar = parent.role == kAXMenuBarRole
             let menu = isBar ? parent : parent.elements(kAXChildrenAttribute).first { $0.role == kAXMenuRole }
             return (menu?.elements(kAXChildrenAttribute) ?? []).enumerated().compactMap { index, item in
                 let name = item.text(kAXTitleAttribute)
                 if name.isEmpty || (isBar && isAppleMenuBarItem(item, index: index)) { return nil }
-                let enabled = item.isTrue(kAXEnabledAttribute) && (isFrontmost || !isClipboardCommand(name))
+                let blockedClipboard = !isFrontmost && (isClipboardCommand(name) || isClipboardShortcut(of: item))
+                let enabled = item.isTrue(kAXEnabledAttribute) && !blockedClipboard
                 return (name, enabled, item)
             }
         }, shortcut: shortcut(of:), press: {
-            guard !IsSecureEventInputEnabled(), !SystemOverlayKeyboard.isScreenLocked(), mayPress() else { return false }
+            if SystemOverlayKeyboard.isScreenLocked() {
+                securityBlock = ("screen_locked", "Screen is locked; refusing menu command.")
+                return false
+            }
+            if IsSecureEventInputEnabled() {
+                securityBlock = ("secure_input", "OS Secure Event Input is active; refusing menu command.")
+                return false
+            }
+            guard mayPress() else {
+                securityBlock = ("cancelled", "Stopped before the menu command ran.")
+                return false
+            }
             return wasSent(AXUIElementPerformAction($0, kAXPressAction as CFString))
         })
+        if let block = securityBlock { return .blocked(code: block.code, reason: block.reason) }
+        return outcome
     }
 
     static func shortcut(of item: AXUIElement) -> String? {
@@ -172,6 +211,7 @@ extension LiveCompanionController {
                     + "It has: \(found.prefix(45).joined(separator: ", ")).")
             case .disabled(let name): receipt = refused("menu_disabled", "“\(name.prefix(40))” is greyed out right now. It may need something selected first.")
             case .needsReview(let name): receipt = refused("needs_review", "“\(name.prefix(40))” needs the user's yes, so nothing happened. If they asked for it, say the same line with \" ! \" and what it does after it.")
+            case .blocked(let code, let reason): receipt = refused(code, reason)
             }
         } else if target == nil {
             receipt = refused("no_app", "There is no app to run that in. Open the one you mean first.")

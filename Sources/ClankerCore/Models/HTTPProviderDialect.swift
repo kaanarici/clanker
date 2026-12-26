@@ -92,17 +92,44 @@ public enum HTTPProviderDialect: String, Equatable, Sendable {
 
     private static func buildGeminiTools(includeHelpers: Bool) -> [[String: Any]] {
         let decls: [[String: Any]] = TerraToolCatalog.toolSchemas(includeHelpers: includeHelpers).map { schema in
-            let params = sanitizeForGeminiSchema(schema["parameters"] ?? ["type": "object", "properties": [:]])
-            return [
+            var decl: [String: Any] = [
                 "name": schema["name"] ?? "",
-                "description": schema["description"] ?? "",
-                "parameters": params
+                "description": schema["description"] ?? ""
             ]
+            if let rawParams = schema["parameters"] as? [String: Any],
+               let params = sanitizeForGeminiSchema(rawParams) as? [String: Any],
+               let props = params["properties"] as? [String: Any], !props.isEmpty {
+                decl["parameters"] = params
+            }
+            return decl
         }
         return [["functionDeclarations": decls]]
     }
 
-    /// Gemini rejects `additionalProperties` and JSON Schema array `type` unions (e.g. `["string", "null"]`).
+    /// Explicit widget block properties for Gemini `v1beta`, which rejects `OBJECT` schemas with empty/missing `properties`.
+    private static let geminiWidgetBlockProperties: [String: Any] = [
+        "kind": ["type": "string", "enum": ["metric", "chart", "slider", "toggle", "picker", "checklist", "text", "actions", "html"]],
+        "id": ["type": "string"],
+        "label": ["type": "string"],
+        "value": ["type": "string"],
+        "badge": ["type": "string"],
+        "text": ["type": "string"],
+        "icon": ["type": "string"],
+        "style": ["type": "string"],
+        "min": ["type": "number"],
+        "max": ["type": "number"],
+        "step": ["type": "number"],
+        "format": ["type": "string"],
+        "source": ["type": "string"],
+        "height": ["type": "number"],
+        "options": ["type": "array", "items": ["type": "string"]],
+        "items": ["type": "array", "items": ["type": "object", "properties": ["text": ["type": "string"], "done": ["type": "boolean"]]]],
+        "points": ["type": "array", "items": ["type": "object", "properties": ["x": ["type": "string"], "y": ["type": "number"]]]],
+        "buttons": ["type": "array", "items": ["type": "object", "properties": ["id": ["type": "string"], "label": ["type": "string"], "prominent": ["type": "boolean"]]]]
+    ]
+
+    /// Gemini rejects `additionalProperties`, JSON Schema array `type` unions (e.g. `["string", "null"]`),
+    /// and `OBJECT` schemas with missing/empty `properties`.
     public static func sanitizeForGeminiSchema(_ value: Any) -> Any {
         if let dict = value as? [String: Any] {
             var out: [String: Any] = [:]
@@ -116,6 +143,10 @@ public enum HTTPProviderDialect: String, Equatable, Sendable {
                     }
                 }
                 out[k] = sanitizeForGeminiSchema(v)
+            }
+            if (out["type"] as? String)?.lowercased() == "object",
+               out["properties"] == nil {
+                out["properties"] = geminiWidgetBlockProperties
             }
             return out
         }

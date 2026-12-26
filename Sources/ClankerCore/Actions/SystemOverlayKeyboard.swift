@@ -58,8 +58,9 @@ enum SystemOverlayKeyboard {
         focusedPIDProvider: @MainActor () -> UInt32?,
         deliverOverride: ((_ proposal: ValidatedActionProposal, _ pid: UInt32) -> ComputahActionReceipt)? = nil
     ) async -> ComputahActionReceipt {
-        func fail(_ code: String, _ message: String) -> ComputahActionReceipt {
-            .refused(proposal, method: proposal.kind.rawValue, since: startNS, code: code, message: message)
+        func fail(_ code: String, _ message: String, partialDelivery: Bool = false, typedTextCommitted: String? = nil) -> ComputahActionReceipt {
+            .refused(proposal, method: proposal.kind.rawValue, since: startNS, code: code, message: message,
+                     partialDelivery: partialDelivery, typedTextCommitted: typedTextCommitted)
         }
         // This direct CGEvent path never goes through the driver's chord policy.
         // Validate the entire run before posting even the first key.
@@ -100,16 +101,18 @@ enum SystemOverlayKeyboard {
                                              typedTextCommitted: "")
             }
             if let err = await postUnicodeText(text, expectedPID: expectedPID, focusedPIDProvider: focusedPIDProvider) {
-                return fail(err.code, err.message)
+                return fail(err.code, err.message, partialDelivery: err.partial)
             }
             if proposal.payload.submitAfterTyping {
                 try? await Task.sleep(for: .milliseconds(25))
                 if let guardErr = liveDeliveryGuard(expectedPID: expectedPID, focusedPIDProvider: focusedPIDProvider,
-                                                    lostFocusMessage: "System search closed before Return could be sent.") {
-                    return fail(guardErr.code, guardErr.message)
+                                                    lostFocusMessage: "System search closed before Return could be sent.",
+                                                    reverifyElement: true) {
+                    return fail(guardErr.code, guardErr.message, partialDelivery: true, typedTextCommitted: text)
                 }
                 guard postKey(keycode: 36, flags: []) else {
-                    return fail("permission_denied", "Could not create keyboard event for Return.")
+                    return fail("permission_denied", "Could not create keyboard event for Return.",
+                                partialDelivery: true, typedTextCommitted: text)
                 }
             }
             return ComputahActionReceipt(ok: true, commandID: proposal.commandID, toolCallID: proposal.toolCallID,
@@ -119,11 +122,12 @@ enum SystemOverlayKeyboard {
         case .hotkey:
             for (i, key) in keys.enumerated() {
                 if let guardErr = liveDeliveryGuard(expectedPID: expectedPID, focusedPIDProvider: focusedPIDProvider,
-                                                    lostFocusMessage: "System search lost focus during key sequence.") {
-                    return fail(guardErr.code, guardErr.message)
+                                                    lostFocusMessage: "System search lost focus during key sequence.",
+                                                    reverifyElement: i > 0) {
+                    return fail(guardErr.code, guardErr.message, partialDelivery: i > 0)
                 }
                 guard postKey(keycode: key.keycode, flags: key.flags) else {
-                    return fail("permission_denied", "Could not create keyboard event.")
+                    return fail("permission_denied", "Could not create keyboard event.", partialDelivery: i > 0)
                 }
                 if i + 1 < keys.count {
                     try? await Task.sleep(nanoseconds: ComputahProcessClient.keyRunGapNS)
@@ -157,7 +161,7 @@ enum SystemOverlayKeyboard {
         guard let pidT = pid_t(exactly: pid), pidT > 0 else { return true }
         let app = NSRunningApplication(processIdentifier: pidT)
         let execPath = executablePath(for: pidT) ?? app?.executableURL?.path
-        let outerBundleID = outerAppBundleID(from: execPath)
+        let outerBundleID = outerAppBundleIDs(from: execPath).first
         let bundleID = app?.bundleIdentifier ?? outerBundleID
         let processName = app?.localizedName
         if bundleID == nil && processName == nil && execPath == nil {
@@ -178,8 +182,8 @@ enum SystemOverlayKeyboard {
         if let path = executablePath?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
             let base = URL(fileURLWithPath: path).lastPathComponent.lowercased()
             if !base.isEmpty { candidates.append(base) }
-            if let outer = outerAppBundleID(from: path)?.lowercased(), !outer.isEmpty {
-                candidates.append(outer)
+            for bundle in outerAppBundleIDs(from: path) {
+                candidates.append(bundle.lowercased())
             }
         }
         guard !candidates.isEmpty else { return true }
@@ -198,28 +202,49 @@ enum SystemOverlayKeyboard {
         return String(decoding: buffer.prefix(Int(len)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
-    private static func outerAppBundleID(from execPath: String?) -> String? {
-        guard let execPath, let range = execPath.range(of: ".app/") else { return nil }
-        let appPath = String(execPath[..<range.upperBound].dropLast())
-        return Bundle(path: appPath)?.bundleIdentifier
+    /// Collects bundle IDs of every enclosing `.app` bundle (innermost first) so nested helpers cannot hide behind a wrapper.
+    private static func outerAppBundleIDs(from execPath: String?) -> [String] {
+        guard let execPath, execPath.contains(".app/") else { return [] }
+        var ids: [String] = []
+        var searchStart = execPath.startIndex
+        while let range = execPath.range(of: ".app/", range: searchStart..<execPath.endIndex) {
+            let appPath = String(execPath[..<range.upperBound].dropLast())
+            if let id = Bundle(path: appPath)?.bundleIdentifier, !id.isEmpty {
+                ids.append(id)
+            }
+            searchStart = range.upperBound
+        }
+        return ids.reversed()
     }
 
     private static func verifyFocusedOverlayElement(expectedPID: UInt32) -> (code: String, message: String)? {
         let sys = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(sys, 0.35)
         var ref: CFTypeRef?
         guard AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &ref) == .success,
               let ref, CFGetTypeID(ref) == AXUIElementGetTypeID() else {
             return ("focus_unchanged", "System search no longer has keyboard focus.")
         }
         let el = ref as! AXUIElement
+        AXUIElementSetMessagingTimeout(el, 0.35)
         var pid: pid_t = 0
         guard AXUIElementGetPid(el, &pid) == .success, pid > 0, UInt32(pid) == expectedPID else {
             return ("focus_unchanged", "Keyboard focus moved away from system search.")
         }
-        for attr in [kAXRoleAttribute, kAXSubroleAttribute] {
-            var val: CFTypeRef?
-            if AXUIElementCopyAttributeValue(el, attr as CFString, &val) == .success,
-               let s = val as? String, s.lowercased().contains("secure") {
+        var roleRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &roleRef) == .success,
+              let role = roleRef as? String, !role.isEmpty else {
+            return ("surface_identity_unproven", "Could not verify focused overlay control role.")
+        }
+        let lowerRole = role.lowercased()
+        if lowerRole.contains("secure") || lowerRole.contains("password") {
+            return ("password_field", "Refused to type into a password field.")
+        }
+        var subroleRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(el, kAXSubroleAttribute as CFString, &subroleRef) == .success,
+           let s = subroleRef as? String {
+            let lower = s.lowercased()
+            if lower.contains("secure") || lower.contains("password") {
                 return ("password_field", "Refused to type into a password field.")
             }
         }
@@ -244,12 +269,14 @@ enum SystemOverlayKeyboard {
     private static func liveDeliveryGuard(
         expectedPID: UInt32,
         focusedPIDProvider: @MainActor () -> UInt32?,
-        lostFocusMessage: String
+        lostFocusMessage: String,
+        reverifyElement: Bool = false
     ) -> (code: String, message: String)? {
         if Task.isCancelled { return ("cancelled", "Cancelled during system overlay input.") }
         if isScreenLocked() { return ("screen_locked", "Screen locked during system overlay input.") }
         if IsSecureEventInputEnabled() { return ("secure_input", "OS Secure Event Input became active.") }
         if focusedPIDProvider() != expectedPID { return ("focus_unchanged", lostFocusMessage) }
+        if reverifyElement, let err = verifyFocusedOverlayElement(expectedPID: expectedPID) { return err }
         return nil
     }
 
@@ -262,17 +289,22 @@ enum SystemOverlayKeyboard {
         _ text: String,
         expectedPID: UInt32,
         focusedPIDProvider: @MainActor () -> UInt32?
-    ) async -> (code: String, message: String)? {
+    ) async -> (code: String, message: String, partial: Bool)? {
         var chunk: [UniChar] = []
-        func flushChunk() -> (code: String, message: String)? {
+        var deliveredAny = false
+        var needsElementReverify = false
+        func flushChunk() -> (code: String, message: String, partial: Bool)? {
             guard !chunk.isEmpty else { return nil }
             if let err = liveDeliveryGuard(expectedPID: expectedPID, focusedPIDProvider: focusedPIDProvider,
-                                           lostFocusMessage: "System search closed while typing.") {
-                return err
+                                           lostFocusMessage: "System search closed while typing.",
+                                           reverifyElement: needsElementReverify) {
+                return (err.code, err.message, deliveredAny)
             }
+            needsElementReverify = false
             guard postUnicodeChunk(chunk) else {
-                return ("permission_denied", "Could not post text to system search.")
+                return ("permission_denied", "Could not post text to system search.", deliveredAny)
             }
+            deliveredAny = true
             chunk.removeAll(keepingCapacity: true)
             return nil
         }
@@ -281,11 +313,17 @@ enum SystemOverlayKeyboard {
             if scalar == "\n" || scalar == "\r" || scalar == "\t" {
                 if let err = flushChunk() { return err }
                 if let err = liveDeliveryGuard(expectedPID: expectedPID, focusedPIDProvider: focusedPIDProvider,
-                                               lostFocusMessage: "System search closed while typing.") {
-                    return err
+                                               lostFocusMessage: "System search closed while typing.",
+                                               reverifyElement: needsElementReverify) {
+                    return (err.code, err.message, deliveredAny)
                 }
                 let code: CGKeyCode = scalar == "\t" ? 48 : 36
-                guard postKey(keycode: code, flags: []) else { return ("permission_denied", "Could not post control key.") }
+                guard postKey(keycode: code, flags: []) else {
+                    return ("permission_denied", "Could not post control key.", deliveredAny)
+                }
+                deliveredAny = true
+                // Tab/Return may shift focus into a credential field within the same overlay PID.
+                needsElementReverify = true
                 try? await Task.sleep(for: .milliseconds(2))
                 continue
             }

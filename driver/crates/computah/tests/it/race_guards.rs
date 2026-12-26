@@ -167,5 +167,28 @@ fn mid_action_fence_revocation_preserves_partial_delivery_and_drag_caps_via() ->
     };
     let refused = e2.act(&too_many);
     assert_eq!(refused.effect.refusal_code(), Some(RefusalCode::InvalidAction));
+
+    // A pure pre-delivery refusal returned from perform_action (e.g. CoveredTarget) without fence revocation
+    // must NOT carry non_replayable_id, so the app can recover (retarget / raise / retry).
+    struct CoveredDriver {
+        inner: Arc<HarnessDriver>,
+    }
+    impl SurfaceDriver for CoveredDriver {
+        crate::delegate!(
+            inner: permissions, list_apps, list_windows, window_bounds, verify_app_identity, observe_tree, capture_window, enter_foreground, leave_foreground
+        );
+        fn human_interacted_since(&self, _: u32, _: u64, _: u64) -> bool {
+            false
+        }
+        fn perform_action(&self, _: &computah::ActionContext<'_>) -> computah::ActionEffect {
+            computah::ActionEffect::refused(RefusalCode::CoveredTarget, "covered before posting")
+        }
+    }
+    let cov_inner = HarnessDriver::new();
+    let e3 = ComputerEngine::new(Arc::new(CoveredDriver { inner: cov_inner }) as Arc<dyn SurfaceDriver>);
+    let (lease3, gen3, snap3, _) = start_and_observe(&e3)?;
+    let cov = e3.act(&drag(&lease3, gen3, &snap3, None));
+    assert_eq!(cov.effect.refusal_code(), Some(RefusalCode::CoveredTarget));
+    assert!(cov.non_replayable_id.is_none(), "pre-delivery refusal must not mark non_replayable_id");
     Ok(())
 }

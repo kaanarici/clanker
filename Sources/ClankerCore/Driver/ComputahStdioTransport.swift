@@ -17,8 +17,10 @@ public struct ComputahActionReceipt: Equatable, Codable, Sendable {
     /// True when an earlier substep of this action (focus click, typed text, or earlier keys in a run)
     /// already landed before a later substep failed, so automatic whole-action retry must not replay it.
     public let partialDelivery: Bool
+    /// True when delivery itself was ambiguous (e.g. click interrupted after mouse-down or uncertain AX text write).
+    public let deliveryUncertain: Bool
     /// Sent, but the control doesn't hold what was asked for, or only part of it.
-    var readBackDiffers: Bool { effectKind == "suspected_noop" || effectKind == "partial" }
+    var readBackDiffers: Bool { effectKind == "suspected_noop" || effectKind == "partial" || deliveryUncertain }
 
     public init(
         ok: Bool,
@@ -31,20 +33,22 @@ public struct ComputahActionReceipt: Equatable, Codable, Sendable {
         typedTextCommitted: String? = nil,
         effectKind: String? = nil,
         coveringWindowID: UInt64? = nil,
-        partialDelivery: Bool = false
+        partialDelivery: Bool = false,
+        deliveryUncertain: Bool = false
     ) {
         self.ok = ok; self.commandID = commandID; self.toolCallID = toolCallID
         self.method = method; self.elapsedMS = elapsedMS; self.refusalCode = refusalCode
         self.message = message; self.typedTextCommitted = typedTextCommitted
         self.effectKind = effectKind; self.coveringWindowID = coveringWindowID
-        self.partialDelivery = partialDelivery
+        self.partialDelivery = partialDelivery; self.deliveryUncertain = deliveryUncertain
     }
 
     /// The same receipt with more to say.
     func saying(_ more: String) -> ComputahActionReceipt {
         ComputahActionReceipt(ok: ok, commandID: commandID, toolCallID: toolCallID, method: method, elapsedMS: elapsedMS, refusalCode: refusalCode,
                               message: [message, more].compactMap { $0 }.joined(separator: " "), typedTextCommitted: typedTextCommitted,
-                              effectKind: effectKind, coveringWindowID: coveringWindowID, partialDelivery: partialDelivery)
+                              effectKind: effectKind, coveringWindowID: coveringWindowID, partialDelivery: partialDelivery,
+                              deliveryUncertain: deliveryUncertain)
     }
 
     /// A refusal of `proposal`, timed from `startNS`.

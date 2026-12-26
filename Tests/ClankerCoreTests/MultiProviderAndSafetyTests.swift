@@ -325,22 +325,28 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         XCTAssertFalse(req1.url?.absoluteString.contains("AIza") ?? true, "Gemini API key must never appear in URL")
         XCTAssertEqual(req1.headers["x-goog-api-key"], "AIzaSyTestFakeGeminiKey0000001234")
 
-        // Gemini tool schema must not contain additionalProperties or array type unions like ["string", "null"].
+        // Gemini tool schema must not contain additionalProperties, array type unions, or empty/missing OBJECT properties.
         let body1Data = try XCTUnwrap(req1.bodyData)
         XCTAssertFalse(String(decoding: body1Data, as: UTF8.self).contains("additionalProperties"))
         let body1 = try XCTUnwrap(req1.jsonBody())
-        func assertScalarTypes(_ node: Any) {
+        func assertGeminiSchemaValid(_ node: Any) {
             if let dict = node as? [String: Any] {
                 if let typeVal = dict["type"] {
                     XCTAssertTrue(typeVal is String, "Gemini rejects non-scalar JSON Schema type: \(typeVal)")
+                    if (typeVal as? String)?.lowercased() == "object" {
+                        let props = dict["properties"] as? [String: Any]
+                        XCTAssertTrue(props != nil && !(props?.isEmpty ?? true), "Gemini rejects OBJECT without non-empty properties: \(dict)")
+                    }
                 }
-                for value in dict.values { assertScalarTypes(value) }
+                for value in dict.values { assertGeminiSchemaValid(value) }
             } else if let arr = node as? [Any] {
-                for item in arr { assertScalarTypes(item) }
+                for item in arr { assertGeminiSchemaValid(item) }
             }
         }
-        assertScalarTypes(body1["tools"] ?? [])
+        assertGeminiSchemaValid(body1["tools"] ?? [])
         let decls = try XCTUnwrap(((body1["tools"] as? [[String: Any]])?.first)?["functionDeclarations"] as? [[String: Any]])
+        let cancelDecl = try XCTUnwrap(decls.first { ($0["name"] as? String) == "cancel_confirm" })
+        XCTAssertNil(cancelDecl["parameters"], "parameterless Gemini tools must omit empty OBJECT parameters")
         let clickProps = try XCTUnwrap((decls.first { ($0["name"] as? String) == "click" }?["parameters"] as? [String: Any])?["properties"] as? [String: Any])
         let reviewSchema = try XCTUnwrap(clickProps["review"] as? [String: Any])
         XCTAssertEqual(reviewSchema["type"] as? String, "string")

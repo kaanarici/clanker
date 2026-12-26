@@ -111,7 +111,7 @@ final class UpdaterTests: XCTestCase {
         do {
             _ = try await Updater.install(release, replacing: installed, bundleID: "io.example.mine", session: http.session)
             XCTFail("expected HTTP 500 to fail")
-        } catch Updater.Failure.cannotReplace(let detail) {
+        } catch Updater.Failure.networkError(let detail) {
             XCTAssertTrue(detail.contains("500"), detail)
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: installed.path))

@@ -64,8 +64,22 @@ extension LiveCompanionController {
         action.opensMenu = item.opensMore
         action.landedOn = "the menu item “\(item.name.prefix(40))”"
         noteFirstInput(from: action.source)
+        if SystemOverlayKeyboard.isScreenLocked() {
+            return action.refused("screen_locked", "Screen is locked; refusing menu item click.")
+        }
+        if IsSecureEventInputEnabled() {
+            return action.refused("secure_input", "OS Secure Event Input is active; refusing menu item click.")
+        }
         let press = item.press
-        guard await Task.detached(operation: { press() }).value else { return action.refused("menu_open", "The menu closed before that could be pressed. Look again.") }
+        guard await Task.detached(operation: { press() }).value else {
+            if SystemOverlayKeyboard.isScreenLocked() {
+                return action.refused("screen_locked", "Screen locked before the menu item could be pressed.")
+            }
+            if IsSecureEventInputEnabled() {
+                return action.refused("secure_input", "OS Secure Event Input became active before the menu item could be pressed.")
+            }
+            return action.refused("menu_open", "The menu closed before that could be pressed. Look again.")
+        }
         // What the item did may show anywhere: nothing seen before still holds.
         windowSnapshots.removeAll()
         Self.log("menu item pid=\(item.pid) ok=true total=\(Int(action.elapsedMS))ms")

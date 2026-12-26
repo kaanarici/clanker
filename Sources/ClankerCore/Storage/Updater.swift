@@ -20,6 +20,7 @@ public enum Updater {
         case checksumMismatch
         case notTheSameApp
         case invalidSignature
+        case networkError(String)
         case cannotReplace(String)
 
         public var errorDescription: String? {
@@ -27,6 +28,7 @@ public enum Updater {
             case .checksumMismatch: "The download didn't match its published checksum, so it wasn't installed."
             case .notTheSameApp: "The download isn't Clanker, so it wasn't installed."
             case .invalidSignature: "The downloaded app's signature is broken, so it wasn't installed."
+            case .networkError(let reason): "Couldn't reach the update server: \(reason)"
             case .cannotReplace(let reason): "Couldn't replace the app: \(reason)"
             }
         }
@@ -137,7 +139,7 @@ public enum Updater {
 
     private static func ensureHTTP2xx(_ response: URLResponse) throws {
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            throw Failure.cannotReplace("server returned HTTP \(http.statusCode)")
+            throw Failure.networkError("server returned HTTP \(http.statusCode)")
         }
     }
 
@@ -154,23 +156,27 @@ public enum Updater {
         process.waitUntilExit()
         guard process.terminationStatus == 0,
               let text = String(data: data, encoding: .utf8) else { return nil }
+        let prefix = "TeamIdentifier="
         for line in text.split(separator: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let range = trimmed.range(of: "TeamIdentifier=") {
-                let team = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix(prefix) {
+                let team = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
                 return team.isEmpty || team == "not set" ? nil : team
             }
         }
         return nil
     }
 
-    /// Opens `app` a moment after this process exits, so the new copy starts clean.
+    /// Opens `app` (`.app` bundle or direct executable) a moment after this process exits, so the new copy starts clean.
     public static func relaunch(_ app: URL, arguments: [String] = []) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        let launchCmd = app.pathExtension == "app"
+            ? "if [ \"$#\" -gt 0 ]; then /usr/bin/open \"$app\" --args \"$@\"; else /usr/bin/open \"$app\"; fi"
+            : "\"$app\" \"$@\" >/dev/null 2>&1 &"
         var shellArgs = [
             "-c",
-            "pid=\"$1\"; app=\"$2\"; shift 2; while kill -0 \"$pid\" 2>/dev/null; do sleep 0.2; done; if [ \"$#\" -gt 0 ]; then /usr/bin/open \"$app\" --args \"$@\"; else /usr/bin/open \"$app\"; fi",
+            "pid=\"$1\"; app=\"$2\"; shift 2; while kill -0 \"$pid\" 2>/dev/null; do sleep 0.2; done; \(launchCmd)",
             "_",
             "\(ProcessInfo.processInfo.processIdentifier)",
             app.path

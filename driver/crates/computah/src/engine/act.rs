@@ -166,13 +166,16 @@ impl ComputerEngine {
             );
         }
 
+        // Only attach `non_replayable_id` when input may actually have been delivered; pure pre-delivery
+        // refusals from `perform_action` (e.g. `CoveredTarget`, `StaleElement`, `UserActive`) are safe to recover from.
+        let maybe_delivered = !matches!(effect, ActionEffect::Refused { .. }) || fence.is_revoked();
         ActionReceipt {
             snapshot_id: snapshot.snapshot_id.clone(),
             lease_id: lease.lease_id,
             generation: lease.generation,
             delivery_mode: mode,
             effect,
-            non_replayable_id: Some(marker_id),
+            non_replayable_id: maybe_delivered.then_some(marker_id),
             elapsed_ms: elapsed_ms(started),
         }
     }

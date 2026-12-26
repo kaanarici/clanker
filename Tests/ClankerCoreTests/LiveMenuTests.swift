@@ -193,5 +193,12 @@ final class LiveMenuTests: LiveTestCase {
         await script("s1", "click 360 225\nmenu Edit > Undo")
         XCTAssertEqual(forward.get().count, 1)
         XCTAssertFalse(outputItem("s1")?.text.contains("greyed") == true)
+
+        // A security block (Secure Event Input / screen lock) must NEVER steal focus via bringForward.
+        forward.set([])
+        ctrl.runMenu = { _, _, _, _ in .blocked(code: "secure_input", reason: "OS Secure Event Input is active.") }
+        await script("s2", "menu Edit > Undo")
+        XCTAssertTrue(forward.get().isEmpty, "blocked menu command must not steal focus from a password prompt")
+        XCTAssertTrue(outputItem("s2")?.text.contains("secure_input") == true)
     }
 }
