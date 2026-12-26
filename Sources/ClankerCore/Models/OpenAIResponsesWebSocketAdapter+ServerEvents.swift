@@ -167,13 +167,15 @@ extension OpenAIResponsesWebSocketAdapter {
 
         case "response.failed":
             if let respID, lock.withLock({ openPreloads.removeValue(forKey: respID) != nil }) { break }
-            emitted += cancelOpenCalls(responseID: respID)
+            let cancelled = cancelOpenCalls(responseID: respID)
+            emitted += cancelled
             lock.withLock {
                 awaitingResponse = false
                 if respID == nil || activeResponseID == respID {
                     activeResponseID = nil
                     turnSentNS = nil
                 }
+                unansweredCallIDs.subtract(cancelled.compactMap(\.payload.toolCallID))
                 for entry in batches where entry.responseID == respID {
                     unansweredCallIDs.subtract(entry.batch.callIDs)
                     unansweredCallIDs.subtract(entry.batch.lines.keys)

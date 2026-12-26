@@ -430,7 +430,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
                 return true
             }
             task.cancel()
-            return false
+            return !stoppedByUser
         }
     }
 

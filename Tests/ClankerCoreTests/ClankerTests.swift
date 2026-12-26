@@ -337,8 +337,8 @@ final class ClankerTests: XCTestCase {
         }
         for _ in 0..<3 { _ = audio.ingestFloatSamples(quiet) }
         XCTAssertFalse(audio.meter.isSpeaking)
-        // A brief 40 ms transient (e.g. a keyboard click) must not trigger speech onset.
-        for _ in 0..<2 { _ = audio.ingestFloatSamples(speech) }
+        // A brief 80 ms transient (e.g. a keyboard click) must not trigger speech onset.
+        for _ in 0..<4 { _ = audio.ingestFloatSamples(speech) }
         XCTAssertFalse(audio.meter.isSpeaking)
         _ = audio.ingestFloatSamples(quiet)
         // Sustained speech (>= 140 ms) reliably triggers speech onset.

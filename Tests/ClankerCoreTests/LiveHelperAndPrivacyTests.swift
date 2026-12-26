@@ -145,15 +145,19 @@ final class LiveHelperAndPrivacyTests: LiveTestCase {
         await expect(3, "helper answered click") { outputItem("hc1", on: helperWS) != nil }
         XCTAssertEqual(capturedDisplays.get(), [1], "helper post-action capture must stay pinned to display 1")
 
-        // Steering the helper while main is still on display 2 must also keep display 1 grounded.
-        helperWS.pushIncomingJSON(["type": "response.created", "response": ["id": "rh_steer"]])
+        // Steering the helper while main is still on display 2 must also keep display 1 grounded:
+        // start rh_pre_steer, send steer (which updates lastSent via helperContext(fallback:)), then finish rh_pre_steer
+        // as incomplete and open rh_steer_2 so rh_steer_2 snapshots the post-steer TurnContext!
+        helperWS.pushIncomingJSON(["type": "response.created", "response": ["id": "rh_pre_steer"]])
         XCTAssertTrue(ctrl.steerHelper(idOrName: "Notes", instruction: "Click once more"))
         await expect(3, "helper received steer turn") {
             helperWS.sentJSONObjects().contains { ($0["type"] as? String) == "response.steer" }
         }
+        helperWS.pushIncomingJSON(["type": "response.incomplete", "response": ["id": "rh_pre_steer", "output": []]])
+        helperWS.pushIncomingJSON(["type": "response.created", "response": ["id": "rh_steer_2"]])
         helperWS.pushIncomingJSON(["type": "response.output_item.added", "item": ["id": "ih2", "type": "function_call", "call_id": "hc2", "name": "click"]])
         helperWS.pushIncomingJSON(["type": "response.function_call_arguments.done", "item_id": "ih2", "arguments": clickArgs])
-        helperWS.pushIncomingJSON(["type": "response.completed", "response": ["id": "rh_steer"]])
+        helperWS.pushIncomingJSON(["type": "response.completed", "response": ["id": "rh_steer_2"]])
         await expect(3, "steered helper click still lands on display 1") { self.acts.count == 2 }
         XCTAssertEqual(acts.last?.lease, "lease-10")
         await expect(3, "steered helper answered click") { outputItem("hc2", on: helperWS) != nil }

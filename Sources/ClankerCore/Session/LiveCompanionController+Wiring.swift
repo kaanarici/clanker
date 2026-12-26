@@ -333,6 +333,7 @@ extension LiveCompanionController {
     func handleTranscriberAuthRejected() {
         guard micIsOn else { return }
         stopListening(playCue: false)
+        isCompactVoiceMode = false
         if preferences.model.provider == .openAIResponses {
             handleKeyRejected()
         } else {

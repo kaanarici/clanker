@@ -774,10 +774,21 @@ impl AxWalker<'_> {
                     && label.is_empty()
                     && value_blank
             };
+        let is_table = matches!(role.as_str(), "AXTable" | "AXGrid");
+        let own_table_stamp =
+            is_table.then(|| title.as_deref().filter(|name| !name.is_empty()).map(text_stamp)).flatten();
+        // Match `ax_actions::resolve`'s raw `AXParent` walk (`ancestors(...).take(8)`):
+        // hop 1..=8 below a titled table inherit its stamp; any nested table (even untitled)
+        // resets the enclosing stamp so an inner untitled table never inherits an outer stamp.
+        let child_table = if is_table {
+            own_table_stamp.map(|stamp| (stamp, 1u8))
+        } else {
+            enclosing_table.and_then(|(stamp, hops)| (hops < 8).then_some((stamp, hops + 1)))
+        };
         if skippable_web_wrapper {
             if !dup_parent_static_text {
                 for child in extract_batch_children(el.as_ptr(), &batch, &role) {
-                    self.visit_into(&child, parent_id, depth, raw_depth + 1, false, in_web_area, enclosing_table);
+                    self.visit_into(&child, parent_id, depth, raw_depth + 1, false, in_web_area, child_table);
                     if self.exhausted {
                         break;
                     }
@@ -790,17 +801,11 @@ impl AxWalker<'_> {
         let estimated = depth * 2 + role.len() + label.len() + value.as_ref().map_or(0, String::len) + 28;
         self.estimated_chars = self.estimated_chars.saturating_add(estimated);
 
-        let own_table_stamp = matches!(role.as_str(), "AXTable" | "AXGrid")
-            .then(|| title.as_deref().filter(|name| !name.is_empty()).map(text_stamp))
-            .flatten();
         let table_stamp = match role.as_str() {
             "AXTable" | "AXGrid" => own_table_stamp,
             "AXTextField" => enclosing_table.map(|(stamp, _)| stamp),
             _ => None,
         };
-        let child_table = own_table_stamp
-            .map(|stamp| (stamp, 0u8))
-            .or_else(|| enclosing_table.and_then(|(stamp, hops)| (hops < 8).then_some((stamp, hops + 1))));
         self.nodes.push(AxNode {
             id,
             parent_id,

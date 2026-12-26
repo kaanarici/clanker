@@ -123,6 +123,7 @@ final class HelperSessionRunner {
     private func moveCursor(to point: CGPoint) {
         guard let controller else { return }
         controller.overlayEngine.moveHelperCursor(id: id, to: point, preset: controller.preferences.cursorSpeed, reduceMotion: controller.effectiveReduceMotion)
+        controller.onOverlayActivity?()
     }
 
     func steer(_ direction: String) {
@@ -253,7 +254,7 @@ final class HelperSessionRunner {
         if withScreen, settleMS > 0 { try? await Task.sleep(for: .milliseconds(settleMS)) }
         let screen = withScreen ? await controller.helperScreen(displayID: pinnedDisplayID) : nil
         if let obs = screen?.observation {
-            if pinnedDisplayID == nil { pinnedDisplayID = obs.transform.displayID }
+            pinnedDisplayID = obs.transform.displayID
             remember(obs)
         }
         guard !cancelled, !Task.isCancelled else { return }

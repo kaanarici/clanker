@@ -165,7 +165,7 @@ final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegate, @unch
     }
 
     func boostFrameRateIfNeeded() {
-        let needsBoost = lock.withLock { !stopped && !highFrameRate }
+        let needsBoost = lock.withLock { !stopped && (!highFrameRate || (!appliedHighFrameRate && !updatingFrameRate)) }
         guard needsBoost else { return }
         Task { [weak self] in
             await self?.setHighFrameRate(true)

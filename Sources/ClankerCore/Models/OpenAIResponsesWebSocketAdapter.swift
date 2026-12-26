@@ -573,6 +573,15 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             }
             return false
         }
+        let stillAllowed = lock.withLock { () -> Bool in
+            guard !stoppedByUser else {
+                awaitingResponse = false
+                return false
+            }
+            awaitingResponse = true
+            return true
+        }
+        guard stillAllowed else { return false }
         return await sendTurn(payload)
     }
 

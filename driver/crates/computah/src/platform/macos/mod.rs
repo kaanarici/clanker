@@ -121,7 +121,8 @@ struct PidCleanupState {
     unleased_pids: HashSet<u32>,
     stopped_leases: VecDeque<String>,
     enhanced_ax_attrs: HashMap<u32, Vec<&'static str>>,
-    element_id_tables: HashMap<(u32, u64), ax::WindowElementIdTable>,
+    element_id_tables: HashMap<(u32, u64), (u64, ax::WindowElementIdTable)>,
+    table_access_seq: u64,
 }
 
 impl PidCleanupState {
@@ -190,7 +191,7 @@ impl PidCleanupState {
                 format!("pid {} was unleased or revoked before observe checkout", key.0),
             ));
         }
-        Ok(self.element_id_tables.remove(&key).unwrap_or_default())
+        Ok(self.element_id_tables.remove(&key).map(|(_, table)| table).unwrap_or_default())
     }
 
     fn put_id_table(
@@ -208,11 +209,12 @@ impl PidCleanupState {
         }
         if !self.element_id_tables.contains_key(&key)
             && self.element_id_tables.len() >= MAX_ELEMENT_ID_TABLES
-            && let Some(&evict_key) = self.element_id_tables.keys().next()
+            && let Some(&evict_key) = self.element_id_tables.iter().min_by_key(|(_, (seq, _))| *seq).map(|(k, _)| k)
         {
             self.element_id_tables.remove(&evict_key);
         }
-        self.element_id_tables.insert(key, table);
+        self.table_access_seq = self.table_access_seq.saturating_add(1);
+        self.element_id_tables.insert(key, (self.table_access_seq, table));
         Ok(())
     }
 }

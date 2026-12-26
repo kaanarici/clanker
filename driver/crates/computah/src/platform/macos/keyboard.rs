@@ -736,9 +736,9 @@ pub(super) fn post_unicode_text_acquired(
 
     // Tier 1: Direct atomic `AXSelectedText` insertion on verified non-secure text inputs.
     // Falls through cleanly to batched CGEvents if unsupported, unreadable, or provably a no-op.
-    let mut tried_ax_insert = false;
-    if let Some(ax_el) = ax_target.filter(|_| !in_sheet) {
-        tried_ax_insert = true;
+    let mut attempted_ax_insert = false;
+    if let Some(ax_el) = ax_target.filter(|_| !in_sheet && !is_chromium && !text.contains(['\r', '\n', '\t'])) {
+        attempted_ax_insert = true;
         match try_ax_selected_text_insert(
             ax_el,
             text,
@@ -754,7 +754,7 @@ pub(super) fn post_unicode_text_acquired(
         }
     }
 
-    if tried_ax_insert && let Err(eff) = recheck_keyboard_recipient(pid, window_id, background, target_el) {
+    if attempted_ax_insert && let Err(eff) = recheck_keyboard_recipient(pid, window_id, background, target_el) {
         return eff;
     }
 
@@ -792,9 +792,6 @@ pub(super) fn post_unicode_text_acquired(
         }
         Ok(())
     };
-    if tried_ax_insert && let Err(eff) = check_mid_stream(true, &mut chunks_since_check) {
-        return eff;
-    }
 
     for (seg_idx, seg) in segments.iter().enumerate() {
         let result: Result<(), ActionEffect> = match seg {

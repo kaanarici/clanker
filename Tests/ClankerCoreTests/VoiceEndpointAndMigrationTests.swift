@@ -466,7 +466,7 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
             "Hmm, okay, so, close this window, and then open the calendar."
         ]
         var regularSpecs: [(voice: String, rate: Int, text: String)] = []
-        let regularVoices = fullSweep ? [(150, "Samantha"), (175, "Samantha"), (190, "Daniel")] : [(175, "Samantha"), (190, "Daniel")]
+        let regularVoices = fullSweep ? [(150, "Samantha"), (175, "Samantha"), (190, "Daniel")] : [(150, "Samantha"), (190, "Daniel")]
         for (rate, voice) in regularVoices {
             for phrase in regularPhrases { regularSpecs.append((voice, rate, phrase)) }
         }
@@ -491,7 +491,7 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
             "find a flight to Boston, actually I meant Austin, and keep it below three hundred dollars"
         ]
         var corrSpecs: [(voice: String, rate: Int, text: String)] = []
-        for rate in (fullSweep ? [145, 175] : [175]) {
+        for rate in [145, 175] {
             for phrase in correctionPhrases { corrSpecs.append(("Samantha", rate, phrase)) }
         }
         let corrAudio = try Self.synthesizeBatch(corrSpecs)
@@ -500,13 +500,10 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
         }
 
         // 4. Deliberately paused mid-sentence / paused correction clips (700–850 ms pause)
-        let pausedClauses: [(String, String, Int, String)] = fullSweep ? [
+        let pausedClauses: [(String, String, Int, String)] = [
             ("actually,", "Saturday", 700, "actually,"),
             ("open the", "settings window", 850, "open the"),
             ("click on", "the export button", 850, "click on"),
-            ("scroll down and", "click the blue button", 850, "scroll down and")
-        ] : [
-            ("actually,", "Saturday", 700, "actually,"),
             ("scroll down and", "click the blue button", 850, "scroll down and")
         ]
         let pausedSpecs = pausedClauses.flatMap { [("Samantha", 165, $0.0), ("Samantha", 165, $0.1)] }

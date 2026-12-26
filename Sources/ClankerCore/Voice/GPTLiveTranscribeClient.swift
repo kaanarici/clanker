@@ -192,11 +192,11 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
     private func open(_ url: URL, _ headers: [String: String], generation: UInt64) async throws -> Bool {
         do {
             try await transport.connect(url: url, headers: headers)
+            try await send(buildSessionUpdatePayload())
         } catch {
             if transport.handshakeStatus == 401 { throw StartError.authRejected }
             throw error
         }
-        try await send(buildSessionUpdatePayload())
         let (connected, shouldClose) = lock.withLock { () -> (Bool, Bool) in
             let ok = wanted && sessionGeneration == generation
             if ok { isConnected = true }

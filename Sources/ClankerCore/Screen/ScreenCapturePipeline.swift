@@ -147,6 +147,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         late: @escaping @Sendable (T) -> Void = { _ in },
         _ work: @escaping @Sendable () async throws -> T
     ) async throws -> T {
+        try Task.checkCancellation()
         let started = LiveClock.monotonicNanoseconds()
         let answer = CaptureAnswer<T>()
         let timer = Task {
@@ -156,7 +157,10 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         }
         let runner = Task {
             let result: Result<T, Error>
-            do { result = .success(try await work()) } catch { result = .failure(error) }
+            do {
+                try Task.checkCancellation()
+                result = .success(try await work())
+            } catch { result = .failure(error) }
             timer.cancel()
             let took = LiveClock.elapsedMilliseconds(since: started)
             if took > 1_000 { LiveCompanionController.log(String(format: "slow capture: %@ took %.0fms", label, took)) }
@@ -285,6 +289,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
                 return hit
             }
         }
+        try Task.checkCancellation()
 
         // Reliable one-shot fallback if stream startup didn't yield a frame yet or restricted mode is active.
         let cfg = SCStreamConfiguration()

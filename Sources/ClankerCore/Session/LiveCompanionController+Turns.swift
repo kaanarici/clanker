@@ -409,6 +409,13 @@ extension LiveCompanionController {
     func withdrawSpeech() {
         speechWithdrawnNS = LiveClock.monotonicNanoseconds()
         voiceGeneration &+= 1
+        if closingEar != nil {
+            closingEar?.cancel()
+            closingEar = nil
+            wordsComing = false
+            let ear = transcriber
+            earStopped = Task { await ear.stop() }
+        }
         forgetHeldSpeech()
     }
 

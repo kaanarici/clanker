@@ -448,16 +448,26 @@ extension LiveCompanionController {
         guard isLive else { return nil }
         if pinnedDisplayID == nil, coordinator.latestObservation == nil { _ = try? await observeScreen() }
         let obs = coordinator.latestObservation
+        let pinnedStillConnected = pinnedDisplayID.map { id in
+            cachedDisplays.isEmpty || cachedDisplays.contains { $0.displayID == id }
+        } ?? false
         let targetDisplay: UInt32
-        if let pinnedDisplayID {
+        if let pinnedDisplayID, pinnedStillConnected {
             targetDisplay = pinnedDisplayID
-        } else if let obs, !obs.snapshotID.hasPrefix(Self.offSpacePrefix) {
+        } else if let obs, !obs.snapshotID.hasPrefix(Self.offSpacePrefix),
+                  cachedDisplays.isEmpty || cachedDisplays.contains(where: { $0.displayID == obs.transform.displayID }) {
             targetDisplay = obs.transform.displayID
+        } else if let fallback = cachedDisplays.first(where: \.isMain)?.displayID ?? cachedDisplays.first?.displayID {
+            targetDisplay = fallback
         } else {
             return nil
         }
         guard let shot = try? await captureScreen(targetDisplay) else { return nil }
-        let sameDisplay = obs.map { !$0.snapshotID.hasPrefix(Self.offSpacePrefix) && $0.transform.displayID == targetDisplay } ?? false
+        let sameDisplay = obs.map {
+            !$0.snapshotID.hasPrefix(Self.offSpacePrefix)
+                && $0.displayGeneration == coordinator.displayGeneration
+                && $0.transform.displayID == targetDisplay
+        } ?? false
         let display = cachedDisplays.first { $0.displayID == targetDisplay }
         let bounds = sameDisplay ? obs!.windowBoundsCG : (display?.bounds.cgRect ?? shot.boundsCG)
         let scale = sameDisplay ? obs!.transform.backingScaleFactor : CGFloat(display?.scale ?? 2.0)

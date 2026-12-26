@@ -19,7 +19,9 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
     // VAD requires sustained voicing. Keep the beginning of words between recognition requests.
     private var preRoll: [AudioChunk] = []
     private var turnCounter: UInt64 = 0
-    private var finalizedItems: Set<String> = []
+    private var activeTurnID: UInt64?
+    private var turnsExpectingFinal: Set<UInt64> = []
+    private var finalizedTurns: Set<UInt64> = []
 
     public init(localeIdentifier: String = "en-US") {
         self.localeIdentifier = localeIdentifier
@@ -66,6 +68,9 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
                 }
                 preRoll.removeAll()
             }
+            if (speechOnset || chunk.isSpeech), let id = activeTurnID {
+                turnsExpectingFinal.insert(id)
+            }
             return request
         }
         guard let req, let pcmBuffer = Self.pcmBuffer(from: chunk) else { return }
@@ -74,8 +79,10 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
 
     public func commitTurn(endedAtMonotonicNS: UInt64) async {
         let req = lock.withLock { () -> SFSpeechAudioBufferRecognitionRequest? in
+            if let id = activeTurnID { turnsExpectingFinal.insert(id) }
             let current = request
             request = nil
+            activeTurnID = nil
             return current
         }
         req?.endAudio()
@@ -88,8 +95,10 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
             request = nil
             task = nil
             recognizer = nil
+            activeTurnID = nil
             preRoll.removeAll()
-            finalizedItems.removeAll()
+            turnsExpectingFinal.removeAll()
+            finalizedTurns.removeAll()
             return (r, t)
         }
         req?.endAudio()
@@ -139,8 +148,10 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
         guard let rec = recognizer else { return }
         let req = Self.recognitionRequest(for: rec.locale)
         turnCounter += 1
-        let itemID = "apple-stt-\(turnCounter)"
+        let turnID = turnCounter
+        let itemID = "apple-stt-\(turnID)"
         request = req
+        activeTurnID = turnID
 
         task = rec.recognitionTask(with: req) { [weak self, weak rec, weak req] result, error in
             guard let self else { return }
@@ -148,9 +159,13 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
                 guard error != nil else { return }
                 let handler = self.lock.withLock { () -> (@Sendable (TranscriptUtterance) -> Void)? in
                     guard let rec, self.recognizer === rec else { return nil }
-                    if let req, self.request === req { self.request = nil }
-                    guard self.finalizedItems.insert(itemID).inserted else { return nil }
-                    if self.finalizedItems.count > 64 { self.finalizedItems.removeAll(keepingCapacity: true) }
+                    if let req, self.request === req {
+                        self.request = nil
+                        self.activeTurnID = nil
+                    }
+                    guard self.turnsExpectingFinal.remove(turnID) != nil else { return nil }
+                    guard self.finalizedTurns.insert(turnID).inserted else { return nil }
+                    if self.finalizedTurns.count > 64 { self.finalizedTurns = self.finalizedTurns.filter { $0 + 32 > turnID } }
                     return self.onFinal
                 }
                 handler?(TranscriptUtterance(
@@ -180,10 +195,12 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
             let handler = self.lock.withLock { () -> (@Sendable (TranscriptUtterance) -> Void)? in
                 guard let rec, self.recognizer === rec else { return nil }
                 if result.isFinal {
-                    guard self.finalizedItems.insert(itemID).inserted else { return nil }
-                    if self.finalizedItems.count > 64 { self.finalizedItems.removeAll(keepingCapacity: true) }
+                    self.turnsExpectingFinal.remove(turnID)
+                    guard self.finalizedTurns.insert(turnID).inserted else { return nil }
+                    if self.finalizedTurns.count > 64 { self.finalizedTurns = self.finalizedTurns.filter { $0 + 32 > turnID } }
                     return self.onFinal
                 }
+                if !utterance.text.isEmpty { self.turnsExpectingFinal.insert(turnID) }
                 return self.onDelta
             }
             handler?(utterance)

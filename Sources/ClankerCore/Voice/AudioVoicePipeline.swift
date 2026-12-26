@@ -17,6 +17,7 @@ public final class AudioVoicePipeline: @unchecked Sendable {
     public var voiceState: VoiceState { lock.withLock { state } }
     private var state = VoiceState.off
     private var source: AudioSource?
+    private var startingSource: AudioSource?
     /// Tests bring their own microphone.
     var makeSource: () -> AudioSource = { Microphone() }
     var mayListen: () -> Bool = { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
@@ -49,6 +50,7 @@ public final class AudioVoicePipeline: @unchecked Sendable {
         let replaced = lock.withLock { () -> AudioSource? in
             let prev = source
             source = nil
+            startingSource = nil
             restartGeneration &+= 1
             restarting = false
             state = .starting
@@ -56,6 +58,9 @@ public final class AudioVoicePipeline: @unchecked Sendable {
         }
         replaced?.stop()
         let mic = makeSource()
+        lock.withLock {
+            if state == .starting { startingSource = mic }
+        }
         mic.onSamples = { [weak self] samples in
             self?.lock.withLock { self?.lastDeliveryNS = LiveClock.monotonicNanoseconds() }
             // macOS delivers 100 ms or longer buffers; 20 ms slices keep the end-of-speech timer fine-grained.
@@ -65,11 +70,15 @@ public final class AudioVoicePipeline: @unchecked Sendable {
         }
         mic.onConfigurationChange = { [weak self, weak mic] in mic.map { self?.restart($0, attempt: 0) } }
         do { try mic.start() } catch {
-            lock.withLock { if state == .starting { state = .unavailable } }
+            lock.withLock {
+                if startingSource === mic { startingSource = nil }
+                if state == .starting { state = .unavailable }
+            }
             throw error
         }
         let installed: (Bool, AudioSource?) = lock.withLock {
-            guard state == .starting else { return (false, nil) }
+            guard state == .starting, startingSource === mic else { return (false, nil) }
+            startingSource = nil
             let prev = source
             source = mic
             state = .listening
@@ -108,14 +117,15 @@ public final class AudioVoicePipeline: @unchecked Sendable {
 
     /// A headset came or went. The system has stopped the engine by then and says nothing more, so it is opened again
     /// on what is there now. Never from inside the notification: tearing the engine down there deadlocks.
-    private func restart(_ mic: AudioSource, attempt: Int) {
+    private func restart(_ mic: AudioSource, attempt: Int, expectedGen: UInt64? = nil) {
         let gen: UInt64? = lock.withLock {
-            guard source === mic || state == .starting else { return nil }
             if attempt == 0 {
-                guard !restarting else { return nil }
+                guard source === mic || (state == .starting && startingSource === mic), !restarting else { return nil }
                 restarting = true
                 restartGeneration &+= 1
+                return restartGeneration
             }
+            guard source === mic, restartGeneration == expectedGen else { return nil }
             return restartGeneration
         }
         guard let gen else { return }
@@ -132,7 +142,7 @@ public final class AudioVoicePipeline: @unchecked Sendable {
                 try self.reopen(mic)
                 self.lock.withLock { if self.restartGeneration == gen { self.restarting = false } }
                 LiveCompanionController.log("voice: microphone changed")
-            } catch { self.restart(mic, attempt: attempt + 1) }
+            } catch { self.restart(mic, attempt: attempt + 1, expectedGen: gen) }
         }
     }
 
@@ -151,6 +161,7 @@ public final class AudioVoicePipeline: @unchecked Sendable {
     public func stopMicrophone(playCue: Bool = true) {
         let active = lock.withLock { () -> AudioSource? in
             defer { source = nil }
+            startingSource = nil
             restartGeneration &+= 1
             restarting = false
             state = .off
