@@ -1206,35 +1206,25 @@ pub(super) fn find_background_menu_shortcut_item(pid: u32, normalized: &str, mod
             && let Ok(batch) = copy_attrs(el.as_ptr(), MENU_ITEM_ATTRS)
             && batch_string_checked(&batch, 0).ok().flatten().as_deref() == Some("AXMenuItem")
         {
-            // Fail closed on AX errors for title or shortcut attributes so an unreadable title cannot bypass
-            // blocked-title checks and unreadable modifiers cannot default to plain Cmd+<char>.
-            let Ok(title_opt) = batch_string_checked(&batch, 1) else {
-                continue;
-            };
-            let title = title_opt.unwrap_or_default();
-            let Ok(cmd_char) = batch_string_checked(&batch, 3) else {
-                continue;
-            };
-            let Ok(mods) = batch_i64_checked(&batch, 4) else {
-                continue;
-            };
-            let Ok(virtual_key) = batch_i64_checked(&batch, 5) else {
-                continue;
-            };
-            let Ok(glyph) = batch_i64_checked(&batch, 6) else {
-                continue;
-            };
-            let enabled = batch_bool(&batch, 2);
-            let key = MenuKey { cmd_char, mods, virtual_key, glyph };
-            if let Some(raw_sc) = menu_item_matches_shortcut(normalized, &key) {
-                if ax_element_pid_checked(el.as_ptr()).ok() != Some(pid) {
-                    continue;
-                }
-                if let Some(reason) = blocked_menu_item_reason_in_mode("AXMenuItem", &title, Some(&raw_sc), mode) {
-                    return MenuShortcutLookup::Blocked(reason.to_string());
-                }
-                if enabled == Some(true) {
-                    return MenuShortcutLookup::Found { element: el, title };
+            match evaluate_menu_shortcut_attrs(
+                normalized,
+                mode,
+                batch_string_checked(&batch, 1),
+                batch_string_checked(&batch, 3),
+                batch_i64_checked(&batch, 4),
+                batch_i64_checked(&batch, 5),
+                batch_i64_checked(&batch, 6),
+                batch_bool(&batch, 2),
+            ) {
+                MenuAttrMatch::NoMatch => {}
+                MenuAttrMatch::Blocked(reason) => return MenuShortcutLookup::Blocked(reason),
+                MenuAttrMatch::Matched { title, enabled } => {
+                    if ax_element_pid_checked(el.as_ptr()).ok() != Some(pid) {
+                        return MenuShortcutLookup::Blocked("menu item process identity could not be verified".into());
+                    }
+                    if enabled == Some(true) {
+                        return MenuShortcutLookup::Found { element: el, title };
+                    }
                 }
             }
         }
@@ -1261,9 +1251,115 @@ pub(super) fn find_background_menu_shortcut_item(pid: u32, normalized: &str, mod
     MenuShortcutLookup::None
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum MenuAttrMatch {
+    NoMatch,
+    Blocked(String),
+    Matched { title: String, enabled: Option<bool> },
+}
+
+/// Evaluates batched `AXMenuItem` attributes fail-closed: any AX error reading shortcut bindings or
+/// a matching item's title returns `Blocked` so callers never fall through to raw key delivery.
+#[allow(clippy::too_many_arguments)]
+fn evaluate_menu_shortcut_attrs(
+    normalized: &str,
+    mode: DeliveryMode,
+    title: Result<Option<String>, i32>,
+    cmd_char: Result<Option<String>, i32>,
+    mods: Result<Option<i64>, i32>,
+    virtual_key: Result<Option<i64>, i32>,
+    glyph: Result<Option<i64>, i32>,
+    enabled: Option<bool>,
+) -> MenuAttrMatch {
+    let (Ok(cmd_char), Ok(mods), Ok(virtual_key), Ok(glyph)) = (cmd_char, mods, virtual_key, glyph) else {
+        return MenuAttrMatch::Blocked(
+            "menu item shortcut attributes could not be read for policy verification".into(),
+        );
+    };
+    let key = MenuKey { cmd_char, mods, virtual_key, glyph };
+    let Some(raw_sc) = menu_item_matches_shortcut(normalized, &key) else {
+        return MenuAttrMatch::NoMatch;
+    };
+    let Ok(title_opt) = title else {
+        return MenuAttrMatch::Blocked("menu item title could not be read for policy verification".into());
+    };
+    let title = title_opt.unwrap_or_default();
+    if let Some(reason) = blocked_menu_item_reason_in_mode("AXMenuItem", &title, Some(&raw_sc), mode) {
+        return MenuAttrMatch::Blocked(reason.to_string());
+    }
+    MenuAttrMatch::Matched { title, enabled }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_shortcut_eval_fails_closed_on_ax_attribute_errors() {
+        // AX error on shortcut bindings blocks fallback raw key dispatch.
+        let bad_shortcut = evaluate_menu_shortcut_attrs(
+            "cmd+s",
+            DeliveryMode::Background,
+            Ok(Some("Save".into())),
+            Err(-25204),
+            Ok(Some(0)),
+            Ok(None),
+            Ok(None),
+            Some(true),
+        );
+        assert!(matches!(bad_shortcut, MenuAttrMatch::Blocked(_)));
+
+        // AX error on title of a matching shortcut blocks fallback raw key dispatch.
+        let bad_title = evaluate_menu_shortcut_attrs(
+            "cmd+s",
+            DeliveryMode::Background,
+            Err(-25204),
+            Ok(Some("S".into())),
+            Ok(Some(0)),
+            Ok(None),
+            Ok(None),
+            Some(true),
+        );
+        assert!(matches!(bad_title, MenuAttrMatch::Blocked(_)));
+
+        // AX error on title of an unrelated non-matching item does not block.
+        let unrelated = evaluate_menu_shortcut_attrs(
+            "cmd+s",
+            DeliveryMode::Background,
+            Err(-25204),
+            Ok(Some("Z".into())),
+            Ok(Some(0)),
+            Ok(None),
+            Ok(None),
+            Some(true),
+        );
+        assert_eq!(unrelated, MenuAttrMatch::NoMatch);
+
+        // Matching blocked title returns Blocked; matching safe enabled item returns Matched.
+        let blocked = evaluate_menu_shortcut_attrs(
+            "cmd+k",
+            DeliveryMode::Background,
+            Ok(Some("Empty Trash".into())),
+            Ok(Some("K".into())),
+            Ok(Some(0)),
+            Ok(None),
+            Ok(None),
+            Some(true),
+        );
+        assert!(matches!(blocked, MenuAttrMatch::Blocked(_)));
+
+        let allowed = evaluate_menu_shortcut_attrs(
+            "cmd+s",
+            DeliveryMode::Background,
+            Ok(Some("Save".into())),
+            Ok(Some("S".into())),
+            Ok(Some(0)),
+            Ok(None),
+            Ok(None),
+            Some(true),
+        );
+        assert_eq!(allowed, MenuAttrMatch::Matched { title: "Save".into(), enabled: Some(true) });
+    }
 
     fn key(cmd_char: &str, mods: i64, virtual_key: Option<i64>) -> MenuKey {
         MenuKey { cmd_char: Some(cmd_char.into()), mods: Some(mods), virtual_key, glyph: None }

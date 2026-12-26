@@ -557,9 +557,9 @@ fn verify_target_window(pid: u32, leased: u64, focused: u64, expected: &CfRef) -
     if focused == target && window_matches_or_overlays(pid, leased, target) {
         return Ok(());
     }
-    Err(ActionEffect::refused_covered(
+    Err(ActionEffect::refused(
+        RefusalCode::CoveredTarget,
         format!("Window {focused} has keyboard focus. Target window {target}, leased window {leased}."),
-        Some(focused),
     ))
 }
 
@@ -1000,7 +1000,7 @@ mod tests {
             Some("/System/Applications/Notes.app".into()),
             Some("com.apple.Notes".into()),
             Some("com.apple.Notes".into()),
-            Some("com.apple.Notes:apple".into()),
+            Some("APPLE:com.apple.Notes:0123456789abcdef".into()),
             106
         ));
     }
