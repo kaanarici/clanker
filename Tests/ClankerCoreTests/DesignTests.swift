@@ -705,8 +705,8 @@ final class DesignTests: XCTestCase {
 
     // MARK: Settings
 
-    /// Changing the cursor speed applies to the controller immediately, survives a relaunch, and
-    /// doesn't disturb a running task.
+    /// Changing the cursor speed persists in `preferences.json`, survives a relaunch, doesn't disturb a running task,
+    /// and legacy UserDefaults migration never clobbers an existing `preferences.json`.
     @MainActor
     func testCursorSpeedChangeAppliesPersistsAndLeavesTheTaskAlone() {
         let saved = UserDefaults.standard.object(forKey: CursorSpeedSetting.defaultsKey)
@@ -714,19 +714,31 @@ final class DesignTests: XCTestCase {
             if let saved { UserDefaults.standard.set(saved, forKey: CursorSpeedSetting.defaultsKey) }
             else { UserDefaults.standard.removeObject(forKey: CursorSpeedSetting.defaultsKey) }
         }
+        UserDefaults.standard.removeObject(forKey: CursorSpeedSetting.defaultsKey)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("cursor-speed-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+
         let controller = LiveCompanionController(deltaIntervalMS: 0)
+        controller.preferencesFile = file
         controller.isSessionRunning = true
         controller.taskLabel = "Editing video"
         for preset in [CursorSpeedPreset.deliberate, .fast, .balanced, .fast] {
-            CursorSpeedSetting.set(preset, on: controller)
+            controller.preferences.cursorSpeed = preset
             XCTAssertEqual(controller.preferences.cursorSpeed, preset)
         }
         XCTAssertTrue(controller.isSessionRunning)
         XCTAssertEqual(controller.taskLabel, "Editing video")
 
-        let relaunched = LiveCompanionController(deltaIntervalMS: 0)
-        CursorSpeedSetting.restore(into: relaunched)
+        let loaded = PreferencesStore.load(from: file)
+        XCTAssertEqual(loaded?.cursorSpeed, .fast)
+
+        // Legacy UserDefaults key must never overwrite an existing preferences.json file.
+        UserDefaults.standard.set(CursorSpeedPreset.deliberate.rawValue, forKey: CursorSpeedSetting.defaultsKey)
+        let relaunched = LiveCompanionController(preferences: loaded ?? CompanionPreferences(), deltaIntervalMS: 0)
+        relaunched.preferencesFile = file
+        CursorSpeedSetting.migrateLegacyIfNeeded(into: relaunched)
         XCTAssertEqual(relaunched.preferences.cursorSpeed, .fast)
+        XCTAssertNil(UserDefaults.standard.string(forKey: CursorSpeedSetting.defaultsKey))
     }
 
     /// Flying home uses a short fade as the cursor lands in the orb; a plain retirement uses 0.3 s.

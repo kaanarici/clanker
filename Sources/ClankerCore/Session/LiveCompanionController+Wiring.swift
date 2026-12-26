@@ -14,19 +14,27 @@ extension LiveCompanionController {
             return
         }
 
-        client.onAsyncEvent = onMain { this, event in
-            let ended: String
-            switch event {
-            case .leaseStopped(let leaseID, let reason):
-                this.leases = this.leases.filter { $0.value.leaseID != leaseID }
-                ended = reason
-            case .foregroundEnded(_, _, let reason): ended = reason
-            case .shutdownAck: return this.leases.removeAll()
+        client.onAsyncEvent = { [weak self, weak client] event in
+            Task { @MainActor [weak self, weak client] in
+                guard let this = self, let client, this.computahClient === client else { return }
+                let ended: String
+                switch event {
+                case .leaseStopped(let leaseID, let reason):
+                    this.leases = this.leases.filter { $0.value.leaseID != leaseID }
+                    ended = reason
+                case .foregroundEnded(_, _, let reason): ended = reason
+                case .shutdownAck: return this.leases.removeAll()
+                }
+                if ended.lowercased().contains("escape") { this.pauseForPhysicalTakeover(reason: .escapeKey) }
             }
-            if ended.lowercased().contains("escape") { this.pauseForPhysicalTakeover(reason: .escapeKey) }
         }
         client.foregroundPerAction = preferences.preferForegroundControl
-        client.onUnexpectedExit = onMain { this, _ in this.handleDriverExit() }
+        client.onUnexpectedExit = { [weak self, weak client] _ in
+            Task { @MainActor [weak self, weak client] in
+                guard let this = self, let client, this.computahClient === client else { return }
+                this.handleDriverExit()
+            }
+        }
 
         computahClient = client
         activeDriver = client
@@ -159,6 +167,7 @@ extension LiveCompanionController {
         let previous = modelAdapter
         Task { await previous.disconnect() }
         resetRecovery()
+        coordinator.beginNewConnectionNamespace()
         modelAdapter = adapter
         slowStreak = 0
         switch issue?.kind {

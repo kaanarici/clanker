@@ -147,7 +147,7 @@ public struct SettingsPopover: View {
                : "Clicks and keys go to windows in the background. System shortcuts are off.")
             .disabled(prefs.guideOnly)
         SettingsRow("Cursor speed") {
-            Picker("Cursor speed", selection: Binding(get: { prefs.cursorSpeed }, set: { CursorSpeedSetting.set($0, on: controller) })) {
+            Picker("Cursor speed", selection: $controller.preferences.cursorSpeed) {
                 ForEach(CursorSpeedPreset.allCases) { Text($0.displayName).tag($0) }
             }
             .labelsHidden()
@@ -309,20 +309,18 @@ struct RemoveButton: View {
     }
 }
 
-/// Cursor speed is saved so it survives relaunches; the controller reads it on every move.
+/// One-time migration from the legacy `UserDefaults` cursor-speed key into `PreferencesStore`.
+/// Never overwrites an existing `preferences.json` value or launch override.
 @MainActor
 enum CursorSpeedSetting {
     static let defaultsKey = "ComputahLive.cursorSpeed"
 
-    static func set(_ preset: CursorSpeedPreset, on controller: LiveCompanionController) {
-        UserDefaults.standard.set(preset.rawValue, forKey: defaultsKey)
-        guard controller.preferences.cursorSpeed != preset else { return }
-        controller.preferences.cursorSpeed = preset
-    }
-
-    static func restore(into controller: LiveCompanionController) {
+    static func migrateLegacyIfNeeded(into controller: LiveCompanionController) {
         guard let raw = UserDefaults.standard.string(forKey: defaultsKey),
-              let preset = CursorSpeedPreset(rawValue: raw),
+              let preset = CursorSpeedPreset(rawValue: raw) else { return }
+        UserDefaults.standard.removeObject(forKey: defaultsKey)
+        if let file = controller.preferencesFile, FileManager.default.fileExists(atPath: file.path) { return }
+        guard controller.preferences.cursorSpeed == CompanionPreferences().cursorSpeed,
               controller.preferences.cursorSpeed != preset else { return }
         controller.preferences.cursorSpeed = preset
     }

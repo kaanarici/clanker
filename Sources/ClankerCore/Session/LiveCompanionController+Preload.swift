@@ -147,19 +147,22 @@ extension LiveCompanionController {
             coordinator.steer()
             timeline.submitNS = timeline.speechEndNS ?? LiveClock.monotonicNanoseconds()
         }
-        let live = isLive, rev = coordinator.steeringRevision
-        Task { @MainActor [weak self] in
-            guard let self else { return }
+        let live = isLive, rev = coordinator.steeringRevision, epoch = coordinator.stateEpoch
+        trackTask { this in
             var screen: Preload.Screen?
             if !busy, live {
-                screen = await self.takePreloadedScreen()
-                if screen == nil { screen = try? await self.observeScreen() }
+                screen = await this.takePreloadedScreen()
+                guard this.isCurrent(epoch) else { return }
+                if screen == nil { screen = try? await this.observeScreen() }
+                guard this.isCurrent(epoch) else { return }
                 // No-op when this exact screen already went ahead.
                 if let screen { await adapter.preload(observation: screen.observation, frame: screen.frame) }
+                guard this.isCurrent(epoch) else { return }
             }
-            let obs = screen?.observation ?? self.anyObservation
-            await adapter.submitAudioTurn(observation: obs, steeringRevision: rev, displayGeneration: self.coordinator.displayGeneration,
-                                          connectionNamespace: self.coordinator.connectionNamespace)
+            guard this.isCurrent(epoch) else { return }
+            let obs = screen?.observation ?? this.anyObservation
+            await adapter.submitAudioTurn(observation: obs, steeringRevision: rev, displayGeneration: this.coordinator.displayGeneration,
+                                          connectionNamespace: this.coordinator.connectionNamespace)
         }
     }
 

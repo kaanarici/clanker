@@ -366,8 +366,8 @@ public enum MarkdownEdit {
         var changed = body.map { allHave ? String($0.dropFirst(prefix.count)) : prefix + $0 }
         if lines.last == "" { changed.append("") }
         let out = changed.joined(separator: "\n")
-        let delta = (allHave ? -1 : 1) * (prefix as NSString).length
-        let caret = max(para.location, NSMaxRange(sel) + delta)
+        let outLen = (out as NSString).length
+        let caret = min(para.location + outLen, max(para.location, NSMaxRange(sel) + outLen - para.length))
         return TextEdit(range: para, replacement: out, selection: NSRange(location: caret, length: 0))
     }
 }

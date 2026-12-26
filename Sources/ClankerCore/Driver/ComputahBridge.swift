@@ -365,8 +365,8 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
     }
     private var _foregroundPerAction = false
     /// True while this client holds the driver's foreground lock for an action.
-    public var holdingForeground: Bool { lock.withLock { _holdingForeground } }
-    private var _holdingForeground = false
+    public var holdingForeground: Bool { lock.withLock { !_foregroundHolders.isEmpty } }
+    private var _foregroundHolders: Set<UUID> = []
 
     private struct WindowListCacheKey: Hashable, Sendable {
         let pid: UInt32?
@@ -911,15 +911,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
            let fg = try? await foreground(leaseID: leaseID,
                                           windowID: [.text, .hotkey].contains(proposal.kind) || proposal.payload.onFullScreenBar ? nil : proposal.sourceObservation.windowID,
                                           reason: "computah_live_action", maxDurationMS: 4_000) {
-            lock.withLock { _holdingForeground = true }
-            defer {
-                Task {
-                    _ = try? await self.endForeground(leaseID: leaseID, foregroundID: fg.foregroundID, reason: "action_complete")
-                    self.lock.withLock { self._holdingForeground = false }
-                }
-            }
-            guard !Task.isCancelled, coordinator.stateEpoch == startEpoch else { throw CancellationError() }
-            return try await actRaw(proposal: proposal, deliveryMode: .foreground)
+            return try await runInForeground(leaseID: leaseID, foregroundID: fg.foregroundID, startEpoch: startEpoch, coordinator: coordinator, proposal: proposal)
         }
         let initial = try await actRaw(proposal: proposal, deliveryMode: .background)
         guard case .refused(let code, let reason) = initial.effect,
@@ -950,16 +942,30 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
             }
         }
 
-        lock.withLock { _holdingForeground = true }
-        defer { lock.withLock { _holdingForeground = false } }
+        return try await runInForeground(leaseID: leaseID, foregroundID: fg.foregroundID, startEpoch: startEpoch, coordinator: coordinator, proposal: proposal)
+    }
+
+    private func runInForeground(
+        leaseID: String,
+        foregroundID: String,
+        startEpoch: UInt64,
+        coordinator: LiveSessionCoordinator,
+        proposal: ValidatedActionProposal
+    ) async throws -> ComputahDriverActionReceipt {
+        let token = UUID()
+        lock.withLock { _ = _foregroundHolders.insert(token) }
+        func release(_ reason: String) async {
+            _ = try? await endForeground(leaseID: leaseID, foregroundID: foregroundID, reason: reason)
+            lock.withLock { _ = _foregroundHolders.remove(token) }
+        }
         do {
             // Foreground acquisition can outlive Stop, a correction, or a display change.
             guard !Task.isCancelled, coordinator.stateEpoch == startEpoch else { throw CancellationError() }
             let result = try await actRaw(proposal: proposal, deliveryMode: .foreground)
-            _ = try? await endForeground(leaseID: leaseID, foregroundID: fg.foregroundID, reason: "action_complete")
+            await release("action_complete")
             return result
         } catch {
-            _ = try? await endForeground(leaseID: leaseID, foregroundID: fg.foregroundID, reason: "action_error")
+            await release("action_error")
             throw error
         }
     }

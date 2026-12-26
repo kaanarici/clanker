@@ -51,6 +51,37 @@ final class ProviderSetupTests: XCTestCase {
     }
 
     @MainActor
+    func testReplacingModelAdapterResetsSequenceAndCommandDeduplication() async throws {
+        let ws1 = MockLiveWebSocketTransport()
+        let old = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: ws1)
+        let ctrl = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: old, transcriber: OfflineStubTranscriber())
+        let obs = ctrl.publishFreshFixtureObservation()
+        let ns1 = ctrl.coordinator.connectionNamespace
+        for seq in UInt64(1)...5 {
+            let outcome = ctrl.coordinator.ingest(CommandUpdate(
+                connectionNamespace: ns1, sequenceID: seq, commandID: "http_resp_\(seq)", op: .ready, kind: .task,
+                sourceFrameID: obs.frameID, steeringRevision: ctrl.coordinator.steeringRevision,
+                displayGeneration: ctrl.coordinator.displayGeneration, payload: CommandPayload(taskTitle: "Old \(seq)")
+            ), liveObservation: obs)
+            XCTAssertEqual(outcome, .taskStatusUpdated("Old \(seq)"))
+        }
+
+        let ws2 = MockLiveWebSocketTransport()
+        let replacement = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: ws2)
+        ctrl.setModelAdapter(replacement)
+        let ns2 = ctrl.coordinator.connectionNamespace
+        XCTAssertEqual(ns2, ns1 + 1)
+
+        // The replacement adapter starts fresh at sequenceID 1 and may reuse generated IDs like http_resp_1.
+        let firstNew = ctrl.coordinator.ingest(CommandUpdate(
+            connectionNamespace: ns2, sequenceID: 1, commandID: "http_resp_1", op: .ready, kind: .task,
+            sourceFrameID: obs.frameID, steeringRevision: ctrl.coordinator.steeringRevision,
+            displayGeneration: ctrl.coordinator.displayGeneration, payload: CommandPayload(taskTitle: "New 1")
+        ), liveObservation: obs)
+        XCTAssertEqual(firstNew, .taskStatusUpdated("New 1"))
+    }
+
+    @MainActor
     func testOfflineChoiceAndMissingKeySurviveRestart() throws {
         let controller = LiveCompanionController()
         controller.isSessionRunning = true

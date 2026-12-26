@@ -300,6 +300,7 @@ extension LiveCompanionController {
         let attempt = driverRestarts
         trackTask { this in
             try? await Task.sleep(for: .milliseconds(min(attempt, 5) * this.driverRestartDelayMS))
+            guard !Task.isCancelled else { return }
             await this.startLiveSession(driver: this.makeDriver?())
             this.issue = this.isLiveCapture ? nil
                 : LiveIssue(kind: .driverRestarting, title: "The controls stopped", detail: "Quit and reopen Clanker.")

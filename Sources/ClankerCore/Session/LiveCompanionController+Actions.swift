@@ -117,7 +117,10 @@ extension LiveCompanionController {
 
     /// The window's snapshot from `epoch`, or a fresh lease-and-observe of it; either way cached for the next action.
     func windowObservation(_ w: ComputahWindowInfo, epoch: UInt64, client: ComputahProcessClient) async throws -> (Observation, cached: Bool) {
-        if let cached = windowSnapshots[w.windowID], cached.epoch == epoch { return (cached, true) }
+        if let cached = windowSnapshots[w.windowID], cached.epoch == epoch,
+           let activeLease = leases[w.windowID], cached.leaseID == activeLease.leaseID, cached.leaseGeneration == activeLease.generation {
+            return (cached, true)
+        }
         let fresh = try await observeWindow(w, client: client)
         windowSnapshots[w.windowID] = fresh
         return (fresh, false)

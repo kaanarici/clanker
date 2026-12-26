@@ -346,4 +346,83 @@ final class LiveRecoveryTests: LiveTestCase {
             return asked() == 4
         }
     }
+
+    func testStopDuringDriverRestartBackoffCancelsRestart() async throws {
+        try await recovering(driver([Self.notes]))
+        ctrl.driverRestartDelayMS = 400
+        let restarts = TestBox(0)
+        ctrl.makeDriver = {
+            restarts.mutate { $0 += 1 }
+            return nil
+        }
+        await start("Click Notes")
+        d.terminate()
+        await expect(2) { ctrl.issue?.kind == .driverRestarting }
+        ctrl.stopSession()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(restarts.get(), 0, "cancelling during driver restart backoff must not launch a new driver")
+    }
+
+    func testSameAppWindowLeaseReplacementEvictsPreviousWindowSnapshot() async throws {
+        let winA = Win(id: 10, pid: 101, title: "Doc A", rect: CGRect(x: 100, y: 100, width: 400, height: 400))
+        let winB = Win(id: 11, pid: 101, title: "Doc B", rect: CGRect(x: 600, y: 100, width: 400, height: 400))
+        // Simulate Rust lease.rs: starting a lease on PID 101 invalidates any prior lease on PID 101.
+        let activeByPID = TestBox<[Int: String]>([:])
+        let serial = TestBox(0)
+        let strict = MockComputahNDJSONTransport { req in
+            let reqID = (req["request_id"] as? String) ?? "req"
+            let params = (req["params"] as? [String: Any]) ?? [:]
+            func ok(_ result: Any) -> [[String: Any]] { [["type": "result", "request_id": reqID, "ok": true, "result": result]] }
+            let wid = (params["window_id"] as? NSNumber)?.intValue ?? 0
+            let leaseID = (params["lease_id"] as? String) ?? ""
+            switch (req["method"] as? String) ?? "" {
+            case "health":
+                return ok(["ok": true, "protocol_version": 1, "pid": 1, "uptime_ms": 1, "active_leases": 0, "idle": true,
+                           "permissions": ["accessibility_trusted": true, "screen_recording_trusted": true, "input_monitoring_trusted": true,
+                                           "screen_locked": false, "secure_input_active": false, "responsible_self": false]])
+            case "displays":
+                return ok([Self.display(1, Self.main, main: true)])
+            case "apps":
+                return ok([["app_id": "app.101", "name": "Notes", "pid": 101, "active": true, "hidden": false]])
+            case "windows":
+                return ok([winA, winB].map {
+                    ["window_id": $0.id, "pid": $0.pid, "title": $0.title, "bounds": Self.rect($0.rect), "focused": false,
+                     "selectable": true, "minimized": false, "on_screen": true, "off_space": false, "layer": 0] as [String: Any]
+                })
+            case "start":
+                let n = serial.mutate { v -> Int in v += 1; return v }
+                let id = "lease-101-\(n)"
+                activeByPID.mutate { $0[101] = id }
+                return ok(["lease_id": id, "generation": 1, "window_id": wid, "delivery_mode": "background",
+                           "app": ["app_id": "app.101", "name": "Notes", "pid": 101, "active": true, "hidden": false]])
+            case "observe":
+                guard activeByPID.get()[101] == leaseID else {
+                    return [["type": "result", "request_id": reqID, "ok": false,
+                             "error": ["code": "driver_error", "refusal": "lease_revoked", "message": "evicted"]]]
+                }
+                let w = wid == 10 ? winA : winB
+                return ok(["snapshot_id": "snap-\(leaseID)-\(wid)", "lease_id": leaseID, "generation": 1, "window_id": wid,
+                           "title": w.title, "bounds": Self.rect(w.rect), "scale_x": 1.0, "scale_y": 1.0, "root_kind": "window",
+                           "elements": [], "elapsed_ms": 1])
+            case "act":
+                guard activeByPID.get()[101] == leaseID else {
+                    return ok(["snapshot_id": params["snapshot_id"] ?? "", "lease_id": leaseID, "generation": 1,
+                               "delivery_mode": "background", "effect": "refused", "code": "lease_revoked",
+                               "reason": "evicted by same-app window lease", "evidence": [], "elapsed_ms": 1])
+                }
+                return ok(["snapshot_id": params["snapshot_id"] ?? "", "lease_id": leaseID, "generation": 1,
+                           "delivery_mode": "background", "effect": "confirmed", "evidence": [], "elapsed_ms": 1])
+            case "stop": return ok(["stopped": true, "lease_id": leaseID, "stop_generation": 2])
+            default: return ok(["ok": true, "shutdown": true])
+            }
+        }
+        try await live(strict, on: [winA, winB])
+        await start("Alternate between A and B")
+        let r1 = try await call("a1", "click", at(200, 200))
+        let r2 = try await call("b1", "click", at(700, 200))
+        let r3 = try await call("a2", "click", at(200, 200))
+        XCTAssertTrue(r1.ok && r2.ok && r3.ok, "A -> B -> A on same PID must succeed without hitting stale lease_revoked")
+        // Zero refused acts: Swift evicted A's stale lease/snapshot when B took PID 101's lease.
+        XCTAssertEqual(acts.count, 3, "no wasted refused act against evicted lease")
+    }
 }

@@ -242,7 +242,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     var stream = ToolCallStream()
 
     /// `generate: false` requests sent and not created yet, oldest first, with the frame each one carries.
-    var pendingPreloads: [UInt64?] = []
+    var pendingPreloads: [(token: UUID, frameID: UInt64?)] = []
     /// Created `generate: false` responses not completed yet, with their frame.
     var openPreloads: [String: UInt64?] = [:]
     /// The screenshot the model already has from the latest preload; a turn on it sends just the words.
@@ -454,9 +454,10 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         guard !lock.withLock({ isWarmedUp && isConnected }) else { return }
         do {
             try await ensureConnected()
-            lock.withLock { pendingPreloads.append(nil) }
+            let token = UUID()
+            lock.withLock { pendingPreloads.append((token, nil)) }
             do { try await sendJSON(buildWarmupPayload()) } catch {
-                lock.withLock { _ = pendingPreloads.popLast() }
+                lock.withLock { pendingPreloads.removeAll { $0.token == token } }
                 throw error
             }
             lock.withLock { isWarmedUp = true }
@@ -470,22 +471,27 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     @discardableResult
     public func preload(observation: Observation, frame: CapturedFrame?) async -> Bool {
         guard frame?.jpegData != nil, (try? await ensureConnected()) != nil else { return false }
-        let payload: [String: Any]? = lock.withLock {
+        let token = UUID()
+        let prepared: (payload: [String: Any], clearedCallIDs: Set<String>)? = lock.withLock {
             guard !isBusyLocked, preloadedFrameID != observation.frameID else { return nil }
             // Calls left open by a Stop need outputs before the chain can continue.
-            let outputs = unansweredCallIDs.sorted().map { Self.output($0, "{\"ok\":false,\"stopped_by_user\":true}") }
+            let cleared = unansweredCallIDs
+            let outputs = cleared.sorted().map { Self.output($0, "{\"ok\":false,\"stopped_by_user\":true}") }
             unansweredCallIDs.removeAll()
             let screen = Self.buildUserMessageItem(instruction: "The screen now.", observation: observation, frame: frame, deicticCrop: nil, pixels: stream.pixels)
             var p = buildTurnPayload(input: outputs + [screen], previousResponseID: previousResponseID)
             // `prompt_cache_options.prewarm` is refused on this request (live check), so the screenshot is
             // uploaded and prepared here, and written to the prompt cache by the turn itself.
             p["generate"] = false
-            pendingPreloads.append(observation.frameID)
-            return p
+            pendingPreloads.append((token, observation.frameID))
+            return (p, cleared)
         }
-        guard let payload else { return false }
-        do { try await sendJSON(payload) } catch {
-            lock.withLock { _ = pendingPreloads.popLast() }
+        guard let prepared else { return false }
+        do { try await sendJSON(prepared.payload) } catch {
+            lock.withLock {
+                pendingPreloads.removeAll { $0.token == token }
+                unansweredCallIDs.formUnion(prepared.clearedCallIDs)
+            }
             return false
         }
         return true

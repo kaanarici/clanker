@@ -80,7 +80,7 @@ extension OpenAIResponsesWebSocketAdapter {
         case "response.created":
             if let respID, lock.withLock({ () -> Bool in
                 guard !pendingPreloads.isEmpty else { return false }
-                openPreloads[respID] = pendingPreloads.removeFirst()
+                openPreloads[respID] = pendingPreloads.removeFirst().frameID
                 return true
             }) {
                 break

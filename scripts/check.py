@@ -105,7 +105,7 @@ def tests(only, rounds):
         return False
     names = [l.strip() for l in listed.stdout.splitlines() if re.match(r"^\w+\.\w+/\w+$", l.strip())]
     if only:
-        names = [n for n in names if any(o.lower() in n.split("/")[0].lower() or o.lower() in n.split("/")[1].lower() for o in only)]
+        names = [n for n in names if any(o.lower() in n.split("/")[0].split(".")[-1].lower() or o.lower() in n.split("/")[1].lower() for o in only)]
     bundle = test_bundle()
     if not names or not bundle:
         say("FAILED tests: nothing to run" if not names else "FAILED tests: .xctest bundle not found")

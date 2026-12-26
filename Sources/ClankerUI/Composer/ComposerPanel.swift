@@ -287,7 +287,7 @@ public final class ComposerPanelController: NSObject {
                 guard let self, let panel = self.panel, panel.isVisible else { return }
                 let mouse = self.pointer
                 // Not on the way to or from the Dock, or its × would ride along beside the orb.
-                let over = self.isOpen && self.flight.progress > 0.9 && Self.hoverZone(panelFrame: panel.frame).contains(mouse)
+                let over = self.isOpen && self.flight.progress > 0.9 && Self.hoverZone(panelFrame: panel.frame, contentWidth: self.flight.contentWidth).contains(mouse)
                 if self.flight.hovering != over { self.flight.hovering = over }
                 let helperHover: String? = {
                     guard self.flight.progress > 0.9,
@@ -337,7 +337,7 @@ public final class ComposerPanelController: NSObject {
 
     private func makePanel() {
         openOrigin = Self.openOrigin(on: Self.screenUnderPointer()?.visibleFrame ?? .zero, size: size)
-        CursorSpeedSetting.restore(into: controller)
+        CursorSpeedSetting.migrateLegacyIfNeeded(into: controller)
         // macOS caches Dock icons per bundle path, so a rebuilt icon can keep showing the old art.
         // Set the Dock icon from the bundled file so the running app always shows the current one.
         DockIcon.set(.home)
@@ -500,10 +500,12 @@ public final class ComposerPanelController: NSObject {
         }
     }
 
-    /// The visible composer region inside the panel: the top band holding the capsule or orb + pill,
-    /// plus a little margin so the corner × stays reachable.
-    nonisolated static func hoverZone(panelFrame f: CGRect) -> CGRect {
-        CGRect(x: f.midX - 190, y: f.maxY - 140, width: 380, height: 140)
+    /// The visible composer region inside the panel: the capsule, orb + pill, or expanded editor,
+    /// plus a little margin so the corner × stays reachable in every mode.
+    nonisolated static func hoverZone(panelFrame f: CGRect, contentWidth: CGFloat = 0) -> CGRect {
+        let width = max(380, contentWidth + 44)
+        let height: CGFloat = contentWidth > 420 ? max(140, ExpandedComposerView.size.height + 44) : 140
+        return CGRect(x: f.midX - width / 2, y: f.maxY - height, width: width, height: height)
     }
 
     /// Hit-tests teammate marbles (and an already-open helper's glass tag + ×) in AppKit screen

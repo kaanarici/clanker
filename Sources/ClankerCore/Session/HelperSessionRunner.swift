@@ -18,6 +18,9 @@ final class HelperSessionRunner {
     private var lastSummaryNote: String?
     /// Points sent ahead while a call was still streaming in. Its last update doesn't repeat them.
     private var aimed: [String: [CGPoint]] = [:]
+    /// Observations captured for this helper, keyed by frameID, so a main-agent display switch never re-grounds its clicks.
+    private var observations: [UInt64: Observation] = [:]
+    private var latestObservation: Observation?
 
     init(id: String, name: String, task: String, color: AgentColor, controller: LiveCompanionController) {
         self.id = id
@@ -50,8 +53,10 @@ final class HelperSessionRunner {
             + "\nAll drawings, frost spotlights, and labels you create are tinted \(color.rawValue)."
             + "\nFinish concisely and stop calling tools once your sub-task is done."
         let model = controller.preferences.model
+        var helperModel = model.modelID.contains("realtime") ? ModelConfiguration.preferredTerraFast : model
+        helperModel.allowNetworkTransmission = model.allowNetworkTransmission
         let adapter = LiveCompanionController.liveAdapter(
-            model.modelID.contains("realtime") ? .preferredTerraFast : model, key: controller.runtimeAPIKey, budget: controller.budget,
+            helperModel, key: controller.runtimeAPIKey, budget: controller.budget,
             helperInstructions: instructions, webSocket: controller.helperTransportFactory?(), http: controller.helperHTTPTransportFactory?())
         self.adapter = adapter
 
@@ -86,6 +91,7 @@ final class HelperSessionRunner {
                 guard !runner.cancelled, !Task.isCancelled else { return }
                 controller.updateHelperState(id: runner.id, phase: .thinking)
                 let screen = await controller.helperScreen()
+                if let obs = screen?.observation { runner.remember(obs) }
                 await adapter.submit(runner.taskText, frame: screen?.frame, in: controller.helperContext(screen))
             } catch {
                 if !runner.cancelled, !Task.isCancelled { runner.finish(error.localizedDescription) }
@@ -133,9 +139,15 @@ final class HelperSessionRunner {
         }
     }
 
+    private func remember(_ obs: Observation) {
+        observations[obs.frameID] = obs
+        latestObservation = obs
+        if observations.count > 16, let oldest = observations.keys.min() { observations.removeValue(forKey: oldest) }
+    }
+
     private func handleHelperUpdate(_ update: CommandUpdate) async {
         guard !cancelled, !Task.isCancelled, let controller, let adapter else { return }
-        let source = controller.anyObservation
+        let source = observations[update.sourceFrameID] ?? latestObservation ?? controller.anyObservation
         var payload = update.payload
         // A widget's last update has its place in full.
         if update.kind != .showWidget { payload.points = (aimed.removeValue(forKey: update.commandID) ?? []) + payload.points }
@@ -171,6 +183,11 @@ final class HelperSessionRunner {
             reply = LiveCompanionController.json(outcome)
 
         case .hover, .click, .doubleClick, .rightClick, .drag, .scroll, .text, .hotkey:
+            if source.displayGeneration != controller.coordinator.displayGeneration {
+                reply = LiveCompanionController.json(ok: false, error: "display_changed: the display changed since your screenshot")
+                withScreen = true
+                break
+            }
             controller.updateHelperState(id: id, phase: .acting)
             let proposal = ValidatedActionProposal(commandID: itemID, toolCallID: payload.toolCallID ?? update.commandID, kind: update.kind,
                                                    sourceObservation: source, payload: payload, targetPointCG: points.first, approvedByReview: nil)
@@ -196,6 +213,7 @@ final class HelperSessionRunner {
         // A moment for what it did to show.
         if withScreen { try? await Task.sleep(for: .milliseconds(250)) }
         let screen = withScreen ? await controller.helperScreen() : nil
+        if let obs = screen?.observation { remember(obs) }
         guard !cancelled, !Task.isCancelled else { return }
         await adapter.answer(payload.toolCallID ?? update.commandID, reply, frame: screen?.frame, in: controller.helperContext(screen))
         guard !cancelled, !Task.isCancelled else { return }

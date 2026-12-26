@@ -121,7 +121,22 @@ final class ExpandedComposerTests: XCTestCase {
         XCTAssertEqual(MarkdownEdit.wrap(wrapped, bold.selection, open: "**", close: "**").applied(to: wrapped), "make it")
 
         let listed = MarkdownEdit.toggleLinePrefix("a\nb", NSRange(location: 0, length: 3), "- ")
-        XCTAssertEqual(listed.applied(to: "a\nb"), "- a\n- b")
-        XCTAssertEqual(MarkdownEdit.toggleLinePrefix("- a\n- b", NSRange(location: 0, length: 7), "- ").applied(to: "- a\n- b"), "a\nb")
+        let listedText = listed.applied(to: "a\nb")
+        XCTAssertEqual(listedText, "- a\n- b")
+        XCTAssertLessThanOrEqual(NSMaxRange(listed.selection), (listedText as NSString).length)
+
+        let unlisted = MarkdownEdit.toggleLinePrefix("- a\n- b", NSRange(location: 0, length: 7), "- ")
+        let unlistedText = unlisted.applied(to: "- a\n- b")
+        XCTAssertEqual(unlistedText, "a\nb")
+        XCTAssertLessThanOrEqual(NSMaxRange(unlisted.selection), (unlistedText as NSString).length,
+                                 "unprefixing 2+ lines must never leave caret past end of string")
+    }
+
+    @MainActor
+    func testExpandedComposerHoverZoneCoversCloseButton() {
+        let panelFrame = CGRect(x: 100, y: 200, width: ComposerPanelController.panelSize.width, height: ComposerPanelController.panelSize.height)
+        let zone = ComposerPanelController.hoverZone(panelFrame: panelFrame, contentWidth: ExpandedComposerView.size.width)
+        let closeButtonPoint = CGPoint(x: panelFrame.midX - ExpandedComposerView.size.width / 2 + 4, y: panelFrame.maxY - 24)
+        XCTAssertTrue(zone.contains(closeButtonPoint), "expanded composer top-left close button must stay inside hoverZone")
     }
 }

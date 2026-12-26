@@ -108,4 +108,42 @@ final class LiveHelperAndPrivacyTests: LiveTestCase {
                       "the turn was logged: \(log)")
         XCTAssertEqual(log.filter { $0.contains("SENTINEL") }, [])
     }
+
+    func testHelperKeepsItsOwnObservationAndDisconnectsWhenFinished() async throws {
+        var prefs = CompanionPreferences()
+        prefs.model = .preferredTerraFast
+        let d = driver([Self.notes], displays: TestBox([Self.display(1, Self.main, main: true), Self.display(2, Self.left)]))
+        try await live(d, on: [Self.notes], preferences: prefs, key: "test")
+        ctrl.displayScreenshotProvider = { id in
+            let rect = id == 2 ? Self.left : Self.main
+            return (FrameChangeDetector.makeSyntheticJPEG(), Int(rect.width), Int(rect.height), rect)
+        }
+        let helperWS = MockLiveWebSocketTransport()
+        ctrl.helperTransportFactory = { helperWS }
+        await start("Work on display 1")
+
+        let spawned = ctrl.spawnHelper(name: "Notes", task: "Click Notes")
+        guard case .success = spawned else { return XCTFail("spawn failed") }
+        await expect(3, "helper sent its initial turn") { !turns(on: helperWS).isEmpty }
+
+        // Main agent switches to display 2 while helper reply is still in flight; helper must keep display 1's transform!
+        let mainObsBefore = try XCTUnwrap(ctrl.coordinator.latestObservation)
+        XCTAssertEqual(mainObsBefore.transform.displayID, 1)
+        _ = try await ctrl.observeScreen(displayID: 2)
+        XCTAssertEqual(ctrl.coordinator.latestObservation?.transform.displayID, 2)
+
+        helperWS.pushIncomingJSON(["type": "response.created", "response": ["id": "rh1"]])
+        helperWS.pushIncomingJSON(["type": "response.output_item.added", "item": ["id": "ih1", "type": "function_call", "call_id": "hc1", "name": "click"]])
+        let clickArgs = #"{"x":\#(400.0 / Self.main.width),"y":\#(350.0 / Self.main.height)}"#
+        helperWS.pushIncomingJSON(["type": "response.function_call_arguments.done", "item_id": "ih1", "arguments": clickArgs])
+        helperWS.pushIncomingJSON(["type": "response.completed", "response": ["id": "rh1"]])
+        await expect(3, "helper click lands on display 1 Notes window") { self.acts.count == 1 }
+        XCTAssertEqual(acts.first?.lease, "lease-10", "helper must map through its own display-1 observation, not main's display-2")
+        await expect(3, "helper answered click") { outputItem("hc1", on: helperWS) != nil }
+
+        // When helper finishes normally, its WebSocket must disconnect instead of leaking open.
+        helperWS.pushIncomingJSON(["type": "response.created", "response": ["id": "rh2"]])
+        helperWS.pushIncomingJSON(["type": "response.completed", "response": ["id": "rh2", "output": []]])
+        await expect(3, "helper WebSocket disconnects on finish") { helperWS.isClosed }
+    }
 }

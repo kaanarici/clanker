@@ -123,7 +123,7 @@ extension LiveCompanionController {
 
     func helperDidFinish(id: String, name: String, summary: String) {
         updateHelperState(id: id, phase: .done)
-        helperRunners.removeValue(forKey: id)
+        helperRunners.removeValue(forKey: id)?.cancel()
         enqueueHelperReport(name: name, summary: summary)
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 2_200_000_000)

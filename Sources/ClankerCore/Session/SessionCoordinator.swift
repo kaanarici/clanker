@@ -112,6 +112,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
             dropUnfinishedLocked()
             connectionNamespace += 1
             lastSequence.removeAll()
+            consumedCommandIDs.removeAll()
             return connectionNamespace
         }
     }

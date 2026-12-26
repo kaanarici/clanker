@@ -444,14 +444,23 @@ extension LiveCompanionController {
             snapshotPrefix: "screen-\(target)", windows: windows, deskMapDisplayID: target)
     }
 
-    /// The display as it is now, for a helper: seen through the main agent's observation, which stays the current one,
-    /// so nothing the main agent has planned goes stale. Nil while it looks at a single window on another desktop.
+    /// The display as it is now, for a helper: captures a fresh frame with its own frameID and snapshot of the
+    /// transform so nothing the main agent has planned goes stale and a later main display switch cannot re-ground it.
     func helperScreen() async -> (observation: Observation, frame: CapturedFrame)? {
         guard isLive else { return nil }
         if coordinator.latestObservation == nil { _ = try? await observeScreen() }
         guard let obs = coordinator.latestObservation, !obs.snapshotID.hasPrefix(Self.offSpacePrefix),
               let shot = try? await captureScreen(obs.transform.displayID) else { return nil }
-        return (obs, CapturedFrame(frameID: obs.frameID, width: shot.width, height: shot.height, jpegData: shot.jpegData))
+        nextScreenFrameID += 1
+        let frameID = nextScreenFrameID
+        let size = CGSize(width: shot.width, height: shot.height)
+        let helperObs = Observation(
+            frameID: frameID, epoch: coordinator.stateEpoch, displayGeneration: coordinator.displayGeneration,
+            windowID: obs.windowID, windowTitle: obs.windowTitle, windowBoundsCG: obs.windowBoundsCG,
+            transform: transform(of: obs.windowBoundsCG, imageSize: size, on: obs.transform.displayID, scale: obs.transform.backingScaleFactor),
+            snapshotID: "helper-\(obs.transform.displayID)-\(frameID)", contentID: frameID, desktopContext: obs.desktopContext
+        )
+        return (helperObs, CapturedFrame(frameID: frameID, width: shot.width, height: shot.height, jpegData: shot.jpegData))
     }
 
     /// Publishes a screenshot and registers it as the observation the following tool calls are grounded on.
@@ -528,7 +537,15 @@ extension LiveCompanionController {
             if lease == nil {
                 lease = try await client.startLease(ComputahStartRequest(sessionID: "computah-live", pid: w.pid, windowID: w.windowID,
                                                                          deliveryMode: .background, resetUserStop: true))
-                leases[w.windowID] = lease
+                if let lease {
+                    // Rust replaces any earlier lease for the same application PID; drop stale cached leases & snapshots for that PID.
+                    let evicted = leases.filter { $0.key != w.windowID && $0.value.app.pid == w.pid }.map(\.key)
+                    for oldWindowID in evicted {
+                        leases.removeValue(forKey: oldWindowID)
+                        windowSnapshots.removeValue(forKey: oldWindowID)
+                    }
+                    leases[w.windowID] = lease
+                }
             }
             guard let lease else { throw ComputahClientError.missingLease }
             let seen = try await client.observe(ComputahObserveRequest(
