@@ -387,30 +387,39 @@ pub(super) fn perform_drag(
         super::focus_tap::wait_for_press(target.pid, ev_num);
     }
     thread::sleep(DRAG_POST_PRESS_SETTLE);
-    if let Err(eff) = trace_through(target, &mut pressed, via, ev_num, last_self_input) {
-        return eff;
-    }
+    let mut motion_err =
+        trace_through(target, &mut pressed, via, ev_num, last_self_input).err().map(|e| format!("{e:?}"));
 
     let draws =
         !via.is_empty() || from_hit.as_ref().is_some_and(|(_, role)| matches!(role.as_str(), "AXCanvas" | "AXImage"));
-    if !draws && let Some(past) = just_past(from, to, target.win_bounds) {
+    let mut saw_native_drag = false;
+    if motion_err.is_none()
+        && !draws
+        && let Some(past) = just_past(from, to, target.win_bounds)
+    {
         let through = if watch_native_drag {
             background_drag_motion(target, &mut pressed, past, ev_num, on_surface, last_self_input)
         } else {
             foreground_drag_motion(target, &mut pressed, past, ev_num, last_self_input)
         };
-        if let Err(eff) = through {
-            return eff;
+        match through {
+            Ok(m) => saw_native_drag |= m.saw_native_drag,
+            Err(e) => motion_err = Some(format!("{e:?}")),
         }
     }
-    let motion = if watch_native_drag {
-        background_drag_motion(target, &mut pressed, to, ev_num, on_surface, last_self_input)
-    } else {
-        foreground_drag_motion(target, &mut pressed, to, ev_num, last_self_input)
-    };
+    if motion_err.is_none() {
+        let motion = if watch_native_drag {
+            background_drag_motion(target, &mut pressed, to, ev_num, on_surface, last_self_input)
+        } else {
+            foreground_drag_motion(target, &mut pressed, to, ev_num, last_self_input)
+        };
+        match motion {
+            Ok(m) => saw_native_drag |= m.saw_native_drag,
+            Err(e) => motion_err = Some(format!("{e:?}")),
+        }
+    }
 
-    let saw_native_drag = motion.as_ref().is_ok_and(|m| m.saw_native_drag) || target_has_drag_image(target);
-    let motion_err = motion.as_ref().err().map(|e| format!("{e:?}"));
+    saw_native_drag |= target_has_drag_image(target);
     // A revoked or failed motion still releases the button, without reactivating the window.
     let release_err = pressed.release(1, last_self_input).err().map(|e| format!("{e:?}"));
     if let Some(interrupted) = motion_err.or(release_err) {

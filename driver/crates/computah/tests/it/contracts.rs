@@ -204,7 +204,7 @@ fn lease_fencing_permission_change_and_user_stop_memory() -> Result<(), String> 
 }
 
 #[test]
-fn human_activity_yield_aborts_and_returns_fresh_observe() -> Result<(), String> {
+fn human_activity_yield_aborts_without_dispatching() -> Result<(), String> {
     let driver = HarnessDriver::new();
     let engine = ComputerEngine::new(Arc::clone(&driver) as Arc<dyn SurfaceDriver>);
     let (lease_id, _, snap_id, target) = start_and_observe(&engine)?;
@@ -212,7 +212,7 @@ fn human_activity_yield_aborts_and_returns_fresh_observe() -> Result<(), String>
     driver.human_active.store(true, Ordering::SeqCst);
     let receipt = engine.act(&ActRequest {
         lease_id,
-        snapshot_id: snap_id.clone(),
+        snapshot_id: snap_id,
         generation: None,
         permission_fingerprint: None,
         delivery_mode: None,
@@ -225,8 +225,6 @@ fn human_activity_yield_aborts_and_returns_fresh_observe() -> Result<(), String>
     });
     assert_eq!(receipt.effect.refusal_code(), Some(RefusalCode::UserActive));
     assert_eq!(driver.dispatched(), 0);
-    let fresh = receipt.fresh_observe.ok_or_else(|| "UserActive must include fresh_observe".to_string())?;
-    assert_ne!(fresh.snapshot_id, snap_id);
     Ok(())
 }
 

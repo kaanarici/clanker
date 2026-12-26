@@ -209,8 +209,9 @@ fn resolve(
         Err(eff) => return Err(eff),
     };
     if let Some(expected) = item.table_stamp {
+        let deadline = Instant::now() + Duration::from_millis(80);
         let table = match role.as_str() {
-            "AXTextField" => copy_ax_ui_element(live.as_ptr(), "AXParent").filter(|parent| {
+            "AXTextField" => ancestors(live.as_ptr(), deadline).take(8).find(|parent| {
                 matches!(copy_ax_string(parent.as_ptr(), "AXRole").as_deref(), Some("AXTable" | "AXGrid"))
             }),
             "AXTable" | "AXGrid" => Some(live.clone()),

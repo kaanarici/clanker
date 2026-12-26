@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::{DeliveryMode, ObserveResponse};
+use crate::protocol::DeliveryMode;
 
 /// What was read back after an action, proving it took effect.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -117,6 +117,11 @@ impl ActionEffect {
     }
 
     #[must_use]
+    pub fn unverifiable_uncertain(reason: impl Into<String>) -> Self {
+        Self::Unverifiable { reason: reason.into(), delivery_uncertain: true }
+    }
+
+    #[must_use]
     pub fn suspected_noop(reason: impl Into<String>) -> Self {
         Self::SuspectedNoop { reason: reason.into() }
     }
@@ -157,8 +162,6 @@ pub struct ActionReceipt {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub non_replayable_id: Option<String>,
     pub elapsed_ms: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fresh_observe: Option<Box<ObserveResponse>>,
 }
 
 /// `text` typed into a field among the `kept` characters that were there before (all but the selection it replaced).

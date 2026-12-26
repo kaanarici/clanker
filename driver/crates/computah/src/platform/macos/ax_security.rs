@@ -288,8 +288,16 @@ fn verify_point_via_exhaustive_window_scan(
         let cur_role = match check_live_element_probe(cur.as_ptr(), mode) {
             Ok(role) => role,
             Err(PointProbeError::Refusal(sec_eff)) => {
-                // Fail closed if this password/sensitive/blocked node covers `pt` OR has unreadable bounds.
-                let covers_pt = read_element_bounds(cur.as_ptr()).is_none_or(|b| b.contains(pt.0, pt.1));
+                // Fail closed if this password/sensitive/blocked node covers `pt` OR has invalid/unreadable bounds.
+                let covers_pt = read_element_bounds(cur.as_ptr()).is_none_or(|b| {
+                    !b.x.is_finite()
+                        || !b.y.is_finite()
+                        || !b.width.is_finite()
+                        || !b.height.is_finite()
+                        || b.width <= 0.0
+                        || b.height <= 0.0
+                        || b.contains(pt.0, pt.1)
+                });
                 if covers_pt {
                     return Err(sec_eff);
                 }

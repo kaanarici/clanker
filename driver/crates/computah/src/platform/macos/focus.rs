@@ -5,8 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
-use std::fs::{File, OpenOptions};
-use std::os::fd::AsRawFd;
+use std::fs::{File, TryLockError};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -14,6 +13,7 @@ use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
 use crate::driver::RevocationFence;
+use crate::platform::foreground_lease::{computah_lock_dir, open_lockfile};
 use crate::protocol::{MouseButton, Rect};
 use crate::receipt::{ActionEffect, RefusalCode};
 
@@ -30,8 +30,10 @@ use super::ffi::{
     K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS, K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY, ProcessSerialNumber,
     SUBTYPE_APP_ACTIVATED, SUBTYPE_APP_DEACTIVATED, SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST, kCFBooleanTrue,
 };
+#[cfg(any(test, feature = "test-hooks"))]
+pub use super::focus_tap::drive_key_focus_claim_for_test;
 use super::focus_tap::{FocusShared, MutationTap, release_key_focus};
-pub use super::focus_tap::{FocusTapDecision, drive_key_focus_claim_for_test, evaluate_focus_tap_event};
+pub use super::focus_tap::{FocusTapDecision, evaluate_focus_tap_event};
 use super::objc_rt::{AutoreleasePool, ensure_appkit_loaded, objc_class, objc_msgSend, objc_sel};
 
 const DEFAULT_DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(500);
@@ -229,6 +231,7 @@ fn post_synthetic_other_event(
 
 /// Live qualification hook: build a real `NSEvent` type-21 focus event (`0x8000` gained or
 /// `0x4000` lost) and post it to `pid`. Returns whether the event was created and posted.
+#[cfg(any(test, feature = "test-hooks"))]
 #[must_use]
 pub fn post_focus_event_for_test(pid: i32, gained: bool) -> bool {
     let subtype = if gained { SUBTYPE_FOCUS_GAINED } else { SUBTYPE_FOCUS_LOST };
@@ -278,12 +281,16 @@ impl TargetPidLock {
     fn acquire(target_pid: u32) -> Result<Option<Self>, ActionEffect> {
         let deadline = Instant::now() + Self::MAX_WAIT;
         let me = thread::current().id();
+        let lock_path = computah_lock_dir().join(format!("bg-pid-{target_pid}.lock"));
         loop {
             check_fence()?;
             let mut stale_fd = None;
             {
                 let Ok(mut map) = pid_locks().lock() else {
-                    return Ok(None);
+                    return Err(ActionEffect::refused(
+                        RefusalCode::BackgroundUnavailable,
+                        "internal pid lock map poisoned",
+                    ));
                 };
                 if let Some(entry) = map.get_mut(&target_pid) {
                     if entry.refcount > 0 {
@@ -293,48 +300,51 @@ impl TargetPidLock {
                         }
                         // Another thread in this process holds the target PID lock: wait.
                     } else {
-                        // SAFETY: `entry.file` is a valid open descriptor owned by this entry.
-                        let rc = unsafe { libc::flock(entry.file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-                        if rc == 0 {
-                            entry.owner = Some(me);
-                            entry.refcount = 1;
-                            return Ok(Some(Self { target_pid }));
-                        }
-                        let err = std::io::Error::last_os_error();
-                        if err.raw_os_error() != Some(libc::EWOULDBLOCK) && err.raw_os_error() != Some(libc::EAGAIN) {
-                            stale_fd = map.remove(&target_pid);
+                        match entry.file.try_lock() {
+                            Ok(()) => {
+                                entry.owner = Some(me);
+                                entry.refcount = 1;
+                                return Ok(Some(Self { target_pid }));
+                            }
+                            Err(TryLockError::WouldBlock) => {}
+                            Err(TryLockError::Error(_)) => {
+                                stale_fd = map.remove(&target_pid);
+                            }
                         }
                     }
                 } else {
                     drop(map);
-                    let path = std::env::temp_dir().join(format!("computah-bg-pid-{target_pid}.lock"));
-                    let Ok(file) = OpenOptions::new().create(true).read(true).write(true).truncate(false).open(&path)
-                    else {
+                    let Ok(file) = open_lockfile(&lock_path) else {
                         return Ok(None);
                     };
-                    // SAFETY: `file` is a valid open descriptor for this check.
-                    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-                    if rc == 0 {
-                        if let Ok(mut map) = pid_locks().lock() {
-                            if let Some(existing) = map.get_mut(&target_pid) {
-                                if existing.refcount == 0 {
-                                    let old = std::mem::replace(&mut existing.file, file);
-                                    existing.owner = Some(me);
-                                    existing.refcount = 1;
-                                    drop(map);
-                                    drop(old);
+                    match file.try_lock() {
+                        Ok(()) => {
+                            if let Ok(mut map) = pid_locks().lock() {
+                                if let Some(existing) = map.get_mut(&target_pid) {
+                                    if existing.refcount == 0 {
+                                        let old = std::mem::replace(&mut existing.file, file);
+                                        existing.owner = Some(me);
+                                        existing.refcount = 1;
+                                        drop(map);
+                                        drop(old);
+                                        return Ok(Some(Self { target_pid }));
+                                    }
+                                    // Another thread claimed this PID concurrently; drop our FD and retry.
+                                    drop(file.unlock());
+                                } else {
+                                    map.insert(target_pid, ProcessPidLock { file, owner: Some(me), refcount: 1 });
                                     return Ok(Some(Self { target_pid }));
                                 }
                             } else {
-                                map.insert(target_pid, ProcessPidLock { file, owner: Some(me), refcount: 1 });
-                                return Ok(Some(Self { target_pid }));
+                                drop(file.unlock());
+                                return Err(ActionEffect::refused(
+                                    RefusalCode::BackgroundUnavailable,
+                                    "internal pid lock map poisoned",
+                                ));
                             }
                         }
-                        return Ok(None);
-                    }
-                    let err = std::io::Error::last_os_error();
-                    if err.raw_os_error() != Some(libc::EWOULDBLOCK) && err.raw_os_error() != Some(libc::EAGAIN) {
-                        return Ok(None);
+                        Err(TryLockError::WouldBlock) => {}
+                        Err(TryLockError::Error(_)) => return Ok(None),
                     }
                 }
             }
@@ -358,10 +368,7 @@ impl Drop for TargetPidLock {
             entry.refcount = entry.refcount.saturating_sub(1);
             if entry.refcount == 0 {
                 entry.owner = None;
-                // SAFETY: Releases cross-process `flock` while keeping FD cached.
-                unsafe {
-                    let _ = libc::flock(entry.file.as_raw_fd(), libc::LOCK_UN);
-                }
+                drop(entry.file.unlock());
             }
         }
     }

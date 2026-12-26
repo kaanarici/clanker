@@ -10,8 +10,7 @@
 #![allow(unsafe_code, reason = "isolated macOS CoreGraphics/SkyLight/ImageIO FFI")]
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{File, OpenOptions};
-use std::os::fd::AsRawFd;
+use std::fs::{File, OpenOptions, TryLockError};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -26,6 +25,7 @@ use base64::Engine as _;
 
 use crate::driver::DriverError;
 use crate::lease::WINDOW_MOVED_TOLERANCE_PT;
+use crate::platform::foreground_lease::{computah_lock_dir, open_lockfile};
 use crate::platform::planner::{
     WindowOverlayRecord, collect_composited_window_ids, compute_downscale_dimensions, compute_scale_factors,
 };
@@ -66,32 +66,36 @@ const SKYLIGHT_MIN_WIDTH_RATIO: f64 = 0.95;
 /// `computah` processes wedge `replayd` for 15+ seconds; serializing just the ~20–70 ms capture
 /// call (releasing before JPEG downscale/encode) keeps multi-agent screenshots fast and deadlock-free.
 struct CaptureLock {
-    _file: File,
+    file: File,
 }
 
 impl CaptureLock {
     const MAX_WAIT: Duration = Duration::from_secs(4);
     const POLL_SLICE: Duration = Duration::from_millis(5);
 
-    fn acquire() -> Option<Self> {
-        let path = std::env::temp_dir().join("computah-macos-capture.lock");
-        let file = OpenOptions::new().create(true).read(true).write(true).truncate(false).open(&path).ok()?;
+    fn acquire() -> Result<Self, DriverError> {
+        let file = open_lockfile(&computah_lock_dir().join("capture.lock"))?;
         let deadline = Instant::now() + Self::MAX_WAIT;
         loop {
-            // SAFETY: `file` is an open file descriptor owned by this struct for its lifetime.
-            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            if rc == 0 {
-                return Some(Self { _file: file });
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { file }),
+                Err(TryLockError::WouldBlock) => {
+                    if Instant::now() >= deadline {
+                        return Err(DriverError::new("timed out waiting for cross-process capture lock"));
+                    }
+                    std::thread::sleep(Self::POLL_SLICE);
+                }
+                Err(TryLockError::Error(err)) => {
+                    return Err(DriverError::new(format!("capture lock failed: {err}")));
+                }
             }
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() != Some(libc::EWOULDBLOCK) && err.raw_os_error() != Some(libc::EAGAIN) {
-                return None;
-            }
-            if Instant::now() >= deadline {
-                return None;
-            }
-            std::thread::sleep(Self::POLL_SLICE);
         }
+    }
+}
+
+impl Drop for CaptureLock {
+    fn drop(&mut self) {
+        drop(self.file.unlock());
     }
 }
 
@@ -295,35 +299,38 @@ fn is_system_backdrop_pid(pid: u32) -> bool {
 /// (`1..=20`, e.g. `NSFloatingWindowLevel` / `NSModalPanelWindowLevel`, >= 48x48 pt, excluding
 /// system backdrops/Dock, menubar strips, and transparent overlays) via `CGWindowListCopyWindowInfo`.
 pub(super) fn list_windows(filter_pid: Option<u32>) -> Result<Vec<WindowInfo>, DriverError> {
-    let mut out = Vec::new();
+    let mut on_screen = Vec::new();
+    let mut off_screen = Vec::new();
     let mut seen = HashSet::new();
     let mut backdrops = HashMap::new();
-    for mode in [K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY, K_CG_WINDOW_LIST_OPTION_ALL] {
-        let options = mode | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS;
-        // SAFETY: CGWindowListCopyWindowInfo returns an owned (+1) CFArrayRef of dictionaries.
-        let arr = CfRef::from_owned(unsafe { CGWindowListCopyWindowInfo(options, 0) })
-            .ok_or_else(|| DriverError::new("CGWindowListCopyWindowInfo returned null"))?;
-        // SAFETY: `arr` is an owned CFArrayRef of CFDictionaryRef window records.
-        unsafe {
-            if CFGetTypeID(arr.as_ptr()) != CFArrayGetTypeID() {
-                return Err(DriverError::new("invalid CGWindowListCopyWindowInfo result"));
-            }
-            for index in 0..CFArrayGetCount(arr.as_ptr()) {
-                let dict = CFArrayGetValueAtIndex(arr.as_ptr(), index);
-                if let Some(win) = parse_window_dict(dict, filter_pid, is_standard_or_panel_layer)
-                    && win.on_screen == (mode == K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY)
-                    && is_supported_cg_window(&win)
-                    && (win.layer == 0 || !*backdrops.entry(win.pid).or_insert_with(|| is_system_backdrop_pid(win.pid)))
-                    && (win.on_screen || !window_is_ordered_out(win.window_id))
-                    && seen.insert(win.window_id)
-                {
-                    out.push(win);
+    let options = K_CG_WINDOW_LIST_OPTION_ALL | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS;
+    // SAFETY: CGWindowListCopyWindowInfo returns an owned (+1) CFArrayRef of dictionaries.
+    let arr = CfRef::from_owned(unsafe { CGWindowListCopyWindowInfo(options, 0) })
+        .ok_or_else(|| DriverError::new("CGWindowListCopyWindowInfo returned null"))?;
+    // SAFETY: `arr` is an owned CFArrayRef of CFDictionaryRef window records.
+    unsafe {
+        if CFGetTypeID(arr.as_ptr()) != CFArrayGetTypeID() {
+            return Err(DriverError::new("invalid CGWindowListCopyWindowInfo result"));
+        }
+        for index in 0..CFArrayGetCount(arr.as_ptr()) {
+            let dict = CFArrayGetValueAtIndex(arr.as_ptr(), index);
+            if let Some(win) = parse_window_dict(dict, filter_pid, is_standard_or_panel_layer)
+                && is_supported_cg_window(&win)
+                && (win.layer == 0 || !*backdrops.entry(win.pid).or_insert_with(|| is_system_backdrop_pid(win.pid)))
+                && (win.on_screen || !window_is_ordered_out(win.window_id))
+                && seen.insert(win.window_id)
+            {
+                if win.on_screen {
+                    on_screen.push(win);
+                } else {
+                    off_screen.push(win);
                 }
             }
         }
     }
-    mark_focused_window(&mut out, None);
-    Ok(out)
+    on_screen.extend(off_screen);
+    mark_focused_window(&mut on_screen, None);
+    Ok(on_screen)
 }
 
 /// The one window both `listWindows` and a default `read` treat as an app's focused window.
@@ -370,13 +377,10 @@ fn lookup_window_by_id(
     if wid_u32 == 0 {
         return Ok(None);
     }
-    let (options, relative) = match pid {
-        Some(_) => (K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW, wid_u32),
-        None => (K_CG_WINDOW_LIST_OPTION_ALL, 0),
-    };
     // SAFETY: CGWindowListCopyWindowInfo returns an owned (+1) CFArrayRef of dictionaries.
-    let arr = CfRef::from_owned(unsafe { CGWindowListCopyWindowInfo(options, relative) })
-        .ok_or_else(|| DriverError::new("CGWindowListCopyWindowInfo returned null"))?;
+    let arr =
+        CfRef::from_owned(unsafe { CGWindowListCopyWindowInfo(K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW, wid_u32) })
+            .ok_or_else(|| DriverError::new("CGWindowListCopyWindowInfo returned null"))?;
 
     // SAFETY: `arr` is an owned CFArrayRef of CFDictionaryRef window records.
     unsafe {
@@ -682,7 +686,7 @@ pub(super) fn capture_window(pid: u32, window_id: u64) -> Result<CapturedImage, 
     let cg = || capture_via_cg_window_list(wid_u32);
 
     let (cg_image, backend_name) = {
-        let _capture_lock = CaptureLock::acquire();
+        let _capture_lock = CaptureLock::acquire()?;
         capture_auto_with(
             || verify_window_unchanged(pid, window_id, bounds_before),
             skylight,

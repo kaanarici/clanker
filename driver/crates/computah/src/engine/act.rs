@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use crate::driver::ActionContext;
 use crate::lease::{LeaseManager, WINDOW_MOVED_TOLERANCE_PT};
 use crate::policy::blocked_app_info_reason;
-use crate::protocol::{ActRequest, DeliveryMode, ObserveRequest};
+use crate::protocol::{ActRequest, DeliveryMode};
 use crate::receipt::{ActionEffect, ActionReceipt, RefusalCode};
 
 use super::ComputerEngine;
@@ -38,7 +38,7 @@ impl ComputerEngine {
         if let Some(fg_id) = self.inner.driver.take_escape_triggered()
             && self.inner.handle_escape_abort(&fg_id).as_deref() == Some(req.lease_id.as_str())
         {
-            return refuse(req, 0, req_mode, RefusalCode::LeaseRevoked, "user pressed Escape", started, None);
+            return refuse(req, 0, req_mode, RefusalCode::LeaseRevoked, "user pressed Escape", started);
         }
 
         let (lease, snapshot, fg_holder, fg_engaging) = match self.inner.leases.lock() {
@@ -55,16 +55,16 @@ impl ComputerEngine {
                     guard.renew_foreground_on_activity(&lease.lease_id);
                     (lease, s, fg_holder, fg_engaging)
                 }
-                Err(v) => return refuse(req, 0, req_mode, v.code, v.reason, started, None),
+                Err(v) => return refuse(req, 0, req_mode, v.code, v.reason, started),
             },
             Err(_) => {
-                return refuse(req, 0, req_mode, RefusalCode::LeaseRevoked, "lease lock poisoned", started, None);
+                return refuse(req, 0, req_mode, RefusalCode::LeaseRevoked, "lease lock poisoned", started);
             }
         };
         let owns_foreground = fg_holder.as_deref() == Some(lease.lease_id.as_str());
         let mode =
             req.delivery_mode.unwrap_or(if owns_foreground { DeliveryMode::Foreground } else { lease.delivery_mode });
-        let fail = |code, reason: String| refuse(req, lease.generation, mode, code, reason, started, None);
+        let fail = |code, reason: String| refuse(req, lease.generation, mode, code, reason, started);
         if fg_engaging {
             return fail(RefusalCode::ForegroundBusy, "foreground lock is still engaging".to_string());
         }
@@ -90,12 +90,9 @@ impl ComputerEngine {
             return fail(code, "application code identity changed since lease started".to_string());
         }
 
-        let mut resolved = match self.inner.leases.lock() {
-            Ok(guard) => match validate_action_targets(&guard, &snapshot, &req.kind, mode) {
-                Ok(res) => res,
-                Err(v) => return fail(v.code, v.reason),
-            },
-            Err(_) => return fail(RefusalCode::LeaseRevoked, "lease lock poisoned".to_string()),
+        let mut resolved = match validate_action_targets(&snapshot, &req.kind, mode) {
+            Ok(res) => res,
+            Err(v) => return fail(v.code, v.reason),
         };
 
         let uses_point_target =
@@ -125,38 +122,19 @@ impl ComputerEngine {
         }
 
         if self.inner.driver.human_interacted_since(lease.app.pid, snapshot.window_id, snapshot.observed_at_ms) {
-            let fresh = self
-                .observe(&ObserveRequest {
-                    lease_id: lease.lease_id.clone(),
-                    generation: Some(lease.generation),
-                    permission_fingerprint: Some(lease.permission_fingerprint.clone()),
-                    window_id: Some(snapshot.window_id),
-                    ..ObserveRequest::default()
-                })
-                .ok()
-                .map(Box::new);
-            return refuse(
-                req,
-                lease.generation,
-                mode,
+            return fail(
                 RefusalCode::UserActive,
                 format!("human interacted with {} after last observe; input aborted", lease.app.name),
-                started,
-                fresh,
             );
         }
 
-        // Arm the in-flight fence under the lease lock: a stop, replacement, Escape, or
-        // foreground release from here on trips it and the driver stops posting native input.
-        let fence = match self.inner.leases.lock() {
+        // Arm the in-flight fence and allocate its non-replayable marker under one lock acquisition.
+        let (fence, marker_id) = match self.inner.leases.lock() {
             Ok(mut guard) => match guard.arm_fence(&lease.lease_id, mode == DeliveryMode::Foreground) {
-                Ok(fence) => fence,
+                Ok(fence) => (fence, guard.non_replayable_id(&lease)),
                 Err(v) => return fail(v.code, v.reason),
             },
             Err(_) => return fail(RefusalCode::LeaseRevoked, "lease lock poisoned".to_string()),
-        };
-        let Ok(marker_id) = self.inner.leases.lock().map(|guard| guard.non_replayable_id(&lease)) else {
-            return fail(RefusalCode::LeaseRevoked, "lease lock poisoned".to_string());
         };
 
         let ctx = ActionContext {
@@ -190,7 +168,6 @@ impl ComputerEngine {
             effect,
             non_replayable_id: Some(marker_id),
             elapsed_ms: elapsed_ms(started),
-            fresh_observe: None,
         }
     }
 }

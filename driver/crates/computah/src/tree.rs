@@ -263,7 +263,7 @@ pub fn summarize_elements(tree: &AxTree) -> Vec<ElementSummary> {
                 node.value.as_deref().map(|v| plain_label(v, MAX_VALUE_CHARS)).filter(|v| !v.is_empty())
             };
             let shortcut = node.shortcut.as_deref().map(|sc| plain_label(sc, 32)).filter(|sc| !sc.is_empty());
-            let menu_blocked = blocked_menu_item_reason(&clean_role, &node.label, shortcut.as_deref()).is_some()
+            let menu_blocked = blocked_menu_item_reason(&clean_role, &node.label, node.shortcut.as_deref()).is_some()
                 || blocked_menu_item_reason(&clean_role, &clean, shortcut.as_deref()).is_some();
             let flags = node_flag_tokens(node, secure);
             let secondary_actions = if !node.flags.enabled || hide_value || menu_blocked {

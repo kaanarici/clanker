@@ -111,6 +111,9 @@ pub const K_CG_EVENT_SOURCE_UNIX_PROCESS_ID: u32 = 41;
 /// events across sibling helper processes so parallel agents never mistake each other for human input.
 pub const K_CG_EVENT_SOURCE_USER_DATA: u32 = 42;
 pub const COMPUTAH_SYNTHETIC_EVENT_MAGIC: i64 = 0x434D_5054_4148_5359;
+/// Distinct `kCGEventSourceUserData` tag set by `foreground::post_hid` so `delivered_tap_cb`
+/// only counts foreground HID events in `HID_IN_FLIGHT`, never concurrent `CGEventPostToPid` posts.
+pub const COMPUTAH_HID_EVENT_MAGIC: i64 = 0x434D_5054_4148_4849;
 /// `kCGEventTargetUnixProcessID` (`CGEventTypes.h`); `45` is `kCGEventSourceStateID`.
 pub const K_CG_EVENT_TARGET_UNIX_PROCESS_ID: u32 = 40;
 pub const K_CG_EVENT_WINDOW_ID: u32 = 51;
@@ -389,6 +392,7 @@ unsafe extern "C" {
     pub fn CGEventSourceButtonState(state_id: i32, button: u32) -> u8;
     pub fn CGEventCreate(source: CGEventSourceRef) -> CGEventRef;
     pub fn CGEventCreateCopy(event: CGEventRef) -> CGEventRef;
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn CGEventSetType(event: CGEventRef, event_type: u32);
     pub fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
     pub fn CGEventCreateMouseEvent(

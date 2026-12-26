@@ -470,11 +470,12 @@ impl SurfaceDriver for MacOsDriver {
     }
 
     fn is_window_focused(&self, pid: u32, window_id: u64) -> bool {
-        if ax::ax_focused_window_id(pid) == Some(window_id) {
+        let ax_focused = ax::ax_focused_window_id(pid);
+        if ax_focused == Some(window_id) {
             return true;
         }
-        self.list_windows(Some(pid))
-            .is_ok_and(|windows| windows.iter().any(|win| win.pid == pid && win.window_id == window_id && win.focused))
+        capture::list_windows(Some(pid))
+            .is_ok_and(|windows| capture::preferred_focused_window(&windows, ax_focused) == Some(window_id))
     }
 
     fn window_bounds(&self, pid: u32, window_id: u64) -> Result<Option<Rect>, DriverError> {
@@ -606,7 +607,8 @@ impl SurfaceDriver for MacOsDriver {
         }
         let _fence = FenceScope::install(ctx.fence);
         let off_space = off_space::is_off_space(ctx.lease.app.pid, ctx.snapshot.window_id);
-        if let Some(refusal) = off_space::action_refusal(ctx.kind, ctx.delivery_mode, off_space) {
+        let is_menu = ctx.snapshot.root_kind == crate::protocol::RootKind::Menu;
+        if let Some(refusal) = off_space::action_refusal(ctx.kind, ctx.delivery_mode, off_space, is_menu) {
             return refusal;
         }
         let _off_space = off_space.then(OffSpaceScope::install);

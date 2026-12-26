@@ -195,9 +195,14 @@ fn names_control(kind: &ActionKind) -> bool {
 /// point. On another one a point can't be hit-tested and coming to the front would switch the user's desktop, so there a
 /// control is named and acted on in the background, and a pointer is refused by `fence::check_pointer_on_space`.
 #[must_use]
-pub(super) fn action_refusal(kind: &ActionKind, mode: DeliveryMode, off_space: bool) -> Option<ActionEffect> {
+pub(super) fn action_refusal(
+    kind: &ActionKind,
+    mode: DeliveryMode,
+    off_space: bool,
+    is_menu_snapshot: bool,
+) -> Option<ActionEffect> {
     if !off_space {
-        return names_control(kind).then(|| {
+        return (!is_menu_snapshot && names_control(kind)).then(|| {
             ActionEffect::refused(
                 RefusalCode::StaleSnapshot,
                 "the window is on this desktop, where actions aim at a point; look at it again",
@@ -314,7 +319,7 @@ mod tests {
             },
         ];
         for kind in &refused {
-            let eff = action_refusal(kind, DeliveryMode::Background, true);
+            let eff = action_refusal(kind, DeliveryMode::Background, true, false);
             assert!(format!("{eff:?}").contains("open the app first"), "{kind:?}");
             assert_eq!(eff.and_then(|e| e.refusal_code()), Some(RefusalCode::OffSpace), "{kind:?}");
         }
@@ -325,17 +330,18 @@ mod tests {
             ActionKind::Scroll { target: ActionTarget::Element(el()), direction: ScrollDirection::Down, amount: 3.0 },
         ];
         for kind in &allowed {
-            assert!(action_refusal(kind, DeliveryMode::Background, true).is_none(), "{kind:?}");
-            let fg = action_refusal(kind, DeliveryMode::Foreground, true);
+            assert!(action_refusal(kind, DeliveryMode::Background, true, false).is_none(), "{kind:?}");
+            let fg = action_refusal(kind, DeliveryMode::Foreground, true, false);
             assert_eq!(fg.and_then(|e| e.refusal_code()), Some(RefusalCode::OffSpace), "foreground {kind:?}");
         }
-        // On this desktop it is the other way round: points act, and a named control never does.
+        // On this desktop it is the other way round: points act, and a named control never does (except on-space menus).
         for mode in [DeliveryMode::Background, DeliveryMode::Foreground] {
             for kind in refused.iter().chain(&allowed) {
                 let aims_at_a_point = !format!("{kind:?}").contains("element_token");
-                let eff = action_refusal(kind, mode, false).and_then(|e| e.refusal_code());
+                let eff = action_refusal(kind, mode, false, false).and_then(|e| e.refusal_code());
                 assert_eq!(eff, (!aims_at_a_point).then_some(RefusalCode::StaleSnapshot), "{mode:?} {kind:?}");
             }
+            assert!(action_refusal(&click(ActionTarget::Element(el())), mode, false, true).is_none());
         }
     }
 }

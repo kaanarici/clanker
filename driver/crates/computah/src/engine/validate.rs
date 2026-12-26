@@ -7,9 +7,7 @@ use crate::lease::{LeaseManager, LeaseViolation, SnapshotRecord};
 use crate::policy::{
     blocked_menu_item_reason_in_mode, is_password_node, is_sensitive_input_field, refused_key_chord_in_mode,
 };
-use crate::protocol::{
-    ActRequest, ActionKind, ActionTarget, AppInfo, DeliveryMode, ElementSummary, ObserveResponse, RootKind,
-};
+use crate::protocol::{ActRequest, ActionKind, ActionTarget, AppInfo, DeliveryMode, ElementSummary, RootKind};
 use crate::receipt::{ActionEffect, ActionReceipt, RefusalCode};
 
 #[derive(Default)]
@@ -21,7 +19,6 @@ pub(super) struct ResolvedTargets<'a> {
 }
 
 pub(super) fn validate_action_targets<'a>(
-    guard: &LeaseManager,
     snapshot: &'a SnapshotRecord,
     kind: &ActionKind,
     mode: DeliveryMode,
@@ -32,10 +29,10 @@ pub(super) fn validate_action_targets<'a>(
             if *click_count == 0 || *click_count > 3 {
                 return Err(LeaseViolation::new(RefusalCode::InvalidAction, "click_count must be between 1 and 3"));
             }
-            resolve_target(guard, snapshot, target, mode, &mut out)?;
+            resolve_target(snapshot, target, mode, &mut out)?;
         }
         ActionKind::Hover { target } | ActionKind::Scroll { target, .. } | ActionKind::ChooseOption { target, .. } => {
-            resolve_target(guard, snapshot, target, mode, &mut out)?;
+            resolve_target(snapshot, target, mode, &mut out)?;
         }
         ActionKind::TypeText { text, target, .. } => {
             if text.len() > 4096 {
@@ -45,7 +42,7 @@ pub(super) fn validate_action_targets<'a>(
                 ));
             }
             if let Some(t) = target {
-                let el = guard.validate_element(snapshot, t.element_id, &t.element_token)?;
+                let el = snapshot.validate_element(t.element_id, &t.element_token)?;
                 check_element_security(el, mode)?;
                 out.element = Some(el);
             }
@@ -55,19 +52,19 @@ pub(super) fn validate_action_targets<'a>(
                 return Err(LeaseViolation::new(RefusalCode::BlockedKeyChord, reason));
             }
             if let Some(t) = target {
-                let el = guard.validate_element(snapshot, t.element_id, &t.element_token)?;
+                let el = snapshot.validate_element(t.element_id, &t.element_token)?;
                 check_element_security(el, mode)?;
                 out.element = Some(el);
             }
         }
         ActionKind::Drag { from, via, to } => {
-            resolve_target(guard, snapshot, from, mode, &mut out)?;
+            resolve_target(snapshot, from, mode, &mut out)?;
             let mut dest = ResolvedTargets::default();
-            resolve_target(guard, snapshot, to, mode, &mut dest)?;
+            resolve_target(snapshot, to, mode, &mut dest)?;
             out.secondary_point = dest.point;
             for stop in via {
                 let mut on_the_way = ResolvedTargets::default();
-                resolve_target(guard, snapshot, stop, mode, &mut on_the_way)?;
+                resolve_target(snapshot, stop, mode, &mut on_the_way)?;
                 out.via.extend(on_the_way.point);
             }
         }
@@ -76,7 +73,6 @@ pub(super) fn validate_action_targets<'a>(
 }
 
 fn resolve_target<'a>(
-    guard: &LeaseManager,
     snapshot: &'a SnapshotRecord,
     target: &ActionTarget,
     mode: DeliveryMode,
@@ -84,7 +80,7 @@ fn resolve_target<'a>(
 ) -> Result<(), LeaseViolation> {
     match target {
         ActionTarget::Element(el_target) => {
-            let el = guard.validate_element(snapshot, el_target.element_id, &el_target.element_token)?;
+            let el = snapshot.validate_element(el_target.element_id, &el_target.element_token)?;
             check_element_security(el, mode)?;
             // An off-window cached center is dropped; the driver then needs in-window live geometry.
             out.point = el.bounds.and_then(|b| snapshot.window_bounds.contained_point(b.center()));
@@ -213,7 +209,6 @@ pub(super) fn refuse(
     code: RefusalCode,
     reason: impl Into<String>,
     started: Instant,
-    fresh_observe: Option<Box<ObserveResponse>>,
 ) -> ActionReceipt {
     ActionReceipt {
         snapshot_id: req.snapshot_id.clone(),
@@ -223,7 +218,6 @@ pub(super) fn refuse(
         effect: ActionEffect::refused(code, reason),
         non_replayable_id: None,
         elapsed_ms: elapsed_ms(started),
-        fresh_observe,
     }
 }
 

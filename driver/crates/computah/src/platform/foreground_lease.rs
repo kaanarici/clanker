@@ -8,7 +8,7 @@
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,15 +23,18 @@ pub struct CrossAgentForegroundLease {
     file: File,
 }
 
-fn open_lockfile(path: &Path) -> Result<File, DriverError> {
+pub(crate) fn computah_lock_dir() -> PathBuf {
+    std::env::home_dir().map_or_else(std::env::temp_dir, |home| home.join("Library/Application Support/Computah"))
+}
+
+pub(crate) fn open_lockfile(path: &Path) -> Result<File, DriverError> {
     if let Some(parent) = path.parent() {
         drop(std::fs::create_dir_all(parent));
     }
     let mut opts = OpenOptions::new();
     opts.read(true).write(true).create(true).truncate(false);
     opts.mode(0o600);
-    opts.open(path)
-        .map_err(|err| DriverError::new(format!("failed to open foreground lease lockfile {}: {err}", path.display())))
+    opts.open(path).map_err(|err| DriverError::new(format!("failed to open lockfile {}: {err}", path.display())))
 }
 
 fn read_holder_hint(file: &mut File) -> String {
@@ -48,9 +51,7 @@ fn read_holder_hint(file: &mut File) -> String {
 impl CrossAgentForegroundLease {
     /// Take the lock every agent of this user shares.
     pub fn acquire_shared(foreground_id: &str) -> Result<Self, DriverError> {
-        let dir = std::env::home_dir()
-            .map_or_else(std::env::temp_dir, |home| home.join("Library/Application Support/Computah"));
-        Self::acquire(&dir.join("foreground.lock"), WAIT, foreground_id)
+        Self::acquire(&computah_lock_dir().join("foreground.lock"), WAIT, foreground_id)
     }
 
     fn acquire(lock_path: &Path, wait: Duration, foreground_id: &str) -> Result<Self, DriverError> {

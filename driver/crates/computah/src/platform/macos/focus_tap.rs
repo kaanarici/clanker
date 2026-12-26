@@ -17,10 +17,10 @@ use std::time::{Duration, Instant};
 use super::cf_helpers::optional_spis;
 use super::ffi::{
     CFMachPortCreateRunLoopSource, CFMachPortInvalidate, CFRelease, CFRunLoopAddSource, CFRunLoopGetCurrent,
-    CFRunLoopRemoveSource, CFRunLoopRunInMode, CFRunLoopStop, CGEventCreate, CGEventCreateCopy, CGEventGetFlags,
-    CGEventGetIntegerValueField, CGEventPostToPid, CGEventRef, CGEventSetIntegerValueField, CGEventSetType,
-    CGEventTapCreate, CGEventTapCreateForPid, CGEventTapEnable, COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef,
-    GetProcessForPID, K_CG_ANNOTATED_SESSION_EVENT_TAP, K_CG_EVENT_APPKIT_DEFINED, K_CG_EVENT_COMPOUND_SUBTYPE,
+    CFRunLoopRemoveSource, CFRunLoopRunInMode, CFRunLoopStop, CGEventCreateCopy, CGEventGetFlags,
+    CGEventGetIntegerValueField, CGEventPostToPid, CGEventRef, CGEventTapCreate, CGEventTapCreateForPid,
+    CGEventTapEnable, COMPUTAH_HID_EVENT_MAGIC, COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef,
+    K_CG_ANNOTATED_SESSION_EVENT_TAP, K_CG_EVENT_APPKIT_DEFINED, K_CG_EVENT_COMPOUND_SUBTYPE,
     K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_FOCUS_CAUSING_PID, K_CG_EVENT_FOCUS_CHANGE,
     K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_FOCUS_CLAIM, K_CG_EVENT_KEY_UP, K_CG_EVENT_LEFT_MOUSE_DOWN,
     K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID,
@@ -30,6 +30,8 @@ use super::ffi::{
     SUBTYPE_APP_DEACTIVATED, SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST, SUBTYPE_FOCUS_WINDOW_LOST,
     SUBTYPE_KEY_FOCUS_CLAIM, kCFRunLoopDefaultMode,
 };
+#[cfg(any(test, feature = "test-hooks"))]
+use super::ffi::{CGEventCreate, CGEventSetIntegerValueField, CGEventSetType, GetProcessForPID};
 use crate::driver::RevocationFence;
 
 use super::tap_list::{new_tap_keeps_keyboard_events, tap_ids_before, wait_for_own_tap_drain};
@@ -275,7 +277,9 @@ extern "C" fn focus_guard_tap_cb(
 
     // Pass sibling `computah` synthetic events straight through so concurrent agents never
     // mistake each other for human input or revoke each other's action fences.
-    if source_pid != ctx.self_pid && user_data == COMPUTAH_SYNTHETIC_EVENT_MAGIC {
+    if source_pid != ctx.self_pid
+        && (user_data == COMPUTAH_SYNTHETIC_EVENT_MAGIC || user_data == COMPUTAH_HID_EVENT_MAGIC)
+    {
         return event;
     }
 
@@ -456,6 +460,7 @@ extern "C" fn target_pid_tap_cb(
 /// callback so it performs a genuine `CPSReleaseKeyFocus` for this process's own PSN (harmless:
 /// a CLI test process holds no key focus). `None` unless the PSN lookup really succeeded.
 /// Returns `(decision_was_release, status_of_the_callback's_own_release_call)`.
+#[cfg(any(test, feature = "test-hooks"))]
 #[must_use]
 pub fn drive_key_focus_claim_for_test() -> Option<(bool, Option<i32>)> {
     let mut own = ProcessSerialNumber::default();
@@ -522,6 +527,7 @@ pub(super) struct MutationTap {
 }
 
 impl MutationTap {
+    #[cfg(any(test, feature = "test-hooks"))]
     pub(super) fn start(target_pid: u32, user_pid: u32, action_fence: Option<RevocationFence>) -> Option<Self> {
         let shared = Arc::new(FocusShared::default());
         shared.set_action_fence(action_fence);
@@ -759,7 +765,16 @@ impl MutationTap {
             .and_then(|g| cvar.wait_timeout_while(g, TAP_STARTUP_TIMEOUT, |r| r.is_none()).ok())
             .and_then(|(g, _)| *g)
             .unwrap_or(false);
-        ok.then_some(Self { stop_flag, run_loop, thread: Mutex::new(Some(handle)) })
+        if ok {
+            return Some(Self { stop_flag, run_loop, thread: Mutex::new(Some(handle)) });
+        }
+        stop_flag.store(true, Ordering::Release);
+        if let Some(rl) = run_loop.lock().ok().and_then(|mut g| g.take()) {
+            // SAFETY: `rl` is CFRetain-owned; stopping it only wakes `CFRunLoopRunInMode`.
+            unsafe { CFRunLoopStop(rl.as_mut_ptr()) };
+        }
+        drop(handle.join());
+        None
     }
 
     pub(super) fn is_stopped(&self) -> bool {
@@ -789,6 +804,7 @@ impl Drop for MutationTap {
 
 /// Live qualification helper: start and immediately stop a real annotated-session focus-guard tap
 /// (verifying `CGGetEventTapList` kept its key down/up bits on this host).
+#[cfg(any(test, feature = "test-hooks"))]
 #[must_use]
 pub fn qualify_focus_tap_for_test(target_pid: u32, user_pid: u32) -> bool {
     let Some(tap) = MutationTap::start(target_pid, user_pid, None) else {

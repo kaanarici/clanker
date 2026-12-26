@@ -99,6 +99,25 @@ pub struct SnapshotRecord {
     pub elements: HashMap<u32, ElementSummary>,
 }
 
+impl SnapshotRecord {
+    /// Validate an element reference exists and matches its pinned token in this snapshot.
+    pub fn validate_element(&self, element_id: u32, element_token: &str) -> Result<&ElementSummary, LeaseViolation> {
+        let el = self.elements.get(&element_id).ok_or_else(|| {
+            LeaseViolation::new(
+                RefusalCode::StaleElement,
+                format!("element [{element_id}] is not present in snapshot {}", self.snapshot_id),
+            )
+        })?;
+        if el.element_token != element_token {
+            return Err(LeaseViolation::new(
+                RefusalCode::StaleElement,
+                format!("element [{element_id}] token mismatch for snapshot {}", self.snapshot_id),
+            ));
+        }
+        Ok(el)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeaseViolation {
     pub code: RefusalCode,
@@ -606,28 +625,6 @@ impl LeaseManager {
             )
         })?;
         Ok((lease, Arc::clone(snapshot)))
-    }
-
-    /// Validate an element reference exists and matches its pinned token in `snapshot`.
-    pub fn validate_element<'a>(
-        &self,
-        snapshot: &'a SnapshotRecord,
-        element_id: u32,
-        element_token: &str,
-    ) -> Result<&'a ElementSummary, LeaseViolation> {
-        let el = snapshot.elements.get(&element_id).ok_or_else(|| {
-            LeaseViolation::new(
-                RefusalCode::StaleElement,
-                format!("element [{element_id}] is not present in snapshot {}", snapshot.snapshot_id),
-            )
-        })?;
-        if el.element_token != element_token {
-            return Err(LeaseViolation::new(
-                RefusalCode::StaleElement,
-                format!("element [{element_id}] token mismatch for snapshot {}", snapshot.snapshot_id),
-            ));
-        }
-        Ok(el)
     }
 
     /// Allocate a unique `non_replayable_id` for a dispatched action's receipt.

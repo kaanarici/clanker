@@ -131,26 +131,7 @@ impl ComputerEngine {
     /// List windows, omitting windows belonging to blocked apps so sensitive titles never leak.
     pub fn list_windows(&self, req: &WindowsRequest) -> Result<Vec<WindowInfo>, DriverError> {
         self.inner.touch_activity();
-        // Fast path: when querying by explicit pid or all windows, fetch apps + windows from one OS enumeration.
-        let (all_apps, preloaded_windows) = if req.lease_id.is_none() && req.app_id.is_none() {
-            let (apps, wins) = self.inner.driver.list_apps_and_windows(req.pid)?;
-            (apps, Some(wins))
-        } else {
-            (self.inner.driver.list_apps()?, None)
-        };
-        let blocked_pids: HashSet<u32> =
-            all_apps.iter().filter(|a| blocked_app_info_reason(a).is_some()).map(|a| a.pid).collect();
-
-        if let Some(windows) = preloaded_windows {
-            if let Some(pid) = req.pid
-                && blocked_pids.contains(&pid)
-            {
-                return Ok(Vec::new());
-            }
-            return Ok(windows.into_iter().filter(|w| !blocked_pids.contains(&w.pid)).collect());
-        }
-
-        let pid = if let Some(lease_id) = &req.lease_id {
+        if let Some(lease_id) = &req.lease_id {
             let app = {
                 let guard = self.lock_leases()?;
                 guard
@@ -162,18 +143,29 @@ impl ComputerEngine {
                     .clone()
             };
             self.verify_lease_app_identity(&app)?;
-            Some(app.pid)
-        } else if let Some(app_id) = &req.app_id {
+            if blocked_app_info_reason(&app).is_some() {
+                return Ok(Vec::new());
+            }
+            return self.inner.driver.list_windows(Some(app.pid));
+        }
+        // Single OS enumeration for all-windows, explicit-pid, and app_id lookups.
+        let filter_pid = if req.app_id.is_some() { None } else { req.pid };
+        let (all_apps, windows) = self.inner.driver.list_apps_and_windows(filter_pid)?;
+        let blocked_pids: HashSet<u32> =
+            all_apps.iter().filter(|a| blocked_app_info_reason(a).is_some()).map(|a| a.pid).collect();
+        if let Some(app_id) = &req.app_id {
             let allowed: Vec<AppInfo> =
                 all_apps.iter().filter(|a| blocked_app_info_reason(a).is_none()).cloned().collect();
             let Ok(app) = resolve_app(&allowed, Some(app_id), None) else {
                 return Ok(Vec::new());
             };
-            Some(app.pid)
-        } else {
-            None
-        };
-        let windows = self.inner.driver.list_windows(pid)?;
+            return Ok(windows.into_iter().filter(|w| w.pid == app.pid).collect());
+        }
+        if let Some(pid) = req.pid
+            && blocked_pids.contains(&pid)
+        {
+            return Ok(Vec::new());
+        }
         Ok(windows.into_iter().filter(|w| !blocked_pids.contains(&w.pid)).collect())
     }
 

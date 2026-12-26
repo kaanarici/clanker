@@ -240,6 +240,9 @@ pub(super) fn dispatch_action(
                 );
             };
             let pt = avoid_display_hot_corner(pt, win_bounds, mode);
+            if let Err(eff) = check_live_point_target_hit(pid, window_id, pt, mode) {
+                return eff;
+            }
             let _scope = match background_scope(mode, pid, window_id, false) {
                 Ok(scope) => scope,
                 Err(eff) => return eff,
@@ -323,17 +326,8 @@ pub(super) fn dispatch_action(
                     "drag requires valid in-window start and end coordinates",
                 );
             };
-            let _scope = if mode == DeliveryMode::Background && optional_spis().cg_event_set_window_location.is_some() {
-                match background_scope(mode, pid, window_id, true) {
-                    Ok(scope) => scope,
-                    Err(eff) => return eff,
-                }
-            } else {
-                None
-            };
             let from = avoid_display_hot_corner(from, win_bounds, mode);
             let to = avoid_display_hot_corner(to, win_bounds, mode);
-            let _z_guard = _scope.as_ref().and_then(BackgroundFocusScope::start_popup_z_order_guard);
             let via: Vec<_> = ctx.via.iter().map(|&stop| avoid_display_hot_corner(stop, win_bounds, mode)).collect();
             perform_drag(
                 &MouseTarget { pid, window_id, win_bounds, mode, flags: 0 },
@@ -593,7 +587,6 @@ fn perform_pointer_click(
         Ok(scope) => scope,
         Err(eff) => return eff,
     };
-    let _z_guard = _scope.as_ref().and_then(BackgroundFocusScope::start_popup_z_order_guard);
     if target.mode == DeliveryMode::Background
         && let Err(eff) =
             make_key.make_key_window(target.pid, target.window_id, target.win_bounds, true, |act_pt, btn, count| {
@@ -743,6 +736,7 @@ fn post_background_mouse_entered(
     last_self_input: &Mutex<Option<Instant>>,
 ) -> Result<(), ActionEffect> {
     check_fence()?;
+    verify_mouse_event_target(target, K_CG_EVENT_MOUSE_ENTERED, pt)?;
     if let Some(ev) = build_background_mouse_entered_event(target.window_id, target.win_bounds, pt) {
         check_fence()?;
         target.post_raw(&ev)?;

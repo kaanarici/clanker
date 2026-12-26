@@ -25,19 +25,20 @@ use super::cf_helpers::frontmost_application_pid;
 use super::ffi::{
     CFMachPortCreateRunLoopSource, CFMachPortInvalidate, CFRelease, CFRunLoopAddSource, CFRunLoopGetCurrent,
     CFRunLoopRemoveSource, CFRunLoopRunInMode, CFRunLoopStop, CGAssociateMouseAndMouseCursorPosition, CGEventCreate,
-    CGEventGetIntegerValueField, CGEventGetLocation, CGEventGetType, CGEventPost, CGEventRef, CGEventSourceButtonState,
-    CGEventSourceSecondsSinceLastEventType, CGEventTapCreate, CGEventTapEnable, CGPoint, CGWarpMouseCursorPosition,
-    COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef, K_CG_ANNOTATED_SESSION_EVENT_TAP, K_CG_ANY_INPUT_EVENT_TYPE,
-    K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP, K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_UP,
-    K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_UP, K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_UP,
-    K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION, K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID,
-    K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT, K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT,
-    K_CG_EVENT_TAP_OPTION_DEFAULT, K_CG_EVENT_TAP_OPTION_LISTEN_ONLY, K_CG_EVENT_TARGET_UNIX_PROCESS_ID,
-    K_CG_HEAD_INSERT_EVENT_TAP, K_CG_HID_EVENT_TAP, K_CG_KEYBOARD_EVENT_KEYCODE, K_CG_MOUSE_BUTTON_LEFT,
-    K_CG_TAIL_APPEND_EVENT_TAP, kCFRunLoopDefaultMode,
+    CGEventGetIntegerValueField, CGEventGetLocation, CGEventGetType, CGEventPost, CGEventRef,
+    CGEventSetIntegerValueField, CGEventSourceButtonState, CGEventSourceSecondsSinceLastEventType, CGEventTapCreate,
+    CGEventTapEnable, CGPoint, CGWarpMouseCursorPosition, COMPUTAH_HID_EVENT_MAGIC, COMPUTAH_SYNTHETIC_EVENT_MAGIC,
+    CfRef, K_CG_ANNOTATED_SESSION_EVENT_TAP, K_CG_ANY_INPUT_EVENT_TYPE, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP,
+    K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_UP,
+    K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_UP, K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION,
+    K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA,
+    K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT, K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT, K_CG_EVENT_TAP_OPTION_DEFAULT,
+    K_CG_EVENT_TAP_OPTION_LISTEN_ONLY, K_CG_EVENT_TARGET_UNIX_PROCESS_ID, K_CG_HEAD_INSERT_EVENT_TAP,
+    K_CG_HID_EVENT_TAP, K_CG_KEYBOARD_EVENT_KEYCODE, K_CG_MOUSE_BUTTON_LEFT, K_CG_TAIL_APPEND_EVENT_TAP,
+    kCFRunLoopDefaultMode,
 };
 #[cfg(any(test, feature = "test-hooks"))]
-use super::ffi::{CGEventCreateKeyboardEvent, CGEventSetIntegerValueField, CGEventSourceCreate};
+use super::ffi::{CGEventCreateKeyboardEvent, CGEventSourceCreate};
 use super::tap_list::{new_tap_keeps_keyboard_events, tap_ids_before};
 
 const ESCAPE_KEYCODE: i64 = 0x35;
@@ -102,7 +103,9 @@ const DELIVERED_EVENTS_MASK: u64 = 1 << K_CG_EVENT_KEY_DOWN
 pub(super) fn post_hid(event: &CfRef) {
     // SAFETY: `event` is an owned live CGEventRef.
     unsafe {
-        if DELIVERED_EVENTS_MASK & 1 << CGEventGetType(event.as_mut_ptr()) != 0 {
+        CGEventSetIntegerValueField(event.as_mut_ptr(), K_CG_EVENT_SOURCE_USER_DATA, COMPUTAH_HID_EVENT_MAGIC);
+        let ev_type = CGEventGetType(event.as_mut_ptr());
+        if ev_type < 64 && (DELIVERED_EVENTS_MASK & (1u64 << ev_type)) != 0 {
             HID_IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
         }
         CGEventPost(K_CG_HID_EVENT_TAP, event.as_mut_ptr());
@@ -110,10 +113,32 @@ pub(super) fn post_hid(event: &CfRef) {
 }
 
 /// Listens behind every other program's tap, where an event goes on to its app.
-extern "C" fn delivered_tap_cb(_: *mut c_void, event_type: u32, event: CGEventRef, _: *mut c_void) -> CGEventRef {
+extern "C" fn delivered_tap_cb(
+    _: *mut c_void,
+    event_type: u32,
+    event: CGEventRef,
+    user_info: *mut c_void,
+) -> CGEventRef {
+    if event_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT || event_type == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT {
+        if !user_info.is_null() {
+            // SAFETY: `user_info` points to heap-pinned `TapContext` alive until tap invalidation.
+            let ctx = unsafe { &*(user_info.cast::<TapContext>()) };
+            if !ctx.stop_flag.load(Ordering::Acquire) {
+                let port = ctx.delivered_tap_port.load(Ordering::Acquire);
+                if port != 0 {
+                    // SAFETY: `port` is this tap's live CFMachPortRef while not stopping.
+                    unsafe { CGEventTapEnable(port as *mut c_void, 1) };
+                }
+            }
+        }
+        return event;
+    }
     if !event.is_null()
         // SAFETY: Quartz passes a live event, or null when it disables the tap.
-        && unsafe { CGEventGetIntegerValueField(event, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID) } == i64::from(std::process::id())
+        && unsafe {
+            CGEventGetIntegerValueField(event, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID) == i64::from(std::process::id())
+                && CGEventGetIntegerValueField(event, K_CG_EVENT_SOURCE_USER_DATA) == COMPUTAH_HID_EVENT_MAGIC
+        }
     {
         HID_IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
         // The idle timers count a key from here, so this is when we last typed.
@@ -171,6 +196,7 @@ struct TapContext {
     fences: Arc<Mutex<EscapeFences>>,
     stop_flag: Arc<AtomicBool>,
     tap_port: AtomicUsize,
+    delivered_tap_port: AtomicUsize,
     /// Milliseconds (since `drain_epoch`) at which Escape KEY_DOWN arrived; `0` = not draining.
     escape_down_at_ms: AtomicU64,
     escape_up_seen: AtomicBool,
@@ -299,6 +325,7 @@ pub fn test_hid_tap_sequence(self_pid: i64, events: &[(u32, u16, i64)]) -> Optio
         fences: Arc::new(Mutex::new(fences)),
         stop_flag: Arc::new(AtomicBool::new(false)),
         tap_port: AtomicUsize::new(0),
+        delivered_tap_port: AtomicUsize::new(0),
         escape_down_at_ms: AtomicU64::new(0),
         escape_up_seen: AtomicBool::new(false),
         last_non_self_hid_ms: Arc::new(AtomicU64::new(0)),
@@ -413,6 +440,7 @@ impl ForegroundGuard {
                     fences: fences_clone,
                     stop_flag: Arc::clone(&stop_clone),
                     tap_port: AtomicUsize::new(0),
+                    delivered_tap_port: AtomicUsize::new(0),
                     escape_down_at_ms: AtomicU64::new(0),
                     escape_up_seen: AtomicBool::new(false),
                     last_non_self_hid_ms: non_self_hid_clone,
@@ -462,7 +490,7 @@ impl ForegroundGuard {
                 }
                 tap_ctx.tap_port.store(tap as usize, Ordering::Release);
                 // Without this one, letting go waits `DELIVERY_PATIENCE` and hopes.
-                // SAFETY: The callback uses no context. Both handles are released after the run loop ends.
+                // SAFETY: `ctx_ptr` stays pinned until after `delivered` is invalidated below.
                 let (delivered, delivered_src) = unsafe {
                     let tap = CGEventTapCreate(
                         K_CG_ANNOTATED_SESSION_EVENT_TAP,
@@ -470,7 +498,7 @@ impl ForegroundGuard {
                         K_CG_EVENT_TAP_OPTION_LISTEN_ONLY,
                         DELIVERED_EVENTS_MASK,
                         delivered_tap_cb,
-                        ptr::null_mut(),
+                        ctx_ptr.cast(),
                     );
                     let src = if tap.is_null() {
                         ptr::null_mut()
@@ -479,6 +507,9 @@ impl ForegroundGuard {
                     };
                     (tap, src)
                 };
+                if !delivered.is_null() {
+                    tap_ctx.delivered_tap_port.store(delivered as usize, Ordering::Release);
+                }
 
                 // SAFETY: `tap`/`src` are live; the run loop is retained with `CfRef` before sharing
                 // across threads and released only after removal/invalidation.
@@ -503,7 +534,12 @@ impl ForegroundGuard {
                     CFRunLoopRemoveSource(rl, src, kCFRunLoopDefaultMode);
                     CFMachPortInvalidate(tap);
                     if !delivered.is_null() {
+                        CGEventTapEnable(delivered, 0);
+                        if !delivered_src.is_null() {
+                            CFRunLoopRemoveSource(rl, delivered_src, kCFRunLoopDefaultMode);
+                        }
                         CFMachPortInvalidate(delivered);
+                        tap_ctx.delivered_tap_port.store(0, Ordering::Release);
                         CFRelease(delivered.cast());
                     }
                     if !delivered_src.is_null() {

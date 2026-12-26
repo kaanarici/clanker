@@ -463,13 +463,13 @@ fn classify_ax_selected_text_readback(
         Some(obs) => {
             let eff = match element_id {
                 Some(id) => want.judge(id, Some(before), Some(obs.to_string())),
-                None => ActionEffect::unverifiable(format!(
+                None => ActionEffect::unverifiable_uncertain(format!(
                     "AXSelectedText changed field value to \"{obs}\"; inspect before retrying"
                 )),
             };
             AxInsertOutcome::KeepUncertain(eff)
         }
-        None => AxInsertOutcome::KeepUncertain(ActionEffect::unverifiable(
+        None => AxInsertOutcome::KeepUncertain(ActionEffect::unverifiable_uncertain(
             "AXSelectedText dispatched; AXValue became unreadable so keyboard fallback was skipped to avoid double-insertion",
         )),
     }
@@ -546,7 +546,7 @@ fn attempt_ax_attr_insert(
         return if copy_ax_string(el.as_ptr(), "AXValue").as_deref() == Some(before_raw) {
             Ok(None)
         } else {
-            Ok(Some(ActionEffect::unverifiable(format!(
+            Ok(Some(ActionEffect::unverifiable_uncertain(format!(
                 "{attr_name} returned AXError {rc}; skipping fallback to avoid double-insertion"
             ))))
         };
