@@ -133,6 +133,8 @@ public final class LiveCompanionController: ObservableObject {
     var outages = 0
     /// Speech that began before this was taken back, by Esc or by muting in the middle of it.
     var speechWithdrawnNS: UInt64 = 0
+    /// Bumped whenever voice listening is cancelled or speech is withdrawn so queued speech-end callbacks cannot fire late.
+    var voiceGeneration: UInt64 = 0
     /// A finished sentence whose words haven't come back yet.
     var wordsComing = false
     /// Closes the transcriber once the last sentence is in.
@@ -595,8 +597,10 @@ public final class LiveCompanionController: ObservableObject {
     /// The display under the user's pointer, so the UI can summon the composer there.
     public func preferredDisplayForComposerSummon() -> CGDirectDisplayID {
         let loc = NSEvent.mouseLocation
-        let primaryHeight = NSScreen.screens.first?.frame.height ?? primaryDisplayHeight
-        if let id = ComputahDesktopContext.displayID(containingCGPoint: CGPoint(x: loc.x, y: primaryHeight - loc.y), displays: cachedDisplays) {
+        if let id = ComputahDesktopContext.displayID(
+            containingCGPoint: CoordinateTransform.currentMouseCG(fallbackPrimaryHeight: primaryDisplayHeight),
+            displays: cachedDisplays
+        ) {
             return id
         }
         if let screen = NSScreen.screens.first(where: { $0.frame.contains(loc) }) ?? NSScreen.main,
@@ -636,6 +640,8 @@ public final class LiveCompanionController: ObservableObject {
             observingQuit = false
         }
         pendingStep = nil
+        aims.values.forEach { $0.cancel() }
+        aims.removeAll()
         inFlightTasks.values.forEach { $0.cancel() }
         inFlightTasks.removeAll()
     }

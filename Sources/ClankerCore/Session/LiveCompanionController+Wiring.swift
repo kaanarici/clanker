@@ -253,6 +253,11 @@ extension LiveCompanionController {
         } catch {
             Self.log("voice failed to start: \(type(of: source)) \(error)")
             guard transcriber === source, micIsOn else { return }
+            if case GPTLiveTranscribeClient.StartError.authRejected = error {
+                handleTranscriberAuthRejected()
+                await source.stop()
+                return
+            }
             audioPipeline.stopMicrophone(playCue: false)
             let why = switch error {
             case AppleOnDeviceTranscriber.StartError.permission:
@@ -323,6 +328,22 @@ extension LiveCompanionController {
         isCompactVoiceMode = false
         issue = why
         refreshUIState()
+    }
+
+    func handleTranscriberAuthRejected() {
+        guard micIsOn else { return }
+        stopListening(playCue: false)
+        if preferences.model.provider == .openAIResponses {
+            handleKeyRejected()
+        } else {
+            voiceIsUnavailable(LiveIssue(
+                kind: .keyRejected,
+                title: "OpenAI voice key was refused",
+                detail: "Update your OpenAI key in Settings, or switch to on-device dictation.",
+                actions: [.enterKey],
+                dismissible: true
+            ))
+        }
     }
 
     /// A callback from another thread, handed to the main one.
@@ -432,6 +453,9 @@ extension LiveCompanionController {
                 }
             },
             onFinal: { utterance in deliver { $0.handleFinalTranscript(utterance) } })
+        if let gpt = transcriber as? GPTLiveTranscribeClient {
+            gpt.onAuthRejected = { deliver { $0.handleTranscriberAuthRejected() } }
+        }
     }
 
     /// The microphone reports 50 times a second. Each report shown redraws the composer, so silence shows

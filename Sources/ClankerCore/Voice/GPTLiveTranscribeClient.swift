@@ -19,8 +19,14 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
     private let transport: LiveWebSocketTransport
     private let usesCustomTransport: Bool
 
+    public enum StartError: Error, Equatable {
+        case authRejected
+    }
+
     /// Languages, names and setting that help it hear right, read at each connection.
     public var context: (@Sendable () -> SpeechContext)?
+    /// Called when the server rejects the API key (HTTP 401) during reconnect.
+    public var onAuthRejected: (@Sendable () -> Void)?
 
     private var onDelta: (@Sendable (TranscriptUtterance) -> Void)?
     private var onFinal: (@Sendable (TranscriptUtterance) -> Void)?
@@ -184,7 +190,12 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
 
     /// False when voice was turned off or superseded while this was opening.
     private func open(_ url: URL, _ headers: [String: String], generation: UInt64) async throws -> Bool {
-        try await transport.connect(url: url, headers: headers)
+        do {
+            try await transport.connect(url: url, headers: headers)
+        } catch {
+            if transport.handshakeStatus == 401 { throw StartError.authRejected }
+            throw error
+        }
         try await send(buildSessionUpdatePayload())
         let (connected, shouldClose) = lock.withLock { () -> (Bool, Bool) in
             let ok = wanted && sessionGeneration == generation
@@ -237,6 +248,9 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
         }
         // Opened just as voice was turned off. If it is on again already, the connection is the new one's.
         if !lock.withLock({ wanted }) { transport.close() }
+        if transport.handshakeStatus == 401, lock.withLock({ wanted && sessionGeneration == generation }) {
+            onAuthRejected?()
+        }
         LiveCompanionController.log("voice: connection closed")
         return false
     }

@@ -54,7 +54,6 @@ public final class VoiceActivityMeter: @unchecked Sendable {
     private var utteranceF0History: [Float] = []
     private var cachedMedianF0: Float?
     private var recentVoicedF0: [Float] = []
-    /// Turn-completion probability (0...1) computed at the last turn-end check.
 
     public var endSilenceMS: Int {
         get { lock.withLock { _endSilenceMS } }

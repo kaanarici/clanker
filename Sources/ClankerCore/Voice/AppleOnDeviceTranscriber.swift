@@ -19,6 +19,7 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
     // VAD requires sustained voicing. Keep the beginning of words between recognition requests.
     private var preRoll: [AudioChunk] = []
     private var turnCounter: UInt64 = 0
+    private var finalizedItems: Set<String> = []
 
     public init(localeIdentifier: String = "en-US") {
         self.localeIdentifier = localeIdentifier
@@ -88,6 +89,7 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
             task = nil
             recognizer = nil
             preRoll.removeAll()
+            finalizedItems.removeAll()
             return (r, t)
         }
         req?.endAudio()
@@ -140,8 +142,27 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
         let itemID = "apple-stt-\(turnCounter)"
         request = req
 
-        task = rec.recognitionTask(with: req) { [weak self, weak rec] result, _ in
-            guard let self, let result else { return }
+        task = rec.recognitionTask(with: req) { [weak self, weak rec, weak req] result, error in
+            guard let self else { return }
+            guard let result else {
+                guard error != nil else { return }
+                let handler = self.lock.withLock { () -> (@Sendable (TranscriptUtterance) -> Void)? in
+                    guard let rec, self.recognizer === rec else { return nil }
+                    if let req, self.request === req { self.request = nil }
+                    guard self.finalizedItems.insert(itemID).inserted else { return nil }
+                    if self.finalizedItems.count > 64 { self.finalizedItems.removeAll(keepingCapacity: true) }
+                    return self.onFinal
+                }
+                handler?(TranscriptUtterance(
+                    itemID: itemID,
+                    text: "",
+                    words: [],
+                    isFinal: true,
+                    speechOnsetNS: anchorNS,
+                    completedNS: LiveClock.monotonicNanoseconds()
+                ))
+                return
+            }
             let tuples = result.bestTranscription.segments.map {
                 ($0.substring, $0.timestamp, $0.duration)
             }
@@ -156,9 +177,14 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
                 speechOnsetNS: anchorNS,
                 completedNS: endNS
             )
-            let handler = self.lock.withLock {
-                guard let rec, self.recognizer === rec else { return nil as (@Sendable (TranscriptUtterance) -> Void)? }
-                return result.isFinal ? self.onFinal : self.onDelta
+            let handler = self.lock.withLock { () -> (@Sendable (TranscriptUtterance) -> Void)? in
+                guard let rec, self.recognizer === rec else { return nil }
+                if result.isFinal {
+                    guard self.finalizedItems.insert(itemID).inserted else { return nil }
+                    if self.finalizedItems.count > 64 { self.finalizedItems.removeAll(keepingCapacity: true) }
+                    return self.onFinal
+                }
+                return self.onDelta
             }
             handler?(utterance)
         }

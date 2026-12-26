@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 
@@ -193,6 +194,14 @@ public struct CoordinateTransform: Equatable, Codable, Sendable {
     /// Single-flip inverse from AppKit global desktop points back to CoreGraphics desktop points.
     public func appKitDesktopToCGDesktop(_ appKitPoint: CGPoint) -> CGPoint {
         CGPoint(x: appKitPoint.x, y: primaryDisplayHeight - appKitPoint.y)
+    }
+
+    /// Current pointer location in CoreGraphics desktop coordinates (y-down from primary top-left).
+    @MainActor
+    public static func currentMouseCG(fallbackPrimaryHeight: CGFloat) -> CGPoint {
+        let loc = NSEvent.mouseLocation
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? fallbackPrimaryHeight
+        return CGPoint(x: loc.x, y: primaryHeight - loc.y)
     }
 
     /// Map a normalized rect (top-left origin) into CoreGraphics desktop rect.

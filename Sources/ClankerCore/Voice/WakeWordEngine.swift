@@ -76,8 +76,8 @@ public final class WakeWordEngine: ObservableObject {
 
     /// The input device changed: drop what was buffered and reopen the tap on the new device.
     public func audioConfigurationChanged() {
-        guard source.isRunning else { return }
-        stopListening()
+        guard source.isRunning || enabled else { return }
+        if source.isRunning { stopListening() }
         reconcile()
     }
 

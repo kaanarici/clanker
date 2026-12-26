@@ -220,8 +220,10 @@ extension LiveCompanionController {
         if outages > 0 || issue?.kind == .serviceUnavailable {
             reconnectTask = nil
             resumeTaskText = nil
+            outages = 0
             issue = nil
         }
+        startedOverFor = nil
         activeWidgets.removeAll { $0.phase == .building && $0.ownerID == nil }
         haltState = .active
         shownDisplayID = nil
@@ -323,9 +325,7 @@ extension LiveCompanionController {
                     denyPendingReview(expected: review)
                     return
                 }
-                let loc = NSEvent.mouseLocation
-                let primaryH = NSScreen.screens.first?.frame.height ?? primaryDisplayHeight
-                if handleConfirmClick(atCGPoint: CGPoint(x: loc.x, y: primaryH - loc.y)) { return }
+                if handleConfirmClick(atCGPoint: CoordinateTransform.currentMouseCG(fallbackPrimaryHeight: primaryDisplayHeight)) { return }
                 if let recent = cursorLog.latestPointCG(), handleConfirmClick(atCGPoint: recent) { return }
             case .physicalKeystroke:
                 if overlayEngine.confirmState(id: active.id)?.outcome == .approved { return }
@@ -389,6 +389,7 @@ extension LiveCompanionController {
         cancelAllInFlightTasks()
         actionTail = nil
         drawQueue.removeAll()
+        previewedCommandIDs.removeAll()
         modelAdapter.silenceImmediately()
         isSessionRunning = false
         let adapter = modelAdapter, driver = activeDriver
@@ -407,6 +408,7 @@ extension LiveCompanionController {
     /// What is being said, or was said and is still on its way as words, no longer counts.
     func withdrawSpeech() {
         speechWithdrawnNS = LiveClock.monotonicNanoseconds()
+        voiceGeneration &+= 1
         forgetHeldSpeech()
     }
 
@@ -422,8 +424,16 @@ extension LiveCompanionController {
         let ear = transcriber
         if finishing, nativeAdapter == nil, isUserSpeaking || wordsComing {
             wordsComing = true
+            let gen = voiceGeneration
             // Behind the last audio, which is on the main queue already.
-            if isUserSpeaking { DispatchQueue.main.async { MainActor.assumeIsolated { self.handleSpeechEnd(LiveClock.monotonicNanoseconds()) } } }
+            if isUserSpeaking {
+                DispatchQueue.main.async { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.voiceGeneration == gen else { return }
+                        self.handleSpeechEnd(LiveClock.monotonicNanoseconds())
+                    }
+                }
+            }
             closingEar = Task { @MainActor [weak self] in
                 for _ in 0..<60 where self?.wordsComing == true && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
                 guard !Task.isCancelled else { return }
@@ -431,6 +441,7 @@ extension LiveCompanionController {
                 self?.earStopped = Task { await ear.stop() }
             }
         } else {
+            voiceGeneration &+= 1
             closingEar?.cancel()
             closingEar = nil
             wordsComing = false

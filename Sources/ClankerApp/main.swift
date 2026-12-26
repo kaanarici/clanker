@@ -135,9 +135,7 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
                       winNum > 0,
                       self.overlayManager?.overlayWindowNumbers.contains(CGWindowID(winNum)) == true
                 else { return event }
-                let loc = NSEvent.mouseLocation
-                let primaryH = NSScreen.screens.first?.frame.height ?? self.controller.primaryDisplayHeight
-                let cgPt = CGPoint(x: loc.x, y: primaryH - loc.y)
+                let cgPt = CoordinateTransform.currentMouseCG(fallbackPrimaryHeight: self.controller.primaryDisplayHeight)
                 if self.controller.handleConfirmClick(atCGPoint: cgPt) {
                     return nil
                 }
@@ -179,10 +177,12 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 let loc = NSEvent.mouseLocation
-                let primaryHeight = NSScreen.screens.first?.frame.height ?? self.controller.primaryDisplayHeight
                 let screen = NSScreen.screens.first { $0.frame.contains(loc) } ?? NSScreen.main
                 let displayID = (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
-                self.controller.recordUserCursor(cgPoint: CGPoint(x: loc.x, y: primaryHeight - loc.y), displayID: displayID)
+                self.controller.recordUserCursor(
+                    cgPoint: CoordinateTransform.currentMouseCG(fallbackPrimaryHeight: self.controller.primaryDisplayHeight),
+                    displayID: displayID
+                )
             }
         }
         RunLoop.main.add(timer, forMode: .common)

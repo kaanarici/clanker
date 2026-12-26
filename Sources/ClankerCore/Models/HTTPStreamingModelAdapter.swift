@@ -64,6 +64,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
     var awaitingResponse = false
     var stoppedByUser = false
     private var unsentNeedsRetry = false
+    private var unsentWasToolOutputFollowUp = false
     var batches: [(responseID: String, batch: Batch)] = []
     private var queuedUserTurns: [(text: String, images: [Data])] = []
     var stream = ToolCallStream()
@@ -169,10 +170,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         frame: CapturedFrame?,
         deicticCrop: DeicticCropAttachment?
     ) -> (text: String, images: [Data]) {
-        var text = instruction
-        if let d = deicticCrop {
-            text += String(format: "\n(\"%@\" points at x=%.3f y=%.3f; the crop shows that spot.)", d.phrase, d.normalizedPoint.x, d.normalizedPoint.y)
-        }
+        var text = instruction + deicticPromptSuffix(deicticCrop, observation: observation)
         if let ctx = observation?.desktopContext, !ctx.isEmpty {
             text += "\n" + ctx
         }
@@ -290,15 +288,16 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
     }
 
     public func resendUnsent() async -> Bool {
-        let shouldRetry = lock.withLock { () -> Bool in
-            guard unsentNeedsRetry else { return false }
+        let pendingFollowUp: Bool? = lock.withLock {
+            guard unsentNeedsRetry else { return nil }
             unsentNeedsRetry = false
+            let followUp = unsentWasToolOutputFollowUp
+            unsentWasToolOutputFollowUp = false
             awaitingResponse = true
-            return true
+            return followUp
         }
-        guard shouldRetry else { return false }
-        await startStreamingTurn()
-        return !lock.withLock { unsentNeedsRetry }
+        guard let followUp = pendingFollowUp else { return false }
+        return await startStreamingTurn(isToolOutputFollowUp: followUp)
     }
 
     public func reconnect(timeoutMS: Int = 5_000) async -> Bool {
@@ -378,13 +377,15 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         return true
     }
 
-    private func startStreamingTurn(isToolOutputFollowUp: Bool = false) async {
+    @discardableResult
+    private func startStreamingTurn(isToolOutputFollowUp: Bool = false) async -> Bool {
         if let budget, !budget.allowsMore {
             lock.withLock {
                 unsentNeedsRetry = true
+                unsentWasToolOutputFollowUp = isToolOutputFollowUp
                 awaitingResponse = false
             }
-            return
+            return false
         }
         let url: URL
         let request: URLRequest
@@ -394,12 +395,12 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         } catch ModelAdapterError.missingRuntimeAPIKey {
             lock.withLock { awaitingResponse = false }
             onAuthRejected?()
-            return
+            return false
         } catch {
             lock.withLock { awaitingResponse = false }
             let clean = SecretScrubber.scrub(error.localizedDescription, knownSecrets: runtimeAPIKey.map { [$0] } ?? [])
             onServerError?("invalid_request", clean)
-            return
+            return false
         }
 
         let responseID = lock.withLock { () -> String? in
@@ -412,9 +413,10 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             activeResponseID = id
             activeContext = lastSentContext
             unsentNeedsRetry = false
+            unsentWasToolOutputFollowUp = false
             return id
         }
-        guard let responseID else { return }
+        guard let responseID else { return false }
         if isToolOutputFollowUp { onOutputsSent?() }
         let sentNS = LiveClock.monotonicNanoseconds()
 
@@ -422,8 +424,13 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             guard let self else { return }
             await self.runHTTPStream(request: request, responseID: responseID, sentNS: sentNS)
         }
-        lock.withLock {
-            if activeResponseID == responseID { activeTask = task } else { task.cancel() }
+        return lock.withLock {
+            if activeResponseID == responseID {
+                activeTask = task
+                return true
+            }
+            task.cancel()
+            return false
         }
     }
 

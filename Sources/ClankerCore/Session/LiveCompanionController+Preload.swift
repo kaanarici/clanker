@@ -34,6 +34,7 @@ extension LiveCompanionController {
 
     /// End of speech: commit the turn first (transcriber or native model), then re-check the preloaded screen.
     func handleSpeechEnd(_ endNS: UInt64) {
+        guard endNS >= speechWithdrawnNS else { return }
         let waitedMS = audioPipeline.meter.lastEndSilenceMS
         if timeline.speechEndNS == nil {
             let waited = UInt64(waitedMS) * 1_000_000

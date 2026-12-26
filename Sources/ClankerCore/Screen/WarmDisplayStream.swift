@@ -36,6 +36,8 @@ final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegate, @unch
     private var cachedROI: (rect: CGRect, columns: Int, rows: Int, grid: [UInt8])?
     private var cachedEncoded: CachedEncodedSnapshot?
     private var highFrameRate: Bool = true
+    private var appliedHighFrameRate: Bool = true
+    private var updatingFrameRate: Bool = false
     private var nextWaiterID: UInt64 = 1
     private var waiters: [UInt64: FrameWaiter] = [:]
     private var stopped = false
@@ -134,14 +136,32 @@ final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegate, @unch
     }
 
     func setHighFrameRate(_ boosted: Bool) async {
-        let (targetStream, shouldUpdate) = lock.withLock { () -> (SCStream?, Bool) in
-            guard !stopped, highFrameRate != boosted else { return (nil, false) }
+        let shouldDrive = lock.withLock { () -> Bool in
+            guard !stopped else { return false }
             highFrameRate = boosted
-            return (stream, true)
+            guard !updatingFrameRate, appliedHighFrameRate != highFrameRate else { return false }
+            updatingFrameRate = true
+            return true
         }
-        guard shouldUpdate, let targetStream else { return }
-        let cfg = Self.makeConfiguration(width: width, height: height, highFrameRate: boosted)
-        try? await targetStream.updateConfiguration(cfg)
+        guard shouldDrive else { return }
+        while true {
+            let next = lock.withLock { () -> (SCStream, Bool)? in
+                guard !stopped, let targetStream = stream, appliedHighFrameRate != highFrameRate else {
+                    updatingFrameRate = false
+                    return nil
+                }
+                return (targetStream, highFrameRate)
+            }
+            guard let (targetStream, desired) = next else { return }
+            let cfg = Self.makeConfiguration(width: width, height: height, highFrameRate: desired)
+            do {
+                try await targetStream.updateConfiguration(cfg)
+                lock.withLock { appliedHighFrameRate = desired }
+            } catch {
+                lock.withLock { updatingFrameRate = false }
+                return
+            }
+        }
     }
 
     func boostFrameRateIfNeeded() {

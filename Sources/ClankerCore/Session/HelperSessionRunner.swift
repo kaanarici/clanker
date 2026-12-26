@@ -21,6 +21,8 @@ final class HelperSessionRunner {
     /// Observations captured for this helper, keyed by frameID, so a main-agent display switch never re-grounds its clicks.
     private var observations: [UInt64: Observation] = [:]
     private var latestObservation: Observation?
+    /// The display this helper was launched on, kept pinned even if the main agent later switches displays.
+    private var pinnedDisplayID: UInt32?
 
     init(id: String, name: String, task: String, color: AgentColor, controller: LiveCompanionController) {
         self.id = id
@@ -100,9 +102,12 @@ final class HelperSessionRunner {
                 try await Self.connect(adapter)
                 guard !runner.cancelled, !Task.isCancelled else { return }
                 controller.updateHelperState(id: runner.id, phase: .thinking)
-                let screen = await controller.helperScreen()
-                if let obs = screen?.observation { runner.remember(obs) }
-                await adapter.submit(runner.taskText, frame: screen?.frame, in: controller.helperContext(screen))
+                let screen = await controller.helperScreen(displayID: runner.pinnedDisplayID)
+                if let obs = screen?.observation {
+                    runner.pinnedDisplayID = obs.transform.displayID
+                    runner.remember(obs)
+                }
+                await adapter.submit(runner.taskText, frame: screen?.frame, in: controller.helperContext(screen, fallback: runner.latestObservation))
             } catch {
                 if !runner.cancelled, !Task.isCancelled { runner.finish(error.localizedDescription) }
             }
@@ -138,7 +143,7 @@ final class HelperSessionRunner {
                 }
                 guard !self.cancelled, !Task.isCancelled, let controller = self.controller else { return }
                 guard (try? await Self.connect(adapter)) != nil, !self.cancelled, !Task.isCancelled else { return }
-                let context = controller.helperContext()
+                let context = controller.helperContext(fallback: self.latestObservation)
                 if controller.activeHelpers.first(where: { $0.id == self.id })?.phase != .waitingForConfirm {
                     controller.updateHelperState(id: self.id, phase: .thinking)
                 }
@@ -244,11 +249,16 @@ final class HelperSessionRunner {
 
         guard !cancelled, !Task.isCancelled else { return }
         // A moment for what it did to show.
-        if withScreen { try? await Task.sleep(for: .milliseconds(250)) }
-        let screen = withScreen ? await controller.helperScreen() : nil
-        if let obs = screen?.observation { remember(obs) }
+        let settleMS = controller.outcomeTimeScale == 0 ? 0 : 250
+        if withScreen, settleMS > 0 { try? await Task.sleep(for: .milliseconds(settleMS)) }
+        let screen = withScreen ? await controller.helperScreen(displayID: pinnedDisplayID) : nil
+        if let obs = screen?.observation {
+            if pinnedDisplayID == nil { pinnedDisplayID = obs.transform.displayID }
+            remember(obs)
+        }
         guard !cancelled, !Task.isCancelled else { return }
-        await adapter.answer(payload.toolCallID ?? update.commandID, reply, frame: screen?.frame, in: controller.helperContext(screen))
+        await adapter.answer(payload.toolCallID ?? update.commandID, reply, frame: screen?.frame,
+                             in: controller.helperContext(screen, fallback: latestObservation))
         guard !cancelled, !Task.isCancelled else { return }
         controller.redrawOverlay()
     }

@@ -154,7 +154,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
             answer.give(.failure(NSError(domain: "ScreenCapturePipeline", code: 5,
                                          userInfo: [NSLocalizedDescriptionKey: "\(label) timed out after \(seconds)s"])))
         }
-        Task {
+        let runner = Task {
             let result: Result<T, Error>
             do { result = .success(try await work()) } catch { result = .failure(error) }
             timer.cancel()
@@ -162,7 +162,13 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
             if took > 1_000 { LiveCompanionController.log(String(format: "slow capture: %@ took %.0fms", label, took)) }
             if !answer.give(result), case .success(let value) = result { late(value) }
         }
-        return try await withCheckedThrowingContinuation { answer.wait($0) }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { answer.wait($0) }
+        } onCancel: {
+            timer.cancel()
+            runner.cancel()
+            answer.give(.failure(CancellationError()))
+        }
     }
 
     /// Captures a full-display JPEG via a warm per-display `SCStream` with app-level exclusion of our

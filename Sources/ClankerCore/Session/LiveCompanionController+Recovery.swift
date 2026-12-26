@@ -103,6 +103,8 @@ extension LiveCompanionController {
         clearDialogWait()
         reconnectTask = nil
         reconnectFailures = 0
+        outages = 0
+        startedOverFor = nil
         voiceStoppedForConnection = false
         resumeTaskText = nil
     }
@@ -312,8 +314,12 @@ extension LiveCompanionController {
             try? await Task.sleep(for: .milliseconds(min(attempt, 5) * this.driverRestartDelayMS))
             guard !Task.isCancelled else { return }
             await this.startLiveSession(driver: this.makeDriver?())
-            this.issue = this.isLiveCapture ? nil
-                : LiveIssue(kind: .driverRestarting, title: "The controls stopped", detail: "Quit and reopen Clanker.")
+            if this.isLiveCapture {
+                this.driverRestarts = 0
+                this.issue = nil
+            } else {
+                this.issue = LiveIssue(kind: .driverRestarting, title: "The controls stopped", detail: "Quit and reopen Clanker.")
+            }
             if this.isLiveCapture, let text = this.resumeTaskText {
                 this.resumeTaskText = nil
                 this.resumeTask(text, note: "The controls restarted. Check this screenshot before repeating any action.")

@@ -593,15 +593,17 @@ public final class OverlayStageEngine: @unchecked Sendable {
         notify?()
     }
 
+    private static func strokeCenter(_ stroke: RenderedInkStroke, fallbackToFirstSample: Bool = false) -> CGPoint {
+        let pts = stroke.rawControlPoints
+        guard !pts.isEmpty else { return fallbackToFirstSample ? (stroke.samples.first?.point ?? .zero) : .zero }
+        return CGPoint(x: pts.map(\.x).reduce(0, +) / CGFloat(pts.count), y: pts.map(\.y).reduce(0, +) / CGFloat(pts.count))
+    }
+
     /// One line per visible drawing, for the agent: engine id, shape, text and center in desktop points.
     public func annotationSummaries() -> [(id: String, kind: String, text: String?, centerCG: CGPoint)] {
         lock.lock()
         defer { lock.unlock() }
-        let center = { (pts: [CGPoint]) -> CGPoint in
-            guard !pts.isEmpty else { return .zero }
-            return CGPoint(x: pts.map(\.x).reduce(0, +) / CGFloat(pts.count), y: pts.map(\.y).reduce(0, +) / CGFloat(pts.count))
-        }
-        let ink = strokes.filter { !$0.isCancelled }.map { ($0.id, $0.kind.rawValue, String?.none, center($0.rawControlPoints)) }
+        let ink = strokes.filter { !$0.isCancelled }.map { ($0.id, $0.kind.rawValue, String?.none, Self.strokeCenter($0)) }
         let text = labels.filter { !$0.isCancelled }.map { ($0.id, $0.platterRect == nil ? "label" : "panel", Optional($0.fullText), $0.anchorCG) }
         let spots = frosts.filter { !$0.isCancelled }.map { ($0.id, "frost", String?.none, CGPoint(x: $0.targetRectCG.midX, y: $0.targetRectCG.midY)) }
         return ink + text + spots
@@ -613,11 +615,7 @@ public final class OverlayStageEngine: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         let before = strokes.count + labels.count + frosts.count
-        strokes.removeAll { stroke in
-            let pts = stroke.rawControlPoints
-            let c = pts.isEmpty ? CGPoint.zero : CGPoint(x: pts.map(\.x).reduce(0, +) / CGFloat(pts.count), y: pts.map(\.y).reduce(0, +) / CGFloat(pts.count))
-            return match(stroke.id, c)
-        }
+        strokes.removeAll { match($0.id, Self.strokeCenter($0)) }
         labels.removeAll { match($0.id, $0.anchorCG) }
         frosts.removeAll { match($0.id, CGPoint(x: $0.targetRectCG.midX, y: $0.targetRectCG.midY)) }
         return before - strokes.count - labels.count - frosts.count
@@ -634,12 +632,7 @@ public final class OverlayStageEngine: @unchecked Sendable {
             if keepingInFlight && (!strokes[i].isFinalized || strokes[i].revealedCount < strokes[i].samples.count) {
                 continue
             }
-            let pts = strokes[i].rawControlPoints
-            let center: CGPoint = pts.isEmpty
-                ? (strokes[i].samples.first?.point ?? .zero)
-                : CGPoint(x: pts.map(\.x).reduce(0, +) / CGFloat(pts.count),
-                          y: pts.map(\.y).reduce(0, +) / CGFloat(pts.count))
-            if displayRectCG.contains(center) {
+            if displayRectCG.contains(Self.strokeCenter(strokes[i], fallbackToFirstSample: true)) {
                 strokes[i].isCancelled = true
                 faded += 1
             }
@@ -711,7 +704,13 @@ public final class OverlayStageEngine: @unchecked Sendable {
     /// Letting the display link pause when false drops idle CPU/WindowServer load to ~0%.
     public func hasActiveAnimation(at nowSec: Double = LiveClock.monotonicSeconds()) -> Bool {
         let busy: Bool = lock.withLock {
-            if !confirms.isEmpty || !helperRecords.isEmpty { return true }
+            if !confirms.isEmpty { return true }
+            if helperRecords.contains(where: { rec in
+                rec.returningToOrb
+                    || nowSec - rec.spawnedAtSec < 2.0
+                    || nowSec - rec.phaseChangedAtSec < 0.30
+                    || rec.engine.hasActiveAnimation(at: nowSec)
+            }) { return true }
             for s in strokes {
                 if s.isCancelled || s.revealedCount < s.samples.count { return true }
                 if let done = s.completedAtSec, nowSec - done < 0.25 { return true }

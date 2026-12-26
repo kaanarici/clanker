@@ -35,6 +35,20 @@ public extension LiveModelAdapter {
     func silenceImmediately() {}
 }
 
+/// Appends the pointed-at coordinate note when a spoken request includes a deictic crop ("this one").
+func deicticPromptSuffix(
+    _ crop: DeicticCropAttachment?,
+    pixels: Bool = false,
+    imageSize: CGSize? = nil,
+    observation: Observation? = nil
+) -> String {
+    guard let d = crop else { return "" }
+    let size = pixels ? (imageSize ?? observation?.transform.imagePixelSize ?? CGSize(width: 1, height: 1)) : CGSize(width: 1, height: 1)
+    let prec = pixels ? 0 : 3
+    return String(format: "\n(\"%@\" points at x=%.*f y=%.*f; the crop shows that spot.)",
+                  d.phrase, prec, d.normalizedPoint.x * size.width, prec, d.normalizedPoint.y * size.height)
+}
+
 /// Shared lifecycle and recovery surface adopted by all live network model adapters
 /// (persistent OpenAI Responses WebSocket and streaming HTTP providers).
 public protocol LiveModelLifecycle: LiveModelAdapter {

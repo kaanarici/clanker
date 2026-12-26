@@ -174,6 +174,10 @@ extension OpenAIResponsesWebSocketAdapter {
                     activeResponseID = nil
                     turnSentNS = nil
                 }
+                for entry in batches where entry.responseID == respID {
+                    unansweredCallIDs.subtract(entry.batch.callIDs)
+                    unansweredCallIDs.subtract(entry.batch.lines.keys)
+                }
                 batches.removeAll { $0.responseID == respID }
             }
 

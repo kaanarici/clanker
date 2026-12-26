@@ -130,15 +130,6 @@ final class DesignTests: XCTestCase {
         XCTAssertTrue(controller.capturePipeline.currentExcludedWindowNumbers.contains(9001))
     }
 
-    /// Clicking Stop on the composer or inside a floating widget must never approve a nearby confirm.
-    func testConfirmClickNeverInterceptsComposerOrWidgetWindows() {
-        let ownControls: Set<CGWindowID> = [101, 202]
-        XCTAssertFalse(LiveCompanionController.shouldInterceptConfirmClick(windowNumber: 101, excludedControlWindowNumbers: ownControls))
-        XCTAssertFalse(LiveCompanionController.shouldInterceptConfirmClick(windowNumber: 202, excludedControlWindowNumbers: ownControls))
-        XCTAssertTrue(LiveCompanionController.shouldInterceptConfirmClick(windowNumber: 303, excludedControlWindowNumbers: ownControls))
-        XCTAssertTrue(LiveCompanionController.shouldInterceptConfirmClick(windowNumber: nil, excludedControlWindowNumbers: ownControls))
-    }
-
     /// Helper tags step clear of active confirmation wells and "tab to …" instructions.
     func testHelperTagAvoidsConfirmHintRects() {
         let canvas = CGSize(width: 1440, height: 900)

@@ -201,7 +201,10 @@ extension LiveCompanionController {
     private func noteAim(_ proposal: ValidatedActionProposal) {
         guard isLive, proposal.usesPointer, firstInput?.frameID != proposal.sourceObservation.frameID, let controlAt,
               let point = proposal.targetPointCG, let pid = systemWindowAt?(point)?.pid else { return }
-        if aims.count > 60 { aims.removeAll() }
+        if aims.count > 60 {
+            aims.values.forEach { $0.cancel() }
+            aims.removeAll()
+        }
         aims[proposal.toolCallID] = Task.detached {
             guard let control = controlAt(pid, point), control.isControl else { return nil }
             return (control, LiveClock.monotonicNanoseconds())

@@ -25,6 +25,8 @@ public final class AudioVoicePipeline: @unchecked Sendable {
     /// A microphone that delivers nothing for this long has died without a word. A quiet room still delivers.
     var silentDeathSec = 2.0
     private var lastDeliveryNS: UInt64 = 0
+    private var restartGeneration: UInt64 = 0
+    private var restarting = false
     /// The microphone went away and none took its place.
     public var onLost: (@Sendable () -> Void)?
     private var sequence: UInt64 = 0
@@ -47,6 +49,8 @@ public final class AudioVoicePipeline: @unchecked Sendable {
         let replaced = lock.withLock { () -> AudioSource? in
             let prev = source
             source = nil
+            restartGeneration &+= 1
+            restarting = false
             state = .starting
             return prev
         }
@@ -105,16 +109,28 @@ public final class AudioVoicePipeline: @unchecked Sendable {
     /// A headset came or went. The system has stopped the engine by then and says nothing more, so it is opened again
     /// on what is there now. Never from inside the notification: tearing the engine down there deadlocks.
     private func restart(_ mic: AudioSource, attempt: Int) {
+        let gen: UInt64? = lock.withLock {
+            guard source === mic || state == .starting else { return nil }
+            if attempt == 0 {
+                guard !restarting else { return nil }
+                restarting = true
+                restartGeneration &+= 1
+            }
+            return restartGeneration
+        }
+        guard let gen else { return }
         guard attempt < restartDelays.count else {
+            lock.withLock { if restartGeneration == gen { restarting = false } }
             LiveCompanionController.log("voice: microphone lost")
             onLost?()
             return
         }
         nonisolated(unsafe) let mic = mic
         Self.restarts.asyncAfter(deadline: .now() + restartDelays[attempt]) { [weak self] in
-            guard let self, self.lock.withLock({ self.source === mic }) else { return }
+            guard let self, self.lock.withLock({ self.source === mic && self.restartGeneration == gen }) else { return }
             do {
                 try self.reopen(mic)
+                self.lock.withLock { if self.restartGeneration == gen { self.restarting = false } }
                 LiveCompanionController.log("voice: microphone changed")
             } catch { self.restart(mic, attempt: attempt + 1) }
         }
@@ -135,6 +151,8 @@ public final class AudioVoicePipeline: @unchecked Sendable {
     public func stopMicrophone(playCue: Bool = true) {
         let active = lock.withLock { () -> AudioSource? in
             defer { source = nil }
+            restartGeneration &+= 1
+            restarting = false
             state = .off
             return source
         }

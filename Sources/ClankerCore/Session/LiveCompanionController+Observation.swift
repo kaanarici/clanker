@@ -118,7 +118,7 @@ extension LiveCompanionController {
         if let page = pageWindow(under: candidate, in: windows) {
             if page.bounds.cgRect.contains(pointCG) { return page }
             // Bars lie inside each other, and only the innermost answers to the app.
-            return windows.filter { $0.bounds.cgRect.contains(pointCG) && pageWindow(under: $0, in: windows)?.windowID == page.windowID }
+            return windows.filter { actionable($0) && $0.bounds.cgRect.contains(pointCG) && pageWindow(under: $0, in: windows)?.windowID == page.windowID }
                 .min { $0.bounds.height < $1.bounds.height } ?? candidate
         }
         guard sys.layer > 0 else { return candidate }
@@ -444,19 +444,33 @@ extension LiveCompanionController {
 
     /// The display as it is now, for a helper: captures a fresh frame with its own frameID and snapshot of the
     /// transform so nothing the main agent has planned goes stale and a later main display switch cannot re-ground it.
-    func helperScreen() async -> (observation: Observation, frame: CapturedFrame)? {
+    func helperScreen(displayID pinnedDisplayID: UInt32? = nil) async -> (observation: Observation, frame: CapturedFrame)? {
         guard isLive else { return nil }
-        if coordinator.latestObservation == nil { _ = try? await observeScreen() }
-        guard let obs = coordinator.latestObservation, !obs.snapshotID.hasPrefix(Self.offSpacePrefix),
-              let shot = try? await captureScreen(obs.transform.displayID) else { return nil }
+        if pinnedDisplayID == nil, coordinator.latestObservation == nil { _ = try? await observeScreen() }
+        let obs = coordinator.latestObservation
+        let targetDisplay: UInt32
+        if let pinnedDisplayID {
+            targetDisplay = pinnedDisplayID
+        } else if let obs, !obs.snapshotID.hasPrefix(Self.offSpacePrefix) {
+            targetDisplay = obs.transform.displayID
+        } else {
+            return nil
+        }
+        guard let shot = try? await captureScreen(targetDisplay) else { return nil }
+        let sameDisplay = obs.map { !$0.snapshotID.hasPrefix(Self.offSpacePrefix) && $0.transform.displayID == targetDisplay } ?? false
+        let display = cachedDisplays.first { $0.displayID == targetDisplay }
+        let bounds = sameDisplay ? obs!.windowBoundsCG : (display?.bounds.cgRect ?? shot.boundsCG)
+        let scale = sameDisplay ? obs!.transform.backingScaleFactor : CGFloat(display?.scale ?? 2.0)
+        let title = sameDisplay ? obs!.windowTitle : (capturePipeline.sharedApplicationID ?? displayNames[targetDisplay] ?? "Display \(targetDisplay)")
+        let windowID = sameDisplay ? obs!.windowID : UInt64(targetDisplay)
         nextScreenFrameID += 1
         let frameID = nextScreenFrameID
         let size = CGSize(width: shot.width, height: shot.height)
         let helperObs = Observation(
             frameID: frameID, epoch: coordinator.stateEpoch, displayGeneration: coordinator.displayGeneration,
-            windowID: obs.windowID, windowTitle: obs.windowTitle, windowBoundsCG: obs.windowBoundsCG,
-            transform: transform(of: obs.windowBoundsCG, imageSize: size, on: obs.transform.displayID, scale: obs.transform.backingScaleFactor),
-            snapshotID: "helper-\(obs.transform.displayID)-\(frameID)", contentID: frameID, desktopContext: obs.desktopContext
+            windowID: windowID, windowTitle: title, windowBoundsCG: bounds,
+            transform: transform(of: bounds, imageSize: size, on: targetDisplay, scale: scale),
+            snapshotID: "helper-\(targetDisplay)-\(frameID)", contentID: frameID, desktopContext: obs?.desktopContext
         )
         return (helperObs, CapturedFrame(frameID: frameID, width: shot.width, height: shot.height, jpegData: shot.jpegData))
     }

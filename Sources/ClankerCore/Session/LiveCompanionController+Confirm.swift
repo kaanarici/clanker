@@ -9,16 +9,6 @@ extension LiveCompanionController {
         redrawOverlay()
     }
 
-    /// Clicks that land on our own composer or floating widget panels must never be intercepted
-    /// as an accidental confirmation approval (e.g., clicking Stop or a widget button near the well).
-    public nonisolated static func shouldInterceptConfirmClick(
-        windowNumber: Int?,
-        excludedControlWindowNumbers: Set<CGWindowID>
-    ) -> Bool {
-        guard let num = windowNumber, num > 0 else { return true }
-        return !excludedControlWindowNumbers.contains(CGWindowID(num))
-    }
-
     /// Approves a waiting confirmation if `pointCG` is near its target.
     @discardableResult
     public func handleConfirmClick(atCGPoint pointCG: CGPoint) -> Bool {

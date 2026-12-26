@@ -209,12 +209,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         pixels: Bool = false,
         imageSize: CGSize? = nil
     ) -> [String: Any] {
-        var text = instruction
-        if let d = deicticCrop {
-            let size = pixels ? imageSize ?? observation?.transform.imagePixelSize ?? CGSize(width: 1, height: 1) : CGSize(width: 1, height: 1)
-            text += String(format: "\n(\"%@\" points at x=%.*f y=%.*f; the crop shows that spot.)", d.phrase, pixels ? 0 : 3, d.normalizedPoint.x * size.width,
-                           pixels ? 0 : 3, d.normalizedPoint.y * size.height)
-        }
+        let text = instruction + deicticPromptSuffix(deicticCrop, pixels: pixels, imageSize: imageSize, observation: observation)
         var content: [[String: Any]] = [["type": "input_text", "text": text + screenContext(observation, pixels: pixels)]]
         if let crop = deicticCrop?.cropJPEGData { content.append(image(crop)) }
         if let jpeg = frame?.jpegData { content.append(image(jpeg)) }
@@ -261,7 +256,10 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         try await transport.connect(url: url, headers: headers)
         let took = LiveClock.elapsedMilliseconds(since: started)
         if took > 1_500 { LiveCompanionController.log(String(format: "slow connection: opened in %.0fms", took)) }
-        try Task.checkCancellation()
+        if Task.isCancelled {
+            transport.close()
+            throw CancellationError()
+        }
         lock.withLock {
             isConnected = true
             closingOnPurpose = false
@@ -566,6 +564,15 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             awaitingResponse = true
             return p
         }) else { return false }
+        do {
+            try await ensureConnected()
+        } catch {
+            lock.withLock {
+                unsentPayload = payload
+                awaitingResponse = false
+            }
+            return false
+        }
         return await sendTurn(payload)
     }
 

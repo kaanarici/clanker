@@ -56,7 +56,7 @@ extension LiveCompanionController {
     /// Runs one pointer or keyboard action: map the point through the screenshot it was grounded on,
     /// pick the window on top there (or the focused window for keys), lease and observe it, act with the
     /// foreground lock held for this action only, then reply with a fresh screenshot.
-    func executeLiveAction(_ proposal: ValidatedActionProposal) async {
+    func executeLiveAction(_ proposal: ValidatedActionProposal, attempt: Int = 0) async {
         guard let client = computahClient else { return }
         let action = LiveAction(proposal, client: client, epoch: coordinator.stateEpoch, screenBefore: lastScreenGrid, priorBlock: dialogBlock)
         clearDialogWait()
@@ -74,8 +74,11 @@ extension LiveCompanionController {
             receipt = try await deliver(action)
         } catch is Superseded {
             return
+        } catch is CancellationError {
+            return
         } catch is StartOver {
-            return await executeLiveAction(proposal)
+            if attempt < 4 { return await executeLiveAction(proposal, attempt: attempt + 1) }
+            receipt = action.refused("covered_target", "Helper windows kept covering the target after multiple retries.")
         } catch let ComputahClientError.driverError(err) {
             receipt = action.refused(err.refusal ?? err.code, err.message)
         } catch {
@@ -392,7 +395,7 @@ extension LiveCompanionController {
         let isHelper = receipt.refusalCode == "window_moved" ? !action.usesPointer
             : receipt.refusalCode == "covered_target" && receipt.coveringWindowID != nil
         if isHelper, target.title.isEmpty, !isPassedOver(target.windowID) {
-            let frame = action.source.frameID
+            let frame = coordinator.latestObservation?.frameID ?? action.source.frameID
             passedOver = (frame, (passedOver.frameID == frame ? passedOver.windows : []).union([target.windowID]))
             throw StartOver()
         }

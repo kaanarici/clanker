@@ -56,9 +56,9 @@ extension LiveCompanionController {
         preferences.model.allowNetworkTransmission || helperTransportFactory != nil || helperHTTPTransportFactory != nil
     }
 
-    /// What a helper's message goes with: the screen just taken for it, or the last one seen.
-    func helperContext(_ screen: (observation: Observation, frame: CapturedFrame)? = nil) -> TurnContext {
-        coordinator.context(on: screen?.observation ?? anyObservation)
+    /// What a helper's message goes with: the screen just taken for it, its last pinned screen, or the last one seen.
+    func helperContext(_ screen: (observation: Observation, frame: CapturedFrame)? = nil, fallback: Observation? = nil) -> TurnContext {
+        coordinator.context(on: screen?.observation ?? fallback ?? anyObservation)
     }
 
     /// The helper with this ID or display name.

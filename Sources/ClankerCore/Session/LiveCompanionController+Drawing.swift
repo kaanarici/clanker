@@ -16,6 +16,7 @@ extension LiveCompanionController {
     func clearDrawings(_ p: CommandPayload) -> Int {
         if p.clearAll {
             drawQueue.removeAll()
+            previewedCommandIDs.removeAll()
             overlayEngine.clearAllAnnotations()
             drawingAliases.removeAll()
             dismissAllWidgets()
@@ -82,6 +83,8 @@ extension LiveCompanionController {
 
     public func clearOverlay() {
         drawQueue.removeAll()
+        previewedCommandIDs.removeAll()
+        drawingAliases.removeAll()
         overlayEngine.clearAllAnnotations()
         redrawOverlay()
     }
