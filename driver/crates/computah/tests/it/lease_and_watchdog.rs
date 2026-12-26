@@ -70,7 +70,6 @@ fn escape_stops_actual_foreground_lease_not_unrelated_caller() -> Result<(), Str
         generation: None,
         permission_fingerprint: None,
         delivery_mode: None,
-        tool_call_id: None,
         kind: ActionKind::Hover { target: ActionTarget::Point { x: 10.0, y: 100.0 } },
     });
 
@@ -202,7 +201,6 @@ fn failed_observe_keeps_committed_snapshot_handles_and_evicts_cleanly() -> Resul
         generation: None,
         permission_fingerprint: None,
         delivery_mode: None,
-        tool_call_id: None,
         kind: ActionKind::TypeText { soft_line_breaks: false, target: Some(el), text: "x".to_string() },
     });
     assert_eq!(d.acted_on_walk.load(Ordering::SeqCst), 1);
@@ -277,7 +275,7 @@ fn scoped_yield_sanitization_and_preflight() -> Result<(), String> {
     // Foreground mode with HID active MUST yield!
     assert!(should_yield_to_human(true, 5001, Some(9999), Some(win_bounds), Some((10.0, 10.0)), false, true));
 
-    // Role strings & secondary action names strip BiDi/newlines and bound length.
+    // Role strings strip BiDi/newlines and bound length.
     let nasty_node = AxNode {
         id: 1,
         parent_id: None,
@@ -288,7 +286,6 @@ fn scoped_yield_sanitization_and_preflight() -> Result<(), String> {
         bounds: None,
         flags: AxFlags { enabled: true, ..AxFlags::default() },
         shortcut: None,
-        secondary_actions: vec![format!("AXShow\n\u{202E}Menu{}", "y".repeat(120))],
     };
     let nasty = AxTree {
         root_kind: RootKind::Window,
@@ -300,7 +297,6 @@ fn scoped_yield_sanitization_and_preflight() -> Result<(), String> {
     let element = summarize_elements(&nasty).remove(0);
     assert!(element.role.starts_with("AXButton") && element.role.chars().count() <= 48, "{:?}", element.role);
     assert!(!element.role.contains(['\n', '\u{202E}']), "role newlines and BiDi RLO must be stripped");
-    assert!(element.secondary_actions.is_empty(), "an action whose name would have to change is not offered");
 
     // Pre-dispatch refusal: an action `preflight_action` refuses allocates no marker.
     struct PreflightRefuseDriver(Arc<HarnessDriver>);
@@ -327,7 +323,6 @@ fn scoped_yield_sanitization_and_preflight() -> Result<(), String> {
         generation: None,
         permission_fingerprint: None,
         delivery_mode: None,
-        tool_call_id: None,
         kind: ActionKind::Hover { target: ActionTarget::Point { x: 200.0, y: 200.0 } },
     });
     assert_eq!(r.effect.refusal_code(), Some(RefusalCode::StaleElement));

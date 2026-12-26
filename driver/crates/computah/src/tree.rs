@@ -8,8 +8,6 @@ use crate::protocol::{ElementSummary, Rect, RootKind};
 pub const MAX_LABEL_CHARS: usize = 240;
 pub const MAX_VALUE_CHARS: usize = 2_000;
 pub const MAX_ROLE_CHARS: usize = 48;
-pub const MAX_ACTION_NAME_CHARS: usize = 48;
-pub const MAX_SECONDARY_ACTIONS: usize = 12;
 /// Compact boolean/tri-state accessibility flags.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AxFlags {
@@ -23,7 +21,6 @@ pub struct AxFlags {
     pub sensitive: bool,
     pub scrollable: bool,
     pub expanded: Option<bool>,
-    pub busy: bool,
 }
 
 /// One accessibility node.
@@ -41,8 +38,6 @@ pub struct AxNode {
     pub flags: AxFlags,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shortcut: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub secondary_actions: Vec<String>,
 }
 
 /// Captured accessibility tree snapshot for a window or open menu.
@@ -99,21 +94,10 @@ fn node_flag_tokens(node: &AxNode, secure: bool) -> Vec<String> {
     if let Some(expanded) = node.flags.expanded {
         flags.push(if expanded { "expanded" } else { "collapsed" }.to_string());
     }
-    if node.flags.busy {
-        flags.push("busy".to_string());
-    }
     flags
 }
 
-fn advertised_secondary_actions(raw: &[String]) -> Vec<String> {
-    raw.iter()
-        .take(MAX_SECONDARY_ACTIONS)
-        .filter(|act| !act.is_empty() && plain_label(act, MAX_ACTION_NAME_CHARS) == **act)
-        .cloned()
-        .collect()
-}
-
-fn node_verbs(node: &AxNode, blocked_by_policy: bool, secondary_actions: &[String]) -> Vec<String> {
+fn node_verbs(node: &AxNode, blocked_by_policy: bool) -> Vec<String> {
     if blocked_by_policy || !node.flags.enabled {
         return Vec::new();
     }
@@ -232,9 +216,6 @@ fn node_verbs(node: &AxNode, blocked_by_policy: bool, secondary_actions: &[Strin
     push(&mut verbs, "scroll");
     push(&mut verbs, "hover");
     push(&mut verbs, "drag");
-    if !secondary_actions.is_empty() {
-        push(&mut verbs, "secondary_action");
-    }
     verbs.into_iter().map(ToString::to_string).collect()
 }
 
@@ -266,12 +247,7 @@ pub fn summarize_elements(tree: &AxTree) -> Vec<ElementSummary> {
             let menu_blocked = blocked_menu_item_reason(&clean_role, &node.label, node.shortcut.as_deref()).is_some()
                 || blocked_menu_item_reason(&clean_role, &clean, shortcut.as_deref()).is_some();
             let flags = node_flag_tokens(node, secure);
-            let secondary_actions = if !node.flags.enabled || hide_value || menu_blocked {
-                Vec::new()
-            } else {
-                advertised_secondary_actions(&node.secondary_actions)
-            };
-            let verbs = node_verbs(node, hide_value || menu_blocked, &secondary_actions);
+            let verbs = node_verbs(node, hide_value || menu_blocked);
             ElementSummary {
                 element_id: node.id,
                 element_token: match node.parent_id.and_then(|parent| tables.get(&parent)) {
@@ -290,7 +266,6 @@ pub fn summarize_elements(tree: &AxTree) -> Vec<ElementSummary> {
                 shortcut,
                 flags,
                 verbs,
-                secondary_actions,
             }
         })
         .collect()
@@ -326,11 +301,10 @@ mod tests {
             bounds: None,
             flags: AxFlags { enabled: true, settable, ..AxFlags::default() },
             shortcut: None,
-            secondary_actions: Vec::new(),
         };
-        assert!(node_verbs(&make("paragraph", true), false, &[]).iter().any(|v| v == "type"));
-        assert!(!node_verbs(&make("paragraph", false), false, &[]).iter().any(|v| v == "type"));
-        assert!(node_verbs(&make("table cell", true), false, &[]).iter().any(|v| v == "type"));
-        assert!(!node_verbs(&make("table cell", false), false, &[]).iter().any(|v| v == "type"));
+        assert!(node_verbs(&make("paragraph", true), false).iter().any(|v| v == "type"));
+        assert!(!node_verbs(&make("paragraph", false), false).iter().any(|v| v == "type"));
+        assert!(node_verbs(&make("table cell", true), false).iter().any(|v| v == "type"));
+        assert!(!node_verbs(&make("table cell", false), false).iter().any(|v| v == "type"));
     }
 }

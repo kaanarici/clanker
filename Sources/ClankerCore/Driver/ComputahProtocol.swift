@@ -51,33 +51,6 @@ extension KeyedDecodingContainer {
     }
 }
 
-/// Matches `window_id_wire` in `protocol.rs`: accepts JSON integer or decimal string, encodes >= 2^53 as string.
-public enum ComputahWindowIDWire {
-    public static let maxSafeInteger: UInt64 = 1 << 53
-
-    public static func decode<K: CodingKey>(from c: KeyedDecodingContainer<K>, forKey key: K) throws -> UInt64 {
-        if let n = try? c.decode(UInt64.self, forKey: key) { return n }
-        let s = try c.decode(String.self, forKey: key)
-        guard let n = UInt64(s) else {
-            throw DecodingError.dataCorruptedError(forKey: key, in: c, debugDescription: "Invalid window_id: \(s)")
-        }
-        return n
-    }
-
-    public static func decodeOptional<K: CodingKey>(from c: KeyedDecodingContainer<K>, forKey key: K) throws -> UInt64? {
-        guard c.contains(key), (try? c.decodeNil(forKey: key)) != true else { return nil }
-        return try decode(from: c, forKey: key)
-    }
-
-    public static func encode<K: CodingKey>(_ value: UInt64, to c: inout KeyedEncodingContainer<K>, forKey key: K) throws {
-        if value < maxSafeInteger { try c.encode(value, forKey: key) } else { try c.encode(String(value), forKey: key) }
-    }
-
-    public static func jsonValue(_ value: UInt64) -> Any {
-        value < maxSafeInteger ? NSNumber(value: value) : String(value)
-    }
-}
-
 public enum ComputahDeliveryMode: String, Equatable, Codable, Sendable {
     case background, foreground
 }
@@ -211,7 +184,7 @@ public struct ComputahWindowInfo: Equatable, Codable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        windowID = try ComputahWindowIDWire.decode(from: c, forKey: .windowID)
+        windowID = try c.decode(UInt64.self, forKey: .windowID)
         pid = try c.decodePID(forKey: .pid)
         title = try c.decode(String.self, forKey: .title)
         bounds = try c.decode(ComputahRect.self, forKey: .bounds)
@@ -221,16 +194,6 @@ public struct ComputahWindowInfo: Equatable, Codable, Sendable {
         offSpace = try c.decodeIfPresent(Bool.self, forKey: .offSpace) ?? false
         onScreen = try c.decode(Bool.self, forKey: .onScreen)
         layer = try c.decode(Int32.self, forKey: .layer)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try ComputahWindowIDWire.encode(windowID, to: &c, forKey: .windowID)
-        try c.encode(pid, forKey: .pid); try c.encode(title, forKey: .title)
-        try c.encode(bounds, forKey: .bounds); try c.encode(focused, forKey: .focused)
-        try c.encode(selectable, forKey: .selectable); try c.encode(minimized, forKey: .minimized)
-        if offSpace { try c.encode(offSpace, forKey: .offSpace) }
-        try c.encode(onScreen, forKey: .onScreen); try c.encode(layer, forKey: .layer)
     }
 }
 
@@ -275,23 +238,6 @@ public struct ComputahStartResponse: Equatable, Codable, Sendable {
     public init(leaseID: String, generation: UInt64, app: ComputahAppInfo, windowID: UInt64?, deliveryMode: ComputahDeliveryMode = .background) {
         self.leaseID = leaseID; self.generation = generation; self.app = app
         self.windowID = windowID; self.deliveryMode = deliveryMode
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        leaseID = try c.decode(String.self, forKey: .leaseID)
-        generation = try c.decode(UInt64.self, forKey: .generation)
-        app = try c.decode(ComputahAppInfo.self, forKey: .app)
-        windowID = try ComputahWindowIDWire.decodeOptional(from: c, forKey: .windowID)
-        deliveryMode = try c.decode(ComputahDeliveryMode.self, forKey: .deliveryMode)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(leaseID, forKey: .leaseID); try c.encode(generation, forKey: .generation)
-        try c.encode(app, forKey: .app)
-        if let wid = windowID { try ComputahWindowIDWire.encode(wid, to: &c, forKey: .windowID) }
-        try c.encode(deliveryMode, forKey: .deliveryMode)
     }
 }
 
@@ -362,25 +308,23 @@ public struct ComputahElementSummary: Equatable, Codable, Sendable {
     public let shortcut: String?
     public let flags: [String]
     public let verbs: [String]
-    public let secondaryActions: [String]
 
     enum CodingKeys: String, CodingKey {
         case role, label, depth, value, bounds, secure, sensitive, shortcut, flags, verbs
         case elementID = "element_id"
         case elementToken = "element_token"
-        case secondaryActions = "secondary_actions"
     }
 
     public init(
         elementID: UInt32, elementToken: String, role: String, label: String,
         depth: Int = 0, value: String? = nil, bounds: ComputahRect? = nil,
         secure: Bool = false, sensitive: Bool = false, shortcut: String? = nil,
-        flags: [String] = [], verbs: [String] = [], secondaryActions: [String] = []
+        flags: [String] = [], verbs: [String] = []
     ) {
         self.elementID = elementID; self.elementToken = elementToken; self.role = role; self.label = label
         self.depth = depth; self.value = value; self.bounds = bounds; self.secure = secure
         self.sensitive = sensitive; self.shortcut = shortcut; self.flags = flags
-        self.verbs = verbs; self.secondaryActions = secondaryActions
+        self.verbs = verbs
     }
 
     public init(from decoder: Decoder) throws {
@@ -397,7 +341,6 @@ public struct ComputahElementSummary: Equatable, Codable, Sendable {
         shortcut = try c.decodeIfPresent(String.self, forKey: .shortcut)
         flags = try c.decodeIfPresent([String].self, forKey: .flags) ?? []
         verbs = try c.decodeIfPresent([String].self, forKey: .verbs) ?? []
-        secondaryActions = try c.decodeIfPresent([String].self, forKey: .secondaryActions) ?? []
     }
 }
 
@@ -426,26 +369,6 @@ public struct ComputahCapturedImage: Equatable, Codable, Sendable {
         self.dataURL = dataURL; self.width = width; self.height = height
         self.scaleX = scaleX; self.scaleY = scaleY; self.windowID = windowID
         self.capturedBounds = capturedBounds
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        dataURL = try c.decode(String.self, forKey: .dataURL)
-        width = try c.decode(UInt32.self, forKey: .width)
-        height = try c.decode(UInt32.self, forKey: .height)
-        scaleX = try c.decode(Double.self, forKey: .scaleX)
-        scaleY = try c.decode(Double.self, forKey: .scaleY)
-        windowID = try ComputahWindowIDWire.decode(from: c, forKey: .windowID)
-        capturedBounds = try c.decode(ComputahRect.self, forKey: .capturedBounds)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(dataURL, forKey: .dataURL); try c.encode(width, forKey: .width)
-        try c.encode(height, forKey: .height); try c.encode(scaleX, forKey: .scaleX)
-        try c.encode(scaleY, forKey: .scaleY)
-        try ComputahWindowIDWire.encode(windowID, to: &c, forKey: .windowID)
-        try c.encode(capturedBounds, forKey: .capturedBounds)
     }
 }
 
@@ -494,7 +417,7 @@ public struct ComputahObserveResponse: Equatable, Codable, Sendable {
         snapshotID = try c.decode(String.self, forKey: .snapshotID)
         leaseID = try c.decode(String.self, forKey: .leaseID)
         generation = try c.decode(UInt64.self, forKey: .generation)
-        windowID = try ComputahWindowIDWire.decode(from: c, forKey: .windowID)
+        windowID = try c.decode(UInt64.self, forKey: .windowID)
         title = try c.decode(String.self, forKey: .title)
         bounds = try c.decode(ComputahRect.self, forKey: .bounds)
         scaleX = try c.decode(Double.self, forKey: .scaleX)
@@ -504,18 +427,6 @@ public struct ComputahObserveResponse: Equatable, Codable, Sendable {
         rootKind = try c.decodeIfPresent(String.self, forKey: .rootKind) ?? "window"
         elements = try c.decodeIfPresent([ComputahElementSummary].self, forKey: .elements) ?? []
         screenshot = try c.decodeIfPresent(ComputahCapturedImage.self, forKey: .screenshot)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(snapshotID, forKey: .snapshotID); try c.encode(leaseID, forKey: .leaseID)
-        try c.encode(generation, forKey: .generation)
-        try ComputahWindowIDWire.encode(windowID, to: &c, forKey: .windowID)
-        try c.encode(title, forKey: .title); try c.encode(bounds, forKey: .bounds)
-        try c.encode(scaleX, forKey: .scaleX); try c.encode(scaleY, forKey: .scaleY)
-        try c.encodeIfPresent(imageWidth, forKey: .imageWidth); try c.encodeIfPresent(imageHeight, forKey: .imageHeight)
-        try c.encode(rootKind, forKey: .rootKind)
-        try c.encode(elements, forKey: .elements); try c.encodeIfPresent(screenshot, forKey: .screenshot)
     }
 }
 
@@ -580,10 +491,9 @@ public struct ComputahDriverActionReceipt: Equatable, Decodable, Sendable {
     public let generation: UInt64
     public let deliveryMode: ComputahDeliveryMode
     public let effect: ComputahActionEffect
-    public let summary: String?
 
     enum CodingKeys: String, CodingKey {
-        case generation, effect, evidence, reason, code, summary
+        case generation, effect, evidence, reason, code
         case snapshotID = "snapshot_id"
         case leaseID = "lease_id"
         case deliveryMode = "delivery_mode"
@@ -600,7 +510,6 @@ public struct ComputahDriverActionReceipt: Equatable, Decodable, Sendable {
         leaseID = try c.decode(String.self, forKey: .leaseID)
         generation = try c.decode(UInt64.self, forKey: .generation)
         deliveryMode = try c.decode(ComputahDeliveryMode.self, forKey: .deliveryMode)
-        summary = try c.decodeIfPresent(String.self, forKey: .summary)
 
         let tag = try c.decode(String.self, forKey: .effect)
         switch tag {
@@ -628,10 +537,11 @@ public enum ComputahAsyncEvent: Equatable, Sendable {
     case leaseStopped(leaseID: String, reason: String)
     case foregroundEnded(leaseID: String, foregroundID: String, reason: String)
     case shutdownAck
+    case unknown(String)
 }
 
 public enum ComputahServerMessage: Equatable, Sendable {
-    case result(requestID: String, ok: Bool, resultData: Data?, error: ComputahProtocolError?)
+    case result(requestID: String, ok: Bool, lineData: Data, error: ComputahProtocolError?)
     case event(ComputahAsyncEvent)
     case protocolError(message: String)
 }

@@ -24,20 +24,22 @@ use super::fence::{check_fence, check_pointer_on_space};
 #[cfg(any(test, feature = "test-hooks"))]
 use super::ffi::CGEventGetIntegerValueField;
 use super::ffi::{
-    CGEventCreateCopy, CGEventCreateMouseEvent, CGEventPostToPid, CGEventRef, CGEventSetFlags,
-    CGEventSetIntegerValueField, CGEventSetLocation, CGEventSourceCreate, CGPoint, COMPUTAH_SYNTHETIC_EVENT_MAGIC,
-    CfRef, K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAG_MASK_SHIFT, K_CG_EVENT_LEFT_MOUSE_DOWN,
-    K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_EVENT_MOUSE_ENTERED, K_CG_EVENT_MOUSE_MOVED,
-    K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_UP, K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_UP,
-    K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA,
-    K_CG_EVENT_WINDOW_ID, K_CG_MOUSE_BUTTON_CENTER, K_CG_MOUSE_BUTTON_LEFT, K_CG_MOUSE_BUTTON_RIGHT,
-    K_CG_MOUSE_EVENT_BUTTON_NUMBER, K_CG_MOUSE_EVENT_CLICK_STATE, K_CG_MOUSE_EVENT_DELTA_X, K_CG_MOUSE_EVENT_DELTA_Y,
-    K_CG_MOUSE_EVENT_NUMBER, K_CG_MOUSE_EVENT_PAIR_NUMBER, K_CG_MOUSE_EVENT_SUBTYPE,
-    K_CG_MOUSE_EVENT_WINDOW_UNDER_POINTER, K_CG_MOUSE_EVENT_WINDOW_UNDER_POINTER_CAN_HANDLE, K_CG_MOUSE_SUBTYPE_TOUCH,
+    CGEventCreateMouseEvent, CGEventPostToPid, CGEventSetFlags, CGEventSetIntegerValueField, CGEventSetLocation,
+    CGEventSourceCreate, CGPoint, COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef, K_CG_EVENT_FLAG_MASK_COMMAND,
+    K_CG_EVENT_FLAG_MASK_SHIFT, K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_EVENT_LEFT_MOUSE_UP,
+    K_CG_EVENT_MOUSE_ENTERED, K_CG_EVENT_MOUSE_MOVED, K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_UP,
+    K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_UP, K_CG_EVENT_SOURCE_STATE_HID_SYSTEM,
+    K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_WINDOW_ID, K_CG_MOUSE_BUTTON_CENTER,
+    K_CG_MOUSE_BUTTON_LEFT, K_CG_MOUSE_BUTTON_RIGHT, K_CG_MOUSE_EVENT_BUTTON_NUMBER, K_CG_MOUSE_EVENT_CLICK_STATE,
+    K_CG_MOUSE_EVENT_DELTA_X, K_CG_MOUSE_EVENT_DELTA_Y, K_CG_MOUSE_EVENT_NUMBER, K_CG_MOUSE_EVENT_PAIR_NUMBER,
+    K_CG_MOUSE_EVENT_SUBTYPE, K_CG_MOUSE_EVENT_WINDOW_UNDER_POINTER, K_CG_MOUSE_EVENT_WINDOW_UNDER_POINTER_CAN_HANDLE,
+    K_CG_MOUSE_SUBTYPE_TOUCH,
 };
 use super::focus::{BackgroundFocusScope, MakeKeyState};
 use super::keyboard::{post_key_chord, post_unicode_text};
-use super::objc_rt::{AutoreleasePool, ensure_appkit_loaded, objc_class, objc_msgSend, objc_sel};
+use super::objc_rt::{
+    AutoreleasePool, ensure_appkit_loaded, nsevent_copy_cg, objc_class, objc_msgSend, objc_sel, system_uptime,
+};
 use super::pointer::{perform_drag, post_scroll_event};
 use super::verify::ensure_foreground_mouse_target;
 
@@ -669,23 +671,11 @@ fn build_background_mouse_entered_event(window_id: u64, win_bounds: Rect, pt: (f
     // SAFETY: Invokes documented AppKit `+[NSEvent enterExitEventWithType:...]` and copies its
     // `CGEvent` into an owned `CfRef` inside an active autorelease pool.
     unsafe {
-        let timestamp = objc_class("NSProcessInfo")
-            .and_then(|cls| {
-                let sel_info = objc_sel("processInfo")?;
-                let sel_uptime = objc_sel("systemUptime")?;
-                let send_id: extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
-                    std::mem::transmute(objc_msgSend as *const c_void);
-                let send_f64: extern "C" fn(*mut c_void, *mut c_void) -> f64 =
-                    std::mem::transmute(objc_msgSend as *const c_void);
-                let info = send_id(cls, sel_info);
-                (!info.is_null()).then(|| send_f64(info, sel_uptime))
-            })
-            .unwrap_or(0.0);
+        let timestamp = system_uptime();
         let cls_nsevent = objc_class("NSEvent")?;
         let sel_enter = objc_sel(
             "enterExitEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:trackingNumber:userData:",
         )?;
-        let sel_cg_event = objc_sel("CGEvent")?;
         let send_enter: extern "C" fn(
             *mut c_void,
             *mut c_void,
@@ -712,16 +702,7 @@ fn build_background_mouse_entered_event(window_id: u64, win_bounds: Rect, pt: (f
             0,
             ptr::null_mut(),
         );
-        if ns_ev.is_null() {
-            return None;
-        }
-        let send_cg: extern "C" fn(*mut c_void, *mut c_void) -> CGEventRef =
-            std::mem::transmute(objc_msgSend as *const c_void);
-        let raw_cg = send_cg(ns_ev, sel_cg_event);
-        if raw_cg.is_null() {
-            return None;
-        }
-        let ev = CfRef::from_owned(CGEventCreateCopy(raw_cg).cast_const())?;
+        let ev = nsevent_copy_cg(ns_ev)?;
         CGEventSetIntegerValueField(ev.as_mut_ptr(), K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, i64::from(std::process::id()));
         CGEventSetIntegerValueField(ev.as_mut_ptr(), K_CG_EVENT_SOURCE_USER_DATA, COMPUTAH_SYNTHETIC_EVENT_MAGIC);
         CGEventSetLocation(ev.as_mut_ptr(), CGPoint { x: pt.0, y: pt.1 });
@@ -782,23 +763,11 @@ fn build_background_mouse_event_via_nsevent(
     // SAFETY: Invokes documented AppKit `+[NSEvent mouseEventWithType:...]` and copies its `CGEvent`
     // into an owned `CfRef` inside an active autorelease pool.
     unsafe {
-        let timestamp = objc_class("NSProcessInfo")
-            .and_then(|cls| {
-                let sel_info = objc_sel("processInfo")?;
-                let sel_uptime = objc_sel("systemUptime")?;
-                let send_id: extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
-                    std::mem::transmute(objc_msgSend as *const c_void);
-                let send_f64: extern "C" fn(*mut c_void, *mut c_void) -> f64 =
-                    std::mem::transmute(objc_msgSend as *const c_void);
-                let info = send_id(cls, sel_info);
-                (!info.is_null()).then(|| send_f64(info, sel_uptime))
-            })
-            .unwrap_or(0.0);
+        let timestamp = system_uptime();
         let cls_nsevent = objc_class("NSEvent")?;
         let sel_mouse = objc_sel(
             "mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
         )?;
-        let sel_cg_event = objc_sel("CGEvent")?;
         let send_mouse: extern "C" fn(
             *mut c_void,
             *mut c_void,
@@ -825,16 +794,7 @@ fn build_background_mouse_event_via_nsevent(
             clicks,
             pressure,
         );
-        if ns_ev.is_null() {
-            return None;
-        }
-        let send_cg: extern "C" fn(*mut c_void, *mut c_void) -> CGEventRef =
-            std::mem::transmute(objc_msgSend as *const c_void);
-        let raw_cg = send_cg(ns_ev, sel_cg_event);
-        if raw_cg.is_null() {
-            return None;
-        }
-        CfRef::from_owned(CGEventCreateCopy(raw_cg).cast_const())
+        nsevent_copy_cg(ns_ev)
     }
 }
 
@@ -1043,13 +1003,8 @@ mod tests {
 
     #[test]
     fn mouse_events_never_carry_the_keys_a_person_is_holding() -> Result<(), String> {
-        use super::super::ffi::{CGEventRef, K_CG_EVENT_LEFT_MOUSE_DOWN};
+        use super::super::ffi::{CGEventGetFlags, K_CG_EVENT_LEFT_MOUSE_DOWN};
         use super::build_mouse_event;
-
-        #[link(name = "CoreGraphics", kind = "framework")]
-        unsafe extern "C" {
-            fn CGEventGetFlags(event: CGEventRef) -> u64;
-        }
 
         for mode in [DeliveryMode::Background, DeliveryMode::Foreground] {
             let ev = build_mouse_event(

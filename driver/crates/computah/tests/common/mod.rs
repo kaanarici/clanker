@@ -124,7 +124,6 @@ impl HarnessDriver {
             bounds: Some(bounds),
             flags,
             shortcut: None,
-            secondary_actions: Vec::new(),
         };
         let tree = AxTree {
             root_kind: RootKind::Window,

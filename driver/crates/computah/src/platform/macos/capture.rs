@@ -54,7 +54,6 @@ use super::ffi::{
     kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks, kCGColorSpaceSRGB,
     kCGImageDestinationLossyCompressionQuality,
 };
-use super::objc_rt::{AutoreleasePool, ensure_appkit_loaded, msg_send_rect, objc_class, objc_msgSend, objc_sel};
 
 const SKYLIGHT_ASPECT_TOLERANCE: f64 = 0.02;
 const SKYLIGHT_MIN_WIDTH_RATIO: f64 = 0.95;
@@ -148,69 +147,6 @@ fn parse_window_dict(dict: CFTypeRef, filter_pid: Option<u32>, layer_ok: impl Fn
     })
 }
 
-/// Convert an AppKit bottom-left screen rect (`visibleFrame`) to CoreGraphics top-left global
-/// coordinates using the main display's height in points.
-#[must_use]
-fn cocoa_rect_to_quartz(cocoa: CGRect, main_height: f64) -> Rect {
-    Rect {
-        x: cocoa.origin.x,
-        y: main_height - (cocoa.origin.y + cocoa.size.height),
-        width: cocoa.size.width,
-        height: cocoa.size.height,
-    }
-}
-
-/// Query AppKit `NSScreen.screens` for `(visible_bounds_in_quartz, backing_scale_factor)` keyed by
-/// `CGDirectDisplayID`, returning an empty map if AppKit is unavailable.
-fn query_nsscreen_visible_map(main_height: f64) -> HashMap<u32, (Rect, f64)> {
-    let mut out = HashMap::new();
-    let _pool = AutoreleasePool::new();
-    if !ensure_appkit_loaded() {
-        return out;
-    }
-    // SAFETY: Standard read-only AppKit `NSScreen.screens` + `visibleFrame`/`backingScaleFactor` queries.
-    unsafe {
-        let (Some(ns_screen_cls), Some(sel_screens), Some(sel_desc), Some(sel_visible), Some(sel_scale)) = (
-            objc_class("NSScreen"),
-            objc_sel("screens"),
-            objc_sel("deviceDescription"),
-            objc_sel("visibleFrame"),
-            objc_sel("backingScaleFactor"),
-        ) else {
-            return out;
-        };
-        let msg_ptr: unsafe extern "C" fn(*mut std::ffi::c_void, *mut std::ffi::c_void) -> *mut std::ffi::c_void =
-            std::mem::transmute(objc_msgSend as *const ());
-        let msg_f64: unsafe extern "C" fn(*mut std::ffi::c_void, *mut std::ffi::c_void) -> f64 =
-            std::mem::transmute(objc_msgSend as *const ());
-        let screens = msg_ptr(ns_screen_cls, sel_screens);
-        if screens.is_null() {
-            return out;
-        }
-        let count = CFArrayGetCount(screens.cast_const());
-        for i in 0..count {
-            let screen = CFArrayGetValueAtIndex(screens.cast_const(), i).cast_mut();
-            if screen.is_null() {
-                continue;
-            }
-            let desc = msg_ptr(screen, sel_desc);
-            if desc.is_null() {
-                continue;
-            }
-            let raw_id = cf_dict_get(desc.cast_const(), "NSScreenNumber");
-            let Some(display_id) = cf_number_i64(raw_id).and_then(|v| u32::try_from(v).ok()) else {
-                continue;
-            };
-            let visible_cocoa = msg_send_rect(screen, sel_visible);
-            let scale = msg_f64(screen, sel_scale);
-            let visible = cocoa_rect_to_quartz(visible_cocoa, main_height);
-            let clean_scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
-            out.insert(display_id, (visible, clean_scale));
-        }
-    }
-    out
-}
-
 /// Return the Quartz global bounds of the active display containing `pt`, if any.
 #[must_use]
 pub(super) fn display_bounds_for_point(pt: (f64, f64)) -> Option<Rect> {
@@ -229,8 +165,7 @@ pub(super) fn display_bounds_for_point(pt: (f64, f64)) -> Option<Rect> {
     Some(Rect { x: cg.origin.x, y: cg.origin.y, width: cg.size.width, height: cg.size.height })
 }
 
-/// List all active macOS displays with full and menu-bar/Dock-adjusted visible bounds in Quartz
-/// global top-left coordinates (main display sorted first).
+/// List all active macOS displays in Quartz global top-left coordinates (main display sorted first).
 pub(super) fn list_displays() -> Result<Vec<DisplayInfo>, DriverError> {
     const MAX_DISPLAYS: usize = 32;
     let mut ids = [0u32; MAX_DISPLAYS];
@@ -241,19 +176,15 @@ pub(super) fn list_displays() -> Result<Vec<DisplayInfo>, DriverError> {
         return Err(DriverError::new(format!("CGGetActiveDisplayList failed (code {rc})")));
     }
     let n = usize::try_from(count).unwrap_or(0).min(MAX_DISPLAYS);
-    // SAFETY: Pure CoreGraphics queries for the main display ID and its bounds.
-    let (main_id, main_bounds) = unsafe {
-        let id = CGMainDisplayID();
-        (id, CGDisplayBounds(id))
-    };
-    let visible_map = query_nsscreen_visible_map(main_bounds.size.height);
+    // SAFETY: Pure CoreGraphics query for the main display ID.
+    let main_id = unsafe { CGMainDisplayID() };
 
     let mut out = Vec::with_capacity(n);
     for &display_id in &ids[..n] {
         // SAFETY: `display_id` is a live display ID returned by `CGGetActiveDisplayList`.
         let (cg, raw_mode) = unsafe { (CGDisplayBounds(display_id), CGDisplayCopyDisplayMode(display_id)) };
         let bounds = Rect { x: cg.origin.x, y: cg.origin.y, width: cg.size.width, height: cg.size.height };
-        let fallback_scale = CfRef::from_owned(raw_mode)
+        let scale = CfRef::from_owned(raw_mode)
             .map(|mode| {
                 // SAFETY: `mode` is an owned CGDisplayModeRef.
                 let (px, pt) =
@@ -261,8 +192,7 @@ pub(super) fn list_displays() -> Result<Vec<DisplayInfo>, DriverError> {
                 if pt > 0 && px >= pt { px as f64 / pt as f64 } else { 1.0 }
             })
             .unwrap_or(1.0);
-        let (visible_bounds, scale) = visible_map.get(&display_id).copied().unwrap_or((bounds, fallback_scale));
-        out.push(DisplayInfo { display_id, bounds, visible_bounds, scale, is_main: display_id == main_id });
+        out.push(DisplayInfo { display_id, bounds, scale, is_main: display_id == main_id });
     }
     out.sort_by(|a, b| b.is_main.cmp(&a.is_main).then(a.display_id.cmp(&b.display_id)));
     Ok(out)
@@ -649,17 +579,7 @@ fn classify_system_backdrop_path(path: &str) -> Option<SystemBackdropKind> {
 }
 
 fn classify_display_sized_system_backdrop(pid: u32, bounds: Rect, pt: (f64, f64)) -> Option<SystemBackdropKind> {
-    // SAFETY: `CGGetDisplaysWithPoint` writes at most one display ID and `CGDisplayBounds` is pure.
-    let matches_display = unsafe {
-        let (mut display, mut count) = (0, 0);
-        if CGGetDisplaysWithPoint(CGPoint { x: pt.0, y: pt.1 }, 1, &mut display, &mut count) != 0 || count != 1 {
-            return None;
-        }
-        let display = CGDisplayBounds(display);
-        bounds
-            == Rect { x: display.origin.x, y: display.origin.y, width: display.size.width, height: display.size.height }
-    };
-    if !matches_display {
+    if display_bounds_for_point(pt) != Some(bounds) {
         return None;
     }
     process_path(pid).as_deref().and_then(classify_system_backdrop_path)

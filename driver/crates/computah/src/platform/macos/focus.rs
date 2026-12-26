@@ -24,17 +24,17 @@ use super::fence::{active_fence, check_fence};
 use super::ffi::{
     AXUIElementCreateApplication, AXUIElementPerformAction, AXUIElementSetAttributeValue,
     AXUIElementSetMessagingTimeout, CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex, CFGetTypeID,
-    CGEventPostToPid, CGEventRef, CGEventSetIntegerValueField, CGPoint, CGWindowListCopyWindowInfo,
-    COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef, GetProcessForPID, K_CG_EVENT_APPKIT_DEFINED, K_CG_EVENT_FOCUS_CHANGE,
-    K_CG_EVENT_KEY_DOWN, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA,
-    K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS, K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY, ProcessSerialNumber,
-    SUBTYPE_APP_ACTIVATED, SUBTYPE_APP_DEACTIVATED, SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST, kCFBooleanTrue,
+    CGEventPostToPid, CGEventSetIntegerValueField, CGPoint, CGWindowListCopyWindowInfo, COMPUTAH_SYNTHETIC_EVENT_MAGIC,
+    CfRef, GetProcessForPID, K_CG_EVENT_APPKIT_DEFINED, K_CG_EVENT_FOCUS_CHANGE, K_CG_EVENT_KEY_DOWN,
+    K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS,
+    K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY, ProcessSerialNumber, SUBTYPE_APP_ACTIVATED, SUBTYPE_APP_DEACTIVATED,
+    SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST, kCFBooleanTrue,
 };
 #[cfg(any(test, feature = "test-hooks"))]
 pub use super::focus_tap::drive_key_focus_claim_for_test;
 use super::focus_tap::{FocusShared, MutationTap, release_key_focus};
 pub use super::focus_tap::{FocusTapDecision, evaluate_focus_tap_event};
-use super::objc_rt::{AutoreleasePool, ensure_appkit_loaded, objc_class, objc_msgSend, objc_sel};
+use super::objc_rt::{AutoreleasePool, ensure_appkit_loaded, nsevent_copy_cg, objc_class, objc_msgSend, objc_sel};
 
 const DEFAULT_DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(500);
 const MAKE_KEY_POLL_SLICE: Duration = Duration::from_millis(10);
@@ -176,9 +176,6 @@ fn post_synthetic_other_event(
         else {
             return Ok(false);
         };
-        let Some(sel_cg_event) = objc_sel("CGEvent") else {
-            return Ok(false);
-        };
         let send_other: extern "C" fn(
             *mut c_void,
             *mut c_void,
@@ -205,13 +202,7 @@ fn post_synthetic_other_event(
             0,
             0,
         );
-        if ns_ev.is_null() {
-            return Ok(false);
-        }
-        let send_cg: extern "C" fn(*mut c_void, *mut c_void) -> CGEventRef =
-            std::mem::transmute(objc_msgSend as *const c_void);
-        let raw_cg = send_cg(ns_ev, sel_cg_event);
-        let Some(cg_ev) = CfRef::retain_borrowed(raw_cg.cast_const()) else {
+        let Some(cg_ev) = nsevent_copy_cg(ns_ev) else {
             return Ok(false);
         };
         CGEventSetIntegerValueField(

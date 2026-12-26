@@ -24,6 +24,7 @@ extension LiveCompanionController {
                     ended = reason
                 case .foregroundEnded(_, _, let reason): ended = reason
                 case .shutdownAck: return this.leases.removeAll()
+                case .unknown: return
                 }
                 if ended.lowercased().contains("escape") { this.pauseForPhysicalTakeover(reason: .escapeKey) }
             }

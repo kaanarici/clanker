@@ -34,7 +34,7 @@ public enum ComputahNDJSONWire {
         ]
         if let appID = request.appID { params["app_id"] = appID }
         if let pid = request.pid { params["pid"] = NSNumber(value: pid) }
-        if let wid = request.windowID { params["window_id"] = ComputahWindowIDWire.jsonValue(wid) }
+        if let wid = request.windowID { params["window_id"] = NSNumber(value: wid) }
         return try encodeEnvelope(requestID: requestID, method: "start", params: params)
     }
 
@@ -46,13 +46,13 @@ public enum ComputahNDJSONWire {
         ]
         if let gen = request.generation { params["generation"] = NSNumber(value: gen) }
         if let fp = request.permissionFingerprint { params["permission_fingerprint"] = fp }
-        if let wid = request.windowID { params["window_id"] = ComputahWindowIDWire.jsonValue(wid) }
+        if let wid = request.windowID { params["window_id"] = NSNumber(value: wid) }
         return try encodeEnvelope(requestID: requestID, method: "observe", params: params)
     }
 
     public static func encodeForegroundEnvelope(requestID: String, leaseID: String, windowID: UInt64? = nil, reason: String, maxDurationMS: UInt64? = 5_000) throws -> Data {
         var params: [String: Any] = ["lease_id": leaseID, "reason": reason]
-        if let windowID { params["window_id"] = ComputahWindowIDWire.jsonValue(windowID) }
+        if let windowID { params["window_id"] = NSNumber(value: windowID) }
         if let maxDurationMS { params["max_duration_ms"] = NSNumber(value: maxDurationMS) }
         return try encodeEnvelope(requestID: requestID, method: "foreground", params: params)
     }
@@ -130,7 +130,6 @@ public enum ComputahNDJSONWire {
         var params: [String: Any] = [
             "lease_id": leaseID,
             "snapshot_id": obs.snapshotID,
-            "tool_call_id": proposal.toolCallID,
             "delivery_mode": deliveryMode.rawValue,
             "kind": kindDict
         ]
@@ -142,42 +141,68 @@ public enum ComputahNDJSONWire {
         try encodeEnvelope(requestID: requestID, method: "stop", params: ["lease_id": leaseID, "reason": reason, "user_initiated": userInitiated])
     }
 
-    public static func decodeServerMessage(lineData: Data) throws -> ComputahServerMessage {
-        guard let obj = try JSONSerialization.jsonObject(with: lineData) as? [String: Any],
-              let type = obj["type"] as? String
-        else { throw ComputahClientError.invalidResponse("NDJSON frame missing object or `type`") }
+    private struct WireHeader: Decodable {
+        let type: String
+        let requestID: String?
+        let ok: Bool?
+        let error: ComputahProtocolError?
+        let event: String?
+        let leaseID: String?
+        let foregroundID: String?
+        let reason: String?
+        let message: String?
 
-        switch type {
+        enum CodingKeys: String, CodingKey {
+            case type, ok, error, event, reason, message
+            case requestID = "request_id"
+            case leaseID = "lease_id"
+            case foregroundID = "foreground_id"
+        }
+    }
+
+    private struct ResultEnvelope<T: Decodable>: Decodable {
+        let result: T
+    }
+
+    public static func decodeResult<T: Decodable>(_ type: T.Type, from lineData: Data) throws -> T {
+        try JSONDecoder().decode(ResultEnvelope<T>.self, from: lineData).result
+    }
+
+    public static func decodeServerMessage(lineData: Data) throws -> ComputahServerMessage {
+        let header: WireHeader
+        do {
+            header = try JSONDecoder().decode(WireHeader.self, from: lineData)
+        } catch {
+            throw ComputahClientError.invalidResponse("NDJSON frame missing object or `type`")
+        }
+
+        switch header.type {
         case "result":
-            guard let requestID = obj["request_id"] as? String, let ok = obj["ok"] as? Bool else {
+            guard let requestID = header.requestID, let ok = header.ok else {
                 throw ComputahClientError.invalidResponse("Result frame missing request_id or ok")
             }
-            let resultData = obj["result"].flatMap { SafeJSON.data($0) }
-            let protoErr: ComputahProtocolError? = try (obj["error"].flatMap { $0 is NSNull ? nil : $0 }).map {
-                try JSONDecoder().decode(ComputahProtocolError.self, from: SafeJSON.data($0) ?? Data())
-            }
-            return .result(requestID: requestID, ok: ok, resultData: resultData, error: protoErr)
+            return .result(requestID: requestID, ok: ok, lineData: lineData, error: header.error)
 
         case "event":
-            guard let event = obj["event"] as? String else {
+            guard let event = header.event else {
                 throw ComputahClientError.invalidResponse("Event frame missing `event`")
             }
             switch event {
             case "lease_stopped":
-                return .event(.leaseStopped(leaseID: (obj["lease_id"] as? String) ?? "", reason: (obj["reason"] as? String) ?? ""))
+                return .event(.leaseStopped(leaseID: header.leaseID ?? "", reason: header.reason ?? ""))
             case "foreground_ended":
-                return .event(.foregroundEnded(leaseID: (obj["lease_id"] as? String) ?? "", foregroundID: (obj["foreground_id"] as? String) ?? "", reason: (obj["reason"] as? String) ?? ""))
+                return .event(.foregroundEnded(leaseID: header.leaseID ?? "", foregroundID: header.foregroundID ?? "", reason: header.reason ?? ""))
             case "shutdown_ack":
                 return .event(.shutdownAck)
             default:
-                throw ComputahClientError.invalidResponse("Unknown async event: \(event)")
+                return .event(.unknown(event))
             }
 
         case "protocol_error":
-            return .protocolError(message: (obj["message"] as? String) ?? "Protocol error")
+            return .protocolError(message: header.message ?? "Protocol error")
 
         default:
-            throw ComputahClientError.invalidResponse("Unknown server message type: \(type)")
+            throw ComputahClientError.invalidResponse("Unknown server message type: \(header.type)")
         }
     }
 }

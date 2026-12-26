@@ -105,7 +105,6 @@ fn stale_snapshot_and_stale_element_refuse_without_dispatching() -> Result<(), S
         generation: None,
         permission_fingerprint: None,
         delivery_mode: None,
-        tool_call_id: None,
         kind: ActionKind::TypeText {
             soft_line_breaks: false,
             target: Some(ElementTarget { element_id: target.element_id, element_token: "el-2-forged".to_string() }),
@@ -134,7 +133,6 @@ fn moved_window_refuses_action_before_dispatch() -> Result<(), String> {
         generation: None,
         permission_fingerprint: None,
         delivery_mode: None,
-        tool_call_id: None,
         kind: ActionKind::Click {
             held: None,
             target: ActionTarget::Element(target),
@@ -152,7 +150,6 @@ fn moved_window_refuses_action_before_dispatch() -> Result<(), String> {
         generation: None,
         permission_fingerprint: None,
         delivery_mode: None,
-        tool_call_id: None,
         kind: ActionKind::Click {
             held: None,
             target: ActionTarget::Point { x: 40.0, y: 40.0 },
@@ -177,7 +174,6 @@ fn lease_fencing_permission_change_and_user_stop_memory() -> Result<(), String> 
         generation: Some(gen1),
         permission_fingerprint: Some("fp-v2".to_string()),
         delivery_mode: None,
-        tool_call_id: None,
         kind: ActionKind::TypeText { soft_line_breaks: false, target: Some(target), text: "Blocked".to_string() },
     });
     assert_eq!(r.effect.refusal_code(), Some(RefusalCode::LeaseRevoked));
@@ -216,7 +212,6 @@ fn human_activity_yield_aborts_without_dispatching() -> Result<(), String> {
         generation: None,
         permission_fingerprint: None,
         delivery_mode: None,
-        tool_call_id: None,
         kind: ActionKind::TypeText {
             soft_line_breaks: false,
             target: Some(target),

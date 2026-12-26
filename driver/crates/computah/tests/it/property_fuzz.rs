@@ -40,7 +40,7 @@ fn fuzz_key_chord_normalization_idempotence_and_bypass_resistance() {
 
     // 1. Blocked chords must NEVER be bypassed by modifier reordering, aliasing, casing, or whitespace.
     let blocked_specs: &[(&[usize], &[&str])] = &[
-        (&[3], &["tab", "Tab", "space", " "]),
+        (&[3], &["tab", "Tab", "space"]),
         (&[0, 3], &["q", "Q", "power"]),
         (&[0, 1], &["delete", "Del", "DELETE"]),
         (&[2, 3], &["backspace", "delete", "Del"]),
@@ -63,9 +63,6 @@ fn fuzz_key_chord_normalization_idempotence_and_bypass_resistance() {
             chosen.swap(i, j);
         }
         let key = keys[rng.usize(keys.len())];
-        if key == " " {
-            continue;
-        }
         let raw = format!("{}+{key}", chosen.join("+"));
         assert!(refused_key_chord(&raw).is_some(), "bypassed global blocked chord with alias permutation: {raw:?}");
         assert!(

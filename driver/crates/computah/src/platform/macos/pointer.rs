@@ -573,41 +573,14 @@ fn just_past(from: (f64, f64), to: (f64, f64), bounds: Rect) -> Option<(f64, f64
         .and_then(|past| bounds.contained_point(past))
 }
 
-fn background_drag_motion(
+fn finish_drag_motion(
     target: &MouseTarget,
     pressed: &mut PressedButton<'_>,
     destination: (f64, f64),
     event_number: i64,
-    on_surface: bool,
+    mut saw_native_drag: bool,
     last_self_input: &Mutex<Option<Instant>>,
 ) -> Result<DragMotionReport, ActionEffect> {
-    let from = pressed.at;
-    let (dx, dy) = (destination.0 - from.0, destination.1 - from.1);
-    let dist = dx.hypot(dy);
-    let mut saw_native_drag = false;
-
-    // AppKit views (including Finder) require a small breakout drag near `from` to initiate
-    // `NSDraggingSession`; jumping straight to a distant destination never starts the drag.
-    // Staying within `DRAG_HYSTERESIS_BREAKOUT_PT` keeps the breakout on the source item itself,
-    // so the first tracked point inside the drag session is always `destination`.
-    if dist >= DRAG_HYSTERESIS_BREAKOUT_PT + 2.0 {
-        let ratio = DRAG_HYSTERESIS_BREAKOUT_PT / dist;
-        move_drag(target, pressed, (from.0 + dx * ratio, from.1 + dy * ratio), event_number, last_self_input)?;
-        thread::sleep(DRAG_BREAKOUT_SETTLE);
-        saw_native_drag |= target_has_drag_image(target);
-    }
-
-    if on_surface && !saw_native_drag {
-        // Pens and sliders follow the way there, and pages often read the pointer only once a frame.
-        let start = pressed.at;
-        for i in 1..DRAG_SURFACE_STEPS {
-            let s = smootherstep(f64::from(i) / f64::from(DRAG_SURFACE_STEPS));
-            let point = (start.0 + (destination.0 - start.0) * s, start.1 + (destination.1 - start.1) * s);
-            move_drag(target, pressed, point, event_number, last_self_input)?;
-            thread::sleep(DRAG_SURFACE_STEP);
-        }
-    }
-    move_drag(target, pressed, destination, event_number, last_self_input)?;
     thread::sleep(DRAG_PRE_RELEASE_PAUSE);
     let active_after_move = target_has_drag_image(target);
     saw_native_drag |= active_after_move;
@@ -620,6 +593,51 @@ fn background_drag_motion(
     Ok(DragMotionReport { saw_native_drag })
 }
 
+fn drag_breakout(
+    target: &MouseTarget,
+    pressed: &mut PressedButton<'_>,
+    destination: (f64, f64),
+    event_number: i64,
+    last_self_input: &Mutex<Option<Instant>>,
+) -> Result<(f64, bool), ActionEffect> {
+    let from = pressed.at;
+    let (dx, dy) = (destination.0 - from.0, destination.1 - from.1);
+    let dist = dx.hypot(dy);
+    let mut saw_native_drag = false;
+    // AppKit views (including Finder) require a small breakout drag near `from` to initiate
+    // `NSDraggingSession`; staying within `DRAG_HYSTERESIS_BREAKOUT_PT` keeps breakout on the source item.
+    if dist >= DRAG_HYSTERESIS_BREAKOUT_PT + 2.0 {
+        let ratio = DRAG_HYSTERESIS_BREAKOUT_PT / dist;
+        move_drag(target, pressed, (from.0 + dx * ratio, from.1 + dy * ratio), event_number, last_self_input)?;
+        thread::sleep(DRAG_BREAKOUT_SETTLE);
+        saw_native_drag |= target_has_drag_image(target);
+    }
+    Ok((dist, saw_native_drag))
+}
+
+fn background_drag_motion(
+    target: &MouseTarget,
+    pressed: &mut PressedButton<'_>,
+    destination: (f64, f64),
+    event_number: i64,
+    on_surface: bool,
+    last_self_input: &Mutex<Option<Instant>>,
+) -> Result<DragMotionReport, ActionEffect> {
+    let (_, saw_native_drag) = drag_breakout(target, pressed, destination, event_number, last_self_input)?;
+    if on_surface && !saw_native_drag {
+        // Pens and sliders follow the way there, and pages often read the pointer only once a frame.
+        let start = pressed.at;
+        for i in 1..DRAG_SURFACE_STEPS {
+            let s = smootherstep(f64::from(i) / f64::from(DRAG_SURFACE_STEPS));
+            let point = (start.0 + (destination.0 - start.0) * s, start.1 + (destination.1 - start.1) * s);
+            move_drag(target, pressed, point, event_number, last_self_input)?;
+            thread::sleep(DRAG_SURFACE_STEP);
+        }
+    }
+    move_drag(target, pressed, destination, event_number, last_self_input)?;
+    finish_drag_motion(target, pressed, destination, event_number, saw_native_drag, last_self_input)
+}
+
 fn foreground_drag_motion(
     target: &MouseTarget,
     pressed: &mut PressedButton<'_>,
@@ -627,21 +645,10 @@ fn foreground_drag_motion(
     event_number: i64,
     last_self_input: &Mutex<Option<Instant>>,
 ) -> Result<DragMotionReport, ActionEffect> {
-    let from = pressed.at;
-    let (dx, dy) = (destination.0 - from.0, destination.1 - from.1);
-    let dist = dx.hypot(dy);
+    let (dist, saw_native_drag) = drag_breakout(target, pressed, destination, event_number, last_self_input)?;
     let duration_secs = drag_duration_secs(dist);
     let steps = ((duration_secs * 120.0).round() as usize).clamp(6, 24);
     let step_delay = Duration::from_secs_f64((duration_secs / steps as f64).min(0.012));
-    let mut saw_native_drag = false;
-
-    if dist >= DRAG_HYSTERESIS_BREAKOUT_PT + 2.0 {
-        let ratio = DRAG_HYSTERESIS_BREAKOUT_PT / dist;
-        move_drag(target, pressed, (from.0 + dx * ratio, from.1 + dy * ratio), event_number, last_self_input)?;
-        thread::sleep(DRAG_BREAKOUT_SETTLE);
-        saw_native_drag |= target_has_drag_image(target);
-    }
-
     let start = pressed.at;
     for i in 1..=steps {
         let s = smootherstep(i as f64 / steps as f64);
@@ -649,14 +656,7 @@ fn foreground_drag_motion(
         move_drag(target, pressed, point, event_number, last_self_input)?;
         thread::sleep(step_delay);
     }
-    thread::sleep(DRAG_PRE_RELEASE_PAUSE);
-    let active_after_move = target_has_drag_image(target);
-    saw_native_drag |= active_after_move;
-    if active_after_move {
-        move_drag(target, pressed, destination, event_number, last_self_input)?;
-        thread::sleep(DRAG_NATIVE_CONFIRM_PAUSE);
-    }
-    Ok(DragMotionReport { saw_native_drag })
+    finish_drag_motion(target, pressed, destination, event_number, saw_native_drag, last_self_input)
 }
 
 #[cfg(test)]
@@ -674,13 +674,8 @@ mod tests {
 
     #[test]
     fn scroll_events_explicitly_stamp_zero_modifier_flags() -> Result<(), String> {
-        use super::super::ffi::CGEventRef;
+        use super::super::ffi::CGEventGetFlags;
         use super::build_scroll_event;
-
-        #[link(name = "CoreGraphics", kind = "framework")]
-        unsafe extern "C" {
-            fn CGEventGetFlags(event: CGEventRef) -> u64;
-        }
 
         let ev = build_scroll_event((50.0, 60.0), -24, 0).map_err(|e| format!("{e:?}"))?;
         // SAFETY: `ev` is a live owned CGEventRef.

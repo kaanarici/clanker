@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_void};
 use std::sync::{OnceLock, RwLock};
 
-use super::ffi::CGRect;
+use super::ffi::{CGEventCreateCopy, CGEventRef, CfRef};
 
 #[link(name = "objc", kind = "dylib")]
 unsafe extern "C" {
@@ -96,12 +96,39 @@ pub(super) unsafe fn objc_sel(name: &str) -> Option<*mut c_void> {
     Some(ptr)
 }
 
-/// Send a 0-argument Objective-C message returning `CGRect`.
-#[inline]
-pub(super) unsafe fn msg_send_rect(obj: *mut c_void, sel: *mut c_void) -> CGRect {
-    // SAFETY: `CGRect` is returned by value via `objc_msgSend` on arm64.
-    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> CGRect =
-        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-    // SAFETY: Caller guarantees `obj` is a valid ObjC object and `sel` returns `CGRect`.
-    unsafe { f(obj, sel) }
+/// Query `NSProcessInfo.processInfo.systemUptime`, returning `0.0` if unavailable.
+pub(super) unsafe fn system_uptime() -> f64 {
+    // SAFETY: Standard read-only Foundation `+[NSProcessInfo processInfo]` and `-systemUptime`.
+    unsafe {
+        let Some(cls) = objc_class("NSProcessInfo") else {
+            return 0.0;
+        };
+        let (Some(sel_info), Some(sel_uptime)) = (objc_sel("processInfo"), objc_sel("systemUptime")) else {
+            return 0.0;
+        };
+        let send_id: extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+            std::mem::transmute(objc_msgSend as *const c_void);
+        let send_f64: extern "C" fn(*mut c_void, *mut c_void) -> f64 =
+            std::mem::transmute(objc_msgSend as *const c_void);
+        let info = send_id(cls, sel_info);
+        if info.is_null() { 0.0 } else { send_f64(info, sel_uptime) }
+    }
+}
+
+/// Extract an owned `CGEventRef` copy from a non-null `NSEvent *` via `-[NSEvent CGEvent]`.
+pub(super) unsafe fn nsevent_copy_cg(ns_ev: *mut c_void) -> Option<CfRef> {
+    if ns_ev.is_null() {
+        return None;
+    }
+    // SAFETY: Caller guarantees `ns_ev` is a live `NSEvent *` inside an active autorelease pool.
+    unsafe {
+        let sel_cg = objc_sel("CGEvent")?;
+        let send_cg: extern "C" fn(*mut c_void, *mut c_void) -> CGEventRef =
+            std::mem::transmute(objc_msgSend as *const c_void);
+        let raw_cg = send_cg(ns_ev, sel_cg);
+        if raw_cg.is_null() {
+            return None;
+        }
+        CfRef::from_owned(CGEventCreateCopy(raw_cg).cast_const())
+    }
 }

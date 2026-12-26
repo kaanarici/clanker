@@ -527,7 +527,7 @@ final class LivePointerTests: LiveTestCase {
         XCTAssertEqual(acts.count, 2)
         XCTAssertTrue(outputItem("s2")?.text.contains("needs_review") == true, "the option does it, whatever the list is called")
         adapter.playReply("r3", [("s3", "click", ["x": 640.0 / 1440, "y": 515.0 / 900, "option": "Delete account", "review": "Delete the account"])])
-        let asked = await waitUntil(3) { ctrl.pendingReview != nil }
+        let asked = await waitUntil(3) { ctrl.pendingReview != nil && ctrl.activeConfirm != nil }
         XCTAssertTrue(asked)
         ctrl.approvePendingReview()
         await expect(3, "asked and approved, it is picked") { acts.last?.action == "choose_option" && acts.count == 3 }

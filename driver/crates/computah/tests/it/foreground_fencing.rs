@@ -160,7 +160,6 @@ fn off_window_element_center_never_reaches_the_driver() -> Result<(), String> {
         generation: Some(generation),
         permission_fingerprint: Some("fp-v1".to_string()),
         delivery_mode: None,
-        tool_call_id: None,
         kind: ActionKind::Click {
             held: None,
             target: ActionTarget::Element(el),
@@ -213,7 +212,6 @@ fn hover_req(lease_id: &str, generation: u64, snap: &str, delivery_mode: Option<
         generation: Some(generation),
         permission_fingerprint: None,
         delivery_mode,
-        tool_call_id: None,
         kind: ActionKind::Hover { target: ActionTarget::Point { x: 200.0, y: 200.0 } },
     }
 }

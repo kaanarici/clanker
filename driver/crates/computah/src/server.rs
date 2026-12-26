@@ -779,7 +779,6 @@ mod tests {
                     bounds: Some(Rect { x: 100.0, y: 100.0, width: 80.0, height: 30.0 }),
                     flags: AxFlags { enabled: true, ..AxFlags::default() },
                     shortcut: None,
-                    secondary_actions: Vec::new(),
                 }],
             })
         }

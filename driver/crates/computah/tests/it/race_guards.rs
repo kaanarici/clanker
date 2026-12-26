@@ -19,7 +19,6 @@ fn drag(lease: &str, generation: u64, snap: &str, mode: Option<DeliveryMode>) ->
         generation: Some(generation),
         permission_fingerprint: Some("fp-v1".to_string()),
         delivery_mode: mode,
-        tool_call_id: Some("drag-1".to_string()),
         kind: ActionKind::Drag {
             via: Vec::new(),
             from: ActionTarget::Point { x: 100.0, y: 200.0 },

@@ -794,20 +794,8 @@ impl AxWalker<'_> {
             label,
             value,
             bounds,
-            flags: AxFlags {
-                enabled,
-                focused,
-                selected,
-                settable,
-                checked,
-                secure,
-                sensitive,
-                scrollable,
-                expanded,
-                busy: false,
-            },
+            flags: AxFlags { enabled, focused, selected, settable, checked, secure, sensitive, scrollable, expanded },
             shortcut,
-            secondary_actions: Vec::new(),
         });
         self.elements.insert(id, RetainedElement { handle: el.clone(), table_stamp });
 

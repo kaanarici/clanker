@@ -281,11 +281,7 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
         let proc = Process()
         proc.executableURL = binaryURL
         proc.arguments = ["--attended"]
-
-        var env = ProcessInfo.processInfo.environment
-        env.removeValue(forKey: "COMPUTAH_DISCLAIM")
-        env["COMPUTAH_SHARED_DAEMON"] = "0"
-        proc.environment = env
+        proc.environment = ProcessInfo.processInfo.environment
 
         let inPipe = Pipe()
         let outPipe = Pipe()
@@ -361,15 +357,29 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
 
 public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Sendable {
     private let lock = NSLock()
+    private let startLock = NSLock()
     public let transport: ComputahNDJSONTransport
     public let binaryURL: URL?
 
     private var started = false
+    private var transportGeneration: UInt64 = 0
     private var requestCounter: UInt64 = 1
-    private var pending: [String: CheckedContinuation<ComputahServerMessage, Error>] = [:]
+    private struct PendingRequest {
+        let continuation: CheckedContinuation<ComputahServerMessage, Error>
+        let timeoutWork: DispatchWorkItem?
+    }
+    private var pending: [String: PendingRequest] = [:]
     private let writes = DispatchQueue(label: "clanker.driver.writes", qos: .userInitiated)
-    public var onAsyncEvent: (@Sendable (ComputahAsyncEvent) -> Void)?
-    public var defaultTimeoutSeconds: Double = 15.0
+    private var _onAsyncEvent: (@Sendable (ComputahAsyncEvent) -> Void)?
+    public var onAsyncEvent: (@Sendable (ComputahAsyncEvent) -> Void)? {
+        get { lock.withLock { _onAsyncEvent } }
+        set { lock.withLock { _onAsyncEvent = newValue } }
+    }
+    private var _defaultTimeoutSeconds: Double = 15.0
+    public var defaultTimeoutSeconds: Double {
+        get { lock.withLock { _defaultTimeoutSeconds } }
+        set { lock.withLock { _defaultTimeoutSeconds = newValue } }
+    }
     /// Take the driver's foreground lock only for the instant of each action, then release it.
     /// The lock blocks all human input except Escape, so it must never be held between actions.
     public var foregroundPerAction: Bool {
@@ -515,8 +525,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         let bundleCandidates: [URL?] = [
             // Contents/Helpers: a binary in Contents/MacOS counts as the app itself and gets its own Dock icon.
             Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/computah"),
-            Bundle.main.resourceURL?.appendingPathComponent("computah"),
-            Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/computah")
+            Bundle.main.resourceURL?.appendingPathComponent("computah")
         ]
         for case let candidate? in bundleCandidates {
             if let found = executable(candidate) { return found }
@@ -558,22 +567,44 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
     }
 
     private func ensureStarted() throws {
-        guard lock.withLock({ !started }) else { return }
+        if lock.withLock({ started }) { return }
+        startLock.lock()
+        defer { startLock.unlock() }
+        let startGen: UInt64 = lock.withLock {
+            if started { return 0 }
+            transportGeneration &+= 1
+            return transportGeneration
+        }
+        guard startGen != 0 else { return }
         try transport.start(
             onLine: { [weak self] in self?.handleIncomingLine($0) },
             onClosed: { [weak self] in self?.handleTransportClosed($0) }
         )
-        lock.withLock { started = true }
+        lock.withLock {
+            if transportGeneration == startGen { started = true }
+        }
+    }
+
+    private func takePending(_ requestID: String) -> CheckedContinuation<ComputahServerMessage, Error>? {
+        let entry = lock.withLock { pending.removeValue(forKey: requestID) }
+        entry?.timeoutWork?.cancel()
+        return entry?.continuation
     }
 
     private func failAllPending(with error: Error, resetStarted: Bool = false) {
-        let waiters = lock.withLock { () -> [CheckedContinuation<ComputahServerMessage, Error>] in
-            if resetStarted { started = false }
+        let entries = lock.withLock { () -> [PendingRequest] in
+            if resetStarted {
+                started = false
+                transportGeneration &+= 1
+            }
             let list = Array(pending.values)
             pending.removeAll()
             return list
         }
-        for cont in waiters { cont.resume(throwing: error) }
+        for entry in entries {
+            entry.timeoutWork?.cancel()
+            entry.continuation.resume(throwing: error)
+        }
     }
 
     private func handleIncomingLine(_ lineData: Data) {
@@ -581,9 +612,9 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
             let msg = try ComputahNDJSONWire.decodeServerMessage(lineData: lineData)
             switch msg {
             case .result(let requestID, _, _, _):
-                lock.withLock { pending.removeValue(forKey: requestID) }?.resume(returning: msg)
+                takePending(requestID)?.resume(returning: msg)
             case .event(let ev):
-                lock.withLock { onAsyncEvent }?(ev)
+                onAsyncEvent?(ev)
             case .protocolError(let message):
                 failAllPending(with: ComputahClientError.protocolError(message))
             }
@@ -593,7 +624,11 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
     }
 
     /// The driver process exited on its own (a crash); not called after `shutdown()` or `terminate()`.
-    public var onUnexpectedExit: (@Sendable (String) -> Void)?
+    private var _onUnexpectedExit: (@Sendable (String) -> Void)?
+    public var onUnexpectedExit: (@Sendable (String) -> Void)? {
+        get { lock.withLock { _onUnexpectedExit } }
+        set { lock.withLock { _onUnexpectedExit = newValue } }
+    }
     private var closingOnPurpose = false
 
     private func handleTransportClosed(_ reason: String) {
@@ -614,29 +649,29 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         requestID: String,
         wireData: Data,
         timeoutSeconds: Double? = nil
-    ) async throws -> (ok: Bool, resultData: Data?, error: ComputahProtocolError?) {
+    ) async throws -> (ok: Bool, lineData: Data, error: ComputahProtocolError?) {
         try ensureStarted()
         let timeout = timeoutSeconds ?? defaultTimeoutSeconds
         let msg: ComputahServerMessage = try await withCheckedThrowingContinuation { cont in
-            lock.withLock { pending[requestID] = cont }
-            if timeout > 0 {
-                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) { [weak self] in
-                    let timedOut = self?.lock.withLock { self?.pending.removeValue(forKey: requestID) }
-                    timedOut?.resume(throwing: ComputahClientError.timeout(requestID))
-                }
+            let timeoutWork: DispatchWorkItem? = timeout > 0 ? DispatchWorkItem { [weak self] in
+                self?.takePending(requestID)?.resume(throwing: ComputahClientError.timeout(requestID))
+            } : nil
+            lock.withLock { pending[requestID] = PendingRequest(continuation: cont, timeoutWork: timeoutWork) }
+            if let timeoutWork {
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: timeoutWork)
             }
             // A driver that has stopped reading blocks whoever writes to it, and the request would outlive its timeout.
             writes.async { [self] in
                 do {
                     try transport.writeLine(wireData)
                 } catch {
-                    lock.withLock { pending.removeValue(forKey: requestID) }?.resume(throwing: error)
+                    takePending(requestID)?.resume(throwing: error)
                 }
             }
         }
         switch msg {
-        case .result(_, let ok, let resultData, let error):
-            return (ok, resultData, error)
+        case .result(_, let ok, let lineData, let error):
+            return (ok, lineData, error)
         case .protocolError(let message):
             throw ComputahClientError.protocolError(message)
         case .event:
@@ -656,10 +691,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                 resp.error ?? ComputahProtocolError(code: "driver_error", message: "computah returned ok=false")
             )
         }
-        guard let data = resp.resultData else {
-            throw ComputahClientError.invalidResponse("Missing result payload for \(T.self)")
-        }
-        return try JSONDecoder().decode(T.self, from: data)
+        return try ComputahNDJSONWire.decodeResult(T.self, from: resp.lineData)
     }
 
     // MARK: - Typed RPC Methods
@@ -1036,7 +1068,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
             coordinator.markActionCompleted(proposal.commandID)
         }
         let unsure = switch driverReceipt.effect { case .partial, .suspectedNoop: true; default: false }
-        let messageParts = [driverReceipt.effect.detailMessage, driverReceipt.summary,
+        let messageParts = [driverReceipt.effect.detailMessage,
                             withheldReturn && unsure ? "return was not pressed" : nil, extraNote]
             .compactMap { $0 }.filter { !$0.isEmpty }
         return ComputahActionReceipt(

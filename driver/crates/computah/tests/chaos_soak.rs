@@ -46,7 +46,6 @@ fn node(id: u32, role: &str, label: &str) -> AxNode {
         bounds: Some(BOUNDS),
         flags: AxFlags { enabled: true, ..AxFlags::default() },
         shortcut: None,
-        secondary_actions: vec![],
     }
 }
 
@@ -514,36 +513,33 @@ fn driver_panics_are_structured_and_do_not_zombify_live_server() {
     let lease = start(&mut live, PID);
     let mut snap = live.call("observe", observe(&lease, json!({})));
     let faults = [Fault::Walk, Fault::Act, Fault::Windows, Fault::Capture];
-    for round in 0..1 {
-        for offset in 0..faults.len() {
-            let fault = faults[(round + offset) % faults.len()];
-            let (method, params) = match fault {
-                Fault::Walk => ("observe", observe(&lease, json!({}))),
-                Fault::Act => ("act", act(&lease, &snap, "fault", "background")),
-                Fault::Windows => ("windows", json!({"lease_id": lease["lease_id"]})),
-                Fault::Capture => ("observe", observe(&lease, json!({"include_screenshot": true}))),
-            };
-            driver.fault.store(fault as u8, Relaxed);
-            let id = live.send(method, params.clone());
-            let Err(error) = live.reply(&id) else { panic!("{fault:?} panic returned success") };
-            assert_eq!(error.code, "driver_error");
-            assert!(error.message.contains(&format!("injected {fault:?} fault")));
-            assert_eq!(error.message.contains("delivery uncertain"), matches!(fault, Fault::Act));
-            assert_eq!(driver.fault.load(Relaxed), 0);
-            assert_eq!(live.call("health", Value::Null)["active_leases"], 1);
+    for fault in faults {
+        let (method, params) = match fault {
+            Fault::Walk => ("observe", observe(&lease, json!({}))),
+            Fault::Act => ("act", act(&lease, &snap, "fault", "background")),
+            Fault::Windows => ("windows", json!({"lease_id": lease["lease_id"]})),
+            Fault::Capture => ("observe", observe(&lease, json!({"include_screenshot": true}))),
+        };
+        driver.fault.store(fault as u8, Relaxed);
+        let id = live.send(method, params.clone());
+        let Err(error) = live.reply(&id) else { panic!("{fault:?} panic returned success") };
+        assert_eq!(error.code, "driver_error");
+        assert!(error.message.contains(&format!("injected {fault:?} fault")));
+        assert_eq!(error.message.contains("delivery uncertain"), matches!(fault, Fault::Act));
+        assert_eq!(driver.fault.load(Relaxed), 0);
+        assert_eq!(live.call("health", Value::Null)["active_leases"], 1);
 
-            let recovered = live.call(method, params);
-            match fault {
-                Fault::Walk | Fault::Capture => {
-                    assert_ne!(recovered["snapshot_id"], snap["snapshot_id"]);
-                    if matches!(fault, Fault::Capture) {
-                        assert_eq!(recovered["screenshot"]["data_url"], PNG);
-                    }
-                    snap = recovered;
+        let recovered = live.call(method, params);
+        match fault {
+            Fault::Walk | Fault::Capture => {
+                assert_ne!(recovered["snapshot_id"], snap["snapshot_id"]);
+                if matches!(fault, Fault::Capture) {
+                    assert_eq!(recovered["screenshot"]["data_url"], PNG);
                 }
-                Fault::Windows => assert_eq!(recovered[0]["pid"], PID),
-                Fault::Act => assert_eq!(recovered["effect"], "unverifiable"),
+                snap = recovered;
             }
+            Fault::Windows => assert_eq!(recovered[0]["pid"], PID),
+            Fault::Act => assert_eq!(recovered["effect"], "unverifiable"),
         }
     }
     assert_eq!(driver.actions.load(Relaxed), 1);
@@ -748,7 +744,7 @@ fn hostile_labels_values_and_credential_fields_are_sanitized_and_redacted() {
         flags: AxFlags { enabled: true, checked: Some(true), ..AxFlags::default() },
         ..node(9, "AXCheckBox", "Attach receipt")
     };
-    let popup = AxNode { secondary_actions: vec!["AXShowMenu".into()], ..node(10, "AXPopUpButton", "Priority") };
+    let popup = node(10, "AXPopUpButton", "Priority");
     nodes.extend([checkbox, popup]);
     let elements = summarize_elements(&tree(nodes));
     assert_eq!(elements.len(), 10);
@@ -761,7 +757,7 @@ fn hostile_labels_values_and_credential_fields_are_sanitized_and_redacted() {
     assert!(elements[6].secure, "secure role is flagged secure");
     assert!(!elements[7].secure, "a sensitive label stays distinct from the secure role");
     assert!(elements[8].flags.iter().any(|f| f == "checked") && elements[8].verbs.iter().any(|v| v == "check"));
-    assert!(["select", "secondary_action"].iter().all(|v| elements[9].verbs.iter().any(|e| e == v)));
+    assert!(elements[9].verbs.iter().any(|e| e == "select"));
     for el in &elements[1..8] {
         assert_eq!(el.value.as_deref(), Some("[redacted]"), "unredacted field id {}", el.element_id);
         assert!(el.verbs.is_empty(), "credential field {} advertises an action", el.element_id);
@@ -890,7 +886,7 @@ impl Drop for Standalone {
 fn the_built_helper_answers_with_the_flags_the_app_passes_and_shuts_down() {
     let _exclusive_fds = FD_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let scratch = Scratch::new();
-    let mut daemon = Standalone::spawn(&scratch.0, &["--no-shared-daemon", "--attended"]);
+    let mut daemon = Standalone::spawn(&scratch.0, &["--attended"]);
     let health = daemon.call("health");
     assert_eq!(health["protocol_version"], 1);
     assert_eq!(health["pid"], daemon.child.id());

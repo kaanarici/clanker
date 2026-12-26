@@ -46,7 +46,6 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
         generation: None,
         permission_fingerprint: None,
         delivery_mode: None,
-        tool_call_id: None,
         kind: ActionKind::TypeText {
             soft_line_breaks: false,
             target: Some(ElementTarget { element_id: pw.element_id, element_token: pw.element_token.clone() }),
@@ -61,7 +60,6 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
         generation: None,
         permission_fingerprint: None,
         delivery_mode: None,
-        tool_call_id: None,
         kind: ActionKind::TypeText {
             soft_line_breaks: false,
             target: Some(ElementTarget { element_id: cvv.element_id, element_token: cvv.element_token.clone() }),
@@ -76,7 +74,6 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
         generation: None,
         permission_fingerprint: None,
         delivery_mode: None,
-        tool_call_id: None,
         kind: ActionKind::PressKey { key_code: None, chord: "Control_L+Super_L+q".to_string(), target: None },
     });
     assert_eq!(r_chord.effect.refusal_code(), Some(RefusalCode::BlockedKeyChord));
@@ -87,7 +84,6 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
         generation: None,
         permission_fingerprint: None,
         delivery_mode: Some(DeliveryMode::Foreground),
-        tool_call_id: None,
         kind: ActionKind::TypeText { soft_line_breaks: false, target: Some(target.clone()), text: "fg".to_string() },
     });
     assert_eq!(r_fg.effect.refusal_code(), Some(RefusalCode::ForegroundBusy));
@@ -101,7 +97,6 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
         generation: None,
         permission_fingerprint: None,
         delivery_mode: None,
-        tool_call_id: None,
         kind: ActionKind::TypeText { soft_line_breaks: false, target: Some(target.clone()), text: "x".to_string() },
     });
     assert_eq!(r_sec.effect.refusal_code(), Some(RefusalCode::SecureInput));
@@ -116,7 +111,6 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
         generation: None,
         permission_fingerprint: None,
         delivery_mode: None,
-        tool_call_id: None,
         kind: ActionKind::TypeText { soft_line_breaks: false, target: Some(target.clone()), text: "x".to_string() },
     });
     assert_eq!(r_lock.effect.refusal_code(), Some(RefusalCode::ScreenLocked));
@@ -131,7 +125,6 @@ fn security_guards_block_apps_passwords_secure_input_lock_chords_and_identity() 
         generation: None,
         permission_fingerprint: None,
         delivery_mode: None,
-        tool_call_id: None,
         kind: ActionKind::TypeText { soft_line_breaks: false, target: Some(target), text: "x".to_string() },
     });
     assert_eq!(r_id.effect.refusal_code(), Some(RefusalCode::AppIdentityChanged));

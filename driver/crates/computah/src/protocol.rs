@@ -166,58 +166,16 @@ pub struct AppInfo {
     pub hidden: bool,
 }
 
-/// Keep small IDs backward compatible and larger IDs exact across JSON/JavaScript clients.
-mod window_id_wire {
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Id {
-        Number(u64),
-        Decimal(String),
-    }
-
-    impl Id {
-        fn value<E: serde::de::Error>(self) -> Result<u64, E> {
-            match self {
-                Self::Number(id) => Ok(id),
-                Self::Decimal(id) => id.parse().map_err(E::custom),
-            }
-        }
-    }
-
-    pub(super) fn serialize<S: Serializer>(id: &u64, serializer: S) -> Result<S::Ok, S::Error> {
-        if *id < (1_u64 << 53) { serializer.serialize_u64(*id) } else { serializer.collect_str(id) }
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
-        Id::deserialize(deserializer)?.value()
-    }
-
-    pub(super) fn optional<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
-        Option::<Id>::deserialize(deserializer)?.map(Id::value).transpose()
-    }
-
-    pub(super) fn serialize_optional<S: Serializer>(id: &Option<u64>, serializer: S) -> Result<S::Ok, S::Error> {
-        match id {
-            Some(id) => serialize(id, serializer),
-            None => serializer.serialize_none(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DisplayInfo {
     pub display_id: u32,
     pub bounds: Rect,
-    pub visible_bounds: Rect,
     pub scale: f64,
     pub is_main: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowInfo {
-    #[serde(with = "window_id_wire")]
     pub window_id: u64,
     pub pid: u32,
     pub title: String,
@@ -251,15 +209,11 @@ pub struct ShutdownResponse {
 pub struct StartRequest {
     #[serde(default = "default_session_id")]
     pub session_id: String,
-    #[serde(default, alias = "target_app")]
+    #[serde(default)]
     pub app_id: Option<String>,
     #[serde(default)]
     pub pid: Option<u32>,
-    #[serde(
-        default,
-        serialize_with = "window_id_wire::serialize_optional",
-        deserialize_with = "window_id_wire::optional"
-    )]
+    #[serde(default)]
     pub window_id: Option<u64>,
     #[serde(default = "default_permission_fingerprint")]
     pub permission_fingerprint: String,
@@ -309,11 +263,7 @@ pub struct ObserveRequest {
     pub generation: Option<u64>,
     #[serde(default)]
     pub permission_fingerprint: Option<String>,
-    #[serde(
-        default,
-        serialize_with = "window_id_wire::serialize_optional",
-        deserialize_with = "window_id_wire::optional"
-    )]
+    #[serde(default)]
     pub window_id: Option<u64>,
     #[serde(default)]
     pub whole: bool,
@@ -353,8 +303,6 @@ pub struct ElementSummary {
     pub flags: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verbs: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub secondary_actions: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -364,7 +312,6 @@ pub struct CapturedImage {
     pub height: u32,
     pub scale_x: f64,
     pub scale_y: f64,
-    #[serde(with = "window_id_wire")]
     pub window_id: u64,
     pub captured_bounds: Rect,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -376,7 +323,6 @@ pub struct ObserveResponse {
     pub snapshot_id: String,
     pub lease_id: String,
     pub generation: u64,
-    #[serde(with = "window_id_wire")]
     pub window_id: u64,
     pub title: String,
     pub bounds: Rect,
@@ -396,11 +342,7 @@ pub struct ObserveResponse {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForegroundRequest {
     pub lease_id: String,
-    #[serde(
-        default,
-        serialize_with = "window_id_wire::serialize_optional",
-        deserialize_with = "window_id_wire::optional"
-    )]
+    #[serde(default)]
     pub window_id: Option<u64>,
     #[serde(default)]
     pub reason: String,
@@ -539,40 +481,5 @@ pub struct ActRequest {
     pub permission_fingerprint: Option<String>,
     #[serde(default)]
     pub delivery_mode: Option<DeliveryMode>,
-    #[serde(default)]
-    pub tool_call_id: Option<String>,
     pub kind: ActionKind,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ObserveRequest, WindowInfo};
-    use serde_json::{from_value, json, to_value};
-
-    #[test]
-    fn window_ids_remain_exact_through_a_javascript_client() -> Result<(), serde_json::Error> {
-        for (value, wire_id) in [(41, json!(41)), (u64::MAX, json!("18446744073709551615"))] {
-            let window: WindowInfo = from_value(json!({
-                "window_id": wire_id,
-                "pid": 42,
-                "title": "Document",
-                "bounds": { "x": 0, "y": 0, "width": 10, "height": 10 },
-                "focused": true,
-                "selectable": true,
-                "minimized": false,
-                "on_screen": true,
-                "layer": 0
-            }))?;
-            assert_eq!(window.window_id, value);
-            let wire = to_value(window)?;
-            assert_eq!(wire["window_id"], wire_id);
-            let request: ObserveRequest = from_value(json!({
-                "lease_id": "fixture",
-                "window_id": wire["window_id"]
-            }))?;
-            assert_eq!(request.window_id, Some(value));
-            assert_eq!(to_value(request)?["window_id"], wire_id);
-        }
-        Ok(())
-    }
 }

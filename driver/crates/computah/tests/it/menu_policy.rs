@@ -47,7 +47,6 @@ fn act(
         generation: Some(lease.1),
         permission_fingerprint: Some("fp-v1".to_string()),
         delivery_mode: Some(mode),
-        tool_call_id: None,
         kind,
     })
 }
@@ -71,7 +70,6 @@ fn ax_node(id: u32, parent_id: Option<u32>, depth: usize, role: &str, label: &st
         bounds: None,
         flags: AxFlags { enabled: true, ..AxFlags::default() },
         shortcut: None,
-        secondary_actions: Vec::new(),
     }
 }
 
@@ -159,17 +157,13 @@ fn element_verbs_table() {
                 flags: AxFlags { enabled: true, settable: true, ..AxFlags::default() },
                 ..ax_node(4, None, 0, "AXTextField", &long_sensitive)
             },
-            AxNode {
-                secondary_actions: vec!["AXShowMenu".to_string(), "AXBad\nName".to_string()],
-                ..ax_node(5, None, 0, "AXButton", "Menu")
-            },
+            ax_node(5, None, 0, "AXButton", "Menu"),
             AxNode {
                 flags: AxFlags { enabled: true, settable: true, ..AxFlags::default() },
                 ..ax_node(6, None, 0, "control", "Edit")
             },
             AxNode {
                 flags: AxFlags { enabled: false, ..AxFlags::default() },
-                secondary_actions: vec!["AXShowMenu".to_string()],
                 ..ax_node(7, None, 0, "AXButton", "Disabled Menu")
             },
         ],
@@ -184,9 +178,8 @@ fn element_verbs_table() {
     assert!(summaries[3].sensitive, "sensitive suffix past char 120 must still classify sensitive before clipping");
     assert_eq!(summaries[3].value.as_deref(), Some("[redacted]"));
     assert!(summaries[3].verbs.is_empty(), "sensitive fields must advertise zero verbs");
-    assert_eq!(summaries[4].secondary_actions, vec!["AXShowMenu".to_string()], "modified action names must be omitted");
     assert!(summaries[5].verbs.contains(&"type".to_string()), "settable control must advertise type");
-    assert!(summaries[6].secondary_actions.is_empty(), "disabled node must not advertise secondary actions");
+    assert!(summaries[6].verbs.is_empty(), "disabled node must advertise zero verbs");
 
     let on = || AxFlags { enabled: true, ..AxFlags::default() };
     let rows: Vec<VerbRow> = vec![

@@ -226,110 +226,73 @@ enum TextSegment {
     ControlKey(u16, u64),
 }
 
+/// Single US-ANSI virtual keycode table: `(vk, base_char, shifted_char)`.
+/// Shared by ASCII typing (`macos_ascii_key`), shifted chord characters (`chord_unicode_unit`),
+/// and chord virtual keycodes (`macos_virtual_keycode`) so the three can never drift.
+const ANSI_KEYS: &[(u16, char, char)] = &[
+    (0, 'a', 'A'),
+    (1, 's', 'S'),
+    (2, 'd', 'D'),
+    (3, 'f', 'F'),
+    (4, 'h', 'H'),
+    (5, 'g', 'G'),
+    (6, 'z', 'Z'),
+    (7, 'x', 'X'),
+    (8, 'c', 'C'),
+    (9, 'v', 'V'),
+    (11, 'b', 'B'),
+    (12, 'q', 'Q'),
+    (13, 'w', 'W'),
+    (14, 'e', 'E'),
+    (15, 'r', 'R'),
+    (16, 'y', 'Y'),
+    (17, 't', 'T'),
+    (18, '1', '!'),
+    (19, '2', '@'),
+    (20, '3', '#'),
+    (21, '4', '$'),
+    (22, '6', '^'),
+    (23, '5', '%'),
+    (24, '=', '+'),
+    (25, '9', '('),
+    (26, '7', '&'),
+    (27, '-', '_'),
+    (28, '8', '*'),
+    (29, '0', ')'),
+    (30, ']', '}'),
+    (31, 'o', 'O'),
+    (32, 'u', 'U'),
+    (33, '[', '{'),
+    (34, 'i', 'I'),
+    (35, 'p', 'P'),
+    (37, 'l', 'L'),
+    (38, 'j', 'J'),
+    (39, '\'', '"'),
+    (40, 'k', 'K'),
+    (41, ';', ':'),
+    (42, '\\', '|'),
+    (43, ',', '<'),
+    (44, '/', '?'),
+    (45, 'n', 'N'),
+    (46, 'm', 'M'),
+    (47, '.', '>'),
+    (49, ' ', ' '),
+    (50, '`', '~'),
+];
+
 /// Map a printable ASCII character (`0x20..=0x7E`) to its US-ANSI macOS virtual keycode and
 /// shift flag so GTK3/Quartz, Qt, cross-platform toolkits, and Cocoa all receive real
 /// hardware keycodes alongside the Unicode string instead of hardcoded `keycode = 0` (`kVK_ANSI_A`).
 fn macos_ascii_key(ch: char) -> Option<(u16, u64)> {
-    let shift = K_CG_EVENT_FLAG_MASK_SHIFT;
-    let mapped = match ch {
-        'a' => (0, 0),
-        'A' => (0, shift),
-        's' => (1, 0),
-        'S' => (1, shift),
-        'd' => (2, 0),
-        'D' => (2, shift),
-        'f' => (3, 0),
-        'F' => (3, shift),
-        'h' => (4, 0),
-        'H' => (4, shift),
-        'g' => (5, 0),
-        'G' => (5, shift),
-        'z' => (6, 0),
-        'Z' => (6, shift),
-        'x' => (7, 0),
-        'X' => (7, shift),
-        'c' => (8, 0),
-        'C' => (8, shift),
-        'v' => (9, 0),
-        'V' => (9, shift),
-        'b' => (11, 0),
-        'B' => (11, shift),
-        'q' => (12, 0),
-        'Q' => (12, shift),
-        'w' => (13, 0),
-        'W' => (13, shift),
-        'e' => (14, 0),
-        'E' => (14, shift),
-        'r' => (15, 0),
-        'R' => (15, shift),
-        'y' => (16, 0),
-        'Y' => (16, shift),
-        't' => (17, 0),
-        'T' => (17, shift),
-        '1' => (18, 0),
-        '!' => (18, shift),
-        '2' => (19, 0),
-        '@' => (19, shift),
-        '3' => (20, 0),
-        '#' => (20, shift),
-        '4' => (21, 0),
-        '$' => (21, shift),
-        '6' => (22, 0),
-        '^' => (22, shift),
-        '5' => (23, 0),
-        '%' => (23, shift),
-        '=' => (24, 0),
-        '+' => (24, shift),
-        '9' => (25, 0),
-        '(' => (25, shift),
-        '7' => (26, 0),
-        '&' => (26, shift),
-        '-' => (27, 0),
-        '_' => (27, shift),
-        '8' => (28, 0),
-        '*' => (28, shift),
-        '0' => (29, 0),
-        ')' => (29, shift),
-        ']' => (30, 0),
-        '}' => (30, shift),
-        'o' => (31, 0),
-        'O' => (31, shift),
-        'u' => (32, 0),
-        'U' => (32, shift),
-        '[' => (33, 0),
-        '{' => (33, shift),
-        'i' => (34, 0),
-        'I' => (34, shift),
-        'p' => (35, 0),
-        'P' => (35, shift),
-        'l' => (37, 0),
-        'L' => (37, shift),
-        'j' => (38, 0),
-        'J' => (38, shift),
-        '\'' => (39, 0),
-        '"' => (39, shift),
-        'k' => (40, 0),
-        'K' => (40, shift),
-        ';' => (41, 0),
-        ':' => (41, shift),
-        '\\' => (42, 0),
-        '|' => (42, shift),
-        ',' => (43, 0),
-        '<' => (43, shift),
-        '/' => (44, 0),
-        '?' => (44, shift),
-        'n' => (45, 0),
-        'N' => (45, shift),
-        'm' => (46, 0),
-        'M' => (46, shift),
-        '.' => (47, 0),
-        '>' => (47, shift),
-        ' ' => (49, 0),
-        '`' => (50, 0),
-        '~' => (50, shift),
-        _ => return None,
-    };
-    Some(mapped)
+    for &(vk, base, shifted) in ANSI_KEYS {
+        if ch == base {
+            return Some((vk, 0));
+        }
+        if ch == shifted {
+            return Some((vk, K_CG_EVENT_FLAG_MASK_SHIFT));
+        }
+    }
+    None
 }
 
 /// Post a single printable character (ASCII ANSI keycode + shift or UTF-16 Unicode) via `post_key_pair`.
@@ -1143,35 +1106,7 @@ fn chord_unicode_unit(key: &str, flags: u64) -> Option<u16> {
             if !c.is_ascii_graphic() {
                 return None;
             }
-            if shift {
-                match c {
-                    'a'..='z' => c.to_ascii_uppercase(),
-                    '1' => '!',
-                    '2' => '@',
-                    '3' => '#',
-                    '4' => '$',
-                    '5' => '%',
-                    '6' => '^',
-                    '7' => '&',
-                    '8' => '*',
-                    '9' => '(',
-                    '0' => ')',
-                    '-' => '_',
-                    '=' => '+',
-                    '[' => '{',
-                    ']' => '}',
-                    '\\' => '|',
-                    ';' => ':',
-                    '\'' => '"',
-                    ',' => '<',
-                    '.' => '>',
-                    '/' => '?',
-                    '`' => '~',
-                    other => other,
-                }
-            } else {
-                c
-            }
+            if shift { ANSI_KEYS.iter().find(|&&(_, base, _)| base == c).map_or(c, |&(_, _, s)| s) } else { c }
         }
         _ => return None,
     };
@@ -1195,57 +1130,16 @@ fn modifiers_to_cg_flags(mods: &[String]) -> u64 {
 }
 
 fn macos_virtual_keycode(key: &str) -> Option<u16> {
+    if key.len() == 1 {
+        let ch = key.chars().next()?;
+        if let Some(&(vk, _, _)) = ANSI_KEYS.iter().find(|&&(_, base, _)| base == ch) {
+            return Some(vk);
+        }
+    }
     let code = match key {
-        "a" => 0,
-        "s" => 1,
-        "d" => 2,
-        "f" => 3,
-        "h" => 4,
-        "g" => 5,
-        "z" => 6,
-        "x" => 7,
-        "c" => 8,
-        "v" => 9,
-        "b" => 11,
-        "q" => 12,
-        "w" => 13,
-        "e" => 14,
-        "r" => 15,
-        "y" => 16,
-        "t" => 17,
-        "1" => 18,
-        "2" => 19,
-        "3" => 20,
-        "4" => 21,
-        "6" => 22,
-        "5" => 23,
-        "=" => 24,
-        "9" => 25,
-        "7" => 26,
-        "-" => 27,
-        "8" => 28,
-        "0" => 29,
-        "]" => 30,
-        "o" => 31,
-        "u" => 32,
-        "[" => 33,
-        "i" => 34,
-        "p" => 35,
         "return" => 36,
-        "l" => 37,
-        "j" => 38,
-        "'" => 39,
-        "k" => 40,
-        ";" => 41,
-        "\\" => 42,
-        "," => 43,
-        "/" => 44,
-        "n" => 45,
-        "m" => 46,
-        "." => 47,
         "tab" => 48,
         "space" => 49,
-        "`" => 50,
         "backspace" | "delete" => 51,
         "escape" => 53,
         "f5" => 96,
@@ -1277,18 +1171,13 @@ fn macos_virtual_keycode(key: &str) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::super::ffi::{
-        CGEventRef, K_CG_EVENT_FLAG_MASK_ALTERNATE, K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAG_MASK_CONTROL,
+        CGEventGetFlags, K_CG_EVENT_FLAG_MASK_ALTERNATE, K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAG_MASK_CONTROL,
         K_CG_EVENT_FLAG_MASK_SHIFT,
     };
     use super::{
         TextSegment, UNICODE_CHUNK_UNITS, build_keyboard_event_pair, goes_letter_by_letter, macos_ascii_key,
         macos_virtual_keycode, split_text_segments,
     };
-
-    #[link(name = "CoreGraphics", kind = "framework")]
-    unsafe extern "C" {
-        fn CGEventGetFlags(event: CGEventRef) -> u64;
-    }
 
     const MODIFIER_MASK: u64 = K_CG_EVENT_FLAG_MASK_SHIFT
         | K_CG_EVENT_FLAG_MASK_CONTROL

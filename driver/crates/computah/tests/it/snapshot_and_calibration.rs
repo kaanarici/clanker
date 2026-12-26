@@ -41,7 +41,6 @@ fn screenshot_then_read_preserves_calibration_and_resets_when_window_moves() -> 
         generation: Some(generation),
         permission_fingerprint: Some("fp-v1".to_string()),
         delivery_mode: None,
-        tool_call_id: None,
         kind: ActionKind::Click {
             held: None,
             target: ActionTarget::Point { x: 100.0, y: 120.0 },
@@ -138,7 +137,6 @@ fn read_then_screenshot_preserves_ax_elements_and_inherits_native_handles() -> R
         generation: Some(generation),
         permission_fingerprint: Some("fp-v1".to_string()),
         delivery_mode: None,
-        tool_call_id: None,
         kind: ActionKind::TypeText {
             soft_line_breaks: false,
             target: Some(target.clone()),
@@ -153,7 +151,6 @@ fn read_then_screenshot_preserves_ax_elements_and_inherits_native_handles() -> R
         generation: Some(generation),
         permission_fingerprint: Some("fp-v1".to_string()),
         delivery_mode: None,
-        tool_call_id: None,
         kind: ActionKind::TypeText { soft_line_breaks: false, target: Some(target), text: "FromRead".to_string() },
     });
     assert!(act_on_read.effect.is_confirmed());
@@ -193,7 +190,6 @@ fn snapshot_ring_evicts_after_four_and_stop_releases_all_remaining_handles() -> 
         generation: Some(generation),
         permission_fingerprint: Some("fp-v1".to_string()),
         delivery_mode: None,
-        tool_call_id: None,
         kind: ActionKind::TypeText { soft_line_breaks: false, target: Some(target.clone()), text: "stale".to_string() },
     });
     assert_eq!(stale.effect.refusal_code(), Some(RefusalCode::StaleSnapshot));
@@ -204,7 +200,6 @@ fn snapshot_ring_evicts_after_four_and_stop_releases_all_remaining_handles() -> 
         generation: Some(generation),
         permission_fingerprint: Some("fp-v1".to_string()),
         delivery_mode: None,
-        tool_call_id: None,
         kind: ActionKind::TypeText { soft_line_breaks: false, target: Some(target.clone()), text: "valid".to_string() },
     });
     assert!(still_valid.effect.is_confirmed());
@@ -225,7 +220,6 @@ fn snapshot_ring_evicts_after_four_and_stop_releases_all_remaining_handles() -> 
         generation: Some(generation),
         permission_fingerprint: Some("fp-v1".to_string()),
         delivery_mode: None,
-        tool_call_id: None,
         kind: ActionKind::TypeText {
             soft_line_breaks: false,
             target: Some(replay_target),
@@ -250,7 +244,6 @@ fn foreground_allows_traffic_light_clicks_while_background_blocks_only_traffic_l
         generation: Some(generation),
         permission_fingerprint: Some("fp-v1".to_string()),
         delivery_mode: Some(DeliveryMode::Background),
-        tool_call_id: None,
         kind: ActionKind::Click {
             held: None,
             target: ActionTarget::Point { x: 20.0, y: 6.0 },
@@ -267,7 +260,6 @@ fn foreground_allows_traffic_light_clicks_while_background_blocks_only_traffic_l
         generation: Some(generation),
         permission_fingerprint: Some("fp-v1".to_string()),
         delivery_mode: Some(DeliveryMode::Background),
-        tool_call_id: None,
         kind: ActionKind::Click {
             held: None,
             target: ActionTarget::Point { x: 60.0, y: 6.0 },
@@ -292,7 +284,6 @@ fn foreground_allows_traffic_light_clicks_while_background_blocks_only_traffic_l
         generation: Some(generation),
         permission_fingerprint: Some("fp-v1".to_string()),
         delivery_mode: Some(DeliveryMode::Foreground),
-        tool_call_id: None,
         kind: ActionKind::Click {
             held: None,
             target: ActionTarget::Point { x: 20.0, y: 6.0 },

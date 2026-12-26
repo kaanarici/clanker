@@ -2,20 +2,16 @@
 //! whose `CGWindowID` has no matching `AXWindow` back to the host `AXWindow` that owns their
 //! accessibility subtree via a bounded `AXParent` ascent.
 
-#![allow(unsafe_code, reason = "isolated macOS Accessibility popup-host hit-test FFI")]
-
-use std::ptr;
 use std::time::{Duration, Instant};
 
 use crate::protocol::Rect;
 
 use super::ax::install_system_wide_ax_timeout;
-use super::ax_filters::{ax_element_pid, copy_ax_parent, copy_ax_string, read_element_bounds, set_ax_timeout_secs};
+use super::ax_filters::{
+    ax_app, ax_element_pid, ax_hit, copy_ax_parent, copy_ax_string, read_element_bounds, set_ax_timeout_secs,
+};
 use super::capture::find_nonnegative_layer_window_by_id;
 use super::cf_helpers::ax_window_id;
-use super::ffi::{
-    AXUIElementCopyElementAtPosition, AXUIElementCreateApplication, AXUIElementRef, CfRef, K_AX_ERROR_SUCCESS,
-};
 
 const MAX_ANCESTORS: usize = 40;
 const AX_TIMEOUT_SECS: f32 = 0.1;
@@ -102,24 +98,13 @@ fn call_timeout(deadline: Instant) -> Option<f32> {
 
 fn ancestor_chain(pid: u32, pt: (f64, f64), deadline: Instant) -> Vec<AncestorFacts> {
     let _ = install_system_wide_ax_timeout();
-    let Ok(pid_i32) = i32::try_from(pid) else {
-        return Vec::new();
-    };
     let Some(timeout) = call_timeout(deadline) else {
         return Vec::new();
     };
-    // SAFETY: Creates an owned AX application handle for `pid`.
-    let Some(app_el) = CfRef::from_owned(unsafe { AXUIElementCreateApplication(pid_i32) }) else {
+    let Some(app_el) = ax_app(pid, timeout) else {
         return Vec::new();
     };
-    set_ax_timeout_secs(app_el.as_ptr(), timeout);
-    let mut hit_raw: AXUIElementRef = ptr::null();
-    // SAFETY: `app_el` is live and `hit_raw` receives an owned (+1) AXUIElementRef on success.
-    let rc = unsafe { AXUIElementCopyElementAtPosition(app_el.as_ptr(), pt.0 as f32, pt.1 as f32, &mut hit_raw) };
-    if rc != K_AX_ERROR_SUCCESS {
-        return Vec::new();
-    }
-    let Some(mut cur) = CfRef::from_owned(hit_raw) else {
+    let Ok(Some(mut cur)) = ax_hit(&app_el, pt) else {
         return Vec::new();
     };
     let mut chain = Vec::new();

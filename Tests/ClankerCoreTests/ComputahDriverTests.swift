@@ -12,7 +12,7 @@ final class ComputahDriverTests: XCTestCase {
         return "data:image/jpeg;base64,\(jpeg.base64EncodedString())"
     }
 
-    func testWindowIDWireDecodesIntegerAndLargeDecimalStringAndEncodesRoundTrip() throws {
+    func testWindowIDDecodesAndEncodesAsJSONIntegerWithOffSpaceDefault() throws {
         let smallJSON = """
         {"window_id":41,"pid":42,"title":"Doc","bounds":{"x":0,"y":0,"width":400,"height":300},"focused":true,"selectable":true,"minimized":false,"on_screen":true,"layer":0}
         """
@@ -20,27 +20,19 @@ final class ComputahDriverTests: XCTestCase {
         XCTAssertEqual(small.windowID, 41)
         XCTAssertFalse(small.offSpace)
 
-        let hugeJSON = """
-        {"window_id":"18446744073709551615","pid":42,"title":"Huge","bounds":{"x":-1200,"y":100,"width":800,"height":600},"focused":false,"selectable":true,"minimized":false,"off_space":true,"on_screen":true,"layer":0}
+        let offSpaceJSON = """
+        {"window_id":4294967295,"pid":42,"title":"OtherSpace","bounds":{"x":-1200,"y":100,"width":800,"height":600},"focused":false,"selectable":true,"minimized":false,"off_space":true,"on_screen":true,"layer":0}
         """
-        let huge = try JSONDecoder().decode(ComputahWindowInfo.self, from: Data(hugeJSON.utf8))
-        XCTAssertEqual(huge.windowID, UInt64.max)
-        XCTAssertTrue(huge.offSpace)
+        let offSpace = try JSONDecoder().decode(ComputahWindowInfo.self, from: Data(offSpaceJSON.utf8))
+        XCTAssertEqual(offSpace.windowID, UInt64(UInt32.max))
+        XCTAssertTrue(offSpace.offSpace)
 
-        // Verify start request encodes large window_id as decimal string and small as number
-        let smallStart = try ComputahNDJSONWire.encodeStartEnvelope(
+        let start = try ComputahNDJSONWire.encodeStartEnvelope(
             requestID: "s-1",
             request: ComputahStartRequest(pid: 42, windowID: 41)
         )
-        let smallObj = try XCTUnwrap(JSONSerialization.jsonObject(with: smallStart) as? [String: Any])
-        XCTAssertEqual(((smallObj["params"] as? [String: Any])?["window_id"] as? NSNumber)?.uint64Value, 41)
-
-        let hugeStart = try ComputahNDJSONWire.encodeStartEnvelope(
-            requestID: "s-2",
-            request: ComputahStartRequest(pid: 42, windowID: UInt64.max)
-        )
-        let hugeObj = try XCTUnwrap(JSONSerialization.jsonObject(with: hugeStart) as? [String: Any])
-        XCTAssertEqual((hugeObj["params"] as? [String: Any])?["window_id"] as? String, "18446744073709551615")
+        let startObj = try XCTUnwrap(JSONSerialization.jsonObject(with: start) as? [String: Any])
+        XCTAssertEqual(((startObj["params"] as? [String: Any])?["window_id"] as? NSNumber)?.uint64Value, 41)
     }
 
     func testActEnvelopeEncodesElementTokensAndMultiMonitorScreenshotPoints() throws {
@@ -171,13 +163,13 @@ final class ComputahDriverTests: XCTestCase {
         {"type":"result","request_id":"act-1","ok":true,"result":{"snapshot_id":"snap-1","lease_id":"lease-1","generation":2,"delivery_mode":"background","effect":"confirmed","evidence":[{"kind":"value_readback","element_id":14,"observed_value":"1"}],"non_replayable_id":"nr-lease-1-g2-9","elapsed_ms":18}}
         """
         let confirmedMsg = try ComputahNDJSONWire.decodeServerMessage(lineData: Data(confirmedLine.utf8))
-        guard case .result(let reqID, let ok, let resultData, let err) = confirmedMsg else {
+        guard case .result(let reqID, let ok, let lineData, let err) = confirmedMsg else {
             return XCTFail("Expected result message")
         }
         XCTAssertEqual(reqID, "act-1")
         XCTAssertTrue(ok)
         XCTAssertNil(err)
-        let receipt = try JSONDecoder().decode(ComputahDriverActionReceipt.self, from: try XCTUnwrap(resultData))
+        let receipt = try ComputahNDJSONWire.decodeResult(ComputahDriverActionReceipt.self, from: lineData)
         XCTAssertEqual(receipt.effect, .confirmed(evidenceCount: 1))
         XCTAssertNil(receipt.effect.refusalCode)
 
@@ -189,7 +181,7 @@ final class ComputahDriverTests: XCTestCase {
         guard case .result(_, true, let refusedData, nil) = refusedMsg else {
             return XCTFail("Expected refused act result")
         }
-        let refusedReceipt = try JSONDecoder().decode(ComputahDriverActionReceipt.self, from: try XCTUnwrap(refusedData))
+        let refusedReceipt = try ComputahNDJSONWire.decodeResult(ComputahDriverActionReceipt.self, from: refusedData)
         XCTAssertEqual(refusedReceipt.effect, .refused(code: "stale_snapshot", reason: "snapshot snap-old is stale; latest snapshot is snap-new"))
         XCTAssertEqual(refusedReceipt.effect.refusalCode, "stale_snapshot")
 
