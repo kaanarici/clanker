@@ -131,8 +131,8 @@ public enum TerraToolCatalog {
             ]),
             tool(.confirm, "Ask a standalone question. For an action, set review on the action instead. Returns approved, cancelled or timeout.", xy.merging([
                 "label": str,
-                "width": ["type": "number", "description": "optional target button width in normalized 0..1 units"],
-                "height": ["type": "number", "description": "optional target button height in normalized 0..1 units"]
+                "width": ["type": "number", "description": scripted ? "optional target button width in screenshot pixels" : "optional target button width in normalized 0..1 units"],
+                "height": ["type": "number", "description": scripted ? "optional target button height in screenshot pixels" : "optional target button height in normalized 0..1 units"]
             ]) { $1 }, required: ["label"]),
             tool(.cancelConfirm, "Withdraw the waiting confirm."),
             tool(.look, "Switch the screenshot to another display.", ["display": ["type": "integer"]], required: ["display"]),

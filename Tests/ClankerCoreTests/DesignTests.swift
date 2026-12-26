@@ -341,12 +341,10 @@ final class DesignTests: XCTestCase {
         XCTAssertEqual(displays[2].origin, CGPoint(x: -380, y: -1440))          // directly above: negative y
     }
 
-    /// Long moves, often across displays, are capped so they never feel slow; speed is in points.
+    /// Long moves, often across displays, are capped so they never feel slow.
     func testLongCrossDisplayMovesAreCapped() {
         XCTAssertLessThanOrEqual(CursorMotionEngine.computeMoveDuration(distancePoints: 5000, preset: .balanced), 0.7)
         XCTAssertLessThanOrEqual(CursorMotionEngine.computeMoveDuration(distancePoints: 5000, preset: .deliberate), 0.95)
-        XCTAssertLessThanOrEqual(CursorMotionEngine.computeMoveDuration(distancePoints: 9000, preset: .balanced,
-                                                                         explicitSpeedPtsPerSec: 300), 1.2)
     }
 
     /// When summoned, the composer opens at the top-centre of the display under the pointer,

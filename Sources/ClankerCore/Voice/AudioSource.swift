@@ -43,16 +43,28 @@ public final class Microphone: AudioSource, @unchecked Sendable {
             input.removeTap(onBus: 0)
             throw error
         }
-        configObserver = NotificationCenter.default.addObserver(
+        let observer = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: audioEngine, queue: nil
         ) { [weak self] _ in self?.onConfigurationChange?() }
-        lock.withLock { engine = audioEngine }
+        let prior = lock.withLock { () -> (AVAudioEngine?, NSObjectProtocol?) in
+            let old = (engine, configObserver)
+            engine = audioEngine
+            configObserver = observer
+            return old
+        }
+        if let oldObs = prior.1 { NotificationCenter.default.removeObserver(oldObs) }
+        prior.0?.inputNode.removeTap(onBus: 0)
+        prior.0?.stop()
     }
 
     public func stop() {
-        let active = lock.withLock { () -> AVAudioEngine? in defer { engine = nil }; return engine }
-        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
-        configObserver = nil
+        let (active, observer) = lock.withLock { () -> (AVAudioEngine?, NSObjectProtocol?) in
+            let state = (engine, configObserver)
+            engine = nil
+            configObserver = nil
+            return state
+        }
+        if let observer { NotificationCenter.default.removeObserver(observer) }
         active?.inputNode.removeTap(onBus: 0)
         active?.stop()
     }

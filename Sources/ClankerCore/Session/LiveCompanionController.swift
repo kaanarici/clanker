@@ -58,7 +58,6 @@ public final class LiveCompanionController: ObservableObject {
             // Invalidate approved and queued input before the next guided turn.
             halt(.stopped, reason: .stopButton)
         }
-        overlayEngine.cursorEngine.setTreatment(preferences.cursorTreatment)
         computahClient?.foregroundPerAction = preferences.preferForegroundControl
         if credentialsChanged || oldValue.model != next.model || oldValue.voiceMode != next.voiceMode
             || oldValue.enableHelpers != next.enableHelpers {

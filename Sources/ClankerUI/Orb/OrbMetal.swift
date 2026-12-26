@@ -58,6 +58,7 @@ final class OrbPulse: @unchecked Sendable {
     private let lock = NSLock()
     private var last = -Double.infinity
     func beat() { lock.withLock { last = CACurrentMediaTime() } }
+    func reset() { lock.withLock { last = -Double.infinity } }
     var age: Double { lock.withLock { CACurrentMediaTime() - last } }
 }
 

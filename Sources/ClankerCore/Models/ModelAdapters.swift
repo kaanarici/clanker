@@ -176,13 +176,49 @@ public enum PartialToolArgumentExtractor {
         return objects
     }
 
-    /// A numeric field (e.g. `"x": 0.72`) once it is terminated by `,`, `}`, `]` or whitespace.
+    /// Index right after `:` for a top-level key in a JSON object, skipping nested objects and arrays.
+    private static func topLevelValueStart(named key: String, in json: String) -> String.Index? {
+        var idx = json.startIndex
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var stringStart: String.Index?
+        while idx < json.endIndex {
+            let ch = json[idx]
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    inString = false
+                    if depth == 1, let start = stringStart, json[start..<idx] == key {
+                        var probe = json.index(after: idx)
+                        while probe < json.endIndex && json[probe].isWhitespace { probe = json.index(after: probe) }
+                        if probe < json.endIndex && json[probe] == ":" {
+                            return json.index(after: probe)
+                        }
+                    }
+                    stringStart = nil
+                }
+            } else if ch == "\"" {
+                inString = true
+                stringStart = json.index(after: idx)
+            } else if ch == "{" || ch == "[" {
+                depth += 1
+            } else if ch == "}" || ch == "]" {
+                depth -= 1
+            }
+            idx = json.index(after: idx)
+        }
+        return nil
+    }
+
+    /// A top-level numeric field (e.g. `"x": 0.72`) once it is terminated by `,`, `}`, `]` or whitespace.
     public static func extractNumber(named key: String, from partialJSON: String) -> Double? {
-        guard let keyRange = partialJSON.range(of: "\"\(key)\"") else { return nil }
-        let afterKey = partialJSON[keyRange.upperBound...]
-        guard let colon = afterKey.firstIndex(of: ":") else { return nil }
+        guard let valueStart = topLevelValueStart(named: key, in: partialJSON) else { return nil }
         var numStr = ""
-        for ch in afterKey[afterKey.index(after: colon)...].drop(while: { $0.isWhitespace }) {
+        for ch in partialJSON[valueStart...].drop(while: { $0.isWhitespace }) {
             if ch.isNumber || "-+.eE".contains(ch) {
                 numStr.append(ch)
             } else if ",}]".contains(ch) || ch.isWhitespace {
@@ -194,30 +230,57 @@ public enum PartialToolArgumentExtractor {
         return nil
     }
 
-    /// A complete or partial string value for `key`, unescaped.
+    /// A complete or partial top-level string value for `key`, unescaped (including `\uXXXX` escapes).
     public static func extractPartialString(named key: String, from partialJSON: String) -> (value: String, isComplete: Bool)? {
-        guard let keyRange = partialJSON.range(of: "\"\(key)\"") else { return nil }
-        let afterKey = partialJSON[keyRange.upperBound...]
-        guard let colon = afterKey.firstIndex(of: ":") else { return nil }
-        let trimmed = afterKey[afterKey.index(after: colon)...].drop(while: { $0.isWhitespace })
+        guard let valueStart = topLevelValueStart(named: key, in: partialJSON) else { return nil }
+        let trimmed = partialJSON[valueStart...].drop(while: { $0.isWhitespace })
         guard trimmed.first == "\"" else { return nil }
         var out = ""
-        var escaped = false
-        for ch in trimmed.dropFirst() {
-            if escaped {
-                switch ch {
-                case "n": out.append("\n")
-                case "r": out.append("\r")
-                case "t": out.append("\t")
-                default: out.append(ch)
+        var idx = trimmed.index(after: trimmed.startIndex)
+        while idx < trimmed.endIndex {
+            let ch = trimmed[idx]
+            if ch == "\"" { return (out, true) }
+            if ch == "\\" {
+                let escIdx = trimmed.index(after: idx)
+                guard escIdx < trimmed.endIndex else { return (out, false) }
+                let esc = trimmed[escIdx]
+                switch esc {
+                case "n": out.append("\n"); idx = trimmed.index(after: escIdx)
+                case "r": out.append("\r"); idx = trimmed.index(after: escIdx)
+                case "t": out.append("\t"); idx = trimmed.index(after: escIdx)
+                case "b": out.append("\u{08}"); idx = trimmed.index(after: escIdx)
+                case "f": out.append("\u{0C}"); idx = trimmed.index(after: escIdx)
+                case "u":
+                    let hexStart = trimmed.index(after: escIdx)
+                    guard let hexEnd = trimmed.index(hexStart, offsetBy: 4, limitedBy: trimmed.endIndex) else {
+                        return (out, false)
+                    }
+                    guard let unit = UInt16(trimmed[hexStart..<hexEnd], radix: 16) else {
+                        out.append(esc); idx = trimmed.index(after: escIdx); continue
+                    }
+                    if (0xD800...0xDBFF).contains(unit) {
+                        guard let pairEnd = trimmed.index(hexEnd, offsetBy: 6, limitedBy: trimmed.endIndex) else {
+                            return (out, false)
+                        }
+                        let pairPrefixEnd = trimmed.index(hexEnd, offsetBy: 2)
+                        if trimmed[hexEnd..<pairPrefixEnd] == "\\u",
+                           let low = UInt16(trimmed[pairPrefixEnd..<pairEnd], radix: 16),
+                           (0xDC00...0xDFFF).contains(low),
+                           let scalar = UnicodeScalar(0x10000 + (UInt32(unit - 0xD800) << 10) + UInt32(low - 0xDC00)) {
+                            out.append(Character(scalar))
+                            idx = pairEnd
+                            continue
+                        }
+                    } else if let scalar = UnicodeScalar(unit) {
+                        out.append(Character(scalar))
+                    }
+                    idx = hexEnd
+                default:
+                    out.append(esc); idx = trimmed.index(after: escIdx)
                 }
-                escaped = false
-            } else if ch == "\\" {
-                escaped = true
-            } else if ch == "\"" {
-                return (out, true)
             } else {
                 out.append(ch)
+                idx = trimmed.index(after: idx)
             }
         }
         return (out, false)

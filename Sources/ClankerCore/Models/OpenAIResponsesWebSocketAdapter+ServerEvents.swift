@@ -144,6 +144,7 @@ extension OpenAIResponsesWebSocketAdapter {
                     // A stopped response can finish while its replacement is starting.
                     guard activeResponseID == respID else { return false }
                     activeResponseID = nil
+                    turnSentNS = nil
                     guard !awaitingResponse else { return false }
                     previousResponseID = respID
                     repliesSoFar += 1
@@ -165,7 +166,10 @@ extension OpenAIResponsesWebSocketAdapter {
             emitted += cancelOpenCalls(responseID: respID)
             lock.withLock {
                 awaitingResponse = false
-                if respID == nil || activeResponseID == respID { activeResponseID = nil }
+                if respID == nil || activeResponseID == respID {
+                    activeResponseID = nil
+                    turnSentNS = nil
+                }
                 batches.removeAll { $0.responseID == respID }
             }
 

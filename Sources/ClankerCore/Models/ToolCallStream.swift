@@ -128,7 +128,7 @@ struct ToolCallStream {
         openCalls[itemID] = call
         // Only tools with a live preview (pointer target, typed text) announce themselves early.
         guard [.move, .click, .drag, .scroll, .type].contains(tool) else { return [] }
-        return [update(call, .begin, payload: CommandPayload(beginsTyping: tool == .type))]
+        return [update(call, .begin)]
     }
 
     mutating func ingest(itemID: String, delta: String) -> [CommandUpdate] {
@@ -152,7 +152,7 @@ struct ToolCallStream {
             else { return [] }
             let fresh = String(text.value.dropFirst(call.emittedText))
             call.emittedText = text.value.count
-            return [update(call, .delta, payload: CommandPayload(text: fresh, beginsTyping: true))]
+            return [update(call, .delta, payload: CommandPayload(text: fresh))]
         case .showWidget:
             // Stream the glass card + each completed native SwiftUI block as it arrives — never raw HTML/JSON.
             let titleField = PartialToolArgumentExtractor.extractPartialString(named: "title", from: call.args)
@@ -301,7 +301,6 @@ struct ToolCallStream {
             p.scrollAmount = num("amount")
         case .type:
             p.text = args["text"] as? String
-            p.beginsTyping = true
             // Models send 0,0 or -1,-1 to mean "no point": the menu bar corner or off the screenshot, never a field.
             if let pt = points.first, pt == .zero || !(0...1).contains(pt.x) || !(0...1).contains(pt.y) { points = [] }
             p.submitAfterTyping = args["submit"] as? Bool ?? false

@@ -138,8 +138,7 @@ extension LiveCompanionController {
 
     func moveCursor(to point: CGPoint, for payload: CommandPayload) {
         cursorActionRevision &+= 1
-        _ = overlayEngine.cursorEngine.moveTo(point, preset: preferences.cursorSpeed, explicitSpeedPtsPerSec: payload.explicitSpeedPtsPerSec,
-                                              reduceMotion: effectiveReduceMotion)
+        _ = overlayEngine.cursorEngine.moveTo(point, preset: preferences.cursorSpeed, reduceMotion: effectiveReduceMotion)
     }
 
     /// Puts a stroke, label, panel or spotlight on the overlay. Naming one that is there edits it: what the edit leaves out

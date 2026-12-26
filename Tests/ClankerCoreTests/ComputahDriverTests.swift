@@ -179,7 +179,7 @@ final class ComputahDriverTests: XCTestCase {
         XCTAssertNil(err)
         let receipt = try JSONDecoder().decode(ComputahDriverActionReceipt.self, from: try XCTUnwrap(resultData))
         XCTAssertEqual(receipt.effect, .confirmed(evidenceCount: 1))
-        XCTAssertTrue(receipt.effect.isAccepted)
+        XCTAssertNil(receipt.effect.refusalCode)
 
         // 2. Refused ActionReceipt (stale_snapshot) — note outer ok=true while effect="refused"!
         let refusedLine = """
@@ -191,7 +191,6 @@ final class ComputahDriverTests: XCTestCase {
         }
         let refusedReceipt = try JSONDecoder().decode(ComputahDriverActionReceipt.self, from: try XCTUnwrap(refusedData))
         XCTAssertEqual(refusedReceipt.effect, .refused(code: "stale_snapshot", reason: "snapshot snap-old is stale; latest snapshot is snap-new"))
-        XCTAssertFalse(refusedReceipt.effect.isAccepted)
         XCTAssertEqual(refusedReceipt.effect.refusalCode, "stale_snapshot")
 
         // 3. Partial, Unverifiable (certain vs uncertain), and SuspectedNoop
@@ -200,13 +199,12 @@ final class ComputahDriverTests: XCTestCase {
         """
         let partial = try JSONDecoder().decode(ComputahDriverActionReceipt.self, from: Data(partialJSON.utf8))
         XCTAssertEqual(partial.effect, .partial(deliveredCount: 3, reason: "truncated"))
-        XCTAssertFalse(partial.effect.isAccepted)
+        XCTAssertEqual(partial.effect.refusalCode, "partial_delivery")
 
         let unvUncertainJSON = """
         {"snapshot_id":"s","lease_id":"l","generation":1,"delivery_mode":"background","effect":"unverifiable","reason":"readback lost","delivery_uncertain":true,"elapsed_ms":4}
         """
         let unvUncertain = try JSONDecoder().decode(ComputahDriverActionReceipt.self, from: Data(unvUncertainJSON.utf8))
-        XCTAssertFalse(unvUncertain.effect.isAccepted)
         XCTAssertEqual(unvUncertain.effect.refusalCode, "delivery_uncertain")
 
         // 4. Async events and protocol_error

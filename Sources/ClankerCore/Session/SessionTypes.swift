@@ -119,7 +119,6 @@ extension CommandPayload {
         p.toolCallID = toolCallID ?? streamed.toolCallID
         p.highlighter = highlighter || streamed.highlighter
         p.requiresReview = requiresReview || streamed.requiresReview
-        p.beginsTyping = beginsTyping || streamed.beginsTyping
         return p
     }
 }
@@ -202,20 +201,4 @@ public enum ConfirmToolOutcome: String, Codable, Equatable, Sendable {
     case approved
     case cancelled
     case timeout
-}
-
-/// Prevents macOS automatic double-space-to-period substitution when typing across word boundaries.
-public struct PeriodSubstitutionGuard: Sendable {
-    private var afterSpace = false
-
-    public init() {}
-
-    public mutating func sanitizeChunk(_ chunk: String) -> String {
-        chunk.filter { ch in
-            defer { afterSpace = ch == " " }
-            return !(afterSpace && ch == " ")
-        }
-    }
-
-    public mutating func reset() { afterSpace = false }
 }

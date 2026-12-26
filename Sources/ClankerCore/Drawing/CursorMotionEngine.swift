@@ -7,7 +7,6 @@ public struct CursorState: Equatable, Sendable {
     public var velocityCG: CGPoint
     public var visible: Bool
     public var isPressed: Bool
-    public var treatment: CursorTreatment
     /// Recent hotspot positions, oldest first, covering the last ~0.085 s of motion (for the trail).
     public var trail: [CGPoint] = []
     /// When the last click went down, for the press squish.
@@ -29,14 +28,12 @@ public struct CursorState: Equatable, Sendable {
         positionCG: CGPoint = CGPoint(x: 400, y: 300),
         velocityCG: CGPoint = .zero,
         visible: Bool = false,
-        isPressed: Bool = false,
-        treatment: CursorTreatment = .live
+        isPressed: Bool = false
     ) {
         self.positionCG = positionCG
         self.velocityCG = velocityCG
         self.visible = visible
         self.isPressed = isPressed
-        self.treatment = treatment
     }
 }
 
@@ -161,31 +158,22 @@ public final class CursorMotionEngine: @unchecked Sendable {
         return min(duration, max(floor, gap * share))
     }
 
-    public init(initialPositionCG: CGPoint = CGPoint(x: 400, y: 300), treatment: CursorTreatment = .live) {
-        self.state = CursorState(positionCG: initialPositionCG, treatment: treatment)
+    public init(initialPositionCG: CGPoint = CGPoint(x: 400, y: 300)) {
+        self.state = CursorState(positionCG: initialPositionCG)
         self.startPointCG = initialPositionCG
         self.targetPointCG = initialPositionCG
     }
 
-    public static let maxExplicitMoveSec = 1.2
-
     /// Computes move duration with a logarithmic timing model:
-    /// - Fast and high explicit speeds have no requested duration. A visible cursor still travels.
-    /// - Explicit SPEED override: `distance / speed`.
-    /// - Ordinary Balanced / Deliberate moves: logarithmic timing calibrated at 600 desktop points.
+    /// - Fast has no requested duration; a visible cursor still travels smoothly.
+    /// - Balanced / Deliberate moves use logarithmic timing calibrated at 600 desktop points.
     public static func computeMoveDuration(
         distancePoints: Double,
         preset: CursorSpeedPreset,
-        explicitSpeedPtsPerSec: Double? = nil,
         reduceMotion: Bool = false
     ) -> Double {
         guard distancePoints > 0.5 else { return 0 }
         if reduceMotion { return 0 }
-
-        if let explicit = explicitSpeedPtsPerSec, explicit.isFinite, explicit >= 1.0 {
-            if explicit >= 4500.0 { return 0 }
-            return min(maxExplicitMoveSec, max(0.016, distancePoints / explicit))
-        }
 
         switch preset {
         case .fast:
@@ -206,18 +194,11 @@ public final class CursorMotionEngine: @unchecked Sendable {
         return u * u * u * (10 - 15 * u + 6 * u * u)
     }
 
-    public func setTreatment(_ treatment: CursorTreatment) {
-        lock.lock()
-        state.treatment = treatment
-        lock.unlock()
-    }
-
     func setDisplays(_ rects: [CGRect]) { lock.withLock { displays = rects } }
 
     public func moveTo(
         _ targetCG: CGPoint,
         preset: CursorSpeedPreset,
-        explicitSpeedPtsPerSec: Double? = nil,
         reduceMotion: Bool = false,
         nowSec: Double = LiveClock.monotonicSeconds()
     ) -> Double {
@@ -248,8 +229,7 @@ public final class CursorMotionEngine: @unchecked Sendable {
             stretchVelocity = 0
             return CursorHop.totalSec
         }
-        let requested = Self.computeMoveDuration(distancePoints: dist, preset: preset,
-                                                 explicitSpeedPtsPerSec: explicitSpeedPtsPerSec, reduceMotion: reduceMotion)
+        let requested = Self.computeMoveDuration(distancePoints: dist, preset: preset, reduceMotion: reduceMotion)
         // Fast still dispatches immediately. Let the visual hop use enough frames to
         // cover the distance, with the same acceleration budget as a paced flight.
         let quick = requested == 0 && dist > 0.5

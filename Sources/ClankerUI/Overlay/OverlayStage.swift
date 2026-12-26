@@ -155,6 +155,9 @@ public final class OverlayStageManager {
             panel.orderOut(nil)
         }
         panelsByDisplayID.removeAll()
+        LabelHits.reset()
+        LabelHover.shared.hit = nil
+        LabelHover.shared.isDragging = false
     }
 
     public var additionalExcludedWindowNumbers: (() -> Set<CGWindowID>)?
@@ -182,6 +185,9 @@ public final class OverlayStageManager {
             panel.orderOut(nil)
         }
         panelsByDisplayID.removeAll()
+        LabelHits.reset()
+        LabelHover.shared.hit = nil
+        LabelHover.shared.isDragging = false
         builtFor = .now
 
         let screens = NSScreen.screens

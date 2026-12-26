@@ -285,9 +285,9 @@ final class ProductionTests: XCTestCase {
         XCTAssertEqual(old.endOfSpeechSilenceMS, VoiceActivityMeter.defaultEndSilenceMS)
 
         // One value this version doesn't know, as after going back a version, must not take the others with it.
-        try #"{"cursorTreatment": "hologram", "spendCapUSD": 7, "preferredExcludedApplicationIDs": ["com.example.bank"]}"#.write(to: url, atomically: true, encoding: .utf8)
+        try #"{"cursorSpeed": "warp", "spendCapUSD": 7, "preferredExcludedApplicationIDs": ["com.example.bank"]}"#.write(to: url, atomically: true, encoding: .utf8)
         let newer = try XCTUnwrap(PreferencesStore.load(from: url))
-        XCTAssertEqual(newer.cursorTreatment, .live)
+        XCTAssertEqual(newer.cursorSpeed, .balanced)
         XCTAssertEqual(newer.spendCapUSD, 7)
         XCTAssertEqual(newer.preferredExcludedApplicationIDs, ["com.example.bank"], "an app kept private is suddenly seen")
 

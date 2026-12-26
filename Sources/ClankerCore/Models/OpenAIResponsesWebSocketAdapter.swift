@@ -394,18 +394,22 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         guard (try? await ensureConnected()) != nil else { return }
         await awaitPreloads()
         let ctx = TurnContext(rev: steeringRevision, dispGen: displayGeneration, ns: connectionNamespace, obs: observation)
-        let payload: [String: Any] = lock.withLock {
+        let (payload, expectsReply): ([String: Any], Bool) = lock.withLock {
             audioStreaming = false
             lastSent = ctx
-            if !stoppedByUser && isBusyLocked { return ["type": "input_audio_buffer.commit"] }
+            if !stoppedByUser && isBusyLocked { return (["type": "input_audio_buffer.commit"], false) }
             let lostContext = contextLostAfterStop
             let outputs = startTurnLocked(ctx, audio: true)
             var p = buildTurnPayload(input: outputs, previousResponseID: previousResponseID)
             if lostContext { p["instructions"] = instructions + "\n" + Self.contextReset }
             p["commit_audio"] = true
-            return p
+            return (p, true)
         }
-        await sendTurn(payload)
+        if expectsReply {
+            await sendTurn(payload)
+        } else {
+            try? await sendJSON(payload)
+        }
     }
 
     // MARK: - LiveModelAdapter

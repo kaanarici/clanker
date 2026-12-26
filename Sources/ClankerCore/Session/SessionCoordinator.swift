@@ -34,9 +34,6 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     public var pendingReview: ActionReviewRequest? { waiting?.review }
     var pendingReviewToolCallID: String? { withLock { waiting.map { $0.action.payload.toolCallID ?? $0.review.commandID } } }
     public var pendingReviewTargetPointCG: CGPoint? { withLock { waiting?.action.targetPointCG } }
-    /// The command whose text is being typed; nil once anything interrupts it.
-    private var typingCommandID: String?
-    private var periodGuard = PeriodSubstitutionGuard()
 
     // When the person last used the mouse or keyboard themselves.
     private var lastPhysicalPointerNS: UInt64 = 0
@@ -164,8 +161,6 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     private func dropUnfinishedLocked() {
         activePreviews.removeAll()
         waiting = nil
-        typingCommandID = nil
-        periodGuard.reset()
     }
 
     // MARK: - Streamed Command Ingestion
@@ -299,18 +294,7 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
     // MARK: - Dispatch Lifecycle & Typing
 
     public func markActionDispatched(_ commandID: String, kind: CommandKind) {
-        withLock {
-            inFlightDispatchedCommandIDs.insert(commandID)
-            if kind == .text {
-                typingCommandID = commandID
-                periodGuard.reset()
-            }
-        }
-    }
-
-    /// The chunk as it may be typed, or nil once that command's typing was interrupted.
-    public func sanitizeTypingChunk(commandID: String, rawChunk: String) -> String? {
-        withLock { typingCommandID == commandID ? periodGuard.sanitizeChunk(rawChunk) : nil }
+        withLock { _ = inFlightDispatchedCommandIDs.insert(commandID) }
     }
 
     public func markActionCompleted(_ commandID: String) {

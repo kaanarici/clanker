@@ -2,51 +2,6 @@ import AppKit
 import ClankerCore
 import Foundation
 
-/// One live Terra turn against a still image, printing event timings, tool calls and cost.
-@MainActor func runProbe(imagePath: String, instruction: String, prefs: CompanionPreferences) async -> Int32 {
-    guard let image = NSImage(contentsOfFile: imagePath),
-          let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
-          let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.8])
-    else { fputs("Cannot read \(imagePath)\n", stderr); return 1 }
-    let ctrl = AppLaunch.makeController(prefs, key: AppLaunch.resolveAPIKey(args))
-    guard let adapter = ctrl.modelAdapter as? OpenAIResponsesWebSocketAdapter, let budget = ctrl.budget else {
-        fputs("--probe needs --live and OPENAI_API_KEY\n", stderr); return 1
-    }
-    let t0 = LiveClock.monotonicNanoseconds()
-    let ms = { Double(LiveClock.monotonicNanoseconds() - t0) / 1e6 }
-    var firstEvent: [String: Double] = [:]
-    var done = false
-    adapter.onRawEvent = { type, obj in
-        let t = ms()
-        DispatchQueue.main.async {
-            if firstEvent[type] == nil { firstEvent[type] = t; print(String(format: "%8.1f ms  %@", t, type)) }
-            if type == "response.function_call_arguments.done" {
-                print("           call: \(obj["arguments"] as? String ?? "")")
-            }
-            if type == "error" || type == "response.failed" { print("           \(obj)") }
-            if type == "response.completed" || type == "response.failed" || type == "error" {
-                if let u = (obj["response"] as? [String: Any])?["usage"] { print("           usage: \(u)") }
-                done = true
-            }
-        }
-    }
-    print("model=\(prefs.model.modelID) effort=\(prefs.model.reasoningEffort.rawValue) tier=\(prefs.model.speedTier.rawValue) spent_before=$\(String(format: "%.4f", budget.spentUSD))")
-    await adapter.warmUp()
-    while !done && ms() < 15_000 { try? await Task.sleep(nanoseconds: 5_000_000) }
-    done = false
-    print(String(format: "--- warm-up done at %.1f ms; sending task", ms()))
-    let sendAt = ms()
-    let obs = ctrl.publishFreshFixtureObservation(signature: "probe-task", jpegData: jpeg)
-    await adapter.submitInstruction(
-        instruction, observation: obs, frame: ctrl.capturePipeline.latestFrame, deicticCrop: nil,
-        steeringRevision: ctrl.coordinator.steeringRevision, displayGeneration: ctrl.coordinator.displayGeneration,
-        connectionNamespace: ctrl.coordinator.connectionNamespace)
-    while !done && ms() < sendAt + 60_000 { try? await Task.sleep(nanoseconds: 5_000_000) }
-    try? await Task.sleep(nanoseconds: 300_000_000)
-    print(String(format: "task: first event %.1f ms after send; spent_total=$%.4f", (firstEvent["response.created"] ?? sendAt) - sendAt, budget.spentUSD))
-    return 0
-}
-
 /// One live task end to end through the `computah` driver: Terra sees the composer's display,
 /// its tool calls act on real windows, and every receipt and the cost are logged. With `--speak` the task
 /// is spoken by `say` and goes through the real VAD and transcriber instead of being typed.

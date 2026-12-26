@@ -95,4 +95,30 @@ final class HelperSessionRunnerCancellationTests: XCTestCase {
         XCTAssertTrue(snapshot.helpers.first { $0.id == helper.id }?.ripples.isEmpty ?? true)
         XCTAssertEqual(socket.sentJSONObjects().count, 1, "A late receipt must not start another turn")
     }
+
+    func testConfirmTurnCancelledBeforeOrDuringAcquireNeverHangs() async {
+        let turn = ConfirmTurn()
+        let first = await turn.acquire(ownerID: "main", isMain: true)
+        XCTAssertTrue(first)
+
+        // Already-cancelled task calling acquire while turn is held must immediately return false.
+        let precancelled = Task { () -> Bool in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await turn.acquire(ownerID: "helper-pre", isMain: false)
+        }
+        let preResult = await precancelled.value
+        XCTAssertFalse(preResult)
+
+        // Queued waiter cancelled mid-wait must wake with false and never block later waiters.
+        let queued = Task { await turn.acquire(ownerID: "helper-wait", isMain: false) }
+        try? await Task.sleep(nanoseconds: 10_000_000)
+        queued.cancel()
+        let queuedResult = await queued.value
+        XCTAssertFalse(queuedResult)
+
+        await turn.release(ownerID: "main")
+        let next = await turn.acquire(ownerID: "helper-next", isMain: false)
+        XCTAssertTrue(next)
+        await turn.release(ownerID: "helper-next")
+    }
 }

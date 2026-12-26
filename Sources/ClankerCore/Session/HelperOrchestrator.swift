@@ -130,6 +130,7 @@ public actor ConfirmTurn {
 
     /// False if cancelled while waiting.
     public func acquire(ownerID: String, isMain: Bool) async -> Bool {
+        guard !Task.isCancelled else { return false }
         if owner == nil || owner == ownerID {
             owner = ownerID
             return true
@@ -137,6 +138,10 @@ public actor ConfirmTurn {
         let token = UUID()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { answer in
+                if Task.isCancelled {
+                    answer.resume(returning: false)
+                    return
+                }
                 let place = isMain ? waiting.firstIndex { !$0.isMain } ?? waiting.endIndex : waiting.endIndex
                 waiting.insert((token, ownerID, isMain, answer), at: place)
             }

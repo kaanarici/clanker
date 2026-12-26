@@ -129,7 +129,14 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
             headers["Authorization"] = "Bearer \(key)"
         }
         // Audio waits its turn behind this, so what is left here belongs to an earlier session.
-        lock.withLock { wanted = true; turns.removeAll(); pendingCommittedItemQueue.removeAll() }
+        let priorReader = lock.withLock { () -> Task<Void, Never>? in
+            wanted = true
+            resetSessionStateLocked()
+            let prev = receiveTask
+            receiveTask = nil
+            return prev
+        }
+        priorReader?.cancel()
         guard try await open(url, headers) else { return }
         let reader = Task { [weak self] in
             while !Task.isCancelled {
@@ -142,7 +149,33 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
                 }
             }
         }
-        lock.withLock { receiveTask = reader }
+        let (keep, staleReader) = lock.withLock { () -> (Bool, Task<Void, Never>?) in
+            guard wanted else { return (false, nil) }
+            let prev = receiveTask
+            receiveTask = reader
+            return (true, prev)
+        }
+        staleReader?.cancel()
+        if !keep {
+            reader.cancel()
+            transport.close()
+        }
+    }
+
+    private func resetSessionStateLocked() {
+        turns.removeAll()
+        pendingCommittedItemQueue.removeAll()
+        itemWindows.removeAll()
+        accumulatedTextByItem.removeAll()
+        timedWordsByItem.removeAll()
+        pendingWordFragmentByItem.removeAll()
+        preroll.removeAll()
+        inUtterance = false
+        appendedAudioBytes = 0
+        bufferedIdleMS = 0
+        quietMS = 0
+        activeSpeechOnsetNS = 0
+        activeSpeechEndNS = 0
     }
 
     /// False when voice was turned off while this was opening.
@@ -322,12 +355,7 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
         let reader = lock.withLock { () -> Task<Void, Never>? in
             isConnected = false
             wanted = false
-            quietMS = 0
-            turns.removeAll()
-            inUtterance = false
-            appendedAudioBytes = 0
-            bufferedIdleMS = 0
-            preroll.removeAll()
+            resetSessionStateLocked()
             let t = receiveTask
             receiveTask = nil
             return t

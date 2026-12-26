@@ -94,7 +94,6 @@ public struct CommandPayload: Equatable, Codable, Sendable {
     public var taskTitle: String?
     public var scrollDirection: String?
     public var scrollAmount: Double?
-    public var explicitSpeedPtsPerSec: Double?
     public var elementToken: String?
     public var targetLabel: String?
     /// For a click on a dropdown: the option to pick instead of opening it.
@@ -124,7 +123,6 @@ public struct CommandPayload: Equatable, Codable, Sendable {
     public var labelStyle: LabelStyle? = nil
     public var requiresReview: Bool
     public var reviewSummary: String?
-    public var beginsTyping: Bool
     public var durationMS: Int?
     public var toolCallID: String?
     /// Optional target rectangle (normalized or CG) for frost spotlights or pressed-well confirms.
@@ -156,13 +154,11 @@ public struct CommandPayload: Equatable, Codable, Sendable {
         taskTitle: String? = nil,
         scrollDirection: String? = nil,
         scrollAmount: Double? = nil,
-        explicitSpeedPtsPerSec: Double? = nil,
         elementToken: String? = nil,
         targetLabel: String? = nil,
         targetDisplayID: UInt32? = nil,
         requiresReview: Bool = false,
         reviewSummary: String? = nil,
-        beginsTyping: Bool = false,
         durationMS: Int? = nil,
         toolCallID: String? = nil
     ) {
@@ -182,13 +178,11 @@ public struct CommandPayload: Equatable, Codable, Sendable {
         self.taskTitle = taskTitle
         self.scrollDirection = scrollDirection
         self.scrollAmount = scrollAmount
-        self.explicitSpeedPtsPerSec = explicitSpeedPtsPerSec
         self.elementToken = elementToken
         self.targetLabel = targetLabel
         self.targetDisplayID = targetDisplayID
         self.requiresReview = requiresReview
         self.reviewSummary = reviewSummary
-        self.beginsTyping = beginsTyping
         self.durationMS = durationMS
         self.toolCallID = toolCallID
     }

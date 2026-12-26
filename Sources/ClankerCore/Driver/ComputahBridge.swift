@@ -254,6 +254,7 @@ public protocol ComputahNDJSONTransport: AnyObject, Sendable {
 /// inherits TCC permissions (Accessibility & Screen Recording) from `Clanker.app`.
 public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unchecked Sendable {
     private let lock = NSLock()
+    private let startLock = NSLock()
     private let writeLock = NSLock()
     public let binaryURL: URL
     /// No reply is this long. A driver that never ends its line would fill the memory.
@@ -270,6 +271,8 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
         onLine: @escaping @Sendable (Data) -> Void,
         onClosed: @escaping @Sendable (String) -> Void
     ) throws {
+        startLock.lock()
+        defer { startLock.unlock() }
         if lock.withLock({ process?.isRunning ?? false }) { return }
         guard isAvailable else {
             throw ComputahClientError.binaryNotFound("computah driver binary not found at \(binaryURL.path)")
@@ -341,6 +344,8 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
     }
 
     public func terminate() {
+        startLock.lock()
+        defer { startLock.unlock() }
         let (proc, inPipe) = lock.withLock { () -> (Process?, Pipe?) in
             let state = (process, stdinPipe)
             generation += 1

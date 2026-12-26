@@ -13,6 +13,18 @@ struct HTTPConversation {
     }
 
     mutating func append(_ turn: Turn) {
+        if case .user(let text, let images, let omitted) = turn,
+           case .user(let prevText, _, _) = turns.last {
+            let lastIndex = turns.count - 1
+            let combined = prevText.isEmpty ? text : "\(prevText)\n\n\(text)"
+            turns[lastIndex] = .user(text: combined, images: images, omitted: omitted)
+            if images.isEmpty {
+                imageTurns.removeAll { $0 == lastIndex }
+            } else if !imageTurns.contains(lastIndex) {
+                imageTurns.append(lastIndex)
+            }
+            return
+        }
         switch turn {
         case .user(_, let images, _) where !images.isEmpty:
             imageTurns.append(turns.count)
@@ -62,6 +74,17 @@ struct HTTPRequestBody {
         }
     }
 
+    private func appendRole(_ role: String, key: String, items: [[String: Any]], to list: inout [[String: Any]]) {
+        guard !items.isEmpty else { return }
+        if var last = list.last, (last["role"] as? String) == role, var existing = last[key] as? [[String: Any]] {
+            existing.append(contentsOf: items)
+            last[key] = existing
+            list[list.count - 1] = last
+        } else {
+            list.append(["role": role, key: items])
+        }
+    }
+
     private func buildAnthropicBody(turns: [HistoryTurn]) -> [String: Any] {
         let picture = { (jpeg: Data) -> [String: Any] in
             ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": jpeg.base64EncodedString()]]
@@ -72,7 +95,7 @@ struct HTTPRequestBody {
             case .user(let text, let images, let omitted):
                 var blocks: [[String: Any]] = [["type": "text", "text": text]]
                 blocks += omitted ? [["type": "text", "text": Self.omitted]] : images.map(picture)
-                messages.append(["role": "user", "content": blocks])
+                appendRole("user", key: "content", items: blocks, to: &messages)
 
             case .assistant(let text, let calls):
                 var blocks: [[String: Any]] = []
@@ -87,9 +110,7 @@ struct HTTPRequestBody {
                         "input": call.parsedArguments
                     ])
                 }
-                if !blocks.isEmpty {
-                    messages.append(["role": "assistant", "content": blocks])
-                }
+                appendRole("assistant", key: "content", items: blocks, to: &messages)
 
             case .toolResults(let records):
                 var blocks: [[String: Any]] = []
@@ -107,9 +128,7 @@ struct HTTPRequestBody {
                         "content": content
                     ])
                 }
-                if !blocks.isEmpty {
-                    messages.append(["role": "user", "content": blocks])
-                }
+                appendRole("user", key: "content", items: blocks, to: &messages)
             }
         }
         return [
@@ -130,7 +149,7 @@ struct HTTPRequestBody {
             case .user(let text, let images, let omitted):
                 var parts: [[String: Any]] = [["text": text]]
                 parts += omitted ? [["text": Self.omitted]] : images.map(picture)
-                contents.append(["role": "user", "parts": parts])
+                appendRole("user", key: "parts", items: parts, to: &contents)
 
             case .assistant(let text, let calls):
                 var parts: [[String: Any]] = []
@@ -149,9 +168,7 @@ struct HTTPRequestBody {
                     }
                     parts.append(part)
                 }
-                if !parts.isEmpty {
-                    contents.append(["role": "model", "parts": parts])
-                }
+                appendRole("model", key: "parts", items: parts, to: &contents)
 
             case .toolResults(let records):
                 var parts: [[String: Any]] = []
@@ -173,9 +190,7 @@ struct HTTPRequestBody {
                     parts.append(["text": trailingContext])
                 }
                 parts += records.contains(where: \.omittedImage) ? [["text": Self.omitted]] : trailingImages.map(picture)
-                if !parts.isEmpty {
-                    contents.append(["role": "user", "parts": parts])
-                }
+                appendRole("user", key: "parts", items: parts, to: &contents)
             }
         }
         return [

@@ -65,6 +65,9 @@ extension LiveCompanionController {
         let size = OverlayWidgetState.fittedSize(cmd.payload.widgetSize ?? existing.map { activeWidgets[$0].size } ?? OverlayWidgetState.defaultSize, blocks: blocks)
         var widget = existing.map { activeWidgets[$0] } ?? OverlayWidgetState(
             id: widgetID, title: "Interactive view", anchorCG: anchor(for: cmd, size: size, id: widgetID), size: size, phase: .ready)
+        if existing != nil, widget.phase == .building || !cmd.payload.points.isEmpty {
+            widget.anchorCG = anchor(for: cmd, size: size, id: widgetID)
+        }
         if !title.isEmpty { widget.title = title }
         widget.blocks = blocks
         widget.html = cmd.payload.widgetHTML ?? ""

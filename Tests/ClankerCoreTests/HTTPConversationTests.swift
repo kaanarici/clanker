@@ -52,4 +52,23 @@ final class HTTPConversationTests: XCTestCase {
         ctrl.handleServerError(code: error.code, message: error.message)
         XCTAssertEqual(ctrl.issue?.title, "Model not found")
     }
+
+    func testConsecutiveUserTurnsAndToolResultsPreserveAlternatingRoles() {
+        var history = HTTPConversation()
+        history.append(.user(text: "First request", images: [Data("img1".utf8)]))
+        history.append(.user(text: "Actually do this instead", images: [Data("img2".utf8)]))
+        history.append(.assistant(text: nil, calls: [.init(callID: "c1", tool: .click, rawArguments: "{}", parsedArguments: [:], thoughtSignature: nil)]))
+        history.append(.toolResults([.init(callID: "c1", tool: .click, outputJSON: #"{"ok":true}"#, postActionJPEG: nil, desktopContext: nil)]))
+        history.append(.user(text: "And also check settings", images: []))
+        let turns = history.snapshot(keepingImagesIn: 5)
+        XCTAssertEqual(turns.count, 4, "interrupted consecutive user turns must coalesce into one turn")
+
+        let anthropic = HTTPRequestBody(configuration: .defaultConfiguration(for: .anthropic), instructions: "Test", allowHelpers: false).encode(turns)
+        let aRoles = (anthropic["messages"] as? [[String: Any]] ?? []).compactMap { $0["role"] as? String }
+        XCTAssertEqual(aRoles, ["user", "assistant", "user"], "Anthropic requires strictly alternating roles")
+
+        let gemini = HTTPRequestBody(configuration: .defaultConfiguration(for: .gemini), instructions: "Test", allowHelpers: false).encode(turns)
+        let gRoles = (gemini["contents"] as? [[String: Any]] ?? []).compactMap { $0["role"] as? String }
+        XCTAssertEqual(gRoles, ["user", "model", "user"], "Gemini requires strictly alternating user/model turns")
+    }
 }

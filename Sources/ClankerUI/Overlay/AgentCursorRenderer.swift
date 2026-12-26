@@ -156,7 +156,7 @@ public enum AgentCursorRenderer {
     /// light pool drifts slowly with `time`.
     public static func draw(in context: inout GraphicsContext, at hotspot: CGPoint, state: CursorState, time: Double = 0,
                             wave: CGFloat = 0) {
-        guard state.visible, state.treatment != .clickEffects else { return }
+        guard state.visible else { return }
         // A crossfade hop: the pointer softly leaves where it was and arrives here, overlapping a little.
         if let hop = state.hop, hop.isCrossfade {
             let p = hop.phases(at: time)

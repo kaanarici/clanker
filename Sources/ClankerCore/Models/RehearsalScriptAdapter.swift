@@ -133,7 +133,7 @@ public final class RehearsalScriptAdapter: LiveModelAdapter, @unchecked Sendable
             if lower.contains("type") || lower.contains("write") {
                 let rect = PracticeFixtureTargets.noteEditorArea
                 var payload = CommandPayload(points: [CGPoint(x: rect.midX, y: rect.midY)], text: "",
-                    elementToken: observation.elementToken ?? "editor-draft", targetLabel: "Draft Note", beginsTyping: true)
+                    elementToken: observation.elementToken ?? "editor-draft", targetLabel: "Draft Note")
                 title("Typing into draft")
                 send("type-\(steeringRevision)", .text, payload, op: .begin)
                 try? await Task.sleep(nanoseconds: self.deltaIntervalMS * 1_000_000)

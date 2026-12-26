@@ -4,7 +4,7 @@ import Foundation
 
 /// `--step-probe`: a live multi-step task through the real controller, adapter and executor, against a scripted
 /// driver and a drawn mock browser, so nothing on the real screen is read or touched. Counts model replies and
-/// times each step. `--before` uses the previous instructions and a screenshot on every action (tool schemas stay current).
+/// times each step.
 @MainActor
 enum StepProbe {
     static func run(args: [String]) async -> Int32 {
@@ -15,7 +15,6 @@ enum StepProbe {
         func arg(_ name: String) -> String? { args.firstIndex(of: name).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil } }
         let budget = LiveBudget(capUSD: Double(arg("--cap") ?? "") ?? 0.30,
                                 fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(arg("--budget") ?? "computah-step-probe-spend.json"))
-        let before = args.contains("--before")
         let side = Int(arg("--side") ?? "") ?? 1440
         if let detail = arg("--detail") { OpenAIResponsesWebSocketAdapter.imageDetail = detail }
         let task = args.firstIndex(of: "--task").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
@@ -26,13 +25,11 @@ enum StepProbe {
         var config = ModelConfiguration.preferredTerraFast
         config.allowNetworkTransmission = true
         if let effort = arg("--effort").flatMap(ReasoningEffort.init(rawValue:)) { config.reasoningEffort = effort }
-        let adapter = OpenAIResponsesWebSocketAdapter(configuration: config, runtimeAPIKey: key,
-                                                      instructions: before ? previousInstructions : nil)
+        let adapter = OpenAIResponsesWebSocketAdapter(configuration: config, runtimeAPIKey: key)
         adapter.budget = budget
         var prefs = CompanionPreferences()
         prefs.model = config
         let ctrl = LiveCompanionController(preferences: prefs, modelAdapter: adapter, transcriber: OfflineStubTranscriber(), budget: budget)
-        ctrl.screenshotLastActionOnly = !before
         browser.attach(to: ctrl, side: side)
 
         var replies = 0, calls: [String] = []
@@ -56,7 +53,7 @@ enum StepProbe {
         try? await Task.sleep(nanoseconds: 1_000_000_000)
         replies = 0
         let t0 = ms()
-        print("mode=\(before ? "before" : "after") task=\"\(task)\"")
+        print("task=\"\(task)\"")
         ctrl.submitOrSteerPrompt(task)
         while !done && ms() - t0 < 90_000 && budget.allowsMore { try? await Task.sleep(nanoseconds: 20_000_000) }
         let total = ms() - t0
@@ -72,11 +69,6 @@ enum StepProbe {
         await ctrl.stopLiveSession()
         return done ? 0 : 2
     }
-
-    /// The instructions before this change, for `--before`.
-    static let previousInstructions = TerraToolCatalog.instructions
-        .replacingOccurrences(of: "One ink call takes many strokes.",
-                              with: "Drawing can be batched: one ink call takes many strokes, and you may call several drawing tools at once.")
 }
 
 /// A browser window with a search field. Typing fills it; return shows results.

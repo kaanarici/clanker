@@ -30,12 +30,6 @@ if let idx = args.firstIndex(of: "--probe-window"), idx + 2 < args.count {
     runProhibited { await runScreenProbe(instruction: instruction, prefs: prefs, logFilePath: logPath) }
 }
 
-if let idx = args.firstIndex(of: "--probe"), idx + 2 < args.count {
-    let prefs = AppLaunch.parsePreferences(args, hasKey: AppLaunch.resolveAPIKey(args) != nil, devFlags: true)
-    let image = args[idx + 1], instruction = args[idx + 2]
-    runProhibited { await runProbe(imagePath: image, instruction: instruction, prefs: prefs) }
-}
-
 MainActor.assumeIsolated { Shots.runIfAsked(args) }
 
 let pictures = MainActor.assumeIsolated { Shots.help }
@@ -46,10 +40,9 @@ clanker-probe: developer checks for Clanker (not part of the app)
     Pictures: CLANKER_SHOT_ONLY=<text> takes matching names, CLANKER_SHOT_BACKDROP=<image> puts a photo behind
   --hear <24 kHz wav> ... | --hear --rewrite <words> ...   Live: how recordings are heard through the real microphone path, or how the pill rewords speech
   --check-local <loopback URL> <model ID> [--workflow]    Test tool calls against generated screens
-  --live --probe <image> <instruction>                    One live model turn against a still image
   --live --probe-window frontmost <instruction> [--log-file <path>] [--max-steps <n>]
                                                           One live task on the composer's display through the driver
-  --step-probe [--before] [--task <text>] [--detail high|auto|low] [--side <px>] [--effort <e>] [--cap <usd>]
+  --step-probe [--task <text>] [--detail high|auto|low] [--side <px>] [--effort <e>] [--cap <usd>]
                                                           Live multi-step task: real controller, scripted driver, mock browser
   --voice-probe [--runs <n>] [--modes before,after,native] Live voice latency on synthetic speech and a mock screen
   Model flags: --model <id> --reasoning <none|low|medium|high> --speed <default|fast> --preset <terra|rehearsal>

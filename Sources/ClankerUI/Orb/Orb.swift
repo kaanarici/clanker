@@ -60,6 +60,7 @@ public struct LuminousVoiceOrbView: View {
     /// a few times at most, and the still orb stands in for it meanwhile.
     private func keepDrawing() async {
         drawn = false
+        pulse.reset()
         guard isVisible else { return }
         var replaced = 0
         var waited = 0.0
@@ -73,6 +74,7 @@ public struct LuminousVoiceOrbView: View {
             if waited > 1.5, replaced < 3 {
                 replaced += 1
                 waited = 0
+                pulse.reset()
                 renderer += 1
                 LiveCompanionController.log("orb: nothing drawn, replacing it (\(replaced))")
             }

@@ -299,9 +299,6 @@ final class ClankerTests: XCTestCase {
         let dFast = CursorMotionEngine.computeMoveDuration(distancePoints: 600, preset: .fast)
         XCTAssertEqual(dFast, 0.0)
 
-        let dExplicit = CursorMotionEngine.computeMoveDuration(distancePoints: 300, preset: .balanced, explicitSpeedPtsPerSec: 600)
-        XCTAssertEqual(dExplicit, 0.5, accuracy: 0.001)
-
         let dReduce = CursorMotionEngine.computeMoveDuration(distancePoints: 600, preset: .deliberate, reduceMotion: true)
         XCTAssertEqual(dReduce, 0.0)
     }
@@ -1157,13 +1154,6 @@ final class ClankerTests: XCTestCase {
         XCTAssertEqual(inputs[0]["call_id"] as? String, "call_click_ok")
         let fnParts = try XCTUnwrap(inputs[0]["output"] as? [[String: Any]])
         XCTAssertTrue(fnParts.contains { ($0["type"] as? String) == "input_image" })
-    }
-
-    func testPeriodSubstitutionGuard() {
-        var guardObj = PeriodSubstitutionGuard()
-        XCTAssertEqual(guardObj.sanitizeChunk("Hello  world"), "Hello world")
-        XCTAssertEqual(guardObj.sanitizeChunk(" "), " ")
-        XCTAssertEqual(guardObj.sanitizeChunk(" next"), "next")
     }
 }
 

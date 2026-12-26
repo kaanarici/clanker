@@ -550,14 +550,6 @@ public enum ComputahActionEffect: Equatable, Sendable {
         }
     }
 
-    public var isAccepted: Bool {
-        switch self {
-        case .confirmed: return true
-        case .unverifiable(_, let uncertain): return !uncertain
-        case .partial, .suspectedNoop, .refused: return false
-        }
-    }
-
     public var refusalCode: String? {
         switch self {
         case .refused(let code, _, _): return code

@@ -87,17 +87,9 @@ public final class FixtureComputahDriver: ComputahDriverBridge, @unchecked Senda
                         typedTextCommitted: committed
                     )
                 }
-                guard let safeChunk = coordinator.sanitizeTypingChunk(commandID: proposal.commandID, rawChunk: String(ch)) else {
-                    return ComputahActionReceipt(
-                        ok: false, commandID: proposal.commandID, toolCallID: proposal.toolCallID, method: "act",
-                        elapsedMS: LiveClock.elapsedMilliseconds(since: startNS),
-                        refusalCode: "interrupted_while_typing", message: "Typing was interrupted.",
-                        typedTextCommitted: committed
-                    )
-                }
-                committed.append(safeChunk)
+                committed.append(ch)
                 let updatedDoc = lock.withLock { () -> String in
-                    documentText.append(safeChunk)
+                    documentText.append(ch)
                     return documentText
                 }
                 onDocumentChanged?(updatedDoc)

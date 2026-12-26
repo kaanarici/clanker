@@ -464,4 +464,43 @@ extension GlassToolsAndWidgetsTests {
         ctrl.handleServerError(code: "server_error", message: "boom")
         XCTAssertTrue(ctrl.activeWidgets.filter { $0.phase == .building }.isEmpty, "errored stream must not leave a stuck building widget")
     }
+
+    @MainActor
+    func testPartialExtractorIgnoresNestedKeysDecodesUnicodeAndUpdatesWidgetAnchor() {
+        let partial = #"{"title":"Q4 \u2014 Rocket \uD83D\uDE80","blocks":[{"kind":"chart","points":[{"x":10,"y":20}]}],"x":0.75,"y":0.25}"#
+        XCTAssertEqual(PartialToolArgumentExtractor.extractPartialString(named: "title", from: partial)?.value, "Q4 — Rocket 🚀")
+        XCTAssertEqual(PartialToolArgumentExtractor.extractNumber(named: "x", from: partial), 0.75)
+        XCTAssertEqual(PartialToolArgumentExtractor.extractNumber(named: "y", from: partial), 0.25)
+        // Truncated \u escape stops cleanly without emitting raw "u"
+        let truncated = #"{"title":"Caf\u00"#
+        XCTAssertEqual(PartialToolArgumentExtractor.extractPartialString(named: "title", from: truncated)?.value, "Caf")
+        XCTAssertEqual(PartialToolArgumentExtractor.extractPartialString(named: "title", from: truncated)?.isComplete, false)
+
+        // Widget previewed before x/y stream arrives moves to its real anchor on commit
+        let ctrl = LiveCompanionController(deltaIntervalMS: 0)
+        let obs = ctrl.publishFreshFixtureObservation()
+        var previewPayload = CommandPayload()
+        previewPayload.drawingID = "w-anchor"
+        previewPayload.widgetTitle = "Stats"
+        previewPayload.widgetBlocks = [.text(body: "Loading", icon: nil)]
+        ctrl.previewWidgetBuilding(from: ActivePreviewCommand(commandID: "c1", kind: .showWidget, sourceObservation: obs, payload: previewPayload))
+        let midAnchor = ctrl.activeWidgets.first?.anchorCG
+
+        var finalPayload = previewPayload
+        finalPayload.points = [CGPoint(x: 0.8, y: 0.2)]
+        ctrl.commitWidget(from: ActivePreviewCommand(commandID: "c1", kind: .showWidget, sourceObservation: obs, payload: finalPayload))
+        let finalAnchor = ctrl.activeWidgets.first?.anchorCG
+        XCTAssertNotEqual(finalAnchor, midAnchor)
+        XCTAssertEqual(finalAnchor?.x ?? 0, obs.windowBoundsCG.minX + 0.8 * obs.windowBoundsCG.width, accuracy: 2.0)
+
+        // Confirm schema units match coordinate mode (pixels for scripted, normalized otherwise)
+        func confirmWidthDesc(scripted: Bool) -> String? {
+            let schema = TerraToolCatalog.toolSchemas(includeHelpers: false, scripted: scripted)
+                .first { ($0["name"] as? String) == "confirm" }
+            let props = (schema?["parameters"] as? [String: Any])?["properties"] as? [String: Any]
+            return (props?["width"] as? [String: Any])?["description"] as? String
+        }
+        XCTAssertTrue(confirmWidthDesc(scripted: true)?.contains("pixels") == true)
+        XCTAssertTrue(confirmWidthDesc(scripted: false)?.contains("0..1") == true)
+    }
 }

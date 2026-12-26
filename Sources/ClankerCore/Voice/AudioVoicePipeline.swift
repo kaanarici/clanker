@@ -40,7 +40,13 @@ public final class AudioVoicePipeline: @unchecked Sendable {
             lock.withLock { state = .unavailable }
             return
         }
-        lock.withLock { state = .starting }
+        let replaced = lock.withLock { () -> AudioSource? in
+            let prev = source
+            source = nil
+            state = .starting
+            return prev
+        }
+        replaced?.stop()
         let mic = makeSource()
         mic.onSamples = { [weak self] samples in
             self?.lock.withLock { self?.lastDeliveryNS = LiveClock.monotonicNanoseconds() }
@@ -51,12 +57,20 @@ public final class AudioVoicePipeline: @unchecked Sendable {
         }
         mic.onConfigurationChange = { [weak self, weak mic] in mic.map { self?.restart($0, attempt: 0) } }
         do { try mic.start() } catch {
-            lock.withLock { state = .unavailable }
+            lock.withLock { if state == .starting { state = .unavailable } }
             throw error
         }
-        lock.withLock {
+        let installed: (Bool, AudioSource?) = lock.withLock {
+            guard state == .starting else { return (false, nil) }
+            let prev = source
             source = mic
             state = .listening
+            return (true, prev)
+        }
+        installed.1?.stop()
+        guard installed.0 else {
+            mic.stop()
+            return
         }
         watch(mic, deaths: 0)
         if playCue { cueSynth.playCue(isStart: true) }

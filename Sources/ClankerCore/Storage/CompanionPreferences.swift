@@ -13,7 +13,6 @@ public struct CompanionPreferences: Equatable, Codable, Sendable {
     /// an explicit later choice to use on-device transcription.
     public var voiceBackendMigrationVersion: Int = 0
     public var cursorSpeed: CursorSpeedPreset = .balanced
-    public var cursorTreatment: CursorTreatment = .live
     public var reduceMotionOverride: Bool = false
     public var pointerQuietPeriodMS: Int = 250
     public var keyboardQuietPeriodMS: Int = 350
@@ -92,35 +91,6 @@ public enum CursorSpeedPreset: String, Codable, Sendable, CaseIterable, Identifi
         case .deliberate: return 650.0
         case .balanced: return 1350.0
         case .fast: return 10_000.0
-        }
-    }
-}
-
-public enum CursorTreatment: String, Codable, Sendable, CaseIterable, Identifiable {
-    case live
-    case cua
-    case black
-    case clickEffects
-    case system
-
-    public var id: String { rawValue }
-
-    public var displayName: String {
-        switch self {
-        case .live: return "Live Pointer"
-        case .cua: return "Minimal Triangle"
-        case .black: return "Classic Dark"
-        case .clickEffects: return "Click Rings Only"
-        case .system: return "System Cursor (Takeover)"
-        }
-    }
-
-    public var description: String {
-        switch self {
-        case .system:
-            return "Takes over the macOS pointer while acting. Move your mouse anytime to reclaim it."
-        default:
-            return "Keeps your physical pointer parked while the companion cursor points and draws."
         }
     }
 }
