@@ -388,6 +388,16 @@ public final class LiveCompanionController: ObservableObject {
 
     /// Confirm countdown in milliseconds; timing out cancels. Long enough to notice the card and read it.
     public var defaultConfirmDurationMS: Int = 30_000
+    var blinkWindowMS: Int = 1_200
+    var blinkPollMS: Int = 80
+    var panelWaitMS: Int = 900
+    var panelPollMS: Int = 50
+    var dialogDismissDelayMS: Int = 150
+    var dialogRetryDelaysMS: [Int] = [0, 250, 600]
+    var outcomeMotionCapMS: Double = 1_500.0
+    var loadedStillSec: Double = LiveCompanionController.loadedStillSec
+    var steerNoteDuration: Duration = .seconds(1.4)
+    var continuationFlushDelay: Duration = .seconds(3)
 
     public var hasWaitingConfirm: Bool { activeConfirm != nil }
 

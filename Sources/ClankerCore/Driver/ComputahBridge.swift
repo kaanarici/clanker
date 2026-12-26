@@ -957,6 +957,8 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
     /// Pause between keys in a run, so apps (and games) register each one.
     static let keyRunGapNS: UInt64 = 40_000_000
     var keyRunGapNS = ComputahProcessClient.keyRunGapNS
+    var foregroundRetryWindowMS: Int = 1_200
+    var foregroundRetryPollMS: Int = 100
     static let keyRunCap = 30
 
     /// The keys of a comma-separated run, at most `keyRunCap`. A single chord (including one with a comma key) stays whole.
@@ -1002,7 +1004,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
 
         let fg: ComputahForegroundResponse
         // The driver takes no front within half a second of a key press, and the yes to this very action may have been one.
-        let giveUp = ContinuousClock.now + .milliseconds(1_200)
+        let giveUp = ContinuousClock.now + .milliseconds(foregroundRetryWindowMS)
         while true {
             do {
                 fg = try await foreground(
@@ -1013,7 +1015,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                 )
                 break
             } catch let ComputahClientError.driverError(why) where (why.refusal ?? why.code) == "user_active" && ContinuousClock.now < giveUp {
-                try await Task.sleep(for: .milliseconds(100))
+                try await Task.sleep(for: .milliseconds(foregroundRetryPollMS))
                 guard coordinator.stateEpoch == startEpoch else { return initial }
             } catch {
                 return initial

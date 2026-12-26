@@ -53,13 +53,13 @@ final class LiveDialogTests: LiveTestCase {
         let deliveries = acts.count
         ctrl.dialogClick(at: CGPoint(x: 110, y: 110))
         ctrl.dialogClick(at: CGPoint(x: 405, y: 355))
-        try await Task.sleep(nanoseconds: 250_000_000)
+        try await Task.sleep(nanoseconds: 90_000_000)
         XCTAssertEqual(turns.count, before, "A click with the sheet still present is not clearance")
         func windowReads() -> Int { methods.filter { $0 == "windows" }.count }
         let reads = windowReads()
         ctrl.dialogClick(at: CGPoint(x: 405, y: 355))
         await expect { windowReads() > reads }
-        try await Task.sleep(for: .milliseconds(40))
+        try await Task.sleep(for: .milliseconds(15))
         closed.set([Self.sheet.id])
         ctrl.systemWindowAt = { _ in Self.notes.info }
         await expect(2) { turns.count > before }
@@ -77,12 +77,12 @@ final class LiveDialogTests: LiveTestCase {
         ctrl.systemWindowAt = { _ in Self.mail.info }
         ctrl.dialogClick(at: point)
         closed.set([Self.sheet.id])
-        try await Task.sleep(for: .milliseconds(250))
+        try await Task.sleep(for: .milliseconds(90))
         XCTAssertEqual(turns.count, count)
         ctrl.systemWindowAt = { _ in Self.notes.info }
         ctrl.dialogClick(at: point)
         ctrl.triggerPhysicalTakeover(reason: .escapeKey)
-        try await Task.sleep(for: .milliseconds(250))
+        try await Task.sleep(for: .milliseconds(90))
         XCTAssertFalse(ctrl.waitingForDialog)
         XCTAssertEqual(turns.count, count)
     }

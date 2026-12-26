@@ -82,6 +82,7 @@ final class LiveMenuTests: LiveTestCase {
         for change in ["app", "content", "video", "nothing"] {
             let screen = TestBox(Self.screen([])), frames = TestBox(0)
             try await scripted(screen: screen)
+            ctrl.pollPause = { _ in await Task.yield() }
             let runs = TestBox(0), front = TestBox<UInt32>(101)
             ctrl.frontAppPID = { front.get() }
             ctrl.runMenu = { _, _, _, _ in runs.mutate { $0 += 1 }; return .done }
@@ -163,6 +164,7 @@ final class LiveMenuTests: LiveTestCase {
     func testAMenuCommandEndsWithStop() async throws {
         for slow in [true, false] {
             try await scripted()
+            ctrl.pollPause = { _ in await Task.yield() }
             let runs = TestBox(0), pressed = TestBox(false), ctrl = ctrl!
             ctrl.frontAppPID = { 555 }
             ctrl.bringForward = { _ in ctrl.stopSession() }
@@ -173,7 +175,7 @@ final class LiveMenuTests: LiveTestCase {
             }
             adapter.playReply("r", [("s", "act", ["script": "click 360 225\nmenu Edit > Undo"])])
             await expect(3) { runs.get() == 1 }
-            try await Task.sleep(for: .milliseconds(600))
+            try await Task.sleep(for: .milliseconds(80))
             XCTAssertEqual(runs.get(), 1)
             XCTAssertFalse(pressed.get())
         }
@@ -181,6 +183,7 @@ final class LiveMenuTests: LiveTestCase {
 
     func testAGreyedOutMenuCommandIsTriedAgainWithItsAppInFront() async throws {
         try await scripted()
+        ctrl.pollPause = { _ in await Task.yield() }
         let forward = TestBox<[UInt32]>([])
         ctrl.bringForward = { pid in forward.mutate { $0.append(pid) } }
         ctrl.runMenu = { path, _, _, _ in path == ["Edit", "Undo"] && !forward.get().isEmpty ? .done : .disabled("Undo") }

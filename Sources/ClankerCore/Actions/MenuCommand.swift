@@ -129,7 +129,7 @@ extension LiveCompanionController {
             // Apps grey out commands while another app is in front.
             if case .disabled = outcome, preferences.preferForegroundControl, frontAppPID() != pid, isCurrent(epoch) {
                 bringForward(pid)
-                try? await Task.sleep(for: .milliseconds(400))
+                await pollPause(.milliseconds(400))
                 guard isCurrent(epoch) else { return }
                 outcome = await Task.detached { run(path, pid, reviewed, mayPress) }.value
             }
@@ -153,7 +153,7 @@ extension LiveCompanionController {
         if receipt.ok {
             // Dialogs and other apps' windows can follow a command; keys go wherever it leads.
             windowSnapshots.removeAll()
-            if let baseline { await awaitActionOutcome(baseline, doneNS: doneNS, epoch: epoch, click: true) } else { try? await Task.sleep(for: .milliseconds(400)) }
+            if let baseline { await awaitActionOutcome(baseline, doneNS: doneNS, epoch: epoch, click: true) } else { await pollPause(.milliseconds(400)) }
         }
         await replyWithScreen(receipt, callID: proposal.toolCallID, epoch: epoch, doneNS: doneNS, endsReply: receipt.ok)
     }

@@ -92,9 +92,20 @@ final class DockLandingTests: XCTestCase {
     }
 
     private func worst(_ a: [UInt8], _ b: [UInt8]) -> Int {
-        var worst = 0
-        for i in a.indices where a[i] != b[i] { worst = max(worst, abs(Int(a[i]) - Int(b[i]))) }
-        return worst
+        a.withUnsafeBytes { ab in
+            b.withUnsafeBytes { bb in
+                let a32 = ab.bindMemory(to: UInt32.self), b32 = bb.bindMemory(to: UInt32.self)
+                var worst = 0
+                for p in 0..<a32.count where a32[p] != b32[p] {
+                    let base = p * 4
+                    for c in 0..<4 {
+                        let d = abs(Int(ab[base + c]) - Int(bb[base + c]))
+                        if d > worst { worst = d }
+                    }
+                }
+                return worst
+            }
+        }
     }
 
     func testTheOrbOverTheEmptyTileIsTheFullTile() throws {
@@ -129,14 +140,24 @@ final class DockStateTests: XCTestCase {
 
     /// Leaving or landing, the Dock swaps one of these for another: outside the dimple nothing may change.
     func testStatesDifferOnlyInsideTheDimple() throws {
+        let radiusSq = 84.0 * 84.0
         for style in Self.styles {
             let home = try pixels("home-\(style)")
             for state in ["out", "stop"] {
                 let other = try pixels("\(state)-\(style)")
-                let outside = home.indices.filter { i in
-                    home[i] != other[i] && hypot(Double(i / 4 % Self.size) - 127.5, Double(i / 4 / Self.size) - 127.5) > 84
+                let outsideCount = home.withUnsafeBytes { hb in
+                    other.withUnsafeBytes { ob in
+                        let h32 = hb.bindMemory(to: UInt32.self), o32 = ob.bindMemory(to: UInt32.self)
+                        var count = 0
+                        for px in 0..<h32.count where h32[px] != o32[px] {
+                            let dx = Double(px % Self.size) - 127.5
+                            let dy = Double(px / Self.size) - 127.5
+                            if dx * dx + dy * dy > radiusSq { count += 1 }
+                        }
+                        return count
+                    }
                 }
-                XCTAssertTrue(outside.isEmpty, "\(style) \(state): \(outside.count) differ")
+                XCTAssertEqual(outsideCount, 0, "\(style) \(state): \(outsideCount) pixels differ outside dimple")
             }
         }
     }

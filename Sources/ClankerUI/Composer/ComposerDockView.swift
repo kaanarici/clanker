@@ -36,6 +36,7 @@ public struct ComposerDockView: View {
     @State private var barOverflow = HostWindow.Overflow()
     @Namespace private var glassNS
     @ObservedObject private var flight: ComposerFlight
+    private let refocusIntervalMS: Int
     public var onRequestFocus: (() -> Void)?
     public var onHide: (() -> Void)?
     private let onClose: (() -> Void)?
@@ -55,6 +56,7 @@ public struct ComposerDockView: View {
         controller: LiveCompanionController,
         initialEditing: Bool = false,
         flight: ComposerFlight = ComposerFlight(),
+        refocusIntervalMS: Int = 200,
         onRequestFocus: (() -> Void)? = nil,
         onHide: (() -> Void)? = nil,
         onClose: (() -> Void)? = nil
@@ -62,6 +64,7 @@ public struct ComposerDockView: View {
         self.controller = controller
         self._isEditingPrompt = State(initialValue: initialEditing)
         self._flight = ObservedObject(wrappedValue: flight)
+        self.refocusIntervalMS = refocusIntervalMS
         self.onRequestFocus = onRequestFocus
         self.onHide = onHide
         self.onClose = onClose ?? onHide
@@ -287,9 +290,10 @@ public struct ComposerDockView: View {
     /// new one is never told. So this keeps an eye on it for a moment, also when all looks well.
     private func keepForNextWords(looks: Int = 12) {
         refocusTask?.cancel()
+        let interval = refocusIntervalMS
         refocusTask = Task { @MainActor in
             for _ in 0..<looks {
-                try? await Task.sleep(for: .milliseconds(200))
+                try? await Task.sleep(for: .milliseconds(interval))
                 guard !Task.isCancelled, !controller.isSessionRunning, hasKeyboard else { return }
                 if !(host.window?.firstResponder is NSTextView) {
                     // Noted, but never given: it has to be asked for anew.

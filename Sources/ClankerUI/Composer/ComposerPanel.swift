@@ -179,6 +179,8 @@ public final class ComposerPanelController: NSObject {
 
     /// Checks run the real thing under the desktop picture, with a spot of their own for the Dock's tile.
     package static var rehearsal: (level: NSWindow.Level, tile: CGRect, pointer: CGPoint)?
+    package var flightScale: Double = 1.0
+    package var refocusIntervalMS: Int = 200
 
     public init(controller: LiveCompanionController) {
         self.controller = controller
@@ -382,6 +384,7 @@ public final class ComposerPanelController: NSObject {
         let view = ComposerDockView(
             controller: controller,
             flight: flight,
+            refocusIntervalMS: refocusIntervalMS,
             onRequestFocus: { [weak p] in p?.makeKey() },
             onHide: { [weak self] in self?.hide() },
             onClose: { [weak self] in self?.close() }
@@ -654,7 +657,7 @@ public final class ComposerPanelController: NSObject {
     private func animate(to value: CGFloat) {
         leaving = false
         target = value
-        motion = DockFlight(from: flight.progress, to: value, velocity: flight.velocity)
+        motion = DockFlight(from: flight.progress, to: value, velocity: flight.velocity, scale: flightScale)
         flightStart = CACurrentMediaTime()
         flying = true
         if motion.duration > 0 { return startDisplayLink() }

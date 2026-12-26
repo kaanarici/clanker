@@ -56,6 +56,8 @@ final class ResilienceTests: XCTestCase {
         prefs.preferForegroundControl = false
         let ctrl = LiveCompanionController(preferences: prefs, modelAdapter: adapter, transcriber: OfflineStubTranscriber())
         ctrl.autoRecover = true
+        ctrl.dialogDismissDelayMS = 15
+        ctrl.dialogRetryDelaysMS = [0, 20, 40]
         ctrl.userIdleSeconds = { 10 }
         ctrl.pageState = { _ in nil }
         ctrl.displayDescriptorsOverride = []
@@ -79,10 +81,6 @@ final class ResilienceTests: XCTestCase {
             throw error
         }
         let d = desktop.get()
-        print("RESULT \(fault.rawValue) attempts=\(d.attempts.count) effects=\(d.effects.count) receipts=\(receipts.get().map { "\($0.toolCallID):\($0.ok ? "ok" : $0.refusalCode ?? "error")" })")
-        print("DRIVER \(fault.rawValue) \(d.attempts)")
-        print("EFFECTS \(fault.rawValue) \(d.effects)")
-        print("FIELDS \(fault.rawValue) \(d.fields)")
         XCTAssertEqual(d.fields, expected)
         let actions = fault == .delayedStop ? 23 : 24
         XCTAssertEqual(d.attempts.count, actions + (fault == .sheet ? 1 : 0))
@@ -152,7 +150,6 @@ final class ResilienceTests: XCTestCase {
                 continue
             }
             if index == 6, fault != .switchApp {
-                print("INTERRUPT \(fault.rawValue) effects=\(desktop.get().effects.count) epoch=\(coord.stateEpoch) revision=\(rev)")
                 switch fault {
                 case .sheet:
                     desktop.mutate { $0.sheet = true }
@@ -220,7 +217,6 @@ final class ResilienceTests: XCTestCase {
             try await tool("select\(index)", "click", ["x": Double(210 + 500 * app) / Double(desktop.get().width),
                                                      "y": Double(60 + 80 * row) / 540])
             if index == 6, fault == .switchApp {
-                print("INTERRUPT switchApp effects=\(desktop.get().effects.count) epoch=\(coord.stateEpoch) revision=\(rev)")
                 desktop.mutate { $0.front = 1 }
                 XCTAssertNotEqual(ctrl.agentWorkPID, ctrl.systemFocusedPID?())
                 let again = CommandUpdate(connectionNamespace: coord.connectionNamespace,

@@ -384,7 +384,7 @@ extension LiveCompanionController {
             await pollPause(.milliseconds(min(50, max(1, Int((seconds - waited()) * 1_000)))))
             let now = await regionGrid(screen.displayID, screen.region)
             if Self.differs(now, last) { last = now; changedAt = waited() }
-            guard let since = changedAt, waited() - since >= Self.loadedStillSec else { continue }
+            guard let since = changedAt, waited() - since >= self.loadedStillSec else { continue }
             let read = screen.readPage
             if await Task.detached(operation: { read?()?.busy != true }).value { return }
         }

@@ -444,9 +444,9 @@ extension LiveCompanionController {
         dialogCheck = Task { @MainActor [weak self] in
             defer { if !Task.isCancelled { self?.dialogCheck = nil } }
             // Mouse-down precedes the actual dismissal and AppKit's close animation.
-            try? await Task.sleep(for: .milliseconds(150))
+            try? await Task.sleep(for: .milliseconds(self?.dialogDismissDelayMS ?? 150))
             while let self, !Task.isCancelled, self.userIdleSeconds() < self.takeoverQuietSeconds {
-                try? await Task.sleep(for: .milliseconds(100))
+                try? await Task.sleep(for: .milliseconds(min(100, max(10, self.dialogDismissDelayMS))))
             }
             guard let self, let parent = await self.dismissedDialogParent(block), self.isBackAtWork(block), self.canRecoverDialog,
                   let text = self.taskText else { return }
@@ -470,7 +470,7 @@ extension LiveCompanionController {
     /// A sheet can still be listed during its closing animation. Retry only while
     /// that same sheet remains in front. Losing focus ends this click's check.
     private func dismissedDialogParent(_ block: DialogBlock) async -> ComputahWindowInfo? {
-        for delay in [0, 250, 600] {
+        for delay in dialogRetryDelaysMS {
             if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
             guard isBackAtWork(block),
                   let windows = try? await computahClient?.listWindows(bypassCache: true),

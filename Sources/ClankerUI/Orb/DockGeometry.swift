@@ -222,11 +222,11 @@ package struct DockFlight {
     package let from, to, slope: CGFloat
     let duration: TimeInterval
 
-    package init(from: CGFloat, to: CGFloat, velocity: CGFloat) {
+    package init(from: CGFloat, to: CGFloat, velocity: CGFloat, scale: Double = 1.0) {
         self.from = from
         self.to = to
         let distance = abs(to - from)
-        duration = (to == 1 ? 0.35 : 0.28) * min(1, sqrt(distance))
+        duration = (to == 1 ? 0.35 : 0.28) * min(1, sqrt(distance)) * max(0, scale)
         slope = distance > 0 ? min(4, max(0, velocity * duration / (to - from))) : 0
     }
 

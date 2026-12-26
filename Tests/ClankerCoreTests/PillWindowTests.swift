@@ -17,7 +17,10 @@ func rehearsedComposer(_ controller: LiveCompanionController? = nil) -> Composer
     ComposerPanelController.rehearsal = (AppDisplay.hiddenLevel, CGRect(x: screen.midX + 300, y: 5, width: 84, height: 100), .zero)
     DockIcon.folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("Resources/DockStates")
-    return ComposerPanelController(controller: controller ?? LiveCompanionController(deltaIntervalMS: 0))
+    let composer = ComposerPanelController(controller: controller ?? LiveCompanionController(deltaIntervalMS: 0))
+    composer.flightScale = 0.08
+    composer.refocusIntervalMS = 40
+    return composer
 }
 
 @MainActor
@@ -112,6 +115,7 @@ final class PillWindowTests: XCTestCase {
     /// arrow before there is an orb over it.
     func testTheDockIsToldOnceTheOrbIsDrawn() throws {
         let composer = rehearsedComposer()
+        composer.flightScale = 0.25
         DockIcon.set(.home)
         composer.show()
         XCTAssertEqual(composer.panel?.isVisible, true)
@@ -170,12 +174,18 @@ final class PillWindowTests: XCTestCase {
         window.contentView = host
         window.orderFrontRegardless()
         defer { window.orderOut(nil) }
-        run(upTo: 0.6) { false }
-        let picture = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: picture)
-        let middle = try XCTUnwrap(picture.colorAt(x: picture.pixelsWide / 2, y: picture.pixelsHigh / 2))
-        XCTAssertGreaterThan(middle.alphaComponent, 0.5)
-        XCTAssertGreaterThan(middle.blueComponent, middle.redComponent)
+        var middle: NSColor?
+        run(upTo: 0.6) {
+            guard let picture = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return false }
+            host.cacheDisplay(in: host.bounds, to: picture)
+            guard let c = picture.colorAt(x: picture.pixelsWide / 2, y: picture.pixelsHigh / 2),
+                  c.alphaComponent > 0.5 else { return false }
+            middle = c
+            return true
+        }
+        let color = try XCTUnwrap(middle)
+        XCTAssertGreaterThan(color.alphaComponent, 0.5)
+        XCTAssertGreaterThan(color.blueComponent, color.redComponent)
     }
 
     /// Listening to a quiet room costs next to nothing, and a voice still shows at once.

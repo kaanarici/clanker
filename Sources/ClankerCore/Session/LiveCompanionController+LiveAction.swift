@@ -317,7 +317,7 @@ extension LiveCompanionController {
         if !isText, !reviewed, LiveSessionCoordinator.guardedHotkeySummary(for: payload.hotkeyChord ?? "") != nil {
             // Fine in a Save panel, and a key before it may have closed that. One on its way out still answers, so look twice.
             for look in 0..<2 {
-                if look > 0 { try? await Task.sleep(for: .milliseconds(300)) }
+                if look > 0 { await pollPause(.milliseconds(300)) }
                 let inPanel = if let inFilePanel { await Task.detached { inFilePanel(pid) }.value } else { false }
                 if let effect = LiveSessionCoordinator.guardedHotkeySummary(for: payload.hotkeyChord ?? "", inFilePanel: inPanel) {
                     throw Self.refusal("needs_review", "\(effect) needs the user's yes, so it was not pressed. If they asked for it, call the key tool with that key and review naming the effect.")
@@ -421,10 +421,10 @@ extension LiveCompanionController {
     /// A panel takes a moment to come up, and a name typed meanwhile goes into the document or the field behind it.
     private func waitForPanel(after before: ControlUnderPoint?, pid: UInt32, epoch: UInt64) async {
         guard let focusedField else { return }
-        let end = ContinuousClock.now + .milliseconds(900)
+        let end = ContinuousClock.now + .milliseconds(panelWaitMS)
         while ContinuousClock.now < end, isCurrent(epoch) {
             if let now = await Task.detached(operation: { focusedField(pid) }).value, now != before { return }
-            try? await Task.sleep(for: .milliseconds(50))
+            try? await Task.sleep(for: .milliseconds(panelPollMS))
         }
     }
 

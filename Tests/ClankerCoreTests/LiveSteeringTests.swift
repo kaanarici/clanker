@@ -88,6 +88,7 @@ final class LiveSteeringTests: XCTestCase {
     func testAnAdditionNeverPausesTheWork() async throws {
         let (c, voice, ws, model) = try await working()
         defer { c.stopSession() }
+        c.steerNoteDuration = .milliseconds(80)
         c.taskLabel = "Tidying the list"
         voice.hear("also add the")
         model.playReply("r1", [click], complete: false)
@@ -136,7 +137,7 @@ final class LiveSteeringTests: XCTestCase {
 
     func testAMisheardCorrectionThatNeverFinishesLetsTheWorkCarryOn() async throws {
         let (c, voice, _, model) = try await working()
-        c.speechHoldGraceNS = 700_000_000
+        c.speechHoldGraceNS = 150_000_000
         defer { c.stopSession() }
         voice.hear("no")
         let held = await waitUntil(0.5) { c.isHeldForSpeech }

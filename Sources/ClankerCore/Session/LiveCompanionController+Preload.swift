@@ -49,8 +49,9 @@ extension LiveCompanionController {
             if active.backend == .gptLiveTranscribe, !isSessionRunning { awaitAnswer() }
             // The rest of a held sentence comes with its words, or with none. This is only for when nothing comes at all.
             if pendingVoiceContinuation != nil {
+                let delay = continuationFlushDelay
                 continuationFlushTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .seconds(3))
+                    try? await Task.sleep(for: delay)
                     if !Task.isCancelled { self?.submitHeldSpeech() }
                 }
             }

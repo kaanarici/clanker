@@ -21,6 +21,7 @@ public final class PhysicalInputMonitor {
     private var rearm: Task<Void, Never>?
     /// Tab means yes to a card, but not from someone in the middle of typing: there it moves to the next field.
     static let typingPause = Duration.seconds(1.5)
+    var typingPause = PhysicalInputMonitor.typingPause
 
     public init(controller: LiveCompanionController) {
         self.controller = controller
@@ -90,7 +91,7 @@ public final class PhysicalInputMonitor {
 
     private func armTab() {
         rearm?.cancel()
-        let left = lastTyped.map { Self.typingPause - $0.duration(to: .now) } ?? .zero
+        let left = lastTyped.map { typingPause - $0.duration(to: .now) } ?? .zero
         confirmKey?.setActive(cardWaits && left <= .zero)
         guard cardWaits, left > .zero else { return }
         rearm = Task { [weak self] in

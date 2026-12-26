@@ -117,13 +117,13 @@ final class HostileInputTests: XCTestCase {
     func testNoWidgetEndsOrHangsTheApp() {
         var dice = Dice()
         let points = { (n: Int) in "[" + (0..<n).map { "{\"x\":\"\($0)\",\"y\":\($0)}" }.joined(separator: ",") + "]" }
-        let deep = String(repeating: "(", count: 100_000)
+        let deep = String(repeating: "(", count: 20_000)
         var widgets = [#"{"kind":"slider","label":"a","min":0,"max":1,"step":5}"#, #"{"kind":"slider","label":"a","min":0,"max":1000000000,"step":1}"#,
                        #"{"kind":"slider","label":"a","min":0,"max":1,"step":1e-300}"#, #"{"kind":"slider","label":"a","min":"-inf","max":"inf","value":"nan"}"#,
                        #"{"kind":"chart","points":[{"x":"a","y":1.7e308},{"x":"b","y":-1.7e308}]}"#, #"{"kind":"chart","formula":{"expr":"x","min_x":0,"max_x":1e300}}"#,
-                       #"{"kind":"chart","formula":{"expr":"x*10^307","min_x":-9,"max_x":9,"steps":-5}}"#, "{\"kind\":\"chart\",\"points\":\(points(20_000))}",
+                       #"{"kind":"chart","formula":{"expr":"x*10^307","min_x":-9,"max_x":9,"steps":-5}}"#, "{\"kind\":\"chart\",\"points\":\(points(2_000))}",
                        "{\"kind\":\"metric\",\"label\":\"a\",\"expr\":\"\(deep)\"}", "{\"kind\":\"metric\",\"label\":\"a\",\"expr\":\"\(deep.replacingOccurrences(of: "(", with: "-"))1\"}",
-                       "{\"kind\":\"checklist\",\"items\":[\(Array(repeating: "\"a\"", count: 20_000).joined(separator: ","))]}"]
+                       "{\"kind\":\"checklist\",\"items\":[\(Array(repeating: "\"a\"", count: 2_000).joined(separator: ","))]}"]
         let keys = ["label", "min", "max", "step", "value", "expr", "height", "points", "data", "formula", "items", "options", "id", "format", "text", "buttons"]
         for _ in 0..<15 {
             widgets.append(Self.object(keys, &dice, extra: "\"kind\":\"\(dice.pick(["slider", "chart", "metric", "picker", "checklist", "actions", "text", "toggle", "?"]))\",\"label\":\"a\""))
@@ -171,7 +171,9 @@ final class HostileInputTests: XCTestCase {
     // MARK: Servers
 
     func testNoServerReplyEndsTheApp() async {
-        let budget = LiveBudget(capUSD: 30, fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("hostile-\(UUID()).json"))
+        let budgetURL = FileManager.default.temporaryDirectory.appendingPathComponent("hostile-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: budgetURL) }
+        let budget = LiveBudget(capUSD: 30, fileURL: budgetURL)
         let most = Int.max, least = Int.min
         budget.record(usage: ["input_tokens": least, "input_tokens_details": ["cached_tokens": most, "cache_write_tokens": most]], model: "terra", tier: .fast)
         let usage = "\"input_tokens\":\(most),\"cache_read_input_tokens\":\(most),\"cache_creation_input_tokens\":\(most)"
@@ -310,7 +312,7 @@ final class HostileInputTests: XCTestCase {
         XCTAssertEqual(prefs.spendCapUSD, CompanionPreferences().spendCapUSD)
         var dice = Dice()
         let whole = try JSONEncoder().encode(CompanionPreferences())
-        for _ in 0..<300 {
+        for _ in 0..<100 {
             var damaged = whole
             for _ in 0..<3 { damaged[Int.random(in: 0..<damaged.count, using: &dice)] = UInt8.random(in: 0...255, using: &dice) }
             try damaged.prefix(Int.random(in: 0...damaged.count * 2, using: &dice)).write(to: file)

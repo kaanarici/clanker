@@ -8,6 +8,8 @@ final class TabWhileTypingTests: XCTestCase {
     func testTabApprovesOnlyOnceTheTypingHasStopped() async {
         let c = LiveCompanionController()
         let monitor = PhysicalInputMonitor(controller: c)
+        XCTAssertEqual(monitor.typingPause, .seconds(1.5))
+        monitor.typingPause = .milliseconds(80)
         monitor.start()
         defer { monitor.stop(); c.stopSession() }
         c.overlayEngine.presentConfirm(id: "send", anchorCG: .zero, text: "Send", durationMS: 30_000)

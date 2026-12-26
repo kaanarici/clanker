@@ -271,6 +271,8 @@ final class LiveKeyboardTests: LiveTestCase {
     func testWhatIsTypedAfterOpeningAPanelWaitsForItsField() async throws {
         for opens in [true, false] {
             try await scripted()
+            ctrl.panelWaitMS = 200
+            ctrl.panelPollMS = 10
             let field = TestBox(Self.control("AXTextField", "Save As", value: "Untitled")), typedInto = TestBox<[String]>([])
             ctrl.keyboardTarget = Self.window.info
             ctrl.focusedField = { _ in field.get() }
@@ -280,7 +282,7 @@ final class LiveKeyboardTests: LiveTestCase {
             await expect(4) {
                 if opens, openedAt == nil, acts.count == 1 {
                     openedAt = Date()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { field.set(Self.control("AXTextField", "Go to")) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { field.set(Self.control("AXTextField", "Go to")) }
                 }
                 if acts.count == 2, typedInto.get().isEmpty { typedInto.set([field.get().name]) }
                 return outputItem("s") != nil

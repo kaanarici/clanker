@@ -23,6 +23,9 @@ final class ReviewedTargetTests: XCTestCase {
         }
         let adapter = OpenAIResponsesWebSocketAdapter(transport: MockLiveWebSocketTransport())
         let c = LiveCompanionController(modelAdapter: adapter, transcriber: OfflineStubTranscriber())
+        XCTAssertEqual(c.blinkWindowMS, 1_200)
+        c.blinkWindowMS = 80
+        c.blinkPollMS = 5
         c.preferences.preferForegroundControl = false
         c.pageState = { _ in nil }
         c.regionLuma = { _,_ in nil }

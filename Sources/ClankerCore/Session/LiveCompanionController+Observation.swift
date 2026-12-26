@@ -278,7 +278,7 @@ extension LiveCompanionController {
         guard let before = reviewScenes.last(where: { $0.frameID == source.frameID })?.grid else { return false }
         var last: LumaGrid?, moving = Set<Int>()
         for look in 0..<8 {
-            if look > 0 { try await Task.sleep(for: .milliseconds(100)) }
+            if look > 0 { await pollPause(.milliseconds(100)) }
             let shot = try await captureScreen(source.transform.displayID, minFrameNS: LiveClock.monotonicNanoseconds())
             guard let now = LumaGrid(jpeg: shot.jpegData) else { return false }
             if before.matches(now, inside: window, on: display) { return true }
@@ -327,9 +327,9 @@ extension LiveCompanionController {
         let window = target.bounds.cgRect, display = source.windowBoundsCG
         guard !source.snapshotID.hasPrefix(Self.offSpacePrefix),
               let changed = before.changedCells(after, inside: window, on: display), changed <= 8 else { return false }
-        let end = ContinuousClock.now + .milliseconds(1_200)
+        let end = ContinuousClock.now + .milliseconds(blinkWindowMS)
         while ContinuousClock.now < end, isCurrent(source.epoch) {
-            try await Task.sleep(for: .milliseconds(80))
+            try await Task.sleep(for: .milliseconds(blinkPollMS))
             let shot = try await captureScreen(source.transform.displayID, minFrameNS: LiveClock.monotonicNanoseconds())
             if let again = LumaGrid(jpeg: shot.jpegData), before.matches(again, inside: window, on: display) { return true }
         }

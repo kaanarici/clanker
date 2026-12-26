@@ -168,29 +168,43 @@ public final class OverlayStageEngine: @unchecked Sendable {
         confirms[i].durationSec = max(confirms[i].durationSec, min(180, elapsed + 30))
     }
 
+    private var _onConfirmResolved: (@Sendable () -> Void)?
+    var onConfirmResolved: (@Sendable () -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return _onConfirmResolved }
+        set { lock.lock(); defer { lock.unlock() }; _onConfirmResolved = newValue }
+    }
+
     /// Approve (click or Tab) or cancel (Stop, Esc) a waiting prompt. Returns the outcome, or nil if none waits.
     @discardableResult
     public func resolveConfirm(id: String? = nil, approved: Bool, nowSec: Double = LiveClock.monotonicSeconds()) -> ConfirmPromptState.Outcome? {
-        lock.lock(); defer { lock.unlock() }
-        guard let i = confirms.lastIndex(where: { $0.outcome == .waiting && (id == nil || $0.id == id) }) else { return nil }
-        // Inputs can arrive between frames, or while the render clock is asleep.
-        let deadline = confirms[i].createdAtSec + confirms[i].durationSec
-        if nowSec >= deadline {
-            confirms[i].outcome = .elapsed
-            confirms[i].resolvedAtSec = deadline
-            return .elapsed
-        }
-        confirms[i].outcome = approved ? .approved : .cancelled
-        confirms[i].resolvedAtSec = nowSec
-        return confirms[i].outcome
+        let (result, notify): (ConfirmPromptState.Outcome?, (@Sendable () -> Void)?) = {
+            lock.lock(); defer { lock.unlock() }
+            guard let i = confirms.lastIndex(where: { $0.outcome == .waiting && (id == nil || $0.id == id) }) else { return (nil, nil) }
+            // Inputs can arrive between frames, or while the render clock is asleep.
+            let deadline = confirms[i].createdAtSec + confirms[i].durationSec
+            if nowSec >= deadline {
+                confirms[i].outcome = .elapsed
+                confirms[i].resolvedAtSec = deadline
+                return (.elapsed, _onConfirmResolved)
+            }
+            confirms[i].outcome = approved ? .approved : .cancelled
+            confirms[i].resolvedAtSec = nowSec
+            return (confirms[i].outcome, _onConfirmResolved)
+        }()
+        notify?()
+        return result
     }
 
     /// Stop or clearing never leaves a prompt that could continue on its own. Caller holds the lock.
-    private func cancelWaitingConfirms(nowSec: Double = LiveClock.monotonicSeconds()) {
+    @discardableResult
+    private func cancelWaitingConfirms(nowSec: Double = LiveClock.monotonicSeconds()) -> (@Sendable () -> Void)? {
+        var cancelled = false
         for i in confirms.indices where confirms[i].outcome == .waiting {
             confirms[i].outcome = .cancelled
             confirms[i].resolvedAtSec = nowSec
+            cancelled = true
         }
+        return cancelled ? _onConfirmResolved : nil
     }
 
     /// The current state of a prompt, for the controller to gate its action on.
@@ -549,26 +563,30 @@ public final class OverlayStageEngine: @unchecked Sendable {
 
     /// Immediately halts active strokes and marks them cancelled (zero additional points are drawn).
     public func cancelActiveInProgress(immediateRemove: Bool = false) {
-        lock.lock()
-        defer { lock.unlock() }
-        cursorEngine.haltImmediately()
-        cancelWaitingConfirms()
-        if immediateRemove {
-            strokes.removeAll { !$0.isFinalized || $0.revealedCount < $0.samples.count }
-            labels.removeAll()
-        } else {
-            for i in strokes.indices where !strokes[i].isFinalized || strokes[i].revealedCount < strokes[i].samples.count {
-                strokes[i].isCancelled = true
-                // Truncate sample buffer at current revealedCount so not a single extra dot renders!
-                let cut = min(strokes[i].revealedCount, strokes[i].samples.count)
-                strokes[i].samples = Array(strokes[i].samples.prefix(cut))
-                strokes[i].isFinalized = true
+        let notify: (@Sendable () -> Void)? = {
+            lock.lock()
+            defer { lock.unlock() }
+            cursorEngine.haltImmediately()
+            let cb = cancelWaitingConfirms()
+            if immediateRemove {
+                strokes.removeAll { !$0.isFinalized || $0.revealedCount < $0.samples.count }
+                labels.removeAll()
+            } else {
+                for i in strokes.indices where !strokes[i].isFinalized || strokes[i].revealedCount < strokes[i].samples.count {
+                    strokes[i].isCancelled = true
+                    // Truncate sample buffer at current revealedCount so not a single extra dot renders!
+                    let cut = min(strokes[i].revealedCount, strokes[i].samples.count)
+                    strokes[i].samples = Array(strokes[i].samples.prefix(cut))
+                    strokes[i].isFinalized = true
+                }
+                // Finished labels stay; only text still being written is cancelled.
+                for i in labels.indices where labels[i].revealedCharacters < labels[i].fullText.count {
+                    labels[i].isCancelled = true
+                }
             }
-            // Finished labels stay; only text still being written is cancelled.
-            for i in labels.indices where labels[i].revealedCharacters < labels[i].fullText.count {
-                labels[i].isCancelled = true
-            }
-        }
+            return cb
+        }()
+        notify?()
     }
 
     /// One line per visible drawing, for the agent: engine id, shape, text and center in desktop points.
@@ -663,13 +681,17 @@ public final class OverlayStageEngine: @unchecked Sendable {
     }
 
     public func clearAllAnnotations() {
-        lock.lock()
-        defer { lock.unlock() }
-        strokes.removeAll()
-        labels.removeAll()
-        frosts.removeAll()
-        cancelWaitingConfirms()
-        cursorEngine.haltImmediately()
+        let notify: (@Sendable () -> Void)? = {
+            lock.lock()
+            defer { lock.unlock() }
+            strokes.removeAll()
+            labels.removeAll()
+            frosts.removeAll()
+            let cb = cancelWaitingConfirms()
+            cursorEngine.haltImmediately()
+            return cb
+        }()
+        notify?()
     }
 
     /// True while any stroke, label, confirm, frost, helper, or cursor transition still needs frame ticks.

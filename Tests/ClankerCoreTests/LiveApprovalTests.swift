@@ -25,6 +25,9 @@ final class LiveApprovalTests: LiveTestCase {
             try await scripted(driver: driver([Self.window], displays: TestBox([Self.display(1, Self.page, main: true)]), typing: typing) { _, n in
                 n == 1 ? ["effect": "refused", "code": "background_unavailable", "reason": "only takes clicks in the foreground"] : nil
             })
+            XCTAssertEqual(ctrl.computahClient?.foregroundRetryWindowMS, 1_200)
+            ctrl.computahClient?.foregroundRetryWindowMS = 120
+            ctrl.computahClient?.foregroundRetryPollMS = 10
             adapter.playReply("r", [("s", "click", ["x": 0.4, "y": 0.4, "review": "Replace the old plan"])])
             await expect(3) { ctrl.pendingReview != nil && ctrl.activeConfirm != nil }
             ctrl.approvePendingReview()
@@ -85,6 +88,7 @@ final class LiveApprovalTests: LiveTestCase {
                                               ("key cmd+s\nkey cmd+shift+d", false, true, ["cmd+s", "cmd+shift+d"])] {
             let open = TestBox(before)
             try await scripted() { _, n in if n == 1 { open.set(after) }; return nil }
+            ctrl.pollPause = { _ in await Task.yield() }
             ctrl.keyboardTarget = Self.window.info
             ctrl.inFilePanel = { _ in open.get() }
             adapter.playReply("r", [("s", "act", ["script": script])])

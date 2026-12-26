@@ -57,11 +57,12 @@ final class EverySentenceCountsTests: XCTestCase {
         for tail in ["and go to GitHub", ""] {
             let (c, _, _) = try await working(nil)
             defer { c.stopSession() }
+            c.continuationFlushDelay = .milliseconds(300)
             finish("Open Safari", to: c)
             c.handleSpeechOnset()
             XCTAssertEqual(c.pendingVoiceContinuation?.text, "Open Safari")
             c.handleSpeechEnd(LiveClock.monotonicNanoseconds())
-            try await Task.sleep(for: .milliseconds(600))
+            try await Task.sleep(for: .milliseconds(100))
             XCTAssertFalse(c.isSessionRunning, "half a request must not go out alone")
             finish(tail, to: c)
             XCTAssertEqual(c.taskText, tail.isEmpty ? "Open Safari" : "Open Safari and go to GitHub")
@@ -195,16 +196,16 @@ final class EverySentenceCountsTests: XCTestCase {
         let mic = Headset()
         c.audioPipeline.makeSource = { mic }
         c.audioPipeline.mayListen = { true }
-        c.audioPipeline.silentDeathSec = 0.35
+        c.audioPipeline.silentDeathSec = 0.12
         try c.audioPipeline.startMicrophone(playCue: false)
         c.voiceState = .listening
         // A quiet room is not a dead microphone: regular zero frames past silentDeathSec keep it alive.
-        for _ in 0..<25 {
+        for _ in 0..<10 {
             mic.onSamples?([Float](repeating: 0, count: 480))
-            try await Task.sleep(for: .milliseconds(20))
+            try await Task.sleep(for: .milliseconds(18))
         }
         XCTAssertEqual(mic.starts.get(), 1)
-        c.audioPipeline.silentDeathSec = 0.1
+        c.audioPipeline.silentDeathSec = 0.06
         let again = await waitUntil(10) { mic.starts.get() == 3 }
         XCTAssertTrue(again, "nothing arrives, so it is opened again")
         let told = await waitUntil(10) { c.issue?.title == "Microphone disconnected" }

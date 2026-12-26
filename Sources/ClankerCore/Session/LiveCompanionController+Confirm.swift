@@ -78,10 +78,33 @@ extension LiveCompanionController {
         refreshUIState()
         var outcome: ConfirmToolOutcome?
         let start = LiveClock.monotonicNanoseconds()
+        let wake = AsyncStream<Void>.makeStream()
+        let previousOnResolved = overlayEngine.onConfirmResolved
+        overlayEngine.onConfirmResolved = {
+            previousOnResolved?()
+            wake.continuation.yield()
+        }
+        defer {
+            overlayEngine.onConfirmResolved = previousOnResolved
+            wake.continuation.finish()
+        }
+        var iterator = wake.stream.makeAsyncIterator()
         while outcome == nil, stillAsked {
-            redrawOverlay()
-            switch overlayEngine.confirmState(id: id)?.outcome {
-            case .waiting?: try? await Task.sleep(nanoseconds: 20_000_000)
+            let state = overlayEngine.confirmState(id: id)
+            switch state?.outcome {
+            case .waiting?:
+                let remaining = (state!.createdAtSec + state!.durationSec) - LiveClock.monotonicSeconds()
+                if remaining <= 0 {
+                    redrawOverlay()
+                    continue
+                }
+                let slice = min(0.15, max(0.005, remaining))
+                let timer = Task {
+                    try? await Task.sleep(for: .seconds(slice))
+                    wake.continuation.yield()
+                }
+                _ = await iterator.next()
+                timer.cancel()
             case .approved?: outcome = .approved
             case .cancelled?: outcome = .cancelled
             case .elapsed?, nil: outcome = .timeout
@@ -89,8 +112,8 @@ extension LiveCompanionController {
         }
         if outcome == nil {
             overlayEngine.resolveConfirm(id: id, approved: false)
-            redrawOverlay()
         }
+        redrawOverlay()
         if activeConfirm?.id == id { activeConfirm = nil }
         let answer = outcome ?? .cancelled
         Self.log("review source=\(usesComposerCard ? "policy" : "tool") target=\(target != nil) outcome=\(answer.rawValue) "

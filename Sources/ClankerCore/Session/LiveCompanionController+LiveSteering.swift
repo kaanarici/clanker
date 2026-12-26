@@ -119,8 +119,9 @@ extension LiveCompanionController {
         labelBeforeHold = nil
         labelBeforeNote = title
         taskLabel = note
+        let duration = steerNoteDuration
         steerNoteTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(1.4))
+            try? await Task.sleep(for: duration)
             guard let self, !Task.isCancelled else { return }
             if self.taskLabel == note { self.taskLabel = title }
             self.labelBeforeNote = nil
