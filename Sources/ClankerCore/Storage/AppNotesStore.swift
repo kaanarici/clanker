@@ -22,14 +22,7 @@ public enum AppNotesStore {
         guard !url.path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let cleaned = sanitize(notes)
         guard let data = try? JSONEncoder().encode(cleaned) else { return }
-        let dir = url.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
-                                                 attributes: [.posixPermissions: 0o700])
-        FileManager.default.createFile(atPath: url.path, contents: data, attributes: [.posixPermissions: 0o600])
-        let perms = (try? FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int) ?? 0
-        if perms & 0o077 != 0 {
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        }
+        try? UserFiles.writePrivate(data, to: url)
     }
 
     /// Adds a single note for `appName`, returning the updated dictionary (preserving existing caps).

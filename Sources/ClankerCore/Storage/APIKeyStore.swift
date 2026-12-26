@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 
 /// Stores provider API keys in private 0600 files inside a 0700 folder so ad-hoc signed rebuilds
@@ -53,7 +52,7 @@ public enum APIKeyStore {
     /// The saved key at `url`. A file others could read is narrowed back to 0600 first.
     static func load(from url: URL) -> String? {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        restrict(url, mode: 0o600)
+        UserFiles.restrict(url, mode: 0o600)
         guard let key = try? String(contentsOf: url, encoding: .utf8) else { return nil }
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
@@ -61,42 +60,7 @@ public enum APIKeyStore {
 
     /// Atomically writes `value` to `url` with 0600 permissions inside a 0700 parent folder.
     static func writePrivateFile(_ value: String, to url: URL) throws {
-        let fm = FileManager.default
-        let dir = url.deletingLastPathComponent()
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        restrict(dir, mode: 0o700)
-
-        let tmpURL = dir.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
-        let fd = open(tmpURL.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600)
-        guard fd >= 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-        var closed = false
-        defer {
-            if !closed { _ = close(fd) }
-            if fm.fileExists(atPath: tmpURL.path) { try? fm.removeItem(at: tmpURL) }
-        }
-        let bytes = Array(value.utf8)
-        var written = 0
-        while written < bytes.count {
-            let n = bytes.withUnsafeBytes { buf in
-                write(fd, buf.baseAddress!.advanced(by: written), bytes.count - written)
-            }
-            if n < 0 {
-                if errno == EINTR { continue }
-                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-            }
-            written += n
-        }
-        guard close(fd) == 0 else {
-            closed = true
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-        closed = true
-        guard rename(tmpURL.path, url.path) == 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-        restrict(url, mode: 0o600)
+        try UserFiles.writePrivate(Data(value.utf8), to: url)
     }
 
     public static func load(for provider: ModelProviderKind = .openAIResponses) -> String? {
@@ -116,13 +80,6 @@ public enum APIKeyStore {
     /// `object` is the key string (empty for keyless local servers); `userInfo` optionally carries
     /// `"provider"` (`ModelProviderKind.rawValue`), `"modelID"`, and `"endpointURL"`.
     public static let didChange = Notification.Name("ComputahLive.apiKeyDidChange")
-
-    private static func restrict(_ url: URL, mode: Int) {
-        let perms = (try? FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int) ?? 0
-        if perms & 0o077 != 0 {
-            try? FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
-        }
-    }
 }
 
 /// Removes API keys, bearer/custom authorization headers, and credential query parameters from strings

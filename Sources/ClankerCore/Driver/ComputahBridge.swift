@@ -752,6 +752,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         let messageParts = [driverReceipt.effect.detailMessage,
                             withheldReturn && unsure ? "return was not pressed" : nil, extraNote]
             .compactMap { $0 }.filter { !$0.isEmpty }
+        let hadPartial = partialDelivery || driverReceipt.nonReplayableID != nil
         return ComputahActionReceipt(
             ok: ok,
             commandID: proposal.commandID,
@@ -760,10 +761,10 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
             elapsedMS: elapsed,
             refusalCode: driverReceipt.effect.refusalCode,
             message: messageParts.isEmpty ? nil : messageParts.joined(separator: "; "),
-            typedTextCommitted: committedText ?? ((ok && proposal.kind == .text) ? proposal.payload.text : nil),
+            typedTextCommitted: committedText ?? ((ok && !unsure && proposal.kind == .text) ? proposal.payload.text : nil),
             effectKind: driverReceipt.effect.effectName,
             coveringWindowID: driverReceipt.effect.coveringWindowID,
-            partialDelivery: !ok && partialDelivery
+            partialDelivery: !ok && hadPartial
         )
     }
 

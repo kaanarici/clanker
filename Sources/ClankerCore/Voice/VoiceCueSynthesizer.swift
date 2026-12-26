@@ -2,6 +2,7 @@ import AVFoundation
 
 /// Original synthesized UI voice chimes (zero external copyrighted audio assets).
 public final class VoiceCueSynthesizer: @unchecked Sendable {
+    private let lock = NSLock()
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
 
@@ -28,23 +29,25 @@ public final class VoiceCueSynthesizer: @unchecked Sendable {
             }
         }
 
-        let audioEngine = engine ?? AVAudioEngine()
-        let node = player ?? AVAudioPlayerNode()
-        if engine == nil {
-            audioEngine.attach(node)
-            audioEngine.connect(node, to: audioEngine.mainMixerNode, format: format)
-            engine = audioEngine
-            player = node
-        }
-        do {
-            if !audioEngine.isRunning {
-                try audioEngine.start()
+        lock.withLock {
+            let audioEngine = engine ?? AVAudioEngine()
+            let node = player ?? AVAudioPlayerNode()
+            if engine == nil {
+                audioEngine.attach(node)
+                audioEngine.connect(node, to: audioEngine.mainMixerNode, format: format)
+                engine = audioEngine
+                player = node
             }
-            node.stop()
-            node.scheduleBuffer(buffer, at: nil, options: [])
-            node.play()
-        } catch {
-            // Audio output unavailable (e.g. headless CI) — fail silently.
+            do {
+                if !audioEngine.isRunning {
+                    try audioEngine.start()
+                }
+                node.stop()
+                node.scheduleBuffer(buffer, at: nil, options: [])
+                node.play()
+            } catch {
+                // Audio output unavailable (e.g. headless CI) — fail silently.
+            }
         }
     }
 }

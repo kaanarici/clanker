@@ -491,6 +491,7 @@ public struct ComputahDriverActionReceipt: Equatable, Decodable, Sendable {
     public let generation: UInt64
     public let deliveryMode: ComputahDeliveryMode
     public let effect: ComputahActionEffect
+    public let nonReplayableID: String?
 
     enum CodingKeys: String, CodingKey {
         case generation, effect, evidence, reason, code
@@ -500,6 +501,7 @@ public struct ComputahDriverActionReceipt: Equatable, Decodable, Sendable {
         case deliveredCount = "delivered_count"
         case deliveryUncertain = "delivery_uncertain"
         case coveringWindowID = "covering_window_id"
+        case nonReplayableID = "non_replayable_id"
     }
 
     private struct AnyEvidenceItem: Decodable {}
@@ -510,6 +512,7 @@ public struct ComputahDriverActionReceipt: Equatable, Decodable, Sendable {
         leaseID = try c.decode(String.self, forKey: .leaseID)
         generation = try c.decode(UInt64.self, forKey: .generation)
         deliveryMode = try c.decode(ComputahDeliveryMode.self, forKey: .deliveryMode)
+        nonReplayableID = try c.decodeIfPresent(String.self, forKey: .nonReplayableID)
 
         let tag = try c.decode(String.self, forKey: .effect)
         switch tag {

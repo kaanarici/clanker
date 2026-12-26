@@ -12,13 +12,9 @@ public struct LumaGrid: Equatable, Sendable {
     public init?(jpeg: Data?) {
         guard let jpeg, let src = CGImageSourceCreateWithData(jpeg as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(src, 0, nil),
-              let ctx = CGContext(data: nil, width: Self.columns, height: Self.rows, bitsPerComponent: 8, bytesPerRow: Self.columns,
-                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+              let grid = FrameChangeDetector.lumaGrid(from: image, columns: Self.columns, rows: Self.rows)
         else { return nil }
-        ctx.interpolationQuality = .medium
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: Self.columns, height: Self.rows))
-        guard let data = ctx.data else { return nil }
-        cells = Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: Self.columns * Self.rows))
+        cells = grid
     }
 
     /// Compare the visible part of the reviewed window. Activity in another app outside
@@ -62,8 +58,12 @@ public struct LumaGrid: Equatable, Sendable {
     func changedShare(_ other: LumaGrid, inside window: CGRect, on display: CGRect) -> Double {
         let area = window.intersection(display)
         guard !area.isEmpty else { return 1 }
-        let columns = Int((area.minX - display.minX) / display.width * CGFloat(Self.columns))..<Int((area.maxX - display.minX) / display.width * CGFloat(Self.columns))
-        let rows = Int((area.minY - display.minY) / display.height * CGFloat(Self.rows))..<Int((area.maxY - display.minY) / display.height * CGFloat(Self.rows))
+        let left = max(0, min(Self.columns, Int((area.minX - display.minX) / display.width * CGFloat(Self.columns))))
+        let right = max(left, min(Self.columns, Int((area.maxX - display.minX) / display.width * CGFloat(Self.columns))))
+        let top = max(0, min(Self.rows, Int((area.minY - display.minY) / display.height * CGFloat(Self.rows))))
+        let bottom = max(top, min(Self.rows, Int((area.maxY - display.minY) / display.height * CGFloat(Self.rows))))
+        let columns = left..<right
+        let rows = top..<bottom
         guard !columns.isEmpty, !rows.isEmpty else { return 1 }
         let changed = rows.reduce(0) { n, r in
             n + columns.filter { abs(Int(cells[r * Self.columns + $0]) - Int(other.cells[r * Self.columns + $0])) > 12 }.count

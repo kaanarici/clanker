@@ -68,8 +68,12 @@ public final class RealtimeDialectTransport: LiveWebSocketTransport, @unchecked 
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let type = obj["type"] as? String
         else { return try await inner.send(text: text) }
-        for event in translate(type: type, obj) {
+        let (events, synthetic) = translate(type: type, obj)
+        for event in events {
             try await inner.send(text: Self.encode(event))
+        }
+        if !synthetic.isEmpty {
+            injectSynthetic(synthetic)
         }
     }
 
@@ -97,17 +101,17 @@ public final class RealtimeDialectTransport: LiveWebSocketTransport, @unchecked 
 
     // MARK: Outgoing
 
-    func translate(type: String, _ obj: [String: Any]) -> [[String: Any]] {
+    func translate(type: String, _ obj: [String: Any]) -> (events: [[String: Any]], synthetic: [[String: Any]]) {
         switch type {
         case "response.create":
             var out = ((obj["input"] as? [[String: Any]]) ?? []).flatMap(Self.items)
             if (obj["generate"] as? Bool) == false {
                 let id = lock.withLock { () -> String in preloadCount += 1; return "rt_preload_\(preloadCount)" }
-                injectSynthetic([
+                let synthetic: [[String: Any]] = [
                     ["type": "response.created", "response": ["id": id, "status": "in_progress"]],
                     ["type": "response.completed", "response": ["id": id, "status": "completed", "output": []]],
-                ])
-                return out
+                ]
+                return (out, synthetic)
             }
             if (obj["commit_audio"] as? Bool) == true {
                 out.append(["type": "input_audio_buffer.commit"])
@@ -117,11 +121,11 @@ public final class RealtimeDialectTransport: LiveWebSocketTransport, @unchecked 
                 create["response"] = ["instructions": instructions]
             }
             out.append(create)
-            return out
+            return (out, [])
         case "response.steer":
-            return ((obj["input"] as? [[String: Any]]) ?? []).flatMap(Self.items)
+            return (((obj["input"] as? [[String: Any]]) ?? []).flatMap(Self.items), [])
         default:
-            return [obj]
+            return ([obj], [])
         }
     }
 

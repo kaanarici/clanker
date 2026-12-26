@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 
 /// An item of a menu that is open on screen: a dropdown's list, or what a right click opened. Such a menu is no window
 /// anyone can lease, and may reach far outside the one it came from. The app is asked to do what the item does.
@@ -27,13 +28,16 @@ public struct OpenMenuItem: Sendable {
         var above = item.parent, isInAppleMenu = false
         for _ in 0..<12 {
             guard let here = above else { break }
-            if here.role == kAXMenuBarItemRole { isInAppleMenu = here.text(kAXTitleAttribute) == "Apple"; break }
+            if here.role == kAXMenuBarItemRole { isInAppleMenu = MenuCommand.isAppleMenuBarItem(here); break }
             above = here.parent
         }
         return OpenMenuItem(name: item.text(kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute), isEnabled: item.isTrue(kAXEnabledAttribute),
                             opensMore: item.elements(kAXChildrenAttribute).contains { $0.role == kAXMenuRole },
                             shortcut: MenuCommand.shortcut(of: item), isInAppleMenu: isInAppleMenu, pid: UInt32(pid),
-                            press: { MenuCommand.wasSent(AXUIElementPerformAction(element, kAXPressAction as CFString)) })
+                            press: {
+                                guard !IsSecureEventInputEnabled(), !SystemOverlayKeyboard.isScreenLocked() else { return false }
+                                return MenuCommand.wasSent(AXUIElementPerformAction(element, kAXPressAction as CFString))
+                            })
     }
 }
 

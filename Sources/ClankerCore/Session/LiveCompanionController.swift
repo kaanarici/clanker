@@ -251,6 +251,10 @@ public final class LiveCompanionController: ObservableObject {
     var surfaceOffSpaceWindow: (_ pid: UInt32, _ title: String) -> Bool = AppLaunch.surfaceOffSpaceWindow
     /// Optional test override for foreground system-overlay keyboard delivery.
     var deliverOverlayKey: ((_ proposal: ValidatedActionProposal, _ pid: UInt32) -> ComputahActionReceipt)?
+    /// Checks whether `pid` owns a visible overlay window above layer 0 (tests override as needed).
+    var hasOverlayWindowForPID: (UInt32) -> Bool = { pid in
+        WindowServer.windows().contains { $0.pid == pid && $0.layer > 0 && $0.onScreen && $0.alpha > 0.01 && !$0.bounds.isEmpty }
+    }
 
     /// Replies slower than this, twice in a row, mean a slow connection.
     public var slowReplyMS: Double = 4_000

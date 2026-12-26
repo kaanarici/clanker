@@ -39,17 +39,21 @@ public enum Updater {
         let payload = try JSONDecoder().decode(Payload.self, from: data)
         guard let version = AppVersion(payload.tag_name),
               let zip = payload.assets.first(where: { $0.name.hasSuffix(assetSuffix) }),
-              let sum = payload.assets.first(where: { $0.name == zip.name + ".sha256" })
+              let sum = payload.assets.first(where: { $0.name == zip.name + ".sha256" }),
+              zip.browser_download_url.scheme?.lowercased() == "https",
+              sum.browser_download_url.scheme?.lowercased() == "https"
         else { return nil }
+        let pageURL = payload.html_url?.scheme?.lowercased() == "https" ? payload.html_url : nil
         return Release(version: version, zipURL: zip.browser_download_url, checksumURL: sum.browser_download_url,
-                       pageURL: payload.html_url)
+                       pageURL: pageURL)
     }
 
     /// A newer release than `current`, or nil when this copy is up to date.
     public static func newerRelease(than current: AppVersion, session: URLSession = .shared) async throws -> Release? {
         var request = URLRequest(url: latestReleaseURL)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        let (data, _) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request)
+        try ensureHTTP2xx(response)
         guard let release = try release(fromGitHubJSON: data), release.version > current else { return nil }
         return release
     }
@@ -77,10 +81,12 @@ public enum Updater {
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("clanker-update-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: work) }
-        let (zipTemp, _) = try await session.download(from: release.zipURL)
+        let (zipTemp, zipResp) = try await session.download(from: release.zipURL)
+        try ensureHTTP2xx(zipResp)
         let zip = work.appendingPathComponent("update.zip")
         try FileManager.default.moveItem(at: zipTemp, to: zip)
-        let (sumData, _) = try await session.data(from: release.checksumURL)
+        let (sumData, sumResp) = try await session.data(from: release.checksumURL)
+        try ensureHTTP2xx(sumResp)
         try verify(zip, checksumFile: String(decoding: sumData, as: UTF8.self))
         return try unpackAndSwap(zip: zip, in: work, replacing: installed, bundleID: bundleID)
     }
@@ -93,6 +99,9 @@ public enum Updater {
               Bundle(url: app)?.bundleIdentifier == bundleID
         else { throw Failure.notTheSameApp }
         do { try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path]) } catch { throw Failure.invalidSignature }
+        if let installedTeam = teamIdentifier(of: installed), teamIdentifier(of: app) != installedTeam {
+            throw Failure.invalidSignature
+        }
         // Staged beside the old copy first, so a failure never leaves the folder without an app.
         let folder = installed.deletingLastPathComponent()
         let staged = folder.appendingPathComponent(".\(app.lastPathComponent).update")
@@ -104,17 +113,55 @@ public enum Updater {
         } catch {
             throw Failure.cannotReplace(error.localizedDescription)
         }
+        var trashedInstalled: NSURL?
+        var trashedDestination: NSURL?
         do {
-            try files.trashItem(at: installed, resultingItemURL: nil)
+            try files.trashItem(at: installed, resultingItemURL: &trashedInstalled)
             if destination != installed, files.fileExists(atPath: destination.path) {
-                try files.trashItem(at: destination, resultingItemURL: nil)
+                try files.trashItem(at: destination, resultingItemURL: &trashedDestination)
             }
             try files.moveItem(at: staged, to: destination)
         } catch {
+            // Roll back from the Trash before discarding the staged copy so the user never loses their app.
+            if let trashedDest = trashedDestination as URL?, !files.fileExists(atPath: destination.path) {
+                try? files.moveItem(at: trashedDest, to: destination)
+            }
+            if let trashedOrig = trashedInstalled as URL?, !files.fileExists(atPath: installed.path) {
+                try? files.moveItem(at: trashedOrig, to: installed)
+            }
             try? files.removeItem(at: staged)
             throw Failure.cannotReplace(error.localizedDescription)
         }
         return destination
+    }
+
+    private static func ensureHTTP2xx(_ response: URLResponse) throws {
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw Failure.cannotReplace("server returned HTTP \(http.statusCode)")
+        }
+    }
+
+    private static func teamIdentifier(of app: URL) -> String? {
+        guard FileManager.default.fileExists(atPath: app.path) else { return nil }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        process.arguments = ["-dv", app.path]
+        let errPipe = Pipe()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = errPipe
+        guard (try? process.run()) != nil else { return nil }
+        let data = errPipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0,
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        for line in text.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let range = trimmed.range(of: "TeamIdentifier=") {
+                let team = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                return team.isEmpty || team == "not set" ? nil : team
+            }
+        }
+        return nil
     }
 
     /// Opens `app` a moment after this process exits, so the new copy starts clean.

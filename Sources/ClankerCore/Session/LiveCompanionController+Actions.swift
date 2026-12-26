@@ -169,7 +169,8 @@ extension LiveCompanionController {
     /// Routing directly to the overlay avoids leaking keystrokes into the underlying app window.
     func systemOverlayKeyboardPID(windows: [ComputahWindowInfo], hasWorkWindow: Bool) -> UInt32? {
         guard let pid = systemFocusedPID?(), pid != Self.ownPID, keysFollowFocus || (!hasWorkWindow && pid != frontAppPID()) else { return nil }
-        return windows.contains { $0.pid == pid && $0.layer == 0 && actionable($0) } ? nil : pid
+        guard !windows.contains(where: { $0.pid == pid && $0.layer == 0 && actionable($0) }) else { return nil }
+        return (deliverOverlayKey != nil || hasOverlayWindowForPID(pid)) ? pid : nil
     }
 
     nonisolated static let ownPID = UInt32(ProcessInfo.processInfo.processIdentifier)

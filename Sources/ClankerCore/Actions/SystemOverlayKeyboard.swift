@@ -1,12 +1,54 @@
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
+import Darwin
 
 /// Safe foreground keyboard delivery for focused system overlays (Spotlight, Siri search,
 /// launcher panels above layer 0) that are not leasable standard windows.
 enum SystemOverlayKeyboard {
     private static let syntheticEventMarker: Int64 = 0x434D_5054_4148_5359
-    private static let blockedBundleTokens = ["loginwindow", "keychain", "password"] + LiveCompanionController.promptOwners.map { $0.lowercased() }
+
+    // Mirrors driver/crates/computah/src/policy.rs BLOCKED_PREFIXES and BLOCKED_EXACT.
+    private static let blockedPrefixes: [String] = [
+        "com.1password.", "com.agilebits.", "com.bitwarden.", "com.lastpass.", "com.dashlane.",
+        "com.apple.securityagent", "com.apple.coreautha", "com.apple.authorizationhost",
+        "com.apple.localauthenticationuiagent", "com.apple.authenticationservices.",
+        "com.apple.passbookuiservice", "com.apple.tcc.", "com.apple.usernotificationcenter",
+        "com.apple.accessibility.universalaccessauthwarn", "com.apple.coreservices.uiagent",
+        "com.apple.security.", "me.proton.pass.", "com.nordpass.", "com.mcguill.strongbox.",
+        "com.keepersecurity.", "com.siber.roboform", "com.hicknhacksoftware.macpass",
+        "in.sinew.enpass.", "pinentry"
+    ]
+
+    private static let blockedExact: Set<String> = [
+        "com.apple.keychainaccess", "com.apple.passwords", "com.apple.loginwindow",
+        "com.apple.screensaver.engine", "securityagent", "coreautha", "authorizationhost",
+        "localauthenticationuiagent", "authtrampoline", "usernotificationcenter",
+        "universalaccessauthwarn", "coreservicesuiagent", "screensaverengine", "loginwindow",
+        "keychainaccess", "passwords", "computah", "computah-driver",
+        "org.keepassxc.keepassxc", "keepassxc", "keepass", "1password", "1password-cli",
+        "bitwarden", "lastpass", "dashlane", "keeper", "keeperpasswordmanager",
+        "roboform", "macpass", "enpass", "in.sinew.enpass-desktop",
+        "org.gpgtools.pinentry-mac", "ssh-askpass", "ssh-askpass-fullscreen", "x11-ssh-askpass"
+    ]
+
+    private static let blockedTokens = ["loginwindow", "keychain", "password"]
+        + LiveCompanionController.promptOwners.map { $0.lowercased() }
+
+    private static let sensitiveFieldPatterns: [String] = [
+        "password", "passwort", "mot de passe", "contraseña", "contrasena", "senha",
+        "passcode", "pin code", "pin number", "enter pin", "your pin", "security pin",
+        "card pin", "atm pin", "debit pin", "bank pin", "account pin",
+        "one-time code", "otp", "verification code", "security code", "2fa", "totp",
+        "cvv", "cvc", "secret key", "private key", "recovery key", "seed phrase", "api key"
+    ]
+
+    static func isScreenLocked() -> Bool {
+        guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        if let locked = dict["CGSSessionScreenIsLocked"] as? Bool { return locked }
+        if let locked = dict["CGSSessionScreenIsLocked"] as? NSNumber { return locked.boolValue }
+        return false
+    }
 
     @MainActor
     static func deliver(
@@ -36,6 +78,9 @@ enum SystemOverlayKeyboard {
             guard !keys.isEmpty else { return fail("invalid_action", "No key chord provided.") }
         }
         if let deliverOverride { return deliverOverride(proposal, expectedPID) }
+        if isScreenLocked() {
+            return fail("screen_locked", "Screen is locked; refusing system overlay keyboard input.")
+        }
         if IsSecureEventInputEnabled() {
             return fail("secure_input", "OS Secure Event Input is active; refusing system overlay keyboard input.")
         }
@@ -59,11 +104,9 @@ enum SystemOverlayKeyboard {
             }
             if proposal.payload.submitAfterTyping {
                 try? await Task.sleep(for: .milliseconds(25))
-                if IsSecureEventInputEnabled() {
-                    return fail("secure_input", "OS Secure Event Input became active before Return.")
-                }
-                guard focusedPIDProvider() == expectedPID else {
-                    return fail("focus_unchanged", "System search closed before Return could be sent.")
+                if let guardErr = liveDeliveryGuard(expectedPID: expectedPID, focusedPIDProvider: focusedPIDProvider,
+                                                    lostFocusMessage: "System search closed before Return could be sent.") {
+                    return fail(guardErr.code, guardErr.message)
                 }
                 guard postKey(keycode: 36, flags: []) else {
                     return fail("permission_denied", "Could not create keyboard event for Return.")
@@ -75,11 +118,9 @@ enum SystemOverlayKeyboard {
 
         case .hotkey:
             for (i, key) in keys.enumerated() {
-                if IsSecureEventInputEnabled() {
-                    return fail("secure_input", "OS Secure Event Input is active.")
-                }
-                guard !Task.isCancelled, focusedPIDProvider() == expectedPID else {
-                    return fail("focus_unchanged", "System search lost focus during key sequence.")
+                if let guardErr = liveDeliveryGuard(expectedPID: expectedPID, focusedPIDProvider: focusedPIDProvider,
+                                                    lostFocusMessage: "System search lost focus during key sequence.") {
+                    return fail(guardErr.code, guardErr.message)
                 }
                 guard postKey(keycode: key.keycode, flags: key.flags) else {
                     return fail("permission_denied", "Could not create keyboard event.")
@@ -112,10 +153,54 @@ enum SystemOverlayKeyboard {
         }
     }
 
-    private static func isBlockedProcess(pid: UInt32) -> Bool {
-        guard let app = NSRunningApplication(processIdentifier: pid_t(pid)) else { return false }
-        let hay = [app.bundleIdentifier, app.localizedName].compactMap { $0?.lowercased() }.joined(separator: " ")
-        return blockedBundleTokens.contains { hay.contains($0) }
+    static func isBlockedProcess(pid: UInt32) -> Bool {
+        let app = NSRunningApplication(processIdentifier: pid_t(pid))
+        let execPath = executablePath(for: pid) ?? app?.executableURL?.path
+        let outerBundleID = outerAppBundleID(from: execPath)
+        let bundleID = app?.bundleIdentifier ?? outerBundleID
+        let processName = app?.localizedName
+        if bundleID == nil && processName == nil && execPath == nil {
+            // Unresolvable PID (exited, privileged daemon, or non-app security agent): fail closed.
+            return true
+        }
+        return isBlockedIdentity(bundleID: bundleID, processName: processName, executablePath: execPath)
+    }
+
+    static func isBlockedIdentity(bundleID: String?, processName: String?, executablePath: String?) -> Bool {
+        var candidates: [String] = []
+        if let id = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !id.isEmpty {
+            candidates.append(id)
+        }
+        if let name = processName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !name.isEmpty {
+            candidates.append(name)
+        }
+        if let path = executablePath?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
+            let base = URL(fileURLWithPath: path).lastPathComponent.lowercased()
+            if !base.isEmpty { candidates.append(base) }
+            if let outer = outerAppBundleID(from: path)?.lowercased(), !outer.isEmpty {
+                candidates.append(outer)
+            }
+        }
+        guard !candidates.isEmpty else { return true }
+        for candidate in candidates {
+            if blockedExact.contains(candidate) { return true }
+            if blockedPrefixes.contains(where: { candidate.hasPrefix($0) }) { return true }
+            if blockedTokens.contains(where: { candidate.contains($0) }) { return true }
+        }
+        return false
+    }
+
+    private static func executablePath(for pid: UInt32) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        let len = proc_pidpath(pid_t(pid), &buffer, UInt32(buffer.count))
+        guard len > 0 else { return nil }
+        return String(decoding: buffer.prefix(Int(len)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+
+    private static func outerAppBundleID(from execPath: String?) -> String? {
+        guard let execPath, let range = execPath.range(of: ".app/") else { return nil }
+        let appPath = String(execPath[..<range.upperBound].dropLast())
+        return Bundle(path: appPath)?.bundleIdentifier
     }
 
     private static func verifyFocusedOverlayElement(expectedPID: UInt32) -> (code: String, message: String)? {
@@ -137,7 +222,38 @@ enum SystemOverlayKeyboard {
                 return ("password_field", "Refused to type into a password field.")
             }
         }
+        let labelAttrs = [
+            kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute,
+            kAXPlaceholderValueAttribute, kAXIdentifierAttribute
+        ]
+        for attr in labelAttrs {
+            var val: CFTypeRef?
+            if AXUIElementCopyAttributeValue(el, attr as CFString, &val) == .success,
+               let s = val as? String, !s.isEmpty {
+                let lower = s.lowercased()
+                if sensitiveFieldPatterns.contains(where: { lower.contains($0) }) {
+                    return ("password_field", "Refused to type into a sensitive credential field.")
+                }
+            }
+        }
         return nil
+    }
+
+    @MainActor
+    private static func liveDeliveryGuard(
+        expectedPID: UInt32,
+        focusedPIDProvider: @MainActor () -> UInt32?,
+        lostFocusMessage: String
+    ) -> (code: String, message: String)? {
+        if Task.isCancelled { return ("cancelled", "Cancelled during system overlay input.") }
+        if isScreenLocked() { return ("screen_locked", "Screen locked during system overlay input.") }
+        if IsSecureEventInputEnabled() { return ("secure_input", "OS Secure Event Input became active.") }
+        if focusedPIDProvider() != expectedPID { return ("focus_unchanged", lostFocusMessage) }
+        return nil
+    }
+
+    static func normalizeLineEndings(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: "\n")
     }
 
     @MainActor
@@ -147,16 +263,26 @@ enum SystemOverlayKeyboard {
         focusedPIDProvider: @MainActor () -> UInt32?
     ) async -> (code: String, message: String)? {
         var chunk: [UniChar] = []
-        func flushChunk() -> Bool {
-            guard !chunk.isEmpty else { return true }
-            let ok = postUnicodeChunk(chunk)
+        func flushChunk() -> (code: String, message: String)? {
+            guard !chunk.isEmpty else { return nil }
+            if let err = liveDeliveryGuard(expectedPID: expectedPID, focusedPIDProvider: focusedPIDProvider,
+                                           lostFocusMessage: "System search closed while typing.") {
+                return err
+            }
+            guard postUnicodeChunk(chunk) else {
+                return ("permission_denied", "Could not post text to system search.")
+            }
             chunk.removeAll(keepingCapacity: true)
-            return ok
+            return nil
         }
-        var chunksSent = 0
-        for scalar in text.unicodeScalars {
+        let normalized = normalizeLineEndings(text)
+        for scalar in normalized.unicodeScalars {
             if scalar == "\n" || scalar == "\r" || scalar == "\t" {
-                guard flushChunk() else { return ("permission_denied", "Could not post text to system search.") }
+                if let err = flushChunk() { return err }
+                if let err = liveDeliveryGuard(expectedPID: expectedPID, focusedPIDProvider: focusedPIDProvider,
+                                               lostFocusMessage: "System search closed while typing.") {
+                    return err
+                }
                 let code: CGKeyCode = scalar == "\t" ? 48 : 36
                 guard postKey(keycode: code, flags: []) else { return ("permission_denied", "Could not post control key.") }
                 try? await Task.sleep(for: .milliseconds(2))
@@ -164,18 +290,12 @@ enum SystemOverlayKeyboard {
             }
             let units = Array(scalar.utf16)
             if chunk.count + units.count > 20 {
-                guard flushChunk() else { return ("permission_denied", "Could not post text to system search.") }
-                chunksSent += 1
-                if chunksSent % 4 == 0 {
-                    if IsSecureEventInputEnabled() { return ("secure_input", "OS Secure Event Input became active.") }
-                    if focusedPIDProvider() != expectedPID { return ("focus_unchanged", "System search closed while typing.") }
-                }
+                if let err = flushChunk() { return err }
                 try? await Task.sleep(for: .milliseconds(2))
             }
             chunk.append(contentsOf: units)
         }
-        guard flushChunk() else { return ("permission_denied", "Could not post text to system search.") }
-        return nil
+        return flushChunk()
     }
 
     private static func stamp(_ event: CGEvent) {

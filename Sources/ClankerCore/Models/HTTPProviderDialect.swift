@@ -102,11 +102,19 @@ public enum HTTPProviderDialect: String, Equatable, Sendable {
         return [["functionDeclarations": decls]]
     }
 
-    /// Gemini rejects `additionalProperties` inside function parameter schemas.
+    /// Gemini rejects `additionalProperties` and JSON Schema array `type` unions (e.g. `["string", "null"]`).
     public static func sanitizeForGeminiSchema(_ value: Any) -> Any {
         if let dict = value as? [String: Any] {
             var out: [String: Any] = [:]
             for (k, v) in dict where k != "additionalProperties" {
+                if k == "type", let raw = v as? [Any], !raw.isEmpty {
+                    let types = raw.compactMap { $0 as? String }
+                    if types.count == raw.count, let primary = types.first(where: { $0 != "null" }) {
+                        out["type"] = primary
+                        if types.contains("null") { out["nullable"] = true }
+                        continue
+                    }
+                }
                 out[k] = sanitizeForGeminiSchema(v)
             }
             return out

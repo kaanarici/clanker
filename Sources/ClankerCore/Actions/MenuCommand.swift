@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 
 /// `menu Insert > Chart > 2D Bar`: an app's menu command by name. Menus open over everything and vanish at a glance
 /// elsewhere, so nothing is opened: the app is asked to do what the item does.
@@ -44,19 +45,49 @@ enum MenuCommand {
         return .done
     }
 
+    /// Background clipboard menu commands are refused until the app is brought forward, matching the driver policy.
+    static func isClipboardCommand(_ name: String) -> Bool {
+        let plain = name.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .…"))
+        return ["copy", "cut", "paste", "paste and match style", "paste without formatting"].contains(plain)
+    }
+
+    /// The leftmost item of every macOS menu bar is the Apple menu (title may be localized or ``).
+    static func isAppleMenuBarItem(_ item: AXUIElement, index: Int? = nil) -> Bool {
+        if index == 0 { return true }
+        let title = item.text(kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+        if title.isEmpty || title.caseInsensitiveCompare("Apple") == .orderedSame || title == "\u{F8FF}" {
+            return true
+        }
+        if let parent = item.parent, parent.role == kAXMenuBarRole,
+           let first = parent.elements(kAXChildrenAttribute).first, CFEqual(first, item) {
+            return true
+        }
+        return false
+    }
+
     /// Runs it in the app itself. The Apple menu, with its Sleep, Restart and Log Out, isn't on offer.
     /// `mayPress` is asked right before: a busy app takes seconds to find the item in, and the person may stop meanwhile.
     static func run(_ path: [String], pid: UInt32, reviewed: Bool, mayPress: () -> Bool) -> Outcome {
+        guard !IsSecureEventInputEnabled(), !SystemOverlayKeyboard.isScreenLocked() else {
+            return .disabled(path.last ?? "")
+        }
         let app = AXUIElementCreateApplication(pid_t(pid))
         AXUIElementSetMessagingTimeout(app, 1)
         guard let bar = app.element(kAXMenuBarAttribute) else { return .missing(path.first ?? "", after: [], found: []) }
+        let isFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid_t(pid)
         return follow(path, from: bar, reviewed: reviewed, items: { parent in
-            let menu = parent.role == kAXMenuBarRole ? parent : parent.elements(kAXChildrenAttribute).first { $0.role == kAXMenuRole }
-            return (menu?.elements(kAXChildrenAttribute) ?? []).compactMap { item in
+            let isBar = parent.role == kAXMenuBarRole
+            let menu = isBar ? parent : parent.elements(kAXChildrenAttribute).first { $0.role == kAXMenuRole }
+            return (menu?.elements(kAXChildrenAttribute) ?? []).enumerated().compactMap { index, item in
                 let name = item.text(kAXTitleAttribute)
-                return name.isEmpty || name == "Apple" && parent.role == kAXMenuBarRole ? nil : (name, item.isTrue(kAXEnabledAttribute), item)
+                if name.isEmpty || (isBar && isAppleMenuBarItem(item, index: index)) { return nil }
+                let enabled = item.isTrue(kAXEnabledAttribute) && (isFrontmost || !isClipboardCommand(name))
+                return (name, enabled, item)
             }
-        }, shortcut: shortcut(of:), press: { mayPress() && wasSent(AXUIElementPerformAction($0, kAXPressAction as CFString)) })
+        }, shortcut: shortcut(of:), press: {
+            guard !IsSecureEventInputEnabled(), !SystemOverlayKeyboard.isScreenLocked(), mayPress() else { return false }
+            return wasSent(AXUIElementPerformAction($0, kAXPressAction as CFString))
+        })
     }
 
     static func shortcut(of item: AXUIElement) -> String? {
