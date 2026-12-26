@@ -6,9 +6,7 @@ import XCTest
 
 /// Preload payloads, end-of-speech timing and the native-audio session, all on mock sockets. No network.
 final class VoiceLatencyTests: XCTestCase {
-    private func jpeg(seed: UInt8 = 42) throws -> Data {
-        try XCTUnwrap(FrameChangeDetector.encodeJPEG(cgImage: try XCTUnwrap(FrameChangeDetector.makeSyntheticCGImage(width: 64, height: 40, seed: seed))))
-    }
+    private func jpeg(seed: UInt8 = 42) throws -> Data { FrameChangeDetector.makeSyntheticJPEG(seed: seed) }
 
     private func screen(_ frameID: UInt64, map: String = "Displays: 1 (shown)", jpeg data: Data) -> (observation: Observation, frame: CapturedFrame) {
         let bounds = CGRect(x: 0, y: 0, width: 1440, height: 900)

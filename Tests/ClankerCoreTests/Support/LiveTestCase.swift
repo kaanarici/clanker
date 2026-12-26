@@ -299,9 +299,3 @@ class LiveTestCase: XCTestCase {
         { _, p in all.first { $0.frame.contains(p) } ?? ControlUnderPoint(role: "AXGroup", name: "", frame: page, isControl: false) }
     }
 }
-
-extension FrameChangeDetector {
-    static func makeSyntheticJPEG(width: Int = 64, height: Int = 40, seed: UInt8 = 42) -> Data {
-        makeSyntheticCGImage(width: width, height: height, seed: seed).flatMap { encodeJPEG(cgImage: $0) }!
-    }
-}

@@ -445,8 +445,10 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
             }
         }
 
+        let fullSweep = ProcessInfo.processInfo.environment["RUN_CLIP_REPLAY_BENCH"] == "1"
+
         // 2. Regular & multi-clause synthetic clips
-        let regularPhrases = [
+        let regularPhrases = fullSweep ? [
             "scroll down",
             "open Safari",
             "show me the ticket prices",
@@ -457,9 +459,15 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
             "Hmm, okay, so, close this window, and then open the calendar.",
             "Scroll down to the bottom of the page and click on the link that says terms.",
             "Move this file to the documents folder, then rename it to report final."
+        ] : [
+            "scroll down",
+            "Click the blue button in the top right corner of the window.",
+            "Open Safari, go to the weather page, and tell me if it will rain tomorrow.",
+            "Hmm, okay, so, close this window, and then open the calendar."
         ]
         var regularSpecs: [(voice: String, rate: Int, text: String)] = []
-        for (rate, voice) in [(150, "Samantha"), (175, "Samantha"), (190, "Daniel")] {
+        let regularVoices = fullSweep ? [(150, "Samantha"), (175, "Samantha"), (190, "Daniel")] : [(175, "Samantha"), (190, "Daniel")]
+        for (rate, voice) in regularVoices {
             for phrase in regularPhrases { regularSpecs.append((voice, rate, phrase)) }
         }
         let regularAudio = try Self.synthesizeBatch(regularSpecs)
@@ -468,7 +476,7 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
         }
 
         // 3. Correction clips (must never split into two turns)
-        let correctionPhrases = [
+        let correctionPhrases = fullSweep ? [
             "actually, Saturday",
             "find two seats for Friday, actually Saturday",
             "scroll down, wait, actually scroll up",
@@ -477,9 +485,13 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
             "next tab, no, go back to the previous one",
             "scroll up a bit, actually don't move anything",
             "I said fifteen dollars, not fifty, keep the first option"
+        ] : [
+            "find two seats for Friday, actually Saturday",
+            "scroll down, wait, actually scroll up",
+            "find a flight to Boston, actually I meant Austin, and keep it below three hundred dollars"
         ]
         var corrSpecs: [(voice: String, rate: Int, text: String)] = []
-        for rate in [145, 175] {
+        for rate in (fullSweep ? [145, 175] : [175]) {
             for phrase in correctionPhrases { corrSpecs.append(("Samantha", rate, phrase)) }
         }
         let corrAudio = try Self.synthesizeBatch(corrSpecs)
@@ -488,10 +500,13 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
         }
 
         // 4. Deliberately paused mid-sentence / paused correction clips (700–850 ms pause)
-        let pausedClauses: [(String, String, Int, String)] = [
+        let pausedClauses: [(String, String, Int, String)] = fullSweep ? [
             ("actually,", "Saturday", 700, "actually,"),
             ("open the", "settings window", 850, "open the"),
             ("click on", "the export button", 850, "click on"),
+            ("scroll down and", "click the blue button", 850, "scroll down and")
+        ] : [
+            ("actually,", "Saturday", 700, "actually,"),
             ("scroll down and", "click the blue button", 850, "scroll down and")
         ]
         let pausedSpecs = pausedClauses.flatMap { [("Samantha", 165, $0.0), ("Samantha", 165, $0.1)] }

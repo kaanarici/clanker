@@ -152,23 +152,6 @@ final class DesignTests: XCTestCase {
         }
     }
 
-    /// Visible `.done` marbles keep their slot reserved during the 2.2s fade so a 4th marble can't overlap.
-    @MainActor
-    func testHelperCapacityCountsFadingDoneMarbles() {
-        let controller = LiveCompanionController(deltaIntervalMS: 0)
-        XCTAssertTrue((try? controller.spawnHelper(name: "One", task: "Task 1").get()) != nil)
-        XCTAssertTrue((try? controller.spawnHelper(name: "Two", task: "Task 2").get()) != nil)
-        let h3 = try? controller.spawnHelper(name: "Three", task: "Task 3").get()
-        XCTAssertNotNil(h3)
-        if let h3 { controller.updateHelperState(id: h3.id, phase: .done) }
-        if case .failure(.capacityReached(let limit)) = controller.spawnHelper(name: "Four", task: "Task 4") {
-            XCTAssertEqual(limit, 3)
-        } else {
-            XCTFail("Expected capacityReached while 3 marbles are still visible")
-        }
-        controller.stopAllHelpers()
-    }
-
     /// Onboarding asks for the OpenAI API key before permissions so first-run flows cleanly in one window.
     func testOnboardingAsksForAPIKeyBeforePermissions() {
         let steps = OnboardingStep.allCases
@@ -617,9 +600,11 @@ final class DesignTests: XCTestCase {
         XCTAssertEqual(CursorRetirement.opacity(fadeStart: 5, now: 5), 1, accuracy: 0.001)
         XCTAssertEqual(CursorRetirement.opacity(fadeStart: 5, now: 5.15), 0.5, accuracy: 0.01)
         XCTAssertEqual(CursorRetirement.opacity(fadeStart: 5, now: 5.3), 0, accuracy: 0.001)
-        // Monotonic: never rises again while retired.
+        // Monotonic: never rises again while retired, and configurable duration works for orb flights.
         let samples = stride(from: 5.0, through: 6.0, by: 0.01).map { CursorRetirement.opacity(fadeStart: 5, now: $0) }
         XCTAssertEqual(samples, samples.sorted(by: >))
+        XCTAssertEqual(CursorRetirement.opacity(fadeStart: 1, now: 1.06, duration: 0.12), 0.5, accuracy: 0.01)
+        XCTAssertEqual(CursorRetirement.opacity(fadeStart: -.infinity, now: 0), 0, accuracy: 0.001)
     }
 
     func testHoverZoneCoversTheComposerAtTheTopOfThePanel() {
@@ -679,12 +664,6 @@ final class DesignTests: XCTestCase {
         CursorSpeedSetting.migrateLegacyIfNeeded(into: relaunched)
         XCTAssertEqual(relaunched.preferences.cursorSpeed, .fast)
         XCTAssertNil(UserDefaults.standard.string(forKey: CursorSpeedSetting.defaultsKey))
-    }
-
-    /// Flying home uses a short fade as the cursor lands in the orb; a plain retirement uses 0.3 s.
-    func testCursorFadeDurationIsConfigurable() {
-        XCTAssertEqual(CursorRetirement.opacity(fadeStart: 1, now: 1.06, duration: 0.12), 0.5, accuracy: 0.01)
-        XCTAssertEqual(CursorRetirement.opacity(fadeStart: -.infinity, now: 0), 0, accuracy: 0.001)
     }
 
     // MARK: Labels don't overlap unless asked

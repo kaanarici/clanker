@@ -190,7 +190,8 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         XCTAssertEqual(h3?.color, .violet)
         XCTAssertEqual(ctrl.activeHelpers.count, 3)
 
-        // 4th concurrent helper hits the palette cap cleanly
+        // 4th concurrent helper hits the palette cap cleanly — even when one visible marble is fading `.done`.
+        if let h3 { ctrl.updateHelperState(id: h3.id, phase: .done) }
         if case .failure(let err) = ctrl.spawnHelper(name: "Extra", task: "Overflow") {
             XCTAssertEqual(err, .capacityReached(limit: 3))
         } else {

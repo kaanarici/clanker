@@ -211,4 +211,18 @@ final class EverySentenceCountsTests: XCTestCase {
         let told = await waitUntil(10) { c.issue?.title == "Microphone disconnected" }
         XCTAssertTrue(told)
     }
+
+    func testDelayedSpeechEndFromStopListeningDoesNotResurrectStoppedSession() async {
+        let ear = SlowEar()
+        ear.connected.set(true)
+        let c = LiveCompanionController(deltaIntervalMS: 0, transcriber: ear)
+        c.voiceState = .listening
+        c.isUserSpeaking = true
+        // User toggles voice off (queuing async handleSpeechEnd), then immediately hits Stop before main queue drains.
+        c.stopListening(playCue: false, finishing: true)
+        c.stopSession()
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertFalse(c.wordsComing, "queued speech-end from before stopSession must not flip wordsComing back on")
+        XCTAssertFalse(ear.heard.get().contains("commit"), "stopped session must never commit the cancelled turn")
+    }
 }

@@ -39,10 +39,7 @@ final class PillWindowTests: XCTestCase {
     }
 
     /// Lets the real display link and timers run until something is so.
-    private func run(upTo seconds: Double = 8, until done: () -> Bool) {
-        let end = Date().addingTimeInterval(seconds)
-        while !done(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
-    }
+    private func run(upTo seconds: Double = 8, until done: () -> Bool) { runMainLoop(upTo: seconds, until: done) }
 
     /// What is drawn takes clicks, all of it, and nothing else does: not the empty space under it, which goes to
     /// the app underneath, however often it has been to the Dock and back, typed or with the mic.

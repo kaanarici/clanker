@@ -361,7 +361,7 @@ final class LiveRecoveryTests: LiveTestCase {
 
     func testStopDuringDriverRestartBackoffCancelsRestart() async throws {
         try await recovering(driver([Self.notes]))
-        ctrl.driverRestartDelayMS = 80
+        ctrl.driverRestartDelayMS = 20
         let restarts = TestBox(0)
         ctrl.makeDriver = {
             restarts.mutate { $0 += 1 }
@@ -371,7 +371,7 @@ final class LiveRecoveryTests: LiveTestCase {
         d.terminate()
         await expect(2) { ctrl.issue?.kind == .driverRestarting }
         ctrl.stopSession()
-        try await Task.sleep(for: .milliseconds(150))
+        try await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(restarts.get(), 0, "cancelling during driver restart backoff must not launch a new driver")
     }
 
@@ -405,5 +405,40 @@ final class LiveRecoveryTests: LiveTestCase {
         XCTAssertTrue(failed, "must surface capture/driver failure instead of sending synthetic fixture")
         XCTAssertEqual(modelTurnCount(localWS), 0, "must never send synthetic window 9001 to a live provider")
         await localAdapter.disconnect()
+    }
+
+    func testOutagesStartedOverAndDriverRestartsResetAcrossNewTurnsAndRecovery() async throws {
+        try await recovering(driver([Self.notes]), on: [Self.notes])
+        await start("Click Notes")
+        adapter.playReply("r_done", [])
+        await expect(2) { !ctrl.isSessionRunning }
+        ctrl.outages = 2
+        ctrl.startedOverFor = "Click Notes"
+        ctrl.submitOrSteerPrompt("Fresh task")
+        XCTAssertEqual(ctrl.outages, 0, "new prompt must clear outage counter")
+        XCTAssertNil(ctrl.startedOverFor, "new prompt must clear context-length start-over marker")
+
+        ctrl.driverRestarts = 4
+        let replacement = driver([Self.notes])
+        ctrl.makeDriver = { ComputahProcessClient(transport: replacement) }
+        d.terminate()
+        await expect(2, "driver restart succeeds and clears driverRestarts") {
+            ctrl.isLiveCapture && ctrl.driverRestarts == 0 && ctrl.issue == nil
+        }
+    }
+
+    func testStartOverHelperRetryIsBoundedWhenNamelessHelpersKeepCoveringTarget() async throws {
+        let helpers = (1...6).map { i in
+            Win(id: 500 + i, pid: 101, title: "", rect: CGRect(x: 100, y: 100, width: 600, height: 500))
+        }
+        let d = driver(helpers + [Self.notes], effect: { _, _ in
+            ["effect": "refused", "code": "covered_target", "reason": "helper overlay", "covering_window_id": 999]
+        })
+        try await live(d, on: helpers + [Self.notes])
+        await start("Click Notes")
+        let receipt = try await call("c1", "click", at(400, 350))
+        XCTAssertFalse(receipt.ok)
+        XCTAssertEqual(receipt.refusalCode, "covered_target")
+        XCTAssertLessThanOrEqual(acts.count, 5, "StartOver retries must be capped instead of recursing unboundedly")
     }
 }

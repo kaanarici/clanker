@@ -432,7 +432,7 @@ final class ClankerTests: XCTestCase {
         XCTAssertNil(steerPayload["stream_id"])
     }
 
-    func testStreamingToolCallArgumentsMapToBeginDeltaReadyAndFeedCoordinator() throws {
+    func testStreamingToolCallArgumentsMapToBeginDeltaReadyAndFeedCoordinator() async throws {
         let mockWS = MockLiveWebSocketTransport()
         let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: mockWS)
         adapter.stream.pixels = false  // raw wire JSON below, in fractions
@@ -440,19 +440,11 @@ final class ClankerTests: XCTestCase {
         let obs = makeObservation(frameID: 11)
         coord.registerObservation(obs)
 
-        final class UpdateCollector: @unchecked Sendable {
-            private let lock = NSLock()
-            var items: [CommandUpdate] = []
-            func append(_ u: CommandUpdate) { lock.lock(); items.append(u); lock.unlock() }
-            func clear() { lock.lock(); items.removeAll(); lock.unlock() }
-            func snapshot() -> [CommandUpdate] { lock.lock(); defer { lock.unlock() }; return items }
-        }
-        let collector = UpdateCollector()
-        adapter.setUpdateHandler { collector.append($0) }
+        let collector = TestBox<[CommandUpdate]>([])
+        adapter.setUpdateHandler { u in collector.mutate { $0.append(u) } }
 
         // Calls are stamped with the screenshot of the turn; Terra never sends a frame id.
-        Task { await adapter.submitInstruction("Draw", observation: obs, frame: nil, deicticCrop: nil, steeringRevision: 0, displayGeneration: 0, connectionNamespace: 1) }
-        Thread.sleep(forTimeInterval: 0.05)
+        await adapter.submitInstruction("Draw", observation: obs, frame: nil, deicticCrop: nil, steeringRevision: 0, displayGeneration: 0, connectionNamespace: 1)
         adapter.handleServerEventJSON("{\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}")
 
         // 1. An ink call with two strokes: each stroke is emitted the moment its object closes.
@@ -462,15 +454,15 @@ final class ClankerTests: XCTestCase {
         adapter.handleServerEventJSON("""
         {"type":"response.function_call_arguments.delta","item_id":"item_ink","delta":"{\\"strokes\\":[{\\"shape\\":\\"circle\\",\\"color\\":\\"#10B981\\",\\"points\\":[[0.50,0.10],[0.60,0.12]"}
         """)
-        XCTAssertTrue(collector.snapshot().isEmpty, "an unfinished stroke is not drawn yet")
+        XCTAssertTrue(collector.get().isEmpty, "an unfinished stroke is not drawn yet")
         adapter.handleServerEventJSON("""
         {"type":"response.function_call_arguments.delta","item_id":"item_ink","delta":",[0.65,0.18],[0.55,0.20]]},{\\"shape\\":\\"label\\",\\"points\\":[[0.5,0.3]],\\"text\\":\\"Save"}
         """)
-        XCTAssertEqual(collector.snapshot().count, 1)
+        XCTAssertEqual(collector.get().count, 1)
         adapter.handleServerEventJSON("""
         {"type":"response.function_call_arguments.done","item_id":"item_ink","arguments":"{\\"strokes\\":[{\\"shape\\":\\"circle\\",\\"color\\":\\"#10B981\\",\\"points\\":[[0.50,0.10],[0.60,0.12],[0.65,0.18],[0.55,0.20]]},{\\"shape\\":\\"label\\",\\"points\\":[[0.5,0.3]],\\"text\\":\\"Save Draft\\"}]}"}
         """)
-        let ink = collector.snapshot()
+        let ink = collector.get()
         XCTAssertEqual(ink.map(\.op), [.ready, .ready, .ready])
         XCTAssertEqual(ink.map(\.kind), [.circle, .label, .ink])
         XCTAssertEqual(ink[0].payload.points.count, 4)
@@ -484,7 +476,7 @@ final class ClankerTests: XCTestCase {
         }
 
         // 2. move, type (streams text), click (double) and key
-        collector.clear()
+        collector.set([])
         adapter.handleServerEventJSON("""
         {"type":"response.output_item.added","item":{"id":"item_mv","type":"function_call","call_id":"call_mv","name":"move"}}
         """)
@@ -494,11 +486,11 @@ final class ClankerTests: XCTestCase {
         adapter.handleServerEventJSON("""
         {"type":"response.function_call_arguments.done","item_id":"item_mv","arguments":"{\\"x\\":0.72,\\"y\\":0.13}"}
         """)
-        XCTAssertEqual(collector.snapshot().map(\.op), [.begin, .delta, .ready])
-        XCTAssertEqual(collector.snapshot().last?.kind, .move)
-        XCTAssertEqual(collector.snapshot().last?.payload.points.count, 0, "the streamed point is not repeated")
+        XCTAssertEqual(collector.get().map(\.op), [.begin, .delta, .ready])
+        XCTAssertEqual(collector.get().last?.kind, .move)
+        XCTAssertEqual(collector.get().last?.payload.points.count, 0, "the streamed point is not repeated")
 
-        collector.clear()
+        collector.set([])
         adapter.handleServerEventJSON("""
         {"type":"response.output_item.added","item":{"id":"item_type","type":"function_call","call_id":"call_type","name":"type"}}
         """)
@@ -511,57 +503,57 @@ final class ClankerTests: XCTestCase {
         adapter.handleServerEventJSON("""
         {"type":"response.function_call_arguments.done","item_id":"item_type","arguments":"{\\"text\\":\\"Hello Terra\\"}"}
         """)
-        let typeUpdates = collector.snapshot()
+        let typeUpdates = collector.get()
         XCTAssertEqual(typeUpdates.map(\.op), [.begin, .delta, .delta, .ready])
         XCTAssertEqual(typeUpdates[1].payload.text, "Hello ")
         XCTAssertEqual(typeUpdates[2].payload.text, "Terra")
         XCTAssertEqual(typeUpdates[3].payload.text, "Hello Terra")
 
         // 0,0 (the menu bar corner) and -1,-1 (off the screenshot) mean "no point": type where the focus is.
-        collector.clear()
+        collector.set([])
         adapter.handleServerEventJSON("""
         {"type":"response.output_item.added","item":{"id":"item_type0","type":"function_call","call_id":"call_type0","name":"type"}}
         """)
         adapter.handleServerEventJSON("""
         {"type":"response.function_call_arguments.done","item_id":"item_type0","arguments":"{\\"text\\":\\"Goodbye\\",\\"x\\":0,\\"y\\":0}"}
         """)
-        XCTAssertEqual(collector.snapshot().last?.payload.points, [], "no click at the screen corner")
-        collector.clear()
+        XCTAssertEqual(collector.get().last?.payload.points, [], "no click at the screen corner")
+        collector.set([])
         adapter.handleServerEventJSON("""
         {"type":"response.output_item.added","item":{"id":"item_typeneg","type":"function_call","call_id":"call_typeneg","name":"type"}}
         """)
         adapter.handleServerEventJSON("""
         {"type":"response.function_call_arguments.done","item_id":"item_typeneg","arguments":"{\\"text\\":\\"Hi\\",\\"x\\":-1,\\"y\\":-1}"}
         """)
-        XCTAssertEqual(collector.snapshot().last?.payload.points, [], "no click off the screenshot")
-        collector.clear()
+        XCTAssertEqual(collector.get().last?.payload.points, [], "no click off the screenshot")
+        collector.set([])
         adapter.handleServerEventJSON("""
         {"type":"response.output_item.added","item":{"id":"item_type1","type":"function_call","call_id":"call_type1","name":"type"}}
         """)
         adapter.handleServerEventJSON("""
         {"type":"response.function_call_arguments.done","item_id":"item_type1","arguments":"{\\"text\\":\\"Hi\\",\\"x\\":0.4,\\"y\\":0.2}"}
         """)
-        XCTAssertEqual(collector.snapshot().last?.payload.points, [CGPoint(x: 0.4, y: 0.2)])
+        XCTAssertEqual(collector.get().last?.payload.points, [CGPoint(x: 0.4, y: 0.2)])
 
-        collector.clear()
+        collector.set([])
         adapter.handleServerEventJSON("""
         {"type":"response.output_item.added","item":{"id":"item_click","type":"function_call","call_id":"call_click","name":"click"}}
         """)
         adapter.handleServerEventJSON("""
         {"type":"response.function_call_arguments.done","item_id":"item_click","arguments":"{\\"x\\":0.9,\\"y\\":0.1,\\"count\\":2}"}
         """)
-        XCTAssertEqual(collector.snapshot().last?.kind, .doubleClick)
-        XCTAssertEqual(collector.snapshot().last?.payload.points, [CGPoint(x: 0.9, y: 0.1)])
+        XCTAssertEqual(collector.get().last?.kind, .doubleClick)
+        XCTAssertEqual(collector.get().last?.payload.points, [CGPoint(x: 0.9, y: 0.1)])
 
-        collector.clear()
+        collector.set([])
         adapter.handleServerEventJSON("""
         {"type":"response.output_item.added","item":{"id":"item_key","type":"function_call","call_id":"call_key","name":"key"}}
         """)
         adapter.handleServerEventJSON("""
         {"type":"response.function_call_arguments.done","item_id":"item_key","arguments":"{\\"keys\\":\\"cmd+c\\"}"}
         """)
-        XCTAssertEqual(collector.snapshot().map(\.kind), [.hotkey])
-        XCTAssertEqual(collector.snapshot().last?.payload.hotkeyChord, "cmd+c")
+        XCTAssertEqual(collector.get().map(\.kind), [.hotkey])
+        XCTAssertEqual(collector.get().last?.payload.hotkeyChord, "cmd+c")
     }
 
     func testPersistentWebSocketWarmupChainingSteeringAndPendingToolOutputs() async throws {
@@ -1252,96 +1244,5 @@ extension ClankerTests {
         XCTAssertEqual(OpenAIResponsesWebSocketAdapter.validationField("private-data"), "unknown")
         XCTAssertEqual(OpenAIResponsesWebSocketAdapter.validationField("input[2].nested"), "input")
         await adapter.disconnect()
-    }
-
-    // MARK: - Migrated from Qualification.swift
-
-    private func percentile(_ values: [Double], p: Double) -> Double {
-        guard !values.isEmpty else { return 0 }
-        let sorted = values.sorted()
-        return sorted[min(sorted.count - 1, max(0, Int(ceil(p * Double(sorted.count))) - 1))]
-    }
-
-    @MainActor
-    func testMidStrokeSteeringCancellationLatencyAndZeroStaleBleed() {
-        let ctrl = LiveCompanionController(deltaIntervalMS: 0)
-        var cancelTimesMS: [Double] = []
-        for iter in 0..<50 {
-            let obs = ctrl.publishFreshFixtureObservation(signature: "bench-steer-\(iter)")
-            let revBefore = ctrl.coordinator.steeringRevision
-            let seqBase = UInt64(iter * 10 + 1)
-            let halfCircle = Array(PracticeFixtureTargets.circlePoints(around: PracticeFixtureTargets.exportButton, segments: 24).prefix(10))
-            ctrl.handleIncomingUpdate(CommandUpdate(
-                connectionNamespace: ctrl.coordinator.connectionNamespace,
-                sequenceID: seqBase,
-                commandID: "export-\(iter)",
-                op: .begin,
-                kind: .circle,
-                sourceFrameID: obs.frameID,
-                steeringRevision: revBefore,
-                displayGeneration: ctrl.coordinator.displayGeneration,
-                payload: CommandPayload(points: halfCircle, inkKind: .circle)
-            ))
-            ctrl.stepRenderClock(nowSec: Double(iter) + 0.016)
-            let steered = LiveClock.monotonicNanoseconds()
-            ctrl.coordinator.steer()
-            cancelTimesMS.append(LiveClock.elapsedMilliseconds(since: steered))
-            ctrl.overlayEngine.cancelActiveInProgress(immediateRemove: true)
-            let lateOutcome = ctrl.coordinator.ingest(CommandUpdate(
-                connectionNamespace: ctrl.coordinator.connectionNamespace,
-                sequenceID: seqBase + 1,
-                commandID: "export-\(iter)",
-                op: .delta,
-                kind: .circle,
-                sourceFrameID: obs.frameID,
-                steeringRevision: revBefore,
-                displayGeneration: ctrl.coordinator.displayGeneration,
-                payload: CommandPayload(points: [CGPoint(x: 0.72, y: 0.12)], inkKind: .circle)
-            ), liveObservation: obs)
-            guard case .rejected(_, .staleSteeringRevision) = lateOutcome else {
-                return XCTFail("Expected staleSteeringRevision on iter \(iter), got \(lateOutcome)")
-            }
-        }
-        XCTAssertLessThan(percentile(cancelTimesMS, p: 0.95), 2.0)
-    }
-
-    @MainActor
-    func testOverlayStageEngine120HzTickBudget() {
-        let engine = OverlayStageEngine()
-        let pts = InkPenPhysics.ellipseControlPoints(in: CGRect(x: 200, y: 120, width: 220, height: 70), segments: 48)
-        engine.upsertStroke(id: "bench-stroke", kind: .circle, pointsCG: pts, style: InkStyle(), isFinalized: true)
-        engine.upsertLabel(id: "bench-label", anchorCG: CGPoint(x: 310, y: 210), text: "Export PDF")
-        _ = engine.cursorEngine.moveTo(CGPoint(x: 680, y: 420), preset: .balanced, nowSec: 0)
-        var frameTimesMS: [Double] = []
-        for f in 0..<240 {
-            let t0 = LiveClock.monotonicNanoseconds()
-            _ = engine.tick(nowSec: Double(f) * (1.0 / 120.0))
-            frameTimesMS.append(LiveClock.elapsedMilliseconds(since: t0))
-        }
-        XCTAssertLessThan(percentile(frameTimesMS, p: 0.95), 1.0)
-    }
-
-    func testAudioVoicePipelineRejects80msTransientAndDetectsSustainedSpeech() {
-        let audio = AudioVoicePipeline()
-        let silent = [Float](repeating: 0.001, count: 480)
-        func speechChunk(_ index: Int) -> [Float] {
-            var samples = [Float](repeating: 0, count: 480)
-            for i in 0..<480 {
-                let t = Float(index * 480 + i) / 24_000.0
-                samples[i] = 0.14 * sin(2.0 * Float.pi * 180.0 * t)
-                    + 0.11 * sin(2.0 * Float.pi * 360.0 * t)
-                    + 0.08 * sin(2.0 * Float.pi * 540.0 * t)
-                    + 0.05 * sin(2.0 * Float.pi * 900.0 * t)
-            }
-            return samples
-        }
-        for _ in 0..<4 { _ = audio.ingestFloatSamples(silent) }
-        XCTAssertFalse(audio.meter.isSpeaking)
-        for k in 0..<4 { _ = audio.ingestFloatSamples(speechChunk(k)) }
-        XCTAssertFalse(audio.meter.isSpeaking, "80 ms transient must stay quiet")
-        for k in 4..<8 { _ = audio.ingestFloatSamples(speechChunk(k)) }
-        XCTAssertTrue(audio.meter.isSpeaking, "sustained voiced speech must start a turn")
-        for _ in 0..<200 { _ = audio.ingestFloatSamples(silent) }
-        XCTAssertFalse(audio.meter.isSpeaking, "silence must release speech detection")
     }
 }

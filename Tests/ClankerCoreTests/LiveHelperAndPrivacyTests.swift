@@ -114,7 +114,9 @@ final class LiveHelperAndPrivacyTests: LiveTestCase {
         prefs.model = .preferredTerraFast
         let d = driver([Self.notes], displays: TestBox([Self.display(1, Self.main, main: true), Self.display(2, Self.left)]))
         try await live(d, on: [Self.notes], preferences: prefs, key: "test")
+        let capturedDisplays = TestBox<[UInt32]>([])
         ctrl.displayScreenshotProvider = { id in
+            capturedDisplays.mutate { $0.append(id) }
             let rect = id == 2 ? Self.left : Self.main
             return (FrameChangeDetector.makeSyntheticJPEG(), Int(rect.width), Int(rect.height), rect)
         }
@@ -126,11 +128,12 @@ final class LiveHelperAndPrivacyTests: LiveTestCase {
         guard case .success = spawned else { return XCTFail("spawn failed") }
         await expect(3, "helper sent its initial turn") { !turns(on: helperWS).isEmpty }
 
-        // Main agent switches to display 2 while helper reply is still in flight; helper must keep display 1's transform!
+        // Main agent switches to display 2 while helper reply is still in flight; helper must stay pinned to display 1!
         let mainObsBefore = try XCTUnwrap(ctrl.coordinator.latestObservation)
         XCTAssertEqual(mainObsBefore.transform.displayID, 1)
         _ = try await ctrl.observeScreen(displayID: 2)
         XCTAssertEqual(ctrl.coordinator.latestObservation?.transform.displayID, 2)
+        capturedDisplays.set([])
 
         helperWS.pushIncomingJSON(["type": "response.created", "response": ["id": "rh1"]])
         helperWS.pushIncomingJSON(["type": "response.output_item.added", "item": ["id": "ih1", "type": "function_call", "call_id": "hc1", "name": "click"]])
@@ -140,6 +143,21 @@ final class LiveHelperAndPrivacyTests: LiveTestCase {
         await expect(3, "helper click lands on display 1 Notes window") { self.acts.count == 1 }
         XCTAssertEqual(acts.first?.lease, "lease-10", "helper must map through its own display-1 observation, not main's display-2")
         await expect(3, "helper answered click") { outputItem("hc1", on: helperWS) != nil }
+        XCTAssertEqual(capturedDisplays.get(), [1], "helper post-action capture must stay pinned to display 1")
+
+        // Steering the helper while main is still on display 2 must also keep display 1 grounded.
+        helperWS.pushIncomingJSON(["type": "response.created", "response": ["id": "rh_steer"]])
+        XCTAssertTrue(ctrl.steerHelper(idOrName: "Notes", instruction: "Click once more"))
+        await expect(3, "helper received steer turn") {
+            helperWS.sentJSONObjects().contains { ($0["type"] as? String) == "response.steer" }
+        }
+        helperWS.pushIncomingJSON(["type": "response.output_item.added", "item": ["id": "ih2", "type": "function_call", "call_id": "hc2", "name": "click"]])
+        helperWS.pushIncomingJSON(["type": "response.function_call_arguments.done", "item_id": "ih2", "arguments": clickArgs])
+        helperWS.pushIncomingJSON(["type": "response.completed", "response": ["id": "rh_steer"]])
+        await expect(3, "steered helper click still lands on display 1") { self.acts.count == 2 }
+        XCTAssertEqual(acts.last?.lease, "lease-10")
+        await expect(3, "steered helper answered click") { outputItem("hc2", on: helperWS) != nil }
+        XCTAssertEqual(capturedDisplays.get(), [1, 1], "steered helper capture must stay pinned to display 1")
 
         // When helper finishes normally, its WebSocket must disconnect instead of leaking open.
         helperWS.pushIncomingJSON(["type": "response.created", "response": ["id": "rh2"]])

@@ -16,6 +16,13 @@ func waitUntil(_ timeout: TimeInterval = 2, isolation: isolated (any Actor)? = #
     return true
 }
 
+/// Pumps the main RunLoop in 10 ms slices until `done()` holds or `seconds` elapse.
+@MainActor
+func runMainLoop(upTo seconds: Double = 6, until done: () -> Bool) {
+    let end = Date().addingTimeInterval(seconds)
+    while !done(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+}
+
 final class TestBox<T>: @unchecked Sendable {
     private let lock = NSLock()
     private var value: T
@@ -439,5 +446,9 @@ extension FrameChangeDetector {
             shouldInterpolate: false,
             intent: .defaultIntent
         )
+    }
+
+    static func makeSyntheticJPEG(width: Int = 64, height: Int = 40, seed: UInt8 = 42) -> Data {
+        makeSyntheticCGImage(width: width, height: height, seed: seed).flatMap { encodeJPEG(cgImage: $0) }!
     }
 }

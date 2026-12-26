@@ -51,10 +51,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
                     snapshotID: "s", contentID: 1)
     }
 
-    private func makeJPEG() throws -> Data {
-        let img = try XCTUnwrap(FrameChangeDetector.makeSyntheticCGImage(width: 64, height: 40))
-        return try XCTUnwrap(FrameChangeDetector.encodeJPEG(cgImage: img))
-    }
+    private func makeJPEG() throws -> Data { FrameChangeDetector.makeSyntheticJPEG() }
 
     private func makeScriptedDriver(appName: String = "Notes", bounds: CGRect = notesRect) -> MockComputahNDJSONTransport {
         FakeComputahRPC.scriptedDriver(
@@ -844,5 +841,80 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         ctrl.preferences.spendCapUSD = 50
         XCTAssertEqual(budget.capUSD, 50)
         XCTAssertTrue(budget.allowsMore)
+    }
+
+    func testHTTPAdapterResendUnsentReturnsFalseOnPreconditionFailureAndPreservesToolFollowUp() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("http-resend-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let budget = LiveBudget(capUSD: 0, fileURL: url)
+
+        // 1. Precondition failure (missing model ID) must return false, not true.
+        var badConfig = ModelConfiguration.defaultAnthropic
+        badConfig.modelID = ""
+        let badAdapter = HTTPStreamingModelAdapter(configuration: badConfig, runtimeAPIKey: "sk-test", transport: MockLiveHTTPStreamTransport())
+        badAdapter.budget = budget
+        await badAdapter.submitInstruction("Hi", observation: observation(), frame: nil, deicticCrop: nil,
+                                           steeringRevision: 1, displayGeneration: 0, connectionNamespace: 1)
+        XCTAssertTrue(badAdapter.hasUnsentTurn)
+        budget.capUSD = 10
+        let badSent = await badAdapter.resendUnsent()
+        XCTAssertFalse(badSent, "resendUnsent must return false when request preconditions fail")
+
+        // 2. Budget-paused tool output follow-up must preserve onOutputsSent on retry.
+        budget.capUSD = 10
+        let http = MockLiveHTTPStreamTransport()
+        http.enqueueSSE([
+            ["type": "message_start", "message": ["usage": ["input_tokens": 100]]],
+            ["type": "content_block_start", "index": 0, "content_block": ["type": "tool_use", "id": "t1", "name": "click"]],
+            ["type": "content_block_delta", "index": 0, "delta": ["type": "input_json_delta", "partial_json": #"{"x":0.5,"y":0.5}"#]],
+            ["type": "content_block_stop", "index": 0],
+            ["type": "message_delta", "delta": ["stop_reason": "tool_use"]],
+            ["type": "message_stop"],
+        ])
+        http.enqueueSSE([["type": "message_stop"]])
+        let adapter = HTTPStreamingModelAdapter(configuration: .defaultAnthropic, runtimeAPIKey: "sk-test", transport: http)
+        adapter.budget = budget
+        let outputsSent = TestBox(0)
+        adapter.onOutputsSent = { outputsSent.mutate { $0 += 1 } }
+        let ready = expectation(description: "tool call ready")
+        adapter.setUpdateHandler { u in if u.op == .ready { ready.fulfill() } }
+        await adapter.submitInstruction("Click", observation: observation(), frame: nil, deicticCrop: nil,
+                                        steeringRevision: 1, displayGeneration: 0, connectionNamespace: 1)
+        await fulfillment(of: [ready], timeout: 3)
+        let batchFinished = await waitUntil(2) { http.recordedRequests.count == 1 && !adapter.batches.isEmpty && adapter.batches[0].batch.finished }
+        XCTAssertTrue(batchFinished)
+
+        budget.capUSD = 0
+        await adapter.submitToolOutput(callID: "t1", outputJSON: #"{"ok":true}"#, postActionFrame: nil,
+                                       observation: observation(), steeringRevision: 1, displayGeneration: 0, connectionNamespace: 1)
+        XCTAssertTrue(adapter.hasUnsentTurn)
+        XCTAssertEqual(outputsSent.get(), 0)
+
+        budget.capUSD = 10
+        let resent = await adapter.resendUnsent()
+        XCTAssertTrue(resent)
+        XCTAssertEqual(outputsSent.get(), 1, "tool output follow-up retry must fire onOutputsSent")
+    }
+
+    func testWebSocketResponseFailedClearsUnansweredCallIDs() async throws {
+        let ws = MockLiveWebSocketTransport()
+        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: ws)
+        try await adapter.ensureConnected()
+        await adapter.submitInstruction("Click", observation: observation(), frame: nil, deicticCrop: nil,
+                                        steeringRevision: 1, displayGeneration: 0, connectionNamespace: 1)
+        adapter.handleServerEventJSON(#"{"type":"response.created","response":{"id":"resp_fail"}}"#)
+        adapter.handleServerEventJSON(#"{"type":"response.output_item.added","output_index":0,"item":{"id":"i1","type":"function_call","call_id":"call_fail_1","name":"click","arguments":""}}"#)
+        adapter.handleServerEventJSON(#"{"type":"response.function_call_arguments.done","item_id":"i1","arguments":"{\"x\":0.5,\"y\":0.5}"}"#)
+        adapter.handleServerEventJSON(#"{"type":"response.failed","response":{"id":"resp_fail","error":{"code":"server_error","message":"boom"}}}"#)
+        XCTAssertFalse(adapter.isBusy)
+        // A later turn with a fresh call must not be polluted by orphaned call_fail_1 in unansweredCallIDs.
+        let before = ws.sentJSONObjects().count
+        await adapter.submitInstruction("Next", observation: observation(), frame: nil, deicticCrop: nil,
+                                        steeringRevision: 2, displayGeneration: 0, connectionNamespace: 1)
+        let sent = ws.sentJSONObjects().dropFirst(before)
+        let items = sent.flatMap { ($0["input"] as? [[String: Any]]) ?? [] }
+        XCTAssertFalse(items.contains { ($0["call_id"] as? String) == "call_fail_1" },
+                       "failed response must remove its call IDs from unansweredCallIDs")
+        await adapter.disconnect()
     }
 }

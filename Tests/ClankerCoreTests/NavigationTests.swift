@@ -75,8 +75,7 @@ final class NavigationTests: XCTestCase {
     private func makeLiveController(
         driver: MockComputahNDJSONTransport
     ) async throws -> (LiveCompanionController, OpenAIResponsesWebSocketAdapter, MockLiveWebSocketTransport) {
-        let jpeg = try XCTUnwrap(FrameChangeDetector.encodeJPEG(
-            cgImage: try XCTUnwrap(FrameChangeDetector.makeSyntheticCGImage(width: 64, height: 40))))
+        let jpeg = FrameChangeDetector.makeSyntheticJPEG()
         let ws = MockLiveWebSocketTransport()
         let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: ws)
         let ctrl = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: adapter, transcriber: OfflineStubTranscriber())

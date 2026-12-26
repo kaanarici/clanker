@@ -9,10 +9,7 @@ import XCTest
 final class ComposerKeyboardTests: XCTestCase {
     override func tearDown() async throws { ComposerPanelController.rehearsal = nil }
 
-    private func run(upTo seconds: Double = 6, until done: () -> Bool) {
-        let end = Date().addingTimeInterval(seconds)
-        while !done(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
-    }
+    private func run(upTo seconds: Double = 6, until done: () -> Bool) { runMainLoop(upTo: seconds, until: done) }
 
     private func open(_ c: LiveCompanionController, keyboard: Bool) throws -> (ComposerPanelController, NonActivatingComposerPanel) {
         let composer = rehearsedComposer(c)

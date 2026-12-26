@@ -5,12 +5,6 @@ import XCTest
 /// What the model hears back after an action, and when: how long to wait for the screen, whether anything changed, and when to stop repeating.
 @MainActor
 final class LiveOutcomeTests: LiveTestCase {
-    override func live(_ driver: MockComputahNDJSONTransport, on windows: [Win]? = nil, config: ModelConfiguration = .preferredTerraFast,
-                       shots: TestBox<Data?> = TestBox(nil), preferences: CompanionPreferences = CompanionPreferences(), key: String? = nil, budget: LiveBudget? = nil) async throws {
-        try await super.live(driver, on: windows, config: config, shots: shots, preferences: preferences, key: key, budget: budget)
-        ctrl.outcomeTimeScale = 1.0
-    }
-
     nonisolated private static func frame(_ seed: UInt8) -> Data { FrameChangeDetector.makeSyntheticJPEG(width: 160, height: 100, seed: seed) }
 
     /// Clicks once, or only rests the pointer there, on a screen played by `screen(ms since the click landed)` and a page reported by
@@ -18,6 +12,7 @@ final class LiveOutcomeTests: LiveTestCase {
     private func clickAndWatch(screen: @escaping @Sendable (Double?) -> Data, page: (@Sendable (Double) -> PageState?)? = nil, hover: Bool = false) async throws -> (sent: Data?, waitedMS: Double) {
         let clickedAt = TestBox<UInt64?>(nil)
         try await live(driver([Self.notes], effect: { _, _ in clickedAt.set(LiveClock.monotonicNanoseconds()); return nil }), on: [Self.notes])
+        ctrl.outcomeTimeScale = 1.0
         let since = { @Sendable in clickedAt.get().map { Double(LiveClock.monotonicNanoseconds() - $0) / 1e6 } }
         ctrl.displayScreenshotProvider = { _ in (screen(since()), 1440, 900, .zero) }
         ctrl.regionLuma = { _, _ in
@@ -112,6 +107,7 @@ final class LiveOutcomeTests: LiveTestCase {
         for load in [("Open the report", 0.7, 0.04, 0, 0.1...0.55), ("Open the report", 0.7, 0.04, 0.24, 0.24...0.65),
                      ("Open the report", 0.25, nil, 0, 0.24...0.6), ("Wait a second, then look", 0.25, 0.03, 0, 0.24...0.6)] as [Load] {
             try await live(driver([Self.notes]))
+            ctrl.outcomeTimeScale = 1.0
             ctrl.loadedStillSec = 0.08
             await start(load.task)
             ctrl.keyboardTarget = Self.notes.info
@@ -127,6 +123,7 @@ final class LiveOutcomeTests: LiveTestCase {
 
     func testAdditionPreservesRequestedWait() async throws {
         try await live(driver([Self.notes]))
+        ctrl.outcomeTimeScale = 1.0
         await start("Wait a second")
         adapter.playReply("resp_delay", [("delay", "wait", ["seconds": 0.35])])
         try await Task.sleep(for: .milliseconds(40))
@@ -173,6 +170,7 @@ final class LiveOutcomeTests: LiveTestCase {
         let samples = TestBox(0)
         let clickedAt = TestBox<UInt64?>(nil)
         try await live(driver([Self.notes], effect: { _, _ in clickedAt.set(LiveClock.monotonicNanoseconds()); return nil }), on: [Self.notes])
+        ctrl.outcomeTimeScale = 1.0
         XCTAssertEqual(ctrl.outcomeMotionCapMS, 1_500.0)
         ctrl.outcomeMotionCapMS = 300.0
         let since = { @Sendable in clickedAt.get().map { Double(LiveClock.monotonicNanoseconds() - $0) / 1e6 } }
@@ -198,6 +196,7 @@ final class LiveOutcomeTests: LiveTestCase {
 
     func testEachStepIsTimedFromActionToTheModelsNextCall() async throws {
         try await live(driver([Self.notes]), on: [Self.notes])
+        ctrl.outcomeTimeScale = 1.0
         await start("Click Notes")
 
         let r = try await call("c1", "click", at(400, 350))

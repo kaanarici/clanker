@@ -276,6 +276,26 @@ final class WakeWordEngineTests: XCTestCase {
         XCTAssertEqual(phrases, ["computer"])
         XCTAssertEqual(ctrl.wakeWordState, .armed, "nothing started a voice session, so it listens again")
     }
+
+    func testAudioConfigurationChangedRecoversFromUnavailableMicrophone() {
+        let ctrl = LiveCompanionController(deltaIntervalMS: 0, transcriber: OfflineStubTranscriber())
+        let source = MockWakeSource(), backend = MockWakeBackend()
+        source.failures = 10
+        ctrl.wakeWordEngine.permissionProblem = { nil }
+        ctrl.wakeWordEngine.backend = backend
+        ctrl.wakeWordEngine.source = source
+        ctrl.preferences.wakeWordEnabled = true
+        guard case .unavailable = ctrl.wakeWordState else {
+            return XCTFail("expected unavailable state when mic start fails, got \(ctrl.wakeWordState)")
+        }
+
+        // Plugging in a healthy input device triggers audioConfigurationChanged and re-arms immediately.
+        source.failures = 0
+        ctrl.wakeWordEngine.audioConfigurationChanged()
+        XCTAssertEqual(ctrl.wakeWordState, .armed)
+        XCTAssertTrue(source.isRunning)
+        ctrl.preferences.wakeWordEnabled = false
+    }
 }
 
 final class WakeWordPreferencesTests: XCTestCase {
