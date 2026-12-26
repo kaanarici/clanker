@@ -454,5 +454,19 @@ final class LiveKeyboardTests: LiveTestCase {
             XCTAssertFalse(r.partialDelivery)
             XCTAssertEqual(acts.map(\.action), ["click", "press_key", "press_key", "press_key"])
         }
+
+        // 4. Focus click + type succeed, then Return fails with covered_target: must NOT raise/replay in foreground.
+        do {
+            let d = driver([Self.notes]) { _, n in
+                n == 3 ? ["effect": "refused", "code": "covered_target", "reason": "window covered before return"] : nil
+            }
+            try await live(d)
+            await start("Type world and submit")
+            let r = try await call("t_cov", "type", ["x": 0.25, "y": 0.25, "text": "world", "submit": true])
+            XCTAssertFalse(r.ok)
+            XCTAssertTrue(r.partialDelivery)
+            XCTAssertEqual(r.typedTextCommitted, "world")
+            XCTAssertEqual(acts.map(\.action), ["click", "type_text", "press_key"], "must never replay click/type in foreground after covered_target")
+        }
     }
 }
