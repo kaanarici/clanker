@@ -79,10 +79,15 @@ public struct CursorGesture: Equatable, Identifiable, Sendable {
 
 public final class CursorMotionEngine: @unchecked Sendable {
     /// Display bounds in global CG points; set by the overlay stage.
-    var displays: [CGRect] = []
+    private var _displays: [CGRect] = []
+    var displays: [CGRect] {
+        get { lock.withLock { _displays } }
+        set { lock.withLock { _displays = newValue } }
+    }
     private let lock = NSLock()
 
-    public private(set) var state: CursorState
+    private var _state: CursorState
+    public var state: CursorState { lock.withLock { _state } }
     private var startPointCG: CGPoint
     private var targetPointCG: CGPoint
     private var moveStartSec: Double = 0
@@ -93,7 +98,8 @@ public final class CursorMotionEngine: @unchecked Sendable {
     /// When the flight was shortened to keep pace with quick actions, its speed ramp (share of the
     /// flight) for a near-linear cruise (see `cruiseCurve`); nil for a calm flight.
     private var flightRamp: Double?
-    public private(set) var ripples: [ClickRipple] = []
+    private var _ripples: [ClickRipple] = []
+    public var ripples: [ClickRipple] { lock.withLock { _ripples } }
     private var lastTickSec: Double?
     private var legs: [CGPoint] = []
     private var legReduceMotion = false
@@ -142,11 +148,11 @@ public final class CursorMotionEngine: @unchecked Sendable {
         // Cues still playing from earlier actions wind down within the new gap too.
         if let gap = paceGapSec {
             let end = now + gap * Self.cueShare
-            ripples = ripples.map { r in
+            _ripples = _ripples.map { r in
                 ClickRipple(id: r.id, centerCG: r.centerCG, createdAtSec: r.createdAtSec,
                             durationSec: min(r.durationSec, max(0, end - r.createdAtSec)), isRightClick: r.isRightClick)
             }
-            state.gestures = state.gestures.map { g in
+            _state.gestures = _state.gestures.map { g in
                 CursorGesture(id: g.id, kind: g.kind, createdAtSec: g.createdAtSec, durationSec: min(g.durationSec, max(0, end - g.createdAtSec)))
             }
         }
@@ -159,7 +165,7 @@ public final class CursorMotionEngine: @unchecked Sendable {
     }
 
     public init(initialPositionCG: CGPoint = CGPoint(x: 400, y: 300)) {
-        self.state = CursorState(positionCG: initialPositionCG)
+        self._state = CursorState(positionCG: initialPositionCG)
         self.startPointCG = initialPositionCG
         self.targetPointCG = initialPositionCG
     }
@@ -194,7 +200,7 @@ public final class CursorMotionEngine: @unchecked Sendable {
         return u * u * u * (10 - 15 * u + 6 * u * u)
     }
 
-    func setDisplays(_ rects: [CGRect]) { lock.withLock { displays = rects } }
+    func setDisplays(_ rects: [CGRect]) { lock.withLock { _displays = rects } }
 
     public func moveTo(
         _ targetCG: CGPoint,
@@ -207,25 +213,25 @@ public final class CursorMotionEngine: @unchecked Sendable {
 
         // Streamed arguments preview a target before the final command arrives. Restarting
         // that flight also treats the token gap as the pace of the next physical action.
-        if activeAnimation, !reduceMotion, !state.holding, legs.isEmpty, targetCG == targetPointCG {
+        if activeAnimation, !reduceMotion, !_state.holding, legs.isEmpty, targetCG == targetPointCG {
             return max(0, moveStartSec + moveDurationSec - nowSec)
         }
         legs.removeAll()
-        state.holding = false
+        _state.holding = false
         let gap = notePace(nowSec)
-        let dist = Double(hypot(targetCG.x - state.positionCG.x, targetCG.y - state.positionCG.y))
-        if Self.hops(from: state.positionCG, to: targetCG, visible: state.visible,
-                     displays: displays, reduceMotion: reduceMotion), dist > 0.5 {
-            state.hop = CursorHop(from: state.positionCG, startSec: nowSec, fadeOnly: reduceMotion)
-            state.positionCG = targetCG
-            state.velocityCG = .zero
-            state.visible = true
+        let dist = Double(hypot(targetCG.x - _state.positionCG.x, targetCG.y - _state.positionCG.y))
+        if Self.hops(from: _state.positionCG, to: targetCG, visible: _state.visible,
+                     displays: _displays, reduceMotion: reduceMotion), dist > 0.5 {
+            _state.hop = CursorHop(from: _state.positionCG, startSec: nowSec, fadeOnly: reduceMotion)
+            _state.positionCG = targetCG
+            _state.velocityCG = .zero
+            _state.visible = true
             activeAnimation = false
             startPointCG = targetCG
             targetPointCG = targetCG
             trailSamples.removeAll()   // no streak across the hop
             carryCG = .zero
-            state.stretch = 0
+            _state.stretch = 0
             stretchVelocity = 0
             return CursorHop.totalSec
         }
@@ -235,11 +241,11 @@ public final class CursorMotionEngine: @unchecked Sendable {
         let quick = requested == 0 && dist > 0.5
         let calm = quick ? max(0.075, dist / (Self.cruiseSpeed * (1 - Self.maxCruiseRamp))) : requested
         let duration = Self.pacedFlight(calm, distance: dist, gap: gap)
-        state.hop = quick ? CursorHop(from: state.positionCG, startSec: nowSec, fadeOnly: false, travelSec: duration) : nil
+        _state.hop = quick ? CursorHop(from: _state.positionCG, startSec: nowSec, fadeOnly: false, travelSec: duration) : nil
         // Mid-flight, the pointer keeps its momentum and curves onto the new target.
-        let v = activeAnimation ? state.velocityCG : .zero
-        state.visible = true
-        startPointCG = state.positionCG
+        let v = activeAnimation ? _state.velocityCG : .zero
+        _state.visible = true
+        startPointCG = _state.positionCG
         targetPointCG = targetCG
         moveStartSec = nowSec
         moveDurationSec = duration
@@ -247,8 +253,8 @@ public final class CursorMotionEngine: @unchecked Sendable {
         carryCG = Self.carry(velocity: v, duration: duration)
 
         if duration <= 0.001 {
-            state.positionCG = targetCG
-            state.velocityCG = .zero
+            _state.positionCG = targetCG
+            _state.velocityCG = .zero
             activeAnimation = false
         } else {
             activeAnimation = true
@@ -304,28 +310,28 @@ public final class CursorMotionEngine: @unchecked Sendable {
     public func emitGesture(_ kind: CursorGesture.Kind, durationSec: Double, nowSec: Double = LiveClock.monotonicSeconds()) {
         lock.lock()
         defer { lock.unlock() }
-        state.visible = true
+        _state.visible = true
         // Quickly fade out older cues from earlier steps so rapid state changes stay crisp,
         // while allowing cues emitted together at the same instant to coexist.
-        state.gestures = state.gestures.map { g in
+        _state.gestures = _state.gestures.map { g in
             let elapsed = nowSec - g.createdAtSec
             guard elapsed >= 0.05 else { return g }
             return CursorGesture(id: g.id, kind: g.kind, createdAtSec: g.createdAtSec,
                                  durationSec: min(g.durationSec, elapsed + 0.08))
         }
         let d = Self.paced(durationSec, share: Self.cueShare, gap: notePace(nowSec), floor: 0.12)
-        state.gestures.append(CursorGesture(id: UUID(), kind: kind, createdAtSec: nowSec, durationSec: d))
+        _state.gestures.append(CursorGesture(id: UUID(), kind: kind, createdAtSec: nowSec, durationSec: d))
     }
 
     public func snapToDrawingPoint(_ pointCG: CGPoint) {
         lock.lock()
         defer { lock.unlock() }
-        let dx = pointCG.x - state.positionCG.x
-        let dy = pointCG.y - state.positionCG.y
-        state.positionCG = pointCG
-        state.velocityCG = CGPoint(x: dx * 60, y: dy * 60)
+        let dx = pointCG.x - _state.positionCG.x
+        let dy = pointCG.y - _state.positionCG.y
+        _state.positionCG = pointCG
+        _state.velocityCG = CGPoint(x: dx * 60, y: dy * 60)
         drewSinceTick = true
-        state.visible = true
+        _state.visible = true
         activeAnimation = false
     }
 
@@ -333,11 +339,11 @@ public final class CursorMotionEngine: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         // Mid-flight the pointer lands on its own; snapping it to the click would jump it for a frame.
-        if !activeAnimation { state.positionCG = pointCG }
-        state.visible = true
-        state.isPressed = true
-        state.pressedAtSec = nowSec
-        ripples.append(
+        if !activeAnimation { _state.positionCG = pointCG }
+        _state.visible = true
+        _state.isPressed = true
+        _state.pressedAtSec = nowSec
+        _ripples.append(
             ClickRipple(
                 id: UUID(),
                 centerCG: pointCG,
@@ -353,10 +359,10 @@ public final class CursorMotionEngine: @unchecked Sendable {
         defer { lock.unlock() }
         activeAnimation = false
         legs.removeAll()
-        state.holding = false
-        targetPointCG = state.positionCG
-        state.velocityCG = .zero
-        state.isPressed = false
+        _state.holding = false
+        targetPointCG = _state.positionCG
+        _state.velocityCG = .zero
+        _state.isPressed = false
         carryCG = .zero
     }
 
@@ -364,12 +370,12 @@ public final class CursorMotionEngine: @unchecked Sendable {
     public func hasActiveAnimation(at nowSec: Double = LiveClock.monotonicSeconds()) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        if activeAnimation || !legs.isEmpty || state.hop != nil || !ripples.isEmpty
-            || !state.gestures.isEmpty || !trailSamples.isEmpty || state.isPressed {
+        if activeAnimation || !legs.isEmpty || _state.hop != nil || !_ripples.isEmpty
+            || !_state.gestures.isEmpty || !trailSamples.isEmpty || _state.isPressed {
             return true
         }
-        if state.stretch != 0 { return true }
-        if let pressed = state.pressedAtSec, nowSec >= pressed, nowSec - pressed < 0.65 { return true }
+        if _state.stretch != 0 { return true }
+        if let pressed = _state.pressedAtSec, nowSec >= pressed, nowSec - pressed < 0.65 { return true }
         return false
     }
 
@@ -378,16 +384,16 @@ public final class CursorMotionEngine: @unchecked Sendable {
         defer { lock.unlock() }
         activeAnimation = false
         legs.removeAll()
-        state.visible = false
-        state.isPressed = false
-        state.holding = false
-        state.hop = nil
-        state.gestures.removeAll()
+        _state.visible = false
+        _state.isPressed = false
+        _state.holding = false
+        _state.hop = nil
+        _state.gestures.removeAll()
         trailSamples.removeAll()
-        state.trail.removeAll()
-        ripples.removeAll()
+        _state.trail.removeAll()
+        _ripples.removeAll()
         carryCG = .zero
-        state.stretch = 0
+        _state.stretch = 0
         stretchVelocity = 0
     }
 
@@ -407,30 +413,30 @@ public final class CursorMotionEngine: @unchecked Sendable {
             // Keeping pace with quick actions, a near-linear cruise so speed never spikes.
             let eased = flightRamp.map { Self.cruiseCurve(rawT, ramp: $0) }
                 ?? (carryCG == .zero ? Self.flightCurve(rawT) : Self.minimumJerk(rawT))
-            let prev = state.positionCG
+            let prev = _state.positionCG
             let b = Self.bend(rawT)
             let nx = startPointCG.x + (targetPointCG.x - startPointCG.x) * CGFloat(eased) + carryCG.x * b
             let ny = startPointCG.y + (targetPointCG.y - startPointCG.y) * CGFloat(eased) + carryCG.y * b
-            state.positionCG = CGPoint(x: nx, y: ny)
-            state.velocityCG = CGPoint(x: (nx - prev.x) / dt, y: (ny - prev.y) / dt)
+            _state.positionCG = CGPoint(x: nx, y: ny)
+            _state.velocityCG = CGPoint(x: (nx - prev.x) / dt, y: (ny - prev.y) / dt)
 
             if rawT >= 1.0 {
                 activeAnimation = false
-                state.positionCG = targetPointCG
-                state.velocityCG = .zero
-                state.holding = false
+                _state.positionCG = targetPointCG
+                _state.velocityCG = .zero
+                _state.holding = false
                 carryCG = .zero
             }
         } else {
-            state.isPressed = false
-            if drewSinceTick { drewSinceTick = false } else { state.velocityCG = .zero }
+            _state.isPressed = false
+            if drewSinceTick { drewSinceTick = false } else { _state.velocityCG = .zero }
         }
 
         // The next drag leg starts once the pointer has arrived: press, then carry at an even pace.
         if !activeAnimation, !legs.isEmpty {
             let end = legs.removeFirst()
-            let dist = Double(hypot(end.x - state.positionCG.x, end.y - state.positionCG.y))
-            startPointCG = state.positionCG
+            let dist = Double(hypot(end.x - _state.positionCG.x, end.y - _state.positionCG.y))
+            startPointCG = _state.positionCG
             targetPointCG = end
             moveStartSec = nowSec
             moveDurationSec = legReduceMotion ? 0.001
@@ -438,20 +444,20 @@ public final class CursorMotionEngine: @unchecked Sendable {
             activeAnimation = true
             flightRamp = nil
             carryCG = .zero
-            state.holding = true
-            state.pressedAtSec = nowSec
+            _state.holding = true
+            _state.pressedAtSec = nowSec
         }
         stepStretch(dt: dt)
-        if let hop = state.hop, hop.isDone(at: nowSec) { state.hop = nil }
-        state.gestures.removeAll { nowSec - $0.createdAtSec > $0.durationSec }
-        ripples.removeAll { $0.isExpired(at: nowSec) }
+        if let hop = _state.hop, hop.isDone(at: nowSec) { _state.hop = nil }
+        _state.gestures.removeAll { nowSec - $0.createdAtSec > $0.durationSec }
+        _ripples.removeAll { $0.isExpired(at: nowSec) }
         // Trail: only sample while the pointer is actually moving so the trail drains to empty at rest.
-        if state.visible && (activeAnimation || hypot(state.velocityCG.x, state.velocityCG.y) > 1) {
-            trailSamples.append((state.positionCG, nowSec))
+        if _state.visible && (activeAnimation || hypot(_state.velocityCG.x, _state.velocityCG.y) > 1) {
+            trailSamples.append((_state.positionCG, nowSec))
         }
         trailSamples.removeAll { nowSec - $0.at > Self.trailSec }
-        state.trail = trailSamples.map(\.point)
-        return (state, ripples)
+        _state.trail = trailSamples.map(\.point)
+        return (_state, _ripples)
     }
 
     /// Speed at which the body starts to stretch, and the speed past it that reaches `maxStretch`.
@@ -465,19 +471,19 @@ public final class CursorMotionEngine: @unchecked Sendable {
     /// 120 Hz look the same: the body lags the pointer's speed and squashes once as it settles. The
     /// axis follows the travel and holds once the pointer slows, so the squash lands along it.
     private func stepStretch(dt: Double) {
-        let v = state.velocityCG, speed = Double(hypot(v.x, v.y))
-        if speed > 200 { state.stretchAngle = atan2(v.y, v.x) }
+        let v = _state.velocityCG, speed = Double(hypot(v.x, v.y))
+        if speed > 200 { _state.stretchAngle = atan2(v.y, v.x) }
         let goal = Self.stretchGoal(speed: speed)
         let w = 2 * Double.pi * 5.0, z = 0.6
         let steps = max(1, Int((dt / (1.0 / 480)).rounded(.up))), h = CGFloat(dt / Double(steps))
-        var s = state.stretch, sv = stretchVelocity
+        var s = _state.stretch, sv = stretchVelocity
         for _ in 0..<steps {
             sv += (CGFloat(w * w) * (goal - s) - CGFloat(2 * z * w) * sv) * h
             s += sv * h
         }
         s = min(Self.maxStretch * 1.1, max(-Self.maxStretch * 0.5, s))
         if goal == 0, abs(s) < 0.002, abs(sv) < 0.02 { s = 0; sv = 0 }
-        state.stretch = s
+        _state.stretch = s
         stretchVelocity = sv
     }
 }

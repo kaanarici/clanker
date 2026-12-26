@@ -8,12 +8,15 @@ public enum WidgetHTMLShell {
 
     private static let stripRegexes: [NSRegularExpression] = [
         #"(?is)<iframe\b[^>]*>.*?</iframe>"#,
-        #"(?is)<iframe\b[^>]*/>"#,
+        #"(?is)<iframe\b[^>]*>"#,
         #"(?is)<object\b[^>]*>.*?</object>"#,
+        #"(?is)<object\b[^>]*>"#,
         #"(?is)<embed\b[^>]*>"#,
         #"(?is)<script\b[^>]*\bsrc\s*=[^>]*>.*?</script>"#,
         #"(?is)<link\b[^>]*\bhref\s*=\s*['\"]?https?://[^>]*>"#
     ].compactMap { try? NSRegularExpression(pattern: $0) }
+
+    private static let hexAccentRegex = try? NSRegularExpression(pattern: #"^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$"#)
 
     private static let styleRegex = try? NSRegularExpression(pattern: #"(?is)<style\b[^>]*>.*?</style>"#)
 
@@ -28,7 +31,12 @@ public enum WidgetHTMLShell {
 
     public static func wrap(html rawHTML: String, title: String, accentHex: String = AgentColor.cobalt.hex) -> String {
         let bodyContent = extractBody(from: sanitize(rawHTML))
-        let safeAccent = accentHex.hasPrefix("#") ? accentHex : "#2B6AF5"
+        let safeAccent: String = if let regex = hexAccentRegex,
+                                    regex.firstMatch(in: accentHex, range: NSRange(accentHex.startIndex..., in: accentHex)) != nil {
+            accentHex
+        } else {
+            "#2B6AF5"
+        }
         let escapedTitle = title
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")

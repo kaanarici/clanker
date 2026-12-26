@@ -123,23 +123,26 @@ public struct HelperCursorState: Equatable, Identifiable, Sendable {
 /// Whose turn it is to ask the person something: one card at a time, so `Tab` always means that card. The main agent goes
 /// before waiting helpers, and helpers go in the order they came.
 public actor ConfirmTurn {
-    private var owner: String?
-    private var waiting: [(token: UUID, ownerID: String, isMain: Bool, answer: CheckedContinuation<Bool, Never>)] = []
+    private var active: (token: UUID, ownerID: String)?
+    private var waiting: [(token: UUID, ownerID: String, isMain: Bool, answer: CheckedContinuation<UUID?, Never>)] = []
 
     public init() {}
 
-    /// False if cancelled while waiting.
-    public func acquire(ownerID: String, isMain: Bool) async -> Bool {
-        guard !Task.isCancelled else { return false }
-        if owner == nil || owner == ownerID {
-            owner = ownerID
-            return true
-        }
+    /// Number of callers currently queued behind the active confirmation holder.
+    public var waitingCount: Int { waiting.count }
+
+    /// Acquires exclusive ownership of the confirmation slot and returns a unique lease token, or `nil` if cancelled.
+    public func acquireToken(ownerID: String, isMain: Bool) async -> UUID? {
+        guard !Task.isCancelled else { return nil }
         let token = UUID()
-        return await withTaskCancellationHandler {
+        if active == nil {
+            active = (token, ownerID)
+            return token
+        }
+        let granted: UUID? = await withTaskCancellationHandler {
             await withCheckedContinuation { answer in
                 if Task.isCancelled {
-                    answer.resume(returning: false)
+                    answer.resume(returning: nil)
                     return
                 }
                 let place = isMain ? waiting.firstIndex { !$0.isMain } ?? waiting.endIndex : waiting.endIndex
@@ -148,23 +151,42 @@ public actor ConfirmTurn {
         } onCancel: {
             Task { await self.giveUp([token]) }
         }
+        if let granted, Task.isCancelled {
+            release(token: granted)
+            return nil
+        }
+        return granted
+    }
+
+    /// False if cancelled while waiting.
+    public func acquire(ownerID: String, isMain: Bool) async -> Bool {
+        await acquireToken(ownerID: ownerID, isMain: isMain) != nil
+    }
+
+    public func release(token: UUID) {
+        guard active?.token == token else { return }
+        advance()
     }
 
     public func release(ownerID: String) {
-        guard owner == ownerID else { return }
-        let next = waiting.isEmpty ? nil : waiting.removeFirst()
-        owner = next?.ownerID
-        next?.answer.resume(returning: true)
+        guard active?.ownerID == ownerID else { return }
+        advance()
     }
 
     public func cancelAll(for ownerID: String) {
         giveUp(Set(waiting.filter { $0.ownerID == ownerID }.map(\.token)))
-        release(ownerID: ownerID)
+        if active?.ownerID == ownerID { advance() }
+    }
+
+    private func advance() {
+        let next = waiting.isEmpty ? nil : waiting.removeFirst()
+        active = next.map { ($0.token, $0.ownerID) }
+        next?.answer.resume(returning: next?.token)
     }
 
     private func giveUp(_ tokens: Set<UUID>) {
         let leaving = waiting.filter { tokens.contains($0.token) }
         waiting.removeAll { tokens.contains($0.token) }
-        leaving.forEach { $0.answer.resume(returning: false) }
+        leaving.forEach { $0.answer.resume(returning: nil) }
     }
 }

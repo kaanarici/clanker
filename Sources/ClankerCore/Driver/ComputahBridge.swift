@@ -307,10 +307,11 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
     public func sendRawRequest(
         requestID: String,
         wireData: Data,
-        timeoutSeconds: Double? = nil
+        timeoutSeconds: Double? = nil,
+        ignoreCancellation: Bool = false
     ) async throws -> (ok: Bool, lineData: Data, error: ComputahProtocolError?) {
         try ensureStarted()
-        try Task.checkCancellation()
+        if !ignoreCancellation { try Task.checkCancellation() }
         let timeout = timeoutSeconds ?? defaultTimeoutSeconds
         let msg: ComputahServerMessage = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { cont in
@@ -318,7 +319,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                     self?.takePending(requestID)?.resume(throwing: ComputahClientError.timeout(requestID))
                 } : nil
                 let alreadyCancelled: Bool = lock.withLock {
-                    if Task.isCancelled { return true }
+                    if !ignoreCancellation && Task.isCancelled { return true }
                     pending[requestID] = PendingRequest(continuation: cont, timeoutWork: timeoutWork)
                     return false
                 }
@@ -332,6 +333,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                 // A driver that has stopped reading blocks whoever writes to it, and the request would outlive its timeout.
                 writes.async { [weak self] in
                     guard let self else { return }
+                    guard self.lock.withLock({ self.pending[requestID] != nil }) else { return }
                     do {
                         try self.transport.writeLine(wireData)
                     } catch {
@@ -340,6 +342,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                 }
             }
         } onCancel: { [weak self] in
+            guard !ignoreCancellation else { return }
             self?.takePending(requestID)?.resume(throwing: CancellationError())
         }
         switch msg {
@@ -355,10 +358,11 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
     private func call<T: Decodable>(
         prefix: String,
         timeout: Double? = nil,
+        ignoreCancellation: Bool = false,
         encode: (String) throws -> Data
     ) async throws -> T {
         let reqID = nextRequestID(prefix: prefix)
-        let resp = try await sendRawRequest(requestID: reqID, wireData: try encode(reqID), timeoutSeconds: timeout)
+        let resp = try await sendRawRequest(requestID: reqID, wireData: try encode(reqID), timeoutSeconds: timeout, ignoreCancellation: ignoreCancellation)
         if !resp.ok {
             throw ComputahClientError.driverError(
                 resp.error ?? ComputahProtocolError(code: "driver_error", message: "computah returned ok=false")
@@ -449,14 +453,14 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
 
     public func endForeground(leaseID: String, foregroundID: String? = nil, reason: String? = nil) async throws -> ComputahEndForegroundResponse {
         defer { invalidateWindowListCache() }
-        return try await call(prefix: "endfg", timeout: 5.0) {
+        return try await call(prefix: "endfg", timeout: 5.0, ignoreCancellation: true) {
             try ComputahNDJSONWire.encodeEndForegroundEnvelope(requestID: $0, leaseID: leaseID, foregroundID: foregroundID, reason: reason)
         }
     }
 
     public func stopLease(leaseID: String, reason: String? = nil, userInitiated: Bool = true) async throws -> ComputahStopResponse {
         defer { invalidateWindowListCache() }
-        return try await call(prefix: "stop", timeout: 5.0) {
+        return try await call(prefix: "stop", timeout: 5.0, ignoreCancellation: true) {
             try ComputahNDJSONWire.encodeStopEnvelope(requestID: $0, leaseID: leaseID, reason: reason ?? "stopped", userInitiated: userInitiated)
         }
     }
@@ -473,7 +477,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         guard lock.withLock({ started }) else { return }
         let reqID = nextRequestID(prefix: "shutdown")
         if let wire = try? ComputahNDJSONWire.encodeEnvelope(requestID: reqID, method: "shutdown") {
-            _ = try? await sendRawRequest(requestID: reqID, wireData: wire, timeoutSeconds: 2.0)
+            _ = try? await sendRawRequest(requestID: reqID, wireData: wire, timeoutSeconds: 2.0, ignoreCancellation: true)
         }
         terminate()
     }
@@ -592,12 +596,20 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                         payload: payload, targetPointCG: nil, approvedByReview: proposal.approvedByReview, stayInBackground: proposal.stayInBackground)
                     let receipt = try await dispatchWithForegroundFallback(step, startEpoch: startEpoch, coordinator: coordinator)
                     last = receipt
-                    if isRefused(receipt) {
+                    if stopsChain(receipt) {
                         let note = i > 0
                             ? "Already pressed: \(chords[..<i].joined(separator: ",")). Left: \(chords[i...].joined(separator: ",")). Don't press the first ones again."
                             : nil
-                        return mapReceipt(receipt, proposal: proposal, startNS: startNS, coordinator: coordinator,
-                                          partialDelivery: i > 0, extraNote: note)
+                        if isRefused(receipt) {
+                            return mapReceipt(receipt, proposal: proposal, startNS: startNS, coordinator: coordinator,
+                                              partialDelivery: i > 0, extraNote: note)
+                        }
+                        let detail = [receipt.effect.detailMessage ?? "Key delivery was interrupted; stopping key run.", note]
+                            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "; ")
+                        return ComputahActionReceipt.refused(
+                            proposal, method: "act", since: startNS, code: "delivery_uncertain",
+                            message: detail, partialDelivery: true
+                        )
                     }
                     deliveredSubsteps += 1
                     if i + 1 < chords.count {
@@ -631,6 +643,21 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                                       extraNote: "Text was already typed; Return was not pressed.")
                 }
                 coordinator.markActionCompleted(proposal.commandID)
+                if stopsChain(keyReceipt) || keyReceipt.effect.effectName == "suspected_noop" {
+                    let returnUncertain = if case .unverifiable(_, true) = keyReceipt.effect { true } else { false }
+                    let parts = [done.message, keyReceipt.effect.detailMessage, "Text was already typed; Return delivery could not be verified."]
+                        .compactMap { $0 }.filter { !$0.isEmpty }
+                    return ComputahActionReceipt(
+                        ok: true, commandID: proposal.commandID, toolCallID: proposal.toolCallID, method: "act",
+                        elapsedMS: LiveClock.elapsedMilliseconds(since: startNS),
+                        message: parts.joined(separator: "; "),
+                        typedTextCommitted: done.typedTextCommitted,
+                        effectKind: keyReceipt.effect.effectName,
+                        coveringWindowID: keyReceipt.effect.coveringWindowID,
+                        partialDelivery: false,
+                        deliveryUncertain: returnUncertain
+                    )
+                }
             } else if submits, done.ok {
                 coordinator.markActionCompleted(proposal.commandID)
             }
@@ -794,7 +821,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
     }
 
     public func emergencyStop(leaseID: String?, reason: String) async {
-        guard let leaseID, !leaseID.isEmpty else { return }
+        guard let leaseID, !leaseID.isEmpty, lock.withLock({ started }) else { return }
         _ = try? await stopLease(leaseID: leaseID, reason: reason, userInitiated: true)
     }
 

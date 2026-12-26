@@ -250,7 +250,9 @@ public final class LiveCompanionController: ObservableObject {
     /// After the last live word, how long held work waits for the finished sentence before carrying on.
     public var speechHoldGraceNS: UInt64 = 3_000_000_000
     /// Brings back a window that stays minimized or on another desktop although its app is in front (tests inject it).
-    var surfaceOffSpaceWindow: (_ pid: UInt32, _ title: String) -> Bool = AppLaunch.surfaceOffSpaceWindow
+    var surfaceOffSpaceWindow: @MainActor (_ pid: UInt32, _ title: String) async -> Bool = { pid, title in
+        await Task.detached(priority: .userInitiated) { AppLaunch.surfaceOffSpaceWindow(pid: pid, title: title) }.value
+    }
     /// Optional test override for foreground system-overlay keyboard delivery.
     var deliverOverlayKey: ((_ proposal: ValidatedActionProposal, _ pid: UInt32) -> ComputahActionReceipt)?
     /// Checks whether `pid` owns a visible overlay window above layer 0 (tests override as needed).

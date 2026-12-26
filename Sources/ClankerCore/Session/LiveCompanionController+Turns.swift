@@ -506,7 +506,8 @@ extension LiveCompanionController {
         // Only so that no card comes up for it. `fittedToField` looks again when the key is about to go: a line before
         // this one may be opening the panel, or closing it. With a card asked for anyway, it says what the key does.
         if !update.payload.requiresReview, let chord = update.payload.hotkeyChord, LiveSessionCoordinator.guardedHotkeySummary(for: chord) != nil {
-            coordinator.inFilePanel = actionsAhead > 0 || (keyboardTarget?.pid ?? frontAppPID()).flatMap { inFilePanel?($0) } == true
+            let dependsOnFilePanel = LiveSessionCoordinator.guardedHotkeySummary(for: chord, inFilePanel: true) == nil
+            coordinator.inFilePanel = dependsOnFilePanel && (actionsAhead > 0 || (keyboardTarget?.pid ?? frontAppPID()).flatMap { inFilePanel?($0) } == true)
         }
         defer { coordinator.inFilePanel = false }
         let outcome = coordinator.ingest(update, liveObservation: coordinator.latestObservation, origin: origin)

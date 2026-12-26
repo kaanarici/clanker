@@ -172,15 +172,20 @@ extension LiveCompanionController {
     }
 
     private static func accessibilityHit(at point: CGPoint) -> WindowHit? {
+        let sys = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(sys, 0.25)
         var found: AXUIElement?
         var pid: pid_t = 0
-        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &found) == .success,
+        guard AXUIElementCopyElementAtPosition(sys, Float(point.x), Float(point.y), &found) == .success,
               let hit = found, AXUIElementGetPid(hit, &pid) == .success, pid > 0 else { return nil }
+        AXUIElementSetMessagingTimeout(hit, 0.25)
         // A sheet is a window of its own on screen, whatever window its controls say they are in. Those of an Open or
         // Save panel don't say. Their parents lead there.
         var at: AXUIElement? = hit
         for _ in 0..<20 {
-            guard let here = at, ![kAXSheetRole, kAXWindowRole].contains(here.role) else { break }
+            guard let here = at else { break }
+            AXUIElementSetMessagingTimeout(here, 0.25)
+            guard ![kAXSheetRole, kAXWindowRole].contains(here.role) else { break }
             at = here.parent
         }
         if at.map({ [kAXSheetRole, kAXWindowRole].contains($0.role) }) != true { at = hit.element(kAXWindowAttribute) }
@@ -554,6 +559,12 @@ extension LiveCompanionController {
     /// driver still calibrates points to window coordinates, and the fresh snapshot id passes its stale checks.
     private func observeWindowWithImage(_ w: ComputahWindowInfo, client: ComputahProcessClient,
                                         screenshot: Bool) async throws -> (Observation, ComputahCapturedImage?) {
+        let cachedLeaseID = leases[w.windowID]?.leaseID
+        func clearLeaseIfUnchanged(_ failedLeaseID: String?) {
+            if let failedLeaseID, leases[w.windowID]?.leaseID == failedLeaseID {
+                leases[w.windowID] = nil
+            }
+        }
         func look() async throws -> (Observation, ComputahCapturedImage?) {
             var lease = leases[w.windowID]
             if lease == nil {
@@ -582,10 +593,29 @@ extension LiveCompanionController {
                 computahElements: seen.elements, computahScaleX: seen.scaleX, computahScaleY: seen.scaleY,
                 computahImageWidth: seen.imageWidth, computahImageHeight: seen.imageHeight), seen.screenshot)
         }
-        do { return try await look() } catch { leases[w.windowID] = nil }
-        // A lease can have ended on the driver's side: once more on a new one.
-        do { return try await look() } catch {
-            leases[w.windowID] = nil
+        let shouldRetryOnCachedLease: (Error) -> Bool = { error in
+            guard cachedLeaseID != nil, !Task.isCancelled, !(error is CancellationError) else { return false }
+            switch error {
+            case ComputahClientError.timeout, ComputahClientError.transportClosed, ComputahClientError.binaryNotFound:
+                return false
+            case ComputahClientError.driverError(let err):
+                return Self.reobserveRefusals.contains(err.refusal ?? err.code)
+            default:
+                return true
+            }
+        }
+        do {
+            return try await look()
+        } catch {
+            clearLeaseIfUnchanged(cachedLeaseID)
+            guard shouldRetryOnCachedLease(error) else { throw error }
+        }
+        // A cached lease can have ended on the driver's side: retry once on a fresh lease.
+        let retryLeaseID = leases[w.windowID]?.leaseID
+        do {
+            return try await look()
+        } catch {
+            clearLeaseIfUnchanged(leases[w.windowID]?.leaseID ?? retryLeaseID)
             throw error
         }
     }

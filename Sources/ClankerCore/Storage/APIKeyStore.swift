@@ -96,8 +96,8 @@ public enum SecretScrubber {
         // Common provider key shapes (OpenAI, Anthropic, OpenRouter, Gemini)
         #"\bsk-[A-Za-z0-9._-]{10,}\b"#,
         #"\bAIza[0-9A-Za-z_-]{16,}\b"#,
-        // Basic auth in URLs (https://user:pass@host)
-        #"(https?://[^/\s:@]+:)[^/\s@]+@"#
+        // Basic auth in URLs (https://user:pass@host, wss://user:pass@host)
+        #"((?:https?|wss?)://[^/\s:@]+:)[^/\s@]+@"#
     ]
 
     private static let compiledRules: [(regex: NSRegularExpression, template: String)] = patterns.compactMap { pattern in

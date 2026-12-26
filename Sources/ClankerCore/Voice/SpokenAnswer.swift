@@ -70,8 +70,8 @@ extension LiveCompanionController {
             wordsForCard = (card.id, said)
             cardReading = Task { @MainActor [weak self] in
                 let answer = SpokenAnswer.checked(await readAnswer(said.text, card.text), said: said.text)
-                // Still talking: the rest of the sentence decides.
-                guard !Task.isCancelled, let self, !self.isUserSpeaking else { return }
+                // Still talking, or the card was already answered/dismissed: never steer from stale words.
+                guard !Task.isCancelled, let self, !self.isUserSpeaking, self.activeConfirm?.id == card.id else { return }
                 self.wordsForCard = nil
                 Self.log("voice: answer read as \(answer.rawValue)")
                 switch answer {

@@ -23,7 +23,7 @@ public struct ControlUnderPoint: Equatable, Sendable {
     }
 
     private static let controls: Set<String> = ["AXButton", "AXMenuItem", "AXMenuBarItem", "AXMenuButton", "AXPopUpButton", "AXLink", "AXCheckBox",
-                                                "AXRadioButton", "AXTextField", "AXTextArea", "AXComboBox", "AXSlider", "AXDisclosureTriangle",
+                                                "AXRadioButton", "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSlider", "AXDisclosureTriangle",
                                                 "AXRow", "AXCell", "AXTab", "AXIncrementor", "AXColorWell", "AXImage", "AXCanvas"]
 
     /// A number box in a web page is an incrementor.
@@ -123,21 +123,22 @@ public struct ControlUnderPoint: Equatable, Sendable {
 
     /// Whether an Open or Save panel has the keyboard. Its shortcuts are its own: ⇧⌘D is the Desktop.
     static func isInFilePanel(pid: UInt32) -> Bool {
-        var at = element(kAXFocusedUIElementAttribute, of: pid)
+        var at = element(kAXFocusedUIElementAttribute, of: pid, timeout: 0.15)
         for _ in 0..<12 {
             guard let here = at else { return false }
+            AXUIElementSetMessagingTimeout(here, 0.15)
             if ["save-panel", "open-panel", "SavePanel", "OpenPanel"].contains(here.text(kAXIdentifierAttribute)) { return true }
             at = here.parent
         }
         return false
     }
 
-    private static func element(_ name: String, of pid: UInt32) -> AXUIElement? {
+    private static func element(_ name: String, of pid: UInt32, timeout: Float = 0.6) -> AXUIElement? {
         var found: CFTypeRef?
         guard ask(pid, { AXUIElementCopyAttributeValue($0, name as CFString, &found) }),
               let found, CFGetTypeID(found) == AXUIElementGetTypeID() else { return nil }
         let element = found as! AXUIElement
-        AXUIElementSetMessagingTimeout(element, 0.6)
+        AXUIElementSetMessagingTimeout(element, timeout)
         return element
     }
 
@@ -152,7 +153,7 @@ public struct ControlUnderPoint: Equatable, Sendable {
         return false
     }
 
-    private static let textRoles: Set<String> = ["AXTextArea", "AXTextField", "AXComboBox"]
+    private static let textRoles: Set<String> = ["AXTextArea", "AXTextField", "AXSearchField", "AXComboBox"]
 
     /// Everything a field is called. The grey hint in an empty chat box is often the only thing that says "message".
     private static func fieldName(_ field: AXUIElement) -> String {

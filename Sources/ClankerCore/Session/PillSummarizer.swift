@@ -11,8 +11,13 @@ public final class PillSummarizer: @unchecked Sendable {
     public typealias FetchHandler = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
     private let fetch: FetchHandler
+    private let lock = NSLock()
+    private var _budget: LiveBudget?
     /// Where its own small costs are counted.
-    public var budget: LiveBudget?
+    public var budget: LiveBudget? {
+        get { lock.withLock { _budget } }
+        set { lock.withLock { _budget = newValue } }
+    }
 
     /// One session, so each label or rewrite reuses the open connection instead of shaking hands again.
     private static let session: URLSession = {

@@ -99,6 +99,10 @@ extension LiveCompanionController {
             helperRetireTasks.removeValue(forKey: id)?.cancel()
             helperRunners.removeValue(forKey: id)?.cancel()
             activeWidgets.removeAll { $0.ownerID == id }
+            if let active = activeConfirm, overlayEngine.confirmState(id: active.id)?.ownerID == id {
+                clearCardReading()
+                activeConfirm = nil
+            }
             overlayEngine.cancelOwner(id, toOrbCG: marbleHomeCG(for: id), reduceMotion: effectiveReduceMotion)
             Task { await self.confirmTurn.cancelAll(for: id) }
         }

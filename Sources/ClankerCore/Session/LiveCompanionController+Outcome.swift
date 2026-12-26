@@ -17,6 +17,8 @@ final class PageWatcher: @unchecked Sendable {
     private let lock = NSLock()
     private var cachedWindow: AXUIElement?
     private var web: AXUIElement?
+    private var lastWebProbeNS: UInt64 = 0
+    private static let nonWebRetryNS: UInt64 = 2_000_000_000
 
     init(pid: UInt32) {
         app = AXUIElementCreateApplication(pid_t(pid))
@@ -30,9 +32,19 @@ final class PageWatcher: @unchecked Sendable {
     private func readLocked() -> PageState? {
         guard let window = app.element(kAXFocusedWindowAttribute) ?? app.element(kAXMainWindowAttribute) else { return nil }
         let sameWindow = cachedWindow.map { CFEqual($0, window) } ?? false
-        if !sameWindow || (web.map({ $0.value("AXURL") == nil && $0.role.isEmpty }) ?? true) {
+        let now = LiveClock.monotonicNanoseconds()
+        let shouldProbe: Bool
+        if !sameWindow {
+            shouldProbe = true
+        } else if let web {
+            shouldProbe = web.value("AXURL") == nil && web.role.isEmpty
+        } else {
+            shouldProbe = now >= lastWebProbeNS && now - lastWebProbeNS >= Self.nonWebRetryNS
+        }
+        if shouldProbe {
             cachedWindow = window
             web = Self.webArea(in: window)
+            lastWebProbeNS = now
         }
         guard let web else { return nil }
         let busy = web.value("AXElementBusy") as? Bool == true || web.value("AXLoaded") as? Bool == false

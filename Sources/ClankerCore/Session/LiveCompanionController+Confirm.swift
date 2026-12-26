@@ -3,8 +3,14 @@ import Foundation
 
 /// Confirmations and action reviews: the on-screen well, click/Tab/voice answers, and review approval.
 extension LiveCompanionController {
+    func clearCardReading() {
+        wordsForCard = nil
+        cardReading = nil
+    }
+
     private func resolveActiveConfirm(approved: Bool) {
         guard let active = activeConfirm else { return }
+        clearCardReading()
         _ = overlayEngine.resolveConfirm(id: active.id, approved: approved)
         redrawOverlay()
     }
@@ -30,7 +36,9 @@ extension LiveCompanionController {
     /// Cancels a waiting confirmation (Stop, Esc, or `cancel_confirm`).
     @discardableResult
     public func cancelConfirm(id: String? = nil) -> Bool {
-        let resolved = overlayEngine.resolveConfirm(id: id ?? activeConfirm?.id, approved: false)
+        let targetID = id ?? activeConfirm?.id
+        if targetID != nil, targetID == activeConfirm?.id { clearCardReading() }
+        let resolved = overlayEngine.resolveConfirm(id: targetID, approved: false)
         redrawOverlay()
         return resolved != nil
     }
@@ -50,21 +58,25 @@ extension LiveCompanionController {
         let anchorCG = target ?? CGPoint(x: source.windowBoundsCG.midX, y: source.windowBoundsCG.midY)
         let slotOwner = ownerID ?? "main"
         let connection = coordinator.connectionNamespace
-        guard await confirmTurn.acquire(ownerID: slotOwner, isMain: ownerID == nil) else { return .cancelled }
-        defer { Task { await self.confirmTurn.release(ownerID: slotOwner) } }
+        guard let turnToken = await confirmTurn.acquireToken(ownerID: slotOwner, isMain: ownerID == nil) else { return .cancelled }
         var stillAsked: Bool { isCurrent(startEpoch) && coordinator.connectionNamespace == connection }
-        guard stillAsked, !usesComposerCard || coordinator.pendingReview?.commandID == id else { return .cancelled }
+        guard stillAsked, !usesComposerCard || coordinator.pendingReview?.commandID == id else {
+            await confirmTurn.release(token: turnToken)
+            return .cancelled
+        }
 
         if ownerID == nil {
             // A visible question ends the speech continuation window, even after refusal.
             lastVoiceSubmit?.hasVisibleAction = true
             if usesComposerCard { voiceReviewCount?.policy += 1 } else { voiceReviewCount?.tool += 1 }
         }
+        let previousLabel = ownerID == nil ? nil : taskLabel
+        let confirmLabel = usesComposerCard ? "Waiting for you" : "Confirm: \(label)"
         activeConfirm = (id: id, anchorCG: anchorCG, label: label)
         overlayEngine.presentConfirm(id: id, anchorCG: anchorCG, text: label, durationMS: defaultConfirmDurationMS, hasTarget: target != nil,
                                      usesComposerCard: usesComposerCard, targetRectCG: targetRectCG, ownerID: ownerID, accentColor: accentColor)
         redrawOverlay()
-        taskLabel = usesComposerCard ? "Waiting for you" : "Confirm: \(label)"
+        taskLabel = confirmLabel
         refreshUIState()
         var outcome: ConfirmToolOutcome?
         let start = LiveClock.monotonicNanoseconds()
@@ -73,10 +85,6 @@ extension LiveCompanionController {
         overlayEngine.onConfirmResolved = {
             previousOnResolved?()
             wake.continuation.yield()
-        }
-        defer {
-            overlayEngine.onConfirmResolved = previousOnResolved
-            wake.continuation.finish()
         }
         var iterator = wake.stream.makeAsyncIterator()
         while outcome == nil, stillAsked {
@@ -100,11 +108,21 @@ extension LiveCompanionController {
             case .elapsed?, nil: outcome = .timeout
             }
         }
+        overlayEngine.onConfirmResolved = previousOnResolved
+        wake.continuation.finish()
         if outcome == nil {
             overlayEngine.resolveConfirm(id: id, approved: false)
         }
         redrawOverlay()
-        if activeConfirm?.id == id { activeConfirm = nil }
+        if activeConfirm?.id == id {
+            clearCardReading()
+            activeConfirm = nil
+        }
+        if let previousLabel, taskLabel == confirmLabel {
+            taskLabel = previousLabel
+            refreshUIState()
+        }
+        await confirmTurn.release(token: turnToken)
         let answer = outcome ?? .cancelled
         Self.log("review source=\(usesComposerCard ? "policy" : "tool") target=\(target != nil) outcome=\(answer.rawValue) "
             + "duration=\(Int(LiveClock.elapsedMilliseconds(since: start)))ms")
@@ -121,6 +139,7 @@ extension LiveCompanionController {
         guard resultAtInput == .approved else {
             return denyPendingReview(outcome: resultAtInput == .cancelled ? .cancelled : .timeout, expected: review)
         }
+        clearCardReading()
         activeConfirm = nil
         executeApprovedReview(review, viaVoice: viaVoice)
     }
@@ -146,7 +165,10 @@ extension LiveCompanionController {
         let callID = coordinator.pendingReviewToolCallID
         if let denied = coordinator.pendingReview?.commandID {
             overlayEngine.resolveConfirm(id: denied, approved: false)
-            if activeConfirm?.id == denied { activeConfirm = nil }
+            if activeConfirm?.id == denied {
+                clearCardReading()
+                activeConfirm = nil
+            }
         }
         _ = coordinator.resolvePendingReview(decision: .denied)
         taskLabel = outcome == .timeout ? "Timed out" : "Review cancelled"

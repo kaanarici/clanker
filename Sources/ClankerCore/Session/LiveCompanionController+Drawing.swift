@@ -30,11 +30,19 @@ extension LiveCompanionController {
             activeWidgets.removeAll { wanted.contains($0.id) }
             removed = overlayEngine.removeAnnotations { id, _ in wanted.contains(drawingAliases[id] ?? "") || wanted.contains(id) }
         } else if let display = p.targetDisplayID, let bounds = displayBounds(display) {
+            drawQueue.removeAll { cmd in
+                let pts = cmd.payload.pointsCG(on: cmd.sourceObservation)
+                return !pts.isEmpty && pts.allSatisfy { bounds.contains($0) }
+            }
             activeWidgets.removeAll { bounds.contains($0.anchorCG) }
             removed = overlayEngine.removeAnnotations { _, center in bounds.contains(center) }
         } else {
             return -1
         }
+        let liveIDs = Set(overlayEngine.annotationSummaries().map(\.id))
+            .union(drawQueue.map(\.commandID))
+            .union(drawQueue.compactMap { $0.payload.drawingID.map { "named-\($0)" } })
+        drawingAliases = drawingAliases.filter { liveIDs.contains($0.key) }
         return removed + before - drawQueue.count - activeWidgets.count
     }
 

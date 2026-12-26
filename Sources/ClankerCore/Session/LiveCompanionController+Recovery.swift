@@ -303,8 +303,12 @@ extension LiveCompanionController {
     func handleDriverExit() {
         guard autoRecover else { return }
         keepTaskForLater()
-        letGo("paused")
+        let dead = computahClient
         computahClient = nil
+        activeDriver = fixtureDriver
+        leases.removeAll()
+        dead?.terminate()
+        letGo("paused")
         isLiveCapture = false
         issue = LiveIssue(.driverRestarting)
         taskLabel = "Restarting the controls"

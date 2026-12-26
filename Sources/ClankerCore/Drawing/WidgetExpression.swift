@@ -23,11 +23,8 @@ public enum WidgetExpression {
     public static func format(_ value: Double, style: String?) -> String {
         switch style?.lowercased() {
         case "currency", "$":
-            let f = NumberFormatter()
-            f.numberStyle = .currency
-            f.currencyCode = "USD"
-            f.maximumFractionDigits = abs(value) >= 100 ? 0 : 2
-            return f.string(from: NSNumber(value: value)) ?? String(format: "$%.0f", value)
+            let maxDigits = abs(value) >= 100 ? 0 : 2
+            return value.formatted(.currency(code: "USD").precision(.fractionLength(0...maxDigits)))
         case "currency_delta":
             let sign = value >= 0 ? "+" : "-"
             let absV = abs(value)
@@ -37,10 +34,7 @@ public enum WidgetExpression {
         case "percent", "%":
             return String(format: "%.1f%%", value)
         case "integer", "int":
-            let f = NumberFormatter()
-            f.numberStyle = .decimal
-            f.maximumFractionDigits = 0
-            return f.string(from: NSNumber(value: value.rounded())) ?? String(format: "%.0f", value)
+            return value.rounded().formatted(.number.precision(.fractionLength(0)))
         case "decimal":
             return String(format: "%.2f", value)
         case let custom? where custom.contains("{v}"):

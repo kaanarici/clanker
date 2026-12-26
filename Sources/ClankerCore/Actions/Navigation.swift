@@ -47,7 +47,7 @@ extension LiveCompanionController {
                 case .offSpace(let window) where isFrontmost() && !surfaced, .minimized(let window) where !surfaced:
                     guard tick > 0 else { break } // it may be on its way
                     surfaced = true
-                    _ = surfaceOffSpaceWindow(pid, window.title)
+                    _ = await surfaceOffSpaceWindow(pid, window.title)
                     (nextHelp, last) = (tick + 24, tick + 64)
                 case .onScreen(let window) where !raised, .offSpace(let window) where !raised:
                     raised = true

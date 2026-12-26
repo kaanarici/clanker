@@ -29,11 +29,23 @@ extension AppLaunch {
         return nil
     }
 
+    private static let cacheLock = NSLock()
+    private static var bundleRoleCache: [URL: AppRole?] = [:]
+    private static var cachedDefaultBrowser: (bundleID: String?, atNS: UInt64)?
+    private static let defaultBrowserTTLNS: UInt64 = 10_000_000_000
+
     /// Bundle identifier of macOS's default browser, unless that is a link router.
     static func defaultBrowserBundleID() -> String? {
+        let now = LiveClock.monotonicNanoseconds()
+        if let cached = cacheLock.withLock({ cachedDefaultBrowser }),
+           now >= cached.atNS, now - cached.atNS < defaultBrowserTTLNS {
+            return cached.bundleID
+        }
         let url = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!)
-        guard let id = url.flatMap(Bundle.init(url:))?.bundleIdentifier, !linkRouters.contains(where: id.lowercased().contains) else { return nil }
-        return id
+        let id = url.flatMap(Bundle.init(url:))?.bundleIdentifier
+        let resolved = id.flatMap { linkRouters.contains(where: $0.lowercased().contains) ? nil : $0 }
+        cacheLock.withLock { cachedDefaultBrowser = (resolved, now) }
+        return resolved
     }
 
     private static func role(bundleID: String?, name: String?, info: [String: Any]?) -> AppRole? {
@@ -42,11 +54,24 @@ extension AppLaunch {
                                urlSchemes: types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] })
     }
 
+    private static func cachedRole(for bundleURL: URL?, bundleID: String?, name: String?) -> AppRole? {
+        if let key = bundleURL?.standardizedFileURL {
+            if let hit = cacheLock.withLock({ bundleRoleCache[key] }) { return hit }
+            let info = Bundle(url: key)?.infoDictionary
+            let computed = role(bundleID: bundleID, name: name, info: info)
+            cacheLock.withLock {
+                if bundleRoleCache.count > 256 { bundleRoleCache.removeAll() }
+                bundleRoleCache[key] = computed
+            }
+            return computed
+        }
+        return role(bundleID: bundleID, name: name, info: nil)
+    }
+
     /// A running app's name with what it is for, as the desk map says it: `Aside [browser]`.
     static func annotatedAppName(for app: NSRunningApplication, defaultBrowserID: String?) -> String? {
         guard let name = app.localizedName, !name.isEmpty else { return nil }
-        let info = app.bundleURL.flatMap(Bundle.init(url:))?.infoDictionary
-        guard let role = role(bundleID: app.bundleIdentifier, name: name, info: info) else { return name }
+        guard let role = cachedRole(for: app.bundleURL, bundleID: app.bundleIdentifier, name: name) else { return name }
         let isDefault = role == .browser && defaultBrowserID != nil && app.bundleIdentifier == defaultBrowserID
         return "\(name) [\(isDefault ? "default browser" : role.rawValue)]"
     }
@@ -142,7 +167,12 @@ extension AppLaunch {
 
 extension AppLaunch.AppCandidate {
     init(app: NSRunningApplication, defaultBrowserID: String?) {
-        self.init(app.bundleURL.flatMap(Bundle.init(url:)), url: app.bundleURL, id: app.bundleIdentifier, name: app.localizedName, pid: app.pid,
+        self.init(bundleURL: app.bundleURL, bundleIdentifier: app.bundleIdentifier, localizedName: app.localizedName,
+                  pid: app.pid, defaultBrowserID: defaultBrowserID)
+    }
+
+    init(bundleURL: URL?, bundleIdentifier: String?, localizedName: String?, pid: UInt32?, defaultBrowserID: String?) {
+        self.init(bundleURL.flatMap(Bundle.init(url:)), url: bundleURL, id: bundleIdentifier, name: localizedName, pid: pid,
                   defaultBrowserID: defaultBrowserID)
     }
 

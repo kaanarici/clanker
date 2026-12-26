@@ -130,6 +130,10 @@ public final class ComputahStdioProcessTransport: ComputahNDJSONTransport, @unch
         self.binaryURL = binaryURL
         self.arguments = arguments
     }
+
+    deinit {
+        terminate()
+    }
     public var isAvailable: Bool { FileManager.default.isExecutableFile(atPath: binaryURL.path) }
     public var description: String { binaryURL.path }
 

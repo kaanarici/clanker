@@ -12,21 +12,26 @@ extension AppLaunch {
         func comesForward(within ticks: Int) async -> Bool {
             var seen = 0
             for _ in 0..<ticks {
-                if isCovered(pid) != nil {
-                    if seen == 0 || seen == 2 { raise(app, pid) }
+                if let covered = await Task.detached(priority: .userInitiated, operation: { isCovered(pid) }).value {
+                    if seen == 0 || seen == 2 {
+                        await Task.detached(priority: .userInitiated) { raiseAX(pid) }.value
+                        app.activate()
+                    }
                     seen += 1
                     let isFront = app.isActive || NSWorkspace.shared.frontmostApplication?.pid == pid
-                    if isFront, isCovered(pid) == false { return true }
+                    if isFront, !covered { return true }
                 }
                 try? await Task.sleep(for: .milliseconds(8))
             }
             return false
         }
 
-        if isCovered(pid) != nil {
+        if await Task.detached(priority: .userInitiated, operation: { isCovered(pid) != nil }).value {
             if await comesForward(within: 8) { return }
         } else {
-            element(pid).elements(kAXWindowsAttribute).first { $0.isTrue(kAXMinimizedAttribute) }?.set(kAXMinimizedAttribute, false)
+            await Task.detached(priority: .userInitiated) {
+                element(pid).elements(kAXWindowsAttribute).first { $0.isTrue(kAXMinimizedAttribute) }?.set(kAXMinimizedAttribute, false)
+            }.value
         }
         // Opened again the way the Dock does it, macOS switches desktops, and an app without a window makes one.
         // Activating it first would leave it in front with its window elsewhere.
@@ -34,7 +39,7 @@ extension AppLaunch {
         _ = await comesForward(within: 20)
     }
 
-    private static func raise(_ app: NSRunningApplication, _ pid: UInt32) {
+    private static func raiseAX(_ pid: UInt32) {
         let ax = element(pid)
         ax.set(kAXFrontmostAttribute, true)
         let windows = [kAXFocusedWindowAttribute, kAXMainWindowAttribute].compactMap { ax.element($0) } + ax.elements(kAXWindowsAttribute)
@@ -42,7 +47,6 @@ extension AppLaunch {
         if let window = windows.first(where: { !$0.isTrue(kAXMinimizedAttribute) && $0.frame.map { $0.width > 90 && $0.height > 90 } ?? true }) {
             AXUIElementPerformAction(window, kAXRaiseAction as CFString)
         }
-        app.activate()
     }
 
     /// Whether another app's window lies over the front one of `pid`. Nil when it has none on screen.
@@ -65,7 +69,7 @@ extension AppLaunch {
 
     /// For someone who told macOS not to switch desktops with the app, and for when it doesn't: picks the window in the
     /// app's Window menu, or presses its Dock icon.
-    @MainActor static func surfaceOffSpaceWindow(pid: UInt32, title: String) -> Bool {
+    nonisolated static func surfaceOffSpaceWindow(pid: UInt32, title: String) -> Bool {
         pickInWindowMenu(pid: pid, title: title) || pressDockIcon(pid: pid)
     }
 

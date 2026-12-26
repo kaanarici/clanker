@@ -419,7 +419,9 @@ public final class LiveSessionCoordinator: @unchecked Sendable {
         if kind == .hotkey, let chord = payload.hotkeyChord, Self.guardedHotkeySummary(for: chord, inFilePanel: _inFilePanel) != nil { return true }
         // Only what is being clicked or pressed counts; ordinary typed prose never triggers a review.
         guard kind.isClick else { return false }
+        if let label = payload.targetLabel, Self.isConsequential(label: label) { return true }
+        if let summary = payload.reviewSummary, Self.isConsequential(label: summary) { return true }
         let corpus = [payload.targetLabel, payload.reviewSummary].compactMap { $0?.lowercased() }.joined(separator: " ")
-        return corpus.split { !$0.isLetter && !$0.isNumber && $0 != "_" }.contains { Self.guardedKeywords.contains(String($0)) }
+        return corpus.split { !$0.isLetter && !$0.isNumber }.contains { Self.guardedKeywords.contains(String($0)) }
     }
 }

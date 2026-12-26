@@ -21,12 +21,20 @@ public enum AppLaunch {
     /// generic role like "browser"), or the installed one, launched and brought forward.
     @MainActor public static func openOrFindApp(named raw: String) async -> UInt32? {
         failure = nil
-        let browser = defaultBrowserBundleID()
+        let browser = await Task.detached(priority: .userInitiated) { defaultBrowserBundleID() }.value
         let running = NSWorkspace.shared.runningApplications.filter {
             $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
         }
-        let found = resolveApp(query: raw, running: running.map { AppCandidate(app: $0, defaultBrowserID: browser) },
-                               installed: installedApps(defaultBrowserID: browser, bundleID: raw))
+        let runningSnapshots: [(pid: UInt32?, url: URL?, id: String?, name: String?)] = running.map {
+            ($0.pid, $0.bundleURL, $0.bundleIdentifier, $0.localizedName)
+        }
+        let found: AppResolution = await Task.detached(priority: .userInitiated) {
+            let runningCandidates = runningSnapshots.map {
+                AppCandidate(bundleURL: $0.url, bundleIdentifier: $0.id, localizedName: $0.name, pid: $0.pid, defaultBrowserID: browser)
+            }
+            return resolveApp(query: raw, running: runningCandidates,
+                              installed: installedApps(defaultBrowserID: browser, bundleID: raw))
+        }.value
         switch found {
         case .running(let hit):
             if let pid = hit.pid {

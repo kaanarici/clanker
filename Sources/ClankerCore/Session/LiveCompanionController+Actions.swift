@@ -49,11 +49,14 @@ extension LiveCompanionController {
     /// Waits until the user leaves mouse and keyboard alone for a moment. False if they stay active too long, or the task
     /// is over.
     func waitForUserQuiet(epoch: UInt64) async -> Bool {
-        let deadlineNS = LiveClock.monotonicNanoseconds() + UInt64(userActiveMaxWaitSeconds * 1_000_000_000)
+        let budgetNS = UInt64(max(0, userActiveMaxWaitSeconds) * 1_000_000_000)
+        let deadlineNS = LiveClock.monotonicNanoseconds() + budgetNS
+        var waitedNS: UInt64 = 0
         while isCurrent(epoch) {
             if userIdleSeconds() >= Self.userActiveQuietSeconds { return true }
-            if LiveClock.monotonicNanoseconds() >= deadlineNS { return false }
-            try? await Task.sleep(for: .milliseconds(50))
+            if LiveClock.monotonicNanoseconds() >= deadlineNS || waitedNS >= budgetNS { return false }
+            await pollPause(.milliseconds(50))
+            waitedNS += 50_000_000
         }
         return false
     }
