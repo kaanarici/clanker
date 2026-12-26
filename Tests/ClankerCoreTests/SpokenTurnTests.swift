@@ -1,9 +1,9 @@
 import XCTest
 @testable import ClankerCore
 
-/// People answer a card in their own words. Clear ones count at once; only the person's voice can approve.
+/// Spoken answers to review cards, spoken cancellation/continuations, and turn boundaries.
 @MainActor
-final class SpokenAnswerTests: XCTestCase {
+final class SpokenTurnTests: XCTestCase {
     private func asking(_ body: (LiveCompanionController) async throws -> Void) async throws {
         let c = LiveCompanionController(deltaIntervalMS: 0)
         defer { c.stopSession() }
@@ -22,6 +22,8 @@ final class SpokenAnswerTests: XCTestCase {
         c.handleFinalTranscript(TranscriptUtterance(itemID: UUID().uuidString, text: text, words: [], isFinal: true,
                                                     speechOnsetNS: now, completedNS: now))
     }
+
+    // MARK: Spoken Review Answers
 
     func testEverydayWordsAnswerTheCard() async throws {
         for (words, outcome) in [("Oh yeah, I approve it.", ConfirmPromptState.Outcome.approved), ("Yeah, yeah, go ahead.", .approved),
@@ -46,7 +48,6 @@ final class SpokenAnswerTests: XCTestCase {
         XCTAssertEqual(SpokenAnswer.read("Okay, don't send it", card: "Send the draft to Sam"), .unclear)
     }
 
-    /// The small model reads the rest. Its yes doesn't count over a condition, and without a clear yes nothing is done.
     func testOtherWordsAreReadByTheSmallModelAndOnlyAClearYesActs() async throws {
         for (words, reading, acts) in [("Yeah that one works for me", SpokenAnswer.yes, true), ("Evet, gönder gitsin", .yes, true),
                                        ("Yes but change the title", .yes, false), ("I'd rather you left it", .no, false),
@@ -86,6 +87,95 @@ final class SpokenAnswerTests: XCTestCase {
             XCTAssertEqual(c.overlayEngine.confirmState(id: "close")?.outcome, .waiting)
             say("Yeah, go ahead", to: c)
             XCTAssertEqual(c.overlayEngine.confirmState(id: "close")?.outcome, .approved)
+        }
+    }
+
+    // MARK: Spoken Cancellation & Turn Boundaries
+
+    func testOnlyAnUnqualifiedCancelWithdrawsHeldSpeech() {
+        for text in ["Cancel.", "cancel tomorrow’s meeting", "don't cancel"] {
+            let c = LiveCompanionController()
+            defer { c.stopSession() }
+            c.isSessionRunning = true
+            let now = LiveClock.monotonicNanoseconds()
+            c.lastVoiceSubmit = ("Check the schedule", now, nil, false)
+            c.handleSpeechOnset(atMonotonicNS: now)
+            XCTAssertNotNil(c.pendingVoiceContinuation)
+            c.handleFinalTranscript(.init(itemID: "follow-up", text: text, words: [], isFinal: true,
+                                          speechOnsetNS: now, completedNS: now))
+            XCTAssertNil(c.pendingVoiceContinuation)
+            if text == "Cancel." {
+                XCTAssertTrue(c.stoppedByUser)
+                XCTAssertNil(c.lastVoiceSubmit)
+            } else {
+                XCTAssertEqual(c.lastVoiceSubmit?.text, "Check the schedule \(text)")
+            }
+        }
+    }
+
+    func testStoppingDuringAReviewNeverSendsOrTimesALateDenial() async {
+        let socket = MockLiveWebSocketTransport()
+        let adapter = OpenAIResponsesWebSocketAdapter(transport: socket)
+        let c = LiveCompanionController(modelAdapter: adapter, transcriber: OfflineStubTranscriber())
+        c.defaultConfirmDurationMS = 200
+        let screen = TestBox(ResilienceDesktop(names: ["Draft", "Inbox"]))
+        let driver = MockComputahNDJSONTransport { request in screen.mutate { $0.respond(request) } }
+        c.displayDescriptorsOverride = []
+        c.displayForNewTask = { 1 }
+        c.fixtureDesktopContext = "Private documents"
+        c.displayScreenshotProvider = { _ in (try XCTUnwrap(screen.get().image()), 1000, 540, .zero) }
+        c.frontAppPID = { ResilienceDesktop.pid(0) }
+        c.systemFocusedPID = c.frontAppPID
+        c.userIdleSeconds = { 10 }
+        c.pageState = { _ in nil }
+        await c.startLiveSession(driver: ComputahProcessClient(transport: driver))
+        await startTask(c, "Organize these documents", on: socket)
+        adapter.playReply("review", [("close", "key", ["keys": "cmd+w"])])
+        let appeared = await waitUntil { c.activeConfirm != nil }
+        XCTAssertTrue(appeared)
+        c.stopSession()
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertNil(c.activeConfirm)
+        XCTAssertNil(c.pendingReview)
+        XCTAssertNil(c.pendingStep)
+        XCTAssertFalse(answered(socket, "close"))
+        XCTAssertTrue(screen.get().attempts.isEmpty)
+        await c.stopLiveSession()
+        await adapter.disconnect()
+    }
+
+    func testAnswerAtSpeechOnsetBelongsToTheVisibleReview() async throws {
+        for (answer, decision) in [("Go ahead.", ConfirmPromptState.Outcome.approved), ("Cancel", .cancelled)] {
+            let c = LiveCompanionController()
+            defer { c.stopSession() }
+            let obs = c.publishFreshFixtureObservation()
+            c.lastVoiceSubmit = ("Close the document", LiveClock.monotonicNanoseconds(), nil, false)
+            c.handleIncomingUpdate(CommandUpdate(sequenceID: 1, commandID: "close", op: .ready, kind: .hotkey,
+                sourceFrameID: obs.frameID, payload: CommandPayload(hotkeyChord: "cmd+w", toolCallID: "review")))
+            let visible = await waitUntil { c.activeConfirm != nil }
+            XCTAssertTrue(visible)
+            say(answer, to: c)
+            XCTAssertNil(c.pendingVoiceContinuation)
+            XCTAssertEqual(c.overlayEngine.confirmState(id: "close")?.outcome, decision)
+            XCTAssertFalse(c.lastVoiceSubmit?.text.contains(answer) == true)
+        }
+    }
+
+    func testStopDuringContinuationCancelsInsteadOfResubmittingAndOrdinarySpeechStillJoins() {
+        for stop in [true, false] {
+            let c = LiveCompanionController()
+            defer { c.stopSession() }
+            c.isSessionRunning = true
+            c.lastVoiceSubmit = ("Show tomorrow", LiveClock.monotonicNanoseconds(), nil, false)
+            say(stop ? "Stop now!" : "in London", to: c)
+            XCTAssertNil(c.pendingVoiceContinuation)
+            if stop {
+                XCTAssertFalse(c.isSessionRunning)
+                XCTAssertNil(c.lastVoiceSubmit)
+                XCTAssertTrue(c.stoppedByUser)
+            } else {
+                XCTAssertEqual(c.lastVoiceSubmit?.text, "Show tomorrow in London")
+            }
         }
     }
 }

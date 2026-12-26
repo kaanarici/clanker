@@ -245,4 +245,20 @@ final class LiveOutcomeTests: LiveTestCase {
         XCTAssertEqual(LiveCompanionController.pillTitle(String(repeating: "word ", count: 20)).count, 40)
         assertCleanLabels()
     }
+
+    func testMissingReadbackIsNotAConfirmedNavigation() async {
+        for changed in [true, false] {
+            let c = LiveCompanionController()
+            defer { c.stopSession() }
+            c.isSessionRunning = true
+            c.instantCallID = "next"
+            let r = ComputahActionReceipt(ok: true, commandID: "next", toolCallID: "next", method: "act",
+                                          elapsedMS: 1, effectKind: "unverifiable")
+            let receipts = c.receipts()
+            await c.replyWithScreen(r, callID: "next", epoch: c.coordinator.stateEpoch, kind: "hotkey", observedChange: changed)
+            XCTAssertEqual(c.issue?.kind, changed ? nil : .navigationUnconfirmed)
+            XCTAssertEqual(receipts.get(), [r])
+            XCTAssertNil(c.actionTail)
+        }
+    }
 }

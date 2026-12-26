@@ -198,42 +198,6 @@ final class ClankerTests: XCTestCase {
         XCTAssertEqual(outcome, .rejected(commandID: "click-stale-crop", reason: .targetMovedOrContentChanged))
     }
 
-    func testActionReviewBlocksExternalActionAndRechecksLiveTargetOnApprove() {
-        let coord = LiveSessionCoordinator()
-        let obs1 = makeObservation(frameID: 1, contentID: 0xAAAA)
-        coord.registerObservation(obs1)
-
-        let outcome = coord.ingest(
-            CommandUpdate(
-                connectionNamespace: coord.connectionNamespace,
-                sequenceID: 1,
-                commandID: "send-email",
-                op: .ready,
-                kind: .click,
-                sourceFrameID: 1,
-                steeringRevision: 0,
-                displayGeneration: 0,
-                payload: CommandPayload(
-                    points: [CGPoint(x: 0.85, y: 0.1)],
-                    targetLabel: "Send Email",
-                    requiresReview: true,
-                    reviewSummary: "Send message to external recipient?"
-                )
-            ),
-            liveObservation: obs1
-        )
-        guard case .reviewRequired(let review) = outcome else {
-            return XCTFail("Expected reviewRequired, got \(outcome)")
-        }
-        XCTAssertEqual(review.commandID, "send-email")
-        XCTAssertNotNil(coord.pendingReview)
-
-        // If target mutates while review card is open, approving MUST fail safely!
-        let mutated = makeObservation(frameID: 2, contentID: 0xBBBB)
-        let approveMutated = coord.resolvePendingReview(decision: .approved, liveObservation: mutated)
-        XCTAssertEqual(approveMutated, .failure(.targetMovedOrContentChanged))
-    }
-
     func testInterruptibleTypingAndPostDisconnectNoReplayAndDuplicateRejection() async {
         let coord = LiveSessionCoordinator()
         let driver = FixtureComputahDriver()
@@ -1195,30 +1159,6 @@ final class ClankerTests: XCTestCase {
         XCTAssertTrue(fnParts.contains { ($0["type"] as? String) == "input_image" })
     }
 
-    func testComputahNDJSONWireSchemaMatchesRustProtocol() throws {
-        let obs = makeObservation(frameID: 12, elementToken: "tok-export")
-        let proposal = ValidatedActionProposal(
-            commandID: "c-click",
-            toolCallID: "live-1-1-c-click",
-            kind: .click,
-            sourceObservation: obs,
-            payload: CommandPayload(points: [CGPoint(x: 0.7, y: 0.1)], elementToken: "tok-export", targetLabel: "Export"),
-            targetPointCG: CGPoint(x: 772, y: 160),
-            approvedByReview: nil
-        )
-        let wireData = try ComputahNDJSONWire.encodeActEnvelope(requestID: "req-99", proposal: proposal)
-        XCTAssertEqual(wireData.last, 0x0A)
-        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: wireData) as? [String: Any])
-        XCTAssertEqual(json["request_id"] as? String, "req-99")
-        XCTAssertEqual(json["method"] as? String, "act")
-        let params = try XCTUnwrap(json["params"] as? [String: Any])
-        XCTAssertEqual(params["lease_id"] as? String, "lease-1")
-        XCTAssertEqual(params["snapshot_id"] as? String, "snap-12")
-        XCTAssertEqual(params["delivery_mode"] as? String, "background")
-        let kind = try XCTUnwrap(params["kind"] as? [String: Any])
-        XCTAssertEqual(kind["action"] as? String, "click")
-    }
-
     func testPeriodSubstitutionGuard() {
         var guardObj = PeriodSubstitutionGuard()
         XCTAssertEqual(guardObj.sanitizeChunk("Hello  world"), "Hello world")
@@ -1272,6 +1212,55 @@ extension ClankerTests {
         adapter.playReply("next", [])
         await submit("Zoom in", 5)
         XCTAssertFalse(String(describing: socket.sentJSONObjects().last?["input"]).contains("earlier context is gone"))
+        await adapter.disconnect()
+    }
+
+    @MainActor
+    func testRejectedCreateDoesNotSwallowTheNextRequest() async throws {
+        let c = LiveCompanionController()
+        let ws = MockLiveWebSocketTransport()
+        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: ws)
+        c.setModelAdapter(adapter)
+        let obs = c.publishFreshFixtureObservation()
+        c.isSessionRunning = true
+        func send(_ command: String) async {
+            await adapter.submitInstruction(command, observation: obs, frame: nil, deicticCrop: nil,
+                                            steeringRevision: 1, displayGeneration: 1, connectionNamespace: 1)
+        }
+        await send("first-rejected-8961")
+        let count = ws.sentJSONObjects().count
+        XCTAssertTrue(adapter.isBusy)
+        adapter.handleServerEventJSON(#"{"type":"error","error":{"code":"validation_error","param":"input[0].content","message":"untrusted detail"}}"#)
+        for _ in 0..<40 where c.isSessionRunning { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertFalse(adapter.isBusy)
+        XCTAssertFalse(c.isSessionRunning)
+        await send("second-fresh-3206")
+        XCTAssertEqual(ws.sentJSONObjects().count, count + 1)
+        XCTAssertFalse(String(describing: ws.sentJSONObjects().last).contains("first-rejected-8961"))
+        XCTAssertTrue(String(describing: ws.sentJSONObjects().last).contains("second-fresh-3206"))
+        await adapter.disconnect()
+    }
+
+    @MainActor
+    func testValidationOnPreloadOrActiveReplyCannotEndARealRequest() async throws {
+        let c = LiveCompanionController()
+        let ws = MockLiveWebSocketTransport()
+        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: ws)
+        c.setModelAdapter(adapter)
+        let obs = c.publishFreshFixtureObservation()
+        let error = #"{"type":"error","error":{"code":"validation_error","param":"private-data"}}"#
+        await adapter.warmUp()
+        XCTAssertEqual(adapter.pendingPreloads.count, 1)
+        adapter.handleServerEventJSON(error)
+        XCTAssertTrue(adapter.pendingPreloads.isEmpty)
+        await adapter.submitInstruction("one", observation: obs, frame: nil, deicticCrop: nil,
+                                        steeringRevision: 1, displayGeneration: 1, connectionNamespace: 1)
+        adapter.handleServerEventJSON(#"{"type":"response.created","response":{"id":"active"}}"#)
+        adapter.handleServerEventJSON(error)
+        XCTAssertEqual(adapter.activeResponseID, "active")
+        XCTAssertTrue(adapter.isBusy)
+        XCTAssertEqual(OpenAIResponsesWebSocketAdapter.validationField("private-data"), "unknown")
+        XCTAssertEqual(OpenAIResponsesWebSocketAdapter.validationField("input[2].nested"), "input")
         await adapter.disconnect()
     }
 

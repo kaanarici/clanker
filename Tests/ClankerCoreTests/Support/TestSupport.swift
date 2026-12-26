@@ -1,0 +1,293 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import SwiftUI
+@testable import ClankerCore
+
+// MARK: - Async Wait & Thread-Safe Box
+
+/// Waits up to `timeout` for `condition`, polling every 5 ms.
+func waitUntil(_ timeout: TimeInterval = 2, isolation: isolated (any Actor)? = #isolation, _ condition: () -> Bool) async -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while !condition() {
+        if Date() > deadline { return false }
+        try? await Task.sleep(nanoseconds: 5_000_000)
+    }
+    return true
+}
+
+final class TestBox<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: T
+    init(_ value: T) { self.value = value }
+    func get() -> T { lock.withLock { value } }
+    func set(_ newValue: T) { lock.withLock { value = newValue } }
+    func mutate<R>(_ body: (inout T) -> R) -> R { lock.withLock { body(&value) } }
+}
+
+private extension NSLock {
+    func withLock<T>(_ body: () -> T) -> T {
+        lock()
+        defer { unlock() }
+        return body()
+    }
+}
+
+// MARK: - Deterministic In-Memory NDJSON Transport
+
+final class MockComputahNDJSONTransport: ComputahNDJSONTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    public var isAvailable: Bool = true
+    public var description: String = "mock-computah-ndjson"
+
+    private var onLine: (@Sendable (Data) -> Void)?
+    private var onClosed: (@Sendable (String) -> Void)?
+    private var handler: (@Sendable ([String: Any]) -> [[String: Any]])?
+    public private(set) var sentRequests: [[String: Any]] = []
+    public private(set) var terminated: Bool = false
+
+    public init(handler: @escaping @Sendable ([String: Any]) -> [[String: Any]]) {
+        self.handler = handler
+    }
+
+    public func start(
+        onLine: @escaping @Sendable (Data) -> Void,
+        onClosed: @escaping @Sendable (String) -> Void
+    ) throws {
+        lock.lock()
+        self.onLine = onLine
+        self.onClosed = onClosed
+        lock.unlock()
+    }
+
+    public func writeLine(_ data: Data) throws {
+        guard data.last == 0x0A else {
+            throw ComputahClientError.protocolError("Outgoing NDJSON line missing trailing newline")
+        }
+        let lineData = data.dropLast()
+        guard let obj = try JSONSerialization.jsonObject(with: Data(lineData)) as? [String: Any] else {
+            throw ComputahClientError.protocolError("Outgoing NDJSON line is not a JSON object")
+        }
+        let (cb, respHandler) = lock.withLock { () -> ((@Sendable (Data) -> Void)?, (@Sendable ([String: Any]) -> [[String: Any]])?) in
+            sentRequests.append(obj)
+            return (onLine, handler)
+        }
+        guard let cb, let respHandler else { return }
+        let replies = respHandler(obj)
+        DispatchQueue.global(qos: .userInitiated).async {
+            for reply in replies {
+                if let encoded = try? JSONSerialization.data(withJSONObject: reply) {
+                    cb(encoded)
+                }
+            }
+        }
+    }
+
+    public func terminate() {
+        let closed = lock.withLock { () -> (@Sendable (String) -> Void)? in
+            terminated = true
+            return onClosed
+        }
+        closed?("mock terminated")
+    }
+}
+
+// MARK: - Instance-Keyed Mock HTTP (No Shared Static State Across Tests)
+
+final class MockHTTP: @unchecked Sendable {
+    private static let routingHeader = "X-Clanker-Mock-HTTP-ID"
+    private static let registryLock = NSLock()
+    nonisolated(unsafe) private static var registry: [String: MockHTTP] = [:]
+
+    private let id = UUID().uuidString
+    private let lock = NSLock()
+    private var response: (Int, Data)
+    private var requestCount = 0
+    private var recordedURL: URL?
+    private var recordedHeaders: [String: String] = [:]
+
+    let session: URLSession
+
+    init(status: Int = 200, body: Data = Data()) {
+        self.response = (status, body)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockHTTPProtocol.self]
+        config.httpAdditionalHeaders = [Self.routingHeader: id]
+        self.session = URLSession(configuration: config)
+        Self.registryLock.withLock { Self.registry[id] = self }
+    }
+
+    convenience init(status: Int = 200, body: String) {
+        self.init(status: status, body: Data(body.utf8))
+    }
+
+    deinit {
+        session.invalidateAndCancel()
+        Self.registryLock.withLock { _ = Self.registry.removeValue(forKey: id) }
+    }
+
+    func setResponse(_ status: Int, _ body: Data) {
+        lock.withLock { response = (status, body) }
+    }
+
+    func setResponse(_ status: Int, _ body: String) {
+        setResponse(status, Data(body.utf8))
+    }
+
+    var requests: Int { lock.withLock { requestCount } }
+    var lastURL: URL? { lock.withLock { recordedURL } }
+    var lastHeaders: [String: String] { lock.withLock { recordedHeaders } }
+    var lastAuthorization: String? { lock.withLock { recordedHeaders["Authorization"] } }
+
+    fileprivate static func handle(_ request: URLRequest) -> (Int, Data) {
+        guard let token = request.value(forHTTPHeaderField: routingHeader),
+              let instance = registryLock.withLock({ registry[token] }) else {
+            return (500, Data("unregistered MockHTTP".utf8))
+        }
+        return instance.lock.withLock {
+            instance.requestCount += 1
+            instance.recordedURL = request.url
+            var headers = request.allHTTPHeaderFields ?? [:]
+            headers.removeValue(forKey: routingHeader)
+            instance.recordedHeaders = headers
+            return instance.response
+        }
+    }
+}
+
+private final class MockHTTPProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let (status, body) = MockHTTP.handle(request)
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+// MARK: - Responses WebSocket & Controller Helpers
+
+extension OpenAIResponsesWebSocketAdapter {
+    /// Plays one Terra reply: the response starts, each call streams its arguments, then the response ends.
+    func playReply(_ responseID: String, _ calls: [(id: String, name: String, args: [String: Any])], complete: Bool = true) {
+        func send(_ obj: [String: Any]) {
+            handleServerEventJSON(String(data: try! JSONSerialization.data(withJSONObject: obj), encoding: .utf8)!)
+        }
+        send(["type": "response.created", "response": ["id": responseID]])
+        for call in calls {
+            send(["type": "response.output_item.added", "item": ["id": "item_\(call.id)", "type": "function_call", "call_id": call.id, "name": call.name]])
+            let args = String(data: try! JSONSerialization.data(withJSONObject: inScreenshotPixels(call.args)), encoding: .utf8)!
+            send(["type": "response.function_call_arguments.done", "item_id": "item_\(call.id)", "arguments": args])
+        }
+        if complete { send(["type": "response.completed", "response": ["id": responseID]]) }
+    }
+
+    /// Tests give positions as fractions of the screen; the model gives pixels of the screenshot it was sent.
+    func inScreenshotPixels(_ args: [String: Any]) -> [String: Any] {
+        guard stream.pixels, let size = active.obs?.transform.imagePixelSize else { return args }
+        func scale(_ v: Any, _ by: CGFloat) -> Any { (v as? NSNumber).map { $0.doubleValue * Double(by) } ?? v }
+        var out = args
+        for (key, by) in [("x", size.width), ("to_x", size.width), ("y", size.height), ("to_y", size.height)] where out[key] != nil {
+            out[key] = scale(out[key]!, by)
+        }
+        if let strokes = args["strokes"] as? [[String: Any]] {
+            out["strokes"] = strokes.map { stroke in
+                var stroke = stroke
+                if let points = stroke["points"] as? [[Double]] { stroke["points"] = points.map { [$0[0] * size.width, $0[1] * size.height] } }
+                return stroke
+            }
+        }
+        return out
+    }
+}
+
+/// Turns that asked the model for a reply (not warm-ups or preloads) sent on the mock socket.
+func modelTurnCount(_ ws: MockLiveWebSocketTransport) -> Int {
+    ws.sentJSONObjects().filter { ($0["type"] as? String) == "response.create" && ($0["generate"] as? Bool) != false }.count
+}
+
+/// A call's result has gone back to the model on the mock socket.
+func answered(_ ws: MockLiveWebSocketTransport, _ callID: String) -> Bool {
+    ws.sentJSONObjects().contains { (($0["input"] as? [[String: Any]]) ?? []).contains { ($0["call_id"] as? String) == callID } }
+}
+
+/// Starts a task and waits until its first turn went out. A reply played before that would be grounded on
+/// no turn at all, which the product can't produce, and the controller rightly drops it.
+@MainActor
+func startTask(_ ctrl: LiveCompanionController, _ text: String, on ws: MockLiveWebSocketTransport) async {
+    let before = modelTurnCount(ws)
+    ctrl.submitOrSteerPrompt(text)
+    _ = await waitUntil(5) { modelTurnCount(ws) > before }
+}
+
+/// Time that moves only when a test moves it. Work scheduled on it runs, in order, as it passes.
+@MainActor
+final class SteppedClock {
+    private(set) var now = 1_000.0
+    private var pending: [(due: Double, work: () -> Void)] = []
+
+    func after(_ delay: Double, _ work: @escaping () -> Void) { pending.append((now + delay, work)) }
+
+    func advance(_ seconds: Double, step: Double = 0.01, _ each: () -> Void = {}) {
+        let end = now + seconds
+        while now < end - 1e-9 {
+            now = min(end, now + step)
+            while let i = pending.indices.filter({ pending[$0].due <= now + 1e-9 }).min(by: { pending[$0].due < pending[$1].due }) {
+                pending.remove(at: i).work()
+            }
+            each()
+        }
+    }
+}
+
+/// How tall a view is at a width, laid out by AppKit as it is in the app.
+@MainActor
+func laidOutHeight(_ view: some View, width: CGFloat) -> CGFloat {
+    NSHostingView(rootView: view.frame(width: width).fixedSize(horizontal: false, vertical: true)).fittingSize.height
+}
+
+extension LiveCompanionController {
+    /// Every action receipt from now on.
+    func receipts() -> TestBox<[ComputahActionReceipt]> {
+        let all = TestBox([ComputahActionReceipt]())
+        onActionReceipt = { receipt in all.mutate { $0.append(receipt) } }
+        return all
+    }
+}
+
+extension FrameChangeDetector {
+    /// A picture with a pattern in it; another seed, another picture.
+    static func makeSyntheticCGImage(width: Int = 320, height: Int = 200, seed: UInt8 = 42) -> CGImage? {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let idx = (y * width + x) * 4
+                pixels[idx] = UInt8((x + Int(seed)) & 0xFF)
+                pixels[idx + 1] = UInt8((y + Int(seed)) & 0xFF)
+                pixels[idx + 2] = UInt8(((x ^ y) + Int(seed)) & 0xFF)
+                pixels[idx + 3] = 255
+            }
+        }
+        let data = Data(pixels)
+        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+        return CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        )
+    }
+}

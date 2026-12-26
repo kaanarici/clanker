@@ -3,116 +3,6 @@ import Foundation
 import XCTest
 @testable import ClankerCore
 
-// MARK: - Deterministic In-Memory NDJSON Transport for Offline Computah Protocol Tests
-
-final class MockComputahNDJSONTransport: ComputahNDJSONTransport, @unchecked Sendable {
-    private let lock = NSLock()
-    public var isAvailable: Bool = true
-    public var description: String = "mock-computah-ndjson"
-
-    private var onLine: (@Sendable (Data) -> Void)?
-    private var onClosed: (@Sendable (String) -> Void)?
-    private var handler: (@Sendable ([String: Any]) -> [[String: Any]])?
-    public private(set) var sentRequests: [[String: Any]] = []
-    public private(set) var terminated: Bool = false
-
-    public init(handler: @escaping @Sendable ([String: Any]) -> [[String: Any]]) {
-        self.handler = handler
-    }
-
-    public func start(
-        onLine: @escaping @Sendable (Data) -> Void,
-        onClosed: @escaping @Sendable (String) -> Void
-    ) throws {
-        lock.lock()
-        self.onLine = onLine
-        self.onClosed = onClosed
-        lock.unlock()
-    }
-
-    public func writeLine(_ data: Data) throws {
-        guard data.last == 0x0A else {
-            throw ComputahClientError.protocolError("Outgoing NDJSON line missing trailing newline")
-        }
-        let lineData = data.dropLast()
-        guard let obj = try JSONSerialization.jsonObject(with: Data(lineData)) as? [String: Any] else {
-            throw ComputahClientError.protocolError("Outgoing NDJSON line is not a JSON object")
-        }
-        let (cb, respHandler) = lock.withLock { () -> ((@Sendable (Data) -> Void)?, (@Sendable ([String: Any]) -> [[String: Any]])?) in
-            sentRequests.append(obj)
-            return (onLine, handler)
-        }
-        guard let cb, let respHandler else { return }
-        let replies = respHandler(obj)
-        DispatchQueue.global(qos: .userInitiated).async {
-            for reply in replies {
-                if let encoded = try? JSONSerialization.data(withJSONObject: reply) {
-                    cb(encoded)
-                }
-            }
-        }
-    }
-
-    public func terminate() {
-        let closed = lock.withLock { () -> (@Sendable (String) -> Void)? in
-            terminated = true
-            return onClosed
-        }
-        closed?("mock terminated")
-    }
-}
-
-private extension NSLock {
-    func withLock<T>(_ body: () -> T) -> T {
-        lock()
-        defer { unlock() }
-        return body()
-    }
-}
-
-extension OpenAIResponsesWebSocketAdapter {
-    /// Plays one Terra reply: the response starts, each call streams its arguments, then the response ends.
-    func playReply(_ responseID: String, _ calls: [(id: String, name: String, args: [String: Any])], complete: Bool = true) {
-        func send(_ obj: [String: Any]) {
-            handleServerEventJSON(String(data: try! JSONSerialization.data(withJSONObject: obj), encoding: .utf8)!)
-        }
-        send(["type": "response.created", "response": ["id": responseID]])
-        for call in calls {
-            send(["type": "response.output_item.added", "item": ["id": "item_\(call.id)", "type": "function_call", "call_id": call.id, "name": call.name]])
-            let args = String(data: try! JSONSerialization.data(withJSONObject: inScreenshotPixels(call.args)), encoding: .utf8)!
-            send(["type": "response.function_call_arguments.done", "item_id": "item_\(call.id)", "arguments": args])
-        }
-        if complete { send(["type": "response.completed", "response": ["id": responseID]]) }
-    }
-
-    /// Tests give positions as fractions of the screen; the model gives pixels of the screenshot it was sent.
-    func inScreenshotPixels(_ args: [String: Any]) -> [String: Any] {
-        guard stream.pixels, let size = active.obs?.transform.imagePixelSize else { return args }
-        func scale(_ v: Any, _ by: CGFloat) -> Any { (v as? NSNumber).map { $0.doubleValue * Double(by) } ?? v }
-        var out = args
-        for (key, by) in [("x", size.width), ("to_x", size.width), ("y", size.height), ("to_y", size.height)] where out[key] != nil {
-            out[key] = scale(out[key]!, by)
-        }
-        if let strokes = args["strokes"] as? [[String: Any]] {
-            out["strokes"] = strokes.map { stroke in
-                var stroke = stroke
-                if let points = stroke["points"] as? [[Double]] { stroke["points"] = points.map { [$0[0] * size.width, $0[1] * size.height] } }
-                return stroke
-            }
-        }
-        return out
-    }
-}
-
-final class TestBox<T>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: T
-    init(_ value: T) { self.value = value }
-    func get() -> T { lock.withLock { value } }
-    func set(_ newValue: T) { lock.withLock { value = newValue } }
-    func mutate<R>(_ body: (inout T) -> R) -> R { lock.withLock { body(&value) } }
-}
-
 // MARK: - Offline Protocol, Stale-Snapshot, Multi-Monitor & Live-Session Tests
 
 final class ComputahDriverTests: XCTestCase {
@@ -216,6 +106,7 @@ final class ComputahDriverTests: XCTestCase {
         let clickElParams = try XCTUnwrap(clickElObj["params"] as? [String: Any])
         XCTAssertEqual(clickElParams["lease_id"] as? String, "lease-textedit")
         XCTAssertEqual(clickElParams["snapshot_id"] as? String, "snap-lease-textedit-g3-1")
+        XCTAssertEqual(clickElParams["delivery_mode"] as? String, "background")
         XCTAssertEqual((clickElParams["generation"] as? NSNumber)?.uint64Value, 3)
         let clickElKind = try XCTUnwrap(clickElParams["kind"] as? [String: Any])
         let clickElTarget = try XCTUnwrap(clickElKind["target"] as? [String: Any])

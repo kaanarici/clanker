@@ -306,4 +306,30 @@ final class ProductionTests: XCTestCase {
         XCTAssertFalse(report.contains("SENTINEL"))
         XCTAssertFalse(report.contains(NSUserName()))
     }
+
+    @MainActor
+    func testOverTheSpendingLimitTheRequestStaysInTheField() {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("spend-\(UUID().uuidString).json")
+        let c = LiveCompanionController(deltaIntervalMS: 0, transcriber: OfflineStubTranscriber(), budget: LiveBudget(capUSD: 0, fileURL: file))
+        c.budget?.capUSD = 0
+        for _ in 0..<2 {
+            c.promptText = "Sort the list"
+            c.submitOrSteerPrompt()
+            XCTAssertEqual(c.promptText, "Sort the list")
+        }
+        c.stopSession()
+    }
+
+    @MainActor
+    func testAFailureIsShownAgainAfterItWasDismissed() {
+        let c = LiveCompanionController(deltaIntervalMS: 0, transcriber: OfflineStubTranscriber())
+        for kind in [LiveIssue.Kind.speechUnavailable, .slowConnection] {
+            for time in 1...2 {
+                c.issue = LiveIssue(kind: kind, title: "x", dismissible: true)
+                XCTAssertEqual(c.issue != nil, time == 1 || kind == .speechUnavailable, "\(kind) \(time)")
+                c.dismissIssue()
+                XCTAssertNil(c.issue)
+            }
+        }
+    }
 }

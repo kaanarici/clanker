@@ -4,14 +4,20 @@ import XCTest
 @testable import ClankerCore
 @testable import ClankerUI
 
-/// After work the pointer holds a beat, fades where it acted, and stays parked there unseen through the
-/// between-turn grace, so a quick follow-up reveals it in place; only then does it go home, silently.
-/// The real schedule, scaled down, on a stepped clock.
+/// Cursor retirement timeline, quiet return to the orb, and orb-follow behavior.
 @MainActor
-final class CursorRetirementTimelineTests: XCTestCase {
+final class CursorRetirementTests: XCTestCase {
     private let fast = CursorRetirement.Timing(hold: 0.08, fade: 0.06, grace: 0.6, stopGrace: 0.2)
+    private let quietFast = CursorRetirement.Timing(hold: 0.08, fade: 0.06, grace: 0.5, stopGrace: 0.2)
     private let spot = CGPoint(x: 120, y: 90)
+    private let orb = CGPoint(x: 70, y: 70)
+    private let quietSpot = CGPoint(x: 400, y: 200)
     private let time = SteppedClock()
+
+    private var rest: CGPoint {
+        let off = AgentCursorRenderer.bodyCentreOffset
+        return CGPoint(x: orb.x - off.width, y: orb.y - off.height)
+    }
 
     private func cursorHome() -> CursorHome {
         let home = CursorHome(), time = time
@@ -20,15 +26,12 @@ final class CursorRetirementTimelineTests: XCTestCase {
         return home
     }
 
-    private final class Probe {
-        var idle = true, moving = false, parks = 0
-    }
+    private final class Probe { var idle = true, moving = false, parks = 0 }
 
     private func retiring(_ home: CursorHome, _ p: Probe, stopped: Bool = false) {
         home.retire(stopped: stopped, timing: fast, idle: { p.idle }, moving: { p.moving }, park: { p.parks += 1 })
     }
 
-    /// Samples the pointer's opacity and home state every 10 ms for `seconds`.
     private func run(_ home: CursorHome, for seconds: Double, from t0: Double) -> [(t: Double, alpha: Double, home: Bool)] {
         var out: [(Double, Double, Bool)] = []
         time.advance(seconds) { out.append((time.now - t0, home.isHome ? 0 : home.opacity(now: time.now), home.isHome)) }
@@ -38,6 +41,8 @@ final class CursorRetirementTimelineTests: XCTestCase {
     private func firstTime(_ s: [(t: Double, alpha: Double, home: Bool)], _ f: ((t: Double, alpha: Double, home: Bool)) -> Bool) -> Double? {
         s.first(where: f)?.t
     }
+
+    // MARK: Retirement Timeline
 
     func testLiveScheduleFadesPromptlyButRemembersPlaceForTheGrace() {
         let live = CursorRetirement.Timing.live
@@ -126,10 +131,6 @@ final class CursorRetirementTimelineTests: XCTestCase {
         XCTAssertEqual(p.parks, 1)
     }
 
-    // MARK: Offscreen renders of the real overlay canvas
-
-    /// Renders the pointer through `OverlayCanvasView` at moments of a real, timed retirement and a
-    /// quick follow-up, measures how much of it is drawn, and writes the frames when CURSOR_RETIRE_OUT is set.
     func testRenderedFramesShowHoldFadeParkAndRevealInPlace() throws {
         let engine = OverlayStageEngine(cursorEngine: CursorMotionEngine(initialPositionCG: spot))
         _ = engine.cursorEngine.moveTo(spot, preset: .fast, nowSec: 0)
@@ -139,8 +140,6 @@ final class CursorRetirementTimelineTests: XCTestCase {
             let snap = engine.tick(nowSec: now)
             let canvas = OverlayCanvasView(snapshot: snap, cursorOpacity: home.isHome ? 0 : home.opacity(now: now))
                 .frame(width: 240, height: 180)
-            // The resting pointer breathes. Compare with its fully opaque twin at the very
-            // same engine time so the changing area cannot be mistaken for a change in opacity.
             func ink(_ view: some View) -> Double {
                 let measured = ImageRenderer(content: view)
                 measured.scale = 1
@@ -195,5 +194,109 @@ final class CursorRetirementTimelineTests: XCTestCase {
         XCTAssertEqual(back, working, accuracy: 0.005, "shown, and the old grace didn't send it home")
         XCTAssertEqual(engine.cursorEngine.state.positionCG, spot, "never moved toward the orb")
         XCTAssertEqual(p.parks, 0)
+    }
+
+    // MARK: Quiet Return & Mark Fade-In
+
+    private struct Row { var t: Double; var x: CGFloat; var y: CGFloat; var alpha: Double; var home: Bool; var mark: Double; var ticks: Bool }
+
+    private func quietScenario(stopped: Bool = false, seconds: Double) -> (rows: [Row], parks: Int, home: CursorHome, end: Double) {
+        let localTime = SteppedClock()
+        let stage = OverlayStageEngine(cursorEngine: CursorMotionEngine(initialPositionCG: rest))
+        let engine = stage.cursorEngine
+        let home = CursorHome()
+        home.clock = { localTime.now }
+        home.after = { delay, work in localTime.after(delay) { work() } }
+        home.orbVisible = true
+        home.orbCenterCG = orb
+        var parks = 0, rows: [Row] = []
+        let t0 = localTime.now
+        func advance(_ sec: Double) {
+            localTime.advance(sec, step: 1.0 / 240) {
+                let snap = stage.tick(nowSec: localTime.now)
+                rows.append(Row(t: localTime.now - t0, x: snap.cursor.positionCG.x, y: snap.cursor.positionCG.y,
+                                alpha: home.opacity(now: localTime.now), home: home.isHome,
+                                mark: home.isHome ? home.markOpacity(age: localTime.now - home.landedAt) : 0,
+                                ticks: home.markTicks))
+            }
+        }
+        advance(0.2)
+        home.leave(now: localTime.now)
+        _ = engine.moveTo(quietSpot, preset: .balanced, nowSec: localTime.now)
+        advance(0.9)
+        home.retire(stopped: stopped, timing: quietFast, idle: { true }, moving: { engine.hasActiveAnimation(at: localTime.now) }, park: {
+            parks += 1
+            _ = engine.moveTo(self.rest, preset: .fast, reduceMotion: true, nowSec: localTime.now)
+            engine.hide()
+        })
+        advance(seconds)
+        return (rows, parks, home, localTime.now)
+    }
+
+    func testQuietReturnAndStopFadeTheMarkInWithoutAPop() {
+        for (name, run) in [("grace", quietScenario(seconds: 1.4)), ("stop", quietScenario(stopped: true, seconds: 1.2))] {
+            XCTAssertEqual(run.parks, 1, "\(name): parked once")
+            XCTAssertTrue(run.home.isHome, name)
+            let landed = run.rows.firstIndex { $0.home && $0.t > 0.3 }!
+            XCTAssertLessThan(run.rows[landed].mark, 0.2, "\(name): the mark starts (nearly) unseen, no pop")
+            let after = run.rows[landed...]
+            XCTAssert(after.allSatisfy { $0.alpha == 0 }, "\(name): the pointer is not seen again once home")
+            XCTAssert(after.contains { $0.mark > 0.05 && $0.mark < 0.95 }, "\(name): drawn translucent on its way in")
+            XCTAssertEqual(after.last?.mark, 1, "\(name): then rests fully drawn")
+            XCTAssertLessThan(hypot(after.last!.x - rest.x, after.last!.y - rest.y), 1, "\(name): parked under the mark")
+        }
+    }
+
+    func testTheMarkRedrawsOnlyWhileItFadesIn() {
+        let run = quietScenario(seconds: 1.4)
+        let landed = run.rows.firstIndex { $0.home && $0.t > 0.3 }!
+        XCTAssertTrue(run.rows[landed].ticks, "keeps redrawing while it fades in")
+        XCTAssertFalse(run.rows.last!.ticks, "and stops once it rests")
+    }
+
+    func testNoDelayedReappearanceAfterTheGrace() {
+        let run = quietScenario(seconds: 2.0)
+        let tail = run.rows.filter { $0.t > 1.1 + quietFast.grace + quietFast.fade + 0.15 }
+        XCTAssertFalse(tail.isEmpty)
+        XCTAssert(tail.allSatisfy { $0.alpha == 0 && $0.home }, "no reappearance after parking")
+        XCTAssertFalse(run.home.needsFrames(now: run.end), "the overlay goes idle")
+    }
+
+    func testOrbMoveAcrossDisplaysIsUnseen() {
+        let stage = OverlayStageEngine(cursorEngine: CursorMotionEngine(initialPositionCG: rest))
+        let home = CursorHome()
+        home.orbVisible = true
+        home.follow(orb: orb, engine: stage.cursorEngine)
+        home.follow(orb: CGPoint(x: 2200, y: 500), engine: stage.cursorEngine)
+        let off = AgentCursorRenderer.bodyCentreOffset
+        let now = LiveClock.monotonicSeconds()
+        let c = stage.tick(nowSec: now).cursor
+        XCTAssertEqual(home.opacity(now: now), 0, "unseen")
+        XCTAssertFalse(stage.cursorEngine.hasActiveAnimation(), "moved in one step, not animated across")
+        XCTAssertLessThan(hypot(c.positionCG.x - (2200 - off.width), c.positionCG.y - (500 - off.height)), 0.5)
+    }
+
+    // MARK: Orb Follow
+
+    func testLaunchStartsFromWhereTheOrbIsNow() {
+        let home = CursorHome()
+        let off = AgentCursorRenderer.bodyCentreOffset
+        let e = CursorMotionEngine(initialPositionCG: CGPoint(x: 70 - off.width, y: 70 - off.height))
+        home.follow(orb: CGPoint(x: 70, y: 70), engine: e)
+        home.follow(orb: CGPoint(x: 900, y: 500), engine: e)
+        var t = 20.0
+        _ = e.moveTo(CGPoint(x: 700, y: 300), preset: .balanced, nowSec: t)
+        t += 1.0 / 120
+        let s = e.tick(nowSec: t).cursor
+        XCTAssertNil(s.hop, "a launch from the orb flies; it never fades in elsewhere")
+        XCTAssertLessThan(hypot(s.positionCG.x - (900 - off.width), s.positionCG.y - (500 - off.height)), 12)
+    }
+
+    func testFollowLeavesAWorkingPointerAlone() {
+        let home = CursorHome()
+        let e = CursorMotionEngine(initialPositionCG: CGPoint(x: 300, y: 300))
+        home.leave(now: 1)
+        home.follow(orb: CGPoint(x: 900, y: 500), engine: e)
+        XCTAssertEqual(e.state.positionCG, CGPoint(x: 300, y: 300))
     }
 }

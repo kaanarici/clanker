@@ -169,6 +169,37 @@ def driver_binary():
     return True
 
 
+# Allowed process-global test hooks remaining in UI/log tests; growing this set fails check.py.
+ALLOWED_STATIC_WRITES = {
+    "ComposerPanelController.rehearsal",
+    "DockIcon.folder",
+    "DockIcon.forcedStyle",
+    "OrbRenderer.broken",
+    "RecordingVisibility.isOn",
+    "LiveCompanionController.logWatch",
+}
+STATIC_WRITE_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*\.[a-z][A-Za-z0-9_]*)\s*=(?!=)")
+
+
+def static_writes_check():
+    """Fails if Tests/ writes to any unapproved Type.member static global."""
+    bad = []
+    for f in sorted((ROOT / "Tests").rglob("*.swift")):
+        for lineno, line in enumerate(f.read_text(errors="replace").splitlines(), 1):
+            code = line.split("//", 1)[0]
+            for m in STATIC_WRITE_RE.finditer(code):
+                target = m.group(1)
+                if target not in ALLOWED_STATIC_WRITES and not target.startswith("Self."):
+                    bad.append(f"{f.relative_to(ROOT)}:{lineno}: {target} =")
+    if bad:
+        say(f"FAILED static-writes: {len(bad)} disallowed global write(s) in Tests/")
+        for item in bad[:15]:
+            print("   ", item)
+        return False
+    say("ok static-writes in 0s")
+    return True
+
+
 def app(args):
     if not together(lambda: run("build", ["swift", "build", "--build-tests", *STRICT]), driver_binary):
         return False
@@ -176,6 +207,7 @@ def app(args):
         return tests(args.only.split(","), args.repeat)
     return together(
         lambda: tests([], args.repeat),
+        static_writes_check,
         lambda: run("faults-match", [sys.executable, "scripts/faults.py", "--stale", "--check-tests"]),
         lambda: run("doctest", [sys.executable, "-m", "doctest", "scripts/replay_timings.py"]))
 

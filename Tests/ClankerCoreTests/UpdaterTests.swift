@@ -74,16 +74,24 @@ final class UpdaterTests: XCTestCase {
         }
 
         // The whole install, with every download answered by the zip: its own bytes are not its checksum.
-        MultiProviderMockURLProtocol.respond = (200, try Data(contentsOf: zip))
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [MultiProviderMockURLProtocol.self]
+        let http = MockHTTP(status: 200, body: try Data(contentsOf: zip))
         let url = URL(string: "https://example.com/a.zip")!
         let release = Updater.Release(version: try XCTUnwrap(AppVersion("9.9.9")), zipURL: url, checksumURL: url, pageURL: url)
         do {
-            _ = try await Updater.install(release, replacing: installed, bundleID: "io.example.mine", session: URLSession(configuration: config))
+            _ = try await Updater.install(release, replacing: installed, bundleID: "io.example.mine", session: http.session)
             XCTFail("installed an unchecked download")
         } catch { XCTAssertEqual(error as? Updater.Failure, .checksumMismatch) }
         XCTAssertTrue(FileManager.default.fileExists(atPath: installed.path))
+    }
+
+    func testUpdatesAreLookedForDailyAndLaterIsNotNever() {
+        let now = Date(), day = 86_400.0
+        XCTAssertTrue(UpdateSchedule.isDue(lastCheck: nil, now: now))
+        XCTAssertFalse(UpdateSchedule.isDue(lastCheck: now - day / 2, now: now))
+        XCTAssertTrue(UpdateSchedule.isDue(lastCheck: now - day, now: now))
+        XCTAssertFalse(UpdateSchedule.mayOffer("1.2.0", declined: "1.2.0", at: now - day, now: now))
+        XCTAssertTrue(UpdateSchedule.mayOffer("1.2.0", declined: "1.2.0", at: now - 8 * day, now: now))
+        XCTAssertTrue(UpdateSchedule.mayOffer("1.2.1", declined: "1.2.0", at: now, now: now))
     }
 
     private func makeApp(in folder: URL, id: String) throws -> URL {

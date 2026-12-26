@@ -4,16 +4,6 @@ import Foundation
 import XCTest
 @testable import ClankerCore
 
-/// Waits up to `timeout` for `condition`, polling every 5 ms.
-func waitUntil(_ timeout: TimeInterval = 2, isolation: isolated (any Actor)? = #isolation, _ condition: () -> Bool) async -> Bool {
-    let deadline = Date().addingTimeInterval(timeout)
-    while !condition() {
-        if Date() > deadline { return false }
-        try? await Task.sleep(nanoseconds: 5_000_000)
-    }
-    return true
-}
-
 /// Preload payloads, end-of-speech timing and the native-audio session, all on mock sockets. No network.
 final class VoiceLatencyTests: XCTestCase {
     private func jpeg(seed: UInt8 = 42) throws -> Data {

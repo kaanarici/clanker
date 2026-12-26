@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Speech
 import XCTest
 @testable import ClankerCore
 
@@ -506,5 +507,17 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
         XCTAssertEqual(pausedSplits.count, 0, "Unfinished paused clauses must stay in one turn")
         XCTAssertLessThanOrEqual(p50, 560, "Median end-of-speech wait should drop substantially below 960 ms")
         XCTAssertLessThanOrEqual(p95, 700, "p95 end-of-speech wait should drop substantially below 960 ms")
+    }
+
+    func testLocalCommandRecognition() {
+        let english = AppleOnDeviceTranscriber.recognitionRequest(for: Locale(identifier: "en-US"))
+        XCTAssertTrue(english.requiresOnDeviceRecognition)
+        XCTAssertTrue(english.shouldReportPartialResults)
+        XCTAssertTrue(english.contextualStrings.contains { $0.contains("window") && $0.hasSuffix("and then") })
+        XCTAssertTrue(english.contextualStrings.contains("no wait"))
+
+        let turkish = AppleOnDeviceTranscriber.recognitionRequest(for: Locale(identifier: "tr-TR"))
+        XCTAssertTrue(turkish.requiresOnDeviceRecognition)
+        XCTAssertTrue(turkish.contextualStrings.isEmpty)
     }
 }

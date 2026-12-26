@@ -67,4 +67,17 @@ final class InputMonitorTests: XCTestCase {
         let crossings = zip(all.dropFirst(), all).filter { ($0 < 0) != ($1 < 0) }.count
         XCTAssertEqual(Double(crossings), 2 * 440 * 0.2, accuracy: 12, "pitch preserved")
     }
+
+    @MainActor
+    func testEscWorksEverywhereOnceAccessibilityIsAllowed() async {
+        let c = LiveCompanionController(deltaIntervalMS: 0, transcriber: OfflineStubTranscriber()), monitor = PhysicalInputMonitor(controller: c)
+        var allowed = false
+        monitor.isTrusted = { allowed }
+        monitor.start()
+        defer { monitor.stop() }
+        XCTAssertFalse(monitor.watchesOtherApps)
+        allowed = true
+        c.refreshPermissions()
+        XCTAssertTrue(monitor.watchesOtherApps, "no relaunch needed")
+    }
 }

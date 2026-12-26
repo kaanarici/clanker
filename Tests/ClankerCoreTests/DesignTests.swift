@@ -522,50 +522,6 @@ final class DesignTests: XCTestCase {
         XCTAssertEqual(solid.alphaComponent, 1, accuracy: 0.01)
     }
 
-    // MARK: Confirmation prompts
-
-    /// Only Tab approves; running out of time never lets the action through.
-    func testConfirmTimingOutDoesNotAct() {
-        let e = OverlayStageEngine()
-        e.presentConfirm(id: "post", anchorCG: .zero, text: "to post", durationMS: 2000, nowSec: 10)
-        XCTAssertEqual(e.tick(nowSec: 11).confirms.first?.outcome, .waiting)
-        XCTAssertEqual(e.tick(nowSec: 11).confirms.first?.progress(at: 11) ?? 0, 0.5, accuracy: 0.01)
-        _ = e.tick(nowSec: 12.01)
-        XCTAssertEqual(e.confirmState(id: "post")?.outcome, .elapsed)
-        XCTAssertFalse(e.confirmState(id: "post")!.allowsAction)
-    }
-
-    func testApproveAndCancel() {
-        let e = OverlayStageEngine()
-        e.presentConfirm(id: "a", anchorCG: .zero, text: "Click to send", durationMS: 5000, nowSec: 0)
-        XCTAssertEqual(e.resolveConfirm(approved: true, nowSec: 1), .approved)
-        XCTAssertTrue(e.confirmState(id: "a")!.allowsAction)
-        e.presentConfirm(id: "b", anchorCG: .zero, text: "Click to delete", durationMS: 5000, nowSec: 0)
-        XCTAssertEqual(e.resolveConfirm(id: "b", approved: false, nowSec: 1), .cancelled)
-        XCTAssertFalse(e.confirmState(id: "b")!.allowsAction)
-        // A cancelled prompt never turns into "elapsed".
-        _ = e.tick(nowSec: 1.2)
-        XCTAssertEqual(e.confirmState(id: "b")?.outcome, .cancelled)
-    }
-
-    func testStopCancelsAWaitingConfirmation() {
-        let e = OverlayStageEngine()
-        e.presentConfirm(id: "post", anchorCG: .zero, text: "Click to post", durationMS: 3000, nowSec: 0)
-        e.cancelActiveInProgress()
-        XCTAssertEqual(e.confirmState(id: "post")?.outcome, .cancelled)
-        e.presentConfirm(id: "again", anchorCG: .zero, text: "Click to post", durationMS: 3000, nowSec: 0)
-        e.clearAllAnnotations()
-        XCTAssertEqual(e.confirmState(id: "again")?.outcome, .cancelled)
-    }
-
-    func testResolvedConfirmationIsRemovedAfterItShowsItsOutcome() {
-        let e = OverlayStageEngine()
-        e.presentConfirm(id: "p", anchorCG: .zero, text: "Click to post", durationMS: 1000, nowSec: 0)
-        e.resolveConfirm(approved: true, nowSec: 0.5)
-        XCTAssertEqual(e.tick(nowSec: 0.6).confirms.count, 1)
-        XCTAssertEqual(e.tick(nowSec: 0.5 + OverlayStageEngine.confirmLingerSec + 0.05).confirms.count, 0)
-    }
-
     /// A wobbly highlight swipe becomes one straight band of the requested height along the text.
     func testHighlightIsOneStraightBand() {
         let pts = (0...30).map { i in CGPoint(x: 100 + Double(i) * 10, y: 200 + sin(Double(i)) * 5) }
@@ -614,11 +570,6 @@ final class DesignTests: XCTestCase {
     }
 
     // MARK: Show in screen recordings
-
-    func testRecordingVisibilityMapsToSharingType() {
-        XCTAssertEqual(RecordingVisibility.sharingType(showInRecordings: false), .none)
-        XCTAssertEqual(RecordingVisibility.sharingType(showInRecordings: true), .readOnly)
-    }
 
     /// Off by default, and flipping it switches every live overlay panel without rebuilding them.
     @MainActor
@@ -1045,12 +996,9 @@ final class DesignTests: XCTestCase {
 
     // MARK: API key check (mocked network; no real requests)
 
-    private func validator(status: Int, body: String) -> APIKeyValidator {
-        MockModelsProtocol.respond = (status, Data(body.utf8))
-        MockModelsProtocol.requests = 0
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [MockModelsProtocol.self]
-        return APIKeyValidator(session: URLSession(configuration: config))
+    private func validator(status: Int, body: String) -> (APIKeyValidator, MockHTTP) {
+        let http = MockHTTP(status: status, body: body)
+        return (APIKeyValidator(session: http.session), http)
     }
 
     private let fakeKey = "sk-test-0000000000000000wxyz"
@@ -1061,33 +1009,33 @@ final class DesignTests: XCTestCase {
     }
 
     func testKeyWithModelAccessConnects() async {
-        let v = validator(status: 200, body: #"{"data":[{"id":"gpt-4o"},{"id":"gpt-6.1-terra"}]}"#)
+        let (v, http) = validator(status: 200, body: #"{"data":[{"id":"gpt-4o"},{"id":"gpt-6.1-terra"}]}"#)
         let result = await openAICheck(v, fakeKey)
         XCTAssertEqual(result, .connected)
-        XCTAssertEqual(MockModelsProtocol.lastAuthorization, "Bearer \(fakeKey)")
+        XCTAssertEqual(http.lastAuthorization, "Bearer \(fakeKey)")
     }
 
     func testKeyWithoutTheModelReportsNoAccess() async {
-        let v = validator(status: 200, body: #"{"data":[{"id":"gpt-4o"}]}"#)
+        let (v, _) = validator(status: 200, body: #"{"data":[{"id":"gpt-4o"}]}"#)
         let result = await openAICheck(v, fakeKey)
         XCTAssertEqual(result, .noModelAccess)
     }
 
     func testRejectedKey() async {
-        let v = validator(status: 401, body: #"{"error":{"message":"Incorrect API key"}}"#)
+        let (v, _) = validator(status: 401, body: #"{"error":{"message":"Incorrect API key"}}"#)
         let result = await openAICheck(v, fakeKey)
         XCTAssertEqual(result, .rejected)
     }
 
     func testMalformedKeyIsNotSent() async {
-        let v = validator(status: 200, body: "{}")
+        let (v, http) = validator(status: 200, body: "{}")
         let result = await openAICheck(v, "not a key")
         XCTAssertEqual(result, .malformed)
-        XCTAssertEqual(MockModelsProtocol.requests, 0)
+        XCTAssertEqual(http.requests, 0)
     }
 
     func testServerErrorNeverEchoesTheKey() async {
-        let v = validator(status: 500, body: "bad key \(fakeKey)")
+        let (v, _) = validator(status: 500, body: "bad key \(fakeKey)")
         let result = await openAICheck(v, fakeKey)
         guard case .unreachable(let message) = result else { return XCTFail("expected unreachable") }
         XCTAssertFalse(message.contains(fakeKey))
@@ -1097,22 +1045,4 @@ final class DesignTests: XCTestCase {
     func testKeyIsMaskedToItsLastFourCharacters() {
         XCTAssertEqual(APIKeyValidator.masked(fakeKey), "sk-…wxyz")
     }
-}
-
-final class MockModelsProtocol: URLProtocol {
-    nonisolated(unsafe) static var respond: (Int, Data) = (200, Data())
-    nonisolated(unsafe) static var requests = 0
-    nonisolated(unsafe) static var lastAuthorization: String?
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        Self.requests += 1
-        Self.lastAuthorization = request.value(forHTTPHeaderField: "Authorization")
-        let response = HTTPURLResponse(url: request.url!, statusCode: Self.respond.0, httpVersion: nil, headerFields: nil)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Self.respond.1)
-        client?.urlProtocolDidFinishLoading(self)
-    }
-    override func stopLoading() {}
 }

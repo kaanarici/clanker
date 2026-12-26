@@ -571,25 +571,24 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         XCTAssertEqual(localLaunch.transcriptionBackend, .appleOnDevice)
 
         // Validator supports Anthropic, Gemini, OpenRouter, and keyless Local model discovery
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [MultiProviderMockURLProtocol.self]
-        let v = APIKeyValidator(session: URLSession(configuration: config))
+        let http = MockHTTP()
+        let v = APIKeyValidator(session: http.session)
 
-        MultiProviderMockURLProtocol.respond = (200, Data(#"{"data":[{"id":"claude-sonnet-5-5"}]}"#.utf8))
+        http.setResponse(200, #"{"data":[{"id":"claude-sonnet-5-5"}]}"#)
         let antRes = await v.check(provider: .anthropic, rawKey: "sk-ant-test-0000000000001234", endpointURL: ModelProviderKind.anthropic.defaultEndpointURL, modelID: "claude-sonnet-5-5")
         XCTAssertEqual(antRes.result, .connected)
-        XCTAssertEqual(MultiProviderMockURLProtocol.lastHeaders["x-api-key"], "sk-ant-test-0000000000001234")
+        XCTAssertEqual(http.lastHeaders["x-api-key"], "sk-ant-test-0000000000001234")
 
-        MultiProviderMockURLProtocol.respond = (200, Data(#"{"models":[{"name":"models/gemini-3.8-flash"}]}"#.utf8))
+        http.setResponse(200, #"{"models":[{"name":"models/gemini-3.8-flash"}]}"#)
         let gemRes = await v.check(provider: .gemini, rawKey: "AIzaSyTestFakeKey0000001234", endpointURL: ModelProviderKind.gemini.defaultEndpointURL, modelID: "gemini-3.8-flash")
         XCTAssertEqual(gemRes.result, .connected)
-        XCTAssertEqual(MultiProviderMockURLProtocol.lastHeaders["x-goog-api-key"], "AIzaSyTestFakeKey0000001234")
+        XCTAssertEqual(http.lastHeaders["x-goog-api-key"], "AIzaSyTestFakeKey0000001234")
 
-        MultiProviderMockURLProtocol.respond = (200, Data(#"{"data":[{"id":"qwen2.5vl:7b"},{"id":"llama3.2-vision"}]}"#.utf8))
+        http.setResponse(200, #"{"data":[{"id":"qwen2.5vl:7b"},{"id":"llama3.2-vision"}]}"#)
         let localRes = await v.check(provider: .customCompatible, rawKey: "", endpointURL: "http://127.0.0.1:11434/v1/chat/completions", modelID: "")
         XCTAssertEqual(localRes.result, .connected)
         XCTAssertEqual(localRes.discoveredModels, ["qwen2.5vl:7b", "llama3.2-vision"])
-        XCTAssertEqual(MultiProviderMockURLProtocol.lastURL?.absoluteString, "http://127.0.0.1:11434/v1/models")
+        XCTAssertEqual(http.lastURL?.absoluteString, "http://127.0.0.1:11434/v1/models")
     }
 
     @MainActor
@@ -824,22 +823,4 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         XCTAssertFalse(blocks.contains { $0["tool_use_id"] as? String == "toolu_old" })
         XCTAssertFalse(blocks.contains { $0["id"] as? String == "toolu_old" })
     }
-}
-
-final class MultiProviderMockURLProtocol: URLProtocol {
-    nonisolated(unsafe) static var respond: (Int, Data) = (200, Data())
-    nonisolated(unsafe) static var lastURL: URL?
-    nonisolated(unsafe) static var lastHeaders: [String: String] = [:]
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        Self.lastURL = request.url
-        Self.lastHeaders = request.allHTTPHeaderFields ?? [:]
-        let response = HTTPURLResponse(url: request.url!, statusCode: Self.respond.0, httpVersion: nil, headerFields: nil)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Self.respond.1)
-        client?.urlProtocolDidFinishLoading(self)
-    }
-    override func stopLoading() {}
 }
