@@ -197,25 +197,28 @@ fn retry_foreground_activation(
 ) -> Result<bool, ActionEffect> {
     let still_live = || check_continue().is_ok();
     for attempt in 0..max_attempts {
+        check_continue()?;
         if is_ready() {
             return Ok(true);
         }
-        check_continue()?;
         let not_front = frontmost_application_pid() != Some(pid);
         if set_front_at == Some(attempt) && not_front {
             activate_via_set_front_process(pid);
             check_continue()?;
             activate_app_and_raise_window_inner(pid, window_id, &still_live);
+            check_continue()?;
         } else if attempt == launch_services_at && not_front {
             activate_via_launch_services(pid, &still_live);
             check_continue()?;
             activate_app_and_raise_window_inner(pid, window_id, &still_live);
+            check_continue()?;
             if is_ready() {
                 return Ok(true);
             }
         }
         thread::sleep(poll_interval);
     }
+    check_continue()?;
     Ok(is_ready())
 }
 
@@ -243,7 +246,7 @@ pub(super) fn activate_foreground_app(pid: u32, window_id: Option<u64>, is_live:
         Duration::from_millis(8),
         Some(3),
         7,
-        || !is_live() || frontmost_application_pid() == Some(pid),
+        || frontmost_application_pid() == Some(pid),
         &|| if is_live() { Ok(()) } else { Err(ActionEffect::refused(RefusalCode::LeaseRevoked, "ended")) },
     )
     .is_err()

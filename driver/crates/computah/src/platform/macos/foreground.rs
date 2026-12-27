@@ -252,6 +252,11 @@ extern "C" fn foreground_hid_tap_cb(
     if reenable_tap_if_live(event_type, !ctx.stop_flag.load(Ordering::Acquire) || ctx.draining(), &ctx.tap_port) {
         return event;
     }
+    // Once teardown has begun (outside an active Escape key-up drain), pass every already-queued
+    // event straight through instead of swallowing it or firing a late Escape abort while draining.
+    if ctx.stop_flag.load(Ordering::Acquire) && !ctx.draining() {
+        return event;
+    }
 
     if event.is_null() {
         return event;

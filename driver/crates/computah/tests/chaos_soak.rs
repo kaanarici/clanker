@@ -49,7 +49,14 @@ fn node(id: u32, role: &str, label: &str) -> AxNode {
 }
 
 fn tree(nodes: Vec<AxNode>) -> AxTree {
-    AxTree { root_kind: RootKind::Window, window_id: WINDOW, title: "Chaos fixture".into(), bounds: BOUNDS, nodes }
+    AxTree {
+        root_kind: RootKind::Window,
+        window_id: WINDOW,
+        title: "Chaos fixture".into(),
+        bounds: BOUNDS,
+        nodes,
+        truncated: false,
+    }
 }
 
 struct Pause {

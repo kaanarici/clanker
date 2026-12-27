@@ -247,6 +247,8 @@ impl AxObserverHandle {
             let ctx = Box::new(ObserverCallbackCtx { state: Arc::clone(&state_bg), stop_flag: Arc::clone(&stop_bg) });
             let ctx_ptr: *mut ObserverCallbackCtx = (&raw const *ctx).cast_mut();
             let mut subscribed: Vec<CfRef> = Vec::with_capacity(AX_NOTIFICATIONS.len());
+            let mut aborted = false;
+            let mut consecutive_timeouts: u8 = 0;
             for &notif in AX_NOTIFICATIONS {
                 if stop_bg.load(Ordering::Acquire) {
                     break;
@@ -263,16 +265,24 @@ impl AxObserverHandle {
                         )
                     };
                     if err == K_AX_ERROR_SUCCESS {
+                        consecutive_timeouts = 0;
                         subscribed.push(cf_notif);
-                    } else if err == K_AX_ERROR_INVALID_UI_ELEMENT
-                        || super::ax::waited_out_timeout(err, started.elapsed(), 0.25)
-                    {
+                    } else if err == K_AX_ERROR_INVALID_UI_ELEMENT {
+                        aborted = true;
                         break;
+                    } else if super::ax::waited_out_timeout(err, started.elapsed(), 0.25) {
+                        consecutive_timeouts = consecutive_timeouts.saturating_add(1);
+                        if consecutive_timeouts >= 2 {
+                            aborted = true;
+                            break;
+                        }
+                    } else {
+                        consecutive_timeouts = 0;
                     }
                 }
             }
             // SAFETY: Borrowed run-loop source owned by `observer`.
-            let source = (!subscribed.is_empty() && !stop_bg.load(Ordering::Acquire))
+            let source = (!aborted && !subscribed.is_empty() && !stop_bg.load(Ordering::Acquire))
                 .then(|| unsafe { AXObserverGetRunLoopSource(observer.as_mut_ptr()) })
                 .filter(|s| !s.is_null());
             if let Some(source) = source {

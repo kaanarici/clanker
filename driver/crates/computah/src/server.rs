@@ -840,6 +840,7 @@ mod tests {
                     flags: AxFlags { enabled: true, ..AxFlags::default() },
                     shortcut: None,
                 }],
+                truncated: false,
             })
         }
 

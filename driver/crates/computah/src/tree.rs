@@ -48,6 +48,21 @@ pub struct AxTree {
     pub title: String,
     pub bounds: Rect,
     pub nodes: Vec<AxNode>,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+impl AxTree {
+    /// True when the walk captured no child controls (empty, root-`AXWindow`-only, or truncated
+    /// before any descendants were visited), so a same-window screenshot observe may carry forward
+    /// the prior unmoved snapshot's retained AX handles without snowballing stale page refs.
+    #[must_use]
+    pub fn lacks_child_elements(&self) -> bool {
+        self.nodes.is_empty()
+            || (self.nodes.len() == 1
+                && self.nodes[0].parent_id.is_none()
+                && (self.truncated || self.nodes[0].role == "AXWindow"))
+    }
 }
 
 /// Deterministic element token pinned to `(window_id, node_id, role, label)`.
@@ -374,6 +389,7 @@ mod tests {
                     shortcut: None,
                 },
             ],
+            truncated: false,
         };
         let a = summarize_elements(&build("Budget 2025"));
         let b = summarize_elements(&build("Budget 2026"));
@@ -434,6 +450,7 @@ mod tests {
             bounds: Rect { x: 0.0, y: 0.0, width: 800.0, height: 600.0 },
             root_kind: RootKind::Window,
             nodes,
+            truncated: false,
         });
         assert_eq!(elements.len(), 8);
         assert!(elements[0].label.starts_with("Marker"));

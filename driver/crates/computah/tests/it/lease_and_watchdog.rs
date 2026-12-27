@@ -281,6 +281,7 @@ fn scoped_yield_sanitization_and_preflight() -> Result<(), String> {
         title: String::new(),
         bounds: win_bounds,
         nodes: vec![nasty_node],
+        truncated: false,
     };
     let element = summarize_elements(&nasty).remove(0);
     assert!(element.role.starts_with("AXButton") && element.role.chars().count() <= 48, "{:?}", element.role);

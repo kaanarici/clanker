@@ -746,7 +746,7 @@ pub(super) fn post_unicode_text_acquired(
     let mut stopped: Option<ActionEffect> = None;
     let mut navigated = false;
     let mut used_batched_unicode = false;
-    let check_mid_stream = |force: bool, count: &mut usize| -> Result<(), ActionEffect> {
+    let check_mid_stream = |force: bool, navigated: bool, count: &mut usize| -> Result<(), ActionEffect> {
         check_secure_event_input()?;
         if !force && *count < MID_STREAM_RECHECK_CHUNKS {
             return Ok(());
@@ -758,18 +758,15 @@ pub(super) fn post_unicode_text_acquired(
                 "frontmost application changed mid-typing; stopped to avoid typing into the wrong app",
             ));
         }
-        if let Some(el) = target_el {
-            let _ = check_live_element(el.as_ptr(), mode)?;
-        } else {
-            let _ = recheck_keyboard_recipient(pid, window_id, background, None)?;
-        }
+        let expected = if navigated { None } else { target_el };
+        let _ = recheck_keyboard_recipient(pid, window_id, background, expected)?;
         Ok(())
     };
 
     for (seg_idx, seg) in segments.iter().enumerate() {
         let result: Result<(), ActionEffect> = match seg {
             TextSegment::AsciiChar(ch) => (|| {
-                check_mid_stream(false, &mut chunks_since_check)?;
+                check_mid_stream(false, navigated, &mut chunks_since_check)?;
                 if delivered > 0 {
                     thread::sleep(CHUNK_DELAY);
                 }
@@ -780,7 +777,7 @@ pub(super) fn post_unicode_text_acquired(
                 Ok(())
             })(),
             TextSegment::UnicodeChunk(units) => (|| {
-                check_mid_stream(false, &mut chunks_since_check)?;
+                check_mid_stream(false, navigated, &mut chunks_since_check)?;
                 if delivered > 0 {
                     thread::sleep(CHUNK_DELAY);
                 }
@@ -791,7 +788,7 @@ pub(super) fn post_unicode_text_acquired(
                 Ok(())
             })(),
             TextSegment::ControlKey(keycode, flags) => (|| {
-                check_mid_stream(true, &mut chunks_since_check)?;
+                check_mid_stream(true, navigated, &mut chunks_since_check)?;
                 if delivered > 0 {
                     thread::sleep(CHUNK_DELAY);
                 }
@@ -851,7 +848,7 @@ pub(super) fn post_unicode_text_acquired(
         {
             let typed = type_each(
                 text,
-                || check_mid_stream(true, &mut chunks_since_check),
+                || check_mid_stream(true, false, &mut chunks_since_check),
                 |ch| {
                     let (keycode, flags) = macos_ascii_key(ch).unwrap_or((0, 0));
                     post_key_pair(pid, window_id, mode, keycode, flags, Some(&[ch as u16]))
@@ -883,8 +880,9 @@ pub(super) fn post_unicode_text_acquired(
         let mut prev_sample: Option<String> = None;
         let mut stable_ticks = 0u8;
         let expected_trimmed = normalized.trim_end_matches(['\r', '\n', '\t']);
-        let min_len = kept.unwrap_or_else(|| before_val.as_ref().map_or(0, String::len)) + normalized.len();
-        let landed = |value: &str| value.len() >= min_len && value.contains(normalized);
+        let min_chars =
+            kept.unwrap_or_else(|| before_val.as_ref().map_or(0, |s| s.chars().count())) + normalized.chars().count();
+        let landed = |value: &str| value.chars().count() >= min_chars && value.contains(normalized);
         let equiv =
             |value: &str| before_val.as_deref() != Some(value) && values_format_equivalent(expected_trimmed, value);
         let after_val = loop {

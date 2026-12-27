@@ -388,7 +388,7 @@ pub(super) fn walk_window(
         walker.menubar_top_level_only = false;
     }
 
-    let AxWalker { mut nodes, elements, .. } = walker;
+    let AxWalker { mut nodes, elements, exhausted, .. } = walker;
     let mut focused = nodes.iter().filter(|node| node.flags.focused);
     if focused.nth(1).is_some()
         && let Some(focused_id) = apply_deadline_timeout(app_el.as_ptr(), deadline)
@@ -414,7 +414,14 @@ pub(super) fn walk_window(
     put_id_table(table_key, id_table)?;
 
     Ok(WalkOutcome {
-        tree: AxTree { root_kind, window_id, title: plain_label(&title, MAX_LABEL_CHARS), bounds, nodes },
+        tree: AxTree {
+            root_kind,
+            window_id,
+            title: plain_label(&title, MAX_LABEL_CHARS),
+            bounds,
+            nodes,
+            truncated: exhausted,
+        },
         elements,
     })
 }

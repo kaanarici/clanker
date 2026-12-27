@@ -327,19 +327,46 @@ impl ComputerEngine {
             Ok(())
         });
         if let Err(why) = activated {
-            self.inner.check_expired_foreground_now();
-            if !self.lock_leases()?.foreground_is_live(id) {
-                let expired = Instant::now() >= lock.expires_at;
-                return Err(DriverError::refused(
-                    if expired { RefusalCode::ForegroundBusy } else { RefusalCode::LeaseRevoked },
-                    if expired {
-                        "reservation expired during activation"
-                    } else {
-                        "reservation revoked during activation"
-                    },
-                ));
+            enum FailedActivation {
+                Expired(crate::lease::ForegroundLock),
+                NotActivated(crate::lease::ForegroundLock),
+                AlreadyExpired,
+                Revoked,
             }
-            return Err(self.not_activated(id, why));
+            let outcome = {
+                let mut guard = self.lock_leases()?;
+                if guard.foreground_is_live(id) {
+                    let expired = Instant::now() >= lock.expires_at;
+                    match guard.release_foreground_matching(id) {
+                        Some(fg) if expired => FailedActivation::Expired(fg),
+                        Some(fg) => FailedActivation::NotActivated(fg),
+                        None => FailedActivation::Revoked,
+                    }
+                } else if guard.get_lease(&lock.lease_id).is_some() && Instant::now() >= lock.expires_at {
+                    FailedActivation::AlreadyExpired
+                } else {
+                    FailedActivation::Revoked
+                }
+            };
+            return match outcome {
+                FailedActivation::Expired(fg) => {
+                    self.inner.finish_foreground(fg, "foreground_timeout".into());
+                    Err(DriverError::refused(RefusalCode::ForegroundBusy, "reservation expired during activation"))
+                }
+                FailedActivation::AlreadyExpired => {
+                    Err(DriverError::refused(RefusalCode::ForegroundBusy, "reservation expired during activation"))
+                }
+                FailedActivation::NotActivated(fg) => {
+                    self.inner.finish_foreground(fg, "not_activated".into());
+                    Err(DriverError::refused(
+                        RefusalCode::ForegroundBusy,
+                        format!("{why}; foreground control is not active"),
+                    ))
+                }
+                FailedActivation::Revoked => {
+                    Err(DriverError::refused(RefusalCode::LeaseRevoked, "reservation revoked during activation"))
+                }
+            };
         }
         let commit = self.lock_leases()?.activate_foreground(id);
         match commit {
@@ -354,12 +381,6 @@ impl ComputerEngine {
                 Err(DriverError::refused(RefusalCode::LeaseRevoked, "reservation revoked during activation"))
             }
         }
-    }
-
-    /// The target did not get the foreground. End the reservation, so focus-only actions stay refused.
-    fn not_activated(&self, foreground_id: &str, why: &str) -> DriverError {
-        let _ = self.inner.expire_foreground(foreground_id, "not_activated");
-        DriverError::refused(RefusalCode::ForegroundBusy, format!("{why}; foreground control is not active"))
     }
 
     pub fn end_foreground(&self, req: &EndForegroundRequest) -> Result<EndForegroundResponse, DriverError> {
@@ -460,7 +481,7 @@ impl ComputerEngine {
         // element refs/handles so `read() -> screenshot() -> click(ref)` still works. When this
         // walk returned real child elements, never merge prior elements or closed-page refs would
         // snowball indefinitely across navigations.
-        let inherited_from_snap = if req.include_screenshot && elements.len() <= 1 {
+        let inherited_from_snap = if req.include_screenshot && tree.lacks_child_elements() {
             self.inner.leases.lock().ok().and_then(|g| {
                 let prev = g.latest_snapshot_for_window(&lease.lease_id, tree.window_id)?;
                 if prev.root_kind != RootKind::Window

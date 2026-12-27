@@ -73,7 +73,15 @@ impl CaptureLock {
     const POLL_SLICE: Duration = Duration::from_millis(5);
 
     fn acquire() -> Result<Self, DriverError> {
-        let file = open_lockfile(&computah_lock_dir().join("capture.lock"))?;
+        Self::acquire_named("capture.lock")
+    }
+
+    fn acquire_cli() -> Result<Self, DriverError> {
+        Self::acquire_named("capture-cli.lock")
+    }
+
+    fn acquire_named(lock_name: &str) -> Result<Self, DriverError> {
+        let file = open_lockfile(&computah_lock_dir().join(lock_name))?;
         let deadline = Instant::now() + Self::MAX_WAIT;
         loop {
             match file.try_lock() {
@@ -581,7 +589,9 @@ pub(super) fn capture_window(pid: u32, window_id: u64) -> Result<CapturedImage, 
     // capture thread so the flock stays held until the FFI call actually returns even on timeout.
     let skylight = || capture_via_skylight(pid, wid_u32, bounds_before);
     let cli = || {
-        let _lock = CaptureLock::acquire()?;
+        // Use a dedicated CLI lock so a stalled in-process SkyLight thread holding `capture.lock`
+        // never blocks the out-of-process `/usr/sbin/screencapture` fallback.
+        let _lock = CaptureLock::acquire_cli()?;
         Ok(capture_via_screencapture_cli(wid_u32))
     };
     let cg = || capture_via_cg_window_list(wid_u32);
@@ -739,11 +749,21 @@ fn run_bounded_capture(
     if thread::Builder::new()
         .name(thread_name.to_string())
         .spawn(move || {
+            struct ClearOnDrop(&'static AtomicBool);
+            impl Drop for ClearOnDrop {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            // Declare `_clear` before `_lock` so even on panic unwind `_lock` unlocks first, then
+            // `stalled` resets to `false`.
+            let _clear = ClearOnDrop(stalled);
+            let _lock = lock;
             let result = capture_fn();
             // Release flock and latch before signaling caller so immediate follow-up tiers never
             // contend against our own just-finished capture thread.
-            drop(lock);
-            stalled.store(false, Ordering::Release);
+            drop(_lock);
+            drop(_clear);
             drop(tx.send(result));
         })
         .is_err()
@@ -1015,7 +1035,7 @@ static CG_CAPTURE_STALLED: AtomicBool = AtomicBool::new(false);
 /// because macOS 15+ proxies `CGWindowListCreateImage` through ScreenCaptureKit / `replayd` with
 /// no internal deadline.
 fn capture_via_cg_window_list(wid: u32) -> Result<Option<CfRef>, DriverError> {
-    if CG_CAPTURE_STALLED.load(Ordering::Acquire) {
+    if CG_CAPTURE_STALLED.load(Ordering::Acquire) || SKYLIGHT_STALLED.load(Ordering::Acquire) {
         return Ok(None);
     }
     let Some(cap_fn) = optional_spis().cg_window_list_create_image else {

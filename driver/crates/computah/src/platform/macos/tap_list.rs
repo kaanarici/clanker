@@ -44,8 +44,12 @@ pub(super) fn reenable_tap_if_live(event_type: u32, keep_alive: bool, port: &Ato
 /// Drain any callbacks already queued on the current thread's `CFRunLoop` after disabling taps so
 /// WindowServer never drops a person's key that arrived before disable took effect.
 pub(super) fn drain_run_loop_sources() {
-    // SAFETY: Non-blocking single-source drain on the current thread's own CFRunLoop.
-    while unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, 1) } == K_CF_RUN_LOOP_RUN_HANDLED_SOURCE {}
+    for _ in 0..64 {
+        // SAFETY: Non-blocking single-source drain on the current thread's own CFRunLoop.
+        if unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, 1) } != K_CF_RUN_LOOP_RUN_HANDLED_SOURCE {
+            break;
+        }
+    }
 }
 
 /// Wake a background `CFRunLoop` thread stored in `slot` by taking and stopping its retained handle.

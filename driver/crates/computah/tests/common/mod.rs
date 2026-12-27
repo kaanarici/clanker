@@ -176,6 +176,7 @@ impl HarnessDriver {
                     AxFlags { enabled: true, settable: true, ..Default::default() },
                 ),
             ],
+            truncated: false,
         };
         let app =
             |app_id: &str, name: &str, pid, bundle_path: Option<&str>, code_identity: Option<&str>, active| AppInfo {

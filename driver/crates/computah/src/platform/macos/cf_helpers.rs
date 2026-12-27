@@ -616,14 +616,43 @@ pub(super) fn enclosing_bundle_roots(exec_path: &str) -> Vec<String> {
     positions.into_iter().map(|end| exec_path[..end].to_string()).collect()
 }
 
+#[derive(Hash, PartialEq, Eq)]
+struct BundleCacheKey {
+    path: String,
+    dev: u64,
+    ino: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    size: u64,
+}
+
+fn bundle_cache_key(bundle_path: &str) -> Option<BundleCacheKey> {
+    use std::os::unix::fs::MetadataExt;
+    let root = std::path::Path::new(bundle_path);
+    let meta = std::fs::metadata(root.join("Contents/Info.plist"))
+        .or_else(|_| std::fs::metadata(root.join("Info.plist")))
+        .or_else(|_| std::fs::metadata(root))
+        .ok()?;
+    Some(BundleCacheKey {
+        path: bundle_path.to_string(),
+        dev: meta.dev(),
+        ino: meta.ino(),
+        mtime: meta.mtime(),
+        mtime_nsec: meta.mtime_nsec(),
+        size: meta.size(),
+    })
+}
+
 #[must_use]
 pub(super) fn bundle_identifier_for_path(bundle_path: &str) -> Option<String> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<BundleCacheKey, String>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache.lock()
-        && let Some(hit) = guard.get(bundle_path)
+    let key = bundle_cache_key(bundle_path);
+    if let Some(ref k) = key
+        && let Ok(guard) = cache.lock()
+        && let Some(hit) = guard.get(k)
     {
-        return hit.clone();
+        return Some(hit.clone());
     }
     let resolved = (|| {
         let bytes = bundle_path.as_bytes();
@@ -636,11 +665,13 @@ pub(super) fn bundle_identifier_for_path(bundle_path: &str) -> Option<String> {
         // SAFETY: `bundle` is a live CFBundleRef.
         cf_string_to_rust(unsafe { CFBundleGetIdentifier(bundle.as_ptr()) })
     })();
-    if let Ok(mut guard) = cache.lock() {
+    if let (Some(k), Some(id)) = (key, &resolved)
+        && let Ok(mut guard) = cache.lock()
+    {
         if guard.len() > 256 {
             guard.clear();
         }
-        guard.insert(bundle_path.to_string(), resolved.clone());
+        guard.insert(k, id.clone());
     }
     resolved
 }

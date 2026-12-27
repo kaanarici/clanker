@@ -111,6 +111,7 @@ impl SurfaceDriver for MenuDriver {
                 menu_item(6, "Lock Screen", None),
                 menu_item(7, "Save As…", Some("Shift_L+Super_L+S")),
             ],
+            truncated: false,
         })
     }
     fn capture_window(&self, p: u32, w: u64) -> Result<CapturedImage, DriverError> {
@@ -155,6 +156,7 @@ fn element_verbs_table() {
                 ..ax_node(7, None, 0, "AXButton", "Disabled Menu")
             },
         ],
+        truncated: false,
     };
 
     let summaries = summarize_elements(&tree);
