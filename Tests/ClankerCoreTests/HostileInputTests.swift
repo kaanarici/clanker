@@ -102,9 +102,9 @@ final class HostileInputTests: XCTestCase {
     // MARK: What the model puts on screen
 
     @MainActor
-    private func show(_ view: some View) {
+    private func show(_ view: some View, height: CGFloat = 300) {
         let host = NSHostingView(rootView: view)
-        host.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+        host.frame = CGRect(x: 0, y: 0, width: 400, height: height)
         host.layoutSubtreeIfNeeded()
         if let picture = host.bitmapImageRepForCachingDisplay(in: host.bounds) { host.cacheDisplay(in: host.bounds, to: picture) }
     }
@@ -114,8 +114,8 @@ final class HostileInputTests: XCTestCase {
         var dice = SeededRNG(state: 0x2545_F491_4F6C_DD1D)
         let points = { (n: Int) in "[" + (0..<n).map { "{\"x\":\"\($0)\",\"y\":\($0)}" }.joined(separator: ",") + "]" }
         let deep = String(repeating: "(", count: 20_000)
-        var widgets = [#"{"kind":"slider","label":"a","min":0,"max":1,"step":5}"#, #"{"kind":"slider","label":"a","min":0,"max":1000000000,"step":1}"#,
-                       #"{"kind":"slider","label":"a","min":0,"max":1,"step":1e-300}"#, #"{"kind":"slider","label":"a","min":"-inf","max":"inf","value":"nan"}"#,
+        var widgets = [#"{"kind":"slider","id":"s0","label":"a","min":0,"max":1,"step":5}"#, #"{"kind":"slider","id":"s1","label":"a","min":0,"max":1000000000,"step":1}"#,
+                       #"{"kind":"slider","id":"s2","label":"a","min":0,"max":1,"step":1e-300}"#, #"{"kind":"slider","id":"s3","label":"a","min":"-inf","max":"inf","value":"nan"}"#,
                        #"{"kind":"chart","points":[{"x":"a","y":1.7e308},{"x":"b","y":-1.7e308}]}"#, #"{"kind":"chart","formula":{"expr":"x","min_x":0,"max_x":1e300}}"#,
                        #"{"kind":"chart","formula":{"expr":"x*10^307","min_x":-9,"max_x":9,"steps":-5}}"#, "{\"kind\":\"chart\",\"points\":\(points(2_000))}",
                        "{\"kind\":\"metric\",\"label\":\"a\",\"expr\":\"\(deep)\"}", "{\"kind\":\"metric\",\"label\":\"a\",\"expr\":\"\(deep.replacingOccurrences(of: "(", with: "-"))1\"}",
@@ -139,9 +139,15 @@ final class HostileInputTests: XCTestCase {
             }
             XCTAssertLessThan(Date().timeIntervalSince(began), 10, String(widget.prefix(80)))
         }
-        for (label, batch) in [("deterministic", deterministicBlocks), ("random", randomBlocks)] {
+        // Keep the 2,000-item checklist in its own viewport and render all remaining blocks unclipped.
+        let (checklistBlocks, otherDeterministic) = deterministicBlocks.reduce(into: ([WidgetBlock](), [WidgetBlock]())) { acc, block in
+            if case .checklist = block { acc.0.append(block) } else { acc.1.append(block) }
+        }
+        for (label, batch, height) in [("deterministic", otherDeterministic, CGFloat(1_600)),
+                                       ("checklist", checklistBlocks, CGFloat(300)),
+                                       ("random", randomBlocks, CGFloat(1_600))] where !batch.isEmpty {
             let began = Date()
-            show(NativeWidgetBlocksView(blocks: batch, accent: .blue, accentHex: "#0000FF", title: "t", isStreaming: false, reduceMotion: true) { _ in })
+            show(NativeWidgetBlocksView(blocks: batch, accent: .blue, accentHex: "#0000FF", title: "t", isStreaming: false, reduceMotion: true) { _ in }, height: height)
             XCTAssertLessThan(Date().timeIntervalSince(began), 10, label)
         }
     }

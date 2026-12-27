@@ -436,17 +436,21 @@ final class CaptureAndWindowCacheTests: XCTestCase {
     /// macOS can leave a capture unanswered for half a minute and ignores being cancelled. The task must not wait with it.
     func testAStuckCaptureIsLeftBehindAtItsDeadline() async throws {
         let late = expectation(description: "the late answer is handed over, to be put away")
+        let pending = TestBox<CheckedContinuation<Int, Never>?>(nil)
         let started = Date()
         do {
-            _ = try await ScreenCapturePipeline.withCaptureTimeout(seconds: 0.02, label: "stuck", late: { (n: Int) in
+            _ = try await ScreenCapturePipeline.withCaptureTimeout(seconds: 0.05, label: "stuck", late: { (n: Int) in
                 XCTAssertEqual(n, 7)
                 late.fulfill()
             }, {
-                await withCheckedContinuation { c in DispatchQueue.global().asyncAfter(deadline: .now() + 0.06) { c.resume(returning: 7) } }
+                await withCheckedContinuation { c in pending.set(c) }
             })
             XCTFail("nothing had answered yet")
         } catch {}
         XCTAssertLessThan(Date().timeIntervalSince(started), 0.7)
+        let parked = await waitUntil(1) { pending.get() != nil }
+        XCTAssertTrue(parked)
+        pending.mutate { let c = $0; $0 = nil; return c }?.resume(returning: 7)
         await fulfillment(of: [late], timeout: 3)
         let quick = try await ScreenCapturePipeline.withCaptureTimeout(seconds: 1, label: "quick") { 3 }
         XCTAssertEqual(quick, 3)

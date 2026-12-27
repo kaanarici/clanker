@@ -99,8 +99,10 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
             let previous = excludedWindowNumbers
             if previous == windowNumbers { return nil }
             excludedWindowNumbers = windowNumbers
-            warmStreamGeneration &+= 1
-            guard let current = warmStream else { return nil }
+            guard let current = warmStream else {
+                warmStreamGeneration &+= 1
+                return nil
+            }
             let mustInvalidate = Self.shouldInvalidateWarmStream(
                 usesAppLevelExclusion: current.usesAppLevelExclusion,
                 keepingOwnWindows: current.keepingOwnWindows,
@@ -109,6 +111,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
                 isForeignWindow: { Self.isForeignWindow($0, ownPID: ownPID) }
             )
             if !mustInvalidate { return nil }
+            warmStreamGeneration &+= 1
             warmStream = nil
             return current
         }
@@ -190,193 +193,228 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
             throw NSError(domain: "ScreenCapturePipeline", code: 1, userInfo: [NSLocalizedDescriptionKey: "Screen Recording permission not granted"])
         }
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        let (locked, excludedIDs, startGen, existing) = stateLock.withLock {
-            (isLocked, excludedWindowNumbers, warmStreamGeneration, warmStream)
-        }
-        guard !locked else {
-            throw NSError(domain: "ScreenCapturePipeline", code: 4, userInfo: [NSLocalizedDescriptionKey: "Screen is locked"])
-        }
+        let staleExclusionsError = NSError(
+            domain: "ScreenCapturePipeline",
+            code: 6,
+            userInfo: [NSLocalizedDescriptionKey: "Excluded windows changed during capture"]
+        )
+        let lockedError = NSError(
+            domain: "ScreenCapturePipeline",
+            code: 4,
+            userInfo: [NSLocalizedDescriptionKey: "Screen is locked"]
+        )
 
-        // Fast path: reuse warm SCStream for this display when exclusion semantics still match.
-        if !restricted, let existing,
-           existing.matches(
-               displayID: displayID,
-               maxSide: maxSide,
-               excludedIDs: excludedIDs,
-               keepingOwnWindows: keepingOwnWindows,
-               hasOwnVisibleWindows: { Self.hasOwnVisibleWindows(ownPID: ownPID) }
-           ) {
-            existing.boostFrameRateIfNeeded()
-            scheduleWarmStreamTimers()
-            if let hit = await existing.latestSnapshot(minFrameNS: minFrameNS, waitMS: minFrameNS > 0 ? 70 : 120, maxSide: maxSide, quality: quality) {
-                return hit
-            }
+        for attempt in 0..<2 {
             try Task.checkCancellation()
-            // Keep a healthy warm stream alive across minFrameNS timeouts (e.g. static screen or waking
-            // from 4 fps relax): capture a direct one-shot with its filter instead of tearing it down.
-            let stillValid = stateLock.withLock { !isLocked && warmStream === existing && warmStreamGeneration == startGen }
-            if stillValid, existing.isRunning {
-                let cfg = SCStreamConfiguration()
-                cfg.width = existing.width
-                cfg.height = existing.height
-                cfg.showsCursor = false
-                cfg.pixelFormat = kCVPixelFormatType_32BGRA
-                let cgImage = try await Self.withCaptureTimeout(seconds: 4.0, label: "SCScreenshotManager") {
-                    try await SCScreenshotManager.captureImage(contentFilter: existing.filter, configuration: cfg)
-                }
-                guard !stateLock.withLock({ isLocked }) else {
-                    throw NSError(domain: "ScreenCapturePipeline", code: 4, userInfo: [NSLocalizedDescriptionKey: "Screen is locked"])
-                }
-                guard let jpeg = FrameChangeDetector.encodeJPEG(cgImage: cgImage, maxSide: maxSide, quality: quality) else {
-                    throw NSError(domain: "ScreenCapturePipeline", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to encode display screenshot"])
-                }
-                return (jpeg, cgImage.width, cgImage.height, existing.boundsCG)
+            let (locked, excludedIDs, startGen, existing) = stateLock.withLock {
+                (isLocked, excludedWindowNumbers, warmStreamGeneration, warmStream)
             }
-        }
+            guard !locked else { throw lockedError }
 
-        // Start (or switch) a warm SCStream for this display using application-level exclusion whenever possible.
-        let isRestricted = restricted
-        let content = try await Self.withCaptureTimeout(seconds: 2.0, label: "SCShareableContent") {
-            try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: isRestricted)
-        }
-        guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
-            throw NSError(domain: "ScreenCapturePipeline", code: 2, userInfo: [NSLocalizedDescriptionKey: "Display \(displayID) not found"])
-        }
-        let filter: SCContentFilter
-        var sharedWindowIDs = Set<CGWindowID>()
-        var group = CGRect.null
-        let usesAppLevelExclusion: Bool
-        let canUpgradeToAppExclusion: Bool
-        let effectiveKeptOwn = keepingOwnWindows.subtracting(excludedIDs)
-
-        if restricted {
-            let visible = Self.visibleWindows()
-            // Freeze a positive list for this one shot. Windows created later and
-            // windows without an identifiable owner are never part of this frame.
-            let included = content.windows.filter { window in
-                guard window.isOnScreen, visible.contains(window.windowID), let owner = window.owningApplication,
-                      !owner.bundleIdentifier.isEmpty, !excludes(owner.bundleIdentifier),
-                      owner.processID != ownPID || keepingOwnWindows.contains(window.windowID)
-                else { return false }
-                return Self.includes(owner.bundleIdentifier, in: sharedApplicationID ?? owner.bundleIdentifier,
-                                     frame: window.frame, display: display.frame,
-                                     excluded: excludedIDs.contains(window.windowID))
-            }
-            guard !included.isEmpty else { throw CocoaError(.fileNoSuchFile) }
-            group = included.reduce(CGRect.null) { $0.union($1.frame) }.intersection(display.frame)
-            sharedWindowIDs = Set(included.map(\.windowID))
-            filter = SCContentFilter(display: display, including: included)
-            filter.includeMenuBar = false
-            usesAppLevelExclusion = false
-            canUpgradeToAppExclusion = false
-        } else {
-            let foreignExcluded = content.windows.filter {
-                excludedIDs.contains($0.windowID) && $0.owningApplication?.processID != ownPID
-            }
-            if let ownApp = content.applications.first(where: { $0.processID == ownPID }),
-               foreignExcluded.isEmpty {
-                let excepted = content.windows.filter {
-                    $0.owningApplication?.processID == ownPID && effectiveKeptOwn.contains($0.windowID)
-                }
-                filter = SCContentFilter(display: display, excludingApplications: [ownApp], exceptingWindows: excepted)
-                usesAppLevelExclusion = true
-                canUpgradeToAppExclusion = false
-            } else {
-                let excluded = content.windows.filter {
-                    excludedIDs.contains($0.windowID)
-                        || ($0.owningApplication?.processID == ownPID && !keepingOwnWindows.contains($0.windowID))
-                }
-                filter = SCContentFilter(display: display, excludingWindows: excluded)
-                usesAppLevelExclusion = false
-                canUpgradeToAppExclusion = foreignExcluded.isEmpty
-            }
-        }
-        let bounds = display.frame
-        let scale = min(1.0, CGFloat(maxSide) / max(1.0, max(bounds.width, bounds.height)))
-        let outW = max(64, Int(bounds.width * scale) & ~1)
-        let outH = max(64, Int(bounds.height * scale) & ~1)
-
-        if !restricted, let started = try? await Self.withCaptureTimeout(seconds: 2.0, label: "SCStream", late: { $0.stopDetached() }, {
-            try await WarmDisplayStream.start(
-                displayID: display.displayID,
-                boundsCG: bounds,
-                width: outW,
-                height: outH,
-                maxSide: maxSide,
-                excludedIDs: excludedIDs,
-                keepingOwnWindows: keepingOwnWindows,
-                effectiveKeptOwn: effectiveKeptOwn,
-                usesAppLevelExclusion: usesAppLevelExclusion,
-                canUpgradeToAppExclusion: canUpgradeToAppExclusion,
-                filter: filter
-            )
-        }) {
-            let (installed, old) = stateLock.withLock { () -> (Bool, WarmDisplayStream?) in
-                guard !isLocked, warmStreamGeneration == startGen else { return (false, nil) }
-                let prev = warmStream
-                warmStream = started
-                return (true, prev)
-            }
-            old?.stopDetached()
-            if installed {
+            // Fast path: reuse warm SCStream for this display when exclusion semantics still match.
+            if !restricted, let existing,
+               existing.matches(
+                   displayID: displayID,
+                   maxSide: maxSide,
+                   excludedIDs: excludedIDs,
+                   keepingOwnWindows: keepingOwnWindows,
+                   hasOwnVisibleWindows: { Self.hasOwnVisibleWindows(ownPID: ownPID) }
+               ) {
+                existing.boostFrameRateIfNeeded()
                 scheduleWarmStreamTimers()
-                if let hit = await started.latestSnapshot(minFrameNS: minFrameNS, waitMS: 220, maxSide: maxSide, quality: quality) {
+                if let hit = await existing.latestSnapshot(minFrameNS: minFrameNS, waitMS: minFrameNS > 0 ? 70 : 120, maxSide: maxSide, quality: quality) {
                     return hit
                 }
-            } else {
-                started.stopDetached()
-                let (nowLocked, nowExcluded) = stateLock.withLock { (isLocked, excludedWindowNumbers) }
-                guard !nowLocked else {
-                    throw NSError(domain: "ScreenCapturePipeline", code: 4, userInfo: [NSLocalizedDescriptionKey: "Screen is locked"])
-                }
-                if nowExcluded != excludedIDs {
-                    throw CancellationError()
+                try Task.checkCancellation()
+                // Keep a healthy warm stream alive across minFrameNS timeouts (e.g. static screen or waking
+                // from 4 fps relax): capture a direct one-shot with its filter instead of tearing it down.
+                let stillValid = stateLock.withLock { !isLocked && warmStream === existing }
+                if stillValid, existing.isRunning {
+                    let cfg = SCStreamConfiguration()
+                    cfg.width = existing.width
+                    cfg.height = existing.height
+                    cfg.showsCursor = false
+                    cfg.pixelFormat = kCVPixelFormatType_32BGRA
+                    let cgImage = try await Self.withCaptureTimeout(seconds: 4.0, label: "SCScreenshotManager") {
+                        try await SCScreenshotManager.captureImage(contentFilter: existing.filter, configuration: cfg)
+                    }
+                    let (nowLocked, stillCurrent) = stateLock.withLock { (isLocked, warmStream === existing) }
+                    guard !nowLocked else { throw lockedError }
+                    if !stillCurrent {
+                        if attempt == 0 { continue }
+                        throw staleExclusionsError
+                    }
+                    guard let jpeg = FrameChangeDetector.encodeJPEG(cgImage: cgImage, maxSide: maxSide, quality: quality) else {
+                        throw NSError(domain: "ScreenCapturePipeline", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to encode display screenshot"])
+                    }
+                    return (jpeg, cgImage.width, cgImage.height, existing.boundsCG)
                 }
             }
-        }
-        try Task.checkCancellation()
-        let (nowLocked, nowExcluded) = stateLock.withLock { (isLocked, excludedWindowNumbers) }
-        guard !nowLocked else {
-            throw NSError(domain: "ScreenCapturePipeline", code: 4, userInfo: [NSLocalizedDescriptionKey: "Screen is locked"])
-        }
-        if !restricted, nowExcluded != excludedIDs {
-            throw CancellationError()
-        }
 
-        // Reliable one-shot fallback if stream startup didn't yield a frame yet or restricted mode is active.
-        let cfg = SCStreamConfiguration()
-        if restricted {
-            cfg.includeChildWindows = false
-            cfg.backgroundColor = Self.maskColor
-            cfg.ignoreShadowsDisplay = true
+            // Start (or switch) a warm SCStream for this display using application-level exclusion whenever possible.
+            let isRestricted = restricted
+            let content = try await Self.withCaptureTimeout(seconds: 2.0, label: "SCShareableContent") {
+                try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: isRestricted)
+            }
+            guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
+                throw NSError(domain: "ScreenCapturePipeline", code: 2, userInfo: [NSLocalizedDescriptionKey: "Display \(displayID) not found"])
+            }
+            let filter: SCContentFilter
+            var sharedWindowIDs = Set<CGWindowID>()
+            var group = CGRect.null
+            let usesAppLevelExclusion: Bool
+            let canUpgradeToAppExclusion: Bool
+            let effectiveKeptOwn = keepingOwnWindows.subtracting(excludedIDs)
+
+            if restricted {
+                let visible = Self.visibleWindows()
+                // Freeze a positive list for this one shot. Windows created later and
+                // windows without an identifiable owner are never part of this frame.
+                let included = content.windows.filter { window in
+                    guard window.isOnScreen, visible.contains(window.windowID), let owner = window.owningApplication,
+                          !owner.bundleIdentifier.isEmpty, !excludes(owner.bundleIdentifier),
+                          owner.processID != ownPID || keepingOwnWindows.contains(window.windowID)
+                    else { return false }
+                    return Self.includes(owner.bundleIdentifier, in: sharedApplicationID ?? owner.bundleIdentifier,
+                                         frame: window.frame, display: display.frame,
+                                         excluded: excludedIDs.contains(window.windowID))
+                }
+                guard !included.isEmpty else { throw CocoaError(.fileNoSuchFile) }
+                group = included.reduce(CGRect.null) { $0.union($1.frame) }.intersection(display.frame)
+                sharedWindowIDs = Set(included.map(\.windowID))
+                filter = SCContentFilter(display: display, including: included)
+                filter.includeMenuBar = false
+                usesAppLevelExclusion = false
+                canUpgradeToAppExclusion = false
+            } else {
+                let foreignExcluded = content.windows.filter {
+                    excludedIDs.contains($0.windowID) && $0.owningApplication?.processID != ownPID
+                }
+                if let ownApp = content.applications.first(where: { $0.processID == ownPID }),
+                   foreignExcluded.isEmpty {
+                    let excepted = content.windows.filter {
+                        $0.owningApplication?.processID == ownPID && effectiveKeptOwn.contains($0.windowID)
+                    }
+                    filter = SCContentFilter(display: display, excludingApplications: [ownApp], exceptingWindows: excepted)
+                    usesAppLevelExclusion = true
+                    canUpgradeToAppExclusion = false
+                } else {
+                    let excluded = content.windows.filter {
+                        excludedIDs.contains($0.windowID)
+                            || ($0.owningApplication?.processID == ownPID && !keepingOwnWindows.contains($0.windowID))
+                    }
+                    filter = SCContentFilter(display: display, excludingWindows: excluded)
+                    usesAppLevelExclusion = false
+                    canUpgradeToAppExclusion = foreignExcluded.isEmpty
+                }
+            }
+            let bounds = display.frame
+            let scale = min(1.0, CGFloat(maxSide) / max(1.0, max(bounds.width, bounds.height)))
+            let outW = max(64, Int(bounds.width * scale) & ~1)
+            let outH = max(64, Int(bounds.height * scale) & ~1)
+
+            func exclusionsBecameStale(_ nowExcluded: Set<CGWindowID>) -> Bool {
+                guard !restricted, nowExcluded != excludedIDs else { return false }
+                return Self.shouldInvalidateWarmStream(
+                    usesAppLevelExclusion: usesAppLevelExclusion,
+                    keepingOwnWindows: keepingOwnWindows,
+                    previousExcluded: excludedIDs,
+                    newExcluded: nowExcluded,
+                    isForeignWindow: { Self.isForeignWindow($0, ownPID: ownPID) }
+                )
+            }
+
+            if !restricted, let started = try? await Self.withCaptureTimeout(seconds: 2.0, label: "SCStream", late: { $0.stopDetached() }, {
+                try await WarmDisplayStream.start(
+                    displayID: display.displayID,
+                    boundsCG: bounds,
+                    width: outW,
+                    height: outH,
+                    maxSide: maxSide,
+                    excludedIDs: excludedIDs,
+                    keepingOwnWindows: keepingOwnWindows,
+                    effectiveKeptOwn: effectiveKeptOwn,
+                    usesAppLevelExclusion: usesAppLevelExclusion,
+                    canUpgradeToAppExclusion: canUpgradeToAppExclusion,
+                    filter: filter
+                )
+            }) {
+                let (installed, old, nowLocked, nowExcluded) = stateLock.withLock { () -> (Bool, WarmDisplayStream?, Bool, Set<CGWindowID>) in
+                    guard !isLocked else { return (false, nil, true, excludedWindowNumbers) }
+                    if warmStreamGeneration != startGen {
+                        if excludedWindowNumbers == excludedIDs || exclusionsBecameStale(excludedWindowNumbers) {
+                            return (false, nil, false, excludedWindowNumbers)
+                        }
+                    }
+                    let prev = warmStream
+                    warmStream = started
+                    return (true, prev, false, excludedWindowNumbers)
+                }
+                old?.stopDetached()
+                if installed {
+                    scheduleWarmStreamTimers()
+                    if let hit = await started.latestSnapshot(minFrameNS: minFrameNS, waitMS: 220, maxSide: maxSide, quality: quality) {
+                        return hit
+                    }
+                } else {
+                    started.stopDetached()
+                    guard !nowLocked else { throw lockedError }
+                    if exclusionsBecameStale(nowExcluded) {
+                        if attempt == 0 { continue }
+                        throw staleExclusionsError
+                    }
+                }
+            }
+            try Task.checkCancellation()
+            let (nowLocked, nowExcluded) = stateLock.withLock { (isLocked, excludedWindowNumbers) }
+            guard !nowLocked else { throw lockedError }
+            if exclusionsBecameStale(nowExcluded) {
+                if attempt == 0 { continue }
+                throw staleExclusionsError
+            }
+
+            // Reliable one-shot fallback if stream startup didn't yield a frame yet or restricted mode is active.
+            let cfg = SCStreamConfiguration()
+            if restricted {
+                cfg.includeChildWindows = false
+                cfg.backgroundColor = Self.maskColor
+                cfg.ignoreShadowsDisplay = true
+            }
+            cfg.width = restricted ? max(1, Int(group.width.rounded(.up))) : outW
+            cfg.height = restricted ? max(1, Int(group.height.rounded(.up))) : outH
+            cfg.showsCursor = false
+            cfg.pixelFormat = kCVPixelFormatType_32BGRA
+            var cgImage = try await Self.withCaptureTimeout(seconds: 4.0, label: "SCScreenshotManager") {
+                try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+            }
+            let (postLocked, postExcluded) = stateLock.withLock { (isLocked, excludedWindowNumbers) }
+            guard !postLocked else { throw lockedError }
+            if exclusionsBecameStale(postExcluded) {
+                if attempt == 0 { continue }
+                throw staleExclusionsError
+            }
+            if restricted {
+                guard sharedWindowIDs.isSubset(of: Self.visibleWindows()),
+                      currentExcludedWindowNumbers.isDisjoint(with: sharedWindowIDs) else { throw CocoaError(.fileNoSuchFile) }
+                // A positive window list yields a tight group anchored at (0, 0).
+                // Restore the display origin before mapping model points to screen points.
+                guard let canvas = CGContext(data: nil, width: outW, height: outH, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+                else { throw CocoaError(.fileReadCorruptFile) }
+                canvas.setFillColor(Self.maskColor)
+                canvas.fill(CGRect(x: 0, y: 0, width: outW, height: outH))
+                canvas.scaleBy(x: CGFloat(outW) / bounds.width, y: CGFloat(outH) / bounds.height)
+                canvas.draw(cgImage, in: CGRect(x: group.minX - bounds.minX, y: bounds.maxY - group.maxY,
+                                                width: group.width, height: group.height))
+                guard let composite = canvas.makeImage() else { throw CocoaError(.fileReadCorruptFile) }
+                cgImage = composite
+            }
+            guard let jpeg = FrameChangeDetector.encodeJPEG(cgImage: cgImage, maxSide: maxSide, quality: quality) else {
+                throw NSError(domain: "ScreenCapturePipeline", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to encode display screenshot"])
+            }
+            return (jpeg, cgImage.width, cgImage.height, bounds)
         }
-        cfg.width = restricted ? max(1, Int(group.width.rounded(.up))) : outW
-        cfg.height = restricted ? max(1, Int(group.height.rounded(.up))) : outH
-        cfg.showsCursor = false
-        cfg.pixelFormat = kCVPixelFormatType_32BGRA
-        var cgImage = try await Self.withCaptureTimeout(seconds: 4.0, label: "SCScreenshotManager") {
-            try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
-        }
-        if restricted {
-            guard sharedWindowIDs.isSubset(of: Self.visibleWindows()),
-                  currentExcludedWindowNumbers.isDisjoint(with: sharedWindowIDs) else { throw CocoaError(.fileNoSuchFile) }
-            // A positive window list yields a tight group anchored at (0, 0).
-            // Restore the display origin before mapping model points to screen points.
-            guard let canvas = CGContext(data: nil, width: outW, height: outH, bitsPerComponent: 8, bytesPerRow: 0,
-                                         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
-            else { throw CocoaError(.fileReadCorruptFile) }
-            canvas.setFillColor(Self.maskColor)
-            canvas.fill(CGRect(x: 0, y: 0, width: outW, height: outH))
-            canvas.scaleBy(x: CGFloat(outW) / bounds.width, y: CGFloat(outH) / bounds.height)
-            canvas.draw(cgImage, in: CGRect(x: group.minX - bounds.minX, y: bounds.maxY - group.maxY,
-                                            width: group.width, height: group.height))
-            guard let composite = canvas.makeImage() else { throw CocoaError(.fileReadCorruptFile) }
-            cgImage = composite
-        }
-        guard let jpeg = FrameChangeDetector.encodeJPEG(cgImage: cgImage, maxSide: maxSide, quality: quality) else {
-            throw NSError(domain: "ScreenCapturePipeline", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to encode display screenshot"])
-        }
-        return (jpeg, cgImage.width, cgImage.height, bounds)
+        throw staleExclusionsError
     }
 
     private func scheduleWarmStreamTimers() {

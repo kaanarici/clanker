@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import XCTest
 import ClankerCore
 @testable import ClankerUI
@@ -130,7 +131,8 @@ final class DockStateTests: XCTestCase {
 
     private nonisolated static func drawRGBA(_ name: String) -> CGContext? {
         let n = Self.size, url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Resources/DockStates/\(name).png")
-        guard let image = NSImage(contentsOf: url)?.cgImage(forProposedRect: nil, context: nil, hints: nil),
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
               let ctx = CGContext(data: nil, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         else { return nil }
@@ -140,34 +142,41 @@ final class DockStateTests: XCTestCase {
 
     private func pixels(_ name: String) throws -> [UInt8] {
         let n = Self.size, ctx = try XCTUnwrap(Self.drawRGBA(name))
-        return Array(UnsafeRawBufferPointer(start: ctx.data, count: n * n * 4))
+        return withExtendedLifetime(ctx) {
+            Array(UnsafeRawBufferPointer(start: ctx.data, count: n * n * 4))
+        }
     }
 
     /// Leaving or landing, the Dock swaps one of these for another: outside the dimple nothing may change.
     func testStatesDifferOnlyInsideTheDimple() throws {
-        let radiusSq = 84.0 * 84.0, n = Self.size, count = n * n
+        let radiusSq = 84.0 * 84.0, n = Self.size, count = n * n, byteCount = count * 4
         let failures = TestBox<[String]>([])
         DispatchQueue.concurrentPerform(iterations: Self.styles.count) { idx in
             let style = Self.styles[idx]
-            guard let homeCtx = Self.drawRGBA("home-\(style)"),
-                  let homePtr = homeCtx.data?.assumingMemoryBound(to: UInt32.self) else {
+            guard let homeCtx = Self.drawRGBA("home-\(style)"), let homeData = homeCtx.data else {
                 failures.mutate { $0.append("\(style): missing home PNG") }
                 return
             }
-            for state in ["out", "stop"] {
-                guard let otherCtx = Self.drawRGBA("\(state)-\(style)"),
-                      let otherPtr = otherCtx.data?.assumingMemoryBound(to: UInt32.self) else {
-                    failures.mutate { $0.append("\(style) \(state): missing PNG") }
-                    return
-                }
-                var outsideCount = 0
-                for px in 0..<count where homePtr[px] != otherPtr[px] {
-                    let dx = Double(px % n) - 127.5
-                    let dy = Double(px / n) - 127.5
-                    if dx * dx + dy * dy > radiusSq { outsideCount += 1 }
-                }
-                if outsideCount != 0 {
-                    failures.mutate { $0.append("\(style) \(state): \(outsideCount) pixels differ outside dimple") }
+            withExtendedLifetime(homeCtx) {
+                let h32 = UnsafeRawBufferPointer(start: homeData, count: byteCount).bindMemory(to: UInt32.self)
+                for state in ["out", "stop"] {
+                    guard let otherCtx = Self.drawRGBA("\(state)-\(style)"), let otherData = otherCtx.data else {
+                        failures.mutate { $0.append("\(style) \(state): missing PNG") }
+                        return
+                    }
+                    let outsideCount = withExtendedLifetime(otherCtx) { () -> Int in
+                        let o32 = UnsafeRawBufferPointer(start: otherData, count: byteCount).bindMemory(to: UInt32.self)
+                        var diff = 0
+                        for px in 0..<count where h32[px] != o32[px] {
+                            let dx = Double(px % n) - 127.5
+                            let dy = Double(px / n) - 127.5
+                            if dx * dx + dy * dy > radiusSq { diff += 1 }
+                        }
+                        return diff
+                    }
+                    if outsideCount != 0 {
+                        failures.mutate { $0.append("\(style) \(state): \(outsideCount) pixels differ outside dimple") }
+                    }
                 }
             }
         }

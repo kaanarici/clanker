@@ -158,7 +158,18 @@ extension LiveCompanionController {
         pendingHelperReports.removeAll()
         isSessionRunning = true
         refreshUIState()
+        let revision = coordinator.steeringRevision
         let context = helperContext()
-        trackTask { _ in await adapter.submit(note, in: context) }
+        trackTask { this in
+            if !Task.isCancelled {
+                await adapter.submit(note, in: context)
+            }
+            guard this.modelAdapter === adapter,
+                  this.coordinator.steeringRevision == revision,
+                  this.isSessionRunning,
+                  !adapter.isBusy else { return }
+            this.isSessionRunning = false
+            this.refreshUIState()
+        }
     }
 }
