@@ -29,8 +29,8 @@ public enum ComputahDesktopContext {
         var screenNames: [UInt32: String] = [:]
         if Thread.isMainThread {
             for screen in NSScreen.screens {
-                if let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
-                    screenNames[num.uint32Value] = screen.localizedName
+                if let id = screen.displayID {
+                    screenNames[id] = screen.localizedName
                 }
             }
         }

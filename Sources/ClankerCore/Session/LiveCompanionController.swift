@@ -633,8 +633,8 @@ public final class LiveCompanionController: ObservableObject {
             return id
         }
         if let screen = NSScreen.screens.first(where: { $0.frame.contains(loc) }) ?? NSScreen.main,
-           let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
-            return num.uint32Value
+           let id = screen.displayID {
+            return id
         }
         return CGMainDisplayID()
     }

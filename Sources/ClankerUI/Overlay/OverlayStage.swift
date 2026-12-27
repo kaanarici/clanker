@@ -228,13 +228,9 @@ public final class OverlayStageManager {
     /// Apply "Show in Screen Recordings" to every overlay panel right away.
     private func observeRecordingVisibility() {
         guard recordingObserver == nil else { return }
-        recordingObserver = NotificationCenter.default.addObserver(
-            forName: RecordingVisibility.changed, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                for panel in self.panelsByDisplayID.values { panel.sharingType = RecordingVisibility.sharingType }
-            }
+        recordingObserver = RecordingVisibility.observe { [weak self] sharingType in
+            guard let self else { return }
+            for panel in self.panelsByDisplayID.values { panel.sharingType = sharingType }
         }
     }
 
@@ -303,7 +299,7 @@ public final class OverlayStageManager {
         controller.primaryDisplayHeight = primaryHeight
 
         for screen in screens {
-            let displayID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
+            let displayID = screen.displayID ?? CGMainDisplayID()
             let frame = screen.frame
             // Convert AppKit bottom-left screen origin to CG top-left origin (single flip!)
             let cgOrigin = Self.cgOrigin(ofScreenFrame: frame, primaryHeight: primaryHeight)

@@ -27,6 +27,12 @@ enum RecordingVisibility {
     static var binding: Binding<Bool> {
         Binding(get: { isOn }, set: { isOn = $0 })
     }
+
+    static func observe(_ apply: @escaping @MainActor (NSWindow.SharingType) -> Void) -> NSObjectProtocol {
+        NotificationCenter.default.addObserver(forName: changed, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { apply(sharingType) }
+        }
+    }
 }
 
 /// A menu/settings toggle that stays in sync with the stored value.

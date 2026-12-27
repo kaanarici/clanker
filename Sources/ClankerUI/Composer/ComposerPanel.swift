@@ -207,9 +207,7 @@ public final class ComposerPanelController: NSObject {
     }
 
     /// Display the composer is on; tasks act on this display.
-    public var displayID: CGDirectDisplayID? {
-        (panel?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
-    }
+    public var displayID: CGDirectDisplayID? { panel?.screen?.displayID }
 
     public var windowNumber: CGWindowID? {
         guard let num = panel?.windowNumber, num > 0 else { return nil }
@@ -365,10 +363,8 @@ public final class ComposerPanelController: NSObject {
         // Helper cursors launch from and land in the marbles where they are drawn, typed or voiced.
         controller.helperSlotOffset = VoiceOrb.marbleOffsets(controller: controller, flight: flight)
         // "Show in Screen Recordings" switches the composer (with its pill and orb) live.
-        recordingObserver = NotificationCenter.default.addObserver(
-            forName: RecordingVisibility.changed, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.panel?.sharingType = RecordingVisibility.sharingType }
+        recordingObserver = RecordingVisibility.observe { [weak self] sharingType in
+            self?.panel?.sharingType = sharingType
         }
         AppDisplay.composerFrame = { [weak self] in
             guard let panel = self?.panel, panel.isVisible else { return nil }

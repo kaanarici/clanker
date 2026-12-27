@@ -87,7 +87,7 @@ extension LiveCompanionController {
             wake.continuation.yield()
         }
         var iterator = wake.stream.makeAsyncIterator()
-        while outcome == nil, stillAsked {
+        while outcome == nil, stillAsked, !Task.isCancelled {
             let state = overlayEngine.confirmState(id: id)
             switch state?.outcome {
             case .waiting?:
@@ -96,9 +96,9 @@ extension LiveCompanionController {
                     redrawOverlay()
                     continue
                 }
-                let slice = min(0.15, max(0.005, remaining))
+                let wait = max(0.005, remaining)
                 let timer = Task {
-                    guard (try? await Task.sleep(for: .seconds(slice))) != nil else { return }
+                    guard (try? await Task.sleep(for: .seconds(wait))) != nil else { return }
                     wake.continuation.yield()
                 }
                 _ = await iterator.next()

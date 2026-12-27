@@ -19,20 +19,8 @@ public enum LiveHTTPStreamTransportError: Error, LocalizedError, Equatable {
     }
 }
 
-// Requests may contain private images. Require the configured endpoint to
-// answer directly, including when the user chose a loopback server.
-private final class DirectRequest: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
-                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-}
-
 public final class URLSessionLiveHTTPStreamTransport: LiveHTTPStreamTransport, @unchecked Sendable {
-    private let remoteSession: URLSession
-    private let localSession: URLSession
-    private let ownsSessions: Bool
+    private let sessions: DirectURLSessions
     private let configLock = NSLock()
     private var _longestReply = 16 << 20
     /// Far beyond any reply. A server that never stops sending would fill the memory.
@@ -42,37 +30,22 @@ public final class URLSessionLiveHTTPStreamTransport: LiveHTTPStreamTransport, @
     }
 
     public init(session: URLSession? = nil) {
-        if let session {
-            self.remoteSession = session
-            self.localSession = session
-            self.ownsSessions = false
-        } else {
-            let remoteCfg = URLSessionConfiguration.ephemeral
-            remoteCfg.timeoutIntervalForRequest = 60
-            remoteCfg.timeoutIntervalForResource = 180
-            self.remoteSession = URLSession(configuration: remoteCfg)
-
-            // Bypass system/environment proxies for local loopback model servers (Ollama, LM Studio, vLLM).
-            let localCfg = URLSessionConfiguration.ephemeral
-            localCfg.timeoutIntervalForRequest = 120
-            localCfg.timeoutIntervalForResource = 300
-            localCfg.connectionProxyDictionary = [:]
-            self.localSession = URLSession(configuration: localCfg)
-            self.ownsSessions = true
-        }
+        // Bypass system/environment proxies for local loopback model servers (Ollama, LM Studio, vLLM).
+        self.sessions = DirectURLSessions(
+            session: session,
+            remoteTimeouts: (request: 60, resource: 180),
+            localTimeouts: (request: 120, resource: 300),
+            attachDelegate: false
+        )
     }
 
     deinit {
-        if ownsSessions {
-            remoteSession.finishTasksAndInvalidate()
-            localSession.finishTasksAndInvalidate()
-        }
+        sessions.invalidate(cancelTasks: false)
     }
 
     public func stream(request: URLRequest) async throws -> HTTPStreamResponse {
-        let isLocal = request.url.map { ModelProviderKind.isLocalEndpoint($0.absoluteString) } ?? false
-        let session = isLocal ? localSession : remoteSession
-        let (bytes, response) = try await session.bytes(for: request, delegate: DirectRequest())
+        let session = sessions.session(for: request.url)
+        let (bytes, response) = try await session.bytes(for: request, delegate: DirectNoRedirectDelegate.shared)
         guard let http = response as? HTTPURLResponse else {
             throw LiveHTTPStreamTransportError.invalidResponse
         }

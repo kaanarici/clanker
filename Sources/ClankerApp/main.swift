@@ -106,7 +106,7 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
             if let id = self?.composerController?.displayID { return id }
             let mouse = NSEvent.mouseLocation
             let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
-            return (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
+            return screen?.displayID ?? CGMainDisplayID()
         }
         if controller.preferences.model.allowNetworkTransmission {
             Task { @MainActor in
@@ -178,7 +178,7 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 let loc = NSEvent.mouseLocation
                 let screen = NSScreen.screens.first { $0.frame.contains(loc) } ?? NSScreen.main
-                let displayID = (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
+                let displayID = screen?.displayID ?? CGMainDisplayID()
                 self.controller.recordUserCursor(
                     cgPoint: CoordinateTransform.currentMouseCG(fallbackPrimaryHeight: self.controller.primaryDisplayHeight),
                     displayID: displayID

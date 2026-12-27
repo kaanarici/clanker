@@ -27,7 +27,11 @@ public enum LiveWebSocketTransportError: Error, LocalizedError, Equatable {
     }
 }
 
-private final class DirectWebSocketDelegate: NSObject, URLSessionTaskDelegate {
+// Requests may contain private images. Require the configured endpoint to answer directly,
+// including when the user chose a loopback server.
+final class DirectNoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    static let shared = DirectNoRedirectDelegate()
+
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
                     completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
@@ -35,40 +39,70 @@ private final class DirectWebSocketDelegate: NSObject, URLSessionTaskDelegate {
     }
 }
 
+final class DirectURLSessions: @unchecked Sendable {
+    let remote: URLSession
+    let local: URLSession
+    private let ownsSessions: Bool
+
+    init(
+        session: URLSession? = nil,
+        remoteTimeouts: (request: TimeInterval, resource: TimeInterval)? = nil,
+        localTimeouts: (request: TimeInterval, resource: TimeInterval)? = nil,
+        attachDelegate: Bool = true
+    ) {
+        if let session {
+            self.remote = session
+            self.local = session
+            self.ownsSessions = false
+            return
+        }
+        func makeConfig(bypassProxies: Bool, timeouts: (request: TimeInterval, resource: TimeInterval)?) -> URLSessionConfiguration {
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.urlCache = nil
+            cfg.httpShouldSetCookies = false
+            if bypassProxies { cfg.connectionProxyDictionary = [:] }
+            if let timeouts {
+                cfg.timeoutIntervalForRequest = timeouts.request
+                cfg.timeoutIntervalForResource = timeouts.resource
+            }
+            return cfg
+        }
+        let delegate: URLSessionDelegate? = attachDelegate ? DirectNoRedirectDelegate.shared : nil
+        self.remote = URLSession(configuration: makeConfig(bypassProxies: false, timeouts: remoteTimeouts), delegate: delegate, delegateQueue: nil)
+        self.local = URLSession(configuration: makeConfig(bypassProxies: true, timeouts: localTimeouts), delegate: delegate, delegateQueue: nil)
+        self.ownsSessions = true
+    }
+
+    func session(for url: URL?, allowWebSocket: Bool = false) -> URLSession {
+        let isLocal = url.map { ModelProviderKind.isLocalEndpoint($0.absoluteString, allowWebSocket: allowWebSocket) } ?? false
+        return isLocal ? local : remote
+    }
+
+    func invalidate(cancelTasks: Bool) {
+        guard ownsSessions else { return }
+        if cancelTasks {
+            remote.invalidateAndCancel()
+            local.invalidateAndCancel()
+        } else {
+            remote.finishTasksAndInvalidate()
+            local.finishTasksAndInvalidate()
+        }
+    }
+}
+
 public final class URLSessionLiveWebSocketTransport: LiveWebSocketTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var task: URLSessionWebSocketTask?
-    private let remoteSession: URLSession
-    private let localSession: URLSession
-    private let ownsSessions: Bool
+    private let sessions: DirectURLSessions
     private static let maxFrameBytes = 16 << 20
 
     public init(session: URLSession? = nil) {
-        if let session {
-            self.remoteSession = session
-            self.localSession = session
-            self.ownsSessions = false
-        } else {
-            let remoteCfg = URLSessionConfiguration.ephemeral
-            remoteCfg.urlCache = nil
-            remoteCfg.httpShouldSetCookies = false
-            self.remoteSession = URLSession(configuration: remoteCfg, delegate: DirectWebSocketDelegate(), delegateQueue: nil)
-
-            let localCfg = URLSessionConfiguration.ephemeral
-            localCfg.urlCache = nil
-            localCfg.httpShouldSetCookies = false
-            localCfg.connectionProxyDictionary = [:]
-            self.localSession = URLSession(configuration: localCfg, delegate: DirectWebSocketDelegate(), delegateQueue: nil)
-            self.ownsSessions = true
-        }
+        self.sessions = DirectURLSessions(session: session, attachDelegate: true)
     }
 
     deinit {
         task?.cancel(with: .normalClosure, reason: nil)
-        if ownsSessions {
-            remoteSession.invalidateAndCancel()
-            localSession.invalidateAndCancel()
-        }
+        sessions.invalidate(cancelTasks: true)
     }
 
     public func connect(url: URL, headers: [String: String]) async throws {
@@ -78,7 +112,7 @@ public final class URLSessionLiveWebSocketTransport: LiveWebSocketTransport, @un
         for (k, v) in headers {
             req.setValue(v, forHTTPHeaderField: k)
         }
-        let session = ModelProviderKind.isLocalEndpoint(url.absoluteString, allowWebSocket: true) ? localSession : remoteSession
+        let session = sessions.session(for: url, allowWebSocket: true)
         let wsTask = session.webSocketTask(with: req)
         wsTask.maximumMessageSize = Self.maxFrameBytes
         lock.withLock {

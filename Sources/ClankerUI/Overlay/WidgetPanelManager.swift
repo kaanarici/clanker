@@ -21,7 +21,7 @@ public final class WidgetPanelManager {
     private let controller: LiveCompanionController
     private var panelsByID: [String: NSPanel] = [:]
     private var hoverStatesByID: [String: WidgetHoverState] = [:]
-    private var hoverTimer: Timer?
+    private var hoverMonitors: [Any] = []
     private var cancellable: AnyCancellable?
     private var recordingObserver: NSObjectProtocol?
     public var onPanelsChanged: (() -> Void)?
@@ -35,21 +35,16 @@ public final class WidgetPanelManager {
     }
 
     public func start() {
+        cancellable?.cancel()
         cancellable = controller.$activeWidgets
             .receive(on: RunLoop.main)
             .sink { [weak self] widgets in
                 self?.syncPanels(with: widgets)
             }
-        recordingObserver = NotificationCenter.default.addObserver(
-            forName: RecordingVisibility.changed,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
+        if recordingObserver == nil {
+            recordingObserver = RecordingVisibility.observe { [weak self] sharingType in
                 guard let self else { return }
-                for panel in self.panelsByID.values {
-                    panel.sharingType = RecordingVisibility.sharingType
-                }
+                for panel in self.panelsByID.values { panel.sharingType = sharingType }
             }
         }
         syncPanels(with: controller.activeWidgets)
@@ -58,8 +53,7 @@ public final class WidgetPanelManager {
     public func stop() {
         cancellable?.cancel()
         cancellable = nil
-        hoverTimer?.invalidate()
-        hoverTimer = nil
+        removeHoverMonitors()
         if let recordingObserver { NotificationCenter.default.removeObserver(recordingObserver) }
         recordingObserver = nil
         let hadPanels = !panelsByID.isEmpty
@@ -73,27 +67,41 @@ public final class WidgetPanelManager {
         Set(panelsByID.values.compactMap { $0.windowNumber > 0 ? CGWindowID($0.windowNumber) : nil })
     }
 
-    private func updateHoverTimer() {
-        if panelsByID.isEmpty {
-            hoverTimer?.invalidate()
-            hoverTimer = nil
-            return
-        }
-        guard hoverTimer == nil else { return }
-        let timer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                let mouse = NSEvent.mouseLocation
-                for (id, panel) in self.panelsByID {
-                    let over = panel.isVisible && panel.frame.contains(mouse)
-                    if let state = self.hoverStatesByID[id], state.hovering != over {
-                        state.hovering = over
-                    }
-                }
+    private func removeHoverMonitors() {
+        hoverMonitors.forEach(NSEvent.removeMonitor)
+        hoverMonitors.removeAll()
+    }
+
+    private func refreshHover() {
+        let mouse = NSEvent.mouseLocation
+        for (id, panel) in panelsByID {
+            let over = panel.isVisible && panel.frame.contains(mouse)
+            if let state = hoverStatesByID[id], state.hovering != over {
+                state.hovering = over
             }
         }
-        RunLoop.main.add(timer, forMode: .common)
-        hoverTimer = timer
+    }
+
+    private func updateHoverMonitors() {
+        if panelsByID.isEmpty {
+            removeHoverMonitors()
+            return
+        }
+        refreshHover()
+        guard hoverMonitors.isEmpty else { return }
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .leftMouseUp, .rightMouseUp]
+        let onMove: (NSEvent) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshHover() }
+        }
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: onMove) {
+            hoverMonitors.append(global)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { event in
+            onMove(event)
+            return event
+        }) {
+            hoverMonitors.append(local)
+        }
     }
 
     private func syncPanels(with widgets: [OverlayWidgetState]) {
@@ -134,7 +142,7 @@ public final class WidgetPanelManager {
                 topologyChanged = true
             }
         }
-        updateHoverTimer()
+        updateHoverMonitors()
         if topologyChanged { onPanelsChanged?() }
     }
 

@@ -67,6 +67,22 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
     private var windowListCache: [WindowListCacheKey: CachedWindowListEntry] = [:]
     private var windowListCacheGeneration: UInt64 = 1
 
+    private init(
+        binaryURL: URL?,
+        transport: ComputahNDJSONTransport,
+        windowListCacheTTLSeconds: Double,
+        windowListStateProvider: (@Sendable () -> UInt64?)?,
+        workspaceNotificationCenter: NotificationCenter?,
+        observeDisplayReconfig: Bool
+    ) {
+        self.binaryURL = binaryURL
+        self.transport = transport
+        self._windowListCacheTTLSeconds = max(0, windowListCacheTTLSeconds)
+        self.windowListStateProvider = windowListStateProvider
+        self.workspaceCenter = workspaceNotificationCenter
+        registerWindowListInvalidators(observeDisplayReconfig: observeDisplayReconfig)
+    }
+
     public convenience init(binaryURL: URL) {
         self.init(
             binaryURL: binaryURL,
@@ -77,19 +93,21 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         )
     }
 
-    public init(
+    public convenience init(
         binaryURL: URL,
         windowListCacheTTLSeconds: Double,
         windowListStateProvider: (@Sendable () -> UInt64?)? = { WindowServerStateFingerprint.liveFingerprint() },
         workspaceNotificationCenter: NotificationCenter? = NSWorkspace.shared.notificationCenter,
         observeDisplayReconfig: Bool = true
     ) {
-        self.binaryURL = binaryURL
-        self.transport = ComputahStdioProcessTransport(binaryURL: binaryURL)
-        self._windowListCacheTTLSeconds = max(0, windowListCacheTTLSeconds)
-        self.windowListStateProvider = windowListStateProvider
-        self.workspaceCenter = workspaceNotificationCenter
-        registerWindowListInvalidators(observeDisplayReconfig: observeDisplayReconfig)
+        self.init(
+            binaryURL: binaryURL,
+            transport: ComputahStdioProcessTransport(binaryURL: binaryURL),
+            windowListCacheTTLSeconds: windowListCacheTTLSeconds,
+            windowListStateProvider: windowListStateProvider,
+            workspaceNotificationCenter: workspaceNotificationCenter,
+            observeDisplayReconfig: observeDisplayReconfig
+        )
     }
 
     public convenience init(transport: ComputahNDJSONTransport) {
@@ -102,19 +120,21 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         )
     }
 
-    public init(
+    public convenience init(
         transport: ComputahNDJSONTransport,
         windowListCacheTTLSeconds: Double,
         windowListStateProvider: (@Sendable () -> UInt64?)? = nil,
         workspaceNotificationCenter: NotificationCenter? = nil,
         observeDisplayReconfig: Bool = false
     ) {
-        self.binaryURL = nil
-        self.transport = transport
-        self._windowListCacheTTLSeconds = max(0, windowListCacheTTLSeconds)
-        self.windowListStateProvider = windowListStateProvider
-        self.workspaceCenter = workspaceNotificationCenter
-        registerWindowListInvalidators(observeDisplayReconfig: observeDisplayReconfig)
+        self.init(
+            binaryURL: nil,
+            transport: transport,
+            windowListCacheTTLSeconds: windowListCacheTTLSeconds,
+            windowListStateProvider: windowListStateProvider,
+            workspaceNotificationCenter: workspaceNotificationCenter,
+            observeDisplayReconfig: observeDisplayReconfig
+        )
     }
 
     deinit {
@@ -535,6 +555,32 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         var deliveredSubsteps = 0
         var committedText: String?
 
+        func stopReceipt(
+            _ driverReceipt: ComputahDriverActionReceipt,
+            partialDelivery: Bool,
+            interruptedMessage: String,
+            extraNote: String? = nil
+        ) -> ComputahActionReceipt {
+            if isRefused(driverReceipt) {
+                return mapReceipt(driverReceipt, proposal: proposal, startNS: startNS, coordinator: coordinator,
+                                  partialDelivery: partialDelivery, extraNote: extraNote)
+            }
+            let detail = [driverReceipt.effect.detailMessage ?? interruptedMessage, extraNote]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "; ")
+            return ComputahActionReceipt.refused(
+                proposal, method: "act", since: startNS, code: "delivery_uncertain",
+                message: detail, partialDelivery: true
+            )
+        }
+
+        func substep(suffix: String, kind: CommandKind, payload: CommandPayload, targetPointCG: CGPoint? = nil) -> ValidatedActionProposal {
+            ValidatedActionProposal(
+                commandID: "\(proposal.commandID)-\(suffix)", toolCallID: "\(proposal.toolCallID)-\(suffix)", kind: kind,
+                sourceObservation: proposal.sourceObservation, payload: payload, targetPointCG: targetPointCG,
+                approvedByReview: proposal.approvedByReview, stayInBackground: proposal.stayInBackground
+            )
+        }
+
         do {
             // Typing at a point clicks it first. A field named in a window on another desktop is given the focus instead.
             if proposal.kind == .text,
@@ -543,46 +589,26 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                 guard !Task.isCancelled, coordinator.stateEpoch == startEpoch else {
                     return refused("cancelled", "Cancelled before focus click.")
                 }
-                let focusClick = ValidatedActionProposal(
-                    commandID: "\(proposal.commandID)-focus",
-                    toolCallID: "\(proposal.toolCallID)-focus",
-                    kind: .click,
-                    sourceObservation: proposal.sourceObservation,
+                let focusClick = substep(
+                    suffix: "focus", kind: .click,
                     payload: CommandPayload(points: proposal.payload.points, normalizedCoordinates: proposal.payload.normalizedCoordinates),
-                    targetPointCG: ptCG,
-                    approvedByReview: proposal.approvedByReview, stayInBackground: proposal.stayInBackground
+                    targetPointCG: ptCG
                 )
                 let clickReceipt = try await dispatchWithForegroundFallback(focusClick, startEpoch: startEpoch, coordinator: coordinator)
                 if stopsChain(clickReceipt) {
-                    if isRefused(clickReceipt) {
-                        return mapReceipt(clickReceipt, proposal: proposal, startNS: startNS, coordinator: coordinator)
-                    }
-                    return ComputahActionReceipt.refused(
-                        proposal, method: "act", since: startNS, code: "delivery_uncertain",
-                        message: clickReceipt.effect.detailMessage ?? "Focus click delivery was interrupted; refusing to continue typing.",
-                        partialDelivery: true
-                    )
+                    return stopReceipt(clickReceipt, partialDelivery: false, interruptedMessage: "Focus click delivery was interrupted; refusing to continue typing.")
                 }
                 deliveredSubsteps += 1
                 if proposal.payload.replacesField {
                     guard !Task.isCancelled, coordinator.stateEpoch == startEpoch else {
                         return ComputahActionReceipt.refused(proposal, method: "act", since: startNS, code: "cancelled", message: "Cancelled before typing.", partialDelivery: true)
                     }
-                    let selectAll = ValidatedActionProposal(
-                        commandID: "\(proposal.commandID)-all", toolCallID: "\(proposal.toolCallID)-all", kind: .hotkey,
-                        sourceObservation: proposal.sourceObservation,
-                        payload: CommandPayload(hotkeyChord: "cmd+a"), targetPointCG: nil,
-                        approvedByReview: proposal.approvedByReview, stayInBackground: proposal.stayInBackground)
-                    let selected = try await dispatchWithForegroundFallback(selectAll, startEpoch: startEpoch, coordinator: coordinator)
+                    let selected = try await dispatchWithForegroundFallback(
+                        substep(suffix: "all", kind: .hotkey, payload: CommandPayload(hotkeyChord: "cmd+a")),
+                        startEpoch: startEpoch, coordinator: coordinator
+                    )
                     if stopsChain(selected) {
-                        if isRefused(selected) {
-                            return mapReceipt(selected, proposal: proposal, startNS: startNS, coordinator: coordinator, partialDelivery: true)
-                        }
-                        return ComputahActionReceipt.refused(
-                            proposal, method: "act", since: startNS, code: "delivery_uncertain",
-                            message: selected.effect.detailMessage ?? "Select-all delivery was interrupted; refusing to continue typing.",
-                            partialDelivery: true
-                        )
+                        return stopReceipt(selected, partialDelivery: true, interruptedMessage: "Select-all delivery was interrupted; refusing to continue typing.")
                     }
                     deliveredSubsteps += 1
                 }
@@ -603,26 +629,16 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                     }
                     var payload = proposal.payload
                     payload.hotkeyChord = chord
-                    let step = ValidatedActionProposal(
-                        commandID: "\(proposal.commandID)-k\(i)", toolCallID: "\(proposal.toolCallID)-k\(i)", kind: .hotkey,
-                        sourceObservation: proposal.sourceObservation,
-                        payload: payload, targetPointCG: nil, approvedByReview: proposal.approvedByReview, stayInBackground: proposal.stayInBackground)
-                    let receipt = try await dispatchWithForegroundFallback(step, startEpoch: startEpoch, coordinator: coordinator)
+                    let receipt = try await dispatchWithForegroundFallback(
+                        substep(suffix: "k\(i)", kind: .hotkey, payload: payload),
+                        startEpoch: startEpoch, coordinator: coordinator
+                    )
                     last = receipt
                     if stopsChain(receipt) {
                         let note = i > 0
                             ? "Already pressed: \(chords[..<i].joined(separator: ",")). Left: \(chords[i...].joined(separator: ",")). Don't press the first ones again."
                             : nil
-                        if isRefused(receipt) {
-                            return mapReceipt(receipt, proposal: proposal, startNS: startNS, coordinator: coordinator,
-                                              partialDelivery: i > 0, extraNote: note)
-                        }
-                        let detail = [receipt.effect.detailMessage ?? "Key delivery was interrupted; stopping key run.", note]
-                            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "; ")
-                        return ComputahActionReceipt.refused(
-                            proposal, method: "act", since: startNS, code: "delivery_uncertain",
-                            message: detail, partialDelivery: true
-                        )
+                        return stopReceipt(receipt, partialDelivery: i > 0, interruptedMessage: "Key delivery was interrupted; stopping key run.", extraNote: note)
                     }
                     deliveredSubsteps += 1
                     if i + 1 < chords.count {
@@ -644,11 +660,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                                                          message: "Text was already typed; cancelled before Return.",
                                                          partialDelivery: true, typedTextCommitted: done.typedTextCommitted)
                 }
-                let submit = ValidatedActionProposal(
-                    commandID: "\(proposal.commandID)-submit", toolCallID: "\(proposal.toolCallID)-submit", kind: .hotkey,
-                    sourceObservation: proposal.sourceObservation,
-                    payload: CommandPayload(hotkeyChord: "return"), targetPointCG: nil,
-                    approvedByReview: proposal.approvedByReview, stayInBackground: proposal.stayInBackground)
+                let submit = substep(suffix: "submit", kind: .hotkey, payload: CommandPayload(hotkeyChord: "return"))
                 let keyReceipt = try await dispatchWithForegroundFallback(submit, startEpoch: startEpoch, coordinator: coordinator)
                 if isRefused(keyReceipt) {
                     return mapReceipt(keyReceipt, proposal: proposal, startNS: startNS, coordinator: coordinator,
