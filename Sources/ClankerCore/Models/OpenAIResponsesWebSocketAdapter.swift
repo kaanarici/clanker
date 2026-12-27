@@ -307,7 +307,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         guard frame?.jpegData != nil, (try? await ensureConnected()) != nil else { return false }
         let token = UUID()
         let prepared: (payload: [String: Any], clearedCallIDs: Set<String>)? = lock.withLock {
-            guard !isBusyLocked, preloadedFrameID != observation.frameID else { return nil }
+            guard !isBusyLocked, activeResponseID == nil, !awaitingResponse, preloadedFrameID != observation.frameID else { return nil }
             // Calls left open by a Stop need outputs before the chain can continue.
             let cleared = unansweredCallIDs
             let outputs = cleared.sorted().map { Self.output($0, "{\"ok\":false,\"stopped_by_user\":true}") }
@@ -394,17 +394,18 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         guard (try? await ensureConnected()) != nil else { return }
         await awaitPreloads()
         let ctx = TurnContext(rev: steeringRevision, dispGen: displayGeneration, ns: connectionNamespace, obs: observation)
-        let (payload, expectsReply): ([String: Any], Bool) = lock.withLock {
+        let (payload, expectsReply, cancelled): ([String: Any], Bool, [CommandUpdate]) = lock.withLock {
             audioStreaming = false
             lastSent = ctx
-            if !stoppedByUser && isBusyLocked { return (["type": "input_audio_buffer.commit"], false) }
+            if !stoppedByUser && isBusyLocked { return (["type": "input_audio_buffer.commit"], false, []) }
             let lostContext = contextLostAfterStop
-            let outputs = startTurnLocked(ctx, audio: true)
+            let (outputs, cancelled) = startTurnLocked(ctx, audio: true)
             var p = buildTurnPayload(input: outputs, previousResponseID: previousResponseID)
             if lostContext { p["instructions"] = instructions + "\n" + Self.contextReset }
             p["commit_audio"] = true
-            return (p, true)
+            return (p, true, cancelled)
         }
+        cancelled.forEach(emit)
         if expectsReply {
             await sendTurn(payload)
         } else {
@@ -420,9 +421,10 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
 
     /// Start a typed or spoken request. While its creation is pending, corrections
     /// must queue here, never steer a stopped response that is still draining.
-    private func startTurnLocked(_ ctx: TurnContext, audio: Bool = false) -> [[String: Any]] {
+    private func startTurnLocked(_ ctx: TurnContext, audio: Bool = false) -> (outputs: [[String: Any]], cancelled: [CommandUpdate]) {
         let reason = stoppedByUser ? "{\"ok\":false,\"stopped_by_user\":true}" : "{\"ok\":false,\"interrupted\":true}"
         let outputs = unansweredCallIDs.sorted().map { Self.output($0, reason) }
+        let cancelled = stream.cancel(responseID: nil)
         stoppedByUser = false
         unansweredCallIDs.removeAll()
         batches.removeAll()
@@ -431,11 +433,11 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         if let activeResponseID { supersededResponses.insert(activeResponseID) }
         activeResponseID = nil
         awaitingResponse = true
-        guard contextLostAfterStop else { return outputs }
+        guard contextLostAfterStop else { return (outputs, cancelled) }
         contextLostAfterStop = false
-        guard !audio else { return outputs }
+        guard !audio else { return (outputs, cancelled) }
         let reset = Self.buildUserMessageItem(instruction: Self.contextReset, observation: nil, frame: nil, deicticCrop: nil)
-        return outputs + [reset]
+        return (outputs + [reset], cancelled)
     }
 
     public func submitInstruction(
@@ -457,7 +459,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         let message = Self.buildUserMessageItem(instruction: instruction,
             observation: sameFrame ? nil : observation, frame: sameFrame || samePixels ? nil : frame, deicticCrop: deicticCrop,
             pixels: stream.pixels, imageSize: observation.transform.imagePixelSize)
-        enum Route { case steer(String), queued, create([[String: Any]]) }
+        enum Route { case steer(String), queued, create([[String: Any]], [CommandUpdate]) }
         let route = lock.withLock { () -> Route in
             lastSent = ctx
             if !stoppedByUser, let inFlight = activeResponseID { return .steer(inFlight) }
@@ -465,14 +467,16 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
                 queuedUserItems.append(message)
                 return .queued
             }
-            return .create(startTurnLocked(ctx))
+            let (outputs, cancelled) = startTurnLocked(ctx)
+            return .create(outputs, cancelled)
         }
         switch route {
         case .steer(let responseID):
             await steer(responseID, input: [message])
         case .queued:
             break
-        case .create(let outputs):
+        case .create(let outputs, let cancelled):
+            cancelled.forEach(emit)
             await sendTurn(buildTurnPayload(input: outputs + [message], previousResponseID: lock.withLock { previousResponseID }))
         }
     }

@@ -150,7 +150,8 @@ extension LiveCompanionController {
         guard let text = taskText else { return }
         takeoverResumeTask = Task { @MainActor [weak self] in
             while let self, !Task.isCancelled, self.userIdleSeconds() < self.takeoverQuietSeconds {
-                try? await Task.sleep(for: .milliseconds(100))
+                let pollMS = min(100, max(10, Int(self.takeoverQuietSeconds * 500)))
+                try? await Task.sleep(for: .milliseconds(pollMS))
             }
             guard let self, !Task.isCancelled, self.haltState == .pausedByTakeover else { return }
             self.takeoverResumeTask = nil

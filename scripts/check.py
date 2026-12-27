@@ -230,7 +230,7 @@ def driver():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("what", nargs="*", choices=["app", "driver", "release"], default=[])
+    parser.add_argument("what", nargs="*", metavar="{app,driver,release}", default=[])
     parser.add_argument("--only", default="")
     parser.add_argument("--repeat", type=int, default=1)
     args = parser.parse_args()
@@ -240,6 +240,9 @@ def main():
     jobs = {"app": lambda: app(args),
             "driver": driver,
             "release": lambda: run("release", ["swift", "build", "-c", "release", "--product", "clanker", *STRICT])}
+    bad = [w for w in args.what if w not in jobs]
+    if bad:
+        parser.error(f"invalid choice: {bad[0]!r} (choose from 'app', 'driver', 'release')")
     what = args.what or ["app", "driver"]
     # Two Swift builds can't share .build at once, so a release build follows the app.
     swift = [w for w in what if w != "driver"]

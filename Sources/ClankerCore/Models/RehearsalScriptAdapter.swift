@@ -26,6 +26,7 @@ public final class RehearsalScriptAdapter: LiveModelAdapter, @unchecked Sendable
 
     private var onUpdate: (@Sendable (CommandUpdate) -> Void)?
     private var activeTask: Task<Void, Never>?
+    private var lastSteeringRevision: UInt64 = 0
     private var nextSeq: UInt64 = 1
     /// Configurable inter-delta delay (ms) to simulate realistic incremental token streaming.
     public var deltaIntervalMS: UInt64
@@ -54,17 +55,27 @@ public final class RehearsalScriptAdapter: LiveModelAdapter, @unchecked Sendable
         connectionNamespace: UInt64
     ) async {}
 
-    public func cancelInFlight(steeringRevision: UInt64) async {
-        await disconnect()
-    }
-
-    public func disconnect() async {
+    public func silenceImmediately() {
         let taskToCancel: Task<Void, Never>? = lock.withLock {
             let t = activeTask
             activeTask = nil
             return t
         }
         taskToCancel?.cancel()
+    }
+
+    public func cancelInFlight(steeringRevision: UInt64) async {
+        let taskToCancel: Task<Void, Never>? = lock.withLock {
+            if steeringRevision > 0, lastSteeringRevision > steeringRevision { return nil }
+            let t = activeTask
+            activeTask = nil
+            return t
+        }
+        taskToCancel?.cancel()
+    }
+
+    public func disconnect() async {
+        silenceImmediately()
     }
 
     public func submitInstruction(
@@ -76,8 +87,6 @@ public final class RehearsalScriptAdapter: LiveModelAdapter, @unchecked Sendable
         displayGeneration: UInt64,
         connectionNamespace: UInt64
     ) async {
-        await cancelInFlight(steeringRevision: steeringRevision)
-
         let lower = instruction.lowercased()
         let task = Task { [weak self] in
             guard let self else { return }
@@ -196,7 +205,13 @@ public final class RehearsalScriptAdapter: LiveModelAdapter, @unchecked Sendable
             await circle("circle-\(steeringRevision)-\(isOtherOrSave ? "save" : "export")",
                          rect: rect, color: color, label: label)
         }
-        lock.withLock { activeTask = task }
+        let previous: Task<Void, Never>? = lock.withLock {
+            lastSteeringRevision = max(lastSteeringRevision, steeringRevision)
+            let old = activeTask
+            activeTask = task
+            return old
+        }
+        previous?.cancel()
     }
 
     private func takeSeq() -> UInt64 {

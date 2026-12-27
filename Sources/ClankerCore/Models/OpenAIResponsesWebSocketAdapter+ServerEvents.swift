@@ -39,9 +39,15 @@ extension OpenAIResponsesWebSocketAdapter {
         }
         // A new request can fail before response.created. Reject only terminal
         // events from replies we explicitly replaced, after accounting for usage.
-        if let respID, type == "response.completed" || type == "response.incomplete" || type == "response.failed",
-           lock.withLock({ supersededResponses.remove(respID) != nil }) {
-            return []
+        if let respID, type == "response.completed" || type == "response.incomplete" || type == "response.failed" {
+            let supersededCancelled: [CommandUpdate]? = lock.withLock {
+                guard supersededResponses.remove(respID) != nil else { return nil }
+                return stream.cancel(responseID: respID)
+            }
+            if let supersededCancelled {
+                supersededCancelled.forEach(emit)
+                return supersededCancelled
+            }
         }
         switch type {
         case "response.incomplete", "response.failed", "error":
@@ -200,13 +206,17 @@ extension OpenAIResponsesWebSocketAdapter {
             let code = (err?["code"] as? String) ?? "unknown_error"
             if code == "invalid_api_key" { onAuthRejected?() }
             // A refused preload never gets a response; forget it so the next reply isn't taken for one.
-            lock.withLock {
-                if !pendingPreloads.isEmpty && activeResponseID == nil && !awaitingResponse { pendingPreloads.removeFirst() }
+            let consumedPreload: Bool = lock.withLock {
+                if !pendingPreloads.isEmpty && activeResponseID == nil && !awaitingResponse {
+                    pendingPreloads.removeFirst()
+                    return true
+                }
                 // A refused turn never gets one either. Waiting on would queue everything said after it for good.
-                else if !configuration.isRealtime, awaitingResponse, activeResponseID == nil, pendingPreloads.isEmpty {
+                if !configuration.isRealtime, awaitingResponse, activeResponseID == nil, pendingPreloads.isEmpty {
                     awaitingResponse = false
                     turnSentNS = nil
                 }
+                return false
             }
             if code == "previous_response_not_found" || code == "websocket_connection_limit_reached" {
                 emitted += cancelOpenCalls(responseID: nil)
@@ -224,8 +234,9 @@ extension OpenAIResponsesWebSocketAdapter {
                     return onConnectionReset
                 }
                 cb?(code)
+            } else if !consumedPreload && code != "validation_error" {
+                notifyServerError(err)
             }
-            if code != "validation_error" { notifyServerError(err) }
 
         default:
             break
