@@ -29,22 +29,22 @@ public enum LiveWebSocketTransportError: Error, LocalizedError, Equatable {
 
 // Requests may contain private images. Require the configured endpoint to answer directly,
 // including when the user chose a loopback server.
-final class DirectNoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    static let shared = DirectNoRedirectDelegate()
+package final class DirectNoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    package static let shared = DirectNoRedirectDelegate()
 
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
-                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+    package func urlSession(_ session: URLSession, task: URLSessionTask,
+                            willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                            completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)
     }
 }
 
-final class DirectURLSessions: @unchecked Sendable {
-    let remote: URLSession
-    let local: URLSession
+package final class DirectURLSessions: @unchecked Sendable {
+    package let remote: URLSession
+    package let local: URLSession
     private let ownsSessions: Bool
 
-    init(
+    package init(
         session: URLSession? = nil,
         remoteTimeouts: (request: TimeInterval, resource: TimeInterval)? = nil,
         localTimeouts: (request: TimeInterval, resource: TimeInterval)? = nil,
@@ -73,12 +73,12 @@ final class DirectURLSessions: @unchecked Sendable {
         self.ownsSessions = true
     }
 
-    func session(for url: URL?, allowWebSocket: Bool = false) -> URLSession {
+    package func session(for url: URL?, allowWebSocket: Bool = false) -> URLSession {
         let isLocal = url.map { ModelProviderKind.isLocalEndpoint($0.absoluteString, allowWebSocket: allowWebSocket) } ?? false
         return isLocal ? local : remote
     }
 
-    func invalidate(cancelTasks: Bool) {
+    package func invalidate(cancelTasks: Bool) {
         guard ownsSessions else { return }
         if cancelTasks {
             remote.invalidateAndCancel()

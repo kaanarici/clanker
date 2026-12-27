@@ -24,7 +24,7 @@ extension LiveCompanionController {
     }
 
     /// Opens or updates a floating glass widget in `.building` phase while arguments stream (never raw HTML).
-    func previewWidgetBuilding(from cmd: ActivePreviewCommand) {
+    func previewWidgetBuilding(from cmd: ActivePreviewCommand, ownerID: String? = nil, accentColor: AgentColor = .cobalt) {
         // Keep the existing card usable until a replacement is complete. Never open a
         // second placeholder over it. Only complete top-level ids arrive from the adapter.
         let widgetID = cmd.payload.drawingID ?? "widget-\(cmd.commandID)"
@@ -40,7 +40,7 @@ extension LiveCompanionController {
             if next != activeWidgets[idx] { activeWidgets[idx] = next }
         } else {
             var preview = OverlayWidgetState(id: widgetID, title: title, blocks: blocks, anchorCG: anchor(for: cmd, size: size, id: widgetID),
-                                             size: size, phase: .building)
+                                             size: size, phase: .building, ownerID: ownerID, accentColor: accentColor)
             preview.buildingCallID = cmd.commandID
             activeWidgets.append(preview)
         }
@@ -53,8 +53,8 @@ extension LiveCompanionController {
         let title = (cmd.payload.widgetTitle ?? "Interactive view").trimmingCharacters(in: .whitespacesAndNewlines)
         let blocks = cmd.payload.widgetBlocks ?? []
 
-        if ownerID == nil, let preview = activeWidgets.firstIndex(where: { $0.id == previewID && $0.phase == .building }) {
-            let replacesCard = activeWidgets.contains { $0.phase == .ready && $0.ownerID == nil && !$0.pinned &&
+        if let preview = activeWidgets.firstIndex(where: { $0.id == previewID && $0.ownerID == ownerID && $0.phase == .building }) {
+            let replacesCard = activeWidgets.contains { $0.phase == .ready && $0.ownerID == ownerID && !$0.pinned &&
                 $0.title.caseInsensitiveCompare(title) == .orderedSame }
             if widgetID != previewID || replacesCard { activeWidgets.remove(at: preview) }
         }

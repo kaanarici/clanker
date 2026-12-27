@@ -312,6 +312,17 @@ final class WakeWordEngineTests: XCTestCase {
         XCTAssertTrue(source.isRunning)
         ctrl.preferences.wakeWordEnabled = false
     }
+
+    func testDeinitStopsRunningSource() {
+        let source = MockWakeSource(), backend = MockWakeBackend()
+        do {
+            let engine = WakeWordEngine(backend: backend, source: source)
+            engine.permissionProblem = { nil }
+            engine.configure(enabled: true, wakeWords: ["computer"], sensitivity: .balanced)
+            XCTAssertTrue(source.isRunning)
+        }
+        XCTAssertFalse(source.isRunning, "WakeWordEngine deinit must stop its running AudioSource")
+    }
 }
 
 final class WakeWordPreferencesTests: XCTestCase {

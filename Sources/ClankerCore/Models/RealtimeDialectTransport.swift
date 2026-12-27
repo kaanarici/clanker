@@ -13,7 +13,7 @@ public final class RealtimeDialectTransport: LiveWebSocketTransport, @unchecked 
     private let lock = NSLock()
     private var preloadCount = 0
     private var inbox: [Result<String, Error>] = []
-    private var waiters: [CheckedContinuation<String, Error>] = []
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<String, Error>)] = []
     private var pump: Task<Void, Never>?
 
     /// A `response.create` body whose instructions and tools configure the session as soon as it connects.
@@ -54,7 +54,7 @@ public final class RealtimeDialectTransport: LiveWebSocketTransport, @unchecked 
     public func close() {
         let (reader, pending) = lock.withLock { () -> (Task<Void, Never>?, [CheckedContinuation<String, Error>]) in
             let p = pump; pump = nil
-            let w = waiters; waiters.removeAll()
+            let w = waiters.map(\.continuation); waiters.removeAll()
             if w.isEmpty { inbox.append(.failure(LiveWebSocketTransportError.closed)) }
             return (p, w)
         }
@@ -80,19 +80,30 @@ public final class RealtimeDialectTransport: LiveWebSocketTransport, @unchecked 
     public var handshakeStatus: Int? { inner.handshakeStatus }
 
     public func receiveText() async throws -> String {
-        try await withCheckedThrowingContinuation { cont in
-            let ready: Result<String, Error>? = lock.withLock {
-                if !inbox.isEmpty { return inbox.removeFirst() }
-                waiters.append(cont)
-                return nil
+        let waiterID = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                let ready: Result<String, Error>? = lock.withLock {
+                    if !inbox.isEmpty { return inbox.removeFirst() }
+                    if Task.isCancelled { return .failure(CancellationError()) }
+                    waiters.append((waiterID, cont))
+                    return nil
+                }
+                if let ready { cont.resume(with: ready) }
             }
-            if let ready { cont.resume(with: ready) }
+        } onCancel: { [weak self] in
+            guard let self else { return }
+            let cancelled: CheckedContinuation<String, Error>? = self.lock.withLock {
+                guard let idx = self.waiters.firstIndex(where: { $0.id == waiterID }) else { return nil }
+                return self.waiters.remove(at: idx).continuation
+            }
+            cancelled?.resume(throwing: CancellationError())
         }
     }
 
     private func deliver(_ result: Result<String, Error>) {
         let waiter: CheckedContinuation<String, Error>? = lock.withLock {
-            if !waiters.isEmpty { return waiters.removeFirst() }
+            if !waiters.isEmpty { return waiters.removeFirst().continuation }
             inbox.append(result)
             return nil
         }

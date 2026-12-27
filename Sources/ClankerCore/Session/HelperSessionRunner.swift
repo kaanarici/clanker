@@ -207,7 +207,7 @@ final class HelperSessionRunner {
         let points = payload.pointsCG(on: source)
 
         if update.op == .delta {
-            if update.kind == .showWidget { controller.previewWidgetBuilding(from: command) } else if let point = points.first { moveCursor(to: point) }
+            if update.kind == .showWidget { controller.previewWidgetBuilding(from: command, ownerID: id, accentColor: color) } else if let point = points.first { moveCursor(to: point) }
             return
         }
         guard update.op == .ready else { return }

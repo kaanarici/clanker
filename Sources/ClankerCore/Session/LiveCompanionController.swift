@@ -618,7 +618,7 @@ public final class LiveCompanionController: ObservableObject {
         let delay = wakeRearmDelay
         wakeRearmTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, let self, !self.isVoiceSessionActive else { return }
+            guard !Task.isCancelled, let self, !self.isVoiceSessionActive, self.replyID == nil else { return }
             self.wakeWordEngine.setVoiceSessionActive(false)
         }
     }

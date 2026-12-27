@@ -18,14 +18,15 @@ public final class LiveBudget: @unchecked Sendable {
     /// Spending stops once the total reaches this many US dollars (the user's setting).
     public var capUSD: Double {
         get { lock.withLock { cap } }
-        set { lock.withLock { cap = max(0, newValue) } }
+        set { lock.withLock { cap = newValue.isFinite ? max(0, newValue) : 0 } }
     }
 
     public init(capUSD: Double, fileURL: URL = LiveBudget.defaultFileURL) {
-        self.cap = max(0, capUSD)
+        self.cap = capUSD.isFinite ? max(0, capUSD) : 0
         self.fileURL = fileURL
         let data = try? Data(contentsOf: fileURL)
-        spent = data.flatMap { try? JSONDecoder().decode([String: Double].self, from: $0)["spent_usd"] } ?? 0
+        let loaded = data.flatMap { try? JSONDecoder().decode([String: Double].self, from: $0)["spent_usd"] }
+        spent = loaded.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } ?? 0
     }
 
     public static var defaultFileURL: URL { UserFiles.folder.appendingPathComponent("spend.json") }

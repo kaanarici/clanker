@@ -156,8 +156,9 @@ enum HotKeyCenter {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
             var hotKey = EventHotKeyID()
-            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
-                              nil, MemoryLayout<EventHotKeyID>.size, nil, &hotKey)
+            let status = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                                           nil, MemoryLayout<EventHotKeyID>.size, nil, &hotKey)
+            guard status == noErr else { return noErr }
             let id = hotKey.id
             DispatchQueue.main.async { MainActor.assumeIsolated { HotKeyCenter.actions[id]?() } }
             return noErr
@@ -190,7 +191,10 @@ final class ConfirmTabKey {
     func setActive(_ active: Bool) {
         if active, ref == nil {
             let id = EventHotKeyID(signature: OSType(0x434D_5054), id: hotKeyID)
-            RegisterEventHotKey(UInt32(kVK_Tab), 0, id, GetApplicationEventTarget(), 0, &ref)
+            var registered: EventHotKeyRef?
+            if RegisterEventHotKey(UInt32(kVK_Tab), 0, id, GetApplicationEventTarget(), 0, &registered) == noErr {
+                ref = registered
+            }
         } else if !active, let ref {
             UnregisterEventHotKey(ref)
             self.ref = nil

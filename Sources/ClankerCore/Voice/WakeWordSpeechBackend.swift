@@ -30,24 +30,35 @@ public final class AppleOnDeviceWakeRecognizer: WakeWordSpeechBackend, @unchecke
         self.localeIdentifier = localeIdentifier
     }
 
+    deinit {
+        cancel()
+    }
+
     public func begin(contextualStrings: [String]) {
         cancel()
-        lock.withLock {
+        let setup: (SFSpeechRecognizer, SFSpeechAudioBufferRecognitionRequest, Int)? = lock.withLock {
             if recognizer == nil { recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier)) }
-            guard let rec = recognizer, rec.supportsOnDeviceRecognition else { return }
+            guard let rec = recognizer, rec.supportsOnDeviceRecognition else { return nil }
             let req = SFSpeechAudioBufferRecognitionRequest()
             req.requiresOnDeviceRecognition = true
             req.shouldReportPartialResults = true
             req.contextualStrings = contextualStrings
             generation += 1
-            let mine = generation
             request = req
-            task = rec.recognitionTask(with: req) { [weak self] result, _ in
-                guard let self, let text = result?.bestTranscription.formattedString else { return }
-                let deliver = self.lock.withLock { self.generation == mine ? self.handler : nil }
-                deliver?(text)
-            }
+            return (rec, req, generation)
         }
+        guard let (rec, req, mine) = setup else { return }
+        let created = rec.recognitionTask(with: req) { [weak self] result, _ in
+            guard let self, let text = result?.bestTranscription.formattedString else { return }
+            let deliver = self.lock.withLock { self.generation == mine ? self.handler : nil }
+            deliver?(text)
+        }
+        let stale = lock.withLock { () -> Bool in
+            guard generation == mine else { return true }
+            task = created
+            return false
+        }
+        if stale { created.cancel() }
     }
 
     public func append(_ samples: [Float], sampleRate: Double) {

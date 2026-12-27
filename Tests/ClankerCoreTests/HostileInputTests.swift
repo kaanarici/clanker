@@ -357,10 +357,30 @@ final class HostileInputTests: XCTestCase {
         budget.add(1.25)
         XCTAssertEqual(budget.spentUSD, 1.25, accuracy: 0.0001)
         XCTAssertTrue(budget.allowsMore)
+        budget.capUSD = .nan
+        XCTAssertEqual(budget.capUSD, 0)
+        XCTAssertFalse(budget.allowsMore)
+        budget.capUSD = .infinity
+        XCTAssertEqual(budget.capUSD, 0)
 
         XCTAssertThrowsError(try ComputahNDJSONWire.encodeEnvelope(requestID: "r1", method: "act", params: ["x": Double.nan]))
 
         let transport = RealtimeDialectTransport(inner: MockLiveWebSocketTransport(), sessionSource: [:])
+        let cancelled = Task { () -> Bool in
+            do {
+                _ = try await transport.receiveText()
+                return false
+            } catch is CancellationError {
+                return true
+            } catch {
+                return false
+            }
+        }
+        try? await Task.sleep(for: .milliseconds(20))
+        cancelled.cancel()
+        let gotCancel = await cancelled.value
+        XCTAssertTrue(gotCancel, "cancelling a waiting receiveText() must wake promptly with CancellationError")
+
         let w1 = Task { try? await transport.receiveText() }
         let w2 = Task { try? await transport.receiveText() }
         try? await Task.sleep(for: .milliseconds(20))

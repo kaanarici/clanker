@@ -96,9 +96,8 @@ enum MenuCommand {
         let app = AXUIElementCreateApplication(pidT)
         AXUIElementSetMessagingTimeout(app, 1)
         guard let bar = app.element(kAXMenuBarAttribute) else { return .missing(path.first ?? "", after: [], found: []) }
-        let isFrontmost = DispatchQueue.main.sync {
-            NSWorkspace.shared.frontmostApplication?.processIdentifier == pidT
-        }
+        let checkFrontmost = { NSWorkspace.shared.frontmostApplication?.processIdentifier == pidT }
+        let isFrontmost = Thread.isMainThread ? checkFrontmost() : DispatchQueue.main.sync(execute: checkFrontmost)
         var securityBlock: (code: String, reason: String)?
         let outcome = follow(path, from: bar, reviewed: reviewed, items: { parent in
             let isBar = parent.role == kAXMenuBarRole
@@ -194,7 +193,12 @@ extension LiveCompanionController {
             if let window { baseline = await actionBaseline(for: window) }
             guard isCurrent(epoch) else { return }
             let run = runMenu, reviewed = proposal.approvedByReview != nil
-            let mayPress: @Sendable () -> Bool = { [weak self] in DispatchQueue.main.sync { self?.isCurrent(epoch) == true } }
+            let mayPress: @Sendable () -> Bool = { [weak self] in
+                let onMain: (() -> Bool) -> Bool = { body in
+                    Thread.isMainThread ? body() : DispatchQueue.main.sync(execute: body)
+                }
+                return onMain { MainActor.assumeIsolated { self?.isCurrent(epoch) == true } }
+            }
             var outcome = await Task.detached { run(path, pid, reviewed, mayPress) }.value
             // Apps grey out commands while another app is in front.
             if case .disabled = outcome, preferences.preferForegroundControl, frontAppPID() != pid, isCurrent(epoch) {

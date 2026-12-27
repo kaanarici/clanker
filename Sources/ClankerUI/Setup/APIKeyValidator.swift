@@ -25,18 +25,13 @@ public struct APIKeyValidator: Sendable {
         }
     }
 
-    private static let defaultSession: URLSession = {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.urlCache = nil
-        cfg.httpShouldSetCookies = false
-        cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        return URLSession(configuration: cfg)
-    }()
+    private static let defaultSessions = DirectURLSessions()
 
-    let session: URLSession
+    private let sessions: DirectURLSessions
+    var session: URLSession { sessions.remote }
 
     public init(session: URLSession? = nil) {
-        self.session = session ?? Self.defaultSession
+        self.sessions = session.map { DirectURLSessions(session: $0) } ?? Self.defaultSessions
     }
 
     public static func looksLikeKey(_ key: String) -> Bool {
@@ -112,7 +107,7 @@ public struct APIKeyValidator: Sendable {
 
         let name = provider.shortName
         do {
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await sessions.session(for: probeURL).data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             switch status {
             case 200:

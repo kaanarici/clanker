@@ -17,12 +17,24 @@ public final class Microphone: AudioSource, @unchecked Sendable {
     private let lock = NSLock()
     private var engine: AVAudioEngine?
     private var configObserver: NSObjectProtocol?
-    public var onSamples: (([Float]) -> Void)?
-    public var onConfigurationChange: (() -> Void)?
+    private var _onSamples: (([Float]) -> Void)?
+    private var _onConfigurationChange: (() -> Void)?
+    public var onSamples: (([Float]) -> Void)? {
+        get { lock.withLock { _onSamples } }
+        set { lock.withLock { _onSamples = newValue } }
+    }
+    public var onConfigurationChange: (() -> Void)? {
+        get { lock.withLock { _onConfigurationChange } }
+        set { lock.withLock { _onConfigurationChange = newValue } }
+    }
     public var sampleRate: Double { AudioVoicePipeline.speechFormat.sampleRate }
     public var isRunning: Bool { lock.withLock { engine != nil } }
 
     public init() {}
+
+    deinit {
+        stop()
+    }
 
     public func start() throws {
         stop()

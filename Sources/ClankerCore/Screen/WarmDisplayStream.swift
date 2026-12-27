@@ -104,8 +104,13 @@ final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegate, @unch
         )
         let stream = SCStream(filter: filter, configuration: cfg, delegate: holder)
         holder.stream = stream
-        try stream.addStreamOutput(holder, type: .screen, sampleHandlerQueue: holder.queue)
-        try await stream.startCapture()
+        do {
+            try stream.addStreamOutput(holder, type: .screen, sampleHandlerQueue: holder.queue)
+            try await stream.startCapture()
+        } catch {
+            _ = holder.finish()
+            throw error
+        }
         return holder
     }
 

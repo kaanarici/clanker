@@ -50,6 +50,7 @@ public final class WakeWordEngine: ObservableObject {
 
     isolated deinit {
         retry?.cancel()
+        stopListening()
         let distributed = DistributedNotificationCenter.default()
         for token in distributedObservers { distributed.removeObserver(token) }
         let workspace = NSWorkspace.shared.notificationCenter
@@ -86,7 +87,9 @@ public final class WakeWordEngine: ObservableObject {
 
     /// Asks for microphone and speech access the first time the person turns the wake word on.
     public func requestPermissionsIfNeeded() {
-        let done: @Sendable () -> Void = { DispatchQueue.main.async { MainActor.assumeIsolated { self.refresh() } } }
+        let done: @Sendable () -> Void = { [weak self] in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.refresh() } }
+        }
         if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
             AVCaptureDevice.requestAccess(for: .audio) { _ in
                 done()

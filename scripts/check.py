@@ -225,6 +225,7 @@ def driver():
     crate = ["--manifest-path", "driver/Cargo.toml"]
     return all([run("driver-format", ["cargo", "fmt", *crate, "--check"]),
                 run("driver-lint", ["cargo", "clippy", *crate, "--all-targets", "--features", "test-hooks", "--", "-D", "warnings"]),
+                run("driver-lint-prod", ["cargo", "clippy", *crate, "--bin", "computah", "--", "-D", "warnings"]),
                 run("driver", ["cargo", "test", *crate, "--features", "test-hooks", "--no-fail-fast"])])
 
 

@@ -210,11 +210,18 @@ public struct SettingsPopover: View {
     /// The spending limit and what’s been spent against it.
     private var spendingLimit: some View {
         let cap = controller.preferences.spendCapUSD, spent = controller.spentUSD, reached = spent >= cap
+        let capBinding = Binding<Double>(
+            get: { controller.preferences.spendCapUSD },
+            set: { value in
+                guard value.isFinite else { return }
+                controller.preferences.spendCapUSD = min(1000, max(1, value.rounded()))
+            }
+        )
         return VStack(spacing: 0) {
             SettingsRow("Spending limit", note: StatusLine.spend(spent, of: cap) + (reached ? ". Raise the limit to keep going." : ""), warns: reached) {
                 HStack(spacing: 4) {
                     Text("$").foregroundStyle(.quiet)
-                    TextField("Limit", value: $controller.preferences.spendCapUSD, format: .number.precision(.fractionLength(0)))
+                    TextField("Limit", value: capBinding, format: .number.precision(.fractionLength(0)))
                         .textFieldStyle(.roundedBorder)
                         .multilineTextAlignment(.trailing)
                         .frame(width: 56)

@@ -86,12 +86,17 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
         // "Computer": bring the composer out of the Dock and start listening. The wake engine has
         // already let go of the microphone by the time this runs.
         NotificationCenter.default.addObserver(forName: .wakeWordSummonVoice, object: nil, queue: nil) { [weak self] _ in
-            MainActor.assumeIsolated {
+            let summon: @MainActor () -> Void = { [weak self] in
                 guard let self else { return }
                 self.composerController?.show()
                 if self.controller.voiceState != .listening && self.controller.voiceState != .muted {
                     self.controller.toggleVoice()
                 }
+            }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated(summon)
+            } else {
+                DispatchQueue.main.async { MainActor.assumeIsolated(summon) }
             }
         }
         NotificationCenter.default.addObserver(forName: PermissionsWindowController.openRequest, object: nil, queue: .main) { [weak self] _ in

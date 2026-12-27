@@ -40,6 +40,10 @@ package final class KeySetup: ObservableObject {
         loadSelection()
     }
 
+    isolated deinit {
+        request?.cancel()
+    }
+
     // MARK: State
 
     private var active: ModelConfiguration { controller.preferences.model }
@@ -203,22 +207,23 @@ package final class KeySetup: ObservableObject {
         }
         let model = modelID.trimmed.isEmpty ? selection.defaultModelID : modelID.trimmed
         let id = check.begin()
-        request = Task {
-            let response = await checker(selection, key, endpoint, model)
-            guard !Task.isCancelled, check.finish(id, response, provider: selection, model: model) else { return }
+        request = Task { [weak self] in
+            guard let self else { return }
+            let response = await self.checker(selection, key, endpoint, model)
+            guard !Task.isCancelled, self.check.finish(id, response, provider: selection, model: model) else { return }
             if typed, !key.isEmpty {
                 guard APIKeyStore.save(key, for: selection) else {
-                    check.fail("Couldn’t save the key on this Mac. Check there’s free disk space and try again.")
+                    self.check.fail("Couldn’t save the key on this Mac. Check there’s free disk space and try again.")
                     return
                 }
-                saved = APIKeyValidator.masked(key)
-            } else if isLocal, key.isEmpty, saved != nil {
+                self.saved = APIKeyValidator.masked(key)
+            } else if isLocal, key.isEmpty, self.saved != nil {
                 _ = APIKeyStore.save("", for: selection)
-                saved = nil
+                self.saved = nil
             }
-            modelID = model
-            replacing = false
-            entry = ""
+            self.modelID = model
+            self.replacing = false
+            self.entry = ""
             NotificationCenter.default.post(name: APIKeyStore.didChange, object: key, userInfo: [
                 "provider": selection.rawValue, "modelID": model, "endpointURL": endpoint
             ])
