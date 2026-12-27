@@ -73,9 +73,13 @@ final class HelperSessionRunner {
         self.adapter = adapter
 
         // Without a word on every way it can end, a lost helper would be shown working forever.
+        // Dispatch both text replies and completion on DispatchQueue.main so FIFO order guarantees
+        // `lastSummaryNote` is stored before `onTaskFinished` reads it.
         let finish: @Sendable (@escaping @MainActor @Sendable (HelperSessionRunner) -> String) -> Void = { [weak self] summary in
-            Task { @MainActor [weak self] in
-                if let self, !self.cancelled { self.finish(summary(self)) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if let self, !self.cancelled { self.finish(summary(self)) }
+                }
             }
         }
         adapter.onTaskFinished = {
@@ -85,8 +89,10 @@ final class HelperSessionRunner {
             httpAdapter.onTextReply = { [weak self] text, _ in
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { return }
-                Task { @MainActor [weak self] in
-                    if let self, !self.cancelled { self.lastSummaryNote = String(trimmed.prefix(240)) }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        if let self, !self.cancelled { self.lastSummaryNote = String(trimmed.prefix(240)) }
+                    }
                 }
             }
         }

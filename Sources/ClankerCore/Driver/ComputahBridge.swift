@@ -329,12 +329,13 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         wireData: Data,
         timeoutSeconds: Double? = nil,
         ignoreCancellation: Bool = false,
-        startIfNeeded: Bool = true
+        startIfNeeded: Bool = true,
+        allowWhileClosing: Bool = false
     ) async throws -> (ok: Bool, lineData: Data, error: ComputahProtocolError?) {
+        if !ignoreCancellation { try Task.checkCancellation() }
         if startIfNeeded {
             try ensureStarted()
         }
-        if !ignoreCancellation { try Task.checkCancellation() }
         let timeout = timeoutSeconds ?? defaultTimeoutSeconds
         let msg: ComputahServerMessage = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { cont in
@@ -342,7 +343,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                     self?.takePending(requestID)?.resume(throwing: ComputahClientError.timeout(requestID))
                 } : nil
                 let earlyError: Error? = lock.withLock {
-                    if !started || closingOnPurpose {
+                    if !started || (closingOnPurpose && !allowWhileClosing) {
                         return ComputahClientError.transportClosed("driver not running")
                     }
                     if !ignoreCancellation && Task.isCancelled { return CancellationError() }
@@ -510,7 +511,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         guard lock.withLock({ started }) else { return }
         let reqID = nextRequestID(prefix: "shutdown")
         if let wire = try? ComputahNDJSONWire.encodeEnvelope(requestID: reqID, method: "shutdown") {
-            _ = try? await sendRawRequest(requestID: reqID, wireData: wire, timeoutSeconds: 2.0, ignoreCancellation: true, startIfNeeded: false)
+            _ = try? await sendRawRequest(requestID: reqID, wireData: wire, timeoutSeconds: 2.0, ignoreCancellation: true, startIfNeeded: false, allowWhileClosing: true)
         }
         terminate()
     }
@@ -739,7 +740,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         if foregroundPerAction, systemChord || proposal.payload.activateTarget || proposal.payload.onFullScreenBar,
            let leaseID = proposal.sourceObservation.leaseID,
            // Keystrokes go to whatever has focus now, so don't demand a specific window take focus.
-           let fg = try? await acquireForegroundWithRetry(
+           let fg = try await acquireForegroundWithRetry(
                leaseID: leaseID,
                windowID: [.text, .hotkey].contains(proposal.kind) || proposal.payload.onFullScreenBar ? nil : proposal.sourceObservation.windowID,
                reason: "computah_live_action",
@@ -749,6 +750,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
            ) {
             return try await runInForeground(leaseID: leaseID, foregroundID: fg.foregroundID, startEpoch: startEpoch, coordinator: coordinator, proposal: proposal)
         }
+        guard !Task.isCancelled, coordinator.stateEpoch == startEpoch else { throw CancellationError() }
         let initial = try await actRaw(proposal: proposal, deliveryMode: .background)
         guard case .refused(let code, let reason, _) = initial.effect,
               // The driver leaves the clipboard alone from the background. Copy and paste, by key or by menu, work in front.
@@ -781,6 +783,8 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         // The driver takes no front within half a second of a key press, and the yes to this very action may have been one.
         let giveUp = ContinuousClock.now + .milliseconds(foregroundRetryWindowMS)
         while true {
+            try Task.checkCancellation()
+            guard coordinator.stateEpoch == startEpoch else { throw CancellationError() }
             do {
                 return try await foreground(
                     leaseID: leaseID,
@@ -790,7 +794,9 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                 )
             } catch let ComputahClientError.driverError(why) where (why.refusal ?? why.code) == "user_active" && ContinuousClock.now < giveUp {
                 try await Task.sleep(for: .milliseconds(foregroundRetryPollMS))
-                guard coordinator.stateEpoch == startEpoch else { return nil }
+                guard coordinator.stateEpoch == startEpoch else { throw CancellationError() }
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 return nil
             }

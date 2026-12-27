@@ -80,6 +80,7 @@ struct ToolCallStream {
         var emittedPoints = 0
         var emittedText = 0
         var emittedStrokes = 0
+        var scannedStrokes = 0
         var scannedWidgetBlocks = 0
         var parsedWidgetBlocks: [WidgetBlock] = []
         /// A line of its script that is no action. Nothing after it runs.
@@ -139,8 +140,9 @@ struct ToolCallStream {
         guard call.add(delta) else { return [] }
         switch call.tool {
         case .ink:
-            let fresh = PartialToolArgumentExtractor.extractCompletedObjects(named: "strokes", from: call.args, skipping: call.emittedStrokes)
-            return newStrokes(&call, fresh)
+            let res = PartialToolArgumentExtractor.extractCompletedObjectsWithCount(named: "strokes", from: call.args, skipping: call.scannedStrokes)
+            call.scannedStrokes = res.scanned
+            return newStrokes(&call, res.objects)
         case .move, .click, .drag, .scroll:
             guard call.emittedPoints == 0,
                   let x = PartialToolArgumentExtractor.extractNumber(named: "x", from: call.args),
@@ -160,10 +162,10 @@ struct ToolCallStream {
             // Stream the glass card + each completed native SwiftUI block as it arrives — never raw HTML/JSON.
             let titleField = PartialToolArgumentExtractor.extractPartialString(named: "title", from: call.args)
             let title = titleField?.isComplete == true ? titleField?.value : nil
-            let newRawBlocks = PartialToolArgumentExtractor.extractCompletedObjects(named: "blocks", from: call.args, skipping: call.scannedWidgetBlocks)
-            if !newRawBlocks.isEmpty {
-                call.scannedWidgetBlocks += newRawBlocks.count
-                call.parsedWidgetBlocks.append(contentsOf: WidgetBlock.decode(all: newRawBlocks))
+            let res = PartialToolArgumentExtractor.extractCompletedObjectsWithCount(named: "blocks", from: call.args, skipping: call.scannedWidgetBlocks)
+            call.scannedWidgetBlocks = res.scanned
+            if !res.objects.isEmpty {
+                call.parsedWidgetBlocks.append(contentsOf: WidgetBlock.decode(all: res.objects))
             }
             let parsedBlocks = call.parsedWidgetBlocks
             let positioned = PartialToolArgumentExtractor.hasTopLevelKey("blocks", in: call.args)
@@ -316,7 +318,7 @@ struct ToolCallStream {
             p.hotkeyChord = str("keys")
         case .ink:
             let allStrokes = (args["strokes"] as? [[String: Any]]) ?? []
-            strokes = newStrokes(&call, Array(allStrokes.dropFirst(call.emittedStrokes)))
+            strokes = newStrokes(&call, Array(allStrokes.dropFirst(call.scannedStrokes)))
             points = []
         case .look:
             p.targetDisplayID = display()

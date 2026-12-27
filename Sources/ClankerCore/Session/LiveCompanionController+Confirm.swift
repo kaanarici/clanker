@@ -198,6 +198,7 @@ extension LiveCompanionController {
         let label = (proposal.payload.labelText ?? proposal.payload.targetLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         inOrder(proposal.toolCallID) { this in
             guard this.isCurrent(epoch) else { return }
+            this.presentActionCue(for: proposal)
             let outcome = await this.awaitOverlayConfirm(
                 id: proposal.commandID, target: proposal.targetPointCG, on: source, label: label.isEmpty ? "Confirm action" : label,
                 startEpoch: epoch, targetRectCG: proposal.payload.targetRectCG(on: source))

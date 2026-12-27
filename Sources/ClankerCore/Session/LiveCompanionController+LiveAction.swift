@@ -241,6 +241,10 @@ extension LiveCompanionController {
         } else {
             leases[target.windowID] = nil
             windowSnapshots[target.windowID] = nil
+            if acted.windowID != target.windowID {
+                leases[acted.windowID] = nil
+                windowSnapshots[acted.windowID] = nil
+            }
         }
         if autoRecover, !offSpace, !action.systemChord, action.kind == .click || action.kind == .hotkey {
             dialogBlock = dialogCandidate(for: acted, in: action.windows, prior: action.priorBlock, epoch: action.epoch, call: action.proposal.toolCallID)
@@ -404,10 +408,11 @@ extension LiveCompanionController {
         var acted = target
         if action.kind != .text, let topID = receipt.coveringWindowID, topID != target.windowID,
            let anchor = action.anchor, let top = coveringPointerWindow(topID, at: anchor, in: action.windows) {
-            if top.pid != target.pid, let prompt = refusalOverPrompt(at: action.points) { throw prompt }
+            let promptPoints = action.points
+            if let prompt = refusalOverPrompt(at: promptPoints) { throw prompt }
             if action.isClick, let controlAt {
                 let topPID = top.pid
-                let topControl = await Task.detached { controlAt(topPID, anchor) }.value
+                let topControl = await Task.detached { ControlUnderPoint.settled(anchor) { controlAt(topPID, $0) } }.value
                 try check(action)
                 if let name = topControl?.needsYes(picking: action.proposal.payload.option), !action.reviewed {
                     throw Self.needsReview(name)
@@ -415,10 +420,15 @@ extension LiveCompanionController {
             }
             let onTop = try await observeWindow(top, client: action.client)
             windowSnapshots[top.windowID] = onTop
-            receipt = await run(action, delivery, on: onTop, delivery.payload)
+            var topPayload = delivery.payload.mapped(to: action.points)
+            topPayload.onFullScreenBar = action.isClick && pageWindow(under: top, in: action.windows) != nil
+            let topDelivery = Delivery(target: top, observation: onTop, payload: topPayload, offSpace: delivery.offSpace,
+                                       point: action.proposal.targetPointCG, inBackground: delivery.inBackground)
+            receipt = await run(action, topDelivery, on: onTop, topPayload)
             acted = top
         }
         if !delivery.inBackground, !receipt.ok, !receipt.partialDelivery, receipt.refusalCode == "covered_target", isCurrent(action.epoch) {
+            if let prompt = refusalOverPrompt(at: delivery.payload.points) { throw prompt }
             // Another app's window overlaps the target: bring the target's app forward for this one click.
             var raised = delivery.payload
             raised.activateTarget = true

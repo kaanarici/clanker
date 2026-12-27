@@ -162,9 +162,15 @@ public enum PartialToolArgumentExtractor {
     /// Every complete `{...}` object seen so far inside the top-level array `key`, parsed.
     /// Pass `skipping` to avoid re-parsing objects already extracted on earlier streaming deltas.
     public static func extractCompletedObjects(named key: String, from partialJSON: String, skipping: Int = 0) -> [[String: Any]] {
-        guard let valueStart = topLevelValueStart(named: key, in: partialJSON) else { return [] }
+        extractCompletedObjectsWithCount(named: key, from: partialJSON, skipping: skipping).objects
+    }
+
+    /// Like `extractCompletedObjects`, also returning total complete `{...}` objects scanned so
+    /// streaming callers advance past malformed/rejected objects without re-scanning later items.
+    static func extractCompletedObjectsWithCount(named key: String, from partialJSON: String, skipping: Int = 0) -> (objects: [[String: Any]], scanned: Int) {
+        guard let valueStart = topLevelValueStart(named: key, in: partialJSON) else { return ([], 0) }
         let trimmed = partialJSON[valueStart...].drop(while: { $0.isWhitespace })
-        guard trimmed.first == "[" else { return [] }
+        guard trimmed.first == "[" else { return ([], 0) }
         var objects: [[String: Any]] = []
         var depth = 0
         var seen = 0
@@ -182,11 +188,14 @@ public enum PartialToolArgumentExtractor {
                 if depth == 0 { start = idx }
                 depth += 1
             } else if ch == "}" {
-                depth -= 1
-                if depth == 0, let s = start {
-                    seen += 1
-                    if seen > skipping, let obj = SafeJSON.object(Data(partialJSON[s...idx].utf8)) {
-                        objects.append(obj)
+                if depth > 0 {
+                    depth -= 1
+                    if depth == 0, let s = start {
+                        start = nil
+                        seen += 1
+                        if seen > skipping, let obj = SafeJSON.object(Data(partialJSON[s...idx].utf8)) {
+                            objects.append(obj)
+                        }
                     }
                 }
             } else if ch == "]" && depth == 0 {
@@ -194,7 +203,7 @@ public enum PartialToolArgumentExtractor {
             }
             idx = partialJSON.index(after: idx)
         }
-        return objects
+        return (objects, seen)
     }
 
     static func hasTopLevelKey(_ key: String, in json: String) -> Bool {

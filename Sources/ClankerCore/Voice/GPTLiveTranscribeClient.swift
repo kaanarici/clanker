@@ -36,7 +36,8 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
     /// Started and not stopped: a socket that closes now is reopened.
     private var wanted = false
     /// The turn being said, then turns waiting for their words. Said again if the connection drops.
-    private var turns: [(audio: [Data], window: (onsetNS: UInt64, endNS: UInt64)?, itemID: String?)] = []
+    private var nextTurnID = 1
+    private var turns: [(id: Int, audio: [Data], window: (onsetNS: UInt64, endNS: UInt64)?, itemID: String?)] = []
     private var uncommittedTurnVersion: UInt64 = 0
     private static let maxTurnChunks = 3_000
     private static let maxBufferedTurns = 8
@@ -271,20 +272,23 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
         if version != uncommittedTurnVersion {
             version = uncommittedTurnVersion
             if let rewind = startedUncommittedAt {
-                turn = min(rewind, turns.count)
+                turn = max(0, rewind - 1)
                 piece = 0
                 startedUncommittedAt = nil
                 return ["type": "input_audio_buffer.clear"]
             }
         }
-        if turn < turns.count, piece < turns[turn].audio.count {
-            if turns[turn].window == nil, startedUncommittedAt == nil { startedUncommittedAt = turn }
-            piece += 1
-            return buildAudioAppendPayload(pcm16Data: turns[turn].audio[piece - 1])
-        }
-        if turn < turns.count, turns[turn].window != nil {
-            (turn, piece) = (turn + 1, 0)
-            return buildAudioCommitPayload()
+        if let current = turns.first(where: { $0.id > turn }) {
+            if piece < current.audio.count {
+                if current.window == nil, startedUncommittedAt == nil { startedUncommittedAt = current.id }
+                piece += 1
+                return buildAudioAppendPayload(pcm16Data: current.audio[piece - 1])
+            }
+            if current.window != nil {
+                if startedUncommittedAt == current.id { startedUncommittedAt = nil }
+                (turn, piece) = (current.id, 0)
+                return buildAudioCommitPayload()
+            }
         }
         isConnected = true
         return nil
@@ -333,8 +337,16 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
                 quietMS = 0
                 turns.removeAll { $0.window == nil }
                 uncommittedTurnVersion &+= 1
-                turns.append((audio: preroll.map(\.pcm16Data) + [chunk.pcm16Data], window: nil, itemID: nil))
-                while turns.count > Self.maxBufferedTurns { turns.removeFirst() }
+                let turnID = nextTurnID
+                nextTurnID += 1
+                turns.append((id: turnID, audio: preroll.map(\.pcm16Data) + [chunk.pcm16Data], window: nil, itemID: nil))
+                while turns.count > Self.maxBufferedTurns {
+                    let evicted = turns.removeFirst()
+                    if let win = evicted.window, evicted.itemID == nil,
+                       let qIdx = pendingCommittedItemQueue.firstIndex(where: { $0.onsetNS == win.onsetNS && $0.endNS == win.endNS }) {
+                        pendingCommittedItemQueue.remove(at: qIdx)
+                    }
+                }
                 preroll.removeAll()
                 appendedAudioBytes += chunk.pcm16Data.count
                 return (isConnected, !held.isEmpty, held + [chunk])
@@ -443,12 +455,22 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
         case "input_audio_buffer.committed":
             if let itemID = obj["item_id"] as? String {
                 lock.withLock {
+                    let matchedWindow: (onsetNS: UInt64, endNS: UInt64)?
                     if !pendingCommittedItemQueue.isEmpty {
-                        itemWindows[itemID] = pendingCommittedItemQueue.removeFirst()
+                        let win = pendingCommittedItemQueue.removeFirst()
+                        itemWindows[itemID] = win
+                        matchedWindow = win
                     } else if activeSpeechOnsetNS > 0 {
                         itemWindows[itemID] = (onsetNS: activeSpeechOnsetNS, endNS: receivedAtMonotonicNS)
+                        matchedWindow = nil
+                    } else {
+                        matchedWindow = nil
                     }
-                    if let idx = turns.firstIndex(where: { $0.window != nil && $0.itemID == nil }) {
+                    if let win = matchedWindow,
+                       let idx = turns.firstIndex(where: { $0.window?.onsetNS == win.onsetNS && $0.window?.endNS == win.endNS && $0.itemID == nil }) {
+                        turns[idx].itemID = itemID
+                    } else if matchedWindow == nil,
+                              let idx = turns.firstIndex(where: { $0.window != nil && $0.itemID == nil }) {
                         turns[idx].itemID = itemID
                     }
                 }
@@ -566,10 +588,14 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
         case "error":
             let code = (obj["error"] as? [String: Any])?["code"] as? String ?? "unknown"
             LiveCompanionController.log("voice: error \(code)")
-            if code == "input_audio_buffer_commit_empty" || code == "invalid_value" {
+            if code == "input_audio_buffer_commit_empty" {
                 lock.withLock {
-                    if !pendingCommittedItemQueue.isEmpty { pendingCommittedItemQueue.removeFirst() }
-                    if let idx = turns.firstIndex(where: { $0.window != nil && $0.itemID == nil }) {
+                    let popped = pendingCommittedItemQueue.isEmpty ? nil : pendingCommittedItemQueue.removeFirst()
+                    if let win = popped,
+                       let idx = turns.firstIndex(where: { $0.window?.onsetNS == win.onsetNS && $0.window?.endNS == win.endNS && $0.itemID == nil }) {
+                        turns.remove(at: idx)
+                    } else if popped == nil,
+                              let idx = turns.firstIndex(where: { $0.window != nil && $0.itemID == nil }) {
                         turns.remove(at: idx)
                     }
                 }

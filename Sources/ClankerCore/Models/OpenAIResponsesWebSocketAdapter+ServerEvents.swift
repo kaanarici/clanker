@@ -42,6 +42,7 @@ extension OpenAIResponsesWebSocketAdapter {
         if let respID, type == "response.completed" || type == "response.incomplete" || type == "response.failed" {
             let supersededCancelled: [CommandUpdate]? = lock.withLock {
                 guard supersededResponses.remove(respID) != nil else { return nil }
+                steeredResponses.remove(respID)
                 return stream.cancel(responseID: respID)
             }
             if let supersededCancelled {
@@ -149,7 +150,8 @@ extension OpenAIResponsesWebSocketAdapter {
                     emitted += finishUnattributedCalls(output, responseID: respID)
                 }
                 let incompleteReason = (response?["incomplete_details"] as? [String: Any])?["reason"] as? String
-                let (finished, truncated): (Bool, Bool) = lock.withLock {
+                let explicitTruncation = incompleteReason == "max_output_tokens" || incompleteReason == "content_filter"
+                let (finished, truncated, incompleteQueued): (Bool, Bool, [String: Any]?) = lock.withLock {
                     let wasSteered = steeredResponses.remove(respID) != nil
                     if type == "response.incomplete", hasOutputArray {
                         let committedCallIDs = Set(output.compactMap { ($0["type"] as? String) == "function_call" ? ($0["call_id"] as? String ?? $0["id"] as? String) : nil })
@@ -158,24 +160,29 @@ extension OpenAIResponsesWebSocketAdapter {
                         }
                     }
                     // A stopped response can finish while its replacement is starting.
-                    guard activeResponseID == respID else { return (false, false) }
+                    guard activeResponseID == respID else { return (false, false, nil) }
                     activeResponseID = nil
                     turnSentNS = nil
-                    guard !awaitingResponse else { return (false, false) }
+                    guard !awaitingResponse else { return (false, false, nil) }
                     previousResponseID = respID
                     repliesSoFar += 1
                     if type == "response.incomplete" {
-                        return (false, !wasSteered && !stoppedByUser && batches.isEmpty && pendingSteers == 0)
+                        let idle = !stoppedByUser && batches.isEmpty && pendingSteers == 0
+                        let isTruncated = idle && (explicitTruncation || !wasSteered)
+                        let queued = (!isTruncated && idle) ? queuedTurnLocked() : nil
+                        return (false, isTruncated, queued)
                     }
                     // Streamed calls can still be pending when completion omits the output array.
                     let done = !stoppedByUser && batches.isEmpty && pendingSteers == 0
                         && !output.contains { ($0["type"] as? String) == "function_call" }
-                    return (done, false)
+                    return (done, false, nil)
                 }
                 finishBatch(responseID: respID)
                 if truncated {
                     LiveCompanionController.log("turn ended incomplete: \(incompleteReason ?? "unknown")")
                     onServerError?("output_truncated", incompleteReason ?? "")
+                } else if let incompleteQueued {
+                    Task { await self.sendTurn(incompleteQueued) }
                 } else if finished, let more = lock.withLock({ queuedTurnLocked() }) {
                     Task { await self.sendTurn(more) }
                 } else if finished {
@@ -213,6 +220,9 @@ extension OpenAIResponsesWebSocketAdapter {
         case "response.steer.failed":
             let code = ((obj["error"] as? [String: Any])?["code"] as? String) ?? "steer_failed"
             LiveCompanionController.log("model steer failed: \(code)")
+            if let prev = (obj["steer"] as? [String: Any])?["previous_response_id"] as? String {
+                lock.withLock { _ = steeredResponses.remove(prev) }
+            }
             // The server hands the words back and won't use them. Words it calls unusable would only fail again.
             if code != "invalid_input", let words = (obj["steer"] as? [String: Any])?["input"] as? [[String: Any]], !words.isEmpty,
                JSONSerialization.isValidJSONObject(words) {

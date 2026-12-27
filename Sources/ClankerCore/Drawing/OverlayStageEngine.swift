@@ -271,8 +271,10 @@ public final class OverlayStageEngine: @unchecked Sendable {
             } else {
                 strokes[idx].revealedCount = min(samples.count, max(prevRevealed, 1))
             }
-            if isFinalized && strokes[idx].completedAtSec == nil && (reduceMotion || strokes[idx].revealedCount >= samples.count) {
-                strokes[idx].completedAtSec = nowSec
+            if isFinalized && (reduceMotion || strokes[idx].revealedCount >= samples.count) {
+                if strokes[idx].completedAtSec == nil { strokes[idx].completedAtSec = nowSec }
+            } else {
+                strokes[idx].completedAtSec = nil
             }
         } else {
             let initialReveal = reduceMotion ? samples.count : min(samples.count, 2)

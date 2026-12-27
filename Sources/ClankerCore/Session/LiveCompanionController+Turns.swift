@@ -169,9 +169,10 @@ extension LiveCompanionController {
         if !preserveVoiceContinuationState { forgetHeldSpeech() }
         // Over the spend limit nothing is sent; the text stays for when the limit is raised.
         if budget?.allowsMore == false {
+            cancelPreload()
             unsentText = raw
             // Left where it was typed. Spoken words go there too, unless something else is.
-            if text != nil, promptText.isEmpty { promptText = raw }
+            if text != nil, promptText.isEmpty { restoreDraft(raw) }
             issue = LiveIssue(.limitReached)
             taskLabel = "Spending limit reached"
             return refreshUIState()
@@ -394,6 +395,7 @@ extension LiveCompanionController {
     func letGo(_ reason: String, cancelling revision: UInt64? = nil) {
         preload.cancel()
         preload = Preload()
+        _ = cancelConfirm()
         cancelAllInFlightTasks()
         actionTail = nil
         drawQueue.removeAll()
@@ -566,7 +568,6 @@ extension LiveCompanionController {
                 presentActionCue(for: proposal)
                 reply(proposal.toolCallID, Self.json(ok: true))
             case .confirm:
-                presentActionCue(for: proposal)
                 executeConfirmTool(proposal)
             case .look where !isLive: reply(proposal.toolCallID, Self.json(ok: false, error: "look needs the live driver"))
             case .openApp where !isLive: reply(proposal.toolCallID, Self.json(ok: false, error: "open needs the live driver"))

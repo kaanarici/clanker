@@ -5,7 +5,13 @@ import Foundation
 extension LiveCompanionController {
     /// Connects to the `computah` driver (inheriting the host app's TCC permissions).
     public func startLiveSession(driver: ComputahProcessClient? = nil) async {
+        await startLiveSession(driver: driver, fromRestart: false)
+    }
+
+    func startLiveSession(driver: ComputahProcessClient? = nil, fromRestart: Bool) async {
+        if !fromRestart { driverRestartTask = nil }
         await capturePipeline.stop()
+        guard !Task.isCancelled else { return }
         guard let client = driver ?? ComputahProcessClient.locateBinary().map(ComputahProcessClient.init(binaryURL:)) else {
             driverHealth = ComputahHealthSummary(ok: false, protocolVersion: 1, backend: "computah-process", detail: "computah binary not found (run cargo build --release)")
             isLiveCapture = false
@@ -45,7 +51,15 @@ extension LiveCompanionController {
         computahClient = client
         activeDriver = client
         let health = await client.health()
-        guard computahClient === client else { return }
+        guard !Task.isCancelled, computahClient === client else {
+            if computahClient === client {
+                computahClient = nil
+                activeDriver = fixtureDriver
+                isLiveCapture = false
+            }
+            client.terminate()
+            return
+        }
         driverHealth = health
         isLiveCapture = driverHealth.ok
 
@@ -66,7 +80,7 @@ extension LiveCompanionController {
         }
         if isLiveCapture {
             await refreshDisplays()
-            guard computahClient === client else { return }
+            guard !Task.isCancelled, computahClient === client else { return }
             targetWindowTitle = "Ready (computah)"
         } else {
             primaryDisplayHeight = CGDisplayBounds(CGMainDisplayID()).height
@@ -179,6 +193,10 @@ extension LiveCompanionController {
 
     public func setModelAdapter(_ adapter: LiveModelAdapter) {
         letGo("adapter_changed")
+        stopAllHelpers()
+        _ = cancelConfirm()
+        if coordinator.pendingReview != nil { _ = coordinator.resolvePendingReview(decision: .denied) }
+        pendingReview = nil
         let previous = modelAdapter
         Task { await previous.disconnect() }
         resetRecovery()
@@ -191,6 +209,7 @@ extension LiveCompanionController {
         default: break
         }
         wireModelAdapterCallbacks()
+        refreshUIState()
     }
 
     /// Replaces the API key in place for the current provider (or switches from offline rehearsal to OpenAI).

@@ -319,7 +319,7 @@ extension LiveCompanionController {
             guard let self else { return }
             try? await Task.sleep(for: .milliseconds(min(attempt, 5) * self.driverRestartDelayMS))
             guard !Task.isCancelled else { return }
-            await self.startLiveSession(driver: self.makeDriver?())
+            await self.startLiveSession(driver: self.makeDriver?(), fromRestart: true)
             guard !Task.isCancelled else { return }
             if self.isLiveCapture {
                 self.driverRestarts = 0
@@ -329,7 +329,15 @@ extension LiveCompanionController {
             }
             if self.isLiveCapture, let text = self.resumeTaskText {
                 self.resumeTaskText = nil
-                self.resumeTask(text, note: "The controls restarted. Check this screenshot before repeating any action.")
+                switch self.haltState {
+                case .active:
+                    self.resumeTask(text, note: "The controls restarted. Check this screenshot before repeating any action.")
+                case .pausedByTakeover:
+                    self.taskText = text
+                    self.resumeAfterQuiet()
+                case .stopped:
+                    break
+                }
             }
         }
     }

@@ -571,6 +571,21 @@ final class ComputahDriverTests: XCTestCase {
         let withoutID = #"{"snapshot_id":"s1","lease_id":"l1","generation":1,"delivery_mode":"background","effect":"refused","code":"covered_target","reason":"covered by window Some((1, 8888))"}"#
         XCTAssertNil(try JSONDecoder().decode(ComputahDriverActionReceipt.self, from: Data(withoutID.utf8)).effect.coveringWindowID)
     }
+
+    func testShutdownDeliversShutdownRPCBeforeTerminate() async throws {
+        let transport = MockComputahNDJSONTransport { req in
+            switch (req["method"] as? String) ?? "" {
+            case "displays": return FakeComputahRPC.ok(req, [])
+            case "shutdown": return FakeComputahRPC.ok(req, ["ok": true])
+            default: return FakeComputahRPC.ok(req, ["ok": true])
+            }
+        }
+        let client = ComputahProcessClient(transport: transport)
+        _ = try await client.listDisplays()
+        await client.shutdown()
+        let methods = transport.sentRequests.compactMap { $0["method"] as? String }
+        XCTAssertTrue(methods.contains("shutdown"), "shutdown() must transmit the shutdown RPC before terminating: \(methods)")
+    }
 }
 
 /// The real pipe to a real process.

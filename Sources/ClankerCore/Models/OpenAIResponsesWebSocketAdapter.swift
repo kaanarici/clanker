@@ -46,7 +46,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     private var isConnected = false
     private var connecting: Task<Void, Error>?
     var isWarmedUp = false
-    private var warmingUp = false
+    private var warmupToken: UUID?
     private var receiveTask: Task<Void, Never>?
     /// A stopped create without a response ID cannot be distinguished from
     /// the next create. Never guess from arrival order or discard a new reply.
@@ -287,14 +287,15 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     }
 
     public func warmUp() async {
+        let myToken = UUID()
         let shouldStart = lock.withLock { () -> Bool in
-            guard !warmingUp, !(isWarmedUp && isConnected), !isBusyLocked, activeResponseID == nil,
+            guard warmupToken == nil, !(isWarmedUp && isConnected), !isBusyLocked, activeResponseID == nil,
                   !awaitingResponse, pendingPreloads.isEmpty else { return false }
-            warmingUp = true
+            warmupToken = myToken
             return true
         }
         guard shouldStart else { return }
-        defer { lock.withLock { warmingUp = false } }
+        defer { lock.withLock { if warmupToken == myToken { warmupToken = nil } } }
         do {
             try await ensureConnected()
             let token = UUID()
@@ -740,7 +741,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             replaceSocketBeforeSend = false
             isConnected = false
             isWarmedUp = false
-            warmingUp = false
+            warmupToken = nil
             activeResponseID = nil
             supersededResponses.removeAll()
             steeredResponses.removeAll()
