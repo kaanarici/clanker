@@ -322,6 +322,8 @@ public final class LiveCompanionController: ObservableObject {
     @Published public var voiceBands: [Float] = Array(repeating: 0, count: 8)
     @Published public var isUserSpeaking: Bool = false
     @Published public var pendingReview: ActionReviewRequest?
+    /// Review command ID waiting behind `actionTail` or speech hold; hidden from `refreshUIState()` until ready.
+    var deferredReviewID: String?
     /// True exactly while the composer draws a policy review as its own card (overlay hides its strip).
     @Published public var composerShowsReviewCard = false
     @Published public var permissions: PermissionSnapshot = PermissionSnapshot.currentReadOnly()
@@ -865,7 +867,7 @@ public final class LiveCompanionController: ObservableObject {
 
     public func refreshUIState() {
         updatePhase()
-        pendingReview = coordinator.pendingReview
+        pendingReview = coordinator.pendingReview.flatMap { $0.commandID == deferredReviewID ? nil : $0 }
         redrawOverlay()
         drainDrawQueue()
     }

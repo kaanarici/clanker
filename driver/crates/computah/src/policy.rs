@@ -109,6 +109,8 @@ const SENSITIVE_FIELD_PATTERNS: &[&str] = &[
     "otp",
     "verification code",
     "security code",
+    "2fa",
+    "totp",
     "secret key",
     "api key",
     "recovery key",
@@ -260,12 +262,24 @@ fn fold_confusable_char(ch: char) -> char {
 /// without over-blocking benign UI labels such as "Pin", "Map Pin", "Pin message", or "Pin to top".
 #[must_use]
 pub fn is_sensitive_field_label(label: &str) -> bool {
-    let normalized: String = label
-        .chars()
-        .filter(|&ch| !is_stripped_char(ch))
-        .map(fold_confusable_char)
-        .flat_map(char::to_lowercase)
-        .collect();
+    let mut normalized = String::with_capacity(label.len());
+    let mut last_was_space = true;
+    for ch in label.chars() {
+        if is_stripped_char(ch) {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !last_was_space {
+                normalized.push(' ');
+                last_was_space = true;
+            }
+            continue;
+        }
+        last_was_space = false;
+        for lc in fold_confusable_char(ch).to_lowercase() {
+            normalized.push(lc);
+        }
+    }
     SENSITIVE_FIELD_PATTERNS.iter().any(|p| normalized.contains(p))
 }
 
@@ -648,5 +662,25 @@ mod tests {
         set_attended(false);
         assert!(refused("cmd+space", Foreground).is_some());
         assert!(refused("cmd+tab", Foreground).is_some());
+    }
+
+    #[test]
+    fn sensitive_field_label_normalizes_whitespace_confusables_and_mfa() {
+        use super::is_sensitive_field_label;
+        for blocked in [
+            "Password",
+            "API  Key",
+            "Credit\nCard",
+            "Enter\tPIN",
+            "pass\u{00AD}word",
+            "ΑΡI\u{FEFF}  Κey",
+            "2FA",
+            "TOTP code",
+        ] {
+            assert!(is_sensitive_field_label(blocked), "expected blocked: {blocked:?}");
+        }
+        for safe in ["Search", "Pin to top", "Document title"] {
+            assert!(!is_sensitive_field_label(safe), "expected safe: {safe:?}");
+        }
     }
 }

@@ -57,10 +57,10 @@ enum StepProbe {
         let t0 = ms()
         print("task=\"\(task)\"")
         ctrl.submitOrSteerPrompt(task)
-        while !done && !failed && ctrl.issue == nil && ms() - t0 < 90_000 && budget.allowsMore {
+        while !done && !failed && !ctrl.issue.isFatalForProbe && ms() - t0 < 90_000 && budget.allowsMore {
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
-        if let issue = ctrl.issue { print("  issue: \(issue.title). \(issue.detail ?? "")") }
+        if let issue = ctrl.issue, ctrl.issue.isFatalForProbe { print("  issue: \(issue.title). \(issue.detail ?? "")") }
         let total = ms() - t0
         try? await Task.sleep(nanoseconds: 400_000_000)
         calls.forEach { print("  call \($0)") }
@@ -212,4 +212,16 @@ final class ScriptedDriver: ComputahNDJSONTransport, @unchecked Sendable {
     }
 
     func terminate() {}
+}
+
+extension LiveIssue? {
+    var isFatalForProbe: Bool {
+        guard let kind = self?.kind else { return false }
+        switch kind {
+        case .slowConnection, .displayChanged, .navigationUnconfirmed, .notHeard, .notFinished, .appStillOpen:
+            return false
+        default:
+            return true
+        }
+    }
 }

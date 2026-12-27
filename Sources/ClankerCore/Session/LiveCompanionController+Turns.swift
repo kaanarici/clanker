@@ -386,7 +386,9 @@ extension LiveCompanionController {
         if let activeConfirm { overlayEngine.resolveConfirm(id: activeConfirm.id, approved: false) }
         activeConfirm = nil
         stopAllHelpers()
+        pendingHelperReports.removeAll()
         coordinator.physicalTakeover(reason: reason)
+        deferredReviewID = nil
         pendingReview = nil
         letGo(reason.rawValue, cancelling: coordinator.steeringRevision)
     }
@@ -398,6 +400,7 @@ extension LiveCompanionController {
         _ = cancelConfirm()
         cancelAllInFlightTasks()
         actionTail = nil
+        deferredReviewID = nil
         drawQueue.removeAll()
         previewedCommandIDs.removeAll()
         skippedCallIDs.removeAll()
@@ -535,7 +538,11 @@ extension LiveCompanionController {
         case .annotationCommitted(let cmd):
             switch cmd.kind {
             case .wait:
-                inOrder(cmd.commandID) { await $0.waitThenReply(cmd) }
+                if coordinator.pendingReview != nil {
+                    reply(callID, Self.json(ok: false, error: "\(SessionRejectionReason.pendingReviewBlocksExecution.rawValue): The screen changed or the user is busy; use the new screenshot."))
+                } else {
+                    inOrder(cmd.commandID) { await $0.waitThenReply(cmd) }
+                }
             case .showWidget:
                 reply(callID, Self.json(["ok": true, "id": commitWidget(from: cmd), "displayed": true]))
             case .spawnHelper:
@@ -581,27 +588,35 @@ extension LiveCompanionController {
             let epoch = coordinator.stateEpoch
             let previous = actionTail, denialsAtIssue = confirmDenials, correctionsAtIssue = speechCorrections
             let target = review.kind == .hotkey ? nil : coordinator.pendingReviewTargetPointCG
-            if previous == nil {
+            let deferPresentation = previous != nil || isHeldForSpeech
+            deferredReviewID = deferPresentation ? review.commandID : nil
+            if !deferPresentation {
                 pendingReview = review
                 taskLabel = "Waiting for you"
             }
             trackTask { this in
                 await previous?.value
-                guard this.isCurrent(epoch), this.coordinator.pendingReview == review else { return }
-                if previous != nil {
-                    let whyNot: String? = if this.speechCorrections != correctionsAtIssue {
-                        "changed_by_user: not done. The user corrected the task first; follow their newest words"
-                    } else if this.confirmDenials != denialsAtIssue {
-                        "not_confirmed: the confirm before this action was not approved"
-                    } else if let callID, this.skippedCallIDs.remove(callID) != nil {
-                        "skipped: not done. An earlier action in this reply needs a look first"
-                    } else { nil }
-                    if let whyNot {
-                        _ = this.coordinator.resolvePendingReview(decision: .denied)
-                        if this.pendingReview == review { this.pendingReview = nil }
-                        if let callID { this.reply(callID, Self.json(ok: false, error: whyNot)) }
-                        return this.refreshUIState()
-                    }
+                await this.waitWhileHeldForSpeech()
+                guard this.isCurrent(epoch), this.coordinator.pendingReview == review else {
+                    if this.deferredReviewID == review.commandID { this.deferredReviewID = nil }
+                    return
+                }
+                let replyCallID = callID ?? this.coordinator.pendingReviewToolCallID
+                let whyNot: String? = if this.speechCorrections != correctionsAtIssue {
+                    "changed_by_user: not done. The user corrected the task first; follow their newest words"
+                } else if this.confirmDenials != denialsAtIssue {
+                    "not_confirmed: the confirm before this action was not approved"
+                } else if let replyCallID, this.skippedCallIDs.remove(replyCallID) != nil {
+                    "skipped: not done. An earlier action in this reply needs a look first"
+                } else { nil }
+                if this.deferredReviewID == review.commandID { this.deferredReviewID = nil }
+                if let whyNot {
+                    _ = this.coordinator.resolvePendingReview(decision: .denied)
+                    if this.pendingReview == review { this.pendingReview = nil }
+                    if let replyCallID { this.reply(replyCallID, Self.json(ok: false, error: whyNot)) }
+                    return this.refreshUIState()
+                }
+                if deferPresentation {
                     this.pendingReview = review
                     this.taskLabel = "Waiting for you"
                     this.refreshUIState()

@@ -54,7 +54,8 @@ final class InputMonitorTests: XCTestCase {
     }
 
     func testSensitiveFieldLabelMatchesCredentialPatternsAndConfusables() {
-        for blocked in ["Password", "Credit Card Number", "Enter PIN", "CVV", "API Key", "Recovery Phrase",
+        for blocked in ["Password", "Credit Card Number", "Credit\nCard", "API\tKey", "Enter PIN", "Enter\nPIN",
+                        "CVV", "API Key", "Recovery Phrase", "2FA", "TOTP code", "pass\u{00AD}word",
                         "Раsswоrd", "p\u{200B}ass\u{202E}word", "ΑΡI\u{FEFF}  Κey"] {
             XCTAssertTrue(SystemOverlayKeyboard.isSensitiveFieldLabel(blocked), blocked)
         }
@@ -70,6 +71,8 @@ final class InputMonitorTests: XCTestCase {
         XCTAssertFalse(monitor.hasInterruptibleWork)
         c.activeHelpers = [HelperSummary(id: "h1", name: "Flights", task: "Searching", color: .teal, phase: .acting)]
         XCTAssertTrue(monitor.hasInterruptibleWork)
+        c.activeHelpers = [HelperSummary(id: "h1", name: "Flights", task: "Searching", color: .teal, phase: .done)]
+        XCTAssertFalse(monitor.hasInterruptibleWork, "fading .done helpers must not swallow Esc")
         c.activeHelpers = []
         XCTAssertFalse(monitor.hasInterruptibleWork)
 

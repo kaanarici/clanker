@@ -150,7 +150,7 @@ package struct OnboardingView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.85), value: step)
         .onAppear { PermissionPoll.shared.retain() }
-        .onReceive(PermissionPoll.shared.$tick) { _ in onPoll() }
+        .onReceive(PermissionPoll.shared.$tick.dropFirst()) { _ in onPoll() }
         .onReceive(NotificationCenter.default.publisher(for: GlobalShortcut.pressed)) { _ in
             if step == .shortcut { tries += 1 }
         }

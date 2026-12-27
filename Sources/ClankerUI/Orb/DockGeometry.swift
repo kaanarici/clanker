@@ -126,9 +126,12 @@ enum DockTileLocator {
         if let item = tileItem, string(item, kAXTitleAttribute) == name, let frame = readFrame(item) { return frame }
         tileItem = nil
         let app = AXUIElementCreateApplication(dock.processIdentifier)
+        AXUIElementSetMessagingTimeout(app, 0.05)
         for list in children(of: app) {
-            for item in children(of: list) where string(item, kAXTitleAttribute) == name {
+            AXUIElementSetMessagingTimeout(list, 0.05)
+            for item in children(of: list) {
                 AXUIElementSetMessagingTimeout(item, 0.05)
+                guard string(item, kAXTitleAttribute) == name else { continue }
                 if let frame = readFrame(item) { return frame }
             }
         }

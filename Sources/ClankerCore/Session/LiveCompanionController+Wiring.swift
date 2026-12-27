@@ -129,6 +129,7 @@ extension LiveCompanionController {
         cancelAllInFlightTasks(displayChanged: true)
         Task { await self.capturePipeline.stopWarmStream() }
         actionTail = nil
+        deferredReviewID = nil
         overlayEngine.cancelActiveInProgress(immediateRemove: false)
         if let primary = NSScreen.screens.first?.frame.height {
             primaryDisplayHeight = primary
@@ -303,6 +304,7 @@ extension LiveCompanionController {
                 return
             }
             audioPipeline.stopMicrophone(playCue: false)
+            withdrawSpeech()
             audioPipeline.meter.stopSpeaking()
             isUserSpeaking = false
             wordsComing = false

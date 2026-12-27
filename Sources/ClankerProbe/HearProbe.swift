@@ -21,7 +21,8 @@ enum HearProbe {
         while idx < args.count {
             let token = args[idx]
             if token == "--no-context" { idx += 1; continue }
-            if token.hasPrefix("--") { idx += 2; continue }
+            if token == "--api-key-file" { idx += 2; continue }
+            if token.hasPrefix("--") { print("Unknown option: \(token)\nUsage: --hear [--no-context] [--api-key-file <path>] <24k-mono.wav> ..."); return 1 }
             paths.append(token)
             idx += 1
         }

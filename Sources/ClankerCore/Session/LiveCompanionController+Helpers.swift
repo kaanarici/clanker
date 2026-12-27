@@ -150,11 +150,14 @@ extension LiveCompanionController {
     }
 
     func flushHelperReportsIfIdle() {
-        guard !pendingHelperReports.isEmpty, !isUserSpeaking, !audioPipeline.meter.isSpeaking, !isSessionRunning, !hasWaitingConfirm,
+        guard !pendingHelperReports.isEmpty, !stoppedByUser, !isUserSpeaking, !audioPipeline.meter.isSpeaking,
+              !isSessionRunning, !hasWaitingConfirm, budget?.allowsMore != false,
               let adapter = modelAdapter as? LiveModelLifecycle, !adapter.isBusy, helpersCanConnect else { return }
         let note = "Helper update (summarize briefly for the user if helpful, or leave quiet if already visible):\n"
             + pendingHelperReports.joined(separator: "\n")
         pendingHelperReports.removeAll()
+        isSessionRunning = true
+        refreshUIState()
         let context = helperContext()
         trackTask { _ in await adapter.submit(note, in: context) }
     }

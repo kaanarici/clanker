@@ -24,7 +24,8 @@ public final class PhysicalInputMonitor {
     var typingPause = PhysicalInputMonitor.typingPause
 
     var hasInterruptibleWork: Bool {
-        controller.isSessionRunning || controller.pendingReview != nil || controller.activeConfirm != nil || !controller.activeHelpers.isEmpty
+        controller.isSessionRunning || controller.pendingReview != nil || controller.activeConfirm != nil
+            || controller.activeHelpers.contains { $0.phase != .done && $0.phase != .stopping }
     }
 
     public init(controller: LiveCompanionController) {

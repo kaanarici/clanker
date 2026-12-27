@@ -59,7 +59,7 @@ enum PageProbe {
         ctrl.submitOrSteerPrompt(task)
         var approvals = 0
         var asked: String?
-        while !done, ctrl.issue == nil, LiveClock.elapsedMilliseconds(since: start) < 60_000, budget.allowsMore {
+        while !done, !ctrl.issue.isFatalForProbe, LiveClock.elapsedMilliseconds(since: start) < 60_000, budget.allowsMore {
             // Stands in for the person saying yes.
             if let ask = ctrl.activeConfirm, ask.id != asked {
                 asked = ask.id
@@ -68,7 +68,7 @@ enum PageProbe {
             }
             try? await Task.sleep(for: .milliseconds(20))
         }
-        if let issue = ctrl.issue { print("ERROR: \(issue.title). \(issue.detail ?? "")") }
+        if let issue = ctrl.issue, ctrl.issue.isFatalForProbe { print("ERROR: \(issue.title). \(issue.detail ?? "")") }
         quiet.note("end")
         let ms = LiveClock.elapsedMilliseconds(since: start)
         let passed = await desktop.eval("return !!(\(arg("--done") ?? "true"))") as? Bool ?? false

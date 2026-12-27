@@ -73,7 +73,7 @@ FAULTS = [
     ('half a message is sent', 'done.ok, !done.readBackDiffers {', 'done.ok {', '/testReturnIsNotPressed'),
     ('a click lands in the app just opened', 'coveredFrameID = proposal.sourceObservation.frameID', '_ = proposal', '/testAClickPlanned'),
     ('a helper sends without asking', 'try await fittedToField(proposal.payload.mapped(to: action.points), of: proposal, in: target, at: action.anchor)', 'proposal.payload.mapped(to: action.points)', '/testAHelperSees'),
-    ('the microphone stays on after it was turned off', '        if lock.withLock({ source !== mic }) { mic.stop() }\n', '', '/testAMicrophoneTurned'),
+    ('the microphone stays on after it was turned off', '        if lock.withLock({ !isCurrentMicLocked(mic) }) { mic.stop() }\n', '', '/testAMicrophoneTurned'),
     ('typed keys in the log', 'guard run.count == 1, let', 'guard let', '/testTheLog'),
     ('menus open password managers', '        guard let apps = try? await client.listApps(), apps.contains(where: { $0.pid == app }) else { return nil }\n', '', '/testMenuCommands'),
     ('a menu command runs after Stop', '{ self?.isCurrent(epoch) == true }', '{ self != nil }', '/testAMenuCommandEnds'),

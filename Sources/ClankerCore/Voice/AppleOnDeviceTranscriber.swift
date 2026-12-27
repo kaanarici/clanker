@@ -252,12 +252,12 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
             }
             handler?(utterance)
         }
-        let stale = lock.withLock { () -> Bool in
-            guard generation == myGeneration, activeTurnID == turnID, request === req else { return true }
-            task = created
+        let shouldCancel = lock.withLock { () -> Bool in
+            guard generation == myGeneration else { return true }
+            if activeTurnID == turnID, request === req { task = created }
             return false
         }
-        if stale { created.cancel() }
+        if shouldCancel { created.cancel() }
     }
 
     private static let formatLock = NSLock()

@@ -111,10 +111,14 @@ public final class AudioVoicePipeline: @unchecked Sendable {
         }
     }
 
+    private func isCurrentMicLocked(_ mic: AudioSource) -> Bool {
+        source === mic || (state == .starting && startingSource === mic)
+    }
+
     /// Opening takes a moment. Turned off meanwhile, it must not stay open.
     private func reopen(_ mic: AudioSource) throws {
         try mic.start()
-        if lock.withLock({ source !== mic }) { mic.stop() }
+        if lock.withLock({ !isCurrentMicLocked(mic) }) { mic.stop() }
     }
 
     private static let restarts = DispatchQueue(label: "clanker.microphone")
@@ -124,12 +128,12 @@ public final class AudioVoicePipeline: @unchecked Sendable {
     private func restart(_ mic: AudioSource, attempt: Int, expectedGen: UInt64? = nil) {
         let gen: UInt64? = lock.withLock {
             if attempt == 0 {
-                guard source === mic || (state == .starting && startingSource === mic), !restarting else { return nil }
+                guard isCurrentMicLocked(mic), !restarting else { return nil }
                 restarting = true
                 restartGeneration &+= 1
                 return restartGeneration
             }
-            guard source === mic || (state == .starting && startingSource === mic), restartGeneration == expectedGen else { return nil }
+            guard isCurrentMicLocked(mic), restartGeneration == expectedGen else { return nil }
             return restartGeneration
         }
         guard let gen else { return }
@@ -143,8 +147,7 @@ public final class AudioVoicePipeline: @unchecked Sendable {
         Self.restarts.asyncAfter(deadline: .now() + restartDelays[attempt]) { [weak self] in
             guard let self else { return }
             let shouldReopen = self.lock.withLock { () -> Bool in
-                guard (self.source === mic || (self.state == .starting && self.startingSource === mic))
-                        && self.restartGeneration == gen else {
+                guard self.isCurrentMicLocked(mic) && self.restartGeneration == gen else {
                     if self.restartGeneration == gen { self.restarting = false }
                     return false
                 }

@@ -190,10 +190,15 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
             throw NSError(domain: "ScreenCapturePipeline", code: 1, userInfo: [NSLocalizedDescriptionKey: "Screen Recording permission not granted"])
         }
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        let (excludedIDs, startGen) = stateLock.withLock { (excludedWindowNumbers, warmStreamGeneration) }
+        let (locked, excludedIDs, startGen, existing) = stateLock.withLock {
+            (isLocked, excludedWindowNumbers, warmStreamGeneration, warmStream)
+        }
+        guard !locked else {
+            throw NSError(domain: "ScreenCapturePipeline", code: 4, userInfo: [NSLocalizedDescriptionKey: "Screen is locked"])
+        }
 
         // Fast path: reuse warm SCStream for this display when exclusion semantics still match.
-        if !restricted, let existing = stateLock.withLock({ warmStream }),
+        if !restricted, let existing,
            existing.matches(
                displayID: displayID,
                maxSide: maxSide,
@@ -205,6 +210,27 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
             scheduleWarmStreamTimers()
             if let hit = await existing.latestSnapshot(minFrameNS: minFrameNS, waitMS: minFrameNS > 0 ? 70 : 120, maxSide: maxSide, quality: quality) {
                 return hit
+            }
+            try Task.checkCancellation()
+            // Keep a healthy warm stream alive across minFrameNS timeouts (e.g. static screen or waking
+            // from 4 fps relax): capture a direct one-shot with its filter instead of tearing it down.
+            let stillValid = stateLock.withLock { !isLocked && warmStream === existing && warmStreamGeneration == startGen }
+            if stillValid, existing.isRunning {
+                let cfg = SCStreamConfiguration()
+                cfg.width = existing.width
+                cfg.height = existing.height
+                cfg.showsCursor = false
+                cfg.pixelFormat = kCVPixelFormatType_32BGRA
+                let cgImage = try await Self.withCaptureTimeout(seconds: 4.0, label: "SCScreenshotManager") {
+                    try await SCScreenshotManager.captureImage(contentFilter: existing.filter, configuration: cfg)
+                }
+                guard !stateLock.withLock({ isLocked }) else {
+                    throw NSError(domain: "ScreenCapturePipeline", code: 4, userInfo: [NSLocalizedDescriptionKey: "Screen is locked"])
+                }
+                guard let jpeg = FrameChangeDetector.encodeJPEG(cgImage: cgImage, maxSide: maxSide, quality: quality) else {
+                    throw NSError(domain: "ScreenCapturePipeline", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to encode display screenshot"])
+                }
+                return (jpeg, cgImage.width, cgImage.height, existing.boundsCG)
             }
         }
 
@@ -299,9 +325,23 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
                 }
             } else {
                 started.stopDetached()
+                let (nowLocked, nowExcluded) = stateLock.withLock { (isLocked, excludedWindowNumbers) }
+                guard !nowLocked else {
+                    throw NSError(domain: "ScreenCapturePipeline", code: 4, userInfo: [NSLocalizedDescriptionKey: "Screen is locked"])
+                }
+                if nowExcluded != excludedIDs {
+                    throw CancellationError()
+                }
             }
         }
         try Task.checkCancellation()
+        let (nowLocked, nowExcluded) = stateLock.withLock { (isLocked, excludedWindowNumbers) }
+        guard !nowLocked else {
+            throw NSError(domain: "ScreenCapturePipeline", code: 4, userInfo: [NSLocalizedDescriptionKey: "Screen is locked"])
+        }
+        if !restricted, nowExcluded != excludedIDs {
+            throw CancellationError()
+        }
 
         // Reliable one-shot fallback if stream startup didn't yield a frame yet or restricted mode is active.
         let cfg = SCStreamConfiguration()
@@ -350,12 +390,17 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
             guard !Task.isCancelled, let self else { return }
             await self.setActiveFrameRateBoost(false)
         }
-        let (oldIdle, oldRelax) = stateLock.withLock { () -> (Task<Void, Never>?, Task<Void, Never>?) in
+        let (armed, oldIdle, oldRelax) = stateLock.withLock { () -> (Bool, Task<Void, Never>?, Task<Void, Never>?) in
+            guard !isLocked, warmStream != nil else { return (false, nil, nil) }
             let prevIdle = streamIdleTask
             let prevRelax = streamRelaxTask
             streamIdleTask = nextIdleTask
             streamRelaxTask = nextRelaxTask
-            return (prevIdle, prevRelax)
+            return (true, prevIdle, prevRelax)
+        }
+        if !armed {
+            nextIdleTask.cancel()
+            nextRelaxTask.cancel()
         }
         oldIdle?.cancel()
         oldRelax?.cancel()

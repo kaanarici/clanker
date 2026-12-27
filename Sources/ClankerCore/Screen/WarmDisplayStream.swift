@@ -21,15 +21,16 @@ final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegate, @unch
 
     private let lock = NSLock()
     private let displayID: CGDirectDisplayID
-    private let boundsCG: CGRect
-    private let width: Int
-    private let height: Int
+    let boundsCG: CGRect
+    let width: Int
+    let height: Int
     private let maxSide: Int
     private let excludedIDs: Set<CGWindowID>
     let keepingOwnWindows: Set<UInt32>
     private let effectiveKeptOwn: Set<UInt32>
     let usesAppLevelExclusion: Bool
     private let canUpgradeToAppExclusion: Bool
+    let filter: SCContentFilter
     private var stream: SCStream?
     private let queue = DispatchQueue(label: "clanker.sck.warm", qos: .userInteractive)
     private var latestBuffer: CVPixelBuffer?
@@ -53,7 +54,8 @@ final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegate, @unch
         keepingOwnWindows: Set<UInt32>,
         effectiveKeptOwn: Set<UInt32>,
         usesAppLevelExclusion: Bool,
-        canUpgradeToAppExclusion: Bool
+        canUpgradeToAppExclusion: Bool,
+        filter: SCContentFilter
     ) {
         self.displayID = displayID
         self.boundsCG = boundsCG
@@ -65,6 +67,7 @@ final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegate, @unch
         self.effectiveKeptOwn = effectiveKeptOwn
         self.usesAppLevelExclusion = usesAppLevelExclusion
         self.canUpgradeToAppExclusion = canUpgradeToAppExclusion
+        self.filter = filter
         super.init()
     }
 
@@ -105,7 +108,8 @@ final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegate, @unch
             keepingOwnWindows: keepingOwnWindows,
             effectiveKeptOwn: effectiveKeptOwn,
             usesAppLevelExclusion: usesAppLevelExclusion,
-            canUpgradeToAppExclusion: canUpgradeToAppExclusion
+            canUpgradeToAppExclusion: canUpgradeToAppExclusion,
+            filter: filter
         )
         let stream = SCStream(filter: filter, configuration: cfg, delegate: holder)
         holder.stream = stream
@@ -117,6 +121,10 @@ final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegate, @unch
             throw error
         }
         return holder
+    }
+
+    var isRunning: Bool {
+        lock.withLock { !stopped && stream != nil }
     }
 
     func matchesDisplay(_ displayID: CGDirectDisplayID) -> Bool {

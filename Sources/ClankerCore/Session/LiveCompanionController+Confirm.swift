@@ -164,6 +164,7 @@ extension LiveCompanionController {
         guard expected == nil || expected == coordinator.pendingReview else { return }
         let callID = coordinator.pendingReviewToolCallID
         if let denied = coordinator.pendingReview?.commandID {
+            if deferredReviewID == denied { deferredReviewID = nil }
             overlayEngine.resolveConfirm(id: denied, approved: false)
             if activeConfirm?.id == denied {
                 clearCardReading()

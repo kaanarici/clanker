@@ -47,17 +47,23 @@ enum SystemOverlayKeyboard {
         "secret key", "api key", "recovery key", "recovery phrase", "seed phrase", "mnemonic", "private key"
     ]
 
-    /// Strips zero-width/BiDi/control chars and folds Cyrillic/Greek confusable letters (mirroring policy.rs).
+    /// Strips zero-width/BiDi/control chars (preserving tab/newline/CR for whitespace collapse)
+    /// and folds Cyrillic/Greek confusable letters (mirroring policy.rs::is_stripped_char).
     static func normalizedCredentialLabel(_ label: String) -> String {
         var out = ""
         out.reserveCapacity(label.count)
         var lastWasSpace = true
         for scalar in label.unicodeScalars {
             let v = scalar.value
-            if v <= 0x1F || v == 0x7F || (0x200B...0x200F).contains(v) || (0x202A...0x202E).contains(v)
-                || (0x2066...0x2069).contains(v) || v == 0xFEFF {
-                continue
-            }
+            let stripped = (v <= 0x1F && v != 0x09 && v != 0x0A && v != 0x0D)
+                || (0x7F...0x9F).contains(v)
+                || v == 0x00AD || v == 0x034F || v == 0x061C
+                || (0x115F...0x1160).contains(v) || (0x17B4...0x17B5).contains(v)
+                || (0x180B...0x180F).contains(v) || (0x200B...0x200F).contains(v)
+                || (0x202A...0x202E).contains(v) || (0x2060...0x206F).contains(v)
+                || v == 0x3164 || (0xFE00...0xFE0F).contains(v) || v == 0xFEFF || v == 0xFFA0
+                || (0xE0000...0xE007F).contains(v)
+            if stripped { continue }
             if scalar.properties.isWhitespace {
                 if !lastWasSpace { out.append(" "); lastWasSpace = true }
                 continue

@@ -357,6 +357,17 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         let flushed = await waitUntil(2) { !ws.sentJSONObjects().isEmpty }
         XCTAssertTrue(flushed)
         XCTAssertTrue(ctrl.pendingHelperReports.isEmpty)
+        XCTAssertTrue(ctrl.isSessionRunning)
+
+        // User halt clears pending helper reports and prevents post-takeover flush.
+        let beforeHalt = ws.sentJSONObjects().count
+        ctrl.isUserSpeaking = true
+        ctrl.enqueueHelperReport(name: "Flights", summary: "Late note")
+        ctrl.triggerPhysicalTakeover(reason: .escapeKey)
+        ctrl.isUserSpeaking = false
+        ctrl.flushHelperReportsIfIdle()
+        XCTAssertTrue(ctrl.pendingHelperReports.isEmpty)
+        XCTAssertEqual(ws.sentJSONObjects().count, beforeHalt)
         await adapter.disconnect()
     }
 

@@ -94,8 +94,8 @@ while [ "$SWIFT_DONE" -eq 0 ] || [ "$CARGO_DONE" -eq 0 ]; do
   fi
 done
 
-echo "[2/4] Assembling build/Clanker.app (v${APP_VERSION})…"
-APP=build/Clanker.app
+APP="${APP_OUT:-build/Clanker.app}"
+echo "[2/4] Assembling ${APP} (v${APP_VERSION})…"
 rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS"
 cp .build/release/clanker "$APP/Contents/MacOS/Clanker"
 # Take the exact binary cargo produced (the target dir may be shared).
@@ -151,8 +151,10 @@ else
   echo "[3/4] Skipping initial sign (SKIP_SIGN=1)…"
 fi
 
-echo "[4/4] Registering build/Clanker.app…"
-# Refresh the cached icon and registration so Finder and the Dock show this build.
-touch "$APP"
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" >/dev/null 2>&1 || true
+if [ "${SKIP_REGISTER:-0}" != "1" ]; then
+  echo "[4/4] Registering ${APP}…"
+  # Refresh the cached icon and registration so Finder and the Dock show this build.
+  touch "$APP"
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" >/dev/null 2>&1 || true
+fi
 echo "$PWD/$APP"
