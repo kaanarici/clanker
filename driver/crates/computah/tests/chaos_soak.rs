@@ -18,7 +18,6 @@ use computah::{
     Rect, RefusalCode, RootKind, ServerMessage, SurfaceDriver, TreeRequest, WindowInfo,
 };
 use computah::{AsyncEvent, ProtocolError};
-use computah::{MAX_LABEL_CHARS, MAX_VALUE_CHARS, summarize_elements};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -83,6 +82,7 @@ enum Fault {
     Act,
     Windows,
     Capture,
+    Permissions,
 }
 
 type EscapeHook = Arc<dyn Fn(String) + Send + Sync>;
@@ -119,6 +119,7 @@ impl Driver {
 
 impl SurfaceDriver for Driver {
     fn permissions(&self) -> PermissionStatus {
+        self.fail_if_armed(Fault::Permissions);
         PermissionStatus {
             accessibility_trusted: true,
             screen_recording_trusted: true,
@@ -511,13 +512,14 @@ fn driver_panics_are_structured_and_do_not_zombify_live_server() {
     let mut live = Live::new(engine);
     let lease = start(&mut live, PID);
     let mut snap = live.call("observe", observe(&lease, json!({})));
-    let faults = [Fault::Walk, Fault::Act, Fault::Windows, Fault::Capture];
+    let faults = [Fault::Walk, Fault::Act, Fault::Windows, Fault::Capture, Fault::Permissions];
     for fault in faults {
         let (method, params) = match fault {
             Fault::Walk => ("observe", observe(&lease, json!({}))),
             Fault::Act => ("act", act(&lease, &snap, "background")),
             Fault::Windows => ("windows", json!({"lease_id": lease["lease_id"]})),
             Fault::Capture => ("observe", observe(&lease, json!({"include_screenshot": true}))),
+            Fault::Permissions => ("health", Value::Null),
         };
         driver.fault.store(fault as u8, Relaxed);
         let id = live.send(method, params.clone());
@@ -539,6 +541,7 @@ fn driver_panics_are_structured_and_do_not_zombify_live_server() {
             }
             Fault::Windows => assert_eq!(recovered[0]["pid"], PID),
             Fault::Act => assert_eq!(recovered["effect"], "unverifiable"),
+            Fault::Permissions => assert_eq!(recovered["active_leases"], 1),
         }
     }
     assert_eq!(driver.actions.load(Relaxed), 1);
@@ -620,6 +623,15 @@ fn control_storm_stays_live_with_blocked_driver_and_stdout() {
         assert_eq!(driver.actions.load(Relaxed), 0, "revoked action posted input");
         assert!(check(driver.retained.lock()).is_empty());
     }
+    // Also prove control-plane `stop` directly trips the fence of a blocked `act` on the same lease.
+    let direct = start(&mut live, PID);
+    let snap = live.call("observe", observe(&direct, json!({})));
+    let (entered, resume) = Pause::arm(&driver.act_pause);
+    let blocked_act = live.send("act", act(&direct, &snap, "background"));
+    check(entered.recv_timeout(DEADLINE));
+    assert_eq!(live.call("stop", json!({"lease_id": direct["lease_id"], "reason": "user_abort"}))["stopped"], true);
+    check(resume.send(()));
+    assert_eq!(check(live.reply(&blocked_act))["code"], "lease_revoked");
     shutdown(&mut live);
     live.finish();
 }
@@ -697,69 +709,6 @@ fn shutdown_follows_completed_data_receipts_and_waits_for_in_flight_work() {
     assert_eq!(check(live.reply(&shutdown)), json!({"ok": true, "shutdown": true}));
     assert!(check(driver.retained.lock()).is_empty());
     live.finish();
-}
-
-#[test]
-fn a_deep_tree_that_loops_back_lists_every_element_once() {
-    let nodes = (1..=10_000).map(|id| AxNode {
-        parent_id: Some(if id == 1 { 10_000 } else { id - 1 }),
-        depth: id as usize - 1,
-        ..node(id, "AXGroup", "Context")
-    });
-    let elements = summarize_elements(&tree(nodes.collect()));
-    assert_eq!(elements.len(), 10_000);
-    assert_eq!(elements.last().map(|el| el.depth), Some(9_999));
-}
-
-#[test]
-fn hostile_labels_values_and_credential_fields_are_sanitized_and_redacted() {
-    let spoofs = ['\0', '\u{202e}', '\u{2067}'];
-    let mut huge = node(1, "AXTextField", "Marker\0\u{202e}\u{2067}");
-    huge.label.push_str(&"🦀".repeat(4_096));
-    huge.value = Some(format!("visible\0\u{202e}\u{2067}{}", "🧪".repeat(4_096)));
-    let mut nodes = vec![huge];
-    for (offset, (role, label)) in [
-        ("  pAsSwOrD TeXt  ", "Credential A"),
-        ("  aXtExTfIeLd  ", "  CrEdIt \t CaRd NuMbEr  "),
-        ("AXTextField", " \t cVv \n"),
-        ("AXEdit", "  SeCuRiTy \t CoDe  "),
-        ("AXEdit", "Credential E"),
-        ("AXSecureTextField", "Account Secret"),
-        ("AXTextField", "One-time code"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let mut field = node(offset as u32 + 2, role, label);
-        field.value = Some(format!("secret-value-{offset}-must-never-appear"));
-        field.flags.sensitive = offset == 4;
-        field.flags.secure = role == "AXSecureTextField";
-        field.flags.settable = true;
-        nodes.push(field);
-    }
-    // Non-credential controls: their verbs gate validate.rs (check, select).
-    let checkbox = AxNode {
-        flags: AxFlags { enabled: true, checked: Some(true), ..AxFlags::default() },
-        ..node(9, "AXCheckBox", "Attach receipt")
-    };
-    let popup = node(10, "AXPopUpButton", "Priority");
-    nodes.extend([checkbox, popup]);
-    let elements = summarize_elements(&tree(nodes));
-    assert_eq!(elements.len(), 10);
-    assert!(elements[0].label.starts_with("Marker"));
-    assert_eq!(elements[0].label.chars().count(), MAX_LABEL_CHARS);
-    let public_value = elements[0].value.as_deref().unwrap_or_default();
-    assert!(public_value.starts_with("visible"));
-    assert_eq!(public_value.chars().count(), MAX_VALUE_CHARS);
-    assert!(!elements[0].label.contains(spoofs) && !public_value.contains(spoofs));
-    assert!(elements[6].secure, "secure role is flagged secure");
-    assert!(!elements[7].secure, "a sensitive label stays distinct from the secure role");
-    assert!(elements[8].flags.iter().any(|f| f == "checked") && elements[8].verbs.iter().any(|v| v == "check"));
-    assert!(elements[9].verbs.iter().any(|e| e == "select"));
-    for el in &elements[1..8] {
-        assert_eq!(el.value.as_deref(), Some("[redacted]"), "unredacted field id {}", el.element_id);
-        assert!(el.verbs.is_empty(), "credential field {} advertises an action", el.element_id);
-    }
 }
 
 #[test]

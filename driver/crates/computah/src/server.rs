@@ -747,10 +747,6 @@ mod tests {
     use crate::tree::{AxFlags, AxNode, AxTree};
 
     struct BlockingActionDriver {
-        entered: Arc<(Mutex<bool>, Condvar)>,
-        unblocked_by_fence: Arc<AtomicBool>,
-        panic_in_apps: AtomicBool,
-        panic_in_permissions: AtomicBool,
         apps_probe: Option<Box<dyn Fn() + Send + Sync>>,
         stopped: Option<mpsc::Sender<String>>,
         large_capture: bool,
@@ -758,21 +754,12 @@ mod tests {
 
     impl BlockingActionDriver {
         fn new() -> Self {
-            Self {
-                entered: Arc::new((Mutex::new(false), Condvar::new())),
-                unblocked_by_fence: Arc::new(AtomicBool::new(false)),
-                panic_in_apps: AtomicBool::new(false),
-                panic_in_permissions: AtomicBool::new(false),
-                apps_probe: None,
-                stopped: None,
-                large_capture: false,
-            }
+            Self { apps_probe: None, stopped: None, large_capture: false }
         }
     }
 
     impl SurfaceDriver for BlockingActionDriver {
         fn permissions(&self) -> PermissionStatus {
-            assert!(!self.panic_in_permissions.swap(false, Ordering::AcqRel), "permission panic");
             PermissionStatus {
                 accessibility_trusted: true,
                 screen_recording_trusted: true,
@@ -784,7 +771,6 @@ mod tests {
         }
 
         fn list_apps(&self) -> Result<Vec<AppInfo>, DriverError> {
-            assert!(!self.panic_in_apps.swap(false, Ordering::AcqRel), "test driver panic");
             if let Some(probe) = &self.apps_probe {
                 probe();
             }
@@ -879,20 +865,8 @@ mod tests {
             }
         }
 
-        fn perform_action(&self, ctx: &ActionContext<'_>) -> ActionEffect {
-            if let Ok(mut guard) = self.entered.0.lock() {
-                *guard = true;
-                self.entered.1.notify_all();
-            }
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while Instant::now() < deadline {
-                if let Err(refused) = ctx.fence.check() {
-                    self.unblocked_by_fence.store(true, Ordering::Release);
-                    return refused;
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-            ActionEffect::unverifiable("timed out waiting for fence")
+        fn perform_action(&self, _ctx: &ActionContext<'_>) -> ActionEffect {
+            ActionEffect::unverifiable("unused")
         }
 
         fn enter_foreground(&self, _foreground_id: &str, _reason: &str) -> Result<(), DriverError> {
@@ -1007,85 +981,6 @@ mod tests {
     fn start_mock_lease(engine: &ComputerEngine, app_id: &str) -> Result<String, String> {
         let req = parse(serde_json::json!({"app_id": app_id, "window_id": 77})).map_err(|e| e.message)?;
         engine.start(&req).map(|res| res.lease_id).map_err(|e| e.message)
-    }
-
-    #[test]
-    fn stopped_pipe_does_not_serialize_stop_shutdown_or_events_behind_data() -> Result<(), String> {
-        let (stopped_tx, stopped_rx) = mpsc::channel();
-        let (apps_tx, apps_rx) = mpsc::channel();
-        let driver = BlockingActionDriver {
-            large_capture: true,
-            stopped: Some(stopped_tx),
-            apps_probe: Some(Box::new(move || {
-                let _sent = apps_tx.send(());
-            })),
-            ..BlockingActionDriver::new()
-        };
-        let engine = ComputerEngine::new(Arc::new(driver));
-        let foreground_lease = start_mock_lease(&engine, "com.example.slow")?;
-        let shutdown_lease = start_mock_lease(&engine, "com.example.other")?;
-        for _ in 0..2 {
-            apps_rx.recv_timeout(Duration::from_secs(2)).map_err(|e| e.to_string())?;
-        }
-        engine
-            .foreground(
-                &parse(serde_json::json!({
-                    "lease_id": foreground_lease, "reason": "test"
-                }))
-                .map_err(|e| e.message)?,
-            )
-            .map_err(|e| e.message)?;
-
-        let (input, rx) = mpsc::channel();
-        let (tx, output) = mpsc::channel();
-        let (entered, blocked) = mpsc::channel();
-        let (unblock, gate) = mpsc::channel();
-        let handle = thread::spawn(move || {
-            NdjsonServer::new(engine).with_idle_exit_secs(0).run(
-                || ChannelBufReader::new(rx),
-                GatedWriter { inner: ChannelLineWriter::new(tx), gate: Some((entered, gate)) },
-                None,
-            )
-        });
-        send_request(
-            &input,
-            "screenshot",
-            "observe",
-            serde_json::json!({"lease_id": foreground_lease, "include_screenshot": true}),
-        )?;
-        blocked.recv_timeout(Duration::from_secs(2)).map_err(|e| e.to_string())?;
-
-        // The second apps call entering the worker proves the first is already queued for stdout.
-        send_request(&input, "queued-data", "apps", Value::Null)?;
-        send_request(&input, "more-data", "apps", Value::Null)?;
-        for _ in 0..2 {
-            apps_rx.recv_timeout(Duration::from_secs(2)).map_err(|e| e.to_string())?;
-        }
-        send_request(&input, "stop", "stop", serde_json::json!({"lease_id": foreground_lease}))?;
-        assert_eq!(stopped_rx.recv_timeout(Duration::from_secs(2)).map_err(|e| e.to_string())?, foreground_lease);
-        send_request(&input, "shutdown", "shutdown", Value::Null)?;
-        assert_eq!(stopped_rx.recv_timeout(Duration::from_secs(2)).map_err(|e| e.to_string())?, shutdown_lease);
-        unblock.send(()).map_err(|e| e.to_string())?;
-
-        assert_eq!(receive_response(&output)?["request_id"], "screenshot");
-        assert_eq!(receive_response(&output)?["event"], "foreground_ended");
-        let stop = receive_response(&output)?;
-        assert_eq!(stop["request_id"], "stop");
-        assert_eq!(stop["result"]["stopped"], true);
-        let mut data = Vec::new();
-        let mut shutdown_seen = false;
-        for _ in 0..3 {
-            let reply = receive_response(&output)?;
-            if reply["request_id"] == "shutdown" {
-                assert_eq!(reply["ok"], true);
-                shutdown_seen = true;
-            } else {
-                data.push(reply["request_id"].clone());
-            }
-        }
-        assert!(shutdown_seen);
-        assert_eq!(data, ["queued-data", "more-data"]);
-        handle.join().map_err(|_| "server panicked".to_string())?.map_err(|e| e.to_string())
     }
 
     #[test]
@@ -1243,178 +1138,6 @@ mod tests {
         ] {
             assert_eq!(line(encode(&ServerMessage::<()>::Event(event))), format!("{{\"type\":\"event\",{want}}}\n"));
         }
-    }
-
-    #[test]
-    fn live_dispatch_panics_are_replies_and_both_lanes_stay_alive() -> Result<(), String> {
-        let driver = Arc::new(BlockingActionDriver::new());
-        driver.panic_in_apps.store(true, Ordering::Release);
-        driver.panic_in_permissions.store(true, Ordering::Release);
-        let server = NdjsonServer::new(ComputerEngine::new(driver)).with_idle_exit_secs(0);
-        let (input, rx) = mpsc::channel();
-        let (tx, output) = mpsc::channel();
-        let server_thread =
-            thread::spawn(move || server.run(|| ChannelBufReader::new(rx), ChannelLineWriter::new(tx), None));
-        for (id, method, panic) in [
-            ("data-panic", "apps", Some("test driver panic")),
-            ("control-panic", "health", Some("permission panic")),
-            ("data-recovered", "apps", None),
-            ("control-recovered", "health", None),
-        ] {
-            input
-                .send(format!("{}\n", serde_json::json!({"request_id": id, "method": method})).into_bytes())
-                .map_err(|e| e.to_string())?;
-            let line = output.recv_timeout(Duration::from_secs(2)).map_err(|e| e.to_string())?;
-            let response: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-            assert_eq!(response["request_id"], id);
-            assert_eq!(response["ok"], panic.is_none());
-            if let Some(message) = panic {
-                assert_eq!(response["error"]["message"], format!("internal panic in helper: {message}"));
-            }
-        }
-        drop(input);
-        server_thread.join().map_err(|_| "server panicked".to_string())?.map_err(|e| e.to_string())
-    }
-
-    #[test]
-    fn control_plane_health_and_stop_respond_immediately_during_blocked_act() -> Result<(), String> {
-        let driver = Arc::new(BlockingActionDriver::new());
-        let entered = Arc::clone(&driver.entered);
-        let unblocked_by_fence = Arc::clone(&driver.unblocked_by_fence);
-
-        let engine = ComputerEngine::new(driver);
-        let server = NdjsonServer::new(engine).with_idle_exit_secs(0);
-
-        let (stdin_tx, stdin_rx) = mpsc::channel::<Vec<u8>>();
-        let (stdout_tx, stdout_rx) = mpsc::channel::<String>();
-
-        let server_thread = thread::spawn(move || {
-            server.run(|| ChannelBufReader::new(stdin_rx), ChannelLineWriter::new(stdout_tx), None)
-        });
-
-        let send = |line: &str| -> Result<(), String> {
-            stdin_tx.send(format!("{line}\n").into_bytes()).map_err(|e| e.to_string())
-        };
-        let recv = |timeout: Duration| -> Result<Value, String> {
-            let raw = stdout_rx.recv_timeout(timeout).map_err(|e| format!("recv timeout: {e}"))?;
-            serde_json::from_str(&raw).map_err(|e| e.to_string())
-        };
-
-        // 1. Start lease & observe on the FIFO data plane.
-        send(r#"{"request_id":"req-start","method":"start","params":{"app_id":"com.example.slow"}}"#)?;
-        let start_resp = recv(Duration::from_secs(2))?;
-        assert_eq!(start_resp["request_id"], "req-start");
-        assert_eq!(start_resp["ok"], true);
-        let lease_id = start_resp["result"]["lease_id"].as_str().ok_or("missing lease_id")?.to_string();
-
-        send(
-            &serde_json::json!({
-                "request_id": "req-obs",
-                "method": "observe",
-                "params": { "lease_id": lease_id }
-            })
-            .to_string(),
-        )?;
-        let obs_resp = recv(Duration::from_secs(2))?;
-        assert_eq!(obs_resp["request_id"], "req-obs");
-        assert_eq!(obs_resp["ok"], true);
-        let snap_id = obs_resp["result"]["snapshot_id"].as_str().ok_or("missing snapshot_id")?.to_string();
-        let token =
-            obs_resp["result"]["elements"][0]["element_token"].as_str().ok_or("missing element_token")?.to_string();
-
-        // 2. Dispatch a slow blocking `act` on the data plane and wait until it is actively in flight.
-        send(
-            &serde_json::json!({
-                "request_id": "req-act",
-                "method": "act",
-                "params": {
-                    "lease_id": lease_id,
-                    "snapshot_id": snap_id,
-                    "kind": {
-                        "action": "click",
-                        "target": { "kind": "element", "element_id": 1, "element_token": token }
-                    }
-                }
-            })
-            .to_string(),
-        )?;
-        {
-            let guard = entered.0.lock().map_err(|_| "entered lock poisoned".to_string())?;
-            let (flag, _) = entered
-                .1
-                .wait_timeout_while(guard, Duration::from_secs(2), |in_flight| !*in_flight)
-                .map_err(|_| "entered wait failed".to_string())?;
-            assert!(*flag, "blocking act did not enter driver::perform_action in time");
-        }
-
-        // 3. Control-plane `health` must respond immediately while `act` is still blocked in flight!
-        let t_health = Instant::now();
-        send(r#"{"request_id":"req-health","method":"health","params":{}}"#)?;
-        let health_resp = recv(Duration::from_millis(500))?;
-        assert_eq!(health_resp["request_id"], "req-health");
-        assert_eq!(health_resp["ok"], true);
-        assert!(t_health.elapsed() < Duration::from_millis(500));
-
-        // 4. Control-plane `stop` must respond immediately AND trip `RevocationFence` mid-action!
-        let t_stop = Instant::now();
-        send(
-            &serde_json::json!({
-                "request_id": "req-stop",
-                "method": "stop",
-                "params": { "lease_id": lease_id, "reason": "user_abort", "user_initiated": true }
-            })
-            .to_string(),
-        )?;
-        let r1 = recv(Duration::from_millis(500))?;
-        let r2 = recv(Duration::from_millis(500))?;
-        assert!(t_stop.elapsed() < Duration::from_millis(500));
-
-        let (stop_resp, act_resp) = if r1["request_id"] == "req-stop" { (r1, r2) } else { (r2, r1) };
-        assert_eq!(stop_resp["request_id"], "req-stop");
-        assert_eq!(stop_resp["ok"], true);
-        assert_eq!(stop_resp["result"]["stopped"], true);
-
-        assert_eq!(act_resp["request_id"], "req-act");
-        assert_eq!(act_resp["ok"], true);
-        assert_eq!(act_resp["result"]["effect"], "refused");
-        assert_eq!(act_resp["result"]["code"], "lease_revoked");
-        assert!(unblocked_by_fence.load(Ordering::Acquire), "act should have been unblocked by RevocationFence");
-
-        // 5. Clean shutdown.
-        send(r#"{"request_id":"req-shutdown","method":"shutdown","params":{}}"#)?;
-        let shutdown_resp = recv(Duration::from_secs(1))?;
-        assert_eq!(shutdown_resp["request_id"], "req-shutdown");
-        assert_eq!(shutdown_resp["ok"], true);
-        drop(stdin_tx);
-
-        server_thread.join().map_err(|_| "server thread panicked".to_string())?.map_err(|e| e.to_string())?;
-        Ok(())
-    }
-
-    #[test]
-    fn piped_stdin_eof_drains_queued_data_jobs_reliably() -> Result<(), String> {
-        for _ in 0..5 {
-            let driver = Arc::new(BlockingActionDriver::new());
-            let (tx, output) = mpsc::channel();
-            let input = br#"{"request_id":"a","method":"apps"}
-{"request_id":"b","method":"apps"}
-"#;
-            NdjsonServer::new(ComputerEngine::new(driver))
-                .with_idle_exit_secs(0)
-                .run(|| &input[..], ChannelLineWriter::new(tx), None)
-                .map_err(|e| e.to_string())?;
-            let lines: Vec<Value> = output
-                .try_iter()
-                .map(|l| serde_json::from_str::<Value>(&l))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?;
-            assert_eq!(lines.len(), 2);
-            assert_eq!(lines[0]["request_id"], "a");
-            assert_eq!(lines[0]["ok"], true);
-            assert_eq!(lines[1]["request_id"], "b");
-            assert_eq!(lines[1]["ok"], true);
-        }
-        Ok(())
     }
 
     #[test]

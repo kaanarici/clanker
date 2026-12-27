@@ -12,23 +12,11 @@ use computah::platform::planner::should_yield_to_human;
 use computah::policy::{blocked_app_info_reason, blocked_app_reason};
 use computah::{
     ActRequest, ActionContext, ActionEffect, ActionKind, ActionTarget, AppInfo, AsyncEvent, AxFlags, AxNode, AxTree,
-    CapturedImage, ComputerEngine, DeliveryMode, DriverError, ForegroundRequest, ObserveRequest, Rect, RefusalCode,
-    RootKind, StartRequest, StopRequest, SurfaceDriver, TreeRequest, WindowsRequest, summarize_elements,
+    CapturedImage, ComputerEngine, DriverError, ForegroundRequest, ObserveRequest, Rect, RefusalCode, RootKind,
+    StopRequest, SurfaceDriver, TreeRequest, WindowsRequest, summarize_elements,
 };
 
-use common::{Events, HarnessDriver, start_and_observe};
-
-fn start(session: &str, app_id: &str, window_id: Option<u64>) -> StartRequest {
-    StartRequest {
-        session_id: session.to_string(),
-        app_id: Some(app_id.to_string()),
-        pid: None,
-        window_id,
-        permission_fingerprint: "fp".to_string(),
-        delivery_mode: DeliveryMode::Background,
-        reset_user_stop: false,
-    }
-}
+use common::{Events, HarnessDriver, start_and_observe, start_req};
 
 /// Escape while lease A holds foreground stops lease A (NOT unrelated lease B)
 /// and immediately releases foreground + emits `foreground_ended`.
@@ -48,8 +36,8 @@ fn escape_stops_actual_foreground_lease_not_unrelated_caller() -> Result<(), Str
     }
     let e = ComputerEngine::new(Arc::clone(&d) as Arc<dyn SurfaceDriver>);
     let events = Events::of(&e);
-    let a = e.start(&start("A", "com.example.notes", Some(42))).map_err(|err| err.message)?;
-    let b = e.start(&start("B", "com.example.other", Some(42))).map_err(|err| err.message)?;
+    let a = e.start(&start_req("A", "com.example.notes", Some(42), "fp")).map_err(|err| err.message)?;
+    let b = e.start(&start_req("B", "com.example.other", Some(42), "fp")).map_err(|err| err.message)?;
 
     let fg = e
         .foreground(&ForegroundRequest {
@@ -90,12 +78,12 @@ fn escape_stops_actual_foreground_lease_not_unrelated_caller() -> Result<(), Str
     )));
 
     // Lease A was user-stopped so restarting A without reset_user_stop fails.
-    let restart_a = e.start(&start("A", "com.example.notes", None));
+    let restart_a = e.start(&start_req("A", "com.example.notes", None, "fp"));
     assert_eq!(restart_a.err().and_then(|err| err.refusal), Some(RefusalCode::LeaseRevoked));
 
     // Unrelated lease B was NOT stopped and its action & restart succeed!
     assert_eq!(r.effect.refusal_code(), None);
-    let restart_b = e.start(&start("B", "com.example.other", None));
+    let restart_b = e.start(&start_req("B", "com.example.other", None, "fp"));
     assert!(restart_b.is_ok());
     Ok(())
 }

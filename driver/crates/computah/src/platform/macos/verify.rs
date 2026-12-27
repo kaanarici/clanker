@@ -648,10 +648,8 @@ fn verify_window_level_keyboard_focus(pid: u32, window_id: u64, target: Option<&
 
 pub(super) fn is_panel_child(element: &CfRef, pid: u32, host_id: u64, proxy: u64, owner: Option<u32>) -> bool {
     proxy != host_id
-        && super::capture::panel_service_pid(pid, host_id, proxy).is_some_and(|service| {
-            owner == Some(pid)
-                || (owner == Some(service) && super::cf_helpers::responsible_pid_for(service) == Some(pid))
-        })
+        && super::capture::panel_service_pid(pid, host_id, proxy)
+            .is_some_and(|service| owner == Some(pid) || owner == Some(service))
         && find_ax_window(pid, host_id).is_some_and(|host| element_matches_or_descends_from(element, &host))
 }
 
@@ -689,7 +687,7 @@ fn verify_focused_element(
     target_el: Option<&CfRef>,
     mode: DeliveryMode,
 ) -> Result<(), ActionEffect> {
-    if super::cf_helpers::is_secure_event_input_enabled() || super::cf_helpers::query_session_security().1 {
+    if super::cf_helpers::query_session_security().1 {
         return Err(ActionEffect::refused(
             RefusalCode::SecureInput,
             "OS Secure Event Input is active; finish the password prompt before keyboard input",

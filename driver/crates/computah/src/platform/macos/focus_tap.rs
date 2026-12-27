@@ -413,9 +413,6 @@ extern "C" fn focus_guard_tap_cb(
             event
         }
         FocusTapDecision::RedirectToUser { user_pid } => {
-            if ctx.shared.active_scopes.load(Ordering::Acquire) == 0 {
-                return event;
-            }
             // SAFETY: Redirects stray user keystroke back to the user's frontmost app during an active mutation.
             unsafe { CGEventPostToPid(user_pid, event) };
             ptr::null_mut()
@@ -928,25 +925,13 @@ mod tests {
         assert!(!is_cmd_tab_takeover(K_CG_EVENT_KEY_DOWN, K_VK_TAB, 0));
 
         let c = ctx();
-        // SAFETY: Creates an owned blank CGEvent configured as Cmd+Tab aimed at target.
-        let Some(ev) = CfRef::from_owned(unsafe { CGEventCreate(ptr::null_mut()) }.cast_const()) else {
-            return;
-        };
-        // SAFETY: `ev` is a live owned CGEventRef.
-        unsafe {
-            CGEventSetType(ev.as_mut_ptr(), K_CG_EVENT_KEY_DOWN);
-            CGEventSetIntegerValueField(ev.as_mut_ptr(), K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, 0);
-            CGEventSetIntegerValueField(ev.as_mut_ptr(), K_CG_EVENT_TARGET_UNIX_PROCESS_ID, TARGET);
-            CGEventSetIntegerValueField(ev.as_mut_ptr(), K_CG_KEYBOARD_EVENT_KEYCODE, K_VK_TAB);
-            CGEventSetFlags(ev.as_mut_ptr(), K_CG_EVENT_FLAG_MASK_COMMAND);
-        }
-        let ret = focus_guard_tap_cb(
-            ptr::null_mut(),
+        let passed = passes_with_flags(
+            &c,
             K_CG_EVENT_KEY_DOWN,
-            ev.as_mut_ptr(),
-            (&raw const *c).cast_mut().cast(),
+            &[(K_CG_EVENT_TARGET_UNIX_PROCESS_ID, TARGET), (K_CG_KEYBOARD_EVENT_KEYCODE, K_VK_TAB)],
+            Some(K_CG_EVENT_FLAG_MASK_COMMAND),
         );
-        assert!(!ret.is_null(), "Cmd+Tab must pass through to macOS app switcher");
+        assert!(passed, "Cmd+Tab must pass through to macOS app switcher");
         assert!(c.shared.user_took_over.load(Ordering::Acquire), "Cmd+Tab must set user_took_over");
     }
 
@@ -982,6 +967,10 @@ mod tests {
 
     /// Drive one real `CGEvent` (from a non-self source) through the tap callback.
     fn passes(ctx: &FocusTapContext, event_type: u32, fields: &[(u32, i64)]) -> bool {
+        passes_with_flags(ctx, event_type, fields, None)
+    }
+
+    fn passes_with_flags(ctx: &FocusTapContext, event_type: u32, fields: &[(u32, i64)], flags: Option<u64>) -> bool {
         // SAFETY: `CGEventCreate(NULL)` returns an owned blank event.
         let Some(ev) = CfRef::from_owned(unsafe { CGEventCreate(ptr::null_mut()) }.cast_const()) else {
             return false;
@@ -992,6 +981,9 @@ mod tests {
             CGEventSetIntegerValueField(ev.as_mut_ptr(), K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, 0);
             for &(field, value) in fields {
                 CGEventSetIntegerValueField(ev.as_mut_ptr(), field, value);
+            }
+            if let Some(flags) = flags {
+                CGEventSetFlags(ev.as_mut_ptr(), flags);
             }
         }
         let user_info = (&raw const *ctx).cast_mut().cast();

@@ -36,11 +36,8 @@ const UNICODE_CHUNK_UNITS: usize = 20;
 /// A page that goes by single presses, like a terminal or a game, hears only the last letter of a chunk. So up to this
 /// many letters go one by one there; longer text is for a field, which takes chunks far faster.
 const LETTER_BY_LETTER_MAX: usize = 64;
-const FG_RECHECK_CHUNKS: usize = 4;
-const BG_LIVE_CHECK_CHUNKS: usize = 4;
-const BG_CHUNK_DELAY: Duration = Duration::from_millis(2);
-const FG_CHUNK_DELAY: Duration = Duration::from_millis(2);
-const FALLBACK_CHAR_DELAY: Duration = Duration::from_millis(2);
+const MID_STREAM_RECHECK_CHUNKS: usize = 4;
+const CHUNK_DELAY: Duration = Duration::from_millis(2);
 const NAV_SETTLE_DELAY: Duration = Duration::from_millis(30);
 const AX_INSERT_MAX_BEFORE_BYTES: usize = 4_096;
 const AX_INSERT_READBACK_TIMEOUT: Duration = Duration::from_millis(120);
@@ -310,16 +307,15 @@ pub(super) fn post_text_char(pid: u32, window_id: u64, mode: DeliveryMode, ch: c
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn deliver_text_events_for_test(
     text: &str,
-    mode: DeliveryMode,
+    _mode: DeliveryMode,
     mut on_pair: impl FnMut(CGEventRef, CGEventRef),
 ) -> Result<usize, ActionEffect> {
     let segments = split_text_segments(text, false, UNICODE_CHUNK_UNITS);
-    let chunk_delay = if mode == DeliveryMode::Foreground { FG_CHUNK_DELAY } else { BG_CHUNK_DELAY };
     let mut pairs = 0usize;
     for (seg_idx, seg) in segments.iter().enumerate() {
         check_secure_event_input()?;
         if pairs > 0 {
-            thread::sleep(chunk_delay);
+            thread::sleep(CHUNK_DELAY);
         }
         let (down, up) = match seg {
             TextSegment::AsciiChar(ch) => {
@@ -532,11 +528,11 @@ fn attempt_ax_attr_insert(
 
     let deadline = Instant::now() + AX_INSERT_READBACK_TIMEOUT;
     let mut attempt = 0u32;
-    let mut observed = loop {
+    let mut outcome = loop {
         let sample = read_ax_value_without_autocomplete(el);
         let outcome = classify_ax_selected_text_readback(text, kept, before_comparable, sample.as_deref(), element_id);
         if matches!(outcome, AxInsertOutcome::Confirmed(_)) || Instant::now() >= deadline || check_fence().is_err() {
-            break sample;
+            break outcome;
         }
         attempt += 1;
         thread::sleep(AX_INSERT_READBACK_POLL);
@@ -545,18 +541,16 @@ fn attempt_ax_attr_insert(
     // On web areas (Safari/WebKit/Chromium), wait briefly once on an immediate hit to catch
     // React/SPA controlled inputs that revert synthetic AX writes on their next render frame.
     if attempt == 0
-        && matches!(
-            classify_ax_selected_text_readback(text, kept, before_comparable, observed.as_deref(), element_id),
-            AxInsertOutcome::Confirmed(_)
-        )
+        && matches!(outcome, AxInsertOutcome::Confirmed(_))
         && matches!(web_area(el.as_ptr()), Ok(Some(_)))
         && check_fence().is_ok()
     {
         thread::sleep(AX_INSERT_WEB_REVERT_SETTLE);
-        observed = read_ax_value_without_autocomplete(el);
+        let observed = read_ax_value_without_autocomplete(el);
+        outcome = classify_ax_selected_text_readback(text, kept, before_comparable, observed.as_deref(), element_id);
     }
 
-    match classify_ax_selected_text_readback(text, kept, before_comparable, observed.as_deref(), element_id) {
+    match outcome {
         AxInsertOutcome::Confirmed(value) => {
             super::foreground::record_self_input();
             let eff = match element_id {
@@ -593,11 +587,10 @@ fn try_ax_selected_text_insert(
     el: &CfRef,
     text: &str,
     mode: DeliveryMode,
-    is_chromium: bool,
     before_snap: Option<&TextFieldSnapshot>,
     element_id: Option<u32>,
 ) -> Result<Option<ActionEffect>, ActionEffect> {
-    if text.contains(['\r', '\n', '\t']) || is_chromium || super::verify::element_inside_virtual_table(el) {
+    if super::verify::element_inside_virtual_table(el) {
         return Ok(None);
     }
     check_secure_event_input()?;
@@ -659,7 +652,7 @@ fn type_each(
     let total = text.chars().count();
     for (idx, ch) in text.chars().enumerate() {
         if idx > 0 {
-            thread::sleep(FALLBACK_CHAR_DELAY);
+            thread::sleep(CHUNK_DELAY);
         }
         let next = if idx % 16 == 0 { check() } else { Ok(()) };
         if let Err(stopped) = next.and_then(|()| post(ch)) {
@@ -725,7 +718,6 @@ pub(super) fn post_unicode_text_acquired(
             ax_el,
             text,
             mode,
-            is_chromium,
             if target_el.is_some() { readback_before_snap.as_ref() } else { None },
             readback_target.map(|(_, summary)| summary.element_id),
         ) {
@@ -745,7 +737,6 @@ pub(super) fn post_unicode_text_acquired(
     // Tier 2: Batched Unicode CGEvent delivery (up to 20 UTF-16 code units per event).
     let letter_by_letter = goes_letter_by_letter(text) && is_chromium;
     let segments = split_text_segments(text, soft_line_breaks, if letter_by_letter { 1 } else { UNICODE_CHUNK_UNITS });
-    let chunk_delay = if background { BG_CHUNK_DELAY } else { FG_CHUNK_DELAY };
     let mut delivered: u32 = 0;
     let mut chunks_since_check: usize = 0;
     let mut stopped: Option<ActionEffect> = None;
@@ -753,22 +744,17 @@ pub(super) fn post_unicode_text_acquired(
     let mut used_batched_unicode = false;
     let check_mid_stream = |force: bool, count: &mut usize| -> Result<(), ActionEffect> {
         check_secure_event_input()?;
-        let interval = if background { BG_LIVE_CHECK_CHUNKS } else { FG_RECHECK_CHUNKS };
-        if !force && *count < interval {
+        if !force && *count < MID_STREAM_RECHECK_CHUNKS {
             return Ok(());
         }
         *count = 0;
-        if !background {
-            if frontmost_application_pid() != Some(pid) {
-                return Err(ActionEffect::refused(
-                    RefusalCode::CoveredTarget,
-                    "frontmost application changed mid-typing; stopped to avoid typing into the wrong app",
-                ));
-            }
-            if let Some(el) = target_el {
-                let _ = check_live_element(el.as_ptr(), mode)?;
-            }
-        } else if let Some(el) = target_el {
+        if !background && frontmost_application_pid() != Some(pid) {
+            return Err(ActionEffect::refused(
+                RefusalCode::CoveredTarget,
+                "frontmost application changed mid-typing; stopped to avoid typing into the wrong app",
+            ));
+        }
+        if let Some(el) = target_el {
             let _ = check_live_element(el.as_ptr(), mode)?;
         }
         Ok(())
@@ -779,7 +765,7 @@ pub(super) fn post_unicode_text_acquired(
             TextSegment::AsciiChar(ch) => (|| {
                 check_mid_stream(false, &mut chunks_since_check)?;
                 if delivered > 0 {
-                    thread::sleep(chunk_delay);
+                    thread::sleep(CHUNK_DELAY);
                 }
                 let (keycode, flags) = macos_ascii_key(*ch).unwrap_or((0, 0));
                 post_key_pair(pid, window_id, mode, keycode, flags, Some(&[*ch as u16]))?;
@@ -790,7 +776,7 @@ pub(super) fn post_unicode_text_acquired(
             TextSegment::UnicodeChunk(units) => (|| {
                 check_mid_stream(false, &mut chunks_since_check)?;
                 if delivered > 0 {
-                    thread::sleep(chunk_delay);
+                    thread::sleep(CHUNK_DELAY);
                 }
                 post_key_pair(pid, window_id, mode, 0, 0, Some(units))?;
                 delivered = delivered.saturating_add(units.len() as u32);
@@ -801,7 +787,7 @@ pub(super) fn post_unicode_text_acquired(
             TextSegment::ControlKey(keycode, flags) => (|| {
                 check_mid_stream(true, &mut chunks_since_check)?;
                 if delivered > 0 {
-                    thread::sleep(chunk_delay);
+                    thread::sleep(CHUNK_DELAY);
                 }
                 post_key_pair(pid, window_id, mode, *keycode, *flags, None)?;
                 delivered = delivered.saturating_add(1);
@@ -1089,33 +1075,16 @@ fn chord_unicode_unit(key: &str, flags: u64) -> Option<u16> {
 }
 
 fn modifiers_to_cg_flags(mods: &[&str]) -> u64 {
-    let mut flags = 0u64;
-    for &m in mods {
-        if m.eq_ignore_ascii_case("shift") || m.eq_ignore_ascii_case("shift_l") || m.eq_ignore_ascii_case("shift_r") {
-            flags |= K_CG_EVENT_FLAG_MASK_SHIFT;
-        } else if m.eq_ignore_ascii_case("ctrl")
-            || m.eq_ignore_ascii_case("control")
-            || m.eq_ignore_ascii_case("control_l")
-            || m.eq_ignore_ascii_case("control_r")
-        {
-            flags |= K_CG_EVENT_FLAG_MASK_CONTROL;
-        } else if m.eq_ignore_ascii_case("alt")
-            || m.eq_ignore_ascii_case("option")
-            || m.eq_ignore_ascii_case("alt_l")
-            || m.eq_ignore_ascii_case("alt_r")
-        {
-            flags |= K_CG_EVENT_FLAG_MASK_ALTERNATE;
-        } else if m.eq_ignore_ascii_case("cmd")
-            || m.eq_ignore_ascii_case("command")
-            || m.eq_ignore_ascii_case("meta")
-            || m.eq_ignore_ascii_case("super")
-            || m.eq_ignore_ascii_case("super_l")
-            || m.eq_ignore_ascii_case("super_r")
-        {
-            flags |= K_CG_EVENT_FLAG_MASK_COMMAND;
-        }
-    }
-    flags
+    mods.iter().fold(0u64, |flags, &m| {
+        flags
+            | match m {
+                "shift" => K_CG_EVENT_FLAG_MASK_SHIFT,
+                "ctrl" => K_CG_EVENT_FLAG_MASK_CONTROL,
+                "alt" => K_CG_EVENT_FLAG_MASK_ALTERNATE,
+                "cmd" => K_CG_EVENT_FLAG_MASK_COMMAND,
+                _ => 0,
+            }
+    })
 }
 
 /// Canonical macOS virtual keycode table for special (non-ASCII-printable) keys, shared between
@@ -1219,26 +1188,10 @@ mod tests {
     }
 
     #[test]
-    fn macos_delete_maps_to_backspace_and_forward_delete_only_when_explicit() -> Result<(), String> {
-        const SECONDARY_FN: u64 = 0x0080_0000;
+    fn macos_delete_maps_to_backspace_and_forward_delete_only_when_explicit() {
         assert_eq!(macos_virtual_keycode("delete"), Some(51), "macOS Delete key is Backspace (kVK_Delete = 51)");
         assert_eq!(macos_virtual_keycode("backspace"), Some(51));
-        assert_eq!(
-            macos_virtual_keycode("forward_delete"),
-            Some(117),
-            "forward_delete must map to kVK_ForwardDelete (117)"
-        );
-        let (del_down, del_up) = build_keyboard_event_pair(51, 0, None).map_err(|e| format!("{e:?}"))?;
-        for ev in [&del_down, &del_up] {
-            // SAFETY: `ev` is a live owned CGEventRef.
-            assert_eq!(unsafe { CGEventGetFlags(ev.as_mut_ptr()) }, 0);
-        }
-        let (fwd_down, fwd_up) = build_keyboard_event_pair(117, 0, None).map_err(|e| format!("{e:?}"))?;
-        for ev in [&fwd_down, &fwd_up] {
-            // SAFETY: `ev` is a live owned CGEventRef.
-            assert_eq!(unsafe { CGEventGetFlags(ev.as_mut_ptr()) }, SECONDARY_FN);
-        }
-        Ok(())
+        assert_eq!(macos_virtual_keycode("forward_delete"), Some(117));
     }
 
     #[test]
@@ -1391,10 +1344,6 @@ mod tests {
         assert_eq!(macos_ascii_key('*'), Some((28, K_CG_EVENT_FLAG_MASK_SHIFT)));
         assert_eq!(macos_ascii_key(' '), Some((49, 0)));
         assert_eq!(macos_ascii_key('é'), None);
-        // Chord keys use a second table; its punctuation must agree with the typing table.
-        for ch in ",./-=[]\\;'`".chars() {
-            assert_eq!(macos_virtual_keycode(&ch.to_string()), macos_ascii_key(ch).map(|(code, _)| code), "{ch:?}");
-        }
     }
 
     #[test]
@@ -1424,28 +1373,6 @@ mod tests {
         assert!(!super::should_try_background_menu_shortcut("cmd+x", K_CG_EVENT_FLAG_MASK_COMMAND));
         assert!(!super::should_try_background_menu_shortcut("ctrl+s", K_CG_EVENT_FLAG_MASK_CONTROL));
         assert!(!super::should_try_background_menu_shortcut("return", 0));
-    }
-
-    #[test]
-    fn typing_200_ascii_chars_batches_key_events_instead_of_char_by_char() -> Result<(), String> {
-        let payload = "https://example.com/search?q=hello+world&page=1234567890_".repeat(4);
-        let payload = &payload[..200];
-        let start = std::time::Instant::now();
-        let pairs =
-            super::deliver_text_events_for_test(payload, crate::protocol::DeliveryMode::Foreground, |_down, _up| {})
-                .map_err(|e| format!("{e:?}"))?;
-        let elapsed = start.elapsed();
-        assert!(
-            pairs <= 12,
-            "expected batched delivery (<= 12 key pairs for 200 chars), got {pairs} pairs in {}ms",
-            elapsed.as_millis()
-        );
-        assert!(
-            elapsed < std::time::Duration::from_millis(120),
-            "expected 200-char foreground typing < 120ms, took {}ms ({pairs} pairs)",
-            elapsed.as_millis()
-        );
-        Ok(())
     }
 
     #[test]

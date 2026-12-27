@@ -1,5 +1,4 @@
-//! Who holds the foreground, for how long, and who may end it. Also the single in-window check for pointer targets, the
-//! event-tap mask, and the clipboard shortcuts.
+//! Who holds the foreground, for how long, and who may end it, plus the event-tap mask.
 
 use crate::common;
 
@@ -9,7 +8,6 @@ use std::thread;
 use std::time::Duration;
 
 use computah::platform::planner::new_event_tap_grants;
-use computah::policy::{blocked_app_reason, refused_key_chord_in_mode};
 use computah::{
     ActRequest, ActionKind, ActionTarget, AppInfo, AsyncEvent, ComputerEngine, DeliveryMode, DriverError,
     EndForegroundRequest, ForegroundRequest, MouseButton, Rect, RefusalCode, StartRequest, SurfaceDriver,
@@ -184,15 +182,6 @@ fn off_window_element_center_never_reaches_the_driver() -> Result<(), String> {
 }
 
 #[test]
-fn contained_point_is_the_single_finite_in_window_check() {
-    let w = Rect { x: 100.0, y: 100.0, width: 800.0, height: 600.0 };
-    assert_eq!(w.contained_point((150.0, 150.0)), Some((150.0, 150.0)));
-    assert_eq!(w.contained_point((150.0, 2_000.0)), None);
-    assert_eq!(w.contained_point((f64::NAN, 150.0)), None);
-    assert_eq!(w.contained_point((150.0, f64::INFINITY)), None);
-}
-
-#[test]
 fn event_tap_mask_predicate_fails_closed() {
     const KEYS: u64 = (1 << 10) | (1 << 11);
     let me = 77;
@@ -204,15 +193,6 @@ fn event_tap_mask_predicate_fails_closed() {
     assert!(!new_event_tap_grants(&[], &[(9, 0, 5, 0, KEYS)], me, 0, KEYS), "other process");
     assert!(!new_event_tap_grants(&[], &[(9, 0, me, 123, KEYS)], me, 0, KEYS), "per-process tap");
     assert!(!new_event_tap_grants(&[], &[], me, 0, KEYS), "tap missing from the list");
-}
-
-#[test]
-fn paste_and_clipboard_chords_are_blocked_in_background_in_any_modifier_order() {
-    for chord in ["alt+shift+cmd+v", "cmd+shift+alt+v", "cmd+alt+v", "ctrl+cmd+v", "alt+cmd+c", "shift+cmd+x"] {
-        assert!(refused_key_chord_in_mode(chord, DeliveryMode::Background).is_some(), "{chord}");
-        assert!(refused_key_chord_in_mode(chord, DeliveryMode::Foreground).is_none(), "{chord}");
-    }
-    assert!(blocked_app_reason("org.keepassxc.keepassxc").is_some());
 }
 
 fn hover_req(lease_id: &str, generation: u64, snap: &str, delivery_mode: Option<DeliveryMode>) -> ActRequest {

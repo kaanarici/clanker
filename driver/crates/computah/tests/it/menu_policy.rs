@@ -13,26 +13,14 @@ use computah::policy::{blocked_menu_item_reason, blocked_menu_item_reason_in_mod
 use computah::{
     ActRequest, ActionKind, ActionReceipt, ActionTarget, AxTree, CapturedImage, ComputerEngine, DeliveryMode,
     DriverError, ElementSummary, ElementTarget, ForegroundRequest, MouseButton, ObserveRequest, Rect, RefusalCode,
-    RootKind, StartRequest, SurfaceDriver, TreeRequest,
+    RootKind, SurfaceDriver, TreeRequest,
 };
 use computah::{AxFlags, AxNode, summarize_elements};
 
-use common::HarnessDriver;
+use common::{HarnessDriver, start_req};
 
 /// (role, flags, has bounds, verbs it must advertise, verbs it must not; "*" = none at all)
 type VerbRow = (&'static str, AxFlags, bool, &'static [&'static str], &'static [&'static str]);
-
-fn start(session: &str) -> StartRequest {
-    StartRequest {
-        session_id: session.to_string(),
-        app_id: Some("com.example.notes".to_string()),
-        pid: None,
-        window_id: Some(42),
-        permission_fingerprint: "fp-v1".to_string(),
-        delivery_mode: DeliveryMode::Background,
-        reset_user_stop: false,
-    }
-}
 
 fn act(
     engine: &ComputerEngine,
@@ -176,6 +164,7 @@ fn element_verbs_table() {
     assert!(summaries[1].verbs.contains(&"scroll".to_string()));
     assert!(summaries[2].verbs.contains(&"click".to_string()), "AXMenuItem must advertise click without bounds");
     assert!(summaries[3].sensitive, "sensitive suffix past char 120 must still classify sensitive before clipping");
+    assert!(!summaries[3].secure, "sensitive label stays distinct from secure role");
     assert_eq!(summaries[3].value.as_deref(), Some("[redacted]"));
     assert!(summaries[3].verbs.is_empty(), "sensitive fields must advertise zero verbs");
     assert!(summaries[5].verbs.contains(&"type".to_string()), "settable control must advertise type");
@@ -185,6 +174,8 @@ fn element_verbs_table() {
     let rows: Vec<VerbRow> = vec![
         ("AXDisclosureTriangle", AxFlags { expanded: Some(false), ..on() }, true, &["expand", "collapse"], &[]),
         ("AXDisclosureTriangle", on(), true, &[], &["expand", "collapse"]),
+        ("AXCheckBox", AxFlags { checked: Some(true), ..on() }, true, &["check"], &[]),
+        ("AXPopUpButton", on(), true, &["select"], &[]),
         ("AXWebArea", on(), true, &["scroll"], &[]),
         ("AXDocument", on(), true, &["scroll"], &[]),
         ("AXTextArea", on(), true, &["scroll"], &[]),
@@ -238,7 +229,8 @@ fn a_window_look_shows_the_open_menu_whose_items_keep_the_blocked_policy_and_pin
 
     let driver = MenuDriver::new();
     let engine = ComputerEngine::new(Arc::clone(&driver) as Arc<dyn SurfaceDriver>);
-    let started = engine.start(&start("menu-policy")).map_err(|e| e.message)?;
+    let started =
+        engine.start(&start_req("menu-policy", "com.example.notes", Some(42), "fp-v1")).map_err(|e| e.message)?;
 
     // Menu screenshot succeeds when bounds match, and refuses as WindowMoved when capture drifts.
     let matched_menu = engine

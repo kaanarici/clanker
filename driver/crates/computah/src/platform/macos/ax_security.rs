@@ -307,20 +307,19 @@ fn verify_point_via_exhaustive_window_scan(
         if ax_element_pid_checked(cur.as_ptr()).ok() != Some(pid) {
             return Err(original_err);
         }
+        let valid_rect = |b: Rect| {
+            b.x.is_finite()
+                && b.y.is_finite()
+                && b.width.is_finite()
+                && b.height.is_finite()
+                && b.width > 0.0
+                && b.height > 0.0
+        };
         let cur_role = match check_live_element_probe(cur.as_ptr(), mode) {
             Ok(role) => role,
             Err(PointProbeError::Refusal(sec_eff)) => {
                 // Fail closed if this password/sensitive/blocked node covers `pt` OR has invalid/unreadable bounds.
-                let covers_pt = read_element_bounds(cur.as_ptr()).is_none_or(|b| {
-                    !b.x.is_finite()
-                        || !b.y.is_finite()
-                        || !b.width.is_finite()
-                        || !b.height.is_finite()
-                        || b.width <= 0.0
-                        || b.height <= 0.0
-                        || b.contains(pt.0, pt.1)
-                });
-                if covers_pt {
+                if read_element_bounds(cur.as_ptr()).is_none_or(|b| !valid_rect(b) || b.contains(pt.0, pt.1)) {
                     return Err(sec_eff);
                 }
                 continue;
@@ -333,14 +332,7 @@ fn verify_point_via_exhaustive_window_scan(
         if matches!(
             cur_role.as_str(),
             "AXTable" | "AXOutline" | "AXRow" | "AXColumn" | "AXScrollArea" | "AXSplitGroup" | "AXGroup" | "AXWebArea"
-        ) && let Some(b) = read_element_bounds(cur.as_ptr())
-            && b.x.is_finite()
-            && b.y.is_finite()
-            && b.width.is_finite()
-            && b.height.is_finite()
-            && b.width > 0.0
-            && b.height > 0.0
-            && !b.contains(pt.0, pt.1)
+        ) && read_element_bounds(cur.as_ptr()).is_some_and(|b| valid_rect(b) && !b.contains(pt.0, pt.1))
         {
             continue;
         }
@@ -1081,10 +1073,6 @@ fn search_page(page: &CfRef, label: &str) -> Vec<CfRef> {
     }
 }
 
-fn map_special_virtual_key(vk: i64) -> Option<&'static str> {
-    super::keyboard::macos_virtual_keycode_name(vk)
-}
-
 fn map_special_menu_glyph(glyph: i64) -> Option<&'static str> {
     Some(match glyph {
         0x02 | 0x03 => "tab",
@@ -1170,7 +1158,7 @@ impl MenuKey {
         });
         out.extend(char_key.map(|k| join_shortcut(k, self.mods)));
         if let Some(vk) = self.virtual_key.filter(|&v| v != 0) {
-            let key = map_special_virtual_key(vk).or(char_key.is_none().then_some("\u{E000}"));
+            let key = super::keyboard::macos_virtual_keycode_name(vk).or(char_key.is_none().then_some("\u{E000}"));
             out.extend(key.map(|k| join_shortcut(k, self.mods)));
         }
         if let Some(glyph) = self.glyph.filter(|&v| v != 0) {
@@ -1479,121 +1467,42 @@ mod tests {
 
     #[test]
     fn menu_shortcut_eval_fails_closed_on_ax_attribute_errors() {
-        // AX error on shortcut bindings blocks fallback raw key dispatch.
-        let bad_shortcut = evaluate_menu_shortcut_attrs(
-            "cmd+s",
-            DeliveryMode::Background,
-            Ok(Some("Save".into())),
-            Err(-25204),
-            Ok(Some(0)),
-            Ok(None),
-            Ok(None),
-            Ok(Some(true)),
+        let eval = |chord, title: Result<Option<&str>, i32>, cmd: Result<Option<&str>, i32>, mods, vk, en| {
+            evaluate_menu_shortcut_attrs(
+                chord,
+                DeliveryMode::Background,
+                title.map(|o| o.map(str::to_string)),
+                cmd.map(|o| o.map(str::to_string)),
+                Ok(Some(mods)),
+                Ok(vk),
+                Ok(None),
+                en,
+            )
+        };
+        // Fail-closed on AX errors for shortcut, matching title, matching AXEnabled, blocked title, or blocked virtual key.
+        for (label, got) in [
+            ("shortcut err", eval("cmd+s", Ok(Some("Save")), Err(-25204), 0, None, Ok(Some(true)))),
+            ("title err", eval("cmd+s", Err(-25204), Ok(Some("S")), 0, None, Ok(Some(true)))),
+            ("enabled err", eval("shift+cmd+s", Ok(Some("Save As…")), Ok(Some("S")), 1, None, Err(-25204))),
+            ("blocked title", eval("cmd+k", Ok(Some("Empty Trash")), Ok(Some("K")), 0, None, Ok(Some(true)))),
+            ("blocked vk", eval("shift+cmd+backspace", Ok(Some("Save")), Ok(Some("S")), 1, Some(51), Ok(Some(true)))),
+        ] {
+            assert!(matches!(got, MenuAttrMatch::Blocked(_)), "{label}: {got:?}");
+        }
+        // Omitted AXEnabled surfaces item for ellipsis guard; unrelated title err stays NoMatch; safe/vk matches pass.
+        assert_eq!(
+            eval("shift+cmd+s", Ok(Some("Save As…")), Ok(Some("S")), 1, None, Ok(None)),
+            MenuAttrMatch::Matched { title: "Save As…".into(), enabled: None }
         );
-        assert!(matches!(bad_shortcut, MenuAttrMatch::Blocked(_)));
-
-        // AX error on title of a matching shortcut blocks fallback raw key dispatch.
-        let bad_title = evaluate_menu_shortcut_attrs(
-            "cmd+s",
-            DeliveryMode::Background,
-            Err(-25204),
-            Ok(Some("S".into())),
-            Ok(Some(0)),
-            Ok(None),
-            Ok(None),
-            Ok(Some(true)),
+        assert_eq!(eval("cmd+s", Err(-25204), Ok(Some("Z")), 0, None, Ok(Some(true))), MenuAttrMatch::NoMatch);
+        assert_eq!(
+            eval("cmd+s", Ok(Some("Save")), Ok(Some("S")), 0, None, Ok(Some(true))),
+            MenuAttrMatch::Matched { title: "Save".into(), enabled: Some(true) }
         );
-        assert!(matches!(bad_title, MenuAttrMatch::Blocked(_)));
-
-        // AX error on AXEnabled of a matching shortcut blocks fallback raw key dispatch.
-        let bad_enabled = evaluate_menu_shortcut_attrs(
-            "shift+cmd+s",
-            DeliveryMode::Background,
-            Ok(Some("Save As…".into())),
-            Ok(Some("S".into())),
-            Ok(Some(1)),
-            Ok(None),
-            Ok(None),
-            Err(-25204),
+        assert_eq!(
+            eval("cmd+backspace", Ok(Some("Delete")), Ok(Some("D")), 0, Some(51), Ok(Some(true))),
+            MenuAttrMatch::Matched { title: "Delete".into(), enabled: Some(true) }
         );
-        assert!(matches!(bad_enabled, MenuAttrMatch::Blocked(_)));
-
-        // Omitted AXEnabled on a matching shortcut still surfaces the item so dialog ellipsis guard runs.
-        let omitted_enabled = evaluate_menu_shortcut_attrs(
-            "shift+cmd+s",
-            DeliveryMode::Background,
-            Ok(Some("Save As…".into())),
-            Ok(Some("S".into())),
-            Ok(Some(1)),
-            Ok(None),
-            Ok(None),
-            Ok(None),
-        );
-        assert_eq!(omitted_enabled, MenuAttrMatch::Matched { title: "Save As…".into(), enabled: None });
-
-        // AX error on title of an unrelated non-matching item does not block.
-        let unrelated = evaluate_menu_shortcut_attrs(
-            "cmd+s",
-            DeliveryMode::Background,
-            Err(-25204),
-            Ok(Some("Z".into())),
-            Ok(Some(0)),
-            Ok(None),
-            Ok(None),
-            Ok(Some(true)),
-        );
-        assert_eq!(unrelated, MenuAttrMatch::NoMatch);
-
-        // Matching blocked title returns Blocked; matching safe enabled item returns Matched.
-        let blocked = evaluate_menu_shortcut_attrs(
-            "cmd+k",
-            DeliveryMode::Background,
-            Ok(Some("Empty Trash".into())),
-            Ok(Some("K".into())),
-            Ok(Some(0)),
-            Ok(None),
-            Ok(None),
-            Ok(Some(true)),
-        );
-        assert!(matches!(blocked, MenuAttrMatch::Blocked(_)));
-
-        let allowed = evaluate_menu_shortcut_attrs(
-            "cmd+s",
-            DeliveryMode::Background,
-            Ok(Some("Save".into())),
-            Ok(Some("S".into())),
-            Ok(Some(0)),
-            Ok(None),
-            Ok(None),
-            Ok(Some(true)),
-        );
-        assert_eq!(allowed, MenuAttrMatch::Matched { title: "Save".into(), enabled: Some(true) });
-
-        // Multi-candidate shortcut (cmd_char + virtual_key) matches either candidate so policy cannot miss.
-        let via_vk = evaluate_menu_shortcut_attrs(
-            "cmd+backspace",
-            DeliveryMode::Background,
-            Ok(Some("Delete".into())),
-            Ok(Some("D".into())),
-            Ok(Some(0)),
-            Ok(Some(51)), // kVK_Delete (backspace)
-            Ok(None),
-            Ok(Some(true)),
-        );
-        assert_eq!(via_vk, MenuAttrMatch::Matched { title: "Delete".into(), enabled: Some(true) });
-
-        // Blocked virtual_key (shift+cmd+backspace = Empty Trash) must still block even when cmd_char and title look harmless.
-        let blocked_via_vk = evaluate_menu_shortcut_attrs(
-            "shift+cmd+backspace",
-            DeliveryMode::Background,
-            Ok(Some("Save".into())),
-            Ok(Some("S".into())),
-            Ok(Some(1)),
-            Ok(Some(51)), // kVK_Delete (backspace)
-            Ok(None),
-            Ok(Some(true)),
-        );
-        assert!(matches!(blocked_via_vk, MenuAttrMatch::Blocked(_)));
     }
 
     fn key(cmd_char: &str, mods: i64, virtual_key: Option<i64>) -> MenuKey {
@@ -1609,11 +1518,12 @@ mod tests {
     }
 
     #[test]
-    fn transient_read_restarts_the_probe_once_under_one_deadline() {
+    fn verify_point_with_recovery_retries_transient_errors_once_and_fails_closed() {
+        // Transient AX error restarts once under the recovery deadline budget.
         let mut deadlines = Vec::new();
-        let result = verify_point_with_recovery(
-            |deadline| {
-                deadlines.push(deadline);
+        let res = verify_point_with_recovery(
+            |d| {
+                deadlines.push(d);
                 if deadlines.len() == 1 {
                     Err(PointProbeError::Ax("ancestor walk", K_AX_ERROR_CANNOT_COMPLETE))
                 } else {
@@ -1622,66 +1532,72 @@ mod tests {
             },
             || Ok(()),
         );
-        assert!(result.is_ok());
-        assert_eq!(deadlines.len(), 2);
+        assert!(res.is_ok() && deadlines.len() == 2);
         assert_eq!(deadlines[1] - deadlines[0], POINT_RECOVERY_BUDGET - POINT_PROBE_BUDGET);
-    }
 
-    #[test]
-    fn retry_never_retries_a_policy_refusal_or_runs_after_revocation() {
+        // Policy refusals and hit-test InvalidUIElement fail closed immediately without calling fence/retry.
         let covered = ActionEffect::refused(RefusalCode::CoveredTarget, "wrong window");
-        assert_eq!(
-            verify_point_with_recovery(|_| Err(covered.clone().into()), || panic!("policy refusal was retried")),
-            Err(covered),
-        );
-        let revoked = ActionEffect::refused(RefusalCode::LeaseRevoked, "permission revoked");
+        assert_eq!(verify_point_with_recovery(|_| Err(covered.clone().into()), || panic!("retried")), Err(covered));
         let mut calls = 0;
-        assert_eq!(
-            verify_point_with_recovery(
-                |_| {
-                    calls += 1;
-                    Err(PointProbeError::Ax("hit-test", K_AX_ERROR_CANNOT_COMPLETE))
-                },
-                || Err(revoked.clone()),
-            ),
-            Err(revoked),
-        );
-        assert_eq!(calls, 1);
-    }
-
-    #[test]
-    fn an_incomplete_probe_cannot_recover_without_a_live_hit() {
-        let mut calls = 0;
-        let result = verify_point_with_recovery(
-            |_| {
-                calls += 1;
-                if calls == 1 {
-                    Err(PointProbeError::Ax("ancestor walk", K_AX_ERROR_CANNOT_COMPLETE))
-                } else {
-                    Ok(PointProbe::NoHit)
-                }
-            },
-            || Ok(()),
-        );
-        assert!(matches!(result, Err(ActionEffect::Refused { code: RefusalCode::StaleElement, .. })));
-        assert_eq!(calls, 2);
-    }
-
-    #[test]
-    fn invalid_ui_element_ax_error_maps_cleanly_to_stale_element_without_retry() {
-        let eff = PointProbeError::Ax("attribute batch", K_AX_ERROR_INVALID_UI_ELEMENT).into_effect();
-        assert_eq!(eff.refusal_code(), Some(RefusalCode::StaleElement));
-
-        let mut calls = 0;
-        let res = verify_point_with_recovery(
+        let hit_invalid = verify_point_with_recovery(
             |_| {
                 calls += 1;
                 Err(PointProbeError::Ax("hit-test", K_AX_ERROR_INVALID_UI_ELEMENT))
             },
-            || panic!("invalid UI element (-25202) should fail closed immediately without retry"),
+            || panic!("hit-test -25202 must fail closed without retry"),
         );
-        assert_eq!(calls, 1);
-        assert!(matches!(res, Err(ActionEffect::Refused { code: RefusalCode::StaleElement, .. })));
+        assert_eq!((calls, hit_invalid.err().and_then(|e| e.refusal_code())), (1, Some(RefusalCode::StaleElement)));
+
+        // Fence revocation prevents retry.
+        let revoked = ActionEffect::refused(RefusalCode::LeaseRevoked, "permission revoked");
+        calls = 0;
+        let rev_res = verify_point_with_recovery(
+            |_| {
+                calls += 1;
+                Err(PointProbeError::Ax("hit-test", K_AX_ERROR_CANNOT_COMPLETE))
+            },
+            || Err(revoked.clone()),
+        );
+        assert_eq!((calls, rev_res), (1, Err(revoked)));
+
+        // Mid-probe InvalidUIElement recovers on live hit, propagates PasswordField, and fails closed on NoHit or repeat error.
+        for stage in ["attribute batch", "ancestor walk", "PID verification"] {
+            let mut n = 0;
+            let ok = verify_point_with_recovery(
+                |_| {
+                    n += 1;
+                    if n == 1 {
+                        Err(PointProbeError::Ax(stage, K_AX_ERROR_INVALID_UI_ELEMENT))
+                    } else {
+                        Ok(PointProbe::Verified)
+                    }
+                },
+                || Ok(()),
+            );
+            assert!(ok.is_ok() && n == 2, "stage {stage}");
+        }
+        let pw_err = ActionEffect::refused(RefusalCode::PasswordField, "secure field");
+        for (second, want) in [
+            (Ok(PointProbe::NoHit), RefusalCode::StaleElement),
+            (Err(pw_err.into()), RefusalCode::PasswordField),
+            (Err(PointProbeError::Ax("ancestor walk", K_AX_ERROR_INVALID_UI_ELEMENT)), RefusalCode::StaleElement),
+            (Err(PointProbeError::Ax("ancestor walk", K_AX_ERROR_CANNOT_COMPLETE)), RefusalCode::StaleElement),
+        ] {
+            let mut n = 0;
+            let mut second = Some(second);
+            let got = verify_point_with_recovery(
+                |_| {
+                    n += 1;
+                    if n == 1 {
+                        Err(PointProbeError::Ax("attribute batch", K_AX_ERROR_INVALID_UI_ELEMENT))
+                    } else {
+                        second.take().unwrap_or(Ok(PointProbe::NoHit))
+                    }
+                },
+                || Ok(()),
+            );
+            assert_eq!((n, got.err().and_then(|e| e.refusal_code())), (2, Some(want)));
+        }
     }
 
     #[test]
@@ -1705,59 +1621,6 @@ mod tests {
         assert!(blocked(&MenuKey { glyph: Some(0x01), ..MenuKey::default() }));
         assert!(!blocked(&key(",", 0, Some(0x7F))));
         assert!(!blocked(&MenuKey::default()), "most items have no shortcut");
-    }
-
-    #[test]
-    fn mid_probe_invalid_ui_element_retries_once_and_never_weakens_security() {
-        // Dynamic node destroyed after hit-test succeeded (`attribute batch` / `ancestor walk`):
-        // restarts the entire probe once from scratch under the recovery budget.
-        for stage in ["attribute batch", "ancestor walk", "PID verification"] {
-            let mut calls = 0;
-            let res = verify_point_with_recovery(
-                |_| {
-                    calls += 1;
-                    if calls == 1 {
-                        Err(PointProbeError::Ax(stage, K_AX_ERROR_INVALID_UI_ELEMENT))
-                    } else {
-                        Ok(PointProbe::Verified)
-                    }
-                },
-                || Ok(()),
-            );
-            assert!(res.is_ok(), "stage {stage} should recover on single retry");
-            assert_eq!(calls, 2);
-        }
-
-        // If the replacement node is a password field, the retry propagates `PasswordField` fail-closed.
-        let mut pw_calls = 0;
-        let pw_res = verify_point_with_recovery(
-            |_| {
-                pw_calls += 1;
-                if pw_calls == 1 {
-                    Err(PointProbeError::Ax("attribute batch", K_AX_ERROR_INVALID_UI_ELEMENT))
-                } else {
-                    Err(ActionEffect::refused(RefusalCode::PasswordField, "secure field").into())
-                }
-            },
-            || Ok(()),
-        );
-        assert_eq!(pw_calls, 2);
-        assert_eq!(pw_res.err().and_then(|e| e.refusal_code()), Some(RefusalCode::PasswordField));
-
-        // A persistent mid-probe failure (invalid element or AX transport) stops after one retry and fails closed
-        // as `StaleElement`, never as a password or chord refusal.
-        for err in [K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_CANNOT_COMPLETE] {
-            let mut persist_calls = 0;
-            let persist_res = verify_point_with_recovery(
-                |_| {
-                    persist_calls += 1;
-                    Err(PointProbeError::Ax("ancestor walk", err))
-                },
-                || Ok(()),
-            );
-            assert_eq!(persist_calls, 2);
-            assert_eq!(persist_res.err().and_then(|e| e.refusal_code()), Some(RefusalCode::StaleElement));
-        }
     }
 
     #[test]

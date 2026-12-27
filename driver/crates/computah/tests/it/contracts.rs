@@ -6,22 +6,14 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use computah::{
-    ActRequest, ActionEffect, ActionKind, ActionTarget, ComputerEngine, DeliveryMode, ElementTarget, MouseButton,
-    ObserveRequest, ReadbackEvidence, Rect, RefusalCode, StartRequest, StopRequest, SurfaceDriver, Typed,
+    ActRequest, ActionEffect, ActionKind, ActionTarget, ComputerEngine, ElementTarget, MouseButton, ObserveRequest,
+    ReadbackEvidence, Rect, RefusalCode, StartRequest, StopRequest, SurfaceDriver, Typed,
 };
 
-use common::{HarnessDriver, start_and_observe};
+use common::{HarnessDriver, start_and_observe, start_req as base_start_req};
 
 fn start_req() -> StartRequest {
-    StartRequest {
-        session_id: "sess-1".to_string(),
-        app_id: Some("com.example.notes".to_string()),
-        pid: None,
-        window_id: Some(42),
-        permission_fingerprint: "fp-v2".to_string(),
-        delivery_mode: DeliveryMode::Background,
-        reset_user_stop: false,
-    }
+    base_start_req("sess-1", "com.example.notes", Some(42), "fp-v2")
 }
 
 #[test]
