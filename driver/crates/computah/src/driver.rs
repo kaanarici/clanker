@@ -107,6 +107,8 @@ pub struct TreeRequest<'a> {
     pub whole: bool,
     /// Native element handles are kept under this id until `release_snapshot`.
     pub snapshot_id: &'a str,
+    /// Trips if the lease is stopped or revoked while the walk is running.
+    pub fence: &'a RevocationFence,
 }
 
 /// What the engine needs from the desktop. `MacOsDriver` is the real one; tests bring their own.

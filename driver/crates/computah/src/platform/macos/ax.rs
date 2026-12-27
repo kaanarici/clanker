@@ -842,12 +842,13 @@ impl AxWalker<'_> {
         } else {
             extract_batch_children(el.as_ptr(), &batch, &role)
         };
-        if role == "AXMenuBar" && !child_elements.is_empty() {
-            // Child 0 of every macOS AXMenuBar is the Apple system menu; always skip it.
+        let is_native_menubar = role == "AXMenuBar" && self.menubar_top_level_only && !in_web_area && depth == 0;
+        if is_native_menubar && !child_elements.is_empty() {
+            // Child 0 of every native macOS AXMenuBar is the Apple system menu; always skip it.
             child_elements.remove(0);
         }
 
-        let child_is_menubar = role == "AXMenuBar";
+        let child_is_menubar = is_native_menubar;
         let child_in_web = in_web_area || role == "AXWebArea";
         for child in child_elements {
             self.visit_into(&child, Some(id), depth + 1, raw_depth + 1, child_is_menubar, child_in_web, child_table);

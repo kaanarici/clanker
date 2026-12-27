@@ -221,7 +221,8 @@ pub(super) fn dispatch_action(ctx: &ActionContext<'_>, make_key: &MakeKeyState) 
                         return eff;
                     }
                     let element_id = ctx.resolved_element.map_or(0, |e| e.element_id);
-                    return perform_select_option(el.as_ptr(), element_id, value, mode, pid, window_id);
+                    let target = super::ax_actions::PopupTarget { pid, window_id, win_bounds, make_key };
+                    return perform_select_option(el.as_ptr(), element_id, value, mode, &target);
                 }
                 at = super::ax_filters::copy_ax_ui_element(el.as_ptr(), "AXParent");
             }

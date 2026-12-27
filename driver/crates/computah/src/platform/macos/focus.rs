@@ -202,18 +202,22 @@ fn post_synthetic_other_event(
         let Some(cg_ev) = nsevent_copy_cg(ns_ev) else {
             return Ok(false);
         };
-        CGEventSetIntegerValueField(
-            cg_ev.as_mut_ptr(),
-            K_CG_EVENT_SOURCE_UNIX_PROCESS_ID,
-            i64::from(std::process::id()),
-        );
-        CGEventSetIntegerValueField(cg_ev.as_mut_ptr(), K_CG_EVENT_SOURCE_USER_DATA, COMPUTAH_SYNTHETIC_EVENT_MAGIC);
+        stamp_synthetic_event(&cg_ev);
         if fenced {
             check_fence()?;
         }
         super::foreground::record_self_input();
         CGEventPostToPid(target_pid, cg_ev.as_mut_ptr());
         Ok(true)
+    }
+}
+
+/// Stamp a synthetic `CGEvent` with our PID and magic marker so our own taps let it pass through.
+pub(super) fn stamp_synthetic_event(ev: &super::ffi::CfRef) {
+    // SAFETY: `ev` is a live `CGEventRef` owned by `CfRef`.
+    unsafe {
+        CGEventSetIntegerValueField(ev.as_mut_ptr(), K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, i64::from(std::process::id()));
+        CGEventSetIntegerValueField(ev.as_mut_ptr(), K_CG_EVENT_SOURCE_USER_DATA, COMPUTAH_SYNTHETIC_EVENT_MAGIC);
     }
 }
 
@@ -425,8 +429,9 @@ fn flush_pending_focus_events(shared: &FocusShared, target_pid: u32, user_pid: u
         if let Ok(pid) = u32::try_from(recipient) {
             clear_primed_key_windows_for_pid(pid);
         }
+        stamp_synthetic_event(&ev);
         super::foreground::record_self_input();
-        // SAFETY: `ev` is an owned copy of the swallowed event; self-originated events pass straight through Tap 1.
+        // SAFETY: `ev` is an owned copy of the swallowed event, stamped with our PID + magic so Tap 1 passes it through.
         unsafe { CGEventPostToPid(recipient, ev.as_mut_ptr()) };
     }
 }
@@ -459,7 +464,7 @@ impl ActiveFocusSession {
     fn acquire(
         target_pid: u32,
         user_pid: u32,
-        target_window_id: u64,
+        _target_window_id: u64,
         action_fence: Option<RevocationFence>,
     ) -> Option<Arc<Self>> {
         let (stale, start_global_epoch, start_pid_epoch): (Option<Arc<Self>>, u64, u64) = {
@@ -472,7 +477,6 @@ impl ActiveFocusSession {
                 if reusable {
                     existing.shared.active_scopes.fetch_add(1, Ordering::AcqRel);
                     existing.last_activity_ms.store(monotonic_ms(), Ordering::Release);
-                    existing.shared.last_window_id.store(target_window_id, Ordering::Release);
                     existing.shared.set_action_fence(action_fence);
                     return Some(Arc::clone(existing));
                 }
@@ -489,7 +493,6 @@ impl ActiveFocusSession {
         let id = next_session_id();
         let shared = Arc::new(FocusShared::default());
         shared.active_scopes.store(1, Ordering::Release);
-        shared.last_window_id.store(target_window_id, Ordering::Release);
         shared.set_action_fence(action_fence);
         let state = Arc::new(AtomicU8::new(SESSION_STATE_RUNNING));
         let last_activity_ms = Arc::new(AtomicU64::new(monotonic_ms()));
@@ -498,7 +501,7 @@ impl ActiveFocusSession {
             (Arc::clone(&shared), Arc::clone(&state), Arc::clone(&last_activity_ms));
         let should_idle_stop = move || {
             let stop_under_lock = |mark_takeover: bool, require_idle_scopes: bool, require_timeout: bool| -> bool {
-                let Ok(mut table) = focus_sessions().lock() else {
+                let Ok(_table) = focus_sessions().lock() else {
                     if mark_takeover {
                         shared_idle.user_took_over.store(true, Ordering::Release);
                     }
@@ -516,10 +519,9 @@ impl ActiveFocusSession {
                 if mark_takeover {
                     shared_idle.user_took_over.store(true, Ordering::Release);
                 }
+                // Keep the entry in `table.sessions` until `on_finished` runs after `on_teardown`,
+                // so a concurrent `acquire()` sees `SESSION_STATE_STOPPING` and joins teardown first.
                 state_idle.store(SESSION_STATE_STOPPING, Ordering::Release);
-                if table.sessions.get(&target_pid).is_some_and(|s| s.id == id) {
-                    table.sessions.remove(&target_pid);
-                }
                 true
             };
             if shared_idle.user_took_over.load(Ordering::Acquire) {
@@ -855,10 +857,11 @@ fn wait_for_user_frontmost(user_pid: u32, target_pid: u32, wait: Duration) -> Fr
             Some(front) if front != target_pid => return FrontmostWait::ThirdApp,
             _ => {}
         }
-        if Instant::now() >= deadline {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
             return FrontmostWait::TimedOut;
         }
-        std::thread::sleep(Duration::from_millis(15));
+        std::thread::sleep(rem.min(Duration::from_millis(3)));
     }
 }
 

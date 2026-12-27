@@ -377,7 +377,7 @@ impl ComputerEngine {
     pub fn observe(&self, req: &ObserveRequest) -> Result<ObserveResponse, DriverError> {
         self.inner.touch_activity();
         let started = Instant::now();
-        let (lease, snapshot_id, speculative_wid) = {
+        let (lease, snapshot_id, speculative_wid, fence) = {
             let mut guard = self.lock_leases()?;
             let lease = guard
                 .validate_lease(&req.lease_id, req.generation, req.permission_fingerprint.as_deref())
@@ -389,7 +389,8 @@ impl ComputerEngine {
                 .or(lease.window_id)
                 .or_else(|| guard.latest_snapshot(&lease.lease_id).map(|s| s.window_id));
             guard.renew_foreground_on_activity(&lease.lease_id);
-            (lease, snap_id, spec_wid)
+            let fence = guard.arm_observe_fence(&lease.lease_id);
+            (lease, snap_id, spec_wid, fence)
         };
         if self.inner.driver.session_security().0 {
             return Err(DriverError::refused(
@@ -418,7 +419,7 @@ impl ComputerEngine {
             snapshot_id: snapshot_id.clone(),
             committed: false,
         };
-        let (tree, screenshot) = self.observe_pinned(&lease, req, &snapshot_id, speculative_wid)?;
+        let (tree, screenshot) = self.observe_pinned(&lease, req, &snapshot_id, speculative_wid, &fence)?;
         let (scale_x, scale_y, image_dims) = match &screenshot {
             Some(img) => (img.scale_x, img.scale_y, Some((img.width, img.height))),
             None => self
@@ -518,6 +519,7 @@ impl ComputerEngine {
         req: &ObserveRequest,
         snapshot_id: &str,
         speculative_wid: Option<u64>,
+        fence: &crate::driver::RevocationFence,
     ) -> Result<(AxTree, Option<CapturedImage>), DriverError> {
         let driver = &self.inner.driver;
         let pid = lease.app.pid;
@@ -527,6 +529,7 @@ impl ComputerEngine {
                 window_id: req.window_id.or(lease.window_id),
                 whole: req.whole,
                 snapshot_id,
+                fence,
             })
         };
         if !req.include_screenshot {

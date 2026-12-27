@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -235,8 +235,6 @@ pub(super) struct FocusShared {
     pub(super) last_key_focus_claim: AtomicU32,
     /// Active action revocation fence for the currently running scope (updated per action).
     pub(super) action_fence: Mutex<Option<RevocationFence>>,
-    /// Latest target window ID driven under this session.
-    pub(super) last_window_id: AtomicU64,
     /// Number of currently executing background action scopes using this session.
     /// Tap 1 only redirects user keystrokes while `active_scopes > 0` so an idle session can
     /// never hijack keys if the user switches to `target_pid` via Spotlight/hotkey/gesture.

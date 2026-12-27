@@ -476,6 +476,14 @@ impl LeaseManager {
         self.foreground_lock().is_some_and(|lock| lock.foreground_id == foreground_id)
     }
 
+    /// Arm a revocation fence for an in-flight `observe` on `lease_id` (trips on lease stop/revocation).
+    pub fn arm_observe_fence(&mut self, lease_id: &str) -> RevocationFence {
+        self.fences.retain(|(_, _, flag)| flag.strong_count() > 0);
+        let fence = RevocationFence::new();
+        self.fences.push((lease_id.to_string(), None, fence.downgrade()));
+        fence
+    }
+
     /// Arm an in-flight revocation fence for one `act` on `lease_id`. Foreground fences also trip
     /// when the foreground reservation held by `lease_id` right now is released.
     pub fn arm_fence(&mut self, lease_id: &str, foreground: bool) -> Result<RevocationFence, LeaseViolation> {

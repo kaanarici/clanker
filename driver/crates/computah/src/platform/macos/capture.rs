@@ -487,7 +487,7 @@ fn hit_window_at_point(
         if below_backdrop.is_some()
             && target != Some((pid, wid))
             && let Some(kind) = classify_display_sized_system_backdrop(pid, bounds, display_bounds).or_else(|| {
-                (layer > 0 && !super::verify::is_pid_blocked(pid))
+                (layer > 0 && target.is_none_or(|(t_pid, _)| pid != t_pid) && !super::verify::is_pid_blocked(pid))
                     .then_some(SystemBackdropKind::ClickThroughFloatingOverlay)
             })
         {

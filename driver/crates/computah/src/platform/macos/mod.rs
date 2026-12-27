@@ -500,6 +500,7 @@ impl SurfaceDriver for MacOsDriver {
     }
 
     fn observe_tree(&self, req: &TreeRequest<'_>) -> Result<AxTree, DriverError> {
+        let _fence = FenceScope::install(req.fence);
         let pid = req.pid;
         let start_epoch = self
             .pid_state

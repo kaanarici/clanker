@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::driver::ActionContext;
 use crate::policy::plain_label;
-use crate::protocol::{ActionKind, DeliveryMode, ElementSummary, MouseButton, ScrollDirection};
+use crate::protocol::{ActionKind, DeliveryMode, ElementSummary, MouseButton, Rect, ScrollDirection};
 use crate::receipt::{ActionEffect, ReadbackEvidence, RefusalCode};
 
 use super::ax::{RetainedElement, attached_sheet_window_ids, element_window_id, find_ax_window, text_stamp};
@@ -729,15 +729,22 @@ fn web_select_matches_want(obs: &str, want: &str) -> bool {
 /// Non-raising background `<select>` selection inside an `AXWebArea`: focuses via `AXFocused = true`
 /// inside `BackgroundFocusScope` and posts non-space type-ahead prefix keystrokes via `CGEventPostToPid`.
 /// Never expands the dropdown or sends space (which can pop open a focus-stealing layer-101 NSMenu).
+pub(super) struct PopupTarget<'a> {
+    pub(super) pid: u32,
+    pub(super) window_id: u64,
+    pub(super) win_bounds: Rect,
+    pub(super) make_key: &'a MakeKeyState,
+}
+
 fn select_web_popup_background(
     el: AXUIElementRef,
     element_id: u32,
     want: &str,
     raw_value: &str,
     before_val: Option<&str>,
-    pid: u32,
-    window_id: u64,
+    target: &PopupTarget<'_>,
 ) -> ActionEffect {
+    let PopupTarget { pid, window_id, win_bounds, make_key } = *target;
     let prefix = web_select_typeahead_prefix(want);
     if prefix.is_empty() || want.chars().any(char::is_control) {
         return ActionEffect::refused(
@@ -773,7 +780,11 @@ fn select_web_popup_background(
         Ok(scope) => scope,
         Err(eff) => return eff,
     };
-    let _z_guard = _scope.start_popup_z_order_guard();
+    if let Err(eff) = make_key.make_key_window(pid, window_id, win_bounds, true, |pt, button, count| {
+        super::input::post_single_background_click(pid, window_id, win_bounds, pt, button, count)
+    }) {
+        return eff;
+    }
     for attempt in 0..4 {
         if attempt > 0 {
             thread::sleep(Duration::from_millis(25));
@@ -828,6 +839,26 @@ fn select_web_popup_background(
                 }
                 thread::sleep(wait_deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(25)));
             }
+        }
+        // Re-verify live dropdown identity, focus, and non-sensitive keyboard recipient before every burst
+        // (especially after the 1.05 s typeahead reset sleep).
+        if let Err(eff) = check_fence() {
+            return eff;
+        }
+        if is_open() {
+            return opened();
+        }
+        if let Err(eff) = check_live_element(el, DeliveryMode::Background) {
+            return eff;
+        }
+        if !is_focused() {
+            return ActionEffect::refused(
+                RefusalCode::BackgroundUnavailable,
+                format!("web dropdown [{element_id}] lost focus before background keystroke delivery"),
+            );
+        }
+        if let Err(eff) = super::verify::recheck_keyboard_recipient(pid, window_id, true, None) {
+            return eff;
         }
         for (idx, ch) in prefix.chars().enumerate() {
             if idx > 0 {
@@ -985,9 +1016,9 @@ pub(super) fn perform_select_option(
     element_id: u32,
     value: &str,
     mode: DeliveryMode,
-    pid: u32,
-    window_id: u64,
+    target: &PopupTarget<'_>,
 ) -> ActionEffect {
+    let PopupTarget { pid, window_id, .. } = *target;
     if let Err(eff) = check_live_element(el, mode) {
         return eff;
     }
@@ -1003,7 +1034,7 @@ pub(super) fn perform_select_option(
     }
     let host = match web_area(el) {
         Ok(Some(_)) if mode == DeliveryMode::Background => {
-            return select_web_popup_background(el, element_id, want, value, before_val.as_deref(), pid, window_id);
+            return select_web_popup_background(el, element_id, want, value, before_val.as_deref(), target);
         }
         Ok(Some(area)) => match web_popup_host(el, &area) {
             Ok(host) => Some(host),
