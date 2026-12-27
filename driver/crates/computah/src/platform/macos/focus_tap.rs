@@ -19,15 +19,13 @@ use super::cf_helpers::process_serial_number;
 use super::cf_helpers::{monotonic_ms as monotonic_ms_u64, optional_spis};
 use super::fence::check_fence;
 use super::ffi::{
-    CFMachPortCreateRunLoopSource, CFMachPortInvalidate, CFRelease, CFRunLoopAddSource, CFRunLoopGetCurrent,
-    CFRunLoopRemoveSource, CFRunLoopRunInMode, CFRunLoopStop, CGEventCreateCopy, CGEventGetFlags,
-    CGEventGetIntegerValueField, CGEventPostToPid, CGEventRef, CGEventTapCreate, CGEventTapCreateForPid,
-    CGEventTapEnable, COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef, K_CG_ANNOTATED_SESSION_EVENT_TAP,
-    K_CG_EVENT_APPKIT_DEFINED, K_CG_EVENT_COMPOUND_SUBTYPE, K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAGS_CHANGED,
-    K_CG_EVENT_FOCUS_CAUSING_PID, K_CG_EVENT_FOCUS_CHANGE, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_FOCUS_CLAIM,
-    K_CG_EVENT_KEY_UP, K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_DOWN,
-    K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT,
-    K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT, K_CG_EVENT_TAP_OPTION_DEFAULT, K_CG_EVENT_TARGET_UNIX_PROCESS_ID,
+    CFRunLoopGetCurrent, CFRunLoopRunInMode, CGEventCreateCopy, CGEventGetFlags, CGEventGetIntegerValueField,
+    CGEventPostToPid, CGEventRef, CGEventTapCreate, CGEventTapCreateForPid, COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef,
+    K_CG_ANNOTATED_SESSION_EVENT_TAP, K_CG_EVENT_APPKIT_DEFINED, K_CG_EVENT_COMPOUND_SUBTYPE,
+    K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_FOCUS_CAUSING_PID, K_CG_EVENT_FOCUS_CHANGE,
+    K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_FOCUS_CLAIM, K_CG_EVENT_KEY_UP, K_CG_EVENT_LEFT_MOUSE_DOWN,
+    K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID,
+    K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_TAP_OPTION_DEFAULT, K_CG_EVENT_TARGET_UNIX_PROCESS_ID,
     K_CG_HEAD_INSERT_EVENT_TAP, K_CG_KEYBOARD_EVENT_KEYCODE, K_CG_MOUSE_EVENT_NUMBER, K_CG_TAIL_APPEND_EVENT_TAP,
     K_VK_TAB, ProcessSerialNumber, SUBTYPE_APP_DEACTIVATED, SUBTYPE_FOCUS_GAINED, SUBTYPE_FOCUS_LOST,
     SUBTYPE_FOCUS_WINDOW_LOST, SUBTYPE_KEY_FOCUS_CLAIM, is_computah_hid_event_tag, kCFRunLoopDefaultMode,
@@ -37,8 +35,8 @@ use super::ffi::{CGEventCreate, CGEventSetIntegerValueField, CGEventSetType};
 use crate::driver::RevocationFence;
 
 use super::tap_list::{
-    new_own_tap_ids_any, note_stopped_tap_ids, tap_ids_before, tap_setup_lock, wait_for_new_tap_keyboard_events,
-    wait_for_own_tap_drain,
+    OwnedEventTap, drain_run_loop_sources, new_own_tap_ids_any, note_stopped_tap_ids, reenable_tap_if_live,
+    stop_run_loop, tap_ids_before, tap_setup_lock, wait_for_new_tap_keyboard_events, wait_for_own_tap_drain,
 };
 
 const MAX_SWALLOWED_FOCUS_EVENTS: usize = 16;
@@ -51,8 +49,6 @@ const NO_RELEASE_STATUS: i64 = i64::MIN;
 /// How long a press may take to reach its app before the release goes out regardless. On a Mac with too much to do
 /// it took up to 820 ms.
 const PRESS_ARRIVAL_TIMEOUT: Duration = Duration::from_millis(1500);
-/// `kCFRunLoopRunHandledSource`
-const K_CF_RUN_LOOP_RUN_HANDLED_SOURCE: i32 = 4;
 
 /// The number of the last press of ours each watched app has received.
 ///
@@ -292,14 +288,7 @@ extern "C" fn focus_guard_tap_cb(
     // SAFETY: `user_info` points to heap-pinned `FocusTapContext` kept alive until port invalidation.
     let ctx = unsafe { &*(user_info.cast::<FocusTapContext>()) };
 
-    if event_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT || event_type == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT {
-        if !ctx.stop_flag.load(Ordering::Acquire) {
-            let port = ctx.tap_port.load(Ordering::Acquire);
-            if port != 0 {
-                // SAFETY: Re-enables our own live CFMachPortRef.
-                unsafe { CGEventTapEnable(port as *mut c_void, 1) };
-            }
-        }
+    if reenable_tap_if_live(event_type, !ctx.stop_flag.load(Ordering::Acquire), &ctx.tap_port) {
         return event;
     }
 
@@ -444,14 +433,7 @@ extern "C" fn target_pid_tap_cb(
     // SAFETY: `user_info` points to heap-pinned `FocusTapContext` kept alive until port invalidation.
     let ctx = unsafe { &*(user_info.cast::<FocusTapContext>()) };
 
-    if event_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT || event_type == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT {
-        if !ctx.stop_flag.load(Ordering::Acquire) {
-            let port = ctx.target_tap_port.load(Ordering::Acquire);
-            if port != 0 {
-                // SAFETY: Re-enables our own live per-PID CFMachPortRef.
-                unsafe { CGEventTapEnable(port as *mut c_void, 1) };
-            }
-        }
+    if reenable_tap_if_live(event_type, !ctx.stop_flag.load(Ordering::Acquire), &ctx.target_tap_port) {
         return event;
     }
 
@@ -665,8 +647,8 @@ impl MutationTap {
                     signal(false);
                     return;
                 };
-                // SAFETY: `ctx_ptr` remains pinned until after `CFMachPortInvalidate` below.
-                let tap = unsafe {
+                // SAFETY: `ctx_ptr` remains pinned until `main_tap` tears down below.
+                let Some(mut main_tap) = OwnedEventTap::from_port(unsafe {
                     CGEventTapCreate(
                         K_CG_ANNOTATED_SESSION_EVENT_TAP,
                         K_CG_TAIL_APPEND_EVENT_TAP,
@@ -675,38 +657,26 @@ impl MutationTap {
                         focus_guard_tap_cb,
                         ctx_ptr.cast(),
                     )
-                };
-                if tap.is_null() {
+                }) else {
                     drop(setup_guard);
                     signal(false);
                     return;
-                }
+                };
                 // Without key down/up the tap could not redirect stray keystrokes: fail closed.
-                let own_tap_ids = wait_for_new_tap_keyboard_events(
+                let Some(own_tap_ids) = wait_for_new_tap_keyboard_events(
                     &taps_before,
                     K_CG_ANNOTATED_SESSION_EVENT_TAP,
                     TAP_LIST_POLL_ATTEMPTS,
                     Duration::from_millis(10),
-                );
-                let src = if own_tap_ids.is_some() {
-                    // SAFETY: `tap` is a live owned CFMachPortRef.
-                    unsafe { CFMachPortCreateRunLoopSource(ptr::null(), tap, 0) }
-                } else {
-                    ptr::null_mut()
-                };
-                if src.is_null() {
-                    let dying_ids = own_tap_ids
-                        .unwrap_or_else(|| new_own_tap_ids_any(&taps_before, K_CG_ANNOTATED_SESSION_EVENT_TAP));
-                    // SAFETY: Invalidates and releases the tap we own before reporting failure.
-                    unsafe {
-                        CFMachPortInvalidate(tap);
-                        CFRelease(tap.cast());
-                    }
+                ) else {
+                    let dying_ids = new_own_tap_ids_any(&taps_before, K_CG_ANNOTATED_SESSION_EVENT_TAP);
+                    main_tap.teardown(None);
                     note_stopped_tap_ids(K_CG_ANNOTATED_SESSION_EVENT_TAP, &dying_ids);
                     drop(setup_guard);
                     signal(false);
                     return;
-                }
+                };
+                main_tap.track_stopped_ids(K_CG_ANNOTATED_SESSION_EVENT_TAP, own_tap_ids);
                 drop(setup_guard);
 
                 // Tap 2: optional per-PID target tap swallowing deactivation & focus-loss so the
@@ -717,52 +687,36 @@ impl MutationTap {
                     | (1u64 << K_CG_EVENT_LEFT_MOUSE_DOWN)
                     | (1u64 << K_CG_EVENT_RIGHT_MOUSE_DOWN)
                     | (1u64 << K_CG_EVENT_OTHER_MOUSE_DOWN);
-                let (target_tap, target_src) =
-                    i32::try_from(target_pid).ok().map_or((ptr::null_mut(), ptr::null_mut()), |t_pid| {
-                        // SAFETY: `ctx_ptr` remains pinned until both taps are invalidated below.
-                        let port = unsafe {
-                            CGEventTapCreateForPid(
-                                t_pid,
-                                K_CG_HEAD_INSERT_EVENT_TAP,
-                                K_CG_EVENT_TAP_OPTION_DEFAULT,
-                                target_mask,
-                                target_pid_tap_cb,
-                                ctx_ptr.cast(),
-                            )
-                        };
-                        if port.is_null() {
-                            return (ptr::null_mut(), ptr::null_mut());
-                        }
-                        // SAFETY: `port` is a live owned CFMachPortRef.
-                        let rls = unsafe { CFMachPortCreateRunLoopSource(ptr::null(), port, 0) };
-                        if rls.is_null() {
-                            // SAFETY: Cleanly invalidates/releases `port` if runloop source fails.
-                            unsafe {
-                                CFMachPortInvalidate(port);
-                                CFRelease(port.cast());
-                            }
-                            return (ptr::null_mut(), ptr::null_mut());
-                        }
-                        (port, rls)
-                    });
+                let mut target_tap = i32::try_from(target_pid).ok().and_then(|t_pid| {
+                    // SAFETY: `ctx_ptr` remains pinned until both taps tear down below.
+                    OwnedEventTap::from_port(unsafe {
+                        CGEventTapCreateForPid(
+                            t_pid,
+                            K_CG_HEAD_INSERT_EVENT_TAP,
+                            K_CG_EVENT_TAP_OPTION_DEFAULT,
+                            target_mask,
+                            target_pid_tap_cb,
+                            ctx_ptr.cast(),
+                        )
+                    })
+                });
 
-                ctx.tap_port.store(tap as usize, Ordering::Release);
-                if !target_tap.is_null() {
-                    ctx.target_tap_port.store(target_tap as usize, Ordering::Release);
+                ctx.tap_port.store(main_tap.port_addr(), Ordering::Release);
+                if let Some(tap2) = target_tap.as_ref() {
+                    ctx.target_tap_port.store(tap2.port_addr(), Ordering::Release);
                 }
 
-                // SAFETY: `tap`, `src`, and optional `target_tap`/`target_src` are live and removed/released below.
+                // SAFETY: `main_tap` and optional `target_tap` are attached to this thread's live CFRunLoop
+                // and explicitly torn down before `ctx` drops.
                 unsafe {
                     let rl = CFRunLoopGetCurrent();
                     if let (Some(retained), Ok(mut g)) = (CfRef::retain_borrowed(rl.cast_const()), rl_bg.lock()) {
                         *g = Some(retained);
                     }
-                    CFRunLoopAddSource(rl, src, kCFRunLoopDefaultMode);
-                    CGEventTapEnable(tap, 1);
+                    main_tap.attach_and_enable(rl);
                     let mut registered_watcher = false;
-                    if !target_tap.is_null() && !target_src.is_null() {
-                        CFRunLoopAddSource(rl, target_src, kCFRunLoopDefaultMode);
-                        CGEventTapEnable(target_tap, 1);
+                    if let Some(tap2) = target_tap.as_mut() {
+                        tap2.attach_and_enable(rl);
                         register_press_watcher(target_pid);
                         registered_watcher = true;
                     }
@@ -782,30 +736,19 @@ impl MutationTap {
                     if let Ok(mut g) = rl_bg.lock() {
                         *g = None;
                     }
-                    CGEventTapEnable(tap, 0);
-                    if !target_tap.is_null() {
-                        CGEventTapEnable(target_tap, 0);
+                    main_tap.disable();
+                    if let Some(tap2) = target_tap.as_ref() {
+                        tap2.disable();
                     }
-                    while CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, 1) == K_CF_RUN_LOOP_RUN_HANDLED_SOURCE {}
+                    drain_run_loop_sources();
 
                     if registered_watcher {
                         unregister_press_watcher(target_pid);
                     }
-                    if !target_tap.is_null() && !target_src.is_null() {
-                        CFRunLoopRemoveSource(rl, target_src, kCFRunLoopDefaultMode);
-                        CFMachPortInvalidate(target_tap);
-                        ctx.target_tap_port.store(0, Ordering::Release);
-                        CFRelease(target_src.cast());
-                        CFRelease(target_tap.cast());
+                    if let Some(tap2) = target_tap.take() {
+                        tap2.teardown(Some(&ctx.target_tap_port));
                     }
-                    CFRunLoopRemoveSource(rl, src, kCFRunLoopDefaultMode);
-                    CFMachPortInvalidate(tap);
-                    if let Some(ids) = &own_tap_ids {
-                        note_stopped_tap_ids(K_CG_ANNOTATED_SESSION_EVENT_TAP, ids);
-                    }
-                    ctx.tap_port.store(0, Ordering::Release);
-                    CFRelease(src.cast());
-                    CFRelease(tap.cast());
+                    main_tap.teardown(Some(&ctx.tap_port));
 
                     // Release/replay focus while Tap 1 & Tap 2 are already stopped.
                     on_teardown(&shared_bg);
@@ -826,10 +769,7 @@ impl MutationTap {
             return Some(Self { stop_flag, run_loop, thread: Mutex::new(Some(handle)) });
         }
         stop_flag.store(true, Ordering::Release);
-        if let Some(rl) = run_loop.lock().ok().and_then(|mut g| g.take()) {
-            // SAFETY: `rl` is CFRetain-owned; stopping it only wakes `CFRunLoopRunInMode`.
-            unsafe { CFRunLoopStop(rl.as_mut_ptr()) };
-        }
+        stop_run_loop(&run_loop);
         drop(handle.join());
         None
     }
@@ -840,10 +780,7 @@ impl MutationTap {
 
     pub(super) fn stop_immediate(&self) {
         self.stop_flag.store(true, Ordering::Release);
-        if let Some(rl) = self.run_loop.lock().ok().and_then(|mut g| g.take()) {
-            // SAFETY: `rl` is CFRetain-owned; stopping it only wakes `CFRunLoopRunInMode`.
-            unsafe { CFRunLoopStop(rl.as_mut_ptr()) };
-        }
+        stop_run_loop(&self.run_loop);
         let handle = self.thread.lock().ok().and_then(|mut g| g.take());
         if let Some(handle) = handle
             && handle.thread().id() != thread::current().id()

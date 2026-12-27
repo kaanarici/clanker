@@ -20,20 +20,19 @@ use super::ax::{check_live_point_target_hit, copy_ax_bool_or_int, copy_ax_string
 use super::ax_actions::{is_element_in_modal, perform_select_option, try_focus_element_background};
 use super::cf_helpers::{frontmost_application_pid, optional_spis};
 use super::fence::{check_fence, check_pointer_on_space};
-#[cfg(any(test, feature = "test-hooks"))]
-use super::ffi::CGEventGetIntegerValueField;
 use super::ffi::{
     CGEventCreateMouseEvent, CGEventPostToPid, CGEventSetFlags, CGEventSetIntegerValueField, CGEventSetLocation,
-    CGEventSourceCreate, CGPoint, COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef, K_CG_EVENT_FLAG_MASK_COMMAND,
-    K_CG_EVENT_FLAG_MASK_SHIFT, K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_EVENT_LEFT_MOUSE_UP,
-    K_CG_EVENT_MOUSE_ENTERED, K_CG_EVENT_MOUSE_MOVED, K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_UP,
-    K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_UP, K_CG_EVENT_SOURCE_STATE_HID_SYSTEM,
-    K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_WINDOW_ID, K_CG_MOUSE_BUTTON_CENTER,
+    CGEventSourceCreate, CGPoint, CfRef, K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAG_MASK_SHIFT,
+    K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_EVENT_MOUSE_ENTERED,
+    K_CG_EVENT_MOUSE_MOVED, K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_UP, K_CG_EVENT_RIGHT_MOUSE_DOWN,
+    K_CG_EVENT_RIGHT_MOUSE_UP, K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, K_CG_EVENT_WINDOW_ID, K_CG_MOUSE_BUTTON_CENTER,
     K_CG_MOUSE_BUTTON_LEFT, K_CG_MOUSE_BUTTON_RIGHT, K_CG_MOUSE_EVENT_BUTTON_NUMBER, K_CG_MOUSE_EVENT_CLICK_STATE,
     K_CG_MOUSE_EVENT_DELTA_X, K_CG_MOUSE_EVENT_DELTA_Y, K_CG_MOUSE_EVENT_NUMBER, K_CG_MOUSE_EVENT_PAIR_NUMBER,
     K_CG_MOUSE_EVENT_SUBTYPE, K_CG_MOUSE_EVENT_WINDOW_UNDER_POINTER, K_CG_MOUSE_EVENT_WINDOW_UNDER_POINTER_CAN_HANDLE,
     K_CG_MOUSE_SUBTYPE_TOUCH,
 };
+#[cfg(any(test, feature = "test-hooks"))]
+use super::ffi::{CGEventGetIntegerValueField, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID};
 use super::focus::{BackgroundFocusScope, MakeKeyState};
 use super::keyboard::{post_key_chord, post_unicode_text};
 use super::objc_rt::{
@@ -673,8 +672,7 @@ fn build_background_mouse_entered_event(window_id: u64, win_bounds: Rect, pt: (f
             ptr::null_mut(),
         );
         let ev = nsevent_copy_cg(ns_ev)?;
-        CGEventSetIntegerValueField(ev.as_mut_ptr(), K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, i64::from(std::process::id()));
-        CGEventSetIntegerValueField(ev.as_mut_ptr(), K_CG_EVENT_SOURCE_USER_DATA, COMPUTAH_SYNTHETIC_EVENT_MAGIC);
+        super::focus::stamp_synthetic_event(&ev);
         CGEventSetLocation(ev.as_mut_ptr(), CGPoint { x: pt.0, y: pt.1 });
         stamp_background_routing(&ev, window_id, win_bounds, pt);
         Some(ev)
@@ -796,8 +794,7 @@ pub(super) fn build_mouse_event(
             }
         };
 
-        CGEventSetIntegerValueField(ev.as_mut_ptr(), K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, i64::from(std::process::id()));
-        CGEventSetIntegerValueField(ev.as_mut_ptr(), K_CG_EVENT_SOURCE_USER_DATA, COMPUTAH_SYNTHETIC_EVENT_MAGIC);
+        super::focus::stamp_synthetic_event(&ev);
         CGEventSetIntegerValueField(ev.as_mut_ptr(), K_CG_MOUSE_EVENT_CLICK_STATE, click_state);
         if let Some((dx, dy)) = delta {
             CGEventSetIntegerValueField(ev.as_mut_ptr(), K_CG_MOUSE_EVENT_DELTA_X, dx);

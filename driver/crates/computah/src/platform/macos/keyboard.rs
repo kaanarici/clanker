@@ -19,11 +19,11 @@ use super::fence::check_fence;
 use super::ffi::CGEventRef;
 use super::ffi::{
     AXUIElementSetAttributeValue, CGEventCreateKeyboardEvent, CGEventKeyboardSetUnicodeString, CGEventPostToPid,
-    CGEventSetFlags, CGEventSetIntegerValueField, COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef, K_AX_ERROR_ACTION_UNSUPPORTED,
+    CGEventSetFlags, CGEventSetIntegerValueField, CfRef, K_AX_ERROR_ACTION_UNSUPPORTED,
     K_AX_ERROR_ATTRIBUTE_UNSUPPORTED, K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_SUCCESS,
     K_CG_EVENT_FLAG_MASK_ALTERNATE, K_CG_EVENT_FLAG_MASK_COMMAND, K_CG_EVENT_FLAG_MASK_CONTROL,
     K_CG_EVENT_FLAG_MASK_NUMERIC_PAD, K_CG_EVENT_FLAG_MASK_SECONDARY_FN, K_CG_EVENT_FLAG_MASK_SHIFT,
-    K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_WINDOW_ID,
+    K_CG_EVENT_WINDOW_ID,
 };
 use super::focus::{BackgroundFocusScope, MakeKeyState};
 use super::input::{create_synthetic_event_source, post_single_background_click};
@@ -165,12 +165,7 @@ fn build_keyboard_event_pair(
             // Always stamp flags unconditionally (including `0`) so physically held modifiers in
             // another app can never leak onto zero-modifier synthetic keystrokes.
             CGEventSetFlags(ev.as_mut_ptr(), stamped_flags);
-            CGEventSetIntegerValueField(
-                ev.as_mut_ptr(),
-                K_CG_EVENT_SOURCE_UNIX_PROCESS_ID,
-                i64::from(std::process::id()),
-            );
-            CGEventSetIntegerValueField(ev.as_mut_ptr(), K_CG_EVENT_SOURCE_USER_DATA, COMPUTAH_SYNTHETIC_EVENT_MAGIC);
+            super::focus::stamp_synthetic_event(ev);
         }
         Ok((down, up))
     }

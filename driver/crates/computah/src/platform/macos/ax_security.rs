@@ -1221,81 +1221,68 @@ fn menu_item_matches_shortcut(target_normalized: &str, key: &MenuKey) -> Option<
     key.candidates().into_iter().find(|raw| normalize_key_chord(raw).ok().is_some_and(|norm| canon(&norm) == want))
 }
 
+fn fail_closed_menu(what: &str, rc: i32) -> String {
+    format!("{what} failed (AXError {rc}); refusing background command shortcut fail-closed")
+}
+
 /// Walk `pid`'s native `AXMenuBar` in menu-bar DFS order (App -> File -> Edit -> View -> ...,
 /// skipping the Apple menu and unreadable top-level entries) to locate the first enabled
 /// `AXMenuItem` bound to `normalized` (e.g. `cmd+s`, `cmd+z`). DFS avoids triggering lazy
 /// `menuNeedsUpdate:` across unrelated later menus (e.g. LibreOffice's 12 top-level menus)
 /// before reaching `File > Save` or `Edit > Undo`. Enforces menu policy blocks fail-closed.
 pub(super) fn find_background_menu_shortcut_item(pid: u32, normalized: &str, mode: DeliveryMode) -> MenuShortcutLookup {
+    match find_background_menu_shortcut_inner(pid, normalized, mode) {
+        Ok(Some((element, title))) => MenuShortcutLookup::Found { element, title },
+        Ok(None) => MenuShortcutLookup::None,
+        Err(reason) => MenuShortcutLookup::Blocked(reason),
+    }
+}
+
+fn find_background_menu_shortcut_inner(
+    pid: u32,
+    normalized: &str,
+    mode: DeliveryMode,
+) -> Result<Option<(CfRef, String)>, String> {
     let deadline = Instant::now() + MENU_SHORTCUT_LOOKUP_BUDGET;
     let Some(app_el) = ax_app(pid, HIT_PARENT_TIMEOUT_SECS) else {
-        return MenuShortcutLookup::None;
+        return Ok(None);
     };
     if !apply_deadline_timeout(app_el.as_ptr(), deadline) {
-        return MenuShortcutLookup::Blocked("menu bar policy lookup timed out".into());
+        return Err("menu bar policy lookup timed out".into());
     }
-    let bar = match copy_ax_raw(app_el.as_ptr(), "AXMenuBar") {
-        Ok(Some(val)) => {
-            // SAFETY: Verifies `val` is an AXUIElementRef before using it as an AX handle.
-            if unsafe { CFGetTypeID(val.as_ptr()) != AXUIElementGetTypeID() } {
-                return MenuShortcutLookup::Blocked("AXMenuBar returned non-AXUIElement".into());
-            }
-            val
-        }
-        Ok(None) => return MenuShortcutLookup::None,
-        Err(rc) => {
-            return MenuShortcutLookup::Blocked(format!(
-                "AXMenuBar query failed (AXError {rc}); refusing background command shortcut fail-closed"
-            ));
-        }
+    let Some(bar) = super::ax_filters::copy_ax_ui_element_checked(app_el.as_ptr(), "AXMenuBar")
+        .map_err(|rc| fail_closed_menu("AXMenuBar query", rc))?
+    else {
+        return Ok(None);
     };
     if ax_element_pid_checked(bar.as_ptr()).ok() != Some(pid) || !apply_deadline_timeout(bar.as_ptr(), deadline) {
-        return MenuShortcutLookup::Blocked("AXMenuBar ownership or deadline could not be verified".into());
+        return Err("AXMenuBar ownership or deadline could not be verified".into());
     }
 
-    let mut top_items: Vec<CfRef> = Vec::new();
     const MAX_MENUBAR_TOP_ITEMS: usize = 32;
-    let bar_children = match copy_ax_element_array_paged_checked(bar.as_ptr(), "AXChildren", MAX_MENUBAR_TOP_ITEMS + 1)
-    {
-        Ok(children) if children.len() > MAX_MENUBAR_TOP_ITEMS => {
-            return MenuShortcutLookup::Blocked(
-                "AXMenuBar exceeded top-level item limit; refusing background command shortcut fail-closed".into(),
-            );
-        }
-        Ok(children) => children,
-        Err(rc) => {
-            return MenuShortcutLookup::Blocked(format!(
-                "AXMenuBar children query failed (AXError {rc}); refusing background command shortcut fail-closed"
-            ));
-        }
-    };
+    let bar_children = copy_ax_element_array_paged_checked(bar.as_ptr(), "AXChildren", MAX_MENUBAR_TOP_ITEMS + 1)
+        .map_err(|rc| fail_closed_menu("AXMenuBar children query", rc))?;
+    if bar_children.len() > MAX_MENUBAR_TOP_ITEMS {
+        return Err("AXMenuBar exceeded top-level item limit; refusing background command shortcut fail-closed".into());
+    }
+    let mut top_items: Vec<CfRef> = Vec::with_capacity(bar_children.len());
     for (idx, top_item) in bar_children.into_iter().enumerate() {
         if Instant::now() >= deadline {
-            return MenuShortcutLookup::Blocked("menu bar policy scan timed out".into());
+            return Err("menu bar policy scan timed out".into());
         }
-        match ax_element_pid_checked(top_item.as_ptr()) {
-            Ok(item_pid) if item_pid == pid => {}
-            Ok(_) => continue,
-            Err(rc) => {
-                return MenuShortcutLookup::Blocked(format!(
-                    "AXMenuBarItem ownership query failed (AXError {rc}); refusing background command shortcut fail-closed"
-                ));
-            }
+        if ax_element_pid_checked(top_item.as_ptr())
+            .map_err(|rc| fail_closed_menu("AXMenuBarItem ownership query", rc))?
+            != pid
+        {
+            continue;
         }
-        match read_menubar_item_labels(top_item.as_ptr(), deadline) {
-            Ok((title, desc)) => {
-                if (idx == 0 && is_blocked_menubar_labels(title.as_deref(), desc.as_deref()))
-                    || title.as_deref().is_some_and(is_apple_menu_label)
-                    || desc.as_deref().is_some_and(is_apple_menu_label)
-                {
-                    continue;
-                }
-            }
-            Err(rc) => {
-                return MenuShortcutLookup::Blocked(format!(
-                    "AXMenuBarItem label query failed (AXError {rc}); refusing background command shortcut fail-closed"
-                ));
-            }
+        let (title, desc) = read_menubar_item_labels(top_item.as_ptr(), deadline)
+            .map_err(|rc| fail_closed_menu("AXMenuBarItem label query", rc))?;
+        if (idx == 0 && is_blocked_menubar_labels(title.as_deref(), desc.as_deref()))
+            || title.as_deref().is_some_and(is_apple_menu_label)
+            || desc.as_deref().is_some_and(is_apple_menu_label)
+        {
+            continue;
         }
         top_items.push(top_item);
     }
@@ -1305,29 +1292,16 @@ pub(super) fn find_background_menu_shortcut_item(pid: u32, normalized: &str, mod
     let mut visited = 0usize;
     while let Some((el, depth)) = stack.pop() {
         if Instant::now() >= deadline || !apply_deadline_timeout(el.as_ptr(), deadline) {
-            return MenuShortcutLookup::Blocked("menu bar policy scan timed out".into());
+            return Err("menu bar policy scan timed out".into());
         }
         if visited >= MAX_MENU_SHORTCUT_NODES {
-            return MenuShortcutLookup::Blocked("menu bar policy scan exceeded node budget".into());
+            return Err("menu bar policy scan exceeded node budget".into());
         }
         visited += 1;
         if depth >= 3 {
-            let batch = match copy_attrs(el.as_ptr(), MENU_ITEM_ATTRS) {
-                Ok(batch) => batch,
-                Err(rc) => {
-                    return MenuShortcutLookup::Blocked(format!(
-                        "menu item attribute batch failed (AXError {rc}); refusing background command shortcut fail-closed"
-                    ));
-                }
-            };
-            let role = match batch_string_checked(&batch, 0) {
-                Ok(role) => role,
-                Err(rc) => {
-                    return MenuShortcutLookup::Blocked(format!(
-                        "menu item AXRole read failed (AXError {rc}); refusing background command shortcut fail-closed"
-                    ));
-                }
-            };
+            let batch = copy_attrs(el.as_ptr(), MENU_ITEM_ATTRS)
+                .map_err(|rc| fail_closed_menu("menu item attribute batch", rc))?;
+            let role = batch_string_checked(&batch, 0).map_err(|rc| fail_closed_menu("menu item AXRole read", rc))?;
             if role.as_deref() == Some("AXMenuItem") {
                 match evaluate_menu_shortcut_attrs(
                     normalized,
@@ -1340,82 +1314,61 @@ pub(super) fn find_background_menu_shortcut_item(pid: u32, normalized: &str, mod
                     batch_bool_checked(&batch, 2),
                 ) {
                     MenuAttrMatch::NoMatch => {}
-                    MenuAttrMatch::Blocked(reason) => return MenuShortcutLookup::Blocked(reason),
+                    MenuAttrMatch::Blocked(reason) => return Err(reason),
                     MenuAttrMatch::Matched { title, enabled } => {
                         if ax_element_pid_checked(el.as_ptr()).ok() != Some(pid) {
-                            return MenuShortcutLookup::Blocked(
-                                "menu item process identity could not be verified".into(),
-                            );
+                            return Err("menu item process identity could not be verified".into());
                         }
                         if enabled != Some(false) {
-                            return MenuShortcutLookup::Found { element: el, title };
+                            return Ok(Some((el, title)));
                         }
                     }
                 }
             }
         }
         if depth >= MAX_MENU_SHORTCUT_DEPTH {
-            match copy_ax_element_array_paged_checked(el.as_ptr(), "AXChildren", 1) {
-                Ok(c) if c.is_empty() => continue,
-                Ok(_) => {
-                    return MenuShortcutLookup::Blocked(
-                        "menu bar policy scan exceeded depth limit; refusing background command shortcut fail-closed"
-                            .into(),
-                    );
-                }
-                Err(rc) => {
-                    return MenuShortcutLookup::Blocked(format!(
-                        "menu depth probe failed (AXError {rc}); refusing background command shortcut fail-closed"
-                    ));
-                }
+            let probe = copy_ax_element_array_paged_checked(el.as_ptr(), "AXChildren", 1)
+                .map_err(|rc| fail_closed_menu("menu depth probe", rc))?;
+            if probe.is_empty() {
+                continue;
             }
+            return Err(
+                "menu bar policy scan exceeded depth limit; refusing background command shortcut fail-closed".into()
+            );
         }
         let max_children = if depth == 1 { 4 } else { 64 };
-        let children = match copy_ax_element_array_paged_checked(el.as_ptr(), "AXChildren", max_children + 1) {
-            Ok(children) if children.len() > max_children => {
-                return MenuShortcutLookup::Blocked(
-                    "menu exceeded child budget; refusing background command shortcut fail-closed".into(),
-                );
-            }
-            Ok(children) => children,
-            Err(rc) => {
-                return MenuShortcutLookup::Blocked(format!(
-                    "menu children query failed (AXError {rc}); refusing background command shortcut fail-closed"
-                ));
-            }
-        };
+        let children = copy_ax_element_array_paged_checked(el.as_ptr(), "AXChildren", max_children + 1)
+            .map_err(|rc| fail_closed_menu("menu children query", rc))?;
+        if children.len() > max_children {
+            return Err("menu exceeded child budget; refusing background command shortcut fail-closed".into());
+        }
         for child in children.into_iter().rev() {
             if Instant::now() >= deadline {
-                return MenuShortcutLookup::Blocked("menu bar policy scan timed out".into());
+                return Err("menu bar policy scan timed out".into());
             }
             if depth == 1 {
                 if !apply_deadline_timeout(child.as_ptr(), deadline) {
-                    return MenuShortcutLookup::Blocked("menu bar policy scan timed out".into());
+                    return Err("menu bar policy scan timed out".into());
                 }
-                match ax_element_pid_checked(child.as_ptr()) {
-                    Ok(child_pid) if child_pid == pid => {}
-                    Ok(_) => continue,
-                    Err(rc) => {
-                        return MenuShortcutLookup::Blocked(format!(
-                            "menu child ownership query failed (AXError {rc}); refusing background command shortcut fail-closed"
-                        ));
-                    }
+                if ax_element_pid_checked(child.as_ptr())
+                    .map_err(|rc| fail_closed_menu("menu child ownership query", rc))?
+                    != pid
+                {
+                    continue;
                 }
-                match copy_ax_string_checked(child.as_ptr(), "AXRole") {
-                    Ok(role) if role.as_deref() == Some("AXMenu") => {}
-                    Ok(_) => continue,
-                    Err(rc) => {
-                        return MenuShortcutLookup::Blocked(format!(
-                            "menu AXRole read failed (AXError {rc}); refusing background command shortcut fail-closed"
-                        ));
-                    }
+                if copy_ax_string_checked(child.as_ptr(), "AXRole")
+                    .map_err(|rc| fail_closed_menu("menu AXRole read", rc))?
+                    .as_deref()
+                    != Some("AXMenu")
+                {
+                    continue;
                 }
             }
             stack.push((child, depth + 1));
         }
     }
 
-    MenuShortcutLookup::None
+    Ok(None)
 }
 
 #[derive(Debug, PartialEq, Eq)]

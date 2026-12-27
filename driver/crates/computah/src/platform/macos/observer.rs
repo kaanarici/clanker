@@ -16,9 +16,10 @@ use super::ffi::{
     AXObserverAddNotification, AXObserverCreate, AXObserverGetRunLoopSource, AXObserverRef,
     AXObserverRemoveNotification, AXUIElementCopyAttributeValue, AXUIElementCreateApplication, AXUIElementRef,
     AXUIElementSetMessagingTimeout, CFRunLoopAddSource, CFRunLoopGetCurrent, CFRunLoopRemoveSource, CFRunLoopRunInMode,
-    CFRunLoopStop, CFStringRef, CfRef, K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_SUCCESS,
+    CFStringRef, CfRef, K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_SUCCESS,
     kCFRunLoopDefaultMode,
 };
+use super::tap_list::stop_run_loop;
 
 const AX_NOTIFICATIONS: &[&str] = &[
     "AXWindowCreated",
@@ -336,10 +337,7 @@ impl AxObserverHandle {
 
     fn stop(&mut self) {
         self.stop_flag.store(true, Ordering::Release);
-        if let Some(rl) = self.run_loop.lock().ok().and_then(|mut g| g.take()) {
-            // SAFETY: `rl` is CFRetain-owned; `CFRunLoopStop` wakes the observer thread.
-            unsafe { CFRunLoopStop(rl.as_mut_ptr()) };
-        }
+        stop_run_loop(&self.run_loop);
         if let Some(handle) = self.thread.take()
             && handle.thread().id() != thread::current().id()
         {

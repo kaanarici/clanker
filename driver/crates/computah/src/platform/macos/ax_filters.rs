@@ -96,6 +96,22 @@ pub(super) fn deadline_timeout(deadline: Instant, max_secs: f32) -> Option<f32> 
     (left > 0.001).then(|| left.min(max_secs))
 }
 
+/// Read an AX attribute expected to hold an `AXUIElementRef`, returning `Ok(None)` when absent
+/// and failing closed (`Err`) on any AX IPC error or non-`AXUIElement` type.
+pub(super) fn copy_ax_ui_element_checked(el: AXUIElementRef, attr: &str) -> Result<Option<CfRef>, i32> {
+    match copy_ax_raw(el, attr)? {
+        None => Ok(None),
+        Some(val) => {
+            // SAFETY: `val` is a valid live CF object.
+            if unsafe { CFGetTypeID(val.as_ptr()) == AXUIElementGetTypeID() } {
+                Ok(Some(val))
+            } else {
+                Err(K_AX_ERROR_CANNOT_COMPLETE)
+            }
+        }
+    }
+}
+
 /// Reads `AXParent` before `deadline`. `Ok(None)` is a real root.
 pub(super) fn copy_ax_parent(el: AXUIElementRef, deadline: Instant) -> Result<Option<CfRef>, i32> {
     set_ax_timeout_secs(el, deadline_timeout(deadline, PARENT_TIMEOUT_SECS).ok_or(K_AX_ERROR_CANNOT_COMPLETE)?);

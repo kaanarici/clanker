@@ -350,6 +350,7 @@ pub(super) fn walk_window(
         id_table: &mut id_table,
         used_ids: &mut used_ids,
         nodes: Vec::with_capacity(256),
+        node_index_by_id: HashMap::with_capacity(256),
         elements: HashMap::with_capacity(256),
         visited: Visited::default(),
         exhausted: false,
@@ -389,15 +390,16 @@ pub(super) fn walk_window(
 
     let AxWalker { mut nodes, elements, .. } = walker;
     let mut focused = nodes.iter().filter(|node| node.flags.focused);
-    if focused.nth(1).is_some() {
-        let focused_id = apply_deadline_timeout(app_el.as_ptr(), deadline)
+    if focused.nth(1).is_some()
+        && let Some(focused_id) = apply_deadline_timeout(app_el.as_ptr(), deadline)
             .then(|| copy_ax_ui_element(app_el.as_ptr(), "AXFocusedUIElement"))
             .flatten()
             .and_then(|target| {
                 elements.iter().find_map(|(&id, item)| is_same(target.as_ptr(), item.handle.as_ptr()).then_some(id))
-            });
+            })
+    {
         for node in &mut nodes {
-            node.flags.focused = Some(node.id) == focused_id;
+            node.flags.focused = node.id == focused_id;
         }
     }
     if !is_live() {
@@ -580,6 +582,7 @@ struct AxWalker<'a> {
     id_table: &'a mut WindowElementIdTable,
     used_ids: &'a mut HashSet<u32>,
     nodes: Vec<AxNode>,
+    node_index_by_id: HashMap<u32, usize>,
     elements: HashMap<u32, RetainedElement>,
     visited: Visited,
     exhausted: bool,
@@ -758,7 +761,7 @@ impl AxWalker<'_> {
             && parent_id.is_some_and(|pid| {
                 let text = if !label.is_empty() { label.trim() } else { value.as_deref().unwrap_or("").trim() };
                 !text.is_empty()
-                    && self.nodes.iter().rev().find(|n| n.id == pid).is_some_and(|p| {
+                    && self.node_index_by_id.get(&pid).and_then(|&idx| self.nodes.get(idx)).is_some_and(|p| {
                         p.label.trim() == text || p.value.as_deref().is_some_and(|pv| pv.trim() == text)
                     })
             });
@@ -806,6 +809,7 @@ impl AxWalker<'_> {
             "AXTextField" => enclosing_table.map(|(stamp, _)| stamp),
             _ => None,
         };
+        self.node_index_by_id.insert(id, self.nodes.len());
         self.nodes.push(AxNode {
             id,
             parent_id,

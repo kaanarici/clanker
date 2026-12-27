@@ -4,7 +4,9 @@
 #![allow(unsafe_code, reason = "isolated macOS Quartz event-tap list FFI")]
 
 use std::collections::HashSet;
+use std::ffi::c_void;
 use std::ptr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -12,8 +14,139 @@ use std::time::{Duration, Instant};
 use crate::platform::planner::{EventTapRow, new_event_tap_grants};
 
 use super::ffi::{
-    CGEventTapInformation, CGGetEventTapList, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP, K_CG_HID_EVENT_TAP,
+    CFMachPortCreateRunLoopSource, CFMachPortInvalidate, CFMachPortRef, CFRelease, CFRunLoopAddSource,
+    CFRunLoopRemoveSource, CFRunLoopRunInMode, CFRunLoopSourceRef, CFRunLoopStop, CGEventTapEnable,
+    CGEventTapInformation, CGGetEventTapList, CfRef, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP,
+    K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT, K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT, K_CG_HID_EVENT_TAP,
+    kCFRunLoopDefaultMode,
 };
+
+/// `kCFRunLoopRunHandledSource`
+const K_CF_RUN_LOOP_RUN_HANDLED_SOURCE: i32 = 4;
+
+/// Handle an OS tap-disabled event (`Timeout` / `UserInput`), re-enabling `port` when `keep_alive`
+/// is true. Returns `true` when `event_type` was a tap-disabled notice and the callback should
+/// return the event unchanged.
+pub(super) fn reenable_tap_if_live(event_type: u32, keep_alive: bool, port: &AtomicUsize) -> bool {
+    if event_type != K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT && event_type != K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT {
+        return false;
+    }
+    if keep_alive {
+        let raw = port.load(Ordering::Acquire);
+        if raw != 0 {
+            // SAFETY: `raw` is this tap's live CFMachPortRef while not stopping.
+            unsafe { CGEventTapEnable(raw as *mut c_void, 1) };
+        }
+    }
+    true
+}
+
+/// Drain any callbacks already queued on the current thread's `CFRunLoop` after disabling taps so
+/// WindowServer never drops a person's key that arrived before disable took effect.
+pub(super) fn drain_run_loop_sources() {
+    // SAFETY: Non-blocking single-source drain on the current thread's own CFRunLoop.
+    while unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, 1) } == K_CF_RUN_LOOP_RUN_HANDLED_SOURCE {}
+}
+
+/// Wake a background `CFRunLoop` thread stored in `slot` by taking and stopping its retained handle.
+pub(super) fn stop_run_loop(slot: &Mutex<Option<CfRef>>) {
+    if let Some(rl) = slot.lock().ok().and_then(|mut g| g.take()) {
+        // SAFETY: `rl` is CFRetain-owned; `CFRunLoopStop` only wakes `CFRunLoopRunInMode`.
+        unsafe { CFRunLoopStop(rl.as_mut_ptr()) };
+    }
+}
+
+/// RAII wrapper over a Quartz `CGEventTap` (`CFMachPortRef`) and its `CFRunLoopSourceRef`.
+///
+/// Guarantees that source creation failures never leak the mach port, and that teardown always
+/// disables the tap, removes its run-loop source, records stopped tap IDs, invalidates the port,
+/// clears the callback's atomic port slot, and releases both CF handles in the right order.
+pub(super) struct OwnedEventTap {
+    port: CFMachPortRef,
+    source: CFRunLoopSourceRef,
+    attached_rl: *mut c_void,
+    stopped_tracking: Option<(u32, Vec<u32>)>,
+}
+
+impl OwnedEventTap {
+    /// Wrap a newly created non-null `CFMachPortRef` by creating its `CFRunLoopSourceRef`.
+    /// On null `port` or source creation failure, invalidates and releases `port` and returns `None`.
+    pub(super) fn from_port(port: CFMachPortRef) -> Option<Self> {
+        if port.is_null() {
+            return None;
+        }
+        // SAFETY: `port` is a live owned CFMachPortRef.
+        let source = unsafe { CFMachPortCreateRunLoopSource(ptr::null(), port, 0) };
+        if source.is_null() {
+            // SAFETY: Invalidates and releases `port` cleanly when source creation fails.
+            unsafe {
+                CFMachPortInvalidate(port);
+                CFRelease(port.cast());
+            }
+            return None;
+        }
+        Some(Self { port, source, attached_rl: ptr::null_mut(), stopped_tracking: None })
+    }
+
+    pub(super) fn port_addr(&self) -> usize {
+        self.port as usize
+    }
+
+    pub(super) fn track_stopped_ids(&mut self, tap_point: u32, ids: Vec<u32>) {
+        self.stopped_tracking = Some((tap_point, ids));
+    }
+
+    /// Attach to `rl` on the owning run-loop thread and enable event delivery.
+    pub(super) unsafe fn attach_and_enable(&mut self, rl: *mut c_void) {
+        // SAFETY: Caller guarantees `rl` is the current thread's live CFRunLoopRef and outlives `self`.
+        unsafe {
+            CFRunLoopAddSource(rl, self.source, kCFRunLoopDefaultMode);
+            CGEventTapEnable(self.port, 1);
+        }
+        self.attached_rl = rl;
+    }
+
+    pub(super) fn disable(&self) {
+        // SAFETY: `self.port` is live until `Drop`.
+        unsafe { CGEventTapEnable(self.port, 0) };
+    }
+
+    /// Explicitly tear down the tap and clear `port_slot` right after `CFMachPortInvalidate`.
+    pub(super) fn teardown(mut self, port_slot: Option<&AtomicUsize>) {
+        self.teardown_inner(port_slot);
+    }
+
+    fn teardown_inner(&mut self, port_slot: Option<&AtomicUsize>) {
+        if self.port.is_null() {
+            return;
+        }
+        // SAFETY: `self.port` and `self.source` are owned CF handles created together in `from_port`.
+        unsafe {
+            CGEventTapEnable(self.port, 0);
+            if !self.attached_rl.is_null() {
+                CFRunLoopRemoveSource(self.attached_rl, self.source, kCFRunLoopDefaultMode);
+                self.attached_rl = ptr::null_mut();
+            }
+            CFMachPortInvalidate(self.port);
+            if let Some((tap_point, ids)) = self.stopped_tracking.take() {
+                note_stopped_tap_ids(tap_point, &ids);
+            }
+            if let Some(slot) = port_slot {
+                slot.store(0, Ordering::Release);
+            }
+            CFRelease(self.source.cast());
+            CFRelease(self.port.cast());
+        }
+        self.source = ptr::null_mut();
+        self.port = ptr::null_mut();
+    }
+}
+
+impl Drop for OwnedEventTap {
+    fn drop(&mut self) {
+        self.teardown_inner(None);
+    }
+}
 
 /// `kCGEventKeyDown | kCGEventKeyUp`: required for Escape abort and stray-keystroke redirection.
 const KEYBOARD_EVENTS_MASK: u64 = (1u64 << K_CG_EVENT_KEY_DOWN) | (1u64 << K_CG_EVENT_KEY_UP);

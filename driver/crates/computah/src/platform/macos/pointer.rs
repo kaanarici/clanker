@@ -15,10 +15,9 @@ use super::capture::{query_above_window_records, query_above_window_records_for_
 use super::cf_helpers::{cf_string, optional_spis};
 use super::fence::check_fence;
 use super::ffi::{
-    AXUIElementGetAttributeValueCount, CGEventCreateScrollWheelEvent2, CGEventSetFlags, CGEventSetIntegerValueField,
-    CGEventSetLocation, CGPoint, COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef, K_AX_ERROR_INVALID_UI_ELEMENT,
-    K_AX_ERROR_SUCCESS, K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_EVENT_LEFT_MOUSE_UP,
-    K_CG_EVENT_MOUSE_MOVED, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_MOUSE_BUTTON_LEFT,
+    AXUIElementGetAttributeValueCount, CGEventCreateScrollWheelEvent2, CGEventSetFlags, CGEventSetLocation, CGPoint,
+    CfRef, K_AX_ERROR_INVALID_UI_ELEMENT, K_AX_ERROR_SUCCESS, K_CG_EVENT_LEFT_MOUSE_DOWN,
+    K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT,
     K_CG_SCROLL_EVENT_UNIT_PIXEL,
 };
 use super::focus::MakeKeyState;
@@ -221,8 +220,7 @@ fn build_scroll_event(pt: (f64, f64), w1: i32, w2: i32) -> Result<CfRef, ActionE
         )
         .ok_or_else(|| ActionEffect::refused(RefusalCode::InvalidAction, "CGEventCreateScrollWheelEvent2 failed"))?;
         CGEventSetFlags(ev.as_mut_ptr(), 0);
-        CGEventSetIntegerValueField(ev.as_mut_ptr(), K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, i64::from(std::process::id()));
-        CGEventSetIntegerValueField(ev.as_mut_ptr(), K_CG_EVENT_SOURCE_USER_DATA, COMPUTAH_SYNTHETIC_EVENT_MAGIC);
+        super::focus::stamp_synthetic_event(&ev);
         CGEventSetLocation(ev.as_mut_ptr(), CGPoint { x: pt.0, y: pt.1 });
         Ok(ev)
     }

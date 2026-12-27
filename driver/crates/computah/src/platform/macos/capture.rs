@@ -107,21 +107,30 @@ fn is_selectable_cg_window(title: &str, on_screen: bool, alpha: f64, bounds: Rec
     !is_hidden_menubar_strip && !is_hidden_backing_tile && alpha > 0.01 && bounds.width >= 32.0 && bounds.height >= 32.0
 }
 
+/// Core WindowServer dictionary header fields shared across window listing, overlay queries,
+/// foreground hit-testing, and z-order checks.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CgWindowHeader {
+    pub(super) pid: u32,
+    pub(super) window_id: u64,
+    pub(super) layer: i32,
+}
+
+impl CgWindowHeader {
+    pub(super) fn parse(dict: CFTypeRef) -> Option<Self> {
+        if dict.is_null() {
+            return None;
+        }
+        let pid = cf_number_i64(cf_dict_get(dict, "kCGWindowOwnerPID")).and_then(|v| u32::try_from(v).ok())?;
+        let window_id = cf_number_i64(cf_dict_get(dict, "kCGWindowNumber")).and_then(|v| u64::try_from(v).ok())?;
+        let layer = cf_number_i64(cf_dict_get(dict, "kCGWindowLayer")).and_then(|v| i32::try_from(v).ok()).unwrap_or(0);
+        Some(Self { pid, window_id, layer })
+    }
+}
+
 fn parse_window_dict(dict: CFTypeRef, filter_pid: Option<u32>, layer_ok: impl Fn(i32) -> bool) -> Option<WindowInfo> {
-    if dict.is_null() {
-        return None;
-    }
-    let pid_i64 = cf_number_i64(cf_dict_get(dict, "kCGWindowOwnerPID"))?;
-    let pid = u32::try_from(pid_i64).ok()?;
-    if let Some(want) = filter_pid
-        && pid != want
-    {
-        return None;
-    }
-    let wid_i64 = cf_number_i64(cf_dict_get(dict, "kCGWindowNumber"))?;
-    let window_id = u64::try_from(wid_i64).ok()?;
-    let layer = cf_number_i64(cf_dict_get(dict, "kCGWindowLayer")).and_then(|v| i32::try_from(v).ok()).unwrap_or(0);
-    if !layer_ok(layer) {
+    let hdr = CgWindowHeader::parse(dict)?;
+    if filter_pid.is_some_and(|want| hdr.pid != want) || !layer_ok(hdr.layer) {
         return None;
     }
     let bounds = parse_bounds_dict(cf_dict_get(dict, "kCGWindowBounds")).unwrap_or_default();
@@ -134,8 +143,8 @@ fn parse_window_dict(dict: CFTypeRef, filter_pid: Option<u32>, layer_ok: impl Fn
     let selectable = is_selectable_cg_window(&title, on_screen, alpha, bounds);
 
     Some(WindowInfo {
-        window_id,
-        pid,
+        window_id: hdr.window_id,
+        pid: hdr.pid,
         title,
         bounds,
         focused: false,
@@ -143,7 +152,7 @@ fn parse_window_dict(dict: CFTypeRef, filter_pid: Option<u32>, layer_ok: impl Fn
         minimized: !on_screen,
         off_space: false,
         on_screen,
-        layer,
+        layer: hdr.layer,
     })
 }
 
@@ -387,15 +396,12 @@ pub(super) fn query_above_window_records_for_pid(window_id: u32, filter_pid: u32
 fn query_above_window_records_filtered(window_id: u32, filter_pid: Option<u32>) -> Vec<WindowOverlayRecord> {
     let mut out = Vec::new();
     drop(for_each_cg_window(K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ABOVE_WINDOW, window_id, |_, dict| {
-        if let Some(owner_pid) =
-            cf_number_i64(cf_dict_get(dict, "kCGWindowOwnerPID")).and_then(|v| u32::try_from(v).ok())
-            && filter_pid.is_none_or(|want| owner_pid == want)
-            && let Some(wid) = cf_number_i64(cf_dict_get(dict, "kCGWindowNumber")).and_then(|v| u32::try_from(v).ok())
+        if let Some(hdr) = CgWindowHeader::parse(dict)
+            && filter_pid.is_none_or(|want| hdr.pid == want)
+            && let Ok(wid) = u32::try_from(hdr.window_id)
             && let Some(bounds) = parse_bounds_dict(cf_dict_get(dict, "kCGWindowBounds"))
         {
-            let layer =
-                cf_number_i64(cf_dict_get(dict, "kCGWindowLayer")).and_then(|v| i32::try_from(v).ok()).unwrap_or(0);
-            out.push(WindowOverlayRecord { window_id: wid, owner_pid, layer, bounds });
+            out.push(WindowOverlayRecord { window_id: wid, owner_pid: hdr.pid, layer: hdr.layer, bounds });
         }
         ControlFlow::Continue(())
     }));
@@ -457,14 +463,13 @@ fn hit_window_at_point(
     let display_bounds = below_backdrop.as_ref().and_then(|_| display_bounds_for_point((x, y)));
     let options = K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS;
     for_each_cg_window(options, 0, |_, dict| {
-        let layer = cf_number_i64(cf_dict_get(dict, "kCGWindowLayer")).unwrap_or(0);
-        if layer < 0 {
-            return ControlFlow::Continue(());
-        }
-        let Some(pid) = cf_number_i64(cf_dict_get(dict, "kCGWindowOwnerPID")).and_then(|v| u32::try_from(v).ok())
-        else {
+        let Some(hdr) = CgWindowHeader::parse(dict) else {
             return ControlFlow::Continue(());
         };
+        if hdr.layer < 0 {
+            return ControlFlow::Continue(());
+        }
+        let (pid, wid, layer) = (hdr.pid, hdr.window_id, i64::from(hdr.layer));
         if layer >= 2_147_483_600 {
             let owner = cf_string_to_rust(cf_dict_get(dict, "kCGWindowOwnerName"));
             if is_pointer_window(layer, owner.as_deref()) {
@@ -481,9 +486,6 @@ fn hit_window_at_point(
         if bounds.width < 1.0 || bounds.height < 1.0 || !bounds.contains(x, y) {
             return ControlFlow::Continue(());
         }
-        let Some(wid) = cf_number_i64(cf_dict_get(dict, "kCGWindowNumber")).and_then(|v| u64::try_from(v).ok()) else {
-            return ControlFlow::Continue(());
-        };
         if below_backdrop.is_some()
             && target != Some((pid, wid))
             && let Some(kind) = classify_display_sized_system_backdrop(pid, bounds, display_bounds).or_else(|| {

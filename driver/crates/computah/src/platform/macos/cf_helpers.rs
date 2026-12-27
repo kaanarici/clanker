@@ -173,6 +173,7 @@ const INTERNED_CF_STRINGS: &[&str] = &[
     "kCGWindowName",
     "kCGWindowIsOnscreen",
     "kCGWindowAlpha",
+    "kCGWindowOwnerName",
     "X",
     "Y",
     "Width",
@@ -202,6 +203,7 @@ const INTERNED_CF_STRINGS: &[&str] = &[
     "AXHorizontalScrollBar",
     "AXIdentifier",
     "AXImmediateDescendantsOnly",
+    "AXLinkedUIElements",
     "AXMainWindow",
     "AXManualAccessibility",
     "AXMenuBar",
@@ -219,16 +221,21 @@ const INTERNED_CF_STRINGS: &[&str] = &[
     "AXRaise",
     "AXResultsLimit",
     "AXRole",
+    "AXRoleDescription",
     "AXSearchKey",
     "AXSelected",
+    "AXSelectedChildren",
     "AXSelectedText",
+    "AXSelectedTextRange",
     "AXSheets",
     "AXShowMenu",
     "AXSize",
     "AXStringForRange",
     "AXSubrole",
     "AXTitle",
+    "AXTitleUIElement",
     "AXUIElementsForSearchPredicate",
+    "AXURL",
     "AXValue",
     "AXVerticalScrollBar",
     "AXVisibleCharacterRange",
@@ -236,6 +243,7 @@ const INTERNED_CF_STRINGS: &[&str] = &[
     "AXVisibleRows",
     "AXWindow",
     "AXWindows",
+    "ChromeAXNodeId",
 ];
 
 fn cf_string_alloc(s: &str) -> Option<CfRef> {
@@ -610,15 +618,31 @@ pub(super) fn enclosing_bundle_roots(exec_path: &str) -> Vec<String> {
 
 #[must_use]
 pub(super) fn bundle_identifier_for_path(bundle_path: &str) -> Option<String> {
-    let bytes = bundle_path.as_bytes();
-    let len = isize::try_from(bytes.len()).ok()?;
-    // SAFETY: `bytes` is valid for `len` bytes.
-    let url =
-        CfRef::from_owned(unsafe { CFURLCreateFromFileSystemRepresentation(ptr::null(), bytes.as_ptr(), len, 1) })?;
-    // SAFETY: `url` is a live CFURLRef.
-    let bundle = CfRef::from_owned(unsafe { CFBundleCreate(ptr::null(), url.as_ptr()) })?;
-    // SAFETY: `bundle` is a live CFBundleRef.
-    cf_string_to_rust(unsafe { CFBundleGetIdentifier(bundle.as_ptr()) })
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(hit) = guard.get(bundle_path)
+    {
+        return hit.clone();
+    }
+    let resolved = (|| {
+        let bytes = bundle_path.as_bytes();
+        let len = isize::try_from(bytes.len()).ok()?;
+        // SAFETY: `bytes` is valid for `len` bytes.
+        let url =
+            CfRef::from_owned(unsafe { CFURLCreateFromFileSystemRepresentation(ptr::null(), bytes.as_ptr(), len, 1) })?;
+        // SAFETY: `url` is a live CFURLRef.
+        let bundle = CfRef::from_owned(unsafe { CFBundleCreate(ptr::null(), url.as_ptr()) })?;
+        // SAFETY: `bundle` is a live CFBundleRef.
+        cf_string_to_rust(unsafe { CFBundleGetIdentifier(bundle.as_ptr()) })
+    })();
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 256 {
+            guard.clear();
+        }
+        guard.insert(bundle_path.to_string(), resolved.clone());
+    }
+    resolved
 }
 
 /// Validated running-process code signing identity & signing identifier.

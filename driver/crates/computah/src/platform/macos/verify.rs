@@ -18,7 +18,7 @@ use super::ax::{
 };
 use super::ax_actions::try_select_via_parent_selected_children;
 use super::ax_filters::{
-    ancestors, ax_app, ax_element_pid, ax_hit, ax_perform, copy_ax_raw, copy_ax_ui_element, is_same,
+    ancestors, ax_app, ax_element_pid, ax_hit, ax_perform, copy_ax_ui_element, copy_ax_ui_element_checked, is_same,
     set_ax_timeout_secs, set_ax_true,
 };
 use super::ax_security::check_live_element;
@@ -30,10 +30,7 @@ use super::cf_helpers::{
     process_path, query_session_security, resolve_process_identity_from_exec,
 };
 use super::fence::check_fence;
-use super::ffi::{
-    AXUIElementCreateSystemWide, AXUIElementGetTypeID, AXUIElementRef, CFGetTypeID, CfRef, K_AX_ERROR_CANNOT_COMPLETE,
-    K_AX_ERROR_INVALID_UI_ELEMENT,
-};
+use super::ffi::{AXUIElementCreateSystemWide, CfRef, K_AX_ERROR_CANNOT_COMPLETE, K_AX_ERROR_INVALID_UI_ELEMENT};
 use super::objc_rt::{AutoreleasePool, ensure_appkit_loaded, objc_class, objc_msgSend, objc_sel};
 
 /// `NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps`.
@@ -183,6 +180,45 @@ fn activate_via_launch_services(pid: u32, is_live: &dyn Fn() -> bool) {
     }
 }
 
+/// Shared activation/retry helper for foreground transitions: polls `is_ready()` across
+/// `max_attempts` slices of `poll_interval`, checking `should_continue()` every iteration so a
+/// revoked fence or ended foreground lock always aborts promptly, and escalating via LaunchServices
+/// at `launch_services_at` if `pid` is still not frontmost.
+#[allow(clippy::too_many_arguments)]
+fn retry_foreground_activation(
+    pid: u32,
+    window_id: Option<u64>,
+    max_attempts: usize,
+    poll_interval: Duration,
+    set_front_at: Option<usize>,
+    launch_services_at: usize,
+    mut is_ready: impl FnMut() -> bool,
+    check_continue: &dyn Fn() -> Result<(), ActionEffect>,
+) -> Result<bool, ActionEffect> {
+    let still_live = || check_continue().is_ok();
+    for attempt in 0..max_attempts {
+        if is_ready() {
+            return Ok(true);
+        }
+        check_continue()?;
+        let not_front = frontmost_application_pid() != Some(pid);
+        if set_front_at == Some(attempt) && not_front {
+            activate_via_set_front_process(pid);
+            check_continue()?;
+            activate_app_and_raise_window_inner(pid, window_id, &still_live);
+        } else if attempt == launch_services_at && not_front {
+            activate_via_launch_services(pid, &still_live);
+            check_continue()?;
+            activate_app_and_raise_window_inner(pid, window_id, &still_live);
+            if is_ready() {
+                return Ok(true);
+            }
+        }
+        thread::sleep(poll_interval);
+    }
+    Ok(is_ready())
+}
+
 /// Activate the leased app/window immediately upon entering foreground mode and wait briefly for
 /// WindowServer to report it frontmost so subsequent foreground clicks/keys succeed without stall.
 /// Checks `is_live` before activating and before every retry so a concurrent Stop or `end_foreground`
@@ -200,22 +236,19 @@ pub(super) fn activate_foreground_app(pid: u32, window_id: Option<u64>, is_live:
         return true;
     }
     activate_app_and_raise_window_inner(pid, window_id, is_live);
-    for attempt in 0..25 {
-        if !is_live() || frontmost_application_pid() == Some(pid) {
-            break;
-        }
-        if attempt == 3 || attempt == 7 {
-            if attempt == 3 {
-                activate_via_set_front_process(pid);
-            } else {
-                activate_via_launch_services(pid, is_live);
-            }
-            if !is_live() {
-                break;
-            }
-            activate_app_and_raise_window_inner(pid, window_id, is_live);
-        }
-        thread::sleep(Duration::from_millis(8));
+    if retry_foreground_activation(
+        pid,
+        window_id,
+        25,
+        Duration::from_millis(8),
+        Some(3),
+        7,
+        || !is_live() || frontmost_application_pid() == Some(pid),
+        &|| if is_live() { Ok(()) } else { Err(ActionEffect::refused(RefusalCode::LeaseRevoked, "ended")) },
+    )
+    .is_err()
+    {
+        return true;
     }
     !is_live()
         || foreground_held(6, Duration::from_millis(3), || match frontmost_application_pid() {
@@ -284,19 +317,17 @@ pub(super) fn ensure_foreground_mouse_target(pid: u32, window_id: u64, pt: (f64,
     }
     activate_app_and_raise_window(pid, window_id)?;
     let max_attempts = if frontmost_application_pid() == Some(pid) { 6 } else { 14 };
-    for attempt in 0..max_attempts {
-        if is_clear() {
-            return Ok(());
-        }
-        check_fence()?;
-        if attempt == 4 && frontmost_application_pid() != Some(pid) {
-            activate_via_launch_services(pid, &|| check_fence().is_ok());
-            activate_app_and_raise_window(pid, window_id)?;
-            if is_clear() {
-                return Ok(());
-            }
-        }
-        thread::sleep(Duration::from_millis(6));
+    if retry_foreground_activation(
+        pid,
+        Some(window_id),
+        max_attempts,
+        Duration::from_millis(6),
+        None,
+        4,
+        is_clear,
+        &check_fence,
+    )? {
+        return Ok(());
     }
     let front_pid = frontmost_application_pid();
     if front_pid != Some(pid) {
@@ -368,17 +399,16 @@ pub(super) fn ensure_foreground_keyboard_target(
 ) -> Result<Option<VerifiedFocus>, ActionEffect> {
     if frontmost_application_pid() != Some(pid) {
         activate_app_and_raise_window(pid, window_id)?;
-        for attempt in 0..18 {
-            if frontmost_application_pid() == Some(pid) {
-                break;
-            }
-            if attempt == 6 {
-                check_fence()?;
-                activate_via_launch_services(pid, &|| check_fence().is_ok());
-                activate_app_and_raise_window(pid, window_id)?;
-            }
-            thread::sleep(Duration::from_millis(15));
-        }
+        let _ = retry_foreground_activation(
+            pid,
+            Some(window_id),
+            18,
+            Duration::from_millis(15),
+            None,
+            6,
+            || frontmost_application_pid() == Some(pid),
+            &check_fence,
+        )?;
     }
     let front_pid = frontmost_application_pid();
     if front_pid != Some(pid) {
@@ -546,20 +576,6 @@ pub(super) fn recheck_keyboard_recipient(
         }
     }
     Err(ActionEffect::refused(RefusalCode::CoveredTarget, "keyboard recipient could not be re-verified mid-typing"))
-}
-
-fn copy_ax_ui_element_checked(el: AXUIElementRef, attr: &str) -> Result<Option<CfRef>, i32> {
-    match copy_ax_raw(el, attr)? {
-        None => Ok(None),
-        Some(val) => {
-            // SAFETY: `val` is a valid live CF object.
-            if unsafe { CFGetTypeID(val.as_ptr()) == AXUIElementGetTypeID() } {
-                Ok(Some(val))
-            } else {
-                Err(K_AX_ERROR_CANNOT_COMPLETE)
-            }
-        }
-    }
 }
 
 fn keyboard_focus_checked(pid: u32, mode: DeliveryMode) -> Result<Option<CfRef>, i32> {

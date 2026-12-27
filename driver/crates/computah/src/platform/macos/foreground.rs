@@ -23,16 +23,14 @@ use crate::receipt::RefusalCode;
 use super::capture::{find_window_by_id, topmost_window_at_point};
 use super::cf_helpers::{frontmost_application_pid, monotonic_ms};
 use super::ffi::{
-    CFMachPortCreateRunLoopSource, CFMachPortInvalidate, CFRelease, CFRunLoopAddSource, CFRunLoopGetCurrent,
-    CFRunLoopRemoveSource, CFRunLoopRunInMode, CFRunLoopStop, CGAssociateMouseAndMouseCursorPosition, CGEventCreate,
+    CFRunLoopGetCurrent, CFRunLoopRunInMode, CGAssociateMouseAndMouseCursorPosition, CGEventCreate,
     CGEventGetIntegerValueField, CGEventGetLocation, CGEventGetType, CGEventPost, CGEventRef,
     CGEventSetIntegerValueField, CGEventSourceButtonState, CGEventSourceSecondsSinceLastEventType, CGEventTapCreate,
-    CGEventTapEnable, CGPoint, CGWarpMouseCursorPosition, COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef,
-    K_CG_ANNOTATED_SESSION_EVENT_TAP, K_CG_ANY_INPUT_EVENT_TYPE, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP,
-    K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_UP,
-    K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_UP, K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION,
-    K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA,
-    K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT, K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT, K_CG_EVENT_TAP_OPTION_DEFAULT,
+    CGPoint, CGWarpMouseCursorPosition, COMPUTAH_SYNTHETIC_EVENT_MAGIC, CfRef, K_CG_ANNOTATED_SESSION_EVENT_TAP,
+    K_CG_ANY_INPUT_EVENT_TYPE, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP, K_CG_EVENT_LEFT_MOUSE_DOWN,
+    K_CG_EVENT_LEFT_MOUSE_UP, K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_UP, K_CG_EVENT_RIGHT_MOUSE_DOWN,
+    K_CG_EVENT_RIGHT_MOUSE_UP, K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION, K_CG_EVENT_SOURCE_STATE_HID_SYSTEM,
+    K_CG_EVENT_SOURCE_UNIX_PROCESS_ID, K_CG_EVENT_SOURCE_USER_DATA, K_CG_EVENT_TAP_OPTION_DEFAULT,
     K_CG_EVENT_TAP_OPTION_LISTEN_ONLY, K_CG_EVENT_TARGET_UNIX_PROCESS_ID, K_CG_HEAD_INSERT_EVENT_TAP,
     K_CG_HID_EVENT_TAP, K_CG_KEYBOARD_EVENT_KEYCODE, K_CG_MOUSE_BUTTON_LEFT, K_CG_TAIL_APPEND_EVENT_TAP,
     computah_hid_event_tag, kCFRunLoopDefaultMode,
@@ -40,8 +38,8 @@ use super::ffi::{
 #[cfg(any(test, feature = "test-hooks"))]
 use super::ffi::{CGEventCreateKeyboardEvent, CGEventSourceCreate};
 use super::tap_list::{
-    new_own_tap_ids_any, note_stopped_tap_ids, tap_ids_before, tap_setup_lock, wait_for_new_tap_keyboard_events,
-    wait_for_own_tap_drain,
+    OwnedEventTap, drain_run_loop_sources, new_own_tap_ids_any, note_stopped_tap_ids, reenable_tap_if_live,
+    stop_run_loop, tap_ids_before, tap_setup_lock, wait_for_new_tap_keyboard_events, wait_for_own_tap_drain,
 };
 
 const ESCAPE_KEYCODE: i64 = 0x35;
@@ -148,14 +146,7 @@ extern "C" fn delivered_tap_cb(
     }
     // SAFETY: `user_info` points to heap-pinned `TapContext` alive until tap invalidation.
     let ctx = unsafe { &*(user_info.cast::<TapContext>()) };
-    if event_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT || event_type == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT {
-        if !ctx.stop_flag.load(Ordering::Acquire) {
-            let port = ctx.delivered_tap_port.load(Ordering::Acquire);
-            if port != 0 {
-                // SAFETY: `port` is this tap's live CFMachPortRef while not stopping.
-                unsafe { CGEventTapEnable(port as *mut c_void, 1) };
-            }
-        }
+    if reenable_tap_if_live(event_type, !ctx.stop_flag.load(Ordering::Acquire), &ctx.delivered_tap_port) {
         return event;
     }
     if !event.is_null()
@@ -258,14 +249,7 @@ extern "C" fn foreground_hid_tap_cb(
     // SAFETY: `user_info` points to heap-pinned `TapContext` alive until tap invalidation.
     let ctx = unsafe { &*(user_info.cast::<TapContext>()) };
 
-    if event_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT || event_type == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT {
-        if !ctx.stop_flag.load(Ordering::Acquire) || ctx.draining() {
-            let port = ctx.tap_port.load(Ordering::Acquire);
-            if port != 0 {
-                // SAFETY: `port` is this tap's live CFMachPortRef while not stopping.
-                unsafe { CGEventTapEnable(port as *mut c_void, 1) };
-            }
-        }
+    if reenable_tap_if_live(event_type, !ctx.stop_flag.load(Ordering::Acquire) || ctx.draining(), &ctx.tap_port) {
         return event;
     }
 
@@ -490,8 +474,8 @@ impl ForegroundGuard {
                     drop(setup_guard);
                     return signal(Err(err));
                 }
-                // SAFETY: `ctx_ptr` stays pinned until after `CFMachPortInvalidate` below.
-                let tap = unsafe {
+                // SAFETY: `ctx_ptr` stays pinned until `main_tap` tears down below.
+                let Some(mut main_tap) = OwnedEventTap::from_port(unsafe {
                     CGEventTapCreate(
                         K_CG_HID_EVENT_TAP,
                         K_CG_HEAD_INSERT_EVENT_TAP,
@@ -500,40 +484,26 @@ impl ForegroundGuard {
                         foreground_hid_tap_cb,
                         ctx_ptr.cast(),
                     )
-                };
-                if tap.is_null() {
+                }) else {
                     drop(setup_guard);
                     return signal(Err(denied("failed to create HID event tap (grant Input Monitoring permission)")));
-                }
-                // Quartz strips keyboard bits it will not deliver: without them Escape cannot abort.
-                let own_tap_ids =
-                    wait_for_new_tap_keyboard_events(&taps_before, K_CG_HID_EVENT_TAP, 12, Duration::from_millis(10));
-                let keys_granted = own_tap_ids.is_some();
-                let src = if keys_granted {
-                    // SAFETY: `tap` is a live owned CFMachPortRef.
-                    unsafe { CFMachPortCreateRunLoopSource(ptr::null(), tap, 0) }
-                } else {
-                    ptr::null_mut()
                 };
-                if src.is_null() {
-                    let dying_ids =
-                        own_tap_ids.unwrap_or_else(|| new_own_tap_ids_any(&taps_before, K_CG_HID_EVENT_TAP));
+                // Quartz strips keyboard bits it will not deliver: without them Escape cannot abort.
+                let Some(own_tap_ids) =
+                    wait_for_new_tap_keyboard_events(&taps_before, K_CG_HID_EVENT_TAP, 12, Duration::from_millis(10))
+                else {
+                    let dying_ids = new_own_tap_ids_any(&taps_before, K_CG_HID_EVENT_TAP);
                     note_stopped_tap_ids(K_CG_HID_EVENT_TAP, &dying_ids);
-                    // SAFETY: Invalidates and releases the tap we own before reporting failure.
-                    unsafe {
-                        CFMachPortInvalidate(tap);
-                        CFRelease(tap.cast());
-                    }
+                    main_tap.teardown(None);
                     drop(setup_guard);
-                    return signal(Err(denied(if keys_granted {
-                        "failed to create HID event tap run-loop source"
-                    } else {
-                        "HID event tap was granted without key down/up events; Escape could not abort (grant \
-                         Input Monitoring)"
-                    })));
-                }
+                    return signal(Err(denied(
+                        "HID event tap was granted without key down/up events; Escape could not abort (grant Input \
+                         Monitoring)",
+                    )));
+                };
+                main_tap.track_stopped_ids(K_CG_HID_EVENT_TAP, own_tap_ids);
                 drop(setup_guard);
-                tap_ctx.tap_port.store(tap as usize, Ordering::Release);
+                tap_ctx.tap_port.store(main_tap.port_addr(), Ordering::Release);
                 // Without this one, letting go waits `DELIVERY_PATIENCE` and hopes.
                 // Serialize session-tap creation/teardown with `focus_tap::MutationTap` so tap IDs
                 // and drain tracking at `K_CG_ANNOTATED_SESSION_EVENT_TAP` never cross-contaminate.
@@ -542,47 +512,39 @@ impl ForegroundGuard {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 wait_for_own_tap_drain(K_CG_ANNOTATED_SESSION_EVENT_TAP, Duration::from_millis(80));
                 let session_taps_before = tap_ids_before();
-                // SAFETY: `ctx_ptr` stays pinned until after `delivered` is invalidated below.
-                let (delivered, delivered_src) = unsafe {
-                    let tap = CGEventTapCreate(
+                // SAFETY: `ctx_ptr` stays pinned until `delivered_tap` tears down below.
+                let mut delivered_tap = OwnedEventTap::from_port(unsafe {
+                    CGEventTapCreate(
                         K_CG_ANNOTATED_SESSION_EVENT_TAP,
                         K_CG_TAIL_APPEND_EVENT_TAP,
                         K_CG_EVENT_TAP_OPTION_LISTEN_ONLY,
                         DELIVERED_EVENTS_MASK,
                         delivered_tap_cb,
                         ctx_ptr.cast(),
-                    );
-                    let src = if tap.is_null() {
-                        ptr::null_mut()
-                    } else {
-                        CFMachPortCreateRunLoopSource(ptr::null(), tap, 0)
-                    };
-                    (tap, src)
-                };
-                let delivered_tap_ids = if delivered.is_null() {
-                    Vec::new()
-                } else if let Some(before) = session_taps_before.as_deref() {
-                    // Poll briefly so WindowServer publishes the new session tap before releasing
-                    // `SESSION_LOCK`; otherwise a concurrent `MutationTap` could misattribute it.
+                    )
+                });
+                if let Some(delivered) = delivered_tap.as_mut() {
                     let mut ids = Vec::new();
-                    for attempt in 0..12 {
-                        ids = new_own_tap_ids_any(before, K_CG_ANNOTATED_SESSION_EVENT_TAP);
-                        if !ids.is_empty() || attempt == 11 {
-                            break;
+                    if let Some(before) = session_taps_before.as_deref() {
+                        // Poll briefly so WindowServer publishes the new session tap before releasing
+                        // `SESSION_LOCK`; otherwise a concurrent `MutationTap` could misattribute it.
+                        for attempt in 0..12 {
+                            ids = new_own_tap_ids_any(before, K_CG_ANNOTATED_SESSION_EVENT_TAP);
+                            if !ids.is_empty() || attempt == 11 {
+                                break;
+                            }
+                            thread::sleep(Duration::from_millis(10));
                         }
-                        thread::sleep(Duration::from_millis(10));
                     }
-                    ids
-                } else {
-                    Vec::new()
-                };
+                    delivered.track_stopped_ids(K_CG_ANNOTATED_SESSION_EVENT_TAP, ids);
+                }
                 drop(session_setup_guard);
-                if !delivered.is_null() {
-                    tap_ctx.delivered_tap_port.store(delivered as usize, Ordering::Release);
+                if let Some(delivered) = delivered_tap.as_ref() {
+                    tap_ctx.delivered_tap_port.store(delivered.port_addr(), Ordering::Release);
                 }
 
-                // SAFETY: `tap`/`src` are live; the run loop is retained with `CfRef` before sharing
-                // across threads and released only after removal/invalidation.
+                // SAFETY: `main_tap` and optional `delivered_tap` are attached to this thread's live
+                // CFRunLoop and explicitly torn down before `tap_ctx` drops.
                 unsafe {
                     let rl = CFRunLoopGetCurrent();
                     if let Some(retained_rl) = CfRef::retain_borrowed(rl.cast_const())
@@ -590,41 +552,27 @@ impl ForegroundGuard {
                     {
                         *guard = Some(retained_rl);
                     }
-                    CFRunLoopAddSource(rl, src, kCFRunLoopDefaultMode);
-                    CGEventTapEnable(tap, 1);
-                    if !delivered_src.is_null() {
-                        CFRunLoopAddSource(rl, delivered_src, kCFRunLoopDefaultMode);
-                        CGEventTapEnable(delivered, 1);
+                    main_tap.attach_and_enable(rl);
+                    if let Some(delivered) = delivered_tap.as_mut() {
+                        delivered.attach_and_enable(rl);
                     }
                     signal(Ok(()));
                     while !stop_clone.load(Ordering::Acquire) || tap_ctx.draining() {
                         CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, 0);
                     }
-                    CGEventTapEnable(tap, 0);
-                    CFRunLoopRemoveSource(rl, src, kCFRunLoopDefaultMode);
-                    if let Some(ids) = &own_tap_ids {
-                        note_stopped_tap_ids(K_CG_HID_EVENT_TAP, ids);
-                    }
-                    CFMachPortInvalidate(tap);
-                    if !delivered.is_null() {
-                        CGEventTapEnable(delivered, 0);
-                        if !delivered_src.is_null() {
-                            CFRunLoopRemoveSource(rl, delivered_src, kCFRunLoopDefaultMode);
-                        }
-                        note_stopped_tap_ids(K_CG_ANNOTATED_SESSION_EVENT_TAP, &delivered_tap_ids);
-                        CFMachPortInvalidate(delivered);
-                        tap_ctx.delivered_tap_port.store(0, Ordering::Release);
-                        CFRelease(delivered.cast());
-                    }
-                    if !delivered_src.is_null() {
-                        CFRelease(delivered_src.cast());
-                    }
+                    stop_clone.store(true, Ordering::Release);
                     if let Ok(mut guard) = rl_clone.lock() {
                         *guard = None;
                     }
-                    tap_ctx.tap_port.store(0, Ordering::Release);
-                    CFRelease(src.cast());
-                    CFRelease(tap.cast());
+                    main_tap.disable();
+                    if let Some(delivered) = delivered_tap.as_ref() {
+                        delivered.disable();
+                    }
+                    drain_run_loop_sources();
+                    if let Some(delivered) = delivered_tap.take() {
+                        delivered.teardown(Some(&tap_ctx.delivered_tap_port));
+                    }
+                    main_tap.teardown(Some(&tap_ctx.tap_port));
                 }
                 if tap_ctx.escape_down_at_ms.load(Ordering::Acquire) != 0 {
                     restore_saved_cursor(&cursor_clone);
@@ -638,10 +586,7 @@ impl ForegroundGuard {
 
         if let Err(err) = startup {
             stop_flag.store(true, Ordering::Release);
-            if let Some(rl) = run_loop.lock().ok().and_then(|mut guard| guard.take()) {
-                // SAFETY: `rl` is a CFRetain-owned CFRunLoopRef; stopping it wakes a stuck tap thread before join.
-                unsafe { CFRunLoopStop(rl.as_mut_ptr()) };
-            }
+            stop_run_loop(&run_loop);
             drop(handle.join());
             return Err(err);
         }
@@ -694,11 +639,7 @@ impl ForegroundGuard {
             *active = None;
         }
         self.stop_flag.store(true, Ordering::Release);
-        let retained_rl = self.run_loop.lock().ok().and_then(|mut guard| guard.take());
-        if let Some(rl) = retained_rl {
-            // SAFETY: `rl` is a CFRetain-owned CFRunLoopRef; stopping it cannot UAF.
-            unsafe { CFRunLoopStop(rl.as_mut_ptr()) };
-        }
+        stop_run_loop(&self.run_loop);
         if let Some(handle) = self.thread.take()
             && handle.thread().id() != thread::current().id()
         {
