@@ -121,27 +121,28 @@ final class HostileInputTests: XCTestCase {
                        "{\"kind\":\"metric\",\"label\":\"a\",\"expr\":\"\(deep)\"}", "{\"kind\":\"metric\",\"label\":\"a\",\"expr\":\"\(deep.replacingOccurrences(of: "(", with: "-"))1\"}",
                        "{\"kind\":\"checklist\",\"items\":[\(Array(repeating: "\"a\"", count: 2_000).joined(separator: ","))]}"]
         let deterministicCount = widgets.count
-        let deterministicRenderIndices: Set<Int> = [0, 4, 7, 8, 10]
         let keys = ["label", "min", "max", "step", "value", "expr", "height", "points", "data", "formula", "items", "options", "id", "format", "text", "buttons"]
         let randomKinds = ["slider", "chart", "metric", "picker", "checklist", "actions", "text", "toggle", "?"]
-        var renderedKinds: Set<String> = ["slider", "chart", "metric", "checklist"]
-        var kindTags = Array(repeating: "", count: deterministicCount)
         for i in 0..<15 {
             let kind = i < randomKinds.count ? randomKinds[i] : Self.pick(randomKinds, using: &dice)
-            kindTags.append(kind)
             widgets.append(Self.object(keys, &dice, extra: "\"kind\":\"\(kind)\",\"label\":\"a\""))
         }
+        var deterministicBlocks: [WidgetBlock] = []
+        var randomBlocks: [WidgetBlock] = []
         for (idx, widget) in widgets.enumerated() {
             let began = Date()
-            let shouldShow = deterministicRenderIndices.contains(idx) || (idx >= deterministicCount && renderedKinds.insert(kindTags[idx]).inserted)
             for update in play("show_widget", "{\"title\":\"t\",\"blocks\":[\(widget)]}", on: adapter(), 1, &dice) where update.op == .ready {
                 let blocks = update.payload.widgetBlocks ?? []
                 _ = OverlayWidgetState.fittedSize(CGSize(width: 390, height: 300), blocks: blocks)
-                if shouldShow {
-                    show(NativeWidgetBlocksView(blocks: blocks, accent: .blue, accentHex: "#0000FF", title: "t", isStreaming: false, reduceMotion: true) { _ in })
-                }
+                if idx < deterministicCount { deterministicBlocks.append(contentsOf: blocks) }
+                else { randomBlocks.append(contentsOf: blocks) }
             }
             XCTAssertLessThan(Date().timeIntervalSince(began), 10, String(widget.prefix(80)))
+        }
+        for (label, batch) in [("deterministic", deterministicBlocks), ("random", randomBlocks)] {
+            let began = Date()
+            show(NativeWidgetBlocksView(blocks: batch, accent: .blue, accentHex: "#0000FF", title: "t", isStreaming: false, reduceMotion: true) { _ in })
+            XCTAssertLessThan(Date().timeIntervalSince(began), 10, label)
         }
     }
 

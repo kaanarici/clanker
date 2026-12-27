@@ -300,7 +300,8 @@ final class LiveKeyboardTests: LiveTestCase {
         let provider = ctrl.displayScreenshotProvider
         ctrl.displayScreenshotProvider = { id in shots.mutate { $0 += 1 }; return try await provider!(id) }
 
-        XCTAssertEqual(ctrl.computahClient?.keyRunGapNS, 40_000_000, "a steady, visible pace")
+        XCTAssertEqual(ComputahProcessClient.keyRunGapNS, 40_000_000, "a steady, visible pace")
+        XCTAssertEqual(ComputahProcessClient(transport: driver([])).keyRunGapNS, 40_000_000)
         ctrl.computahClient?.keyRunGapNS = 0
         let r = try await call("k1", "key", ["keys": "left, down,left,up"])
         XCTAssertTrue(r.ok, "\(r.refusalCode ?? "") \(r.message ?? "")")

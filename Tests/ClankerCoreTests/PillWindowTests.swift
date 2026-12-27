@@ -16,7 +16,7 @@ func rehearsedComposer(_ controller: LiveCompanionController? = nil) -> Composer
     let screen = NSScreen.screens.first?.frame ?? .zero
     ComposerPanelController.rehearsal = (AppDisplay.hiddenLevel, CGRect(x: screen.midX + 300, y: 5, width: 84, height: 100), .zero)
     DockIcon.folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("Resources/DockStates")
+        .appendingPathComponent("Resources/DockStates").standardizedFileURL
     let composer = ComposerPanelController(controller: controller ?? LiveCompanionController(deltaIntervalMS: 0))
     composer.flightScale = 0.02
     composer.refocusIntervalMS = 20

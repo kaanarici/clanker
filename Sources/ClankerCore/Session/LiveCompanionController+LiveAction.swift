@@ -493,8 +493,9 @@ extension LiveCompanionController {
             await waitForPanel(after: before, pid: pid, epoch: action.epoch)
             guard isCurrent(action.epoch) else { return }
         } else {
-            settleNS = [.click, .doubleClick, .rightClick, .drag].contains(action.kind) ? 30_000_000 : 18_000_000
-            try? await Task.sleep(nanoseconds: settleNS)
+            let rawSettleNS: UInt64 = [.click, .doubleClick, .rightClick, .drag].contains(action.kind) ? 30_000_000 : 18_000_000
+            settleNS = UInt64(Double(rawSettleNS) * outcomeTimeScale)
+            if settleNS > 0 { try? await Task.sleep(nanoseconds: settleNS) }
         }
         // Background input leaves focus where it was; only a system shortcut, a search panel or a focus click moves it.
         let movesFocus = action.systemChord || proposal.payload.activateTarget || action.inOverlay && (action.kind == .hotkey || proposal.payload.submitAfterTyping)

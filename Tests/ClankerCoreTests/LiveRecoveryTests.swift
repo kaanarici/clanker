@@ -143,6 +143,7 @@ final class LiveRecoveryTests: LiveTestCase {
 
     func testReconnectCanBeCancelledAndGivesUpAfterRepeatedFailures() async throws {
         try await recovering(driver([]))
+        ctrl.reconnectTimeoutMS = 30
         await start("Do it")
         ctrl.networkPathChanged(online: false)
         ctrl.networkPathChanged(online: true)

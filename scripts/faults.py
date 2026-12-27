@@ -148,7 +148,7 @@ FAULTS = [
     ('voice gives up when the network is away', 'while lock.withLock({ wanted && sessionGeneration == generation }), !Task.isCancelled, transport', 'while attempt < 8, lock.withLock({ wanted && sessionGeneration == generation }), !Task.isCancelled, transport', '/testVoiceComesBack'),
     ('old words act when the network returns', 'if attempt >= 8 { lock', 'if attempt >= 8_000 { lock', '/testVoiceComesBack'),
     ('voice turned off leaves a connection open', '        if shouldClose { transport.close() }\n', '', '/testTurningVoiceOff'),
-    ('the wake word gives up on a busy microphone', 'guard attempt < Self.retryDelays.count else', 'guard false else', '/testAMicrophone'),
+    ('the wake word gives up on a busy microphone', 'guard attempt < retryDelays.count else', 'guard false else', '/testAMicrophone'),
     ('a reply cut short looks finished', '== "max_tokens" { truncated = true }', '== "max_tokens" { truncated = false }', '/testAReplyCutShort'),
     ('a stopped reply is free', 'defer { if !reachedEnd { unfinished() } }', 'defer { _ = reachedEnd }', '/testAStoppedReply'),
     ('one unreadable setting resets the rest', 'decode(merged) ?? decode(readable())', 'decode(merged)', '/testPreferences'),

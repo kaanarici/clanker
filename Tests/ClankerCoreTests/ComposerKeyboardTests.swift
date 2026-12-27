@@ -24,8 +24,9 @@ final class ComposerKeyboardTests: XCTestCase {
 
     /// Ask, watch it finish, type the next thing. No click in between.
     func testAFollowUpCanBeTypedAsSoonAsATaskIsDone() throws {
+        let c = LiveCompanionController(deltaIntervalMS: 0), (composer, panel) = try open(c, keyboard: true)
         for keyboard in [true, false] {
-            let c = LiveCompanionController(deltaIntervalMS: 0), (composer, panel) = try open(c, keyboard: keyboard)
+            panel.keyboardOverride = keyboard
             NotificationCenter.default.post(name: ComposerDockView.focusRequest, object: nil)
             run { panel.firstResponder is NSTextView }
             XCTAssertTrue(panel.firstResponder is NSTextView)
@@ -38,9 +39,9 @@ final class ComposerKeyboardTests: XCTestCase {
             c.isSessionRunning = false
             run(upTo: keyboard ? 2 : 0.08) { panel.firstResponder is NSTextView }
             XCTAssertEqual(panel.firstResponder is NSTextView, keyboard, keyboard ? "the next words had nowhere to go" : "they are typing in another app")
-            composer.hide()
-            run { !panel.isVisible }
         }
+        composer.hide()
+        run { !panel.isVisible }
     }
 
     /// A task can be over before the field has left the screen; Return with nothing to send starts none.

@@ -128,37 +128,50 @@ final class DockStateTests: XCTestCase {
     private static let styles = ["Default", "Dark", "ClearLight", "ClearDark"]
         + ["Light", "Dark"].flatMap { t in (0..<8).map { "Tinted\(t)-\($0)" } }
 
-    private func pixels(_ name: String) throws -> [UInt8] {
+    private nonisolated static func drawRGBA(_ name: String) -> CGContext? {
         let n = Self.size, url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Resources/DockStates/\(name).png")
-        let image = try XCTUnwrap(NSImage(contentsOf: url)?.cgImage(forProposedRect: nil, context: nil, hints: nil))
-        let ctx = try XCTUnwrap(CGContext(data: nil, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4,
-                                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        guard let image = NSImage(contentsOf: url)?.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let ctx = CGContext(data: nil, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: n, height: n))
+        return ctx
+    }
+
+    private func pixels(_ name: String) throws -> [UInt8] {
+        let n = Self.size, ctx = try XCTUnwrap(Self.drawRGBA(name))
         return Array(UnsafeRawBufferPointer(start: ctx.data, count: n * n * 4))
     }
 
     /// Leaving or landing, the Dock swaps one of these for another: outside the dimple nothing may change.
     func testStatesDifferOnlyInsideTheDimple() throws {
-        let radiusSq = 84.0 * 84.0
-        for style in Self.styles {
-            let home = try pixels("home-\(style)")
+        let radiusSq = 84.0 * 84.0, n = Self.size, count = n * n
+        let failures = TestBox<[String]>([])
+        DispatchQueue.concurrentPerform(iterations: Self.styles.count) { idx in
+            let style = Self.styles[idx]
+            guard let homeCtx = Self.drawRGBA("home-\(style)"),
+                  let homePtr = homeCtx.data?.assumingMemoryBound(to: UInt32.self) else {
+                failures.mutate { $0.append("\(style): missing home PNG") }
+                return
+            }
             for state in ["out", "stop"] {
-                let other = try pixels("\(state)-\(style)")
-                let outsideCount = home.withUnsafeBytes { hb in
-                    other.withUnsafeBytes { ob in
-                        let h32 = hb.bindMemory(to: UInt32.self), o32 = ob.bindMemory(to: UInt32.self)
-                        var count = 0
-                        for px in 0..<h32.count where h32[px] != o32[px] {
-                            let dx = Double(px % Self.size) - 127.5
-                            let dy = Double(px / Self.size) - 127.5
-                            if dx * dx + dy * dy > radiusSq { count += 1 }
-                        }
-                        return count
-                    }
+                guard let otherCtx = Self.drawRGBA("\(state)-\(style)"),
+                      let otherPtr = otherCtx.data?.assumingMemoryBound(to: UInt32.self) else {
+                    failures.mutate { $0.append("\(style) \(state): missing PNG") }
+                    return
                 }
-                XCTAssertEqual(outsideCount, 0, "\(style) \(state): \(outsideCount) pixels differ outside dimple")
+                var outsideCount = 0
+                for px in 0..<count where homePtr[px] != otherPtr[px] {
+                    let dx = Double(px % n) - 127.5
+                    let dy = Double(px / n) - 127.5
+                    if dx * dx + dy * dy > radiusSq { outsideCount += 1 }
+                }
+                if outsideCount != 0 {
+                    failures.mutate { $0.append("\(style) \(state): \(outsideCount) pixels differ outside dimple") }
+                }
             }
         }
+        XCTAssertEqual(failures.get(), [])
     }
 
     /// The empty dimple is one even dish: shaded all the way round, no more than gently darker at the top.

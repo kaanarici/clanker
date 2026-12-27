@@ -37,7 +37,8 @@ public final class WakeWordEngine: ObservableObject {
     private var distributedObservers: [NSObjectProtocol] = []
     private var workspaceObservers: [NSObjectProtocol] = []
     /// A device that just changed, or a Mac that just woke, may refuse the microphone at first.
-    private static let retryDelays: [Duration] = [.milliseconds(100), .milliseconds(400), .seconds(1), .seconds(2), .seconds(5)]
+    static let defaultRetryDelays: [Duration] = [.milliseconds(100), .milliseconds(400), .seconds(1), .seconds(2), .seconds(5)]
+    var retryDelays: [Duration] = WakeWordEngine.defaultRetryDelays
     private var retry: Task<Void, Never>?
 
     public init(backend: WakeWordSpeechBackend = AppleOnDeviceWakeRecognizer(),
@@ -135,9 +136,10 @@ public final class WakeWordEngine: ObservableObject {
             } catch {
                 stopListening()
                 setState(.unavailable("Microphone isn't available"))
-                guard attempt < Self.retryDelays.count else { return }
+                guard attempt < retryDelays.count else { return }
+                let delay = retryDelays[attempt]
                 retry = Task { [weak self] in
-                    try? await Task.sleep(for: Self.retryDelays[attempt])
+                    try? await Task.sleep(for: delay)
                     guard !Task.isCancelled else { return }
                     self?.reconcile(attempt: attempt + 1)
                 }

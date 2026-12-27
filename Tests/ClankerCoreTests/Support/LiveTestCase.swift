@@ -105,6 +105,7 @@ class LiveTestCase: XCTestCase {
         ctrl = LiveCompanionController(preferences: preferences, deltaIntervalMS: 0, modelAdapter: adapter, transcriber: OfflineStubTranscriber(),
                                        runtimeAPIKey: key, budget: budget)
         ctrl.outcomeTimeScale = 0
+        ctrl.settleBeforeAimNS = 0
         // Never the real mouse, keyboard, or AX tree: live macOS processes must not change a result.
         ctrl.userIdleSeconds = { 10 }
         ctrl.pageState = { _ in nil }
@@ -113,7 +114,9 @@ class LiveTestCase: XCTestCase {
         if let windows { ctrl.systemWindowAt = { p in windows.first { $0.rect.contains(p) }?.info } }
         labels = []
         labelWatch = ctrl.$taskLabel.sink { [weak self] in self?.labels.append($0) }
-        await ctrl.startLiveSession(driver: ComputahProcessClient(transport: driver))
+        let client = ComputahProcessClient(transport: driver)
+        client.keyRunGapNS = 0
+        await ctrl.startLiveSession(driver: client)
         XCTAssertTrue(ctrl.isLiveCapture)
         try await adapter.ensureConnected()
     }

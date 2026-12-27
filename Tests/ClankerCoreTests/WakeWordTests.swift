@@ -225,6 +225,8 @@ final class WakeWordEngineTests: XCTestCase {
     /// Just after a headset change or waking from sleep the microphone often refuses the first try.
     func testAMicrophoneThatIsNotReadyYetIsTriedAgain() async {
         let (engine, _, source) = makeEngine()
+        XCTAssertEqual(engine.retryDelays, WakeWordEngine.defaultRetryDelays)
+        engine.retryDelays = [.milliseconds(10), .milliseconds(20)]
         engine.configure(enabled: true, wakeWords: ["computer"], sensitivity: .balanced)
         source.failures = 2
         source.onConfigurationChange?()
@@ -236,7 +238,7 @@ final class WakeWordEngineTests: XCTestCase {
         source.failures = 1
         source.onConfigurationChange?()
         engine.configure(enabled: false, wakeWords: ["computer"], sensitivity: .balanced)
-        try? await Task.sleep(for: .milliseconds(150))
+        try? await Task.sleep(for: .milliseconds(35))
         XCTAssertFalse(source.isRunning)
         XCTAssertEqual(engine.state, .off)
     }
