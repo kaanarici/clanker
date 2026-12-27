@@ -72,6 +72,14 @@ final class ProviderSetupTests: XCTestCase {
         let ns2 = ctrl.coordinator.connectionNamespace
         XCTAssertEqual(ns2, ns1 + 1)
 
+        // Events from the old connection namespace are rejected.
+        let staleNS = ctrl.coordinator.ingest(CommandUpdate(
+            connectionNamespace: ns1, sequenceID: 99, commandID: "from-old-ws", op: .ready, kind: .circle,
+            sourceFrameID: obs.frameID, steeringRevision: ctrl.coordinator.steeringRevision,
+            displayGeneration: ctrl.coordinator.displayGeneration
+        ), liveObservation: obs)
+        XCTAssertEqual(staleNS, .rejected(commandID: "from-old-ws", reason: .staleConnectionNamespace))
+
         // The replacement adapter starts fresh at sequenceID 1 and may reuse generated IDs like http_resp_1.
         let firstNew = ctrl.coordinator.ingest(CommandUpdate(
             connectionNamespace: ns2, sequenceID: 1, commandID: "http_resp_1", op: .ready, kind: .task,
@@ -79,6 +87,20 @@ final class ProviderSetupTests: XCTestCase {
             displayGeneration: ctrl.coordinator.displayGeneration, payload: CommandPayload(taskTitle: "New 1")
         ), liveObservation: obs)
         XCTAssertEqual(firstNew, .taskStatusUpdated("New 1"))
+
+        // setAPIKey rebuilds a fresh live adapter while preserving the existing LiveBudget.
+        let budget = makeBudget(capUSD: 5)
+        let budgeted = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: RehearsalScriptAdapter(), budget: budget)
+        budgeted.setAPIKey("   ")
+        XCTAssertFalse(budgeted.preferences.model.allowNetworkTransmission)
+        let blankAdapter = try XCTUnwrap(budgeted.modelAdapter as? OpenAIResponsesWebSocketAdapter)
+        XCTAssertTrue(blankAdapter.budget === budget)
+        budgeted.setAPIKey("sk-test-placeholder")
+        XCTAssertTrue(budgeted.preferences.model.allowNetworkTransmission)
+        let liveAdapter = try XCTUnwrap(budgeted.modelAdapter as? OpenAIResponsesWebSocketAdapter)
+        XCTAssertFalse(liveAdapter === blankAdapter)
+        XCTAssertTrue(liveAdapter.budget === budget)
+        await budgeted.stopLiveSession()
     }
 
     @MainActor

@@ -28,36 +28,12 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         let removed = engine.removeAnnotations { id, _ in id == "spot-1" }
         XCTAssertEqual(removed, 1)
         XCTAssertTrue(engine.tick(nowSec: 10.6).frosts.isEmpty)
-    }
 
-    @MainActor
-    func testFrostShapeViaInkToolStream() async throws {
-        let ws = MockLiveWebSocketTransport()
-        let adapter = OpenAIResponsesWebSocketAdapter(
-            configuration: .preferredTerraFast,
-            runtimeAPIKey: "sk-test-fake",
-            transport: ws
-        )
-        adapter.stream.pixels = false  // raw wire JSON below, in fractions
-        let ctrl = LiveCompanionController(modelAdapter: adapter)
-        ctrl.publishFreshFixtureObservation()
-
-        await startTask(ctrl, "show me the boarding pass", on: ws)
-        let reply = """
-        {"type":"response.created","response":{"id":"resp_frost_1"}}
-        {"type":"response.output_item.added","item":{"id":"item_1","type":"function_call","call_id":"call_frost","name":"ink"}}
-        {"type":"response.function_call_arguments.done","item_id":"item_1","arguments":"{\\"strokes\\":[{\\"shape\\":\\"frost\\",\\"id\\":\\"pass\\",\\"points\\":[[0.2,0.3],[0.6,0.45]]}]}"}
-        {"type":"response.completed","response":{"id":"resp_frost_1"}}
-        """
-        for line in reply.split(separator: "\n") { ws.pushIncoming(String(line)) }
-
-        let appeared = await waitUntil(3) { !ctrl.renderSnapshot.frosts.isEmpty }
-        XCTAssertTrue(appeared)
-        XCTAssertEqual(ctrl.renderSnapshot.frosts.count, 1)
-        let r = ctrl.renderSnapshot.frosts[0].targetRectCG
-        XCTAssertGreaterThan(r.width, 100)
-        XCTAssertGreaterThan(r.height, 40)
-        await adapter.disconnect()
+        // `ink` tool streams `shape: "frost"` into a frost command with two corner points.
+        var stream = ToolCallStream()
+        let updates = stream.stream(.ink, args: ["strokes": [["shape": "frost", "id": "pass", "points": [[0.2, 0.3], [0.6, 0.45]]]]])
+        XCTAssertEqual(updates.first?.kind, .frost)
+        XCTAssertEqual(updates.first?.payload.points.count, 2)
     }
 
     // MARK: - Interactive Glass Widgets (Streaming Skeleton -> Ready)
@@ -83,12 +59,11 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         XCTAssertTrue(wrapped.contains("<svg"))
         XCTAssertFalse(wrapped.contains("evil.example"))
         for tag in ["<iframe", "<object", "<embed"] { XCTAssertFalse(wrapped.contains(tag), tag) }
-        // The policy is spelled out here, so loosening it in the source fails.
         let policy = WidgetHTMLShell.contentSecurityPolicy
         XCTAssertTrue(policy.hasPrefix("default-src 'none'"), policy)
         for opening in ["connect-src", "frame-src", "http", "*", "unsafe-eval"] { XCTAssertFalse(policy.contains(opening), opening) }
 
-        // Malicious accent CSS injection and unclosed iframe/object tags are rejected/stripped.
+        // Malicious accent CSS injection, newline accent, nested/unclosed iframe/object/script/link tags are rejected.
         let hostile = WidgetHTMLShell.wrap(
             html: "<iframe src=\"https://evil.example\"><object data=\"https://evil.example\"><div>ok</div>",
             title: "Safe",
@@ -98,6 +73,16 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         XCTAssertFalse(hostile.contains("evil.example"))
         XCTAssertFalse(hostile.contains("<iframe"))
         XCTAssertFalse(hostile.contains("<object"))
+
+        let tricky = #"<ifr<iframe src="https://evil.example">ame src="https://evil.example"><script src="https://evil.example/x.js"><link href="//evil.example/a.css"><div>ok</div>"#
+        let cleaned = WidgetHTMLShell.sanitize(tricky)
+        XCTAssertFalse(cleaned.localizedCaseInsensitiveContains("iframe"))
+        XCTAssertFalse(cleaned.localizedCaseInsensitiveContains("script"))
+        XCTAssertFalse(cleaned.localizedCaseInsensitiveContains("evil.example"))
+        XCTAssertTrue(cleaned.contains("<div>ok</div>"))
+        let wrappedNewlineAccent = WidgetHTMLShell.wrap(html: "<p>hi</p>", title: "Test", accentHex: "#123456\n")
+        XCTAssertTrue(wrappedNewlineAccent.contains("--cl-accent: #2B6AF5;"))
+        XCTAssertFalse(wrappedNewlineAccent.contains("#123456"))
     }
 
     @MainActor
@@ -155,16 +140,6 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         XCTAssertEqual(WidgetExpression.format(12.0, style: "currency"), "$12.00")
         XCTAssertEqual(WidgetExpression.format(7.0, style: "percent"), "7.0%")
         XCTAssertEqual(WidgetExpression.format(142_000, style: "currency_delta"), "+$142k")
-
-        let tricky = #"<ifr<iframe src="https://evil.example">ame src="https://evil.example"><script src="https://evil.example/x.js"><link href="//evil.example/a.css"><div>ok</div>"#
-        let cleaned = WidgetHTMLShell.sanitize(tricky)
-        XCTAssertFalse(cleaned.localizedCaseInsensitiveContains("iframe"))
-        XCTAssertFalse(cleaned.localizedCaseInsensitiveContains("script"))
-        XCTAssertFalse(cleaned.localizedCaseInsensitiveContains("evil.example"))
-        XCTAssertTrue(cleaned.contains("<div>ok</div>"))
-        let wrappedNewlineAccent = WidgetHTMLShell.wrap(html: "<p>hi</p>", title: "Test", accentHex: "#123456\n")
-        XCTAssertTrue(wrappedNewlineAccent.contains("--cl-accent: #2B6AF5;"))
-        XCTAssertFalse(wrappedNewlineAccent.contains("#123456"))
     }
 
     @MainActor
@@ -317,18 +292,7 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         if let tok3 { await turn.release(token: tok3) }
     }
 
-    // MARK: - Passive Overlay Filter, Luna Pill Summarizer, Anti-Stacking & Draggable Labels
-
-    func testPassiveOverlayWindowSkipsUnfocusedAccessoryOverlaysLikeAquaVoiceButKeepsFocusedPanels() {
-        // Aqua Voice floating HUD at layer 3 (accessory app, not focused) must be skipped so ChatGPT underneath receives typing.
-        XCTAssertTrue(LiveCompanionController.isPassiveOverlayWindow(layer: 3, ownerName: "Aqua Voice", isRegularApp: false, isFocusedApp: false))
-        // Focused accessory panels (Spotlight, Raycast) remain clickable.
-        XCTAssertFalse(LiveCompanionController.isPassiveOverlayWindow(layer: 3, ownerName: "Raycast", isRegularApp: false, isFocusedApp: true))
-        // Regular app floating sheets/palettes remain clickable.
-        XCTAssertFalse(LiveCompanionController.isPassiveOverlayWindow(layer: 3, ownerName: "ChatGPT", isRegularApp: true, isFocusedApp: false))
-        // System pass-through chrome is always skipped.
-        XCTAssertTrue(LiveCompanionController.isPassiveOverlayWindow(layer: 0, ownerName: "Dock", isRegularApp: false, isFocusedApp: false))
-    }
+    // MARK: - Luna Pill Summarizer & Anti-Stacking
 
     func testPillSummarizerUsesGPT6LunaAndSanitizesToShortLabel() async {
         let capturedModel = TestBox<String?>(nil)
@@ -350,49 +314,21 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
     }
 
     @MainActor
-    func testSubmittingPromptClearsStaleLiveTranscriptImmediately() {
-        let ctrl = LiveCompanionController(deltaIntervalMS: 0)
-        ctrl.liveTranscript = "previous spoken turn"
-        ctrl.isUserSpeaking = false
-        ctrl.submitOrSteerPrompt("Open Safari")
-        XCTAssertEqual(ctrl.liveTranscript, "")
-        XCTAssertEqual(ctrl.taskLabel, "Open Safari")
-    }
-
-    @MainActor
     func testWidgetsReplaceSameTitleAndCascadeDistinctCardsWithoutStacking() {
         let ctrl = LiveCompanionController(deltaIntervalMS: 0)
         let obs = ctrl.publishFreshFixtureObservation()
         ctrl.overlayEngine.displayBoundsCG = [CGRect(x: 0, y: 0, width: 1600, height: 1000)]
 
-        func makeWidgetCmd(id: String, title: String) -> ActivePreviewCommand {
-            var p = CommandPayload(points: [CGPoint(x: 0.5, y: 0.5)])
-            p.widgetTitle = title
-            p.widgetBlocks = [.text(body: "Hello", icon: nil)]
-            return ActivePreviewCommand(
-                commandID: id, kind: .showWidget,
-                sourceObservation: obs, payload: p
-            )
-        }
-
-        let firstID = ctrl.commitWidget(from: makeWidgetCmd(id: "c1", title: "Project Progress"))
-        let updatedID = ctrl.commitWidget(from: makeWidgetCmd(id: "c2", title: "Project Progress"))
+        let firstID = ctrl.commitWidget(from: makeWidgetCmd(obs: obs, call: "c1", title: "Project Progress"))
+        let updatedID = ctrl.commitWidget(from: makeWidgetCmd(obs: obs, call: "c2", title: "Project Progress"))
         XCTAssertEqual(ctrl.activeWidgets.count, 1, "Same-title widget without explicit id updates in place")
         XCTAssertEqual(firstID, updatedID)
 
-        _ = ctrl.commitWidget(from: makeWidgetCmd(id: "c3", title: "Budget Summary"))
+        _ = ctrl.commitWidget(from: makeWidgetCmd(obs: obs, call: "c3", title: "Budget Summary"))
         XCTAssertEqual(ctrl.activeWidgets.count, 2)
         let a = ctrl.activeWidgets[0].anchorCG
         let b = ctrl.activeWidgets[1].anchorCG
         XCTAssertGreaterThan(hypot(a.x - b.x, a.y - b.y), 200, "Distinct widgets cascade cleanly instead of stacking")
-    }
-
-    @MainActor
-    func testMoveLabelDragsExistingLabelToNewAnchor() {
-        let engine = OverlayStageEngine()
-        engine.upsertLabel(id: "lbl-1", anchorCG: CGPoint(x: 200, y: 200), text: "Drag me", reduceMotion: true)
-        engine.moveLabel(id: "lbl-1", toCG: CGPoint(x: 420, y: 310))
-        XCTAssertEqual(engine.label(id: "lbl-1")?.anchorCG, CGPoint(x: 420, y: 310))
     }
 
     @MainActor
@@ -461,7 +397,8 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
 
         let sentBefore = ws.sentJSONObjects().count
         releaseRead.get()?.resume(returning: .unclear)
-        try? await Task.sleep(nanoseconds: 15_000_000)
+        await Task.yield()
+        await Task.yield()
         XCTAssertFalse(ctrl.isSessionRunning)
         XCTAssertEqual(ws.sentJSONObjects().count, sentBefore, "stale card readAnswer must never steer after card dismissal")
 
@@ -486,7 +423,8 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
         releaseRead2.get()?.resume(returning: .unclear)
         let outcome2 = await directConfirm.value
         XCTAssertEqual(outcome2, .approved)
-        try? await Task.sleep(nanoseconds: 15_000_000)
+        await Task.yield()
+        await Task.yield()
         XCTAssertFalse(ctrl.isSessionRunning)
         XCTAssertEqual(ws.sentJSONObjects().count, sentBefore, "resolved overlay card must block stale readAnswer before awaitOverlayConfirm unwinds")
 
@@ -536,138 +474,89 @@ final class GlassToolsAndWidgetsTests: XCTestCase {
                       "pruned alias must not shadow a later explicitly named d1 with a transient command ID")
         await adapter.disconnect()
     }
-
-    func testAppRoleClassificationIdentifiesCustomBrowsersAndSkipsLinkRouters() {
-        // Custom browser like Aside is classified as .browser even without an App Store category.
-        XCTAssertEqual(
-            AppLaunch.classifyAppRole(bundleID: "at.studio.AsideBrowser", name: "Aside", category: nil, urlSchemes: ["http", "https"]),
-            .browser
-        )
-        // Developer tools that happen to register http/https stay .editor, not .browser.
-        XCTAssertEqual(
-            AppLaunch.classifyAppRole(bundleID: "com.t3tools.t3code", name: "T3 Code", category: "public.app-category.developer-tools", urlSchemes: ["http", "https"]),
-            .editor
-        )
-        // URL-router helpers like OpenIn are ignored so they never mask the real browser.
-        XCTAssertNil(
-            AppLaunch.classifyAppRole(bundleID: "app.loshadki.OpenIn", name: "OpenIn", category: "public.app-category.utilities", urlSchemes: ["http", "https"])
-        )
-        XCTAssertEqual(AppLaunch.roleQuery(from: "my browser"), .browser)
-        XCTAssertEqual(AppLaunch.roleQuery(from: "web browser"), .browser)
-        XCTAssertEqual(AppLaunch.roleQuery(from: "terminal"), .terminal)
-    }
 }
 
 extension GlassToolsAndWidgetsTests {
-    func testWidgetHeightFitsRowsAndPickerSupportsNumericSelection() {
+    private func makeWidgetCmd(obs: Observation, call: String = "c1", drawingID: String? = nil, title: String? = nil,
+                               body: String = "Hello", point: CGPoint? = CGPoint(x: 0.5, y: 0.5)) -> ActivePreviewCommand {
+        var p = CommandPayload(points: point.map { [$0] } ?? [])
+        p.drawingID = drawingID
+        p.widgetTitle = title
+        p.widgetBlocks = [.text(body: body, icon: nil)]
+        return ActivePreviewCommand(commandID: call, kind: .showWidget, sourceObservation: obs, payload: p)
+    }
+
+    func testWidgetHeightFitsRowsAndBlockDecodingAliases() {
         let chart = WidgetBlock.chart(style: "horizontal", points: (1...3).map {
             WidgetChartPoint(x: String($0), y: Double($0))
         }, formula: nil, height: nil)
         XCTAssertLessThan(OverlayWidgetState.fittedSize(.init(width: 300, height: 400), blocks: [chart]).height, 180)
         let slider = WidgetBlock.slider(id: "n", label: "Units", min: 1, max: 10, step: 1, value: 1, format: nil)
         XCTAssertGreaterThan(OverlayWidgetState.fittedSize(.init(width: 300, height: 150), blocks: [chart, slider]).height, 200)
-        let picker = WidgetBlock.decode(from: ["kind": "picker", "id": "route", "options": ["A", "B"], "value": 1])
-        XCTAssertEqual(picker, .picker(id: "route", label: nil, options: ["A", "B"], value: "B"))
+        XCTAssertEqual(WidgetBlock.decode(from: ["kind": "picker", "id": "route", "options": ["A", "B"], "value": 1]),
+                       .picker(id: "route", label: nil, options: ["A", "B"], value: "B"))
+        XCTAssertEqual(WidgetBlock.decode(from: ["type": "summary", "content": "All tests green"]), .text(body: "All tests green", icon: nil))
+        if case .checklist(let items)? = WidgetBlock.decode(from: ["type": "list", "items": ["Shipped v1", "Fixing widgets"]]) {
+            XCTAssertEqual(items.map(\.text), ["Shipped v1", "Fixing widgets"])
+        } else { XCTFail("Expected checklist block") }
+        XCTAssertEqual(WidgetBlock.decode(from: ["type": "stat", "title": "Tasks", "value": 12, "delta": "+3"]),
+                       .metric(label: "Tasks", value: "12", expr: nil, format: nil, badge: "+3", badgeExpr: nil, badgeFormat: nil))
+        XCTAssertEqual(WidgetBlock.decode(from: ["kind": "html", "source": "<div>hi</div>", "height": 120]),
+                       .html(source: "<div>hi</div>", height: 120))
     }
 
     @MainActor
-    func testWidgetStreamingUsesOneIdentityAndPreservesReadyCard() {
+    func testWidgetStreamingIdentityPreviewReplacementAnchorUpdateAndErrorCleanup() {
         let ctrl = LiveCompanionController(deltaIntervalMS: 0)
         let obs = ctrl.publishFreshFixtureObservation()
-        func command(_ call: String, title: String) -> ActivePreviewCommand {
-            var p = CommandPayload(points: [CGPoint(x: 0.5, y: 0.5)])
-            p.widgetBlocks = [.text(body: title, icon: nil)]
-            p.drawingID = "comparison"
-            p.widgetTitle = title
-            return ActivePreviewCommand(commandID: call, kind: .showWidget,
-                sourceObservation: obs, payload: p)
-        }
-        let original = command("one", title: "Prices")
+
+        // 1. Streaming preview preserves identity and ready card until commit.
+        let original = makeWidgetCmd(obs: obs, call: "one", drawingID: "comparison", title: "Prices", body: "Prices")
         ctrl.previewWidgetBuilding(from: original)
         XCTAssertEqual(ctrl.activeWidgets.map(\.id), ["comparison"])
         let created = ctrl.activeWidgets.first?.createdAtSec
         ctrl.commitWidget(from: original)
-        let next = command("two", title: "Times")
+        let next = makeWidgetCmd(obs: obs, call: "two", drawingID: "comparison", title: "Times", body: "Times")
         ctrl.previewWidgetBuilding(from: next)
         XCTAssertEqual(ctrl.activeWidgets.map(\.title), ["Prices"])
         ctrl.commitWidget(from: next)
         XCTAssertEqual(ctrl.activeWidgets.map(\.title), ["Times"])
         XCTAssertEqual(ctrl.activeWidgets.first?.createdAtSec, created)
-    }
 
-    @MainActor
-    func testWidgetIDArrivingAfterContentReplacesPreview() {
-        let ctrl = LiveCompanionController(deltaIntervalMS: 0)
-        let obs = ctrl.publishFreshFixtureObservation()
-        func command(_ id: String?) -> ActivePreviewCommand {
-            var p = CommandPayload(points: [CGPoint(x: 0.5, y: 0.5)])
-            p.widgetBlocks = [.text(body: "Price", icon: nil)]
-            p.drawingID = id
-            if id != nil { p.widgetTitle = "Breakdown" }
-            return ActivePreviewCommand(commandID: "one", kind: .showWidget,
-                sourceObservation: obs, payload: p)
-        }
-        ctrl.previewWidgetBuilding(from: command(nil))
-        ctrl.previewWidgetBuilding(from: command("price"))
+        // 2. ID arriving after content replaces the preview in place.
+        ctrl.activeWidgets.removeAll()
+        ctrl.previewWidgetBuilding(from: makeWidgetCmd(obs: obs, call: "one", drawingID: nil, title: nil, body: "Price"))
+        ctrl.previewWidgetBuilding(from: makeWidgetCmd(obs: obs, call: "one", drawingID: "price", title: "Breakdown", body: "Price"))
         XCTAssertEqual(ctrl.activeWidgets.count, 1)
-        ctrl.commitWidget(from: command("price"))
+        ctrl.commitWidget(from: makeWidgetCmd(obs: obs, call: "one", drawingID: "price", title: "Breakdown", body: "Price"))
         XCTAssertEqual(ctrl.activeWidgets.map(\.id), ["price"])
         XCTAssertEqual(ctrl.activeWidgets.first?.phase, .ready)
-    }
 
-    @MainActor
-    func testHandleServerErrorClearsBuildingWidgets() {
-        let ctrl = LiveCompanionController(deltaIntervalMS: 0)
-        let obs = ctrl.publishFreshFixtureObservation()
-        var p = CommandPayload(points: [CGPoint(x: 0.5, y: 0.5)])
-        p.widgetBlocks = [.text(body: "Loading…", icon: nil)]
-        p.drawingID = "stuck-card"
-        p.widgetTitle = "Summary"
-        let cmd = ActivePreviewCommand(
-            commandID: "w_err", kind: .showWidget,
-            sourceObservation: obs, payload: p
-        )
-        ctrl.previewWidgetBuilding(from: cmd)
-        XCTAssertEqual(ctrl.activeWidgets.filter { $0.phase == .building }.count, 1)
-
-        ctrl.handleServerError(code: "server_error", message: "boom")
-        XCTAssertTrue(ctrl.activeWidgets.filter { $0.phase == .building }.isEmpty, "errored stream must not leave a stuck building widget")
-    }
-
-    @MainActor
-    func testPartialExtractorIgnoresNestedKeysDecodesUnicodeAndUpdatesWidgetAnchor() {
-        let partial = #"{"title":"Q4 \u2014 Rocket \uD83D\uDE80","blocks":[{"kind":"chart","points":[{"x":10,"y":20}]}],"x":0.75,"y":0.25}"#
-        XCTAssertEqual(PartialToolArgumentExtractor.extractPartialString(named: "title", from: partial)?.value, "Q4 — Rocket 🚀")
-        XCTAssertEqual(PartialToolArgumentExtractor.extractNumber(named: "x", from: partial), 0.75)
-        XCTAssertEqual(PartialToolArgumentExtractor.extractNumber(named: "y", from: partial), 0.25)
-        // Truncated \u escape stops cleanly without emitting raw "u"
-        let truncated = #"{"title":"Caf\u00"#
-        XCTAssertEqual(PartialToolArgumentExtractor.extractPartialString(named: "title", from: truncated)?.value, "Caf")
-        XCTAssertEqual(PartialToolArgumentExtractor.extractPartialString(named: "title", from: truncated)?.isComplete, false)
-
-        // Widget previewed before x/y stream arrives moves to its real anchor on commit
-        let ctrl = LiveCompanionController(deltaIntervalMS: 0)
-        let obs = ctrl.publishFreshFixtureObservation()
-        var previewPayload = CommandPayload()
-        previewPayload.drawingID = "w-anchor"
-        previewPayload.widgetTitle = "Stats"
-        previewPayload.widgetBlocks = [.text(body: "Loading", icon: nil)]
-        ctrl.previewWidgetBuilding(from: ActivePreviewCommand(commandID: "c1", kind: .showWidget, sourceObservation: obs, payload: previewPayload))
+        // 3. Preview without x/y moves to real anchor on commit, and server error clears building widgets.
+        ctrl.activeWidgets.removeAll()
+        ctrl.previewWidgetBuilding(from: makeWidgetCmd(obs: obs, call: "c1", drawingID: "w-anchor", title: "Stats", body: "Loading", point: nil))
         let midAnchor = ctrl.activeWidgets.first?.anchorCG
-
-        var finalPayload = previewPayload
-        finalPayload.points = [CGPoint(x: 0.8, y: 0.2)]
-        ctrl.commitWidget(from: ActivePreviewCommand(commandID: "c1", kind: .showWidget, sourceObservation: obs, payload: finalPayload))
+        ctrl.commitWidget(from: makeWidgetCmd(obs: obs, call: "c1", drawingID: "w-anchor", title: "Stats", body: "Loading", point: CGPoint(x: 0.8, y: 0.2)))
         let finalAnchor = ctrl.activeWidgets.first?.anchorCG
         XCTAssertNotEqual(finalAnchor, midAnchor)
         XCTAssertEqual(finalAnchor?.x ?? 0, obs.windowBoundsCG.minX + 0.8 * obs.windowBoundsCG.width, accuracy: 2.0)
 
-        // Confirm schema units match coordinate mode (pixels for scripted, normalized otherwise)
+        ctrl.previewWidgetBuilding(from: makeWidgetCmd(obs: obs, call: "w_err", drawingID: "stuck-card", title: "Summary", body: "Loading…"))
+        XCTAssertEqual(ctrl.activeWidgets.filter { $0.phase == .building }.count, 1)
+        ctrl.handleServerError(code: "server_error", message: "boom")
+        XCTAssertTrue(ctrl.activeWidgets.filter { $0.phase == .building }.isEmpty)
+
+        // 4. Partial extractor ignores nested keys, decodes Unicode/surrogates, and confirm schema matches coordinate units.
+        let partial = #"{"title":"Q4 \u2014 Rocket \uD83D\uDE80","blocks":[{"kind":"chart","points":[{"x":10,"y":20}]}],"x":0.75,"y":0.25}"#
+        XCTAssertEqual(PartialToolArgumentExtractor.extractPartialString(named: "title", from: partial)?.value, "Q4 — Rocket 🚀")
+        XCTAssertEqual(PartialToolArgumentExtractor.extractNumber(named: "x", from: partial), 0.75)
+        XCTAssertEqual(PartialToolArgumentExtractor.extractNumber(named: "y", from: partial), 0.25)
+        let truncated = #"{"title":"Caf\u00"#
+        XCTAssertEqual(PartialToolArgumentExtractor.extractPartialString(named: "title", from: truncated)?.value, "Caf")
+        XCTAssertEqual(PartialToolArgumentExtractor.extractPartialString(named: "title", from: truncated)?.isComplete, false)
         func confirmWidthDesc(scripted: Bool) -> String? {
-            let schema = TerraToolCatalog.toolSchemas(includeHelpers: false, scripted: scripted)
-                .first { ($0["name"] as? String) == "confirm" }
-            let props = (schema?["parameters"] as? [String: Any])?["properties"] as? [String: Any]
-            return (props?["width"] as? [String: Any])?["description"] as? String
+            let schema = TerraToolCatalog.toolSchemas(includeHelpers: false, scripted: scripted).first { ($0["name"] as? String) == "confirm" }
+            return (((schema?["parameters"] as? [String: Any])?["properties"] as? [String: Any])?["width"] as? [String: Any])?["description"] as? String
         }
         XCTAssertTrue(confirmWidthDesc(scripted: true)?.contains("pixels") == true)
         XCTAssertTrue(confirmWidthDesc(scripted: false)?.contains("0..1") == true)

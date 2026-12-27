@@ -10,13 +10,14 @@ import XCTest
 /// destructive keyboard shortcut confirmation guardrails. Zero network traffic, zero spend.
 final class MultiProviderAndSafetyTests: XCTestCase {
     func testLocalProviderRecognizesOnlyLoopbackHTTPAddresses() {
-        for endpoint in ["http://localhost:11434", "http://127.0.0.1/v1", "http://127.0.1.2", "https://[::1]:1234"] {
+        for endpoint in ["http://localhost:11434", "http://127.0.0.1/v1", " http://127.0.0.1:11434/v1 ", "http://127.0.1.2", "https://[::1]:1234"] {
             XCTAssertTrue(ModelProviderKind.isLocalEndpoint(endpoint), endpoint)
         }
         for endpoint in ["https://127.example.com", "https://127.0.0.1.example.com", "http://0.0.0.0",
-                         "https://127.0.0.256", "http://192.168.1.1", "file://localhost/test"] {
+                         "https://127.0.0.256", "http://192.168.1.1", "file://localhost/test", "ws://127.0.0.1:8080/v1/responses"] {
             XCTAssertFalse(ModelProviderKind.isLocalEndpoint(endpoint), endpoint)
         }
+        XCTAssertTrue(ModelProviderKind.isLocalEndpoint("ws://127.0.0.1:8080/v1/responses", allowWebSocket: true))
     }
 
     private static let mainBounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
@@ -112,7 +113,8 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         }
     }
 
-    /// Each provider has its own word for a reply that hit the limit. None of them means the task is done.
+    /// Each provider has its own word for a reply that hit the limit. None of them means the task is done,
+    /// and a truncated empty Anthropic tool_use block never emits `.ready`.
     func testAReplyCutShortIsNeverTakenForTheEnd() async throws {
         for (config, end) in [(ModelConfiguration.defaultAnthropic, ["type": "message_delta", "delta": ["stop_reason": "max_tokens"]] as [String: Any]),
                               (.defaultGemini, ["candidates": [["finishReason": "MAX_TOKENS"]]])] {
@@ -131,6 +133,22 @@ final class MultiProviderAndSafetyTests: XCTestCase {
             XCTAssertTrue(gotEnd, config.provider.shortName)
             XCTAssertEqual(ended.get(), ["output_truncated"], config.provider.shortName)
         }
+        let antHTTP = MockLiveHTTPStreamTransport()
+        antHTTP.enqueueSSE([
+            ["type": "content_block_start", "index": 0, "content_block": ["type": "tool_use", "id": "tu_1", "name": "click"]],
+            ["type": "content_block_stop", "index": 0],
+            ["type": "message_delta", "delta": ["stop_reason": "max_tokens"]]
+        ])
+        let antAdapter = HTTPStreamingModelAdapter(configuration: .defaultAnthropic, transport: antHTTP)
+        let antUpdates = TestBox<[CommandUpdate]>([]), antErrs = TestBox<[String]>([])
+        antAdapter.setUpdateHandler { u in antUpdates.mutate { $0.append(u) } }
+        antAdapter.onServerError = { code, _ in antErrs.mutate { $0.append(code) } }
+        await antAdapter.submitInstruction("Click", observation: observation(), frame: nil, deicticCrop: nil,
+                                           steeringRevision: 1, displayGeneration: 0, connectionNamespace: 1)
+        let gotTrunc = await waitUntil(2) { !antErrs.get().isEmpty }
+        XCTAssertTrue(gotTrunc)
+        XCTAssertEqual(antErrs.get(), ["output_truncated"])
+        XCTAssertTrue(antUpdates.get().filter { $0.op == .ready }.isEmpty)
     }
 
     /// The provider charges for what it read, whether or not its answer was wanted to the end.
@@ -556,17 +574,11 @@ final class MultiProviderAndSafetyTests: XCTestCase {
     }
 
     @MainActor
-    func testSwitchingToAnthropicNeverLeaksKeyToOpenAIVoiceOrPillSummarizer() {
-        let ctrl = LiveCompanionController(deltaIntervalMS: 0, transcriber: OfflineStubTranscriber())
-        ctrl.setProviderConfiguration(.defaultAnthropic, apiKey: "sk-ant-test-0000000000001234")
-        XCTAssertEqual(ctrl.preferences.model.provider, .anthropic)
-        XCTAssertEqual(ctrl.preferences.transcriptionBackend, .appleOnDevice)
-        XCTAssertNil(ctrl.effectiveOpenAIAPIKey, "Anthropic key must never be used as an OpenAI key")
-    }
-
-    @MainActor
     func testSwitchingWithSavedOpenAIKeyUsesOnDeviceVoiceAndKeepsLocalRequestsLocal() {
         let ctrl = LiveCompanionController(deltaIntervalMS: 0, transcriber: OfflineStubTranscriber())
+        ctrl.setProviderConfiguration(.defaultAnthropic, apiKey: "sk-ant-test-0000000000001234")
+        XCTAssertEqual(ctrl.preferences.transcriptionBackend, .appleOnDevice)
+        XCTAssertNil(ctrl.effectiveOpenAIAPIKey, "Anthropic key must never be used as an OpenAI key")
         ctrl.setProviderConfiguration(.preferredTerraFast, apiKey: "fixture-openai")
         XCTAssertEqual(ctrl.preferences.transcriptionBackend, .gptLiveTranscribe)
         ctrl.setProviderConfiguration(.defaultAnthropic, apiKey: "fixture-anthropic")
@@ -789,27 +801,8 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         XCTAssertFalse(blocks.contains { $0["id"] as? String == "toolu_old" })
     }
 
-    @MainActor
-    func testTheSpendCapSettingDrivesTheBudget() {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("cap-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: url) }
-        XCTAssertEqual(CompanionPreferences().spendCapUSD, 30)
-        let budget = LiveBudget(capUSD: 999, fileURL: url)
-        var prefs = CompanionPreferences()
-        prefs.spendCapUSD = 0.0001
-        let ctrl = LiveCompanionController(preferences: prefs, deltaIntervalMS: 0, transcriber: OfflineStubTranscriber(), budget: budget)
-        XCTAssertEqual(budget.capUSD, 0.0001)
-        budget.record(usage: ["input_tokens": 1_000, "output_tokens": 0], model: "gpt-6.1-terra", tier: .default)
-        XCTAssertFalse(budget.allowsMore)
-        ctrl.preferences.spendCapUSD = 50
-        XCTAssertEqual(budget.capUSD, 50)
-        XCTAssertTrue(budget.allowsMore)
-    }
-
     func testHTTPAdapterResendUnsentReturnsFalseOnPreconditionFailureAndPreservesToolFollowUp() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("http-resend-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let budget = LiveBudget(capUSD: 0, fileURL: url)
+        let budget = makeBudget(capUSD: 0)
 
         // 1. Precondition failure (missing model ID) must return false, not true.
         var badConfig = ModelConfiguration.defaultAnthropic
@@ -859,29 +852,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         XCTAssertEqual(outputsSent.get(), 1, "tool output follow-up retry must fire onOutputsSent")
     }
 
-    func testWebSocketResponseFailedClearsUnansweredCallIDs() async throws {
-        let ws = MockLiveWebSocketTransport()
-        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: ws)
-        try await adapter.ensureConnected()
-        await adapter.submitInstruction("Click", observation: observation(), frame: nil, deicticCrop: nil,
-                                        steeringRevision: 1, displayGeneration: 0, connectionNamespace: 1)
-        adapter.handleServerEventJSON(#"{"type":"response.created","response":{"id":"resp_fail"}}"#)
-        adapter.handleServerEventJSON(#"{"type":"response.output_item.added","output_index":0,"item":{"id":"i1","type":"function_call","call_id":"call_fail_1","name":"click","arguments":""}}"#)
-        adapter.handleServerEventJSON(#"{"type":"response.function_call_arguments.done","item_id":"i1","arguments":"{\"x\":0.5,\"y\":0.5}"}"#)
-        adapter.handleServerEventJSON(#"{"type":"response.failed","response":{"id":"resp_fail","error":{"code":"server_error","message":"boom"}}}"#)
-        XCTAssertFalse(adapter.isBusy)
-        // A later turn with a fresh call must not be polluted by orphaned call_fail_1 in unansweredCallIDs.
-        let before = ws.sentJSONObjects().count
-        await adapter.submitInstruction("Next", observation: observation(), frame: nil, deicticCrop: nil,
-                                        steeringRevision: 2, displayGeneration: 0, connectionNamespace: 1)
-        let sent = ws.sentJSONObjects().dropFirst(before)
-        let items = sent.flatMap { ($0["input"] as? [[String: Any]]) ?? [] }
-        XCTAssertFalse(items.contains { ($0["call_id"] as? String) == "call_fail_1" },
-                       "failed response must remove its call IDs from unansweredCallIDs")
-        await adapter.disconnect()
-    }
-
-    func testGeminiSkipsThoughtPartsHandlesStreamErrorsAndAnthropicRejectsTruncatedToolCalls() async throws {
+    func testGeminiSkipsThoughtPartsHandlesMultiLineSSEAndStreamErrors() async throws {
         // 1. Gemini skips thought:true parts, bills thought-only tokens across partial chunks, and handles mid-stream error frames + array HTTP errors.
         let gemHTTP = MockLiveHTTPStreamTransport()
         gemHTTP.enqueueSSE([
@@ -944,66 +915,5 @@ final class MultiProviderAndSafetyTests: XCTestCase {
             body: #"[{"error":{"status":"RESOURCE_EXHAUSTED","message":"slow down"}}]"#
         )
         XCTAssertEqual(arrayErr.code, "rate_limit_exceeded")
-
-        // 2. Anthropic reply truncated at max_tokens after an empty tool_use block must fail as output_truncated and NEVER emit .ready.
-        let antHTTP = MockLiveHTTPStreamTransport()
-        antHTTP.enqueueSSE([
-            ["type": "content_block_start", "index": 0, "content_block": ["type": "tool_use", "id": "tu_1", "name": "click"]],
-            ["type": "content_block_stop", "index": 0],
-            ["type": "message_delta", "delta": ["stop_reason": "max_tokens"]]
-        ])
-        let antAdapter = HTTPStreamingModelAdapter(configuration: .defaultAnthropic, transport: antHTTP)
-        let antUpdates = TestBox<[CommandUpdate]>([])
-        antAdapter.setUpdateHandler { u in antUpdates.mutate { $0.append(u) } }
-        let antErrs = TestBox<[String]>([])
-        antAdapter.onServerError = { code, _ in antErrs.mutate { $0.append(code) } }
-        await antAdapter.submitInstruction("Click", observation: observation(), frame: nil, deicticCrop: nil,
-                                           steeringRevision: 1, displayGeneration: 0, connectionNamespace: 1)
-        let gotTrunc = await waitUntil(2) { !antErrs.get().isEmpty }
-        XCTAssertTrue(gotTrunc)
-        XCTAssertEqual(antErrs.get(), ["output_truncated"])
-        XCTAssertTrue(antUpdates.get().filter { $0.op == .ready }.isEmpty, "truncated Anthropic tool_use must never emit .ready")
-    }
-
-    func testSpeechContextFiltersBlockedAndExcludedAppsAndCoreEdgeGuardsHold() {
-        // SpeechContext never leaks blocked password managers or excluded/non-shared apps.
-        let apps: [(bundleID: String?, name: String?, path: String?)] = [
-            ("com.1password.1password", "1Password", "/Applications/1Password.app/Contents/MacOS/1Password"),
-            ("com.apple.keychainaccess", "Keychain Access", "/System/Applications/Utilities/Keychain Access.app/Contents/MacOS/Keychain Access"),
-            ("com.apple.Safari", "Safari", "/Applications/Safari.app/Contents/MacOS/Safari"),
-            ("com.apple.Notes", "Notes", "/System/Applications/Notes.app/Contents/MacOS/Notes"),
-        ]
-        let filtered = SpeechContext.build(languages: ["en"], apps: apps, sharedApplicationID: nil, excludedApplicationIDs: ["com.apple.Notes"])
-        XCTAssertEqual(filtered.keywords, ["Clanker", "Safari"])
-        let sharedOnly = SpeechContext.build(languages: ["en"], apps: apps, sharedApplicationID: "com.apple.Notes", excludedApplicationIDs: [])
-        XCTAssertEqual(sharedOnly.keywords, ["Clanker", "Notes"])
-
-        // Whitespace-padded loopback URLs still classify as local endpoints (HTTP default, WS opt-in).
-        XCTAssertTrue(ModelProviderKind.isLocalEndpoint(" http://127.0.0.1:11434/v1 "))
-        XCTAssertFalse(ModelProviderKind.isLocalEndpoint("ws://127.0.0.1:8080/v1/responses"))
-        XCTAssertTrue(ModelProviderKind.isLocalEndpoint("ws://127.0.0.1:8080/v1/responses", allowWebSocket: true))
-
-        // CLI flag parsing rejects missing --voice argument and never swallows --read-only across any flag.
-        XCTAssertEqual(AppLaunch.unknownOption(["Clanker", "--voice", "--read-only"]), "--voice")
-        XCTAssertEqual(AppLaunch.unknownOption(["Clanker", "--api-key-file", "--practice"]), "--api-key-file")
-        XCTAssertEqual(AppLaunch.unknownOption(["Clanker", "-NSFoo", "--voice"]), "-NSFoo")
-        XCTAssertTrue(AppLaunch.parsePreferences(["Clanker", "--voice", "--read-only"], hasKey: true).readOnlyGuidanceOnly)
-        XCTAssertTrue(AppLaunch.parsePreferences(["Clanker", "--preset", "--read-only"], hasKey: true, devFlags: true).readOnlyGuidanceOnly)
-        XCTAssertNil(AppLaunch.parsePreferences(["Clanker", "--share-app", "--read-only"], hasKey: true).sharedApplicationID)
-
-        // Deictic resolver rejects off-display pointers instead of clamping to the wrong screen edge.
-        let obs = observation()
-        let log = CursorTrajectoryLog()
-        log.record(pointCG: CGPoint(x: 3200, y: 400), atMonotonicNS: 100)
-        let utt = TranscriptUtterance(
-            itemID: "u-off", text: "click this",
-            words: [TimedWord(word: "this", startMonotonicNS: 90, endMonotonicNS: 110)],
-            isFinal: true, speechOnsetNS: 90, completedNS: 110
-        )
-        XCTAssertNil(DeicticPointerResolver().resolve(utterance: utt, cursorLog: log, observation: obs))
-
-        // Gemini HTML widget block using "source" key decodes cleanly.
-        let decoded = WidgetBlock.decode(from: ["kind": "html", "source": "<div>hi</div>", "height": 120])
-        XCTAssertEqual(decoded, WidgetBlock.html(source: "<div>hi</div>", height: 120))
     }
 }

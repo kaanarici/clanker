@@ -11,6 +11,15 @@ final class VoiceOnlyOrbTests: XCTestCase {
     func testTheOrbShowsOnlyWhileTheMicIsOn() {
         for voice: VoiceState in [.starting, .listening, .muted] { XCTAssertTrue(VoiceOrb.shows(voice), "\(voice)") }
         for voice: VoiceState in [.off, .paused, .unavailable] { XCTAssertFalse(VoiceOrb.shows(voice), "\(voice)") }
+        let r = TeammateSlots.marbleDiameter / 2
+        for n in 1...3 {
+            let pts = (0..<n).map { TeammateSlots.offset(index: $0, count: n) }
+            for (i, p) in pts.enumerated() {
+                XCTAssertGreaterThanOrEqual(hypot(p.dx, p.dy) - r, 29 + 2, "touches orb")
+                XCTAssertLessThan(p.dy + r, 23, "drops onto the pill")
+                for q in pts[(i + 1)...] { XCTAssertGreaterThan(hypot(p.dx - q.dx, p.dy - q.dy), 2 * r) }
+            }
+        }
     }
 
     /// Typed, one piece of glass goes from the orb's circle to the bar and back: its width only ever grows

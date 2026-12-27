@@ -352,54 +352,82 @@ final class ReviewLifecycleTests: XCTestCase {
 
     func testAbandonedStepCannotBeChargedToNextTurn() {
         let controller = LiveCompanionController()
-        var old = StepTiming(kind: "wait", actionMS: 6000, doneNS: 1)
-        old.sentNS = 2
-        controller.pendingStep = old
+        let old = StepTiming(kind: "wait", actionMS: 6000, doneNS: 1)
+        var pending = old
+        pending.sentNS = 2
+        controller.pendingStep = pending
         controller.stopSession()
         XCTAssertNil(controller.pendingStep)
     }
 
-    func testActionReviewBlocksExternalActionAndRechecksLiveTargetOnApprove() {
-        let coord = LiveSessionCoordinator()
-        let bounds = CGRect(x: 0, y: 0, width: 1200, height: 800)
-        func obs(_ frameID: UInt64, _ contentID: UInt64) -> Observation {
-            Observation(
-                frameID: frameID, epoch: 0, displayGeneration: 0, windowID: 1, windowBoundsCG: bounds,
-                transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 800,
-                                               targetBoundsCG: bounds, imagePixelSize: bounds.size),
-                snapshotID: "snap-\(frameID)", contentID: contentID
-            )
-        }
-        let obs1 = obs(1, 0xAAAA)
-        coord.registerObservation(obs1)
+    /// Actions queued behind a confirm wait for it, fail on timeout, run on Tab, and handle near/far clicks and cancel_confirm.
+    func testQueuedActionsBehindConfirmTimeoutClickApprovalAndToolCancel() async throws {
+        let ws = MockLiveWebSocketTransport()
+        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: ws)
+        let ctrl = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: adapter)
+        ctrl.defaultConfirmDurationMS = 60
+        try await adapter.ensureConnected()
+        defer { Task { await adapter.disconnect() } }
+        await startTask(ctrl, "Send it", on: ws)
 
-        let outcome = coord.ingest(
-            CommandUpdate(
-                connectionNamespace: coord.connectionNamespace,
-                sequenceID: 1,
-                commandID: "send-email",
-                op: .ready,
-                kind: .click,
-                sourceFrameID: 1,
-                steeringRevision: 0,
-                displayGeneration: 0,
-                payload: CommandPayload(
-                    points: [CGPoint(x: 0.85, y: 0.1)],
-                    targetLabel: "Send Email",
-                    requiresReview: true,
-                    reviewSummary: "Send message to external recipient?"
-                )
-            ),
-            liveObservation: obs1
-        )
-        guard case .reviewRequired(let review) = outcome else {
-            return XCTFail("Expected reviewRequired, got \(outcome)")
-        }
-        XCTAssertEqual(review.commandID, "send-email")
-        XCTAssertNotNil(coord.pendingReview)
+        // 1. Timeout cancels confirm and refuses queued click.
+        adapter.playReply("r1", [("c1", "confirm", ["label": "Send email", "x": 0.5, "y": 0.5]), ("c2", "click", ["x": 0.9, "y": 0.1])])
+        let w1 = await waitUntil(2) { ctrl.hasWaitingConfirm }
+        XCTAssertTrue(w1)
+        XCTAssertTrue(ctrl.fixtureDriver.executedToolCallIDs.isEmpty)
+        let s1 = await waitUntil(2) { answered(ws, "c2") }
+        XCTAssertTrue(s1)
+        XCTAssertTrue(ctrl.fixtureDriver.executedToolCallIDs.isEmpty)
+        XCTAssertTrue(ws.toolOutput(forCallID: "c1")?.contains("\"outcome\":\"timeout\"") == true)
+        XCTAssertTrue(ws.toolOutput(forCallID: "c2")?.contains("not_confirmed") == true)
 
-        let mutated = obs(2, 0xBBBB)
-        let approveMutated = coord.resolvePendingReview(decision: .approved, liveObservation: mutated)
-        XCTAssertEqual(approveMutated, .failure(.targetMovedOrContentChanged))
+        // 2. Tab approves and runs queued click.
+        ctrl.defaultConfirmDurationMS = 2_000
+        adapter.playReply("r2", [("c3", "confirm", ["label": "Send email"]), ("c4", "click", ["x": 0.9, "y": 0.1])])
+        let w2 = await waitUntil(2) { ctrl.hasWaitingConfirm }
+        XCTAssertTrue(w2)
+        XCTAssertTrue(ctrl.handleConfirmTabKey())
+        let s2 = await waitUntil(2) { answered(ws, "c4") }
+        XCTAssertTrue(s2)
+        XCTAssertEqual(ctrl.fixtureDriver.executedToolCallIDs, ["c4"])
+        XCTAssertTrue(ws.toolOutput(forCallID: "c3")?.contains("\"approved\":true") == true)
+
+        // 3. Click near the target approves; a far click does not.
+        adapter.playReply("r3", [("c5", "confirm", ["label": "Click to confirm", "x": 0.5, "y": 0.5])])
+        let w3 = await waitUntil(2) { ctrl.activeConfirm != nil }
+        XCTAssertTrue(w3)
+        let targetCG = try XCTUnwrap(ctrl.activeConfirm?.anchorCG)
+        XCTAssertFalse(ctrl.handleConfirmClick(atCGPoint: CGPoint(x: targetCG.x + 300, y: targetCG.y + 300)))
+        XCTAssertTrue(ctrl.handleConfirmClick(atCGPoint: CGPoint(x: targetCG.x + 20, y: targetCG.y - 15)))
+        let s3 = await waitUntil(2) { ws.toolOutput(forCallID: "c5") != nil }
+        XCTAssertTrue(s3)
+        XCTAssertTrue(ws.toolOutput(forCallID: "c5")?.contains("\"approved\":true") == true)
+
+        // 4. cancel_confirm withdraws a waiting confirm.
+        adapter.playReply("r4", [("c6", "confirm", ["label": "Purchase"])])
+        let w4 = await waitUntil(2) { ctrl.hasWaitingConfirm }
+        XCTAssertTrue(w4)
+        adapter.playReply("r5", [("c7", "cancel_confirm", [:])])
+        let s4 = await waitUntil(2) { ws.toolOutput(forCallID: "c6") != nil }
+        XCTAssertTrue(s4)
+        XCTAssertTrue(ws.toolOutput(forCallID: "c6")?.contains("\"outcome\":\"cancelled\"") == true)
+
+        // 5. Esc cancels and pauses; Stop cancels and silences further sends.
+        adapter.playReply("r6", [("c8", "confirm", ["label": "Purchase now"])])
+        let w5 = await waitUntil(2) { ctrl.hasWaitingConfirm }
+        XCTAssertTrue(w5)
+        ctrl.triggerPhysicalTakeover(reason: .escapeKey)
+        let paused = await waitUntil(2) { !ctrl.hasWaitingConfirm && ctrl.haltState == .pausedByTakeover }
+        XCTAssertTrue(paused)
+        await startTask(ctrl, "Confirm purchase", on: ws)
+        adapter.playReply("r7", [("c9", "confirm", ["label": "Wire funds"])])
+        let w6 = await waitUntil(2) { ctrl.hasWaitingConfirm }
+        XCTAssertTrue(w6)
+        ctrl.triggerPhysicalTakeover(reason: .stopButton)
+        let sentAtStop = ws.sentJSONObjects().count
+        let stopped = await waitUntil(2) { !ctrl.hasWaitingConfirm && ctrl.haltState == .stopped }
+        XCTAssertTrue(stopped)
+        await Task.yield()
+        XCTAssertEqual(ws.sentJSONObjects().count, sentAtStop)
     }
 }

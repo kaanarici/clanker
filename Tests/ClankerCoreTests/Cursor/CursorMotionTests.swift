@@ -415,4 +415,62 @@ final class CursorMotionTests: XCTestCase {
         XCTAssertLessThan(abs(landing.stretch), 0.01, "the pointer must look like the resting mark when it swaps in")
         XCTAssertLessThan(maxStep, 40)
     }
+
+    func testFlightCurveDurationCapsHotspotAndIdleWave() {
+        XCTAssertGreaterThan(CursorMotionEngine.computeMoveDuration(distancePoints: 600, preset: .deliberate),
+                             CursorMotionEngine.computeMoveDuration(distancePoints: 600, preset: .balanced))
+        XCTAssertEqual(CursorMotionEngine.computeMoveDuration(distancePoints: 600, preset: .fast), 0)
+        XCTAssertEqual(CursorMotionEngine.computeMoveDuration(distancePoints: 600, preset: .deliberate, reduceMotion: true), 0)
+        XCTAssertLessThanOrEqual(CursorMotionEngine.computeMoveDuration(distancePoints: 5000, preset: .balanced), 0.7)
+        XCTAssertLessThanOrEqual(CursorMotionEngine.computeMoveDuration(distancePoints: 5000, preset: .deliberate), 0.95)
+
+        XCTAssertEqual(CursorMotionEngine.flightCurve(0), 0)
+        XCTAssertEqual(CursorMotionEngine.flightCurve(1), 1, accuracy: 1e-9)
+        let speeds = stride(from: 0.0, to: 1.0, by: 0.02).map { CursorMotionEngine.flightCurve($0 + 0.02) - CursorMotionEngine.flightCurve($0) }
+        let peak = speeds.indices.max { speeds[$0] < speeds[$1] }!
+        XCTAssertLessThan(speeds.first!, speeds[peak] * 0.2)
+        XCTAssertLessThan(speeds.last!, speeds[peak] * 0.1)
+        XCTAssertLessThan(peak, speeds.count / 2)
+
+        let box = AgentCursorRenderer.makeCursorPath().boundingBox
+        XCTAssertEqual(box.minX, 0, accuracy: 0.6); XCTAssertEqual(box.minY, 0, accuracy: 0.6); XCTAssertLessThan(box.maxY, 23)
+
+        let trailEngine = CursorMotionEngine(initialPositionCG: .zero)
+        var tt = 50.0
+        let d = trailEngine.moveTo(CGPoint(x: 900, y: 0), preset: .balanced, nowSec: tt)
+        var trailState = trailEngine.tick(nowSec: tt).cursor
+        while tt < 50 + d * 0.4 { tt += 1.0 / 120; trailState = trailEngine.tick(nowSec: tt).cursor }
+        XCTAssertGreaterThan(trailState.trail.count, 3)
+        XCTAssertEqual(trailState.trail.last, trailState.positionCG)
+        XCTAssertGreaterThan(AgentCursorRenderer.pose(trailState, time: tt).a, 1)
+        while tt < 50 + d + 0.3 { tt += 1.0 / 120; trailState = trailEngine.tick(nowSec: tt).cursor }
+        XCTAssertLessThan(trailState.trail.map { hypot($0.x - trailState.positionCG.x, $0.y - trailState.positionCG.y) }.max() ?? 0, 0.5)
+
+        let rest = CursorState(positionCG: .zero, visible: true)
+        for time in [0.0, 0.7, 1.9] { XCTAssertEqual(CGPoint.zero.applying(AgentCursorRenderer.pose(rest, time: time)), .zero) }
+        let pin = AgentCursorRenderer.tipPivot
+        for wave: CGFloat in [-0.07, -0.02, 0.03, 0.07] {
+            let moved = pin.applying(AgentCursorRenderer.pose(rest, time: 0, wave: wave))
+            XCTAssertEqual(moved.x, pin.x, accuracy: 1e-9); XCTAssertEqual(moved.y, pin.y, accuracy: 1e-9)
+        }
+        for s in stride(from: 0.0, through: 1.4, by: 0.1) { XCTAssertEqual(AgentCursorRenderer.waveAngle(stillFor: s), 0) }
+        let degrees = stride(from: 0.0, through: 60, by: 1.0 / 60).map { abs(AgentCursorRenderer.waveAngle(stillFor: $0)) * 180 / .pi }
+        XCTAssertGreaterThan(degrees.max()!, 2); XCTAssertLessThan(degrees.max()!, 3.5)
+
+        let idle = CursorIdle(), calm = CursorIdle()
+        var s = rest, t = 0.0, wavePeak: CGFloat = 0
+        while t < 6 {
+            t += 1.0 / 60
+            wavePeak = max(wavePeak, abs(idle.wave(s, now: t, reduceMotion: false)))
+            XCTAssertEqual(calm.wave(s, now: t, reduceMotion: true), 0)
+        }
+        XCTAssertGreaterThan(wavePeak, 0.02)
+        s.velocityCG = CGPoint(x: 400, y: 0)
+        let start = t
+        var last: CGFloat = 0
+        while t < start + 0.15 { t += 1.0 / 60; s.positionCG.x += 6; last = idle.wave(s, now: t, reduceMotion: false) }
+        XCTAssertLessThan(abs(last), 0.002)
+        s.velocityCG = .zero; t += 1.0 / 60
+        XCTAssertLessThan(abs(idle.wave(s, now: t, reduceMotion: false)), 0.002)
+    }
 }

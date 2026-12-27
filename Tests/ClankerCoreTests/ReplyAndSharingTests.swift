@@ -56,7 +56,16 @@ final class ReplyAndSharingTests: XCTestCase {
         PreferencesStore.save(old, to: url)
         let args = ["app", "--exclude-app", "org.example.Else", "--share-app", "org.example.Private"]
         XCTAssertNil(AppLaunch.unknownOption(args))
-        XCTAssertNotNil(AppLaunch.unknownOption(["app", "--exclude-app", "--voice"]))
+        for invalid in [
+            ["app", "--exclude-app", "--voice"], ["app", "--share-app"], ["app", "--share-app", "a.b", "--share-app", "c.d"],
+            ["app", "--share-app", "--read-only"], ["app", "--share-app", " "], ["app", "--voice", "--share-app", "com.test"],
+            ["app", "--voice", "--read-only"], ["app", "--api-key-file", "--practice"], ["app", "-NSFoo", "--voice"]
+        ] {
+            XCTAssertNotNil(AppLaunch.unknownOption(invalid), "\(invalid)")
+        }
+        XCTAssertTrue(AppLaunch.parsePreferences(["app", "--voice", "--read-only"], hasKey: true).readOnlyGuidanceOnly)
+        XCTAssertTrue(AppLaunch.parsePreferences(["app", "--preset", "--read-only"], hasKey: true, devFlags: true).readOnlyGuidanceOnly)
+        XCTAssertNil(AppLaunch.parsePreferences(["app", "--share-app", "--read-only"], hasKey: true).sharedApplicationID)
         let launch = AppLaunch.parsePreferences(args, hasKey: true, saved: PreferencesStore.load(from: url))
         let c = LiveCompanionController(preferences: launch)
         XCTAssertEqual(c.capturePipeline.sharedApplicationID, "org.example.Private")

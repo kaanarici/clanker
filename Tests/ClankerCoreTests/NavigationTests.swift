@@ -24,18 +24,9 @@ final class NavigationTests: XCTestCase {
         var selectable: Bool = true
 
         var dict: [String: Any] {
-            [
-                "window_id": id,
-                "pid": pid,
-                "title": title,
-                "bounds": ["x": rect.minX, "y": rect.minY, "width": rect.width, "height": rect.height],
-                "focused": focused,
-                "selectable": selectable,
-                "minimized": minimized,
-                "on_screen": onScreen,
-                "off_space": offSpace,
-                "layer": layer
-            ]
+            FakeComputahRPC.window(id: id, pid: pid, title: title, bounds: rect, focused: focused,
+                                   selectable: selectable, minimized: minimized,
+                                   onScreen: onScreen, offSpace: offSpace, layer: layer)
         }
 
         var info: ComputahWindowInfo {
@@ -388,73 +379,32 @@ final class NavigationTests: XCTestCase {
     }
 
     func testResolveAppHandlesLocalizedDisplayNamesAliasesRolesAndAmbiguity() {
-        let aside = AppLaunch.AppCandidate(
-            pid: 10, localizedName: "Aside", bundleDisplayName: "Aside Browser", bundleName: "Aside",
-            bundleFilename: "Aside", bundleIdentifier: "ai.aside.browser", bundleURL: nil,
-            role: .browser, isDefaultBrowser: true
-        )
-        let safari = AppLaunch.AppCandidate(
-            pid: 11, localizedName: "Safari", bundleDisplayName: nil, bundleName: "Safari",
-            bundleFilename: "Safari", bundleIdentifier: "com.apple.Safari", bundleURL: nil,
-            role: .browser, isDefaultBrowser: false
-        )
-        let chrome = AppLaunch.AppCandidate(
-            pid: 12, localizedName: "Google Chrome", bundleDisplayName: nil, bundleName: "Chrome",
-            bundleFilename: "Google Chrome", bundleIdentifier: "com.google.Chrome", bundleURL: nil,
-            role: .browser, isDefaultBrowser: false
-        )
-        let drive = AppLaunch.AppCandidate(
-            pid: 13, localizedName: "Google Drive", bundleDisplayName: nil, bundleName: "Google Drive",
-            bundleFilename: "Google Drive", bundleIdentifier: "com.google.drivefs", bundleURL: nil,
-            role: nil, isDefaultBrowser: false
-        )
-        let mailbox = AppLaunch.AppCandidate(
-            pid: 14, localizedName: "Mailbox", bundleDisplayName: nil, bundleName: nil,
-            bundleFilename: "Mailbox", bundleIdentifier: "com.example.mailbox", bundleURL: nil,
-            role: .mail, isDefaultBrowser: false
-        )
-        let installedMail = AppLaunch.AppCandidate(
-            pid: nil, localizedName: "Mail", bundleDisplayName: nil, bundleName: "Mail",
-            bundleFilename: "Mail", bundleIdentifier: "com.apple.mail",
-            bundleURL: URL(fileURLWithPath: "/System/Applications/Mail.app"),
-            role: .mail, isDefaultBrowser: false
-        )
-        let installedBrowser = AppLaunch.AppCandidate(
-            pid: nil, localizedName: "Aside", bundleDisplayName: "Aside Browser", bundleName: "Aside",
-            bundleFilename: "Aside", bundleIdentifier: "ai.aside.browser",
-            bundleURL: URL(fileURLWithPath: "/Applications/Aside.app"),
-            role: .browser, isDefaultBrowser: true
-        )
+        func cand(_ name: String, pid: UInt32? = nil, display: String? = nil, bundle: String? = nil,
+                  id: String, path: String? = nil, role: AppLaunch.AppRole? = nil, defBrowser: Bool = false) -> AppLaunch.AppCandidate {
+            AppLaunch.AppCandidate(pid: pid, localizedName: name, bundleDisplayName: display, bundleName: bundle,
+                                   bundleFilename: name, bundleIdentifier: id, bundleURL: path.map { URL(fileURLWithPath: $0) },
+                                   role: role, isDefaultBrowser: defBrowser)
+        }
+        let aside = cand("Aside", pid: 10, display: "Aside Browser", bundle: "Aside", id: "ai.aside.browser", role: .browser, defBrowser: true)
+        let safari = cand("Safari", pid: 11, bundle: "Safari", id: "com.apple.Safari", role: .browser)
+        let chrome = cand("Google Chrome", pid: 12, bundle: "Chrome", id: "com.google.Chrome", role: .browser)
+        let drive = cand("Google Drive", pid: 13, bundle: "Google Drive", id: "com.google.drivefs")
+        let mailbox = cand("Mailbox", pid: 14, id: "com.example.mailbox", role: .mail)
+        let installedMail = cand("Mail", bundle: "Mail", id: "com.apple.mail", path: "/System/Applications/Mail.app", role: .mail)
+        let installedBrowser = cand("Aside", display: "Aside Browser", bundle: "Aside", id: "ai.aside.browser", path: "/Applications/Aside.app", role: .browser, defBrowser: true)
 
-        // Localized / bundle display name match.
-        XCTAssertEqual(
-            AppLaunch.resolveApp(query: "Aside Browser", running: [aside, safari], installed: []),
-            .running(aside)
-        )
-        // Word / bundleName alias match.
-        XCTAssertEqual(
-            AppLaunch.resolveApp(query: "Chrome", running: [chrome, safari], installed: []),
-            .running(chrome)
-        )
-        // Installed exact match beats running prefix match ("Mail" vs running "Mailbox").
-        XCTAssertEqual(
-            AppLaunch.resolveApp(query: "Mail", running: [mailbox], installed: [installedMail]),
-            .installed(installedMail)
-        )
-        // Generic role query prefers running default browser, and falls back to installed default when none runs.
-        XCTAssertEqual(
-            AppLaunch.resolveApp(query: "my browser", running: [safari, aside], installed: []),
-            .running(aside)
-        )
-        XCTAssertEqual(
-            AppLaunch.resolveApp(query: "my browser", running: [mailbox], installed: [installedBrowser]),
-            .installed(installedBrowser)
-        )
-        // Ambiguous prefix returns explicit candidate list rather than guessing.
-        XCTAssertEqual(
-            AppLaunch.resolveApp(query: "Google", running: [chrome, drive], installed: []),
-            .ambiguous(["Google Chrome", "Google Drive"])
-        )
+        XCTAssertEqual(AppLaunch.resolveApp(query: "Aside Browser", running: [aside, safari], installed: []), .running(aside))
+        XCTAssertEqual(AppLaunch.resolveApp(query: "Chrome", running: [chrome, safari], installed: []), .running(chrome))
+        XCTAssertEqual(AppLaunch.resolveApp(query: "Mail", running: [mailbox], installed: [installedMail]), .installed(installedMail))
+        XCTAssertEqual(AppLaunch.resolveApp(query: "my browser", running: [safari, aside], installed: []), .running(aside))
+        XCTAssertEqual(AppLaunch.resolveApp(query: "my browser", running: [mailbox], installed: [installedBrowser]), .installed(installedBrowser))
+        XCTAssertEqual(AppLaunch.resolveApp(query: "Google", running: [chrome, drive], installed: []), .ambiguous(["Google Chrome", "Google Drive"]))
+        XCTAssertEqual(AppLaunch.classifyAppRole(bundleID: "at.studio.AsideBrowser", name: "Aside", category: nil, urlSchemes: ["http", "https"]), .browser)
+        XCTAssertEqual(AppLaunch.classifyAppRole(bundleID: "com.t3tools.t3code", name: "T3 Code", category: "public.app-category.developer-tools", urlSchemes: ["http", "https"]), .editor)
+        XCTAssertNil(AppLaunch.classifyAppRole(bundleID: "app.loshadki.OpenIn", name: "OpenIn", category: "public.app-category.utilities", urlSchemes: ["http", "https"]))
+        XCTAssertEqual(AppLaunch.roleQuery(from: "my browser"), .browser)
+        XCTAssertEqual(AppLaunch.roleQuery(from: "web browser"), .browser)
+        XCTAssertEqual(AppLaunch.roleQuery(from: "terminal"), .terminal)
     }
 
     /// Reproduces the "app in front, window not on screen" failure (e.g. AppleSpacesSwitchOnActivate=0
@@ -551,14 +501,5 @@ final class NavigationTests: XCTestCase {
     func testShortcutsThatBringUpAPanelInAnySpelling() {
         for keys in ["cmd+s", "shift+cmd+g", "⌘+⇧+G", "cmd+s,cmd+shift+g", "command+o"] { XCTAssertTrue(LiveSessionCoordinator.opensPanel(keys), keys) }
         for keys in ["s", "cmd+shift+o", "cmd+s,escape", "cmd+a", ""] { XCTAssertFalse(LiveSessionCoordinator.opensPanel(keys), keys) }
-    }
-
-    /// Whatever state this Mac is in, asking about every app it lists must not end in a crash.
-    @MainActor
-    func testEveryAppThisMacListsCanBeAskedAbout() {
-        for app in NSWorkspace.shared.runningApplications { XCTAssertNotEqual(app.pid, 0, app.localizedName ?? "") }
-        if let front = LiveCompanionController().frontAppPID() {
-            XCTAssertGreaterThan(front, 0)
-        }
     }
 }

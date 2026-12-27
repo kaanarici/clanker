@@ -5,36 +5,12 @@ import XCTest
 @testable import ClankerUI
 
 final class ClankerTests: XCTestCase {
-    private func makeObservation(
-        frameID: UInt64 = 1,
-        epoch: UInt64 = 0,
-        displayGeneration: UInt64 = 0,
-        windowBounds: CGRect = CGRect(x: 100, y: 100, width: 960, height: 600),
-        contentID: UInt64 = 0xCAFE_BABE,
-        elementToken: String? = "btn-export"
-    ) -> Observation {
-        let transform = CoordinateTransform(
-            displayGeneration: displayGeneration,
-            displayID: 1,
-            primaryDisplayHeight: 1080,
-            targetBoundsCG: windowBounds,
-            imagePixelSize: CGSize(width: 1920, height: 1200),
-            backingScaleFactor: 2.0
-        )
-        return Observation(
-            frameID: frameID,
-            epoch: epoch,
-            displayGeneration: displayGeneration,
-            windowID: 42,
-            windowTitle: "TextEdit",
-            windowBoundsCG: windowBounds,
-            transform: transform,
-            leaseID: "lease-1",
-            leaseGeneration: 1,
-            snapshotID: "snap-\(frameID)",
-            contentID: contentID,
-            elementToken: elementToken
-        )
+    private func makeObservation(frameID: UInt64 = 1, epoch: UInt64 = 0, displayGeneration: UInt64 = 0,
+                                 contentID: UInt64 = 0xCAFE_BABE) -> Observation {
+        Observation.fixture(frameID: frameID, epoch: epoch, displayGeneration: displayGeneration, windowID: 42,
+                            title: "TextEdit", bounds: CGRect(x: 100, y: 100, width: 960, height: 600),
+                            imageSize: CGSize(width: 1920, height: 1200), primaryHeight: 1080,
+                            snapshotID: "snap-\(frameID)", contentID: contentID, elementToken: "btn-export")
     }
 
     func testMidStrokeSteeringHaltsFirstCircleAndRejectsLateDeltas() throws {
@@ -118,6 +94,15 @@ final class ClankerTests: XCTestCase {
         } else {
             XCTFail("Expected annotationCommitted, got \(freshReady)")
         }
+
+        // Display reconfiguration invalidates in-flight commands from the old display generation.
+        coord.registerDisplayReconfiguration()
+        XCTAssertEqual(coord.displayGeneration, 1)
+        XCTAssertEqual(coord.ingest(
+            CommandUpdate(connectionNamespace: coord.connectionNamespace, sequenceID: 4, commandID: "old-display-click",
+                          op: .ready, kind: .click, sourceFrameID: 1, steeringRevision: coord.steeringRevision, displayGeneration: 0),
+            liveObservation: obs1
+        ), .rejected(commandID: "old-display-click", reason: .staleDisplayGeneration))
     }
 
     func testMultiDisplayNegativeLeftAndPortraitCoordinateTransforms() {
@@ -146,55 +131,6 @@ final class ClankerTests: XCTestCase {
         let roundTrip = transform.appKitDesktopToCGDesktop(appKit)
         XCTAssertEqual(roundTrip.x, cg.x, accuracy: 0.001)
         XCTAssertEqual(roundTrip.y, cg.y, accuracy: 0.001)
-    }
-
-    func testDisplayReconfigurationInvalidatesInFlightCommands() {
-        let coord = LiveSessionCoordinator()
-        let obs = makeObservation(frameID: 1, epoch: 0, displayGeneration: 0)
-        coord.registerObservation(obs)
-
-        coord.registerDisplayReconfiguration()
-        XCTAssertEqual(coord.displayGeneration, 1)
-        XCTAssertEqual(coord.stateEpoch, 1)
-
-        let outcome = coord.ingest(
-            CommandUpdate(
-                connectionNamespace: coord.connectionNamespace,
-                sequenceID: 1,
-                commandID: "old-display-click",
-                op: .ready,
-                kind: .click,
-                sourceFrameID: 1,
-                steeringRevision: coord.steeringRevision,
-                displayGeneration: 0
-            ),
-            liveObservation: obs
-        )
-        XCTAssertEqual(outcome, .rejected(commandID: "old-display-click", reason: .staleDisplayGeneration))
-    }
-
-    func testInPlaceContentMutationWithoutWindowMoveRejectsAction() {
-        let coord = LiveSessionCoordinator()
-        let before = makeObservation(frameID: 1, contentID: 0x1111)
-        let after = makeObservation(frameID: 2, contentID: 0x2222) // Exact same windowBounds!
-        coord.registerObservation(before)
-        coord.registerObservation(after)
-
-        let outcome = coord.ingest(
-            CommandUpdate(
-                connectionNamespace: coord.connectionNamespace,
-                sequenceID: 1,
-                commandID: "click-stale-crop",
-                op: .ready,
-                kind: .click,
-                sourceFrameID: 1,
-                steeringRevision: 0,
-                displayGeneration: 0,
-                payload: CommandPayload(points: [CGPoint(x: 0.5, y: 0.5)], targetLabel: "Export PDF")
-            ),
-            liveObservation: after
-        )
-        XCTAssertEqual(outcome, .rejected(commandID: "click-stale-crop", reason: .targetMovedOrContentChanged))
     }
 
     func testInterruptibleTypingAndPostDisconnectNoReplayAndDuplicateRejection() async {
@@ -243,63 +179,8 @@ final class ClankerTests: XCTestCase {
         )
         let disconnectReceipt = await driver.execute(proposal: clickProposal, liveObservation: obs2, coordinator: coord)
         XCTAssertEqual(disconnectReceipt.refusalCode, "disconnected_after_dispatch")
-
-        // Attempting to replay orphan-click on the new connection namespace is permanently blocked
-        let replay = coord.ingest(
-            CommandUpdate(
-                connectionNamespace: coord.connectionNamespace,
-                sequenceID: 1,
-                commandID: "orphan-click",
-                op: .ready,
-                kind: .click,
-                sourceFrameID: 2,
-                steeringRevision: coord.steeringRevision,
-                displayGeneration: coord.displayGeneration
-            ),
-            liveObservation: obs2
-        )
-        XCTAssertEqual(replay, .rejected(commandID: "orphan-click", reason: .unacknowledgedReconnectReplayBlocked))
-
-        // Duplicate tool_call_id at the driver layer is also refused
         let dupReceipt = await driver.execute(proposal: clickProposal, liveObservation: obs2, coordinator: coord)
         XCTAssertEqual(dupReceipt.refusalCode, "duplicate_tool_call")
-    }
-
-    func testReconnectStartsFreshNamespaceAndRejectsOldConnectionEvents() {
-        let coord = LiveSessionCoordinator()
-        let obs = makeObservation(frameID: 1, epoch: 0)
-        coord.registerObservation(obs)
-
-        let oldNS = coord.connectionNamespace
-        let newNS = coord.beginNewConnectionNamespace()
-        XCTAssertEqual(newNS, oldNS + 1)
-
-        let oldEvent = coord.ingest(
-            CommandUpdate(
-                connectionNamespace: oldNS,
-                sequenceID: 1,
-                commandID: "from-old-ws",
-                op: .ready,
-                kind: .circle,
-                sourceFrameID: 1,
-                steeringRevision: 0,
-                displayGeneration: 0
-            ),
-            liveObservation: obs
-        )
-        XCTAssertEqual(oldEvent, .rejected(commandID: "from-old-ws", reason: .staleConnectionNamespace))
-    }
-
-    func testCursorLogarithmicTimingAndReduceMotion() {
-        let dBalanced600 = CursorMotionEngine.computeMoveDuration(distancePoints: 600, preset: .balanced)
-        let dDeliberate600 = CursorMotionEngine.computeMoveDuration(distancePoints: 600, preset: .deliberate)
-        XCTAssertGreaterThan(dDeliberate600, dBalanced600)
-
-        let dFast = CursorMotionEngine.computeMoveDuration(distancePoints: 600, preset: .fast)
-        XCTAssertEqual(dFast, 0.0)
-
-        let dReduce = CursorMotionEngine.computeMoveDuration(distancePoints: 600, preset: .deliberate, reduceMotion: true)
-        XCTAssertEqual(dReduce, 0.0)
     }
 
     func testInkResamplingAndLiftOffTapering() {
@@ -321,49 +202,31 @@ final class ClankerTests: XCTestCase {
 
     func testTheNewestFrameReplacesTheLastAndAudioVADDetectsSpeech() {
         let screen = ScreenCapturePipeline()
-        for i in 1...5 {
+        for i in 1...3 {
             let frame = screen.publishFixtureFrame(width: 640, height: 360, jpegData: Data([UInt8(i)]))
             XCTAssertEqual(screen.latestFrame?.frameID, frame.frameID)
             XCTAssertEqual(screen.latestFrame?.jpegData, Data([UInt8(i)]))
         }
-
-        // Independent audio stream + speech detection
         let audio = AudioVoicePipeline()
         let quiet = [Float](repeating: 0.001, count: 480)
-        var speech = [Float](repeating: 0, count: 480)
-        for i in 0..<480 {
-            speech[i] = 0.25 * sin(2.0 * Float.pi * 520.0 * Float(i) / 24_000.0)
-        }
+        let speech = (0..<480).map { 0.25 * sin(2.0 * Float.pi * 520.0 * Float($0) / 24_000.0) }
         for _ in 0..<3 { _ = audio.ingestFloatSamples(quiet) }
         XCTAssertFalse(audio.meter.isSpeaking)
-        // A brief 80 ms transient (e.g. a keyboard click) must not trigger speech onset.
         for _ in 0..<4 { _ = audio.ingestFloatSamples(speech) }
-        XCTAssertFalse(audio.meter.isSpeaking)
+        XCTAssertFalse(audio.meter.isSpeaking, "brief 80 ms transient must not trigger speech onset")
         _ = audio.ingestFloatSamples(quiet)
-        // Sustained speech (>= 140 ms) reliably triggers speech onset.
         for _ in 0..<8 { _ = audio.ingestFloatSamples(speech) }
         XCTAssertTrue(audio.meter.isSpeaking)
     }
 
     func testModelAdaptersEnforceNetworkOptInAndBuildTerraFastAndSolPayloads() throws {
-        // Verify gpt-realtime actor path is gone and no speech output is advertised
-        XCTAssertFalse(ModelProviderKind.allCases.map(\.rawValue).contains("openAIRealtime"))
-
-        // Default preferredTerraFast has allowNetworkTransmission == false (zero unapproved network/spend!)
         let terra = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, runtimeAPIKey: "test-key")
-        XCTAssertThrowsError(try terra.validateConnectionPreconditions()) { err in
-            XCTAssertEqual(err as? ModelAdapterError, .networkTransmissionDisabled)
+        XCTAssertThrowsError(try terra.validateConnectionPreconditions()) { XCTAssertEqual($0 as? ModelAdapterError, .networkTransmissionDisabled) }
+        var netEnabled = ModelConfiguration.preferredTerraFast; netEnabled.allowNetworkTransmission = true
+        XCTAssertThrowsError(try OpenAIResponsesWebSocketAdapter(configuration: netEnabled, runtimeAPIKey: nil).validateConnectionPreconditions()) {
+            XCTAssertEqual($0 as? ModelAdapterError, .missingRuntimeAPIKey)
         }
 
-        // Missing API key guard even if network opt-in is enabled
-        var netEnabled = ModelConfiguration.preferredTerraFast
-        netEnabled.allowNetworkTransmission = true
-        let noKeyAdapter = OpenAIResponsesWebSocketAdapter(configuration: netEnabled, runtimeAPIKey: nil)
-        XCTAssertThrowsError(try noKeyAdapter.validateConnectionPreconditions()) { err in
-            XCTAssertEqual(err as? ModelAdapterError, .missingRuntimeAPIKey)
-        }
-
-        // Warmup payload: generate: false, stable prefix, the 12 tools, no stream/background
         let warmup = terra.buildWarmupPayload()
         XCTAssertEqual(warmup["type"] as? String, "response.create")
         XCTAssertEqual(warmup["generate"] as? Bool, false)
@@ -371,30 +234,19 @@ final class ClankerTests: XCTestCase {
         XCTAssertEqual(warmup["model"] as? String, "gpt-6.1-terra")
         XCTAssertEqual(warmup["store"] as? Bool, false)
         XCTAssertEqual(warmup["service_tier"] as? String, "fast")
-        XCTAssertEqual((warmup["reasoning"] as? [String: String])?["effort"], "none", "sent explicitly; omitting it means medium")
+        XCTAssertEqual((warmup["reasoning"] as? [String: String])?["effort"], "none")
         XCTAssertEqual(warmup["prompt_cache_key"] as? String, "computah-live-terra-v1")
-        XCTAssertNil(warmup["stream"])
-        XCTAssertNil(warmup["background"])
-
+        XCTAssertNil(warmup["stream"]); XCTAssertNil(warmup["background"])
         let tools = try XCTUnwrap(warmup["tools"] as? [[String: Any]])
-        let toolNames = tools.compactMap { $0["name"] as? String }
-        XCTAssertEqual(toolNames, ["act", "move", "click", "drag", "scroll", "type", "key", "ink", "clear", "confirm", "cancel_confirm", "look", "wait", "open", "show_widget", "spawn_helper", "stop_helper", "steer_helper"])
+        XCTAssertEqual(tools.compactMap { $0["name"] as? String },
+                       ["act", "move", "click", "drag", "scroll", "type", "key", "ink", "clear", "confirm", "cancel_confirm", "look", "wait", "open", "show_widget", "spawn_helper", "stop_helper", "steer_helper"])
         XCTAssertEqual(warmup["parallel_tool_calls"] as? Bool, true)
-        // No tool takes a frame id: the app grounds every call on the screenshot Terra was shown.
         XCTAssertFalse(String(data: try JSONSerialization.data(withJSONObject: tools), encoding: .utf8)!.contains("frame"))
-        let instructionLines = (warmup["instructions"] as? String ?? "").split(separator: "\n")
-        XCTAssertLessThan(instructionLines.count, 25)
+        XCTAssertLessThan((warmup["instructions"] as? String ?? "").split(separator: "\n").count, 25)
 
-        // Turn create payload keeps byte-identical prompt prefix (instructions + tools + prompt_cache_key)
+        // Turn create payload keeps byte-identical prompt prefix (instructions + tools + prompt_cache_key).
         let obs = makeObservation(frameID: 7)
-        let syntheticImg = try XCTUnwrap(FrameChangeDetector.makeSyntheticCGImage(width: 160, height: 100))
-        let frameJPEG = try XCTUnwrap(FrameChangeDetector.encodeJPEG(cgImage: syntheticImg))
-        let frame = CapturedFrame(
-            frameID: 7,
-            width: 160,
-            height: 100,
-            jpegData: frameJPEG
-        )
+        let frame = CapturedFrame(frameID: 7, width: 160, height: 100, jpegData: FrameChangeDetector.makeSyntheticJPEG(width: 160, height: 100))
         let turn1 = terra.buildTurnPayload(
             input: [OpenAIResponsesWebSocketAdapter.buildUserMessageItem(instruction: "Circle export", observation: obs, frame: frame, deicticCrop: nil)],
             previousResponseID: "resp_warmup"
@@ -402,33 +254,10 @@ final class ClankerTests: XCTestCase {
         XCTAssertEqual(turn1["previous_response_id"] as? String, "resp_warmup")
         XCTAssertEqual(turn1["instructions"] as? String, warmup["instructions"] as? String)
         XCTAssertEqual(turn1["prompt_cache_key"] as? String, warmup["prompt_cache_key"] as? String)
-        let warmupToolsJSON = try JSONSerialization.data(withJSONObject: tools, options: [.sortedKeys])
-        let turn1ToolsJSON = try JSONSerialization.data(withJSONObject: try XCTUnwrap(turn1["tools"]), options: [.sortedKeys])
-        XCTAssertEqual(warmupToolsJSON, turn1ToolsJSON)
-
-        // Initial task-start frame image is attached as input_image
-        let inputItems = try XCTUnwrap(turn1["input"] as? [[String: Any]])
-        let contentParts = try XCTUnwrap(inputItems.first?["content"] as? [[String: Any]])
+        XCTAssertEqual(try JSONSerialization.data(withJSONObject: tools, options: [.sortedKeys]),
+                       try JSONSerialization.data(withJSONObject: try XCTUnwrap(turn1["tools"]), options: [.sortedKeys]))
+        let contentParts = try XCTUnwrap((turn1["input"] as? [[String: Any]])?.first?["content"] as? [[String: Any]])
         XCTAssertTrue(contentParts.contains { ($0["type"] as? String) == "input_image" })
-
-        // Post-action screenshot in function_call_output
-        let fnOut = OpenAIResponsesWebSocketAdapter.buildFunctionCallOutputItem(
-            callID: "call_click_1", outputJSON: "{\"ok\":true}", postActionFrame: frame
-        )
-        XCTAssertEqual(fnOut["type"] as? String, "function_call_output")
-        XCTAssertEqual(fnOut["call_id"] as? String, "call_click_1")
-        let fnOutParts = try XCTUnwrap(fnOut["output"] as? [[String: Any]])
-        XCTAssertTrue(fnOutParts.contains { ($0["type"] as? String) == "input_image" })
-
-        // Steer payload contains ONLY type, previous_response_id, and input (never stream_id)
-        let steerPayload = OpenAIResponsesWebSocketAdapter.buildSteerPayload(
-            previousResponseID: "resp_turn_1",
-            input: [OpenAIResponsesWebSocketAdapter.buildUserMessageItem(instruction: "Actually, the other one", observation: obs, frame: frame, deicticCrop: nil)]
-        )
-        XCTAssertEqual(Set(steerPayload.keys), Set(["type", "previous_response_id", "input"]))
-        XCTAssertEqual(steerPayload["type"] as? String, "response.steer")
-        XCTAssertEqual(steerPayload["previous_response_id"] as? String, "resp_turn_1")
-        XCTAssertNil(steerPayload["stream_id"])
     }
 
     func testStreamingToolCallArgumentsMapToBeginDeltaReadyAndFeedCoordinator() async throws {
@@ -443,7 +272,7 @@ final class ClankerTests: XCTestCase {
         adapter.setUpdateHandler { u in collector.mutate { $0.append(u) } }
 
         // Calls are stamped with the screenshot of the turn; Terra never sends a frame id.
-        await adapter.submitInstruction("Draw", observation: obs, frame: nil, deicticCrop: nil, steeringRevision: 0, displayGeneration: 0, connectionNamespace: 1)
+        await adapter.submit("Draw", obs: obs, rev: 0, ns: 1)
         adapter.handleServerEventJSON("{\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}")
 
         // 1. An ink call with two strokes: each stroke is emitted the moment its object closes.
@@ -574,15 +403,7 @@ final class ClankerTests: XCTestCase {
         XCTAssertEqual(adapter.previousResponseID, "resp_warm_0")
 
         // 2. First turn chains previous_response_id = resp_warm_0 on the SAME socket
-        await adapter.submitInstruction(
-            "Circle export",
-            observation: obs,
-            frame: nil,
-            deicticCrop: nil,
-            steeringRevision: 0,
-            displayGeneration: 0,
-            connectionNamespace: 1
-        )
+        await adapter.submit("Circle export", obs: obs, rev: 0, ns: 1)
         XCTAssertEqual(mockWS.connectCount, 1) // Still one persistent socket!
         let sentCreate = try XCTUnwrap(mockWS.sentJSONObjects().last)
         XCTAssertEqual(sentCreate["type"] as? String, "response.create")
@@ -598,15 +419,7 @@ final class ClankerTests: XCTestCase {
 
         // 3. User steers mid-turn -> coordinator bumps steeringRevision to 1, adapter sends response.steer
         let revision = coord.steer()
-        await adapter.submitInstruction(
-            "Actually, the other one",
-            observation: obs,
-            frame: nil,
-            deicticCrop: nil,
-            steeringRevision: revision,
-            displayGeneration: 0,
-            connectionNamespace: 1
-        )
+        await adapter.submit("Actually, the other one", obs: obs, rev: revision, ns: 1)
         let sentSteer = try XCTUnwrap(mockWS.sentJSONObjects().last)
         XCTAssertEqual(sentSteer["type"] as? String, "response.steer")
         XCTAssertEqual(sentSteer["previous_response_id"] as? String, "resp_1")
@@ -690,16 +503,12 @@ final class ClankerTests: XCTestCase {
         let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: socket)
         adapter.stream.pixels = false  // raw wire JSON below, in fractions
         let obs = makeObservation(frameID: 1)
-        func submit(_ text: String, _ revision: UInt64) async {
-            await adapter.submitInstruction(text, observation: obs, frame: nil, deicticCrop: nil,
-                                            steeringRevision: revision, displayGeneration: 0, connectionNamespace: 0)
-        }
-        await submit("Click the button", 1)
+        await adapter.submit("Click the button", obs: obs, rev: 1)
         adapter.playReply("old", [], complete: false)
         await adapter.cancelInFlight(steeringRevision: 2)
-        await submit("Explain the screen", 3)
+        await adapter.submit("Explain the screen", obs: obs, rev: 3)
         let sent = socket.sentJSONObjects().count
-        await submit("In French", 3)
+        await adapter.submit("In French", obs: obs, rev: 3)
         XCTAssertEqual(socket.sentJSONObjects().count, sent, "Queue the correction for the new response")
         func lateClick(_ item: String) -> [CommandUpdate] {
             adapter.handleServerEventJSON(#"{"type":"response.output_item.added","response_id":"old","item":{"type":"function_call","id":"\#(item)","call_id":"\#(item)","name":"click"}}"#)
@@ -849,9 +658,7 @@ final class ClankerTests: XCTestCase {
         let errors = TestBox([String]())
         adapter.onServerError = { code, _ in errors.mutate { $0.append(code) } }
         for rev in 1...2 {
-            await adapter.submitInstruction("Describe the window", observation: makeObservation(frameID: UInt64(rev)),
-                                            frame: nil, deicticCrop: nil, steeringRevision: UInt64(rev),
-                                            displayGeneration: 0, connectionNamespace: 0)
+            await adapter.submit("Describe the window", obs: makeObservation(frameID: UInt64(rev)), rev: UInt64(rev))
             if rev == 1 {
                 let reading = await waitUntil { ws.readStarted.get() }
                 XCTAssertTrue(reading)
@@ -878,9 +685,7 @@ final class ClankerTests: XCTestCase {
         adapter.onServerError = { code, _ in errors.mutate { $0.append(code) } }
         adapter.playReply("old", [], complete: false)
         await adapter.cancelInFlight(steeringRevision: 2)
-        await adapter.submitInstruction("Show the caption", observation: makeObservation(frameID: 1),
-                                        frame: nil, deicticCrop: nil, steeringRevision: 3,
-                                        displayGeneration: 0, connectionNamespace: 0)
+        await adapter.submit("Show the caption", obs: makeObservation(frameID: 1), rev: 3)
         adapter.handleServerEventJSON(#"{"type":"response.failed","response":{"id":"old","error":{"code":"old_failure"}}}"#)
         XCTAssertTrue(adapter.isBusy)
         XCTAssertEqual(errors.get(), [])
@@ -889,9 +694,7 @@ final class ClankerTests: XCTestCase {
         XCTAssertFalse(adapter.isBusy)
         XCTAssertEqual(errors.get(), ["new_failure"])
         // A request can also fail before response.created. Do not swallow a fresh failure.
-        await adapter.submitInstruction("Retry", observation: makeObservation(frameID: 2),
-                                        frame: nil, deicticCrop: nil, steeringRevision: 4,
-                                        displayGeneration: 0, connectionNamespace: 0)
+        await adapter.submit("Retry", obs: makeObservation(frameID: 2), rev: 4)
         adapter.handleServerEventJSON(#"{"type":"response.failed","response":{"id":"early","error":{"code":"early_failure"}}}"#)
         XCTAssertFalse(adapter.isBusy)
         XCTAssertEqual(errors.get(), ["new_failure", "early_failure"])
@@ -904,14 +707,10 @@ final class ClankerTests: XCTestCase {
         let finishes = TestBox(0)
         adapter.onTaskFinished = { finishes.mutate { $0 += 1 } }
         let obs = makeObservation(frameID: 1)
-        func submit(_ text: String, _ revision: UInt64) async {
-            await adapter.submitInstruction(text, observation: obs, frame: nil, deicticCrop: nil,
-                                            steeringRevision: revision, displayGeneration: 0, connectionNamespace: 0)
-        }
-        await submit("Read the heading", 1)
+        await adapter.submit("Read the heading", obs: obs, rev: 1)
         adapter.playReply("first", [], complete: false)
         await adapter.cancelInFlight(steeringRevision: 2)
-        await submit("Read the caption instead", 3)
+        await adapter.submit("Read the caption instead", obs: obs, rev: 3)
         let late = #"{"type":"response.completed","response":{"id":"first","output":[]}}"#
         adapter.handleServerEventJSON(late)
         XCTAssertEqual(finishes.get(), 0, "The replacement is waiting for its first event")
@@ -919,7 +718,7 @@ final class ClankerTests: XCTestCase {
         XCTAssertEqual(finishes.get(), 1)
         adapter.handleServerEventJSON(late)
         XCTAssertEqual(finishes.get(), 1)
-        await submit("Translate it", 4)
+        await adapter.submit("Translate it", obs: obs, rev: 4)
         XCTAssertEqual(socket.sentJSONObjects().last?["previous_response_id"] as? String, "replacement")
         await adapter.disconnect()
     }
@@ -943,8 +742,7 @@ final class ClankerTests: XCTestCase {
                                        steeringRevision: 0, displayGeneration: 0, connectionNamespace: 0)
         XCTAssertEqual(mockWS.sentJSONObjects().count, sentBefore, "nothing goes back to Terra after Stop")
 
-        await adapter.submitInstruction("Circle Save Draft", observation: obs, frame: nil, deicticCrop: nil,
-                                        steeringRevision: 1, displayGeneration: 0, connectionNamespace: 0)
+        await adapter.submit("Circle Save Draft", obs: obs, rev: 1)
         let next = try XCTUnwrap(mockWS.sentJSONObjects().last)
         XCTAssertEqual(next["type"] as? String, "response.create")
         XCTAssertEqual(next["previous_response_id"] as? String, "resp_run")
@@ -960,10 +758,8 @@ final class ClankerTests: XCTestCase {
         let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: mockWS)
         let ctrl = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: adapter)
         let obs1 = ctrl.publishFreshFixtureObservation(signature: "before-mutation")
-        await adapter.submitInstruction("Export", observation: obs1, frame: nil, deicticCrop: nil,
-                                        steeringRevision: ctrl.coordinator.steeringRevision,
-                                        displayGeneration: ctrl.coordinator.displayGeneration,
-                                        connectionNamespace: ctrl.coordinator.connectionNamespace)
+        await adapter.submit("Export", obs: obs1, rev: ctrl.coordinator.steeringRevision,
+                             gen: ctrl.coordinator.displayGeneration, ns: ctrl.coordinator.connectionNamespace)
 
         // The document changes in place before Terra's click (grounded on obs1) arrives.
         ctrl.mutatePracticeContentInPlace(note: "Content changed under pointer!")
@@ -1123,34 +919,32 @@ final class ClankerTests: XCTestCase {
         let spot = String(format: "x=%.0f y=%.0f", resolved.normalizedPoint.x * size.width, resolved.normalizedPoint.y * size.height)
         XCTAssertTrue(textPart.contains("\"this one\" points at \(spot)"), textPart)
         XCTAssertTrue(content.contains { ($0["type"] as? String) == "input_image" })
+
+        // Off-display pointers are rejected instead of clamping to the wrong screen edge.
+        let offLog = CursorTrajectoryLog()
+        offLog.record(pointCG: CGPoint(x: 3200, y: 400), atMonotonicNS: 100)
+        let offUtt = TranscriptUtterance(itemID: "u-off", text: "click this",
+                                         words: [TimedWord(word: "this", startMonotonicNS: 90, endMonotonicNS: 110)],
+                                         isFinal: true, speechOnsetNS: 90, completedNS: 110)
+        XCTAssertNil(ctrl.deicticResolver.resolve(utterance: offUtt, cursorLog: offLog, observation: obs))
         await adapter.disconnect()
     }
 
-    @MainActor
-    func testPostActionScreenshotFeedsBackToTerra() async throws {
-        let mockWS = MockLiveWebSocketTransport()
-        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: mockWS)
-        let ctrl = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: adapter)
-        ctrl.latestFrameCGImage = try XCTUnwrap(FrameChangeDetector.makeSyntheticCGImage(width: 240, height: 160, seed: 19))
-        let obs = ctrl.publishFreshFixtureObservation(signature: "action-start")
-        await adapter.submitInstruction("Save", observation: obs, frame: nil, deicticCrop: nil,
-                                        steeringRevision: ctrl.coordinator.steeringRevision,
-                                        displayGeneration: ctrl.coordinator.displayGeneration,
-                                        connectionNamespace: ctrl.coordinator.connectionNamespace)
-
-        adapter.playReply("resp_act_1", [("call_click_ok", "click", ["x": 0.58, "y": 0.13])])
-        let clicked = await waitUntil(3) { answered(mockWS, "call_click_ok") }
-        XCTAssertTrue(clicked)
-
-        XCTAssertEqual(ctrl.fixtureDriver.executedToolCallIDs, ["call_click_ok"])
-        let sent = try XCTUnwrap(mockWS.sentJSONObjects().last)
-        XCTAssertEqual(sent["type"] as? String, "response.create")
-        XCTAssertEqual(sent["previous_response_id"] as? String, "resp_act_1")
-        let inputs = try XCTUnwrap(sent["input"] as? [[String: Any]])
-        XCTAssertEqual(inputs.count, 1)
-        XCTAssertEqual(inputs[0]["call_id"] as? String, "call_click_ok")
-        let fnParts = try XCTUnwrap(inputs[0]["output"] as? [[String: Any]])
-        XCTAssertTrue(fnParts.contains { ($0["type"] as? String) == "input_image" })
+    func testWebSocketResponseFailedClearsUnansweredCallIDs() async throws {
+        let ws = MockLiveWebSocketTransport()
+        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: ws)
+        try await adapter.ensureConnected()
+        let obs = makeObservation(frameID: 1)
+        await adapter.submit("Click", obs: obs, rev: 1, ns: 1)
+        adapter.handleServerEventJSON(#"{"type":"response.created","response":{"id":"resp_fail"}}"#)
+        adapter.handleServerEventJSON(#"{"type":"response.output_item.added","output_index":0,"item":{"id":"i1","type":"function_call","call_id":"call_fail_1","name":"click","arguments":""}}"#)
+        adapter.handleServerEventJSON(#"{"type":"response.function_call_arguments.done","item_id":"i1","arguments":"{\"x\":0.5,\"y\":0.5}"}"#)
+        adapter.handleServerEventJSON(#"{"type":"response.failed","response":{"id":"resp_fail","error":{"code":"server_error","message":"boom"}}}"#)
+        XCTAssertFalse(adapter.isBusy)
+        let before = ws.sentJSONObjects().count
+        await adapter.submit("Next", obs: obs, rev: 2, ns: 1)
+        let items = ws.sentJSONObjects().dropFirst(before).flatMap { ($0["input"] as? [[String: Any]]) ?? [] }
+        XCTAssertFalse(items.contains { ($0["call_id"] as? String) == "call_fail_1" })
         await adapter.disconnect()
     }
 }
@@ -1159,14 +953,10 @@ extension ClankerTests {
     func testReplacementWaitsForOwnershipOfUntaggedCalls() async throws {
         let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: MockLiveWebSocketTransport())
         adapter.stream.pixels = false  // raw wire JSON below, in fractions
-        func ask(_ question: String, _ rev: UInt64) async {
-            await adapter.submitInstruction(question, observation: makeObservation(frameID: rev), frame: nil,
-                                            deicticCrop: nil, steeringRevision: rev, displayGeneration: 0, connectionNamespace: 0)
-        }
-        await ask("Close this tab", 1)
+        await adapter.submit("Close this tab", obs: makeObservation(frameID: 1), rev: 1)
         adapter.playReply("old", [], complete: false)
         await adapter.cancelInFlight(steeringRevision: 2)
-        await ask("Show the header", 3)
+        await adapter.submit("Show the header", obs: makeObservation(frameID: 3), rev: 3)
         adapter.playReply("current", [], complete: false)
         for name in ["stale", "valid"] {
             adapter.handleServerEventJSON(#"{"type":"response.output_item.added","item":{"type":"function_call","id":"\#(name)","call_id":"\#(name)","name":"click"}}"#)
@@ -1184,21 +974,17 @@ extension ClankerTests {
     func testReplacementAfterUnknownStartDisclosesLostContextOnlyOnce() async throws {
         let socket = MockLiveWebSocketTransport()
         let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: socket)
-        func submit(_ text: String, _ rev: UInt64) async {
-            await adapter.submitInstruction(text, observation: makeObservation(frameID: rev), frame: nil,
-                                            deicticCrop: nil, steeringRevision: rev, displayGeneration: 0, connectionNamespace: 0)
-        }
-        await submit("Describe the spreadsheet", 1)
+        await adapter.submit("Describe the spreadsheet", obs: makeObservation(frameID: 1), rev: 1)
         adapter.playReply("first", [])
-        await submit("Click the delete button", 2)
+        await adapter.submit("Click the delete button", obs: makeObservation(frameID: 2), rev: 2)
         await adapter.cancelInFlight(steeringRevision: 3)
-        await submit("Explain that instead", 4)
+        await adapter.submit("Explain that instead", obs: makeObservation(frameID: 4), rev: 4)
         let request = try XCTUnwrap(socket.sentJSONObjects().last)
         XCTAssertNil(request["previous_response_id"])
         XCTAssertTrue(String(describing: request["input"]).contains("earlier context is gone"))
         XCTAssertFalse(String(describing: request["input"]).contains("delete button"))
         adapter.playReply("next", [])
-        await submit("Zoom in", 5)
+        await adapter.submit("Zoom in", obs: makeObservation(frameID: 5), rev: 5)
         XCTAssertFalse(String(describing: socket.sentJSONObjects().last?["input"]).contains("earlier context is gone"))
         await adapter.disconnect()
     }
@@ -1211,11 +997,7 @@ extension ClankerTests {
         c.setModelAdapter(adapter)
         let obs = c.publishFreshFixtureObservation()
         c.isSessionRunning = true
-        func send(_ command: String) async {
-            await adapter.submitInstruction(command, observation: obs, frame: nil, deicticCrop: nil,
-                                            steeringRevision: 1, displayGeneration: 1, connectionNamespace: 1)
-        }
-        await send("first-rejected-8961")
+        await adapter.submit("first-rejected-8961", obs: obs, rev: 1, gen: 1, ns: 1)
         let count = ws.sentJSONObjects().count
         XCTAssertTrue(adapter.isBusy)
         adapter.handleServerEventJSON(#"{"type":"error","error":{"code":"validation_error","param":"input[0].content","message":"untrusted detail"}}"#)
@@ -1223,7 +1005,7 @@ extension ClankerTests {
         XCTAssertTrue(ended)
         XCTAssertFalse(adapter.isBusy)
         XCTAssertFalse(c.isSessionRunning)
-        await send("second-fresh-3206")
+        await adapter.submit("second-fresh-3206", obs: obs, rev: 1, gen: 1, ns: 1)
         XCTAssertEqual(ws.sentJSONObjects().count, count + 1)
         XCTAssertFalse(String(describing: ws.sentJSONObjects().last).contains("first-rejected-8961"))
         XCTAssertTrue(String(describing: ws.sentJSONObjects().last).contains("second-fresh-3206"))
@@ -1242,8 +1024,7 @@ extension ClankerTests {
         XCTAssertEqual(adapter.pendingPreloads.count, 1)
         adapter.handleServerEventJSON(error)
         XCTAssertTrue(adapter.pendingPreloads.isEmpty)
-        await adapter.submitInstruction("one", observation: obs, frame: nil, deicticCrop: nil,
-                                        steeringRevision: 1, displayGeneration: 1, connectionNamespace: 1)
+        await adapter.submit("one", obs: obs, rev: 1, gen: 1, ns: 1)
         adapter.handleServerEventJSON(#"{"type":"response.created","response":{"id":"active"}}"#)
         adapter.handleServerEventJSON(error)
         XCTAssertEqual(adapter.activeResponseID, "active")

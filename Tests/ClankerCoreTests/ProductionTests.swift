@@ -277,6 +277,25 @@ final class ProductionTests: XCTestCase {
         XCTAssertEqual(loaded.endOfSpeechSilenceMS, 380)
         XCTAssertFalse(loaded.readOnlyGuidanceOnly, "read-only is per launch")
 
+        // Legacy UserDefaults cursor speed never overwrites an existing preferences.json.
+        let savedSpeed = UserDefaults.standard.object(forKey: CursorSpeedSetting.defaultsKey)
+        defer {
+            if let savedSpeed { UserDefaults.standard.set(savedSpeed, forKey: CursorSpeedSetting.defaultsKey) }
+            else { UserDefaults.standard.removeObject(forKey: CursorSpeedSetting.defaultsKey) }
+        }
+        UserDefaults.standard.set(CursorSpeedPreset.deliberate.rawValue, forKey: CursorSpeedSetting.defaultsKey)
+        let relaunched = LiveCompanionController(preferences: loaded, deltaIntervalMS: 0)
+        relaunched.preferencesFile = url
+        CursorSpeedSetting.migrateLegacyIfNeeded(into: relaunched)
+        XCTAssertEqual(relaunched.preferences.cursorSpeed, .fast)
+        XCTAssertNil(UserDefaults.standard.string(forKey: CursorSpeedSetting.defaultsKey))
+
+        // First-run controller keeps launchApp wired even without a key and upgrades voice when a key is added.
+        let firstRun = AppLaunch.makeController(AppLaunch.parsePreferences(["Clanker"], hasKey: false), key: nil)
+        XCTAssertNotNil(firstRun.launchApp)
+        firstRun.setAPIKey("sk-test-upgrade-key-1234567890")
+        XCTAssertEqual(firstRun.preferences.transcriptionBackend, .gptLiveTranscribe)
+
         // At launch the saved settings stay; live or practice still follows the key.
         let live = AppLaunch.parsePreferences(["app"], hasKey: true, saved: loaded)
         XCTAssertEqual(live.spendCapUSD, 12.5)

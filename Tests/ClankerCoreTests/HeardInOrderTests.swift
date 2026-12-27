@@ -163,6 +163,14 @@ final class HeardInOrderTests: XCTestCase {
         XCTAssertEqual(model["languages"] as? [String], ["en", "tr"])
         XCTAssertEqual(model["keywords"] as? [String], ["Clanker", "Figma"])
         XCTAssertEqual(SpeechContext.current(locale: "en-US").languages.first, "en")
+        let apps: [(bundleID: String?, name: String?, path: String?)] = [
+            ("com.1password.1password", "1Password", "/Applications/1Password.app/Contents/MacOS/1Password"),
+            ("com.apple.keychainaccess", "Keychain Access", "/System/Applications/Utilities/Keychain Access.app/Contents/MacOS/Keychain Access"),
+            ("com.apple.Safari", "Safari", "/Applications/Safari.app/Contents/MacOS/Safari"),
+            ("com.apple.Notes", "Notes", "/System/Applications/Notes.app/Contents/MacOS/Notes"),
+        ]
+        XCTAssertEqual(SpeechContext.build(languages: ["en"], apps: apps, sharedApplicationID: nil, excludedApplicationIDs: ["com.apple.Notes"]).keywords, ["Clanker", "Safari"])
+        XCTAssertEqual(SpeechContext.build(languages: ["en"], apps: apps, sharedApplicationID: "com.apple.Notes", excludedApplicationIDs: []).keywords, ["Clanker", "Notes"])
     }
 
     // MARK: What the pill shows
@@ -181,6 +189,11 @@ final class HeardInOrderTests: XCTestCase {
         XCTAssertEqual(c.liveTranscript, "um so open the the safari no um and check the figma file uh then close it", "the real words are untouched")
         c.liveTranscript = ""
         XCTAssertEqual(c.spokenText, "")
+        c.liveTranscript = "previous spoken turn"
+        c.isUserSpeaking = false
+        c.submitOrSteerPrompt("Open Safari")
+        XCTAssertEqual(c.liveTranscript, "")
+        XCTAssertEqual(c.taskLabel, "Open Safari")
     }
 
     /// The model is told what was said, not what the pill made of it.

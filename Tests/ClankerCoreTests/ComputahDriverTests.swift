@@ -248,39 +248,12 @@ final class ComputahDriverTests: XCTestCase {
         let client = ComputahProcessClient(transport: transport)
         let coord = LiveSessionCoordinator()
         let bounds = CGRect(x: 100, y: 100, width: 800, height: 600)
-        let transform = CoordinateTransform(
-            displayGeneration: 0,
-            displayID: 1,
-            primaryDisplayHeight: 1080,
-            targetBoundsCG: bounds,
-            imagePixelSize: CGSize(width: 800, height: 600)
-        )
-        let staleObs = Observation(
-            frameID: 1,
-            epoch: 0,
-            displayGeneration: 0,
-            windowID: 50,
-            windowTitle: "TextEdit",
-            windowBoundsCG: bounds,
-            transform: transform,
-            leaseID: "lease-1",
-            leaseGeneration: 1,
-            snapshotID: "snap-1",
-            contentID: 0xAA
-        )
-        let newerObs = Observation(
-            frameID: 2,
-            epoch: 0,
-            displayGeneration: 0,
-            windowID: 50,
-            windowTitle: "TextEdit",
-            windowBoundsCG: bounds,
-            transform: transform,
-            leaseID: "lease-1",
-            leaseGeneration: 1,
-            snapshotID: "snap-2",
-            contentID: 0xBB
-        )
+        let staleObs = Observation.fixture(frameID: 1, windowID: 50, title: "TextEdit", bounds: bounds,
+                                           imageSize: bounds.size, primaryHeight: 1080, leaseID: "lease-1",
+                                           snapshotID: "snap-1", contentID: 0xAA)
+        let newerObs = Observation.fixture(frameID: 2, windowID: 50, title: "TextEdit", bounds: bounds,
+                                           imageSize: bounds.size, primaryHeight: 1080, leaseID: "lease-1",
+                                           snapshotID: "snap-2", contentID: 0xBB)
         coord.registerObservation(staleObs)
         coord.registerObservation(newerObs)
 
@@ -324,266 +297,34 @@ final class ComputahDriverTests: XCTestCase {
         client.terminate()
     }
 
-    // MARK: - Screen-First Live Loop
-
-    /// A scripted `computah` driver with fixed displays and windows. Each window gets its own lease;
-    /// observe reports the window's bounds at `scale` screenshot pixels per point.
-    private func scriptedDriver(displays: [[String: Any]], windows: [[String: Any]], scale: Double = 1.0) -> MockComputahNDJSONTransport {
-        nonisolated(unsafe) let displays = displays, windows = windows
-        return FakeComputahRPC.scriptedDriver(displays: { displays }, windows: { windows }, scale: scale)
-    }
-
-    private func display(_ id: Int, _ x: Double, _ y: Double, _ w: Double, _ h: Double, main: Bool = false) -> [String: Any] {
-        ["display_id": id, "bounds": ["x": x, "y": y, "width": w, "height": h],
-         "visible_bounds": ["x": x, "y": y, "width": w, "height": h], "scale": 2.0, "is_main": main]
-    }
-
-    private func window(_ id: Int, pid: Int, _ title: String, _ x: Double, _ y: Double, _ w: Double, _ h: Double, layer: Int = 0) -> [String: Any] {
-        ["window_id": id, "pid": pid, "title": title, "bounds": ["x": x, "y": y, "width": w, "height": h],
-         "focused": false, "selectable": true, "minimized": false, "on_screen": true, "layer": layer]
-    }
-
-    /// Waits until the prompt's turn (with its screenshot and desk map) has gone out to the model socket.
-    private func waitForTurn(_ ws: MockLiveWebSocketTransport) async {
-        let sent = await waitUntil(3) {
-            ws.sentJSONObjects().contains { (($0["input"] as? [[String: Any]])?.last?["content"] as? [[String: Any]]) != nil }
-        }
-        XCTAssertTrue(sent, "the turn never reached the model socket")
-    }
-
-    private func actRequests(_ t: MockComputahNDJSONTransport) -> [[String: Any]] {
-        t.sentRequests.filter { ($0["method"] as? String) == "act" }.compactMap { $0["params"] as? [String: Any] }
-    }
-
-    /// Starts a live controller on the scripted driver; screenshots come from each display's bounds.
-    @MainActor
-    private func liveController(_ driver: MockComputahNDJSONTransport, composer: UInt32) async throws -> (LiveCompanionController, OpenAIResponsesWebSocketAdapter, MockLiveWebSocketTransport) {
-        let jpeg = try XCTUnwrap(FrameChangeDetector.encodeJPEG(cgImage: try XCTUnwrap(FrameChangeDetector.makeSyntheticCGImage(width: 64, height: 40))))
-        let mockWS = MockLiveWebSocketTransport()
-        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: mockWS)
-        let ctrl = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: adapter)
-        ctrl.displayForNewTask = { composer }
-        ctrl.displayScreenshotProvider = { id in (jpeg, 1440, 900, CGRect(x: Int(id) * 10_000, y: 0, width: 1, height: 1)) }
-        await ctrl.startLiveSession(driver: ComputahProcessClient(transport: driver))
-        XCTAssertTrue(ctrl.isLiveCapture)
-        try await adapter.ensureConnected()
-        return (ctrl, adapter, mockWS)
-    }
-
-    @MainActor
-    func testLiveTaskSeesTheComposerDisplayAndClicksTheWindowUnderThePoint() async throws {
-        let driver = scriptedDriver(
-            displays: [display(1, 0, 0, 1728, 1117, main: true), display(2, -1440, 0, 1440, 900)],
-            windows: [window(777, pid: 888, "Untitled.rtf", -1200, 120, 720, 540)],
-            scale: 0.5
-        )
-        let (ctrl, adapter, mockWS) = try await liveController(driver, composer: 2)
-        // Fixed names: the real machine's displays (which may mirror these ids) must not leak in.
-        ctrl.displayDescriptorsOverride = [
-            ComputahDisplayDescriptor(info: ComputahDisplayInfo(displayID: 1, bounds: ComputahRect(x: 0, y: 0, width: 1728, height: 1117), scale: 2, isMain: true), name: "Laptop"),
-            ComputahDisplayDescriptor(info: ComputahDisplayInfo(displayID: 2, bounds: ComputahRect(x: -1440, y: 0, width: 1440, height: 900), scale: 2, isMain: false), name: "Left")
-        ]
-
-        ctrl.submitOrSteerPrompt("Click Bold")
-        await waitForTurn(mockWS)
-
-        // Terra gets the composer's display, a desk map, and no frame ids.
-        let turn = try XCTUnwrap(mockWS.sentJSONObjects().last)
-        let content = try XCTUnwrap((turn["input"] as? [[String: Any]])?.last?["content"] as? [[String: Any]])
-        let text = try XCTUnwrap(content.first?["text"] as? String)
-        XCTAssertTrue(text.contains("id=2") && text.contains("shown"), text)
-        XCTAssertTrue(text.contains("App888 — \"Untitled.rtf\""), text)
-        XCTAssertFalse(text.contains("frame"), text)
-        XCTAssertTrue(content.contains { ($0["type"] as? String) == "input_image" })
-        XCTAssertEqual(ctrl.shownDisplayID, 2)
-
-        // A click at (0.25, 0.2022) of display 2 is (-1080, 182): inside window 777.
-        let receipt = expectation(description: "receipt")
-        ctrl.onActionReceipt = { if $0.ok { receipt.fulfill() } }
-        adapter.playReply("resp_click", [("call_bold", "click", ["x": 0.25, "y": 182.0 / 900.0])])
-        await fulfillment(of: [receipt], timeout: 3.0)
-        let boldAnswered = await waitUntil(3) { answered(mockWS, "call_bold") }
-        XCTAssertTrue(boldAnswered)
-
-        let snap = ctrl.overlayEngine.tick(nowSec: LiveClock.monotonicSeconds() + 2.0, reduceMotion: true)
-        XCTAssertEqual(snap.cursor.positionCG.x, -1080, accuracy: 1.0)
-        XCTAssertEqual(snap.cursor.positionCG.y, 182, accuracy: 1.0)
-
-        let act = try XCTUnwrap(actRequests(driver).first)
-        XCTAssertEqual(act["lease_id"] as? String, "lease-777")
-        let target = try XCTUnwrap((act["kind"] as? [String: Any])?["target"] as? [String: Any])
-        XCTAssertEqual(target["kind"] as? String, "point")
-        XCTAssertEqual(target["x"] as? Double ?? 0, 240, accuracy: 0.5) // (-1080 - -1200) / 0.5
-        XCTAssertEqual(target["y"] as? Double ?? 0, 124, accuracy: 0.5) // (182 - 120) / 0.5
-
-        // The foreground lock is taken for this action only and released.
-        let methods = driver.sentRequests.compactMap { $0["method"] as? String }
-        XCTAssertEqual(methods.filter { $0 == "foreground" }.count, methods.filter { $0 == "end_foreground" }.count)
-
-        // The result goes back with a fresh screenshot.
-        let out = try XCTUnwrap((mockWS.sentJSONObjects().last?["input"] as? [[String: Any]])?.first)
-        XCTAssertEqual(out["call_id"] as? String, "call_bold")
-        XCTAssertTrue(((out["output"] as? [[String: Any]]) ?? []).contains { ($0["type"] as? String) == "input_image" })
-
-        // Stop releases the cached lease.
-        ctrl.triggerPhysicalTakeover(reason: .stopButton)
-        let stopped = await waitUntil(3) { driver.sentRequests.contains { ($0["method"] as? String) == "stop" } }
-        XCTAssertTrue(stopped)
-        let stop = try XCTUnwrap(driver.sentRequests.first { ($0["method"] as? String) == "stop" })
-        XCTAssertEqual((stop["params"] as? [String: Any])?["lease_id"] as? String, "lease-777")
-        await ctrl.stopLiveSession()
-        await adapter.disconnect()
-    }
-
-    @MainActor
-    func testWindowUnderPointPrefersFloatingWindowsAndKeysGoToTheFocusedApp() {
-        let ctrl = LiveCompanionController(deltaIntervalMS: 0)
-        // The driver lists standard windows front to back, then floating ones.
-        let windows = [
-            ComputahWindowInfo(windowID: 1, pid: 300, title: "Doc", bounds: ComputahRect(x: 0, y: 0, width: 800, height: 600), focused: true),
-            ComputahWindowInfo(windowID: 2, pid: 301, title: "Behind", bounds: ComputahRect(x: 0, y: 0, width: 900, height: 700)),
-            ComputahWindowInfo(windowID: 3, pid: 302, title: "Palette", bounds: ComputahRect(x: 100, y: 100, width: 200, height: 200), layer: 3),
-            ComputahWindowInfo(windowID: 4, pid: 303, title: "Minimized", bounds: ComputahRect(x: 0, y: 0, width: 900, height: 700), minimized: true)
-        ]
-        XCTAssertEqual(ctrl.topmostWindow(at: CGPoint(x: 150, y: 150), in: windows)?.windowID, 3)
-        XCTAssertEqual(ctrl.topmostWindow(at: CGPoint(x: 500, y: 500), in: windows)?.windowID, 1)
-        XCTAssertEqual(ctrl.topmostWindow(at: CGPoint(x: 850, y: 650), in: windows)?.windowID, 2)
-        XCTAssertNil(ctrl.topmostWindow(at: CGPoint(x: 2000, y: 2000), in: windows))
-        XCTAssertEqual(ctrl.focusedWindow(in: windows)?.windowID, 1)
-    }
-
-    /// Our composer and overlays stay hidden from Terra; practice windows the app marks stay visible and clickable.
-    @MainActor
-    func testOwnWindowsAreHiddenExceptPracticeSurfaces() async throws {
-        let me = Int(ProcessInfo.processInfo.processIdentifier)
-        let driver = scriptedDriver(
-            displays: [display(1, 0, 0, 1728, 1117, main: true)],
-            windows: [
-                window(901, pid: me, "Composer", 400, 20, 600, 80, layer: 3),
-                window(902, pid: me, "Practice", 100, 100, 900, 600),
-                window(903, pid: 444, "Notes", 0, 0, 1700, 1000)
-            ]
-        )
-        let (ctrl, adapter, mockWS) = try await liveController(driver, composer: 1)
-        ctrl.agentVisibleOwnWindowNumbers = { [902] }
-        ctrl.submitOrSteerPrompt("Try the practice window")
-        await waitForTurn(mockWS)
-
-        let text = try XCTUnwrap(((mockWS.sentJSONObjects().last?["input"] as? [[String: Any]])?.last?["content"] as? [[String: Any]])?.first?["text"] as? String)
-        XCTAssertTrue(text.contains("\"Practice\""), text)
-        XCTAssertFalse(text.contains("Composer"), text)
-
-        // A click on the composer passes through to the window below it; a click on practice lands on practice.
-        func click(_ id: String, _ x: Double, _ y: Double) async {
-            let done = expectation(description: id)
-            ctrl.onActionReceipt = { if $0.toolCallID == id { done.fulfill() } }
-            adapter.playReply("resp_\(id)", [(id, "click", ["x": x, "y": y])])
-            await fulfillment(of: [done], timeout: 3.0)
-            // The receipt comes before the click's screenshot goes back; the model's next reply only exists after it.
-            let doneAns = await waitUntil(3) { answered(mockWS, id) }
-            XCTAssertTrue(doneAns)
-        }
-        await click("on_composer", 700.0 / 1728, 50.0 / 1117)
-        XCTAssertEqual(actRequests(driver).last?["lease_id"] as? String, "lease-903")
-        await click("on_practice", 500.0 / 1728, 400.0 / 1117)
-        XCTAssertEqual(actRequests(driver).last?["lease_id"] as? String, "lease-902", "\(actRequests(driver).map { "\($0["lease_id"] ?? "") \(($0["kind"] as? [String: Any])?["action"] ?? "")" })")
-        await ctrl.stopLiveSession()
-        await adapter.disconnect()
-    }
-
-    /// An app action Terra issues in the same reply as a confirm waits for it, and is refused if it isn't approved.
-    @MainActor
-    func testActionsQueuedBehindADeclinedConfirmAreRefused() async throws {
-        let mockWS = MockLiveWebSocketTransport()
-        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: mockWS)
-        let ctrl = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: adapter)
-        ctrl.defaultConfirmDurationMS = 200
-        try await adapter.ensureConnected()
-        await startTask(ctrl, "Send it", on: mockWS)
-
-        adapter.playReply("resp_send", [
-            ("c_confirm", "confirm", ["label": "Send email", "x": 0.5, "y": 0.5]),
-            ("c_send", "click", ["x": 0.9, "y": 0.1])
-        ])
-        let waiting1 = await waitUntil(3) { ctrl.hasWaitingConfirm }
-        XCTAssertTrue(waiting1)
-        XCTAssertTrue(ctrl.fixtureDriver.executedToolCallIDs.isEmpty, "the click waits for the confirm")
-        let send1Done = await waitUntil(3) { answered(mockWS, "c_send") }
-        XCTAssertTrue(send1Done)
-
-        XCTAssertTrue(ctrl.fixtureDriver.executedToolCallIDs.isEmpty, "timeout cancels; the queued click never runs")
-        let outputs = try XCTUnwrap(mockWS.sentJSONObjects().last?["input"] as? [[String: Any]])
-        XCTAssertEqual(outputs.compactMap { $0["call_id"] as? String }, ["c_confirm", "c_send"])
-        XCTAssertTrue((outputs[0]["output"] as? String ?? "").contains("\"outcome\":\"timeout\""))
-        XCTAssertTrue((outputs[1]["output"] as? String ?? "").contains("not_confirmed"))
-
-        // Approved with Tab: the queued click runs.
-        ctrl.defaultConfirmDurationMS = 2_000
-        adapter.playReply("resp_send2", [
-            ("c_confirm2", "confirm", ["label": "Send email"]),
-            ("c_send2", "click", ["x": 0.9, "y": 0.1])
-        ])
-        let waiting2 = await waitUntil(3) { ctrl.hasWaitingConfirm }
-        XCTAssertTrue(waiting2)
-        XCTAssertTrue(ctrl.handleConfirmTabKey())
-        let send2Done = await waitUntil(3) { answered(mockWS, "c_send2") }
-        XCTAssertTrue(send2Done)
-        XCTAssertEqual(ctrl.fixtureDriver.executedToolCallIDs, ["c_send2"])
-        let approved = try XCTUnwrap(mockWS.sentJSONObjects().last?["input"] as? [[String: Any]])
-        XCTAssertTrue((approved[0]["output"] as? String ?? "").contains("\"approved\":true"))
-        await adapter.disconnect()
-    }
-
     func testBackgroundUnavailableEscalatesToBriefForegroundAndRestoresFocus() async throws {
         let transport = MockComputahNDJSONTransport { req in
-            let reqID = (req["request_id"] as? String) ?? "req"
-            let method = (req["method"] as? String) ?? ""
-            switch method {
+            switch (req["method"] as? String) ?? "" {
             case "act":
-                let params = req["params"] as? [String: Any]
-                let mode = (params?["delivery_mode"] as? String) ?? "background"
+                let mode = ((req["params"] as? [String: Any])?["delivery_mode"] as? String) ?? "background"
                 if mode == "background" {
-                    return [[
-                        "type": "result", "request_id": reqID, "ok": true,
-                        "result": [
-                            "snapshot_id": "snap-1", "lease_id": "lease-1", "generation": 1,
-                            "delivery_mode": "background", "effect": "refused",
-                            "code": "background_unavailable", "reason": "window requires foreground", "elapsed_ms": 1
-                        ]
-                    ]]
-                }
-                return [[
-                    "type": "result", "request_id": reqID, "ok": true,
-                    "result": [
+                    return FakeComputahRPC.ok(req, [
                         "snapshot_id": "snap-1", "lease_id": "lease-1", "generation": 1,
-                        "delivery_mode": "foreground", "effect": "confirmed",
-                        "evidence": [["kind": "focus_changed"]], "non_replayable_id": "nr-fg-1", "elapsed_ms": 5
-                    ]
-                ]]
-            case "foreground":
-                return [[
-                    "type": "result", "request_id": reqID, "ok": true,
-                    "result": ["foreground_id": "fg-42", "lease_id": "lease-1", "active": true]
-                ]]
-            case "end_foreground":
-                return [[
-                    "type": "result", "request_id": reqID, "ok": true,
-                    "result": ["ended": true, "lease_id": "lease-1"]
-                ]]
-            default:
-                return [["type": "result", "request_id": reqID, "ok": true, "result": ["ok": true]]]
+                        "delivery_mode": "background", "effect": "refused",
+                        "code": "background_unavailable", "reason": "window requires foreground", "elapsed_ms": 1
+                    ])
+                }
+                return FakeComputahRPC.ok(req, [
+                    "snapshot_id": "snap-1", "lease_id": "lease-1", "generation": 1,
+                    "delivery_mode": "foreground", "effect": "confirmed",
+                    "evidence": [["kind": "focus_changed"]], "non_replayable_id": "nr-fg-1", "elapsed_ms": 5
+                ])
+            case "foreground": return FakeComputahRPC.ok(req, ["foreground_id": "fg-42", "lease_id": "lease-1", "active": true])
+            case "end_foreground": return FakeComputahRPC.ok(req, ["ended": true, "lease_id": "lease-1"])
+            default: return FakeComputahRPC.ok(req, ["ok": true])
             }
         }
 
         let client = ComputahProcessClient(transport: transport)
         let coord = LiveSessionCoordinator()
         let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
-        let obs = Observation(
-            frameID: 1, epoch: 0, displayGeneration: 0, windowID: 99, windowTitle: "CanvasApp",
-            windowBoundsCG: bounds,
-            transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 1080, targetBoundsCG: bounds, imagePixelSize: CGSize(width: 800, height: 600)),
-            leaseID: "lease-1", leaseGeneration: 1, snapshotID: "snap-1", contentID: 1
-        )
+        let obs = Observation.fixture(windowID: 99, title: "CanvasApp", bounds: bounds,
+                                      imageSize: bounds.size, primaryHeight: 1080, leaseID: "lease-1", snapshotID: "snap-1")
         coord.registerObservation(obs)
         let prop = ValidatedActionProposal(
             commandID: "c-fg", toolCallID: "t-fg", kind: .click, sourceObservation: obs,
@@ -799,116 +540,6 @@ final class ComputahDriverTests: XCTestCase {
         // Verify mixed-scale cursor display lookup
         XCTAssertEqual(ComputahDesktopContext.displayID(containingCGPoint: CGPoint(x: -500, y: 400), displays: [laptop.info, leftPortrait.info, aboveExternal.info]), 2)
         XCTAssertEqual(ComputahDesktopContext.displayID(containingCGPoint: CGPoint(x: 400, y: -500), displays: [laptop.info, leftPortrait.info, aboveExternal.info]), 3)
-    }
-
-    @MainActor
-    func testSetAPIKeyRebuildsLiveAdapterWithBudgetAndDisconnectsPrevious() async {
-        let budgetFile = FileManager.default.temporaryDirectory.appendingPathComponent("computah-setkey-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: budgetFile) }
-        let budget = LiveBudget(capUSD: 5.0, fileURL: budgetFile)
-        let initialAdapter = RehearsalScriptAdapter()
-        let ctrl = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: initialAdapter, budget: budget)
-
-        // Setting a blank key clears network mode without crashing
-        ctrl.setAPIKey("   ")
-        XCTAssertFalse(ctrl.preferences.model.allowNetworkTransmission)
-        guard let rebuilt = ctrl.modelAdapter as? OpenAIResponsesWebSocketAdapter else {
-            return XCTFail("Expected OpenAIResponsesWebSocketAdapter after setAPIKey")
-        }
-        XCTAssertTrue(rebuilt.budget === budget, "Existing LiveBudget must be preserved across setAPIKey")
-
-        // Setting a non-empty key enables network transmission on a fresh live adapter
-        ctrl.setAPIKey("sk-test-placeholder")
-        XCTAssertTrue(ctrl.preferences.model.allowNetworkTransmission)
-        guard let liveAdapter = ctrl.modelAdapter as? OpenAIResponsesWebSocketAdapter else {
-            return XCTFail("Expected live OpenAIResponsesWebSocketAdapter")
-        }
-        XCTAssertFalse(liveAdapter === rebuilt, "setAPIKey must rebuild a new adapter instance")
-        XCTAssertTrue(liveAdapter.budget === budget)
-        await ctrl.stopLiveSession()
-    }
-
-    // MARK: - Confirm (Timeout Cancels; Click, Tab or Voice Approve; Esc, Stop or Tool Cancel)
-
-    @MainActor
-    func testConfirmTimeoutCancelsApproveViaClickTabVoiceAndCancelViaEscStopAndTool() async throws {
-        let mockWS = MockLiveWebSocketTransport()
-        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: mockWS)
-        let ctrl = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: adapter)
-        ctrl.defaultConfirmDurationMS = 220
-        try await adapter.ensureConnected()
-
-        func latestToolOutput(forCallID callID: String) -> String? {
-            for msg in mockWS.sentJSONObjects().reversed() {
-                for item in (msg["input"] as? [[String: Any]]) ?? [] where (item["call_id"] as? String) == callID {
-                    return item["output"] as? String
-                }
-            }
-            return nil
-        }
-
-        // 1. Timeout cancels and tells Terra.
-        await startTask(ctrl, "Confirm before sending", on: mockWS)
-        adapter.playReply("r1", [("c_timeout", "confirm", ["label": "Send email", "x": 0.5, "y": 0.5])])
-        let timedOut = await waitUntil(3) { latestToolOutput(forCallID: "c_timeout") != nil }
-        XCTAssertTrue(timedOut)
-        let outTimeout = try XCTUnwrap(latestToolOutput(forCallID: "c_timeout"))
-        XCTAssertTrue(outTimeout.contains("\"outcome\":\"timeout\"") && outTimeout.contains("\"approved\":false"), outTimeout)
-
-        // 2. A click near the target approves; a far one doesn't.
-        ctrl.defaultConfirmDurationMS = 2_000
-        adapter.playReply("r2", [("c_click_ok", "confirm", ["label": "Click to confirm", "x": 0.5, "y": 0.5])])
-        let active2 = await waitUntil(3) { ctrl.activeConfirm != nil }
-        XCTAssertTrue(active2)
-        let targetCG = try XCTUnwrap(ctrl.activeConfirm?.anchorCG)
-        XCTAssertFalse(ctrl.handleConfirmClick(atCGPoint: CGPoint(x: targetCG.x + 300, y: targetCG.y + 300)))
-        XCTAssertTrue(ctrl.handleConfirmClick(atCGPoint: CGPoint(x: targetCG.x + 20, y: targetCG.y - 15)))
-        let clickAnswered = await waitUntil(3) { latestToolOutput(forCallID: "c_click_ok") != nil }
-        XCTAssertTrue(clickAnswered)
-        XCTAssertTrue(try XCTUnwrap(latestToolOutput(forCallID: "c_click_ok")).contains("\"approved\":true"))
-
-        // 3. A spoken "yes" approves.
-        adapter.playReply("r3", [("c_voice_ok", "confirm", ["label": "Post message"])])
-        let waiting3 = await waitUntil(3) { ctrl.hasWaitingConfirm }
-        XCTAssertTrue(waiting3)
-        ctrl.handleFinalTranscript(TranscriptUtterance(itemID: "utt-yes", text: "yes", words: [], isFinal: true,
-                                                       speechOnsetNS: LiveClock.monotonicNanoseconds(), completedNS: LiveClock.monotonicNanoseconds()))
-        let voiceAnswered = await waitUntil(3) { latestToolOutput(forCallID: "c_voice_ok") != nil }
-        XCTAssertTrue(voiceAnswered)
-        XCTAssertTrue(try XCTUnwrap(latestToolOutput(forCallID: "c_voice_ok")).contains("\"approved\":true"))
-
-        // 4. cancel_confirm withdraws a waiting confirm.
-        adapter.playReply("r4", [("c_tool_cancel", "confirm", ["label": "Purchase"])])
-        let waiting4 = await waitUntil(3) { ctrl.hasWaitingConfirm }
-        XCTAssertTrue(waiting4)
-        adapter.playReply("r5", [("c_do_cancel", "cancel_confirm", [:])])
-        let cancelAnswered = await waitUntil(3) { latestToolOutput(forCallID: "c_tool_cancel") != nil }
-        XCTAssertTrue(cancelAnswered)
-        XCTAssertTrue(try XCTUnwrap(latestToolOutput(forCallID: "c_tool_cancel")).contains("\"outcome\":\"cancelled\""))
-
-        // 5. Esc cancels and pauses.
-        adapter.playReply("r6", [("c_esc", "confirm", ["label": "Purchase now"])])
-        let waiting5 = await waitUntil(3) { ctrl.hasWaitingConfirm }
-        XCTAssertTrue(waiting5)
-        ctrl.triggerPhysicalTakeover(reason: .escapeKey)
-        let paused = await waitUntil(3) { !ctrl.hasWaitingConfirm && ctrl.haltState == .pausedByTakeover }
-        XCTAssertTrue(paused)
-        XCTAssertEqual(ctrl.haltState, .pausedByTakeover)
-
-        // 6. Stop cancels and silences everything.
-        await startTask(ctrl, "Confirm purchase", on: mockWS)
-        adapter.playReply("r7", [("c_stop", "confirm", ["label": "Wire funds"])])
-        let waiting6 = await waitUntil(3) { ctrl.hasWaitingConfirm }
-        XCTAssertTrue(waiting6)
-        ctrl.triggerPhysicalTakeover(reason: .stopButton)
-        let sentAtStop = mockWS.sentJSONObjects().count
-        let stopped6 = await waitUntil(3) { !ctrl.hasWaitingConfirm && ctrl.haltState == .stopped }
-        XCTAssertTrue(stopped6)
-        try await Task.sleep(nanoseconds: 15_000_000)
-        XCTAssertFalse(ctrl.hasWaitingConfirm)
-        XCTAssertEqual(ctrl.haltState, .stopped)
-        XCTAssertEqual(mockWS.sentJSONObjects().count, sentAtStop, "Stop must silence all further WebSocket sends")
-        await adapter.disconnect()
     }
 
     // MARK: - Real Driver

@@ -698,4 +698,55 @@ final class LivePointerTests: LiveTestCase {
         XCTAssertNil(miss(CGPoint(x: 145, y: 110), [box, box.offsetBy(dx: 50, dy: 0)]), "between two, it could be either")
         XCTAssertNil(ControlUnderPoint.aim(CGPoint(x: 95, y: 110)) { _ in nil }.nudged, "an app that says nothing")
     }
+
+    func testWindowSelectionFloatingOrderPassiveOverlaysAndPracticeSurfaces() async throws {
+        // Floating windows beat standard windows; minimized windows are skipped; passive accessory overlays are ignored.
+        let c = LiveCompanionController(deltaIntervalMS: 0)
+        let windows = [
+            ComputahWindowInfo(windowID: 1, pid: 300, title: "Doc", bounds: ComputahRect(x: 0, y: 0, width: 800, height: 600), focused: true),
+            ComputahWindowInfo(windowID: 2, pid: 301, title: "Behind", bounds: ComputahRect(x: 0, y: 0, width: 900, height: 700)),
+            ComputahWindowInfo(windowID: 3, pid: 302, title: "Palette", bounds: ComputahRect(x: 100, y: 100, width: 200, height: 200), layer: 3),
+            ComputahWindowInfo(windowID: 4, pid: 303, title: "Minimized", bounds: ComputahRect(x: 0, y: 0, width: 900, height: 700), minimized: true)
+        ]
+        XCTAssertEqual(c.topmostWindow(at: CGPoint(x: 150, y: 150), in: windows)?.windowID, 3)
+        XCTAssertEqual(c.topmostWindow(at: CGPoint(x: 500, y: 500), in: windows)?.windowID, 1)
+        XCTAssertEqual(c.topmostWindow(at: CGPoint(x: 850, y: 650), in: windows)?.windowID, 2)
+        XCTAssertNil(c.topmostWindow(at: CGPoint(x: 2000, y: 2000), in: windows))
+        XCTAssertEqual(c.focusedWindow(in: windows)?.windowID, 1)
+        XCTAssertTrue(LiveCompanionController.isPassiveOverlayWindow(layer: 3, ownerName: "Aqua Voice", isRegularApp: false, isFocusedApp: false))
+        XCTAssertFalse(LiveCompanionController.isPassiveOverlayWindow(layer: 3, ownerName: "Raycast", isRegularApp: false, isFocusedApp: true))
+        XCTAssertFalse(LiveCompanionController.isPassiveOverlayWindow(layer: 3, ownerName: "ChatGPT", isRegularApp: true, isFocusedApp: false))
+        XCTAssertTrue(LiveCompanionController.isPassiveOverlayWindow(layer: 0, ownerName: "Dock", isRegularApp: false, isFocusedApp: false))
+
+        // Own composer/overlays stay hidden from the model; practice windows stay visible and clickable; 0.5× scale maps accurately.
+        let me = Int(ProcessInfo.processInfo.processIdentifier)
+        let scaledDriver = FakeComputahRPC.scriptedDriver(
+            displays: { [Self.display(1, Self.main, main: true)] },
+            windows: { [
+                FakeComputahRPC.window(id: 901, pid: me, title: "Composer", bounds: CGRect(x: 400, y: 20, width: 600, height: 80), layer: 3),
+                FakeComputahRPC.window(id: 902, pid: me, title: "Practice", bounds: CGRect(x: 100, y: 100, width: 900, height: 600)),
+                FakeComputahRPC.window(id: 903, pid: 444, title: "Notes", bounds: CGRect(x: 0, y: 0, width: 1700, height: 1000))
+            ] },
+            scale: 0.5
+        )
+        try await live(scaledDriver)
+        ctrl.agentVisibleOwnWindowNumbers = { [902] }
+        await start("Try the practice window")
+        let deskText = sentTexts.joined(separator: "\n")
+        XCTAssertTrue(deskText.contains("\"Practice\""), deskText)
+        XCTAssertFalse(deskText.contains("Composer"), deskText)
+        _ = try await call("on_composer", "click", at(700, 50))
+        XCTAssertEqual(acts.last?.lease, "lease-903")
+        _ = try await call("on_practice", "click", at(500, 400))
+        XCTAssertEqual(acts.last?.lease, "lease-902")
+        XCTAssertEqual(acts.last?.x ?? 0, 800, accuracy: 0.5)   // (500 - 100) / 0.5
+        XCTAssertEqual(acts.last?.y ?? 0, 600, accuracy: 0.5)   // (400 - 100) / 0.5
+        let out = try XCTUnwrap((ws.sentJSONObjects().last?["input"] as? [[String: Any]])?.first)
+        XCTAssertTrue(((out["output"] as? [[String: Any]]) ?? []).contains { ($0["type"] as? String) == "input_image" })
+        let methods = scaledDriver.sentRequests.compactMap { $0["method"] as? String }
+        XCTAssertEqual(methods.filter { $0 == "foreground" }.count, methods.filter { $0 == "end_foreground" }.count)
+        ctrl.triggerPhysicalTakeover(reason: .stopButton)
+        let stopped = await waitUntil(2) { scaledDriver.sentRequests.contains { ($0["method"] as? String) == "stop" } }
+        XCTAssertTrue(stopped)
+    }
 }

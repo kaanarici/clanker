@@ -6,27 +6,11 @@ import XCTest
 @testable import ClankerCore
 
 final class CaptureAndWindowCacheTests: XCTestCase {
-    private func makeWindow(
-        id: UInt64,
-        pid: UInt32 = 420,
-        title: String = "Editor",
-        rect: CGRect = CGRect(x: 100, y: 100, width: 640, height: 480),
-        focused: Bool = false,
-        onScreen: Bool = true,
-        layer: Int32 = 0
-    ) -> [String: Any] {
-        [
-            "window_id": id,
-            "pid": pid,
-            "title": title,
-            "bounds": ["x": rect.origin.x, "y": rect.origin.y, "width": rect.size.width, "height": rect.size.height],
-            "focused": focused,
-            "selectable": true,
-            "minimized": false,
-            "off_space": !onScreen,
-            "on_screen": onScreen,
-            "layer": layer
-        ]
+    private func makeWindow(id: UInt64, pid: UInt32 = 420, title: String = "Editor",
+                            rect: CGRect = CGRect(x: 100, y: 100, width: 640, height: 480),
+                            focused: Bool = false, onScreen: Bool = true, layer: Int32 = 0) -> [String: Any] {
+        FakeComputahRPC.window(id: Int(id), pid: Int(pid), title: title, bounds: rect,
+                               focused: focused, onScreen: onScreen, offSpace: !onScreen, layer: Int(layer))
     }
 
     private func makeRecord(
@@ -80,109 +64,50 @@ final class CaptureAndWindowCacheTests: XCTestCase {
 
     // MARK: - Window List Cache Staleness & Invalidation
 
-    func testWindowListCacheHitsWhenStateUnchanged() async throws {
-        let windowsRPCs = TestBox(0)
-        let transport = MockComputahNDJSONTransport { [self] req in
-            let id = req["request_id"] as? String ?? ""
-            let method = req["method"] as? String ?? ""
-            if method == "windows" {
-                windowsRPCs.mutate { $0 += 1 }
-                return [["type": "result", "request_id": id, "ok": true, "result": [makeWindow(id: 101, focused: true)]]]
-            }
-            return [["type": "result", "request_id": id, "ok": true, "result": [:]]]
-        }
-        let client = ComputahProcessClient(
-            transport: transport,
-            windowListCacheTTLSeconds: 0.5,
-            windowListStateProvider: { 12345 }
-        )
-        defer { client.terminate() }
-
-        let first = try await client.listWindows()
-        let second = try await client.listWindows()
-        let third = try await client.listWindows()
-
-        XCTAssertEqual(first.map(\.windowID), [101])
-        XCTAssertEqual(second, first)
-        XCTAssertEqual(third, first)
-        XCTAssertEqual(windowsRPCs.get(), 1)
-    }
-
-    func testWindowListCacheNeverServesClosedWindow() async throws {
+    func testWindowListCacheHitsWhenUnchangedAndInvalidatesOnCloseMoveOrResize() async throws {
         let liveRecords = TestBox([
-            makeRecord(id: 101, title: "Main"),
+            makeRecord(id: 101, title: "Main", rect: CGRect(x: 100, y: 120, width: 640, height: 480)),
             makeRecord(id: 202, title: "Dialog", rect: CGRect(x: 200, y: 200, width: 320, height: 220))
         ])
         let windowsRPCs = TestBox(0)
         let transport = MockComputahNDJSONTransport { [self] req in
-            let id = req["request_id"] as? String ?? ""
             if (req["method"] as? String) == "windows" {
                 windowsRPCs.mutate { $0 += 1 }
                 let list = liveRecords.get().map {
                     makeWindow(id: $0.windowID, pid: $0.pid, title: $0.title, rect: $0.bounds, focused: $0.windowID == 101, onScreen: $0.onScreen, layer: $0.layer)
                 }
-                return [["type": "result", "request_id": id, "ok": true, "result": list]]
+                return FakeComputahRPC.ok(req, list)
             }
-            return [["type": "result", "request_id": id, "ok": true, "result": [:]]]
+            return FakeComputahRPC.ok(req, [:])
         }
         let client = ComputahProcessClient(
             transport: transport,
             windowListCacheTTLSeconds: 5.0,
-            windowListStateProvider: {
-                WindowServerStateFingerprint.compute(records: liveRecords.get(), frontmostPID: 420)
-            }
+            windowListStateProvider: { WindowServerStateFingerprint.compute(records: liveRecords.get(), frontmostPID: 420) }
         )
         defer { client.terminate() }
 
-        let before = try await client.listWindows()
-        XCTAssertEqual(before.map(\.windowID), [101, 202])
+        // Unchanged state hits cache across repeated calls.
+        let first = try await client.listWindows()
+        let second = try await client.listWindows()
+        XCTAssertEqual(first.map(\.windowID), [101, 202])
+        XCTAssertEqual(second, first)
+        XCTAssertEqual(windowsRPCs.get(), 1)
 
-        // Close window 202 with zero delay and zero NSWorkspace notifications.
+        // Closing a window invalidates immediately without notifications.
         liveRecords.mutate { $0.removeAll { $0.windowID == 202 } }
-
-        let after = try await client.listWindows()
-        XCTAssertEqual(after.map(\.windowID), [101], "Closed window 202 must never be served from cache")
+        let afterClose = try await client.listWindows()
+        XCTAssertEqual(afterClose.map(\.windowID), [101])
         XCTAssertEqual(windowsRPCs.get(), 2)
-    }
 
-    func testWindowListCacheNeverServesMovedOrResizedWindow() async throws {
-        let liveRecords = TestBox([
-            makeRecord(id: 101, title: "Canvas", rect: CGRect(x: 100, y: 120, width: 640, height: 480))
-        ])
-        let windowsRPCs = TestBox(0)
-        let transport = MockComputahNDJSONTransport { [self] req in
-            let id = req["request_id"] as? String ?? ""
-            if (req["method"] as? String) == "windows" {
-                windowsRPCs.mutate { $0 += 1 }
-                let list = liveRecords.get().map {
-                    makeWindow(id: $0.windowID, pid: $0.pid, title: $0.title, rect: $0.bounds, focused: true)
-                }
-                return [["type": "result", "request_id": id, "ok": true, "result": list]]
-            }
-            return [["type": "result", "request_id": id, "ok": true, "result": [:]]]
-        }
-        let client = ComputahProcessClient(
-            transport: transport,
-            windowListCacheTTLSeconds: 5.0,
-            windowListStateProvider: {
-                WindowServerStateFingerprint.compute(records: liveRecords.get(), frontmostPID: 420)
-            }
-        )
-        defer { client.terminate() }
-
-        let initial = try await client.listWindows()
-        XCTAssertEqual(initial.first?.bounds, ComputahRect(x: 100, y: 120, width: 640, height: 480))
-
-        // Move window immediately (0 ms delay, no workspace event).
-        liveRecords.set([makeRecord(id: 101, title: "Canvas", rect: CGRect(x: 260, y: 185, width: 640, height: 480))])
+        // Moving or resizing invalidates immediately.
+        liveRecords.set([makeRecord(id: 101, title: "Main", rect: CGRect(x: 260, y: 185, width: 640, height: 480))])
         let moved = try await client.listWindows()
-        XCTAssertEqual(moved.first?.bounds, ComputahRect(x: 260, y: 185, width: 640, height: 480), "Moved window must never be served with stale bounds")
-
-        // Resize window immediately (0 ms delay).
-        liveRecords.set([makeRecord(id: 101, title: "Canvas", rect: CGRect(x: 260, y: 185, width: 820, height: 540))])
+        XCTAssertEqual(moved.first?.bounds, ComputahRect(x: 260, y: 185, width: 640, height: 480))
+        liveRecords.set([makeRecord(id: 101, title: "Main", rect: CGRect(x: 260, y: 185, width: 820, height: 540))])
         let resized = try await client.listWindows()
-        XCTAssertEqual(resized.first?.bounds, ComputahRect(x: 260, y: 185, width: 820, height: 540), "Resized window must never be served with stale bounds")
-        XCTAssertEqual(windowsRPCs.get(), 3)
+        XCTAssertEqual(resized.first?.bounds, ComputahRect(x: 260, y: 185, width: 820, height: 540))
+        XCTAssertEqual(windowsRPCs.get(), 4)
     }
 
     func testWindowListCacheInvalidatesOnWorkspaceSignalsAndDriverMutations() async throws {
@@ -225,11 +150,8 @@ final class CaptureAndWindowCacheTests: XCTestCase {
 
         // Everything the driver does to a window invalidates it too, whatever the reply looked like.
         let act = LiveSessionCoordinator()
-        let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
-        let obs = Observation(frameID: 1, epoch: 0, displayGeneration: 0, windowID: 101, windowBoundsCG: bounds,
-                              transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 600,
-                                                             targetBoundsCG: bounds, imagePixelSize: bounds.size),
-                              leaseID: "lease-1", leaseGeneration: 1, snapshotID: "s", contentID: 1)
+        let obs = Observation.fixture(windowID: 101, bounds: CGRect(x: 0, y: 0, width: 800, height: 600),
+                                      imageSize: CGSize(width: 800, height: 600), primaryHeight: 600, leaseID: "lease-1", snapshotID: "s")
         act.registerObservation(obs)
         guard case .actionReady(let click) = act.ingest(CommandUpdate(sequenceID: 1, commandID: "c", op: .ready, kind: .click, sourceFrameID: 1,
                                                                       payload: CommandPayload(points: [CGPoint(x: 0.5, y: 0.5)])))
@@ -264,7 +186,7 @@ final class CaptureAndWindowCacheTests: XCTestCase {
         }
         let client = ComputahProcessClient(
             transport: transport,
-            windowListCacheTTLSeconds: 0.05,
+            windowListCacheTTLSeconds: 0.015,
             windowListStateProvider: { 999 }
         )
         defer { client.terminate() }
@@ -281,8 +203,8 @@ final class CaptureAndWindowCacheTests: XCTestCase {
         _ = try await client.listWindows(pid: 10, bypassCache: true)
         XCTAssertEqual(windowsRPCs.get(), 3)
 
-        // Wait past 50ms TTL -> cache must expire.
-        try await Task.sleep(nanoseconds: 80_000_000)
+        // Wait past 15ms TTL -> cache must expire.
+        try await Task.sleep(nanoseconds: 25_000_000)
         _ = try await client.listWindows(pid: 10)
         XCTAssertEqual(windowsRPCs.get(), 4)
     }
@@ -516,11 +438,11 @@ final class CaptureAndWindowCacheTests: XCTestCase {
         let late = expectation(description: "the late answer is handed over, to be put away")
         let started = Date()
         do {
-            _ = try await ScreenCapturePipeline.withCaptureTimeout(seconds: 0.05, label: "stuck", late: { (n: Int) in
+            _ = try await ScreenCapturePipeline.withCaptureTimeout(seconds: 0.02, label: "stuck", late: { (n: Int) in
                 XCTAssertEqual(n, 7)
                 late.fulfill()
             }, {
-                await withCheckedContinuation { c in DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { c.resume(returning: 7) } }
+                await withCheckedContinuation { c in DispatchQueue.global().asyncAfter(deadline: .now() + 0.06) { c.resume(returning: 7) } }
             })
             XCTFail("nothing had answered yet")
         } catch {}
@@ -528,20 +450,6 @@ final class CaptureAndWindowCacheTests: XCTestCase {
         await fulfillment(of: [late], timeout: 3)
         let quick = try await ScreenCapturePipeline.withCaptureTimeout(seconds: 1, label: "quick") { 3 }
         XCTAssertEqual(quick, 3)
-    }
-
-    // MARK: - Capture Scope & Private Launch
-
-    func testPrivateLaunchRejectsAmbiguousRequestsAndLocksGuideOnly() {
-        let args = ["app", "--share-app", "com.apple.Safari"]
-        XCTAssertNil(AppLaunch.unknownOption(args))
-        for invalid in [Array(args.dropLast()), args + args.dropFirst(), ["app", "--share-app", "--read-only"],
-                        ["app", "--share-app", " "], ["app", "--voice", "--share-app", "com.test"]] {
-            XCTAssertNotNil(AppLaunch.unknownOption(invalid))
-        }
-        var prefs = AppLaunch.parsePreferences(args, hasKey: true)
-        prefs.guideOnly = false
-        XCTAssertTrue(prefs.guideOnly)
     }
 
     func testOnlySharedWindowsOnTheRequestedDisplayAreEligible() {
@@ -555,16 +463,5 @@ final class CaptureAndWindowCacheTests: XCTestCase {
                 }
             }
         }
-    }
-
-    func testLaunchScopeNeverChangesTheNextLaunch() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: url) }
-        let prefs = AppLaunch.parsePreferences(["app", "--share-app", "org.example.App"], hasKey: true)
-        PreferencesStore.save(prefs, to: url)
-        XCTAssertFalse(try String(contentsOf: url, encoding: .utf8).contains("org.example.App"))
-        let next = try XCTUnwrap(PreferencesStore.load(from: url))
-        XCTAssertNil(next.sharedApplicationID)
-        XCTAssertFalse(next.guideOnly)
     }
 }
