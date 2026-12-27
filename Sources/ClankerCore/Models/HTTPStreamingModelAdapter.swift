@@ -313,33 +313,39 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
     }
 
     public func silenceImmediately() {
-        let task = lock.withLock { () -> Task<Void, Never>? in
-            stoppedByUser = true
-            awaitingResponse = false
-            activeResponseID = nil
-            // Only a completed assistant turn exists in history. A partially
-            // streamed tool use must never acquire a standalone tool result.
-            if let batch = batches.first?.batch, batch.finished {
-                let results = batch.callIDs.compactMap { id -> ToolOutputRecord? in
-                    if let actual = batch.outputs[id] { return actual }
-                    guard let tool = batch.tools[id] else { return nil }
-                    return ToolOutputRecord(callID: id, tool: tool, outputJSON: #"{"ok":false,"stopped_by_user":true}"#,
-                                            postActionJPEG: nil, desktopContext: nil)
-                }
-                history.append(.toolResults(results))
-            }
-            batches.removeAll()
-            queuedUserTurns.removeAll()
-            let t = activeTask
-            activeTask = nil
-            return t
-        }
+        let task = lock.withLock { silenceImmediatelyLocked() }
         task?.cancel()
     }
 
+    private func silenceImmediatelyLocked() -> Task<Void, Never>? {
+        stoppedByUser = true
+        awaitingResponse = false
+        activeResponseID = nil
+        // Only a completed assistant turn exists in history. A partially
+        // streamed tool use must never acquire a standalone tool result.
+        if let batch = batches.first?.batch, batch.finished {
+            let results = batch.callIDs.compactMap { id -> ToolOutputRecord? in
+                if let actual = batch.outputs[id] { return actual }
+                guard let tool = batch.tools[id] else { return nil }
+                return ToolOutputRecord(callID: id, tool: tool, outputJSON: #"{"ok":false,"stopped_by_user":true}"#,
+                                        postActionJPEG: nil, desktopContext: nil)
+            }
+            history.append(.toolResults(results))
+        }
+        batches.removeAll()
+        queuedUserTurns.removeAll()
+        let t = activeTask
+        activeTask = nil
+        return t
+    }
+
     public func cancelInFlight(steeringRevision: UInt64) async {
-        silenceImmediately()
-        let cancelled = lock.withLock { cancelOpenCallsLocked(responseID: nil) }
+        let result: (Task<Void, Never>?, [CommandUpdate])? = lock.withLock {
+            if steeringRevision > 0, lastSentContext.rev > steeringRevision { return nil }
+            return (silenceImmediatelyLocked(), cancelOpenCallsLocked(responseID: nil))
+        }
+        guard let (task, cancelled) = result else { return }
+        task?.cancel()
         cancelled.forEach(emit)
     }
 

@@ -61,10 +61,6 @@ extension OpenAIResponsesWebSocketAdapter {
                 let field = Self.validationField(err?["param"] as? String)
                 LiveCompanionController.log("model error: validation_error phase=\(phase) field=\(field)")
                 if phase == "create" { onServerError?("turn_validation_error", "") }
-            } else if type != "response.incomplete", let code = err?["code"] as? String, code != "invalid_api_key" {
-                let rawMessage = err?["message"] as? String ?? ""
-                let cleanMessage = SecretScrubber.scrub(rawMessage, knownSecrets: runtimeAPIKey.map { [$0] } ?? [])
-                onServerError?(code, cleanMessage)
             }
             let reason = ((obj["response"] as? [String: Any])?["incomplete_details"] as? [String: Any])?["reason"] as? String
             // Codes only: server messages can quote the request.
@@ -182,6 +178,7 @@ extension OpenAIResponsesWebSocketAdapter {
                 }
                 batches.removeAll { $0.responseID == respID }
             }
+            notifyServerError((obj["error"] as? [String: Any]) ?? (response?["error"] as? [String: Any]))
 
         case "response.steer.pending":
             // The steered reply waits for its tool outputs; they go out as soon as all are in.
@@ -199,7 +196,8 @@ extension OpenAIResponsesWebSocketAdapter {
             }
 
         case "error":
-            let code = ((obj["error"] as? [String: Any])?["code"] as? String) ?? "unknown_error"
+            let err = obj["error"] as? [String: Any]
+            let code = (err?["code"] as? String) ?? "unknown_error"
             if code == "invalid_api_key" { onAuthRejected?() }
             // A refused preload never gets a response; forget it so the next reply isn't taken for one.
             lock.withLock {
@@ -227,6 +225,7 @@ extension OpenAIResponsesWebSocketAdapter {
                 }
                 cb?(code)
             }
+            if code != "validation_error" { notifyServerError(err) }
 
         default:
             break
@@ -234,6 +233,13 @@ extension OpenAIResponsesWebSocketAdapter {
 
         emitted.forEach(emit)
         return emitted
+    }
+
+    private func notifyServerError(_ err: [String: Any]?) {
+        guard let code = err?["code"] as? String, code != "invalid_api_key" else { return }
+        let rawMessage = err?["message"] as? String ?? ""
+        let cleanMessage = SecretScrubber.scrub(rawMessage, knownSecrets: runtimeAPIKey.map { [$0] } ?? [])
+        onServerError?(code, cleanMessage)
     }
 
     // Provider messages and paths may contain user text. Only record a known top-level field.

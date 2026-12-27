@@ -65,8 +65,12 @@ extension LiveCompanionController {
         let merged = pendingVoiceContinuation.map { "\($0.text) \(recent.text)" } ?? recent.text
         pendingVoiceContinuation = (text: merged, crop: recent.crop ?? pendingVoiceContinuation?.crop)
         cancelAllInFlightTasks()
+        modelAdapter.silenceImmediately()
         let adapter = modelAdapter, revision = coordinator.steeringRevision
-        Task { await adapter.cancelInFlight(steeringRevision: revision) }
+        Task { @MainActor [weak self] in
+            guard self == nil || self?.coordinator.steeringRevision == revision else { return }
+            await adapter.cancelInFlight(steeringRevision: revision)
+        }
         isSessionRunning = false
         liveTranscript = merged
         refreshUIState()
@@ -396,8 +400,10 @@ extension LiveCompanionController {
         let leaseIDs = !isLive && revision != nil ? [practiceLeaseID] : leases.values.map(\.leaseID)
         leases.removeAll()
         pageWatchers.removeAll()
-        Task {
-            if let revision { await adapter.cancelInFlight(steeringRevision: revision) }
+        Task { @MainActor [weak self] in
+            if let revision, self == nil || self?.coordinator.steeringRevision == revision {
+                await adapter.cancelInFlight(steeringRevision: revision)
+            }
             for id in leaseIDs { await driver.emergencyStop(leaseID: id, reason: reason) }
         }
     }

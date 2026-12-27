@@ -680,19 +680,25 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     }
 
     public func silenceImmediately() {
-        lock.withLock {
-            if awaitingResponse { replaceSocketBeforeSend = true }
-            stoppedByUser = true
-            awaitingResponse = false
-            batches.removeAll()
-            queuedUserItems.removeAll()
-            pendingSteers = 0
-        }
+        lock.withLock { silenceImmediatelyLocked() }
+    }
+
+    private func silenceImmediatelyLocked() {
+        if awaitingResponse { replaceSocketBeforeSend = true }
+        stoppedByUser = true
+        awaitingResponse = false
+        batches.removeAll()
+        queuedUserItems.removeAll()
+        pendingSteers = 0
     }
 
     public func cancelInFlight(steeringRevision: UInt64) async {
-        silenceImmediately()
-        cancelOpenCalls(responseID: nil).forEach(emit)
+        let cancelled: [CommandUpdate]? = lock.withLock {
+            if steeringRevision > 0, lastSent.rev > steeringRevision { return nil }
+            silenceImmediatelyLocked()
+            return stream.cancel(responseID: nil)
+        }
+        cancelled?.forEach(emit)
     }
 
     public func disconnect() async {
