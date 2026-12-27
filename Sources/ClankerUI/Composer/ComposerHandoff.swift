@@ -50,13 +50,14 @@ struct HostWindow: NSViewRepresentable {
     /// fold has taken over.
     @MainActor
     static func focus(editor toEditor: Bool, in window: @escaping () -> NSWindow?, text: @escaping () -> String,
-                      selection: NSRange?, tries: Int = 12, current: @escaping () -> Bool) {
+                      selection: NSRange?, tries: Int = 12, expectedText: String? = nil, current: @escaping () -> Bool) {
+        let expected = expectedText ?? text()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) {
-            guard current() else { return }
+            guard current(), text() == expected else { return }
             let w = window()
             let target: NSTextView? = toEditor ? editor(in: w) : barField(in: w)
-            guard let w, let target, target.string == text() else {
-                if tries > 0 { focus(editor: toEditor, in: window, text: text, selection: selection, tries: tries - 1, current: current) }
+            guard let w, let target, target.string == expected else {
+                if tries > 0 { focus(editor: toEditor, in: window, text: text, selection: selection, tries: tries - 1, expectedText: expected, current: current) }
                 return
             }
             if toEditor, w.firstResponder !== target { w.makeFirstResponder(target) }
@@ -86,8 +87,14 @@ struct HostWindow: NSViewRepresentable {
     private static func reveal(_ r: NSRange, in view: NSTextView) {
         let length = (view.string as NSString).length
         if let lm = view.layoutManager, let container = view.textContainer, length > 0 {
-            let at = NSRange(location: min(r.location, length - 1), length: 1)
-            var line = lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: at, actualCharacterRange: nil), in: container)
+            var line: CGRect
+            if r.location == length, (view.string as NSString).character(at: length - 1) == 0x0A,
+               !lm.extraLineFragmentRect.isEmpty {
+                line = lm.extraLineFragmentRect
+            } else {
+                let at = NSRange(location: min(r.location, length - 1), length: 1)
+                line = lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: at, actualCharacterRange: nil), in: container)
+            }
             line.origin.y += view.textContainerOrigin.y
             if view.visibleRect.insetBy(dx: -1, dy: -0.5).contains(CGRect(x: view.visibleRect.midX, y: line.minY, width: 0, height: line.height)) { return }
         }

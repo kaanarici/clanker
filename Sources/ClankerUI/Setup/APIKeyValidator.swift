@@ -25,10 +25,18 @@ public struct APIKeyValidator: Sendable {
         }
     }
 
+    private static let defaultSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = nil
+        cfg.httpShouldSetCookies = false
+        cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        return URLSession(configuration: cfg)
+    }()
+
     let session: URLSession
 
-    public init(session: URLSession = .shared) {
-        self.session = session
+    public init(session: URLSession? = nil) {
+        self.session = session ?? Self.defaultSession
     }
 
     public static func looksLikeKey(_ key: String) -> Bool {
@@ -55,10 +63,11 @@ public struct APIKeyValidator: Sendable {
 
     /// "sk-…ab12": enough to recognise the key, never enough to use it.
     public static func masked(_ key: String) -> String {
-        guard key.count > 4 else { return "••••" }
-        if key.hasPrefix("sk-ant-") { return "sk-ant-…" + String(key.suffix(4)) }
-        if key.hasPrefix("sk-or-") { return "sk-or-…" + String(key.suffix(4)) }
-        if key.hasPrefix("sk-") { return "sk-…" + String(key.suffix(4)) }
+        for prefix in ["sk-ant-", "sk-or-", "sk-"] where key.hasPrefix(prefix) {
+            guard key.count >= prefix.count + 8 else { return "••••" }
+            return "\(prefix)…" + String(key.suffix(4))
+        }
+        guard key.count >= 12 else { return "••••" }
         return "••••" + String(key.suffix(4))
     }
 
@@ -83,6 +92,8 @@ public struct APIKeyValidator: Sendable {
         }
 
         var request = URLRequest(url: probeURL, timeoutInterval: 15)
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        request.httpShouldHandleCookies = false
         switch provider {
         case .openAIResponses, .openRouter:
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
@@ -133,6 +144,9 @@ public struct APIKeyValidator: Sendable {
                 return ProviderCheckResult(result: .unreachable("\(name) answered with an error (\(status)). Try again shortly."))
             }
         } catch {
+            if error is CancellationError || (error as? URLError)?.code == .cancelled || Task.isCancelled {
+                return ProviderCheckResult(result: .unreachable("Check cancelled."))
+            }
             if provider == .customCompatible {
                 return ProviderCheckResult(result: .unreachable("Couldn’t reach the server. Check that it is running and the URL is right."))
             }
@@ -145,15 +159,15 @@ public struct APIKeyValidator: Sendable {
         case .openAIResponses:
             return Self.endpoint
         case .anthropic:
-            return URL(string: "https://api.anthropic.com/v1/models")
+            return URL(string: "https://api.anthropic.com/v1/models?limit=1000")
         case .gemini:
-            return URL(string: "https://generativelanguage.googleapis.com/v1beta/models")
+            return URL(string: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000")
         case .openRouter:
             return URL(string: "https://openrouter.ai/api/v1/auth/key")
         case .customCompatible:
-            let trimmed = endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return nil }
-            let base = trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
+            var base = endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            while base.hasSuffix("/") { base.removeLast() }
+            guard !base.isEmpty else { return nil }
             let modelsPath: String
             if base.hasSuffix("/chat/completions") {
                 modelsPath = String(base.dropLast("/chat/completions".count)) + "/models"
@@ -163,7 +177,7 @@ public struct APIKeyValidator: Sendable {
                 modelsPath = base + "/v1/models"
             }
             guard let url = URL(string: modelsPath), let host = url.host, !host.isEmpty,
-                  url.scheme == "http" || url.scheme == "https",
+                  let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
                   url.query == nil, url.fragment == nil, url.user == nil, url.password == nil else { return nil }
             return url
         case .offlineRehearsal:

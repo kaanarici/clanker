@@ -80,6 +80,7 @@ package final class CursorHome: ObservableObject {
     /// landing) bumps `homeGeneration`, which calls off whatever is still pending from this one.
     func retire(stopped: Bool, timing: CursorRetirement.Timing = .live,
                 idle: @escaping () -> Bool, moving: @escaping () -> Bool, park: @escaping () -> Void) {
+        homeGeneration &+= 1
         let generation = homeGeneration
         let giveUpAt = clock() + timing.hold + 3
         fadeOut(generation, after: 0, settling: !stopped, timing: timing, giveUpAt: giveUpAt,

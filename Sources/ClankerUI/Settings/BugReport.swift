@@ -9,11 +9,13 @@ public enum BugReport {
     public static func text(for controller: LiveCompanionController, log: String? = nil) -> String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "from source"
         let screens = NSScreen.screens.map { "\(Int($0.frame.width))×\(Int($0.frame.height)) at \($0.backingScaleFactor.formatted())x" }
-        let keyboard = TISGetInputSourceProperty(TISCopyCurrentKeyboardLayoutInputSource().takeRetainedValue(), kTISPropertyInputSourceID)
+        let source: TISInputSource? = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue()
+        let keyboard = source.flatMap { TISGetInputSourceProperty($0, kTISPropertyInputSourceID) }
             .map { Unmanaged<CFString>.fromOpaque($0).takeUnretainedValue() as String } ?? "unknown"
         let p = controller.preferences, allowed = controller.permissions
         func yes(_ on: Bool) -> String { on ? "on" : "off" }
-        let lines = (log ?? newestLog()).split(separator: "\n").suffix(80).joined(separator: "\n")
+        let rawLines = (log ?? newestLog()).split(separator: "\n").suffix(80).joined(separator: "\n")
+        let lines = SecretScrubber.scrub(rawLines)
         return """
         **What I asked for, and what happened instead:**
 
@@ -30,8 +32,20 @@ public enum BugReport {
     }
 
     private static func newestLog() -> String {
-        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/ComputahLive/live.log")
-        return (try? String(contentsOf: url, encoding: .utf8)) ?? "no log yet"
+        let envPath = ProcessInfo.processInfo.environment["COMPUTAH_LIVE_LOG"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = (envPath.map { !$0.isEmpty ? URL(fileURLWithPath: $0) : nil } ?? nil)
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/ComputahLive/live.log")
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return "no log yet" }
+        defer { try? handle.close() }
+        let maxTailBytes: UInt64 = 65_536
+        let size = (try? handle.seekToEnd()) ?? 0
+        if size > maxTailBytes {
+            try? handle.seek(toOffset: size - maxTailBytes)
+        } else {
+            try? handle.seek(toOffset: 0)
+        }
+        guard let data = try? handle.readToEnd(), !data.isEmpty else { return "no log yet" }
+        return String(decoding: data, as: UTF8.self)
     }
 
     public static func copy(for controller: LiveCompanionController) {

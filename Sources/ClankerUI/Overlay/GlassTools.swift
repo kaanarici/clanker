@@ -54,7 +54,7 @@ struct FrostSpotlightLayer: View {
                         height: max(8, full.height + (target.height - full.height) * e)
                     )
                     // Concentric with the target: a pill stays a pill, a panel gets a soft corner.
-                    let radius = min(hole.height / 2, hole.width / 2, f.cornerRadius ?? 24) * CGFloat(0.4 + 0.6 * e)
+                    let radius = max(0, min(hole.height / 2, hole.width / 2, f.cornerRadius ?? 24)) * CGFloat(0.4 + 0.6 * e)
                     return (hole, radius, e, f.colorHex.map { LiveVisualTokens.color(fromHex: $0) } ?? f.accentColor.swiftUIColor, fogs)
                 }
                 let fogHoles = holes.filter(\.fogs)
@@ -165,18 +165,38 @@ final class MaskedFrostEffectView: NSVisualEffectView {
             alphaValue = 0
             return
         }
-        let key = [size.width, size.height] + holes.flatMap { [$0.rect.minX, $0.rect.minY, $0.rect.width, $0.rect.height, $0.radius] }
+        let key = [size.width.rounded(), size.height.rounded()] + holes.flatMap {
+            [$0.rect.minX.rounded(), $0.rect.minY.rounded(), $0.rect.width.rounded(), $0.rect.height.rounded(), max(0, $0.radius).rounded()]
+        }
         if key != lastKey || maskImage == nil {
             lastKey = key
-            maskImage = NSImage(size: size, flipped: true) { rect in
-                NSColor.black.setFill()
-                rect.fill()
-                NSGraphicsContext.current?.compositingOperation = .clear
-                for h in holes {
-                    let r = min(h.radius, min(h.rect.width, h.rect.height) / 2)
-                    NSBezierPath(roundedRect: h.rect, xRadius: r, yRadius: r).fill()
+            // Render the behind-window blur mask at 1x points (not Retina 2x/3x) to avoid
+            // multi-megapixel CPU rasterization on every iris frame; Gaussian blur softens edges anyway.
+            let pxW = max(1, Int(size.width.rounded(.up)))
+            let pxH = max(1, Int(size.height.rounded(.up)))
+            if let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: pxW, pixelsHigh: pxH,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+            ) {
+                rep.size = size
+                if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+                    NSGraphicsContext.saveGraphicsState()
+                    NSGraphicsContext.current = ctx
+                    ctx.cgContext.translateBy(x: 0, y: size.height)
+                    ctx.cgContext.scaleBy(x: 1, y: -1)
+                    NSColor.black.setFill()
+                    CGRect(origin: .zero, size: size).fill()
+                    ctx.compositingOperation = .clear
+                    for h in holes {
+                        let r = max(0, min(h.radius, min(h.rect.width, h.rect.height) / 2))
+                        NSBezierPath(roundedRect: h.rect, xRadius: r, yRadius: r).fill()
+                    }
+                    NSGraphicsContext.restoreGraphicsState()
+                    let img = NSImage(size: size)
+                    img.addRepresentation(rep)
+                    maskImage = img
                 }
-                return true
             }
         }
         alphaValue = clamped

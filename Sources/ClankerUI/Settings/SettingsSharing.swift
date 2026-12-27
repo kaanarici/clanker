@@ -133,7 +133,8 @@ enum SharedAppChoices {
             return running
         }
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return bundleID }
-        return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+        let raw = FileManager.default.displayName(atPath: url.path)
+        return raw.hasSuffix(".app") ? String(raw.dropLast(4)) : raw
     }
 }
 
@@ -141,14 +142,40 @@ enum SharedAppChoices {
 struct SharingSettingsRows: View {
     @ObservedObject var controller: LiveCompanionController
     @State private var choices: [SharedApp] = []
+    @State private var nameCache: [String: String] = [:]
 
     private var prefs: CompanionPreferences { controller.preferences }
 
+    private var trackedBundleIDs: [String] {
+        [prefs.sharedApplicationID, prefs.preferredSharedApplicationID].compactMap { $0 }
+            + prefs.excludedApplicationIDs + prefs.preferredExcludedApplicationIDs
+    }
+
+    private var uniqueExcludedNext: [String] {
+        var seen = Set<String>()
+        return prefs.preferredExcludedApplicationIDs.filter { seen.insert($0).inserted }
+    }
+
+    private func cachedApp(_ bundleID: String) -> SharedApp {
+        SharedApp(id: bundleID, name: nameCache[bundleID] ?? bundleID)
+    }
+
+    private func refreshChoices() {
+        let kept = trackedBundleIDs
+        let fresh = SharedAppChoices.running(keeping: kept)
+        choices = fresh
+        var names = Dictionary(uniqueKeysWithValues: fresh.map { ($0.id, $0.name) })
+        for id in kept where names[id] == nil {
+            names[id] = SharedAppChoices.displayName(id)
+        }
+        nameCache = names
+    }
+
     private var scope: SharingScope {
-        SharingScope(current: prefs.sharedApplicationID.map(SharedAppChoices.app),
-                     next: prefs.preferredSharedApplicationID.map(SharedAppChoices.app),
-                     excludedNow: prefs.excludedApplicationIDs.map(SharedAppChoices.app),
-                     excludedNext: prefs.preferredExcludedApplicationIDs.map(SharedAppChoices.app),
+        SharingScope(current: prefs.sharedApplicationID.map(cachedApp),
+                     next: prefs.preferredSharedApplicationID.map(cachedApp),
+                     excludedNow: prefs.excludedApplicationIDs.map(cachedApp),
+                     excludedNext: uniqueExcludedNext.map(cachedApp),
                      startedWithFlag: CommandLine.arguments.contains("--share-app"))
     }
 
@@ -165,10 +192,8 @@ struct SharingSettingsRows: View {
             .accessibilityLabel("Share on next launch")
             .accessibilityHint("Takes effect after you quit and reopen Clanker")
         }
-        .onAppear {
-            choices = SharedAppChoices.running(keeping: [prefs.sharedApplicationID, prefs.preferredSharedApplicationID]
-                .compactMap { $0 } + prefs.excludedApplicationIDs + prefs.preferredExcludedApplicationIDs)
-        }
+        .onAppear(perform: refreshChoices)
+        .onChange(of: trackedBundleIDs) { _, _ in refreshChoices() }
         excluded
         if let conflict = scope.conflict, let app = scope.conflictNext {
             SettingsRow("Shared and excluded", note: conflict, warns: true) {
@@ -203,8 +228,8 @@ struct SharingSettingsRows: View {
                 .controlSize(.small)
                 .accessibilityLabel("Exclude an app on next launch")
             }
-            ForEach(prefs.preferredExcludedApplicationIDs, id: \.self) { id in
-                let name = choices.first { $0.id == id }?.name ?? SharedAppChoices.displayName(id)
+            ForEach(uniqueExcludedNext, id: \.self) { id in
+                let name = nameCache[id] ?? id
                 HStack(spacing: 6) {
                     Text(name).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 4)

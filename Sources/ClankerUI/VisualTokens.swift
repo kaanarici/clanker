@@ -104,7 +104,7 @@ private struct LiveGlassModifier<S: InsettableShape>: ViewModifier {
                         if let tint { shape.fill(tint.opacity(0.5)) }
                     }
                 }
-                .overlay { shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.6 : 0.15), lineWidth: 1) }
+                .overlay { shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.6 : 0.15), lineWidth: 1).allowsHitTesting(false) }
                 .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
         } else {
             content

@@ -14,19 +14,25 @@ package enum AppDisplay {
     static func target() -> NSScreen? {
         let screens = NSScreen.screens
         let visible = pick(composerFrame: composerFrame(), pointer: NSEvent.mouseLocation,
-                           visibleFrames: screens.map(\.visibleFrame))
+                           screens: screens.map { ($0.frame, $0.visibleFrame) })
         return screens.first { $0.visibleFrame == visible } ?? ComposerPanelController.screenUnderPointer()
     }
 
     /// Pure placement: the visible frame to use, given the composer's frame (if any), the pointer
     /// and all visible frames. Prefers the display holding the composer, then the pointer.
     nonisolated static func pick(composerFrame: CGRect?, pointer: CGPoint, visibleFrames: [CGRect]) -> CGRect? {
+        pick(composerFrame: composerFrame, pointer: pointer,
+             screens: visibleFrames.map { ($0.insetBy(dx: -1, dy: -40), $0) })
+    }
+
+    nonisolated static func pick(composerFrame: CGRect?, pointer: CGPoint,
+                                 screens: [(frame: CGRect, visible: CGRect)]) -> CGRect? {
         if let c = composerFrame,
-           let byComposer = visibleFrames.max(by: { $0.intersection(c).area < $1.intersection(c).area }),
-           byComposer.intersection(c).area > 0 {
-            return byComposer
+           let byComposer = screens.max(by: { $0.visible.intersection(c).area < $1.visible.intersection(c).area }),
+           byComposer.visible.intersection(c).area > 0 {
+            return byComposer.visible
         }
-        return visibleFrames.first { $0.insetBy(dx: -1, dy: -40).contains(pointer) } ?? visibleFrames.first
+        return screens.first { $0.frame.contains(pointer) }?.visible ?? screens.first?.visible
     }
 
     /// Centred horizontally; `fromTop` points below the top of the visible frame, or centred vertically when nil.

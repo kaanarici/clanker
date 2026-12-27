@@ -28,11 +28,20 @@ struct KeyPanel: View {
         }
         .disabled(setup.check.checking)
         // A task, not onAppear: focus set before the field is in its window is dropped.
-        .task(id: setup.asksForKey) { if setup.asksForKey { focus = .key } }
+        .task(id: setup.asksForKey) {
+            if setup.asksForKey, focus != .model, focus != .server { focus = .key }
+        }
         // A key can be turned down while this is open.
         .onChange(of: setup.keyRefused) { _, refused in if refused { setup.startReplacing() } }
-        // A failed check hands the field back, ready to paste again.
-        .onChange(of: setup.check.checking) { _, checking in if !checking, setup.asksForKey { focus = .key } }
+        // A failed check hands back the field that needs attention.
+        .onChange(of: setup.check.checking) { _, checking in
+            guard !checking else { return }
+            if setup.check.result == .noModelAccess {
+                focus = .model
+            } else if setup.asksForKey {
+                focus = .key
+            }
+        }
     }
 
     private var serverRow: some View {
@@ -182,7 +191,7 @@ struct KeyWindowView: View {
                     .keyboardShortcut(.defaultAction)
             }
         }
-        .onExitCommand(perform: close)
+        .onExitCommand { if setup.canKeepKey { setup.keepKey() } else { close() } }
     }
 
     private var title: String {

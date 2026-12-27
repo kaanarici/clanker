@@ -47,8 +47,9 @@ final class RealStepCheckDemoTests: XCTestCase {
         ctrl.systemWindowAt = { LiveCompanionController.windowServerTopmost(at: $0, ownVisible: []) }
         ctrl.systemFocusedPID = LiveCompanionController.accessibilityFocusedPID
         ctrl.systemFrontWindow = LiveCompanionController.windowServerFrontWindow
-        await ctrl.startLiveSession(driver: ComputahProcessClient(binaryURL: bin))
-        defer { Task { await ctrl.stopLiveSession() } }
+        let driverClient = ComputahProcessClient(binaryURL: bin)
+        await ctrl.startLiveSession(driver: driverClient)
+        defer { driverClient.terminate() }
         XCTAssertTrue(ctrl.isLiveCapture)
         try await adapter.ensureConnected()
         await startTask(ctrl, "Press the button", on: ws)
@@ -66,12 +67,13 @@ final class RealStepCheckDemoTests: XCTestCase {
         var outputs: [String] = []
         for id in ["c1", "c2", "c3", "c4"] {
             adapter.playReply("resp_\(id)", [(id, "click", spot)])
-            _ = await waitUntil(8) { output(id) != nil }
+            let gotOutput = await waitUntil(8) { output(id) != nil }
+            XCTAssertTrue(gotOutput, "expected output for \(id)")
             let out = output(id) ?? "(no output)"
             print("STEP CHECK DEMO \(id): \(out)")
             outputs.append(out)
-            try await Task.sleep(for: .milliseconds(100))
         }
+        await ctrl.stopLiveSession()
         XCTAssertTrue(outputs[0].contains("\"screen_changed\":false"), outputs[0])
         XCTAssertTrue(outputs[2].contains("\"repeat\":3"), outputs[2])
         XCTAssertTrue(outputs[3].contains("repeat_loop"), outputs[3])

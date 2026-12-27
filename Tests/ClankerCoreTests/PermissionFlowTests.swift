@@ -63,6 +63,12 @@ final class PermissionFlowTests: XCTestCase {
     }
 
     @MainActor func testRetiringComposerClearsCursorAndLabelsButPreservesDraft() {
+        let savedVisible = CursorHome.shared.orbVisible
+        let savedCenter = CursorHome.shared.orbCenterCG
+        defer {
+            CursorHome.shared.orbVisible = savedVisible
+            CursorHome.shared.orbCenterCG = savedCenter
+        }
         let controller = LiveCompanionController()
         controller.promptText = "keep my draft"
         controller.isSessionRunning = true

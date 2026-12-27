@@ -1,4 +1,5 @@
 import XCTest
+@testable import ClankerCore
 @testable import ClankerUI
 
 final class SettingsSharingTests: XCTestCase {
@@ -109,5 +110,36 @@ final class SettingsSharingTests: XCTestCase {
         XCTAssertEqual(choices.filter { $0.id.lowercased().replacingOccurrences(of: "_", with: "-") == "en-us" }.map(\.id),
                        ["en_US"])
         XCTAssertEqual(choices.count, 3)
+    }
+
+    @MainActor
+    func testValidatorProbeURLsMaskingBugReportScrubbingAndSideDockDisplayPick() {
+        XCTAssertEqual(
+            APIKeyValidator.modelsProbeURL(for: .anthropic, endpointURL: "")?.absoluteString,
+            "https://api.anthropic.com/v1/models?limit=1000"
+        )
+        XCTAssertEqual(
+            APIKeyValidator.modelsProbeURL(for: .gemini, endpointURL: "")?.absoluteString,
+            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000"
+        )
+        XCTAssertEqual(
+            APIKeyValidator.modelsProbeURL(for: .customCompatible, endpointURL: "HTTP://127.0.0.1:11434///")?.absoluteString,
+            "HTTP://127.0.0.1:11434/v1/models"
+        )
+        // Short secrets must never expose nearly the whole secret.
+        XCTAssertEqual(APIKeyValidator.masked("sk-1234"), "••••")
+        XCTAssertEqual(APIKeyValidator.masked("sk-ant-1234"), "••••")
+        XCTAssertEqual(APIKeyValidator.masked("pass1"), "••••")
+
+        // BugReport scrubs secrets out of log excerpts before copying.
+        let ctrl = LiveCompanionController()
+        let report = BugReport.text(for: ctrl, log: "error: Bearer sk-secretkey9876543210abcdef failed")
+        XCTAssertFalse(report.contains("sk-secretkey9876543210abcdef"))
+
+        // Pointer over a side Dock (inside screen.frame, outside screen.visibleFrame) still picks that display.
+        let d1 = (frame: CGRect(x: 0, y: 0, width: 1440, height: 900), visible: CGRect(x: 0, y: 0, width: 1440, height: 875))
+        let d2 = (frame: CGRect(x: 1440, y: 0, width: 1440, height: 900), visible: CGRect(x: 1520, y: 0, width: 1360, height: 875))
+        let picked = AppDisplay.pick(composerFrame: nil, pointer: CGPoint(x: 1460, y: 400), screens: [d1, d2])
+        XCTAssertEqual(picked, d2.visible)
     }
 }
