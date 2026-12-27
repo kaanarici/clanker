@@ -9,14 +9,11 @@ final class VoiceLatencyTests: XCTestCase {
     private func jpeg(seed: UInt8 = 42) throws -> Data { FrameChangeDetector.makeSyntheticJPEG(seed: seed) }
 
     private func screen(_ frameID: UInt64, map: String = "Displays: 1 (shown)", jpeg data: Data) -> (observation: Observation, frame: CapturedFrame) {
-        let bounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
-        let obs = Observation(
-            frameID: frameID, epoch: 1, displayGeneration: 1, windowID: 1, windowTitle: "Built-in", windowBoundsCG: bounds,
-            transform: CoordinateTransform(displayGeneration: 1, displayID: 1, primaryDisplayHeight: 900, targetBoundsCG: bounds,
-                                           imagePixelSize: CGSize(width: 64, height: 40)),
+        let obs = Observation.fixture(
+            frameID: frameID, epoch: 1, displayGeneration: 1, title: "Built-in",
+            imageSize: CGSize(width: 64, height: 40), primaryHeight: 900,
             snapshotID: "screen-1-\(frameID)", contentID: frameID, desktopContext: map)
-        let frame = CapturedFrame(frameID: frameID, width: 64, height: 40, jpegData: data)
-        return (obs, frame)
+        return (obs, CapturedFrame(frameID: frameID, width: 64, height: 40, jpegData: data))
     }
 
     private func terra() async throws -> (OpenAIResponsesWebSocketAdapter, MockLiveWebSocketTransport) {
@@ -60,6 +57,10 @@ final class VoiceLatencyTests: XCTestCase {
         XCTAssertEqual(adapter.previousResponseID, "resp_pre")
         XCTAssertFalse(adapter.isBusy)
         XCTAssertEqual(finished.get(), 0, "a preload is not the end of a task")
+        // Same screen is not preloaded twice.
+        let again = await adapter.preload(observation: s.observation, frame: s.frame)
+        XCTAssertFalse(again)
+        XCTAssertEqual(ws.sentJSONObjects().count, 1)
 
         await adapter.submitInstruction("Click Export", observation: s.observation, frame: s.frame, deicticCrop: nil,
                                         steeringRevision: 1, displayGeneration: 1, connectionNamespace: 1)
@@ -68,97 +69,55 @@ final class VoiceLatencyTests: XCTestCase {
         XCTAssertEqual(turn["previous_response_id"] as? String, "resp_pre")
         XCTAssertEqual(Self.types(Self.content(turn)), ["input_text"])
         XCTAssertEqual(Self.content(turn).first?["text"] as? String, "Click Export")
-        // Same prompt prefix as the preload, so it caches.
         for key in ["instructions", "prompt_cache_key", "model", "stream_id"] {
             XCTAssertEqual(turn[key] as? String, pre[key] as? String, key)
         }
         XCTAssertEqual((turn["tools"] as? [[String: Any]])?.count, (pre["tools"] as? [[String: Any]])?.count)
+        // No preload while the model is working.
+        ws.pushIncomingJSON(["type": "response.created", "response": ["id": "resp_task"]])
+        let active = await waitUntil { adapter.activeResponseID == "resp_task" }
+        XCTAssertTrue(active)
+        let countBefore = ws.sentJSONObjects().count
+        let blocked = await adapter.preload(observation: screen(8, jpeg: try jpeg(seed: 9)).observation, frame: screen(8, jpeg: try jpeg(seed: 9)).frame)
+        XCTAssertFalse(blocked)
+        XCTAssertEqual(ws.sentJSONObjects().count, countBefore)
         await adapter.disconnect()
     }
 
-    func testAChangedScreenIsResentAloneAndChainedOnThePreload() async throws {
+    func testPreloadRefreshesWaitsInFlightAndCarriesScreenshotOnScreenMismatch() async throws {
         let (adapter, ws) = try await terra()
-        let a = screen(1, jpeg: try jpeg(seed: 1)), b = screen(2, jpeg: try jpeg(seed: 2))
+        let a = screen(1, jpeg: try jpeg(seed: 1)), b = screen(2, jpeg: try jpeg(seed: 2)), c = screen(3, jpeg: try jpeg(seed: 3))
         await adapter.preload(observation: a.observation, frame: a.frame)
         complete(ws, "resp_a")
         let preA = await waitUntil { adapter.preloadedFrameID == 1 }
         XCTAssertTrue(preA)
 
+        // Changed screen chains onto previous preload; an in-flight preload delays the turn until acknowledged.
         await adapter.preload(observation: b.observation, frame: b.frame)
         let refresh = try XCTUnwrap(ws.sentJSONObjects().last)
         XCTAssertEqual(refresh["generate"] as? Bool, false)
         XCTAssertEqual(refresh["previous_response_id"] as? String, "resp_a")
         XCTAssertEqual(Self.types(Self.content(refresh)), ["input_text", "input_image"])
-        complete(ws, "resp_b")
-        let preB = await waitUntil { adapter.preloadedFrameID == 2 }
-        XCTAssertTrue(preB)
-
-        await adapter.submitInstruction("Send it", observation: b.observation, frame: b.frame, deicticCrop: nil,
-                                        steeringRevision: 1, displayGeneration: 1, connectionNamespace: 1)
-        let turn = try XCTUnwrap(ws.sentJSONObjects().last)
-        XCTAssertEqual(turn["previous_response_id"] as? String, "resp_b")
-        XCTAssertEqual(Self.types(Self.content(turn)), ["input_text"])
-        await adapter.disconnect()
-    }
-
-    func testTheSameScreenIsNotPreloadedTwice() async throws {
-        let (adapter, ws) = try await terra()
-        let a = screen(3, jpeg: try jpeg())
-        await adapter.preload(observation: a.observation, frame: a.frame)
-        complete(ws, "resp_a")
-        let preA = await waitUntil { adapter.preloadedFrameID == 3 }
-        XCTAssertTrue(preA)
-        let again = await adapter.preload(observation: a.observation, frame: a.frame)
-        XCTAssertFalse(again)
-        XCTAssertEqual(ws.sentJSONObjects().count, 1)
-        await adapter.disconnect()
-    }
-
-    func testATurnOnAnotherScreenCarriesItsScreenshot() async throws {
-        let (adapter, ws) = try await terra()
-        let a = screen(1, jpeg: try jpeg(seed: 1)), b = screen(2, jpeg: try jpeg(seed: 2))
-        await adapter.preload(observation: a.observation, frame: a.frame)
-        complete(ws, "resp_a")
-        let preA = await waitUntil { adapter.preloadedFrameID == 1 }
-        XCTAssertTrue(preA)
-        await adapter.submitInstruction("Click", observation: b.observation, frame: b.frame, deicticCrop: nil,
-                                        steeringRevision: 1, displayGeneration: 1, connectionNamespace: 1)
-        let turn = try XCTUnwrap(ws.sentJSONObjects().last)
-        XCTAssertEqual(turn["previous_response_id"] as? String, "resp_a")
-        XCTAssertEqual(Self.types(Self.content(turn)), ["input_text", "input_image"])
-        await adapter.disconnect()
-    }
-
-    func testTheTurnWaitsForAPreloadStillInFlight() async throws {
-        let (adapter, ws) = try await terra()
-        let a = screen(5, jpeg: try jpeg())
-        await adapter.preload(observation: a.observation, frame: a.frame)
         let turn = Task {
-            await adapter.submitInstruction("Go", observation: a.observation, frame: a.frame, deicticCrop: nil,
+            await adapter.submitInstruction("Send it", observation: b.observation, frame: b.frame, deicticCrop: nil,
                                             steeringRevision: 1, displayGeneration: 1, connectionNamespace: 1)
         }
-        try await Task.sleep(nanoseconds: 20_000_000)
-        XCTAssertEqual(ws.sentJSONObjects().count, 1, "nothing goes out before the preload has an id")
-        complete(ws, "resp_late")
+        try await Task.sleep(for: .milliseconds(10))
+        XCTAssertEqual(ws.sentJSONObjects().count, 2, "nothing goes out before the preload has an id")
+        complete(ws, "resp_b")
         await turn.value
-        let sent = ws.sentJSONObjects()
-        XCTAssertEqual(sent.count, 2)
-        XCTAssertEqual(sent.last?["previous_response_id"] as? String, "resp_late")
-        XCTAssertEqual(Self.types(Self.content(try XCTUnwrap(sent.last))), ["input_text"])
-        await adapter.disconnect()
-    }
+        let sentTurn = try XCTUnwrap(ws.sentJSONObjects().last)
+        XCTAssertEqual(sentTurn["previous_response_id"] as? String, "resp_b")
+        XCTAssertEqual(Self.types(Self.content(sentTurn)), ["input_text"])
+        complete(ws, "resp_turn")
+        let settled = await waitUntil { !adapter.isBusy }
+        XCTAssertTrue(settled)
 
-    func testNoPreloadWhileTheModelIsWorking() async throws {
-        let (adapter, ws) = try await terra()
-        let a = screen(1, jpeg: try jpeg()), b = screen(2, jpeg: try jpeg(seed: 9))
-        await adapter.submitInstruction("Do it", observation: a.observation, frame: a.frame, deicticCrop: nil,
-                                        steeringRevision: 1, displayGeneration: 1, connectionNamespace: 1)
-        ws.pushIncomingJSON(["type": "response.created", "response": ["id": "resp_task"]])
-        let active = await waitUntil { adapter.activeResponseID == "resp_task" }
-        XCTAssertTrue(active)
-        let sent = await adapter.preload(observation: b.observation, frame: b.frame)
-        XCTAssertFalse(sent)
-        XCTAssertEqual(ws.sentJSONObjects().count, 1)
+        // Turn on another screen carries its screenshot.
+        await adapter.submitInstruction("Click", observation: c.observation, frame: c.frame, deicticCrop: nil,
+                                        steeringRevision: 2, displayGeneration: 1, connectionNamespace: 1)
+        let mismatch = try XCTUnwrap(ws.sentJSONObjects().last)
+        XCTAssertEqual(Self.types(Self.content(mismatch)), ["input_text", "input_image"])
         await adapter.disconnect()
     }
 
@@ -412,30 +371,20 @@ final class VoiceLatencyTests: XCTestCase {
                        "step type actions=1 action=70ms capture=skipped sent=+2ms model=998ms total=1000ms next=done")
     }
 
-    func testCacheWritesArePricedAtOneAndAQuarterInput() {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("budget-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let budget = LiveBudget(capUSD: 1, fileURL: url)
-        let cost = budget.record(usage: ["input_tokens": 4_135, "output_tokens": 37,
-                                         "input_tokens_details": ["cached_tokens": 1_132, "cache_write_tokens": 3_000]],
-                                 model: "gpt-6.1-terra", tier: .fast)
-        // Fast Terra: $2 input, $0.10 cached, $10 output per million.
-        let expected: Double = 3 * 2 + 3_000 * 2.5 + 1_132 * 0.1 + 37 * 10
-        XCTAssertEqual(cost, expected / 1_000_000, accuracy: 1e-12)
-    }
+    func testCacheWritesAndRealtimeUsageArePricedCorrectly() {
+        let fastCost = makeBudget(capUSD: 1).record(usage: ["input_tokens": 4_135, "output_tokens": 37,
+                                                            "input_tokens_details": ["cached_tokens": 1_132, "cache_write_tokens": 3_000]],
+                                                    model: "gpt-6.1-terra", tier: .fast)
+        let fastExpected: Double = 3 * 2 + 3_000 * 2.5 + 1_132 * 0.1 + 37 * 10
+        XCTAssertEqual(fastCost, fastExpected / 1_000_000, accuracy: 1e-12)
 
-    func testRealtimeUsageIsPricedWithAudioAndImageRates() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("budget-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let budget = LiveBudget(capUSD: 1, fileURL: url)
         let usage = RealtimeDialectTransport.responsesUsage([
             "input_tokens": 3_000, "output_tokens": 100,
             "input_token_details": ["audio_tokens": 1_000, "image_tokens": 1_000, "cached_tokens": 500, "text_tokens": 1_000],
         ])
-        let cost = budget.record(usage: usage, model: "gpt-realtime-2.1", tier: .default)
-        // 500 text × $4 + 500 cached × $0.40 + 1000 audio × $32 + 1000 image × $5 + 100 out × $24, per million.
-        let expected: Double = 2_000 + 200 + 32_000 + 5_000 + 2_400
-        XCTAssertEqual(cost, expected / 1_000_000, accuracy: 1e-12)
+        let rtCost = makeBudget(capUSD: 1).record(usage: usage, model: "gpt-realtime-2.1", tier: .default)
+        let rtExpected: Double = 2_000 + 200 + 32_000 + 5_000 + 2_400
+        XCTAssertEqual(rtCost, rtExpected / 1_000_000, accuracy: 1e-12)
     }
 }
 

@@ -26,8 +26,8 @@ final class LiveApprovalTests: LiveTestCase {
                 n == 1 ? ["effect": "refused", "code": "background_unavailable", "reason": "only takes clicks in the foreground"] : nil
             })
             XCTAssertEqual(ctrl.computahClient?.foregroundRetryWindowMS, 1_200)
-            ctrl.computahClient?.foregroundRetryWindowMS = 120
-            ctrl.computahClient?.foregroundRetryPollMS = 10
+            ctrl.computahClient?.foregroundRetryWindowMS = 60
+            ctrl.computahClient?.foregroundRetryPollMS = 5
             adapter.playReply("r", [("s", "click", ["x": 0.4, "y": 0.4, "review": "Replace the old plan"])])
             await expect(3) { ctrl.pendingReview != nil && ctrl.activeConfirm != nil }
             ctrl.approvePendingReview()

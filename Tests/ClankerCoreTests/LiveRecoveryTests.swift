@@ -33,7 +33,7 @@ final class LiveRecoveryTests: LiveTestCase {
             // A complete click issued in the same instant as the halt never runs either.
             adapter.playReply("resp_same_\(i)", [("c_same_\(i)", "click", point)])
             ctrl.triggerPhysicalTakeover(reason: reason)
-            try? await Task.sleep(nanoseconds: 60_000_000)
+            try? await Task.sleep(for: .milliseconds(20))
 
             XCTAssertEqual(acts.count, acted, "\(reason): no driver act after the halt")
             XCTAssertEqual(ws.sentJSONObjects().count, sent, "\(reason): nothing goes to Terra after the halt")
@@ -59,23 +59,23 @@ final class LiveRecoveryTests: LiveTestCase {
         await start("Click Notes")
         try await call("quick", "click", at(400, 350))
         XCTAssertNil(ctrl.issue)
-        ctrl.slowReplyMS = 60
+        ctrl.slowReplyMS = 30
         try await call("next", "click", at(420, 350))
         await expect(2, "nothing has come back yet, and it says so") { ctrl.issue?.kind == .slowConnection }
         ctrl.slowReplyMS = 4_000
         adapter.playReply("resp_late", [("late", "click", at(440, 350))], complete: false)
         await expect(1) { ctrl.issue == nil }
-        ctrl.slowReplyMS = 60
+        ctrl.slowReplyMS = 30
         ctrl.awaitAnswer()
         ctrl.stopSession()
-        try await Task.sleep(for: .milliseconds(90))
+        try await Task.sleep(for: .milliseconds(45))
         XCTAssertNil(ctrl.issue, "after Stop nobody is waiting")
     }
 
     /// The request went out and nothing ever came back.
     func testARequestNobodyAnswersGoesOutAgainOnANewConnection() async throws {
         try await recovering(driver([]))
-        ctrl.lostReplyMS = 150
+        ctrl.lostReplyMS = 60
         await start("Keep going")
         let before = turns.count
         ctrl.lostReplyMS = 60_000
@@ -102,7 +102,7 @@ final class LiveRecoveryTests: LiveTestCase {
         try await recovering(driver([Self.notes]))
         ctrl.handleSocketDropped()
         ctrl.networkPathChanged(online: false)
-        let attempted = await waitUntil(0.2) { ws.connectCount > 1 || ctrl.issue?.kind != .offline }
+        let attempted = await waitUntil(0.08) { ws.connectCount > 1 || ctrl.issue?.kind != .offline }
         XCTAssertFalse(attempted)
         XCTAssertEqual(ctrl.issue?.kind, .offline)
         ctrl.stopSession()
@@ -149,7 +149,7 @@ final class LiveRecoveryTests: LiveTestCase {
         _ = await waitUntil { if case .reconnecting? = ctrl.issue?.kind { return true }; return false }
         ctrl.perform(.cancelReconnect)
         XCTAssertNil(ctrl.issue)
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        try? await Task.sleep(for: .milliseconds(40))
         XCTAssertEqual(ws.connectCount, 1, "nothing reconnects after Cancel")
 
         // The server never answers: back off, then stop with Retry.
@@ -187,10 +187,10 @@ final class LiveRecoveryTests: LiveTestCase {
         await start("Find three pictures")
         adapter.playReply("in_progress", [], complete: false)
         ctrl.submitOrSteerPrompt("Actually only use the favorites")
-        try await Task.sleep(for: .milliseconds(80))
+        await expect(2) { ws.sentJSONObjects().contains { $0["type"] as? String == "response.steer" } }
         let before = turns.count
         ctrl.pauseForPhysicalTakeover(reason: .physicalClick)
-        try await Task.sleep(for: .milliseconds(100))
+        try await Task.sleep(for: .milliseconds(35))
         idle.set(3)
         await expect(2) { turns.count > before }
         let text = try XCTUnwrap(sentTexts.last)
@@ -200,7 +200,7 @@ final class LiveRecoveryTests: LiveTestCase {
 
     func testATakeoverPausesThenResumesAfterTheUserGoesQuiet() async throws {
         try await recovering(driver([Self.notes]))
-        ctrl.takeoverQuietSeconds = 0.08
+        ctrl.takeoverQuietSeconds = 0.04
         let idle = TestBox(0.0)
         ctrl.userIdleSeconds = { idle.get() }
         await start("Write a note")
@@ -208,7 +208,7 @@ final class LiveRecoveryTests: LiveTestCase {
 
         ctrl.pauseForPhysicalTakeover(reason: .physicalClick)
         XCTAssertEqual(ctrl.haltState, .pausedByTakeover)
-        try? await Task.sleep(nanoseconds: 90_000_000)
+        try? await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(turns.count, before, "waits while the person is still using the Mac")
         idle.set(0.5)
         await expect(2) { turns.count > before }
@@ -218,7 +218,7 @@ final class LiveRecoveryTests: LiveTestCase {
         // Esc stops outright.
         let count = turns.count
         ctrl.pauseForPhysicalTakeover(reason: .escapeKey)
-        try? await Task.sleep(nanoseconds: 120_000_000)
+        try? await Task.sleep(for: .milliseconds(60))
         XCTAssertEqual(turns.count, count)
     }
 
@@ -234,9 +234,7 @@ final class LiveRecoveryTests: LiveTestCase {
     }
 
     func testTheSpendLimitPausesAndRaisingItContinues() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("limit-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let budget = LiveBudget(capUSD: 1, fileURL: url)
+        let budget = makeBudget(capUSD: 1)
         var prefs = CompanionPreferences()
         prefs.spendCapUSD = 1
         try await live(driver([Self.notes]), on: [Self.notes], preferences: prefs, budget: budget)
@@ -361,7 +359,7 @@ final class LiveRecoveryTests: LiveTestCase {
 
     func testStopDuringDriverRestartBackoffCancelsRestart() async throws {
         try await recovering(driver([Self.notes]))
-        ctrl.driverRestartDelayMS = 20
+        ctrl.driverRestartDelayMS = 15
         let restarts = TestBox(0)
         ctrl.makeDriver = {
             restarts.mutate { $0 += 1 }
@@ -371,7 +369,7 @@ final class LiveRecoveryTests: LiveTestCase {
         d.terminate()
         await expect(2) { ctrl.issue?.kind == .driverRestarting }
         ctrl.stopSession()
-        try await Task.sleep(for: .milliseconds(50))
+        try await Task.sleep(for: .milliseconds(35))
         XCTAssertEqual(restarts.get(), 0, "cancelling during driver restart backoff must not launch a new driver")
     }
 

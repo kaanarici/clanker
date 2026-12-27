@@ -7,25 +7,19 @@ final class ActionReviewPolicyTests: XCTestCase {
     private var stream = ToolCallStream()
 
     private func observe(_ title: String = "Notes", frame: UInt64 = 1) -> Observation {
-        let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
-        let transform = CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 900,
-                                            targetBoundsCG: bounds, imagePixelSize: bounds.size)
-        let obs = Observation(frameID: frame, epoch: 0, displayGeneration: 0, windowID: 42,
-                              windowTitle: title, windowBoundsCG: bounds, transform: transform,
-                              snapshotID: "frame-\(frame)", contentID: frame)
+        let obs = Observation.fixture(frameID: frame, windowID: 42, title: title, bounds: CGRect(x: 0, y: 0, width: 800, height: 600),
+                                      primaryHeight: 900, snapshotID: "frame-\(frame)", contentID: frame)
         session.registerObservation(obs)
         return obs
     }
 
     private func ingest(_ tool: TerraToolName, _ args: [String: Any], on obs: Observation) throws -> CommandIngestionOutcome {
         let id = UUID().uuidString
-        let context = TurnContext(rev: session.steeringRevision, obs: obs)
-        for update in stream.begin(itemID: id, callID: id, tool: tool, responseID: id, context: context) {
+        let updates = stream.stream(tool, args: args, id: id, responseID: id, context: TurnContext(rev: session.steeringRevision, obs: obs))
+        for update in updates.dropLast() {
             guard case .previewUpdated = session.ingest(update) else { XCTFail("Unexpected preview outcome"); break }
         }
-        let call = try XCTUnwrap(stream.take(id))
-        let ready = try XCTUnwrap(stream.finish(call, args: args).last)
-        return session.ingest(ready)
+        return session.ingest(try XCTUnwrap(updates.last))
     }
 
     @MainActor
@@ -148,15 +142,9 @@ final class OptionalReviewWireTests: XCTestCase {
         for (tool, args) in inputs {
             let guarded = ["cmd+w", "cmd+delete", "cmd+shift+d"].contains(args["keys"] as? String ?? "")
             for (value, requested) in [(nil, false), (NSNull(), false), ("", true), ("  ", true), (false, true), ("Share externally", true)] as [(Any?, Bool)] {
-                let id = UUID().uuidString
-                var stream = ToolCallStream()
-                _ = stream.begin(itemID: id, callID: id, tool: tool, responseID: id, context: TurnContext(obs: obs))
-                var request = args
+                var stream = ToolCallStream(), request = args
                 request["review"] = value
-                let bytes = try JSONSerialization.data(withJSONObject: request)
-                _ = stream.ingest(itemID: id, delta: String(decoding: bytes, as: UTF8.self))
-                let final = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String:Any])
-                let update = try XCTUnwrap(stream.finish(try XCTUnwrap(stream.take(id)), args: final).last)
+                let update = try XCTUnwrap(stream.stream(tool, args: request, id: UUID().uuidString, context: TurnContext(obs: obs)).last)
                 XCTAssertEqual(update.payload.requiresReview, requested, "\(request)")
                 XCTAssertEqual(c.coordinator.shouldRequireActionReview(kind: update.kind, payload: update.payload), requested || guarded, "\(request)")
             }
@@ -178,17 +166,14 @@ final class BoundActionReviewTests: XCTestCase {
             let ctx = TurnContext(rev: c.coordinator.steeringRevision, dispGen: c.coordinator.displayGeneration,
                                   ns: c.coordinator.connectionNamespace, obs: obs)
             let id = tool.rawValue
-            var updates = stream.begin(itemID: "i", callID: id, tool: tool, responseID: "r", context: ctx)
             let args = arguments.merging(["review": "Send the draft to the team"]) { $1 }
-            let wire = String(decoding: try JSONSerialization.data(withJSONObject: args), as: UTF8.self)
-            updates += stream.ingest(itemID: "i", delta: wire)
-            updates += stream.finish(try XCTUnwrap(stream.take("i")), args: args)
-            for update in updates { c.handleIncomingUpdate(update) }
+            for update in stream.stream(tool, args: args, id: id, responseID: "r", context: ctx) { c.handleIncomingUpdate(update) }
             XCTAssertNil(c.actionTail, id)
             guard let review = c.pendingReview else { XCTFail("Dispatched without reviewing \(id)"); continue }
             XCTAssertEqual(review.summary, "Send the draft to the team")
             XCTAssertEqual(review.commandID, id)
-            for _ in 0..<100 where c.activeConfirm == nil { try await Task.sleep(for: .milliseconds(5)) }
+            let shown = await waitUntil(2) { c.activeConfirm != nil }
+            XCTAssertTrue(shown)
             XCTAssertEqual(c.activeConfirm?.id, id)
             c.denyPendingReview(expected: review)
             c.approvePendingReview(expected: review)
@@ -205,15 +190,9 @@ final class GuardedShortcutDetailTests: XCTestCase {
         let obs = c.publishFreshFixtureObservation()
         let ctx = TurnContext(rev: c.coordinator.steeringRevision, dispGen: c.coordinator.displayGeneration,
                               ns: c.coordinator.connectionNamespace, obs: obs)
-        var stream = ToolCallStream()
-        var args = ["keys": keys]
+        var stream = ToolCallStream(), args: [String: Any] = ["keys": keys]
         args["review"] = detail
-        let wire = String(decoding: try JSONSerialization.data(withJSONObject: args), as: UTF8.self)
-        let id = "keyboard"
-        var updates = stream.begin(itemID: id, callID: id, tool: .key, responseID: "reply", context: ctx)
-        updates += stream.ingest(itemID: id, delta: wire)
-        updates += stream.finish(try XCTUnwrap(stream.take(id)), args: args)
-        for update in updates { c.handleIncomingUpdate(update) }
+        for update in stream.stream(.key, args: args, id: "keyboard", responseID: "reply", context: ctx) { c.handleIncomingUpdate(update) }
         let visible = await waitUntil { c.activeConfirm != nil }
         XCTAssertTrue(visible)
         return c
@@ -315,7 +294,7 @@ private struct ReviewBoard {
 
 final class ReviewEnvironmentTests: XCTestCase {
     func testOnlyCurrentApprovalsActAndTheNextTurnStillWorks() throws {
-        var rows = [[String: Any]]()
+        var checked = 0
         for first in [ReviewBoard.Control.send, .discard] {
             for change in ReviewBoard.Change.allCases {
                 for decision in [ReviewDecision.approved, .approvedWithVoice, .denied] {
@@ -332,9 +311,7 @@ final class ReviewEnvironmentTests: XCTestCase {
                         }
                         board.change(change)
                         let live = board.observe()
-                        let start = DispatchTime.now().uptimeNanoseconds
                         let result = board.session.resolvePendingReview(decision: decision, liveObservation: live)
-                        let elapsed = DispatchTime.now().uptimeNanoseconds - start
                         if case .success(let action) = result { try board.apply(action) }
                         let expected = decision != .denied && change == .stable ? [first] : []
                         XCTAssertEqual(board.effects, expected, trace)
@@ -358,17 +335,11 @@ final class ReviewEnvironmentTests: XCTestCase {
                         }
                         try board.apply(action)
                         XCTAssertEqual(board.effects, expected + [.draft], trace)
-                        rows.append(["action": first.rawValue, "column": column, "change": change.rawValue,
-                                     "decision": decision.rawValue, "effects": board.effects.map(\.rawValue),
-                                     "resolutionNS": elapsed])
+                        checked += 1
                     }
                 }
             }
         }
-        XCTAssertEqual(rows.count, 162)
-        if let path = ProcessInfo.processInfo.environment["COMPUTAH_REVIEW_TRACE"] {
-            let data = try JSONSerialization.data(withJSONObject: rows, options: [.sortedKeys])
-            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
-        }
+        XCTAssertEqual(checked, 162)
     }
 }

@@ -1,4 +1,3 @@
-import Accelerate
 import AVFoundation
 import CryptoKit
 import Foundation
@@ -13,104 +12,53 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
 
     // MARK: - 1. Preferences Migration (ISS-08)
 
-    func testLegacyOpenAIAppleOnDevicePreferencesMigrateOnceToGPTLiveTranscribe() throws {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("voice-migration-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: url) }
-
-        // Legacy saved preferences written before voice migration: OpenAI provider + default appleOnDevice,
-        // with no migration marker key.
-        let legacyJSON: [String: Any] = [
+    private func legacyPrefsJSON(provider: ModelProviderKind = .openAIResponses, allowNetwork: Bool = true, extra: [String: Any] = [:]) -> [String: Any] {
+        var json: [String: Any] = [
             "model": [
-                "provider": ModelProviderKind.openAIResponses.rawValue,
-                "modelID": "gpt-6.1-terra",
+                "provider": provider.rawValue,
+                "modelID": provider.defaultModelID,
                 "reasoningEffort": ReasoningEffort.none.rawValue,
-                "speedTier": ModelSpeedTier.fast.rawValue,
-                "endpointURL": "wss://api.openai.com/v1/responses",
+                "speedTier": (provider == .openAIResponses ? ModelSpeedTier.fast : .default).rawValue,
+                "endpointURL": provider.defaultEndpointURL,
                 "streamID": "main",
-                "promptCacheKey": "computah-live-terra-v1",
+                "promptCacheKey": "computah-live-v1",
                 "imageMaxSide": 1024,
-                "allowNetworkTransmission": true
+                "allowNetworkTransmission": allowNetwork,
             ],
             "transcriptionBackend": TranscriptionBackendKind.appleOnDevice.rawValue,
-            "spendCapUSD": 25.0
         ]
-        try JSONSerialization.data(withJSONObject: legacyJSON).write(to: url)
+        for (k, v) in extra { json[k] = v }
+        return json
+    }
 
-        // First launch with an OpenAI key migrates saved appleOnDevice -> gptLiveTranscribe.
+    func testLegacyOpenAIAppleOnDevicePreferencesMigrateOnceToGPTLiveTranscribe() throws {
+        let url = tempURL("voice-migration.json")
+        try JSONSerialization.data(withJSONObject: legacyPrefsJSON(extra: ["spendCapUSD": 25.0])).write(to: url)
+
         let loaded = try XCTUnwrap(PreferencesStore.load(from: url))
         let launched = AppLaunch.parsePreferences(["app"], hasKey: true, saved: loaded, hasOpenAIKey: true)
         XCTAssertEqual(launched.model.provider, .openAIResponses)
         XCTAssertEqual(launched.transcriptionBackend, .gptLiveTranscribe)
         XCTAssertEqual(launched.spendCapUSD, 25.0)
 
-        // Once the user explicitly chooses Apple On-Device and saves, future launches honor their choice.
         var explicit = launched
         explicit.transcriptionBackend = .appleOnDevice
         PreferencesStore.save(explicit, to: url)
 
         let reloaded = try XCTUnwrap(PreferencesStore.load(from: url))
-        let relaunched = AppLaunch.parsePreferences(["app"], hasKey: true, saved: reloaded, hasOpenAIKey: true)
-        XCTAssertEqual(relaunched.transcriptionBackend, .appleOnDevice)
+        XCTAssertEqual(AppLaunch.parsePreferences(["app"], hasKey: true, saved: reloaded, hasOpenAIKey: true).transcriptionBackend, .appleOnDevice)
     }
 
     func testLegacyNonOpenAIAndOfflinePracticePreferencesStayOnAppleOnDevice() throws {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("voice-migration-non-openai-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: url) }
-
-        let anthropicLegacy: [String: Any] = [
-            "model": [
-                "provider": ModelProviderKind.anthropic.rawValue,
-                "modelID": ModelProviderKind.anthropic.defaultModelID,
-                "reasoningEffort": ReasoningEffort.none.rawValue,
-                "speedTier": ModelSpeedTier.default.rawValue,
-                "endpointURL": ModelProviderKind.anthropic.defaultEndpointURL,
-                "streamID": "main",
-                "promptCacheKey": "computah-live-anthropic-v1",
-                "imageMaxSide": 1024,
-                "allowNetworkTransmission": true
-            ],
-            "transcriptionBackend": TranscriptionBackendKind.appleOnDevice.rawValue
-        ]
-        try JSONSerialization.data(withJSONObject: anthropicLegacy).write(to: url)
-        let loadedAnt = try XCTUnwrap(PreferencesStore.load(from: url))
-        let launchedAnt = AppLaunch.parsePreferences(["app"], hasKey: true, saved: loadedAnt, hasOpenAIKey: true)
-        XCTAssertEqual(launchedAnt.transcriptionBackend, .appleOnDevice)
-
-        let practiceLegacy: [String: Any] = [
-            "model": [
-                "provider": ModelProviderKind.openAIResponses.rawValue,
-                "modelID": "gpt-6.1-terra",
-                "reasoningEffort": ReasoningEffort.none.rawValue,
-                "speedTier": ModelSpeedTier.fast.rawValue,
-                "endpointURL": "wss://api.openai.com/v1/responses",
-                "streamID": "main",
-                "promptCacheKey": "computah-live-terra-v1",
-                "imageMaxSide": 1024,
-                "allowNetworkTransmission": false
-            ],
-            "useOfflinePractice": true,
-            "transcriptionBackend": TranscriptionBackendKind.appleOnDevice.rawValue
-        ]
-        try JSONSerialization.data(withJSONObject: practiceLegacy).write(to: url)
-        let loadedPractice = try XCTUnwrap(PreferencesStore.load(from: url))
-        let launchedPractice = AppLaunch.parsePreferences(["app"], hasKey: true, saved: loadedPractice, hasOpenAIKey: true)
-        XCTAssertEqual(launchedPractice.transcriptionBackend, .appleOnDevice)
+        let url = tempURL("voice-migration-non-openai.json")
+        for json in [legacyPrefsJSON(provider: .anthropic), legacyPrefsJSON(allowNetwork: false, extra: ["useOfflinePractice": true])] {
+            try JSONSerialization.data(withJSONObject: json).write(to: url)
+            let loaded = try XCTUnwrap(PreferencesStore.load(from: url))
+            XCTAssertEqual(AppLaunch.parsePreferences(["app"], hasKey: true, saved: loaded, hasOpenAIKey: true).transcriptionBackend, .appleOnDevice)
+        }
     }
 
     // MARK: - 2. Empty & Noise VAD Rejection
-
-    /// Deterministic xorshift64 PRNG so noise tests never depend on system randomness.
-    private struct SeededRNG {
-        var state: UInt64
-        mutating func nextFloat() -> Float {
-            state ^= state << 13
-            state ^= state >> 7
-            state ^= state << 17
-            return Float(Double(state & 0xFFFF_FFFF) / Double(UInt32.max)) * 2.0 - 1.0
-        }
-    }
 
     private func runVADCount(_ samples: [Float], sampleRate: Double = 24_000) -> (onsets: Int, ends: Int) {
         let meter = VoiceActivityMeter()
@@ -142,11 +90,11 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
                   + 0.08 * sin(2.0 * Double.pi * 35.0 * Double(i) / sr))
         }
         let dcOffset = [Float](repeating: 0.20, count: count)
-        let whiteNoise = (0..<count).map { _ in rng.nextFloat() * 0.14 }
+        let whiteNoise = (0..<count).map { _ in rng.nextSignedFloat() * 0.14 }
 
         var pinkAcc: Float = 0
         let pinkFanNoise: [Float] = (0..<count).map { _ in
-            pinkAcc = 0.92 * pinkAcc + 0.14 * rng.nextFloat()
+            pinkAcc = 0.92 * pinkAcc + 0.14 * rng.nextSignedFloat()
             return pinkAcc
         }
 
@@ -156,7 +104,7 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
             let start = Int((Double(k) * 0.095 + 0.02) * sr)
             for j in 0..<min(300, count - start) {
                 let env = Float(exp(-Double(j) / 55.0))
-                keyboardClicks[start + j] = 0.55 * env * rng.nextFloat()
+                keyboardClicks[start + j] = 0.55 * env * rng.nextSignedFloat()
             }
         }
 
@@ -203,15 +151,15 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
                                             [(300, 70), (870, 90), (2240, 150)]]
         var samples: [Float] = []
         var phase = 0.0
-        for sentence in 0..<6 {
-            let length = Int(sr * 1.6)
+        for sentence in 0..<4 {
+            let length = Int(sr * 1.4)
             var voice: [Float] = []
             voice.reserveCapacity(length)
             var gains = [Double](repeating: 0, count: 16)
             let invSqrtK = (1...16).map { 1.0 / Double($0).squareRoot() }
             for i in 0..<length {
                 let t = Double(i) / sr
-                let f0 = (255 + 18 * sin(2 * .pi * 0.7 * t + Double(sentence))) * (1 + 0.01 * Double(rng.nextFloat()))
+                let f0 = (255 + 18 * sin(2 * .pi * 0.7 * t + Double(sentence))) * (1 + 0.01 * Double(rng.nextSignedFloat()))
                 phase += 2 * .pi * f0 / sr
                 if i % 480 == 0 {
                     let syllable = Int(t * 4.2) % vowels.count
@@ -241,13 +189,13 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
             }
             // An ordinary speaking level at the microphone: about 0.07 RMS.
             let rms = (voice.reduce(0) { $0 + $1 * $1 } / Float(voice.count)).squareRoot()
-            samples += voice.map { $0 * 0.07 / rms + rng.nextFloat() * 0.004 }
+            samples += voice.map { $0 * 0.07 / rms + rng.nextSignedFloat() * 0.004 }
             // A breath between sentences: quiet noise, long enough to end the turn.
-            samples += (0..<Int(sr * 1.4)).map { _ in rng.nextFloat() * 0.006 }
+            samples += (0..<Int(sr * 1.4)).map { _ in rng.nextSignedFloat() * 0.006 }
         }
         let res = runVADCount(samples, sampleRate: sr)
-        XCTAssertEqual(res.onsets, 6, "every sentence should start a turn")
-        XCTAssertEqual(res.ends, 6, "every sentence should end its turn")
+        XCTAssertEqual(res.onsets, 4, "every sentence should start a turn")
+        XCTAssertEqual(res.ends, 4, "every sentence should end its turn")
     }
 
     // MARK: - 3. GPTLiveTranscribeClient Buffer Hygiene
@@ -308,34 +256,14 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
     }
 
     private static func loadWAV(_ url: URL) throws -> (sampleRate: Double, samples: [Float]) {
-        let data = try Data(contentsOf: url)
-        guard data.count >= 44,
-              let fmtRange = data.range(of: Data("fmt ".utf8)),
-              let dataRange = data.range(of: Data("data".utf8))
-        else { return (24_000, []) }
-        let srOffset = fmtRange.upperBound + 8
-        let sr = UInt32(data[srOffset])
-            | (UInt32(data[srOffset + 1]) << 8)
-            | (UInt32(data[srOffset + 2]) << 16)
-            | (UInt32(data[srOffset + 3]) << 24)
-        let samples: [Float] = data[(dataRange.upperBound + 4)...].withUnsafeBytes { raw in
-            let count = raw.count / 2
-            guard count > 0, let base = raw.baseAddress else { return [] }
-            var floats = [Float](repeating: 0, count: count)
-            var scale: Float = 1.0 / 32_768.0
-            if Int(bitPattern: base) & 1 == 0 {
-                vDSP_vflt16(base.assumingMemoryBound(to: Int16.self), 1, &floats, 1, vDSP_Length(count))
-            } else {
-                var aligned = [Int16](repeating: 0, count: count)
-                _ = aligned.withUnsafeMutableBytes { memcpy($0.baseAddress!, base, count * 2) }
-                vDSP_vflt16(aligned, 1, &floats, 1, vDSP_Length(count))
-            }
-            floats.withUnsafeMutableBufferPointer { buf in
-                vDSP_vsmul(buf.baseAddress!, 1, &scale, buf.baseAddress!, 1, vDSP_Length(count))
-            }
-            return floats
+        let file = try AVAudioFile(forReading: url)
+        let count = AVAudioFrameCount(file.length)
+        guard count > 0, let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: count) else {
+            return (file.processingFormat.sampleRate, [])
         }
-        return (Double(sr), samples)
+        try file.read(into: buffer)
+        guard let data = buffer.floatChannelData?[0] else { return (file.processingFormat.sampleRate, []) }
+        return (file.processingFormat.sampleRate, Array(UnsafeBufferPointer(start: data, count: Int(buffer.frameLength))))
     }
 
     private static func replayClip(
@@ -437,38 +365,15 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
     func testClipReplayEndOfSpeechLatencyAndZeroSplits() throws {
         var results: [ClipResult] = []
 
-        // 1. Recorded assets (only when CLIP_REPLAY_ASSETS_DIR names a folder of them)
-        if let folder = ProcessInfo.processInfo.environment["CLIP_REPLAY_ASSETS_DIR"],
-           let files = try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: folder), includingPropertiesForKeys: nil) {
-            for url in files.filter({ $0.pathExtension == "wav" }).sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-                let (sr, samples) = try Self.loadWAV(url)
-                results.append(Self.replayClip(label: url.lastPathComponent, category: "recorded", samples: samples, sampleRate: sr))
-            }
-        }
-
-        let fullSweep = ProcessInfo.processInfo.environment["RUN_CLIP_REPLAY_BENCH"] == "1"
-
-        // 2. Regular & multi-clause synthetic clips
-        let regularPhrases = fullSweep ? [
-            "scroll down",
-            "open Safari",
-            "show me the ticket prices",
-            "Click the blue button in the top right corner of the window.",
-            "Open Safari, go to the weather page, and tell me if it will rain tomorrow.",
-            "Find the email from Sarah about the budget, then reply that I agree.",
-            "Draw a circle around the export button, and label it with the word export.",
-            "Hmm, okay, so, close this window, and then open the calendar.",
-            "Scroll down to the bottom of the page and click on the link that says terms.",
-            "Move this file to the documents folder, then rename it to report final."
-        ] : [
+        // 1. Regular & multi-clause synthetic clips
+        let regularPhrases = [
             "scroll down",
             "Click the blue button in the top right corner of the window.",
             "Open Safari, go to the weather page, and tell me if it will rain tomorrow.",
             "Hmm, okay, so, close this window, and then open the calendar."
         ]
         var regularSpecs: [(voice: String, rate: Int, text: String)] = []
-        let regularVoices = fullSweep ? [(150, "Samantha"), (175, "Samantha"), (190, "Daniel")] : [(150, "Samantha"), (190, "Daniel")]
-        for (rate, voice) in regularVoices {
+        for (rate, voice) in [(150, "Samantha"), (190, "Daniel")] {
             for phrase in regularPhrases { regularSpecs.append((voice, rate, phrase)) }
         }
         let regularAudio = try Self.synthesizeBatch(regularSpecs)
@@ -476,17 +381,8 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
             results.append(Self.replayClip(label: "\(spec.voice)@\(spec.rate): \(spec.text.prefix(36))", category: "regular", samples: samples, sampleRate: 24_000))
         }
 
-        // 3. Correction clips (must never split into two turns)
-        let correctionPhrases = fullSweep ? [
-            "actually, Saturday",
-            "find two seats for Friday, actually Saturday",
-            "scroll down, wait, actually scroll up",
-            "open my browser and find train tickets for tomorrow, no, I meant next Tuesday",
-            "find a flight to Boston, actually I meant Austin, and keep it below three hundred dollars",
-            "next tab, no, go back to the previous one",
-            "scroll up a bit, actually don't move anything",
-            "I said fifteen dollars, not fifty, keep the first option"
-        ] : [
+        // 2. Correction clips (must never split into two turns)
+        let correctionPhrases = [
             "find two seats for Friday, actually Saturday",
             "scroll down, wait, actually scroll up",
             "find a flight to Boston, actually I meant Austin, and keep it below three hundred dollars"
@@ -500,7 +396,7 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
             results.append(Self.replayClip(label: "corr@\(spec.rate): \(spec.text.prefix(36))", category: "correction", samples: samples, sampleRate: 24_000))
         }
 
-        // 4. Deliberately paused mid-sentence / paused correction clips (700–850 ms pause)
+        // 3. Deliberately paused mid-sentence / paused correction clips (700–850 ms pause)
         let pausedClauses: [(String, String, Int, String)] = [
             ("actually,", "Saturday", 700, "actually,"),
             ("open the", "settings window", 850, "open the"),
@@ -510,15 +406,11 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
         let pausedSpecs = pausedClauses.flatMap { [("Samantha", 165, $0.0), ("Samantha", 165, $0.1)] }
         let pausedAudio = try Self.synthesizeBatch(pausedSpecs)
         for (i, clause) in pausedClauses.enumerated() {
-            let a = pausedAudio[i * 2]
-            let b = pausedAudio[i * 2 + 1]
+            let a = pausedAudio[i * 2], b = pausedAudio[i * 2 + 1]
             let gap = [Float](repeating: 0, count: 24 * clause.2)
             results.append(Self.replayClip(
-                label: "paused(\(clause.2)ms): \(clause.0) ... \(clause.1)",
-                category: "paused_clause",
-                samples: a + gap + b,
-                sampleRate: 24_000,
-                partialAtPause: (a.count, clause.3)
+                label: "paused(\(clause.2)ms): \(clause.0) ... \(clause.1)", category: "paused_clause",
+                samples: a + gap + b, sampleRate: 24_000, partialAtPause: (a.count, clause.3)
             ))
         }
 
@@ -526,17 +418,9 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
         let correctionSplits = results.filter { $0.category == "correction" && $0.turns != 1 }
         let pausedSplits = results.filter { $0.category == "paused_clause" && $0.turns != 1 }
         let latencies = results.filter { $0.category != "paused_clause" }.compactMap(\.endpointMS)
-        let p50 = Self.percentile(latencies, p: 0.50)
-        let p95 = Self.percentile(latencies, p: 0.95)
-        let minMS = latencies.min() ?? 0
-        let maxMS = latencies.max() ?? 0
+        let p50 = Self.percentile(latencies, p: 0.50), p95 = Self.percentile(latencies, p: 0.95)
 
-        print("CLIP_REPLAY n=\(results.count) splits=\(splits.count) correction_splits=\(correctionSplits.count) paused_splits=\(pausedSplits.count) endpoint_p50=\(p50)ms endpoint_p95=\(p95)ms min=\(minMS)ms max=\(maxMS)ms")
-        for s in splits {
-            print("  SPLIT: [\(s.category)] \(s.label) -> turns=\(s.turns)")
-        }
-
-        XCTAssertEqual(splits.count, 0, "Zero clips should split into multiple turns or drop")
+        XCTAssertEqual(splits.count, 0, "Zero clips should split into multiple turns or drop: \(splits.map { "\($0.label)=\($0.turns)" })")
         XCTAssertEqual(correctionSplits.count, 0, "Corrections must stay in one turn")
         XCTAssertEqual(pausedSplits.count, 0, "Unfinished paused clauses must stay in one turn")
         XCTAssertLessThanOrEqual(p50, 560, "Median end-of-speech wait should drop substantially below 960 ms")

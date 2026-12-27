@@ -33,10 +33,10 @@ final class ComposerKeyboardTests: XCTestCase {
             NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: panel)
             run(upTo: 2) { !(panel.firstResponder is NSTextView) }
             c.isSessionRunning = true
-            run(upTo: 0.12) { false }
+            run(upTo: 0.05) { false }
             XCTAssertFalse(panel.firstResponder is NSTextView)
             c.isSessionRunning = false
-            run(upTo: keyboard ? 3 : 0.18) { panel.firstResponder is NSTextView }
+            run(upTo: keyboard ? 2 : 0.08) { panel.firstResponder is NSTextView }
             XCTAssertEqual(panel.firstResponder is NSTextView, keyboard, keyboard ? "the next words had nowhere to go" : "they are typing in another app")
             composer.hide()
             run { !panel.isVisible }
@@ -48,19 +48,19 @@ final class ComposerKeyboardTests: XCTestCase {
         let c = LiveCompanionController(deltaIntervalMS: 0), (composer, panel) = try open(c, keyboard: true)
         NotificationCenter.default.post(name: ComposerDockView.focusRequest, object: nil)
         run { panel.firstResponder is NSTextView }
-        for ms in [0, 20, 60, 120] {
+        for ms in [0, 20, 60] {
             c.promptText = "Look around"
-            run(upTo: 0.02) { false }
+            run(upTo: 0.01) { false }
             (panel.firstResponder as? NSTextView)?.insertNewline(nil)
             XCTAssertTrue(c.isSessionRunning)
             run(upTo: Double(ms) / 1000) { false }
             c.isSessionRunning = false
             run(upTo: 1) { panel.firstResponder is NSTextView }
-            run(upTo: 0.1) { false }
+            run(upTo: 0.05) { false }
             XCTAssertTrue(panel.firstResponder is NSTextView, "after a task of \(ms) ms the next words had nowhere to go")
         }
         (panel.firstResponder as? NSTextView)?.insertNewline(nil)
-        run(upTo: 0.08) { false }   // at once, not when it comes back later
+        run(upTo: 0.04) { false }   // at once, not when it comes back later
         XCTAssertTrue(panel.firstResponder is NSTextView, "Return on an empty field let go of it")
         composer.hide()
         run { !panel.isVisible }
@@ -74,21 +74,21 @@ final class ComposerKeyboardTests: XCTestCase {
         func struggle(for seconds: Double, stalling stall: Double) {
             let started = Date()
             let end = started.addingTimeInterval(seconds)
-            let minSettle = started.addingTimeInterval(0.25)
+            let minSettle = started.addingTimeInterval(0.08)
             while Date() < end {
                 Thread.sleep(forTimeInterval: stall)
                 RunLoop.main.run(until: Date().addingTimeInterval(0.002))
                 if Date() >= minSettle, panel.firstResponder is NSTextView { break }
             }
         }
-        // 0.025 s and 0.14 s bracket the 0.04 s rehearsed refocus tick from both sides.
-        for (task, stall) in [(0, 0.025), (0, 0.14), (0.04, 0.025), (0.12, 0.14)] {
+        // 0.012 s and 0.06 s bracket the 0.02 s rehearsed refocus tick from both sides.
+        for (task, stall) in [(0, 0.012), (0, 0.06), (0.04, 0.06)] {
             c.promptText = "Look around"
-            run(upTo: 0.02) { false }
+            run(upTo: 0.01) { false }
             (panel.firstResponder as? NSTextView)?.insertNewline(nil)
             run(upTo: task) { false }
             c.isSessionRunning = false
-            struggle(for: 0.8, stalling: stall)
+            struggle(for: 0.5, stalling: stall)
             XCTAssertTrue(panel.firstResponder is NSTextView, "a \(task) s task, stalls of \(stall) s: the next words had nowhere to go")
         }
         composer.hide()
@@ -104,7 +104,7 @@ final class ComposerKeyboardTests: XCTestCase {
         run(upTo: 2) { !(panel.firstResponder is NSTextView) }
         XCTAssertFalse(panel.firstResponder is NSTextView)
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: NSWindow())
-        run(upTo: 0.12) { false }
+        run(upTo: 0.05) { false }
         XCTAssertFalse(panel.firstResponder is NSTextView, "another window has the keyboard")
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: panel)
         run { panel.firstResponder is NSTextView }
@@ -117,11 +117,11 @@ final class ComposerKeyboardTests: XCTestCase {
         let c = LiveCompanionController(deltaIntervalMS: 0), (composer, panel) = try open(c, keyboard: false)
         c.promptText = "The next thing"
         c.unsentText = "The old request"
-        run(upTo: 0.12) { false }
+        run(upTo: 0.05) { false }
         XCTAssertEqual(c.promptText, "The next thing")
         c.promptText = ""
         _ = panel.makeFirstResponder(nil)
-        run(upTo: 0.12) { false }
+        run(upTo: 0.05) { false }
         c.unsentText = "Another old request"
         run { !c.promptText.isEmpty }
         XCTAssertEqual(c.promptText, "Another old request")

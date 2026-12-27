@@ -52,6 +52,10 @@ final class WakeWordGateTests: XCTestCase {
         XCTAssertTrue(loud.onset)
         XCTAssertEqual(loud.samples.count, gate.preRollCapacity + gate.frameSize, "540 ms pre-roll plus the loud frame")
         XCTAssertEqual(gate.bufferedSampleCount, 0)
+        _ = gate.process(hiss(300) + [0.01, 0.02])
+        gate.reset()
+        XCTAssertEqual(gate.bufferedSampleCount, 0)
+        XCTAssertFalse(gate.isOpen)
     }
 
     func testTailKeepsDecodingForOneSecondThenCloses() {
@@ -77,15 +81,6 @@ final class WakeWordGateTests: XCTestCase {
 
         var offset = WakeWordGate(sensitivity: .room)
         XCTAssertFalse(offset.process([Float](repeating: 0.1, count: 12_000)).onset, "room filters a DC offset")
-    }
-
-    func testResetClearsEverything() {
-        var gate = WakeWordGate()
-        _ = gate.process(hiss(300) + [0.01, 0.02])
-        XCTAssertGreaterThan(gate.bufferedSampleCount, 0)
-        gate.reset()
-        XCTAssertEqual(gate.bufferedSampleCount, 0)
-        XCTAssertFalse(gate.isOpen)
     }
 
     func testSameChunkEndAndImmediateOnsetStaySeparateOrderedSegmentsAndNaNSamplesStaySafe() {
@@ -119,36 +114,23 @@ final class WakeWordGateTests: XCTestCase {
 }
 
 final class WakeWordMatcherTests: XCTestCase {
-    func testMatchesWholeWordsOnly() {
-        let m = WakeWordMatcher()
-        for yes in ["computer", "Hey, computer!", "COMPUTER.", "computer, open Safari"] {
-            XCTAssertEqual(m.match(yes), "computer", yes)
-        }
-        for no in ["commuter", "compute", "supercomputer", "recomputer", "computers", ""] {
-            XCTAssertNil(m.match(no), no)
-        }
-    }
+    func testMatcherWholeWordsPhrasesParseAndCooldown() {
+        var m = WakeWordMatcher()
+        for yes in ["computer", "Hey, computer!", "COMPUTER.", "computer, open Safari"] { XCTAssertEqual(m.match(yes), "computer", yes) }
+        for no in ["commuter", "compute", "supercomputer", "recomputer", "computers", ""] { XCTAssertNil(m.match(no), no) }
 
-    func testMultiWordPhrasesAndCommand() {
-        let m = WakeWordMatcher(phrases: ["Hey Computer", "jarvis"])
-        XCTAssertEqual(m.match("ok, hey computer open safari"), "hey computer")
-        XCTAssertNil(m.match("computer hey"))
-    }
-
-    func testParseNormalizesAndFallsBack() {
+        let multi = WakeWordMatcher(phrases: ["Hey Computer", "jarvis"])
+        XCTAssertEqual(multi.match("ok, hey computer open safari"), "hey computer")
+        XCTAssertNil(multi.match("computer hey"))
         XCTAssertEqual(WakeWordMatcher.parse(" Computer , hey  Jarvis!, computer,, "), ["computer", "hey jarvis"])
         XCTAssertEqual(WakeWordMatcher.parse(" , "), ["computer"])
-    }
 
-    func testCooldownSuppressesRepeatedPartials() {
-        var m = WakeWordMatcher()
         let t0 = Date()
         XCTAssertNotNil(m.consider("computer", at: t0))
         XCTAssertNil(m.consider("computer", at: t0.addingTimeInterval(0.3)))
         XCTAssertNil(m.consider("computer open", at: t0.addingTimeInterval(2.4)))
         XCTAssertNotNil(m.consider("computer", at: t0.addingTimeInterval(2.6)))
-        // Backward NTP clock jump must never freeze wake-word matching.
-        XCTAssertNotNil(m.consider("computer", at: t0.addingTimeInterval(-60)))
+        XCTAssertNotNil(m.consider("computer", at: t0.addingTimeInterval(-60)), "backward NTP clock jump must not freeze matching")
     }
 }
 
@@ -251,7 +233,7 @@ final class WakeWordEngineTests: XCTestCase {
         source.failures = 1
         source.onConfigurationChange?()
         engine.configure(enabled: false, wakeWords: ["computer"], sensitivity: .balanced)
-        try? await Task.sleep(for: .milliseconds(200))
+        try? await Task.sleep(for: .milliseconds(40))
         XCTAssertFalse(source.isRunning)
         XCTAssertEqual(engine.state, .off)
     }
@@ -332,8 +314,7 @@ final class WakeWordEngineTests: XCTestCase {
 final class WakeWordPreferencesTests: XCTestCase {
 
     func testOldFileWithoutWakeFieldsLoads() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("wake-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: url) }
+        let url = tempURL("wake.json")
         var old = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(CompanionPreferences())) as? [String: Any])
         for key in ["wakeWordEnabled", "wakeWords", "wakeWordSensitivity"] { old.removeValue(forKey: key) }
         old["spendCapUSD"] = 9

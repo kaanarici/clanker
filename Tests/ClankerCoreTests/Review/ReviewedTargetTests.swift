@@ -24,8 +24,8 @@ final class ReviewedTargetTests: XCTestCase {
         let adapter = OpenAIResponsesWebSocketAdapter(transport: MockLiveWebSocketTransport())
         let c = LiveCompanionController(modelAdapter: adapter, transcriber: OfflineStubTranscriber())
         XCTAssertEqual(c.blinkWindowMS, 1_200)
-        c.blinkWindowMS = 80
-        c.blinkPollMS = 5
+        c.blinkWindowMS = 35
+        c.blinkPollMS = 3
         c.preferences.preferForegroundControl = false
         c.pageState = { _ in nil }
         c.regionLuma = { _,_ in nil }
@@ -55,7 +55,8 @@ final class ReviewedTargetTests: XCTestCase {
         c.handleIncomingUpdate(CommandUpdate(connectionNamespace: c.coordinator.connectionNamespace, sequenceID: 1,
             commandID: id, op: .ready, kind: pointer ? .click : .hotkey, sourceFrameID: obs.frameID,
             steeringRevision: c.coordinator.steeringRevision, displayGeneration: c.coordinator.displayGeneration, payload: payload))
-        for _ in 0..<200 where c.activeConfirm == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let shown = await waitUntil(2) { c.activeConfirm != nil }
+        XCTAssertTrue(shown, id)
         XCTAssertEqual(c.activeConfirm?.id, id)
         switch change {
         case .sheet, .sheetSamePixels, .pointerCovered: desktop.mutate { $0.sheet = true }
@@ -69,7 +70,8 @@ final class ReviewedTargetTests: XCTestCase {
         }
         let receipts = c.receipts()
         XCTAssertTrue(c.handleConfirmTabKey(), id)
-        for _ in 0..<600 where receipts.get().isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        let gotReceipt = await waitUntil(3) { !receipts.get().isEmpty }
+        XCTAssertTrue(gotReceipt, id)
         let actions = driver.sentRequests.filter { $0["method"] as? String == "act" }
         if [.none, .focus, .otherEdit, .caretBlinks].contains(change) {
             XCTAssertEqual(actions.count, 1, id)
@@ -114,11 +116,13 @@ final class ReviewedTargetTests: XCTestCase {
                 commandID: id, op: .ready, kind: .click, sourceFrameID: obs.frameID,
                 steeringRevision: c.coordinator.steeringRevision, displayGeneration: c.coordinator.displayGeneration,
                 payload: CommandPayload(points: [CGPoint(x: 0.2, y: 0.3)], requiresReview: true, toolCallID: id)))
-            for _ in 0..<100 where c.activeConfirm == nil { try await Task.sleep(for: .milliseconds(5)) }
+            let shown = await waitUntil(2) { c.activeConfirm != nil }
+            XCTAssertTrue(shown)
             XCTAssertEqual(c.activeConfirm?.id, id)
             let receipts = c.receipts()
             c.approvePendingReview()
-            for _ in 0..<200 where receipts.get().isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+            let gotReceipt = await waitUntil(2) { !receipts.get().isEmpty }
+            XCTAssertTrue(gotReceipt)
             XCTAssertEqual(receipts.get().last?.refusalCode, refusal)
             XCTAssertEqual(driver.sentRequests.filter { $0["method"] as? String == "act" }.count, 1, "\(refusal) foreground=\(foreground)")
             await c.stopLiveSession()

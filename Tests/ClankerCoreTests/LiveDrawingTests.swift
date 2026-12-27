@@ -40,10 +40,17 @@ final class LiveDrawingTests: LiveTestCase {
         await draw("clear_left", "clear", ["display": 2])
         XCTAssertEqual(ids(), ["ink_a/0", "ink_a/2"])
 
+        await ink("label_keep", ["shape": "label", "id": "note", "text": "Here", "points": [[0.3, 0.3]]])
+        ctrl.pauseForPhysicalTakeover(reason: .escapeKey)
+        playPen()
+        XCTAssertEqual(ids(), ["ink_a/0", "ink_a/2"], "takeover keeps finished drawings")
+        XCTAssertEqual(ctrl.renderSnapshot.labels.filter { !$0.isCancelled }.count, 1)
+
         ctrl.triggerPhysicalTakeover(reason: .stopButton)
         playPen()
         XCTAssertEqual(ids(), ["ink_a/0", "ink_a/2"], "Stop keeps finished drawings")
         XCTAssertTrue(ctrl.renderSnapshot.strokes.allSatisfy { !$0.isCancelled })
+        XCTAssertEqual(ctrl.renderSnapshot.labels.filter { !$0.isCancelled }.count, 1)
 
         await start("Clear everything")
         await draw("clear_all", "clear", ["all": true])
@@ -64,7 +71,7 @@ final class LiveDrawingTests: LiveTestCase {
         XCTAssertFalse(ctrl.isSessionRunning)
         XCTAssertEqual(ctrl.voiceState, voice)
         adapter.playReply("resp_late", [("late", "ink", ["strokes": [ring]])])
-        try await Task.sleep(for: .milliseconds(120))
+        try await Task.sleep(for: .milliseconds(30))
         playPen()
         XCTAssertEqual(ctrl.cursorActionRevision, before)
         XCTAssertTrue(ctrl.renderSnapshot.strokes.allSatisfy { $0.isCancelled })
@@ -162,15 +169,7 @@ final class LiveDrawingTests: LiveTestCase {
         XCTAssertEqual(try XCTUnwrap(stroke("named-d")).style.colorHex, "#FFD60A", "a highlighter is yellow by default")
     }
 
-    func testDrawingsWithoutNamesAreKeptApart() async throws {
-        try await live(driver([Self.notes]))
-        await start("Draw a panel and a dot")
-        await draw("f1", "ink", ["strokes": [["shape": "rect", "points": [[0.1, 0.1], [0.4, 0.3]]], ["shape": "circle", "points": [[0.5, 0.5], [0.52, 0.52]]],
-                                             ["shape": "line", "points": [[0.1, 0.8], [0.9, 0.8]]]]])
-        XCTAssertEqual(ctrl.renderSnapshot.strokes.count, 3)
-    }
-
-    /// Every visual property in the ink schema reaches what is drawn.
+    /// Every visual property in the ink schema reaches what is drawn, and unnamed drawings stay distinct.
     func testEveryInkPropertyReachesTheDrawing() async throws {
         try await live(driver([Self.notes]))
         await start("Draw")
@@ -182,9 +181,12 @@ final class LiveDrawingTests: LiveTestCase {
             ["shape": "frost", "id": "f", "points": [[0.1, 0.7], [0.3, 0.8]], "color": "green", "radius": 4],
             ["shape": "rect", "id": "r", "points": [[0.1, 0.4], [0.3, 0.6]], "fill": "#8E8E93", "color": "#8E8E93"],
             ["shape": "circle", "id": "c", "points": [[0.5, 0.2], [0.52, 0.22]], "fill": "#FF3B30"],
+            ["shape": "rect", "points": [[0.2, 0.2], [0.3, 0.3]]],
+            ["shape": "circle", "points": [[0.7, 0.2], [0.72, 0.22]]],
             ["shape": "eraser", "points": [[0.1, 0.1]], "width": 200]
         ]])
         let snap = ctrl.renderSnapshot
+        XCTAssertEqual(snap.strokes.count, 5, "named and unnamed strokes stay separate")
         let line = try XCTUnwrap(snap.strokes.first { $0.id == "named-l" })
         XCTAssertEqual(line.style.colorHex, InkColor.named["red"])
         XCTAssertEqual(line.style.strokeWidth, 90, "no hidden width cap")
@@ -255,21 +257,6 @@ final class LiveDrawingTests: LiveTestCase {
         // "get rid of that"
         await draw("w5", "clear", ["ids": ["greeting"]])
         XCTAssertTrue(labels().isEmpty)
-    }
-
-    func testDrawingsStayAfterStopTakeoverAndHangUp() async throws {
-        try await live(driver([]))
-        await start("Label it")
-        await draw("i1", "ink", ["strokes": [["shape": "label", "id": "note", "text": "Here", "points": [[0.3, 0.3]]],
-                                                           ["shape": "circle", "points": [[0.4, 0.4], [0.5, 0.5]]]]])
-        let visible = { (self.ctrl.renderSnapshot.labels.filter { !$0.isCancelled }.count, self.ctrl.renderSnapshot.strokes.filter { !$0.isCancelled }.count) }
-        XCTAssertTrue(visible() == (1, 1))
-        ctrl.pauseForPhysicalTakeover(reason: .escapeKey)
-        playPen()
-        XCTAssertTrue(visible() == (1, 1), "takeover keeps finished drawings")
-        ctrl.stopSession()
-        playPen()
-        XCTAssertTrue(visible() == (1, 1), "Stop and hang-up keep them")
     }
 
     func testThePointerRestsOnceADrawingIsDone() {

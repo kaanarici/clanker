@@ -17,18 +17,16 @@ final class ApprovalCardTests: XCTestCase {
 
     @MainActor private func reviewOnWindow(title: String, summary: String, window: String, in c: LiveCompanionController) -> ActionReviewRequest {
         let obs = c.publishFreshFixtureObservation()
-        let o = Observation(frameID: obs.frameID, epoch: obs.epoch, displayGeneration: obs.displayGeneration, windowID: obs.windowID,
-                            windowTitle: window, windowBoundsCG: obs.windowBoundsCG, transform: obs.transform,
-                            snapshotID: "frame-1", contentID: obs.contentID)
+        let o = Observation.fixture(frameID: obs.frameID, epoch: obs.epoch, displayGeneration: obs.displayGeneration,
+                                    windowID: obs.windowID, title: window, bounds: obs.windowBoundsCG,
+                                    imageSize: obs.transform.imagePixelSize, primaryHeight: obs.transform.primaryDisplayHeight,
+                                    snapshotID: "frame-1", contentID: obs.contentID)
         return ActionReviewRequest(commandID: "c", kind: .hotkey, title: title, summary: summary, sourceObservation: o)
     }
 
     private static func snapshotReview(_ summary: String, title: String, window: String, snapshot: String, id: String = UUID().uuidString) -> ActionReviewRequest {
-        let bounds = CGRect(x: 0, y: 0, width: 1512, height: 982)
-        let obs = Observation(frameID: 7, epoch: 0, displayGeneration: 0, windowID: 1, windowTitle: window, windowBoundsCG: bounds,
-                              transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 982,
-                                                             targetBoundsCG: bounds, imagePixelSize: bounds.size),
-                              snapshotID: snapshot, contentID: 7)
+        let obs = Observation.fixture(frameID: 7, title: window, bounds: CGRect(x: 0, y: 0, width: 1512, height: 982),
+                                      primaryHeight: 982, snapshotID: snapshot, contentID: 7)
         return ActionReviewRequest(id: id, commandID: "c-\(id)", kind: .hotkey, title: title, summary: summary, sourceObservation: obs)
     }
 
@@ -52,6 +50,12 @@ final class ApprovalCardTests: XCTestCase {
             let height = laidOutHeight(ActionReviewCardView(review: review(title: title, summary: summary, in: c), onApprove: {}, onCancel: {}), width: 380)
             XCTAssert((40...48).contains(height), "\(name) row is \(height) tall")
         }
+        // Short quit and ordinary send decisions fit in one quiet row without disclosure.
+        let quit = ActionReviewCardView(review: review(title: "Keyboard shortcut", summary: "Quit app (⌘Q)?", in: c), onApprove: {}, onCancel: {})
+        XCTAssertFalse(quit.overflows, "\(quit.shown)")
+        let send = reviewOnWindow(title: "Keyboard shortcut", summary: "Send the message (Return)?", window: "Messages", in: c)
+        XCTAssertFalse(ActionReviewCardView(review: send, onApprove: {}, onCancel: {}).overflows)
+        XCTAssertLessThanOrEqual(laidOutHeight(ActionReviewCardView(review: send, initialDetail: .fullWhenClipped, onApprove: {}, onCancel: {}), width: 380), 48)
     }
 
     @MainActor func testComposerShowsRowOnlyForTheLiveConfirmation() {
@@ -84,14 +88,6 @@ final class ApprovalCardTests: XCTestCase {
             for line in card.fullDecision.split(separator: "\n") { XCTAssertTrue(reachable.contains(line), "\(name) hides: \(line)") }
             XCTAssertEqual(Set(card.hiddenLines).count, card.hiddenLines.count, name)
         }
-    }
-
-    @MainActor func testShortDecisionStaysOneQuietRowWithoutDisclosure() throws {
-        let c = LiveCompanionController(deltaIntervalMS: 0)
-        let review = ActionReviewRequest(commandID: "c", kind: .hotkey, title: "Keyboard shortcut", summary: "Quit app (⌘Q)?",
-                                         sourceObservation: c.publishFreshFixtureObservation())
-        let card = ActionReviewCardView(review: review, onApprove: {}, onCancel: {})
-        XCTAssertFalse(card.overflows, "\(card.shown)")
     }
 
     @MainActor func testOpenedCardFitsTheWholeDecisionWithinBounds() throws {
@@ -180,13 +176,6 @@ final class ApprovalCardTests: XCTestCase {
         XCTAssertTrue(card.expandedBody.contains("37 recipients") && card.expandedBody.contains("partners-emea@acme-distribution.example"))
         XCTAssertTrue(card.expandedBody.hasSuffix("In Mail — Re: Q4 launch brief"))
         XCTAssertFalse(card.expandedBody.contains("Send email"), "the heading is not repeated in the body")
-    }
-
-    @MainActor func testAnOrdinarySendFitsInTheRow() {
-        let c = LiveCompanionController(deltaIntervalMS: 0)
-        let send = reviewOnWindow(title: "Keyboard shortcut", summary: "Send the message (Return)?", window: "Messages", in: c)
-        XCTAssertFalse(ActionReviewCardView(review: send, onApprove: {}, onCancel: {}).overflows)
-        XCTAssertLessThanOrEqual(laidOutHeight(ActionReviewCardView(review: send, initialDetail: .fullWhenClipped, onApprove: {}, onCancel: {}), width: 380), 48)
     }
 
     @MainActor func testClippedActionMovesWholeIntoTheBody() {

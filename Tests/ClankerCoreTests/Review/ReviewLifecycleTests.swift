@@ -26,7 +26,8 @@ final class ReviewLifecycleTests: XCTestCase {
             let obs = c.publishFreshFixtureObservation()
             c.handleIncomingUpdate(CommandUpdate(sequenceID: 1, commandID: "review", op: .ready, kind: .hotkey,
                 sourceFrameID: obs.frameID, payload: CommandPayload(hotkeyChord: "cmd+q", toolCallID: "review")))
-            for _ in 0..<100 where c.activeConfirm == nil { try await Task.sleep(for: .milliseconds(10)) }
+            let shown = await waitUntil(2) { c.activeConfirm != nil }
+            XCTAssertTrue(shown)
             let id = try XCTUnwrap(c.activeConfirm?.id)
             if expired {
                 c.overlayEngine.presentConfirm(id: id, anchorCG: .zero, text: "Quit", durationMS: 2000,
@@ -50,7 +51,8 @@ final class ReviewLifecycleTests: XCTestCase {
             let id = "quit-\(n)"
             c.handleIncomingUpdate(CommandUpdate(sequenceID: n, commandID: id, op: .ready, kind: .hotkey,
                 sourceFrameID: obs.frameID, payload: CommandPayload(hotkeyChord: "cmd+q", toolCallID: id)))
-            for _ in 0..<100 where c.activeConfirm?.id != id { try await Task.sleep(for: .milliseconds(10)) }
+            let shown = await waitUntil(2) { c.activeConfirm?.id == id }
+            XCTAssertTrue(shown)
             XCTAssertEqual(c.activeConfirm?.id, id)
             return try XCTUnwrap(c.pendingReview)
         }
@@ -94,9 +96,11 @@ final class ReviewLifecycleTests: XCTestCase {
         defer { c.stopSession() }
         try await adapter.ensureConnected()
         c.submitOrSteerPrompt("Close the current document")
-        for _ in 0..<100 where socket.sentJSONObjects().isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        let sent = await waitUntil(2) { !socket.sentJSONObjects().isEmpty }
+        XCTAssertTrue(sent)
         adapter.playReply("resp", [("win", "key", ["keys": "cmd+w"])])
-        for _ in 0..<100 where c.activeConfirm == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let shown = await waitUntil(2) { c.activeConfirm != nil }
+        XCTAssertTrue(shown)
         let review = try XCTUnwrap(c.pendingReview)
         let changed = c.publishFreshFixtureObservation(signature: "another document")
         XCTAssertFalse(review.sourceObservation.matchesLiveTarget(changed))
@@ -105,7 +109,8 @@ final class ReviewLifecycleTests: XCTestCase {
             socket.sentJSONObjects().flatMap { $0["input"] as? [[String: Any]] ?? [] }
                 .filter { $0["call_id"] as? String == "win" }.compactMap { $0["output"] as? String }
         }
-        for _ in 0..<100 where replies().isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        let replied = await waitUntil(2) { !replies().isEmpty }
+        XCTAssertTrue(replied)
         XCTAssertNil(c.actionTail)
         XCTAssertNil(c.pendingReview)
         XCTAssertEqual(replies().count, 1)
@@ -126,10 +131,9 @@ final class ReviewLifecycleTests: XCTestCase {
             let files = (1...count).map { "statement-\($0).pdf" }.joined(separator: ", ")
             let args = ["keys": "cmd+delete", "review": "Move to Trash: \(files)"]
             var stream = ToolCallStream()
-            var updates = stream.begin(itemID: "i", callID: "delete", tool: .key, responseID: "r", context: context)
-            updates += stream.ingest(itemID: "i", delta: String(decoding: try JSONSerialization.data(withJSONObject: args), as: UTF8.self))
-            updates += stream.finish(try XCTUnwrap(stream.take("i")), args: args)
-            for update in updates { c.handleIncomingUpdate(update) }
+            for update in stream.stream(.key, args: args, id: "delete", responseID: "r", context: context) {
+                c.handleIncomingUpdate(update)
+            }
             let shown = await waitUntil { c.activeConfirm != nil }
             XCTAssertTrue(shown)
             let id = try XCTUnwrap(c.activeConfirm?.id)
@@ -183,24 +187,10 @@ final class ReviewLifecycleTests: XCTestCase {
     // MARK: Reply Timing
 
     func testExpiredReviewTimesTheNextReplyWithoutClaimingAnAction() async throws {
-        let socket = MockLiveWebSocketTransport()
-        let adapter = OpenAIResponsesWebSocketAdapter(transport: socket)
-        let controller = LiveCompanionController(modelAdapter: adapter, transcriber: OfflineStubTranscriber())
-        let desktop = TestBox(ResilienceDesktop(names: ["Draft", "Player"]))
-        controller.defaultConfirmDurationMS = 250
+        let (desktop, controller, adapter, socket) = await ResilienceDesktop.makeController(names: ["Draft", "Player"])
+        controller.defaultConfirmDurationMS = 80
         controller.fixtureDesktopContext = "Draft and player"
         controller.displayDescriptorsOverride = []
-        controller.displayForNewTask = { 1 }
-        controller.displayScreenshotProvider = { _ in
-            let screen = desktop.get()
-            return (try XCTUnwrap(screen.image()), screen.width, 540, .zero)
-        }
-        controller.frontAppPID = { ResilienceDesktop.pid(0) }
-        controller.systemFocusedPID = controller.frontAppPID
-        controller.userIdleSeconds = { 10 }
-        controller.pageState = { _ in nil }
-        let driver = MockComputahNDJSONTransport { request in desktop.mutate { $0.respond(request) } }
-        await controller.startLiveSession(driver: ComputahProcessClient(transport: driver))
         await startTask(controller, "Update the project", on: socket)
         adapter.playReply("first", [("skip", "key", ["keys": "cmd+w"])])
         let displayed = await waitUntil { controller.activeConfirm != nil }
@@ -230,7 +220,8 @@ final class ReviewLifecycleTests: XCTestCase {
         c.isSessionRunning = true
         c.handleIncomingUpdate(CommandUpdate(sequenceID: 1, commandID: "pending", op: .ready, kind: .hotkey,
             sourceFrameID: obs.frameID, payload: CommandPayload(hotkeyChord: "cmd+w", toolCallID: "pending")))
-        for _ in 0..<100 where c.activeConfirm == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let shown = await waitUntil(2) { c.activeConfirm != nil }
+        XCTAssertTrue(shown)
         XCTAssertEqual(c.overlayEngine.confirmState(id: "pending")?.outcome, .waiting)
         return c
     }
@@ -269,7 +260,8 @@ final class ReviewLifecycleTests: XCTestCase {
         c.handleIncomingUpdate(CommandUpdate(sequenceID: 1, commandID: "pending", op: .ready, kind: .hotkey,
             sourceFrameID: obs.frameID, payload: CommandPayload(hotkeyChord: "cmd+w", toolCallID: "pending")))
         XCTAssertEqual(c.voiceReviewCount?.policy, 0)
-        for _ in 0..<100 where c.activeConfirm == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let shown = await waitUntil(2) { c.activeConfirm != nil }
+        XCTAssertTrue(shown)
         c.handleFinalTranscript(TranscriptUtterance(itemID: "decline", text: "no", words: [], isFinal: true,
                                                     speechOnsetNS: 10, completedNS: 20))
         XCTAssertEqual(c.voiceReviewCount?.summary, "voice request=\(original) policy=1 tool=0")
@@ -284,53 +276,47 @@ final class ReviewLifecycleTests: XCTestCase {
         c.isSessionRunning = true
         c.handleIncomingUpdate(CommandUpdate(sequenceID: 1, commandID: "send", op: .ready, kind: .click,
             sourceFrameID: obs.frameID, payload: CommandPayload(points: [CGPoint(x: 0.2, y: 0.4)], targetLabel: "Send", toolCallID: "send")))
-        for _ in 0..<100 where c.activeConfirm == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let shown = await waitUntil(2) { c.activeConfirm != nil }
+        XCTAssertTrue(shown)
         c.cursorLog.record(pointCG: try XCTUnwrap(c.activeConfirm?.anchorCG))
         c.triggerPhysicalTakeover(reason: .physicalClick)
         XCTAssertFalse(c.overlayEngine.confirmState(id: "send")?.allowsAction ?? false)
         XCTAssertNil(c.pendingReview)
-        try await Task.sleep(for: .milliseconds(50))
+        try await Task.sleep(for: .milliseconds(15))
         XCTAssertNil(c.actionTail)
     }
 
-    func testConfirmTimingOutDoesNotAct() {
+    func testConfirmStateMachineTimeoutApproveCancelAndLinger() {
         let e = OverlayStageEngine()
+        // Timeout does not act.
         e.presentConfirm(id: "post", anchorCG: .zero, text: "to post", durationMS: 2000, nowSec: 10)
         XCTAssertEqual(e.tick(nowSec: 11).confirms.first?.outcome, .waiting)
         XCTAssertEqual(e.tick(nowSec: 11).confirms.first?.progress(at: 11) ?? 0, 0.5, accuracy: 0.01)
         _ = e.tick(nowSec: 12.01)
         XCTAssertEqual(e.confirmState(id: "post")?.outcome, .elapsed)
         XCTAssertFalse(e.confirmState(id: "post")!.allowsAction)
-    }
 
-    func testApproveAndCancel() {
-        let e = OverlayStageEngine()
-        e.presentConfirm(id: "a", anchorCG: .zero, text: "Click to send", durationMS: 5000, nowSec: 0)
-        XCTAssertEqual(e.resolveConfirm(approved: true, nowSec: 1), .approved)
-        XCTAssertTrue(e.confirmState(id: "a")!.allowsAction)
-        e.presentConfirm(id: "b", anchorCG: .zero, text: "Click to delete", durationMS: 5000, nowSec: 0)
-        XCTAssertEqual(e.resolveConfirm(approved: false, nowSec: 1), .cancelled)
-        XCTAssertFalse(e.confirmState(id: "b")!.allowsAction)
-        _ = e.tick(nowSec: 1.2)
-        XCTAssertEqual(e.confirmState(id: "b")?.outcome, .cancelled)
-    }
+        // Approve, cancel, and linger expiry.
+        let e2 = OverlayStageEngine()
+        e2.presentConfirm(id: "a", anchorCG: .zero, text: "Click to send", durationMS: 5000, nowSec: 0)
+        XCTAssertEqual(e2.resolveConfirm(approved: true, nowSec: 1), .approved)
+        XCTAssertTrue(e2.confirmState(id: "a")!.allowsAction)
+        XCTAssertEqual(e2.tick(nowSec: 1.1).confirms.count, 1)
+        XCTAssertEqual(e2.tick(nowSec: 1.0 + OverlayStageEngine.confirmLingerSec + 0.05).confirms.count, 0)
+        e2.presentConfirm(id: "b", anchorCG: .zero, text: "Click to delete", durationMS: 5000, nowSec: 5)
+        XCTAssertEqual(e2.resolveConfirm(approved: false, nowSec: 6), .cancelled)
+        XCTAssertFalse(e2.confirmState(id: "b")!.allowsAction)
+        _ = e2.tick(nowSec: 6.2)
+        XCTAssertEqual(e2.confirmState(id: "b")?.outcome, .cancelled)
 
-    func testStopCancelsAWaitingConfirmation() {
-        let e = OverlayStageEngine()
-        e.presentConfirm(id: "post", anchorCG: .zero, text: "Click to post", durationMS: 3000, nowSec: 0)
-        e.cancelActiveInProgress()
-        XCTAssertEqual(e.confirmState(id: "post")?.outcome, .cancelled)
-        e.presentConfirm(id: "again", anchorCG: .zero, text: "Click to post", durationMS: 3000, nowSec: 0)
-        e.clearAllAnnotations()
-        XCTAssertEqual(e.confirmState(id: "again")?.outcome, .cancelled)
-    }
-
-    func testResolvedConfirmationIsRemovedAfterItShowsItsOutcome() {
-        let e = OverlayStageEngine()
-        e.presentConfirm(id: "p", anchorCG: .zero, text: "Click to post", durationMS: 1000, nowSec: 0)
-        e.resolveConfirm(approved: true, nowSec: 0.5)
-        XCTAssertEqual(e.tick(nowSec: 0.6).confirms.count, 1)
-        XCTAssertEqual(e.tick(nowSec: 0.5 + OverlayStageEngine.confirmLingerSec + 0.05).confirms.count, 0)
+        // Stop and clear cancel waiting confirmations.
+        let e3 = OverlayStageEngine()
+        e3.presentConfirm(id: "s1", anchorCG: .zero, text: "Click to post", durationMS: 3000, nowSec: 0)
+        e3.cancelActiveInProgress()
+        XCTAssertEqual(e3.confirmState(id: "s1")?.outcome, .cancelled)
+        e3.presentConfirm(id: "s2", anchorCG: .zero, text: "Click to post", durationMS: 3000, nowSec: 0)
+        e3.clearAllAnnotations()
+        XCTAssertEqual(e3.confirmState(id: "s2")?.outcome, .cancelled)
     }
 
     func testAnUntargetedShortcutCannotBeApprovedByClickingTheScreenCenter() async throws {
@@ -341,9 +327,8 @@ final class ReviewLifecycleTests: XCTestCase {
             sequenceID: 1, commandID: "quit", op: .ready, kind: .hotkey, sourceFrameID: obs.frameID,
             payload: CommandPayload(hotkeyChord: "cmd+q", toolCallID: "quit")
         ))
-        for _ in 0..<100 where controller.activeConfirm == nil {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        let shown = await waitUntil(2) { controller.activeConfirm != nil }
+        XCTAssertTrue(shown)
         let prompt = try XCTUnwrap(controller.activeConfirm)
         XCTAssertTrue(prompt.label.contains("Quit"))
         XCTAssertFalse(controller.handleConfirmClick(atCGPoint: prompt.anchorCG))

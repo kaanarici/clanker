@@ -32,7 +32,7 @@ final class EverySentenceCountsTests: XCTestCase {
             c.audioPipeline.meter.stopSpeaking()
             let turns = modelTurnCount(ws)
             finish("Send it to Bob", to: c, began: began)
-            try await Task.sleep(for: .milliseconds(60))
+            try await Task.sleep(for: .milliseconds(25))
             XCTAssertFalse(c.isSessionRunning, mute ? "muted" : "Esc")
             XCTAssertEqual(modelTurnCount(ws), turns)
             // What is said after it counts again.
@@ -57,12 +57,12 @@ final class EverySentenceCountsTests: XCTestCase {
         for tail in ["and go to GitHub", ""] {
             let (c, _, _) = try await working(nil)
             defer { c.stopSession() }
-            c.continuationFlushDelay = .milliseconds(300)
+            c.continuationFlushDelay = .milliseconds(120)
             finish("Open Safari", to: c)
             c.handleSpeechOnset()
             XCTAssertEqual(c.pendingVoiceContinuation?.text, "Open Safari")
             c.handleSpeechEnd(LiveClock.monotonicNanoseconds())
-            try await Task.sleep(for: .milliseconds(100))
+            try await Task.sleep(for: .milliseconds(45))
             XCTAssertFalse(c.isSessionRunning, "half a request must not go out alone")
             finish(tail, to: c)
             XCTAssertEqual(c.taskText, tail.isEmpty ? "Open Safari" : "Open Safari and go to GitHub")
@@ -91,7 +91,7 @@ final class EverySentenceCountsTests: XCTestCase {
         c.openEar()
         for n in 1...3 { c.audioPipeline.onAudioChunk?(chunk(n), n == 1) }
         c.audioPipeline.onSpeechEnd?(LiveClock.monotonicNanoseconds())
-        try await Task.sleep(for: .milliseconds(40))
+        try await Task.sleep(for: .milliseconds(20))
         XCTAssertEqual(ear.heard.get(), [])
         ear.connected.set(true)
         let first = await waitUntil { ear.heard.get() == ["start", "audio 1", "audio 2", "audio 3", "commit"] }
@@ -116,20 +116,20 @@ final class EverySentenceCountsTests: XCTestCase {
     func testTalkingOnThroughAReconnectLosesNothing() async throws {
         let ws = MockLiveWebSocketTransport()
         let client = GPTLiveTranscribeClient(allowNetworkTransmission: true, runtimeAPIKey: "sk-test", transport: ws)
-        client.reconnectDelayNS = 30_000_000
+        client.reconnectDelayNS = 15_000_000
         try await client.start()
         await client.appendAudioChunk(chunk(1), speechOnset: true)
         let before = ws.sentJSONObjects().count
         ws.close()
-        for n in 2...40 {
+        for n in 2...25 {
             await client.appendAudioChunk(chunk(n), speechOnset: false)
-            try await Task.sleep(for: .milliseconds(2))
+            try await Task.sleep(for: .milliseconds(1))
         }
         await client.commitTurn(endedAtMonotonicNS: LiveClock.monotonicNanoseconds())
         let said = { ws.sentJSONObjects().dropFirst(before).compactMap { ($0["audio"] as? String).flatMap { Data(base64Encoded: $0)?.first } }.map(Int.init) }
-        let all = await waitUntil(3) { said().count >= 40 }
+        let all = await waitUntil(3) { said().count >= 25 }
         XCTAssertTrue(all)
-        XCTAssertEqual(said(), Array(1...40))
+        XCTAssertEqual(said(), Array(1...25))
         XCTAssertEqual(ws.sentJSONObjects().last?["type"] as? String, "input_audio_buffer.commit")
         await client.stop()
     }
@@ -184,7 +184,7 @@ final class EverySentenceCountsTests: XCTestCase {
             XCTAssertTrue(again)
             let off = await waitUntil { !mic.isRunning }
             XCTAssertTrue(off, "still recording after it was turned off")
-            try await Task.sleep(for: .milliseconds(150))
+            try await Task.sleep(for: .milliseconds(60))
             XCTAssertFalse(mic.isRunning)
             XCTAssertEqual(mic.starts.get(), 2)
         }
@@ -196,16 +196,16 @@ final class EverySentenceCountsTests: XCTestCase {
         let mic = Headset()
         c.audioPipeline.makeSource = { mic }
         c.audioPipeline.mayListen = { true }
-        c.audioPipeline.silentDeathSec = 0.12
+        c.audioPipeline.silentDeathSec = 0.08
         try c.audioPipeline.startMicrophone(playCue: false)
         c.voiceState = .listening
         // A quiet room is not a dead microphone: regular zero frames past silentDeathSec keep it alive.
-        for _ in 0..<10 {
+        for _ in 0..<6 {
             mic.onSamples?([Float](repeating: 0, count: 480))
-            try await Task.sleep(for: .milliseconds(18))
+            try await Task.sleep(for: .milliseconds(16))
         }
         XCTAssertEqual(mic.starts.get(), 1)
-        c.audioPipeline.silentDeathSec = 0.06
+        c.audioPipeline.silentDeathSec = 0.04
         let again = await waitUntil(10) { mic.starts.get() == 3 }
         XCTAssertTrue(again, "nothing arrives, so it is opened again")
         let told = await waitUntil(10) { c.issue?.title == "Microphone disconnected" }

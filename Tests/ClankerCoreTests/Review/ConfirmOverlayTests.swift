@@ -25,20 +25,14 @@ final class ConfirmOverlayTests: XCTestCase {
     static func decide(_ tool: TerraToolName, _ args: [String: Any], window: String) throws -> DecisionCase {
         let session = LiveSessionCoordinator()
         var stream = ToolCallStream()
-        let bounds = CGRect(x: 40, y: 40, width: 700, height: 500)
-        let transform = CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 900,
-                                            targetBoundsCG: bounds, imagePixelSize: bounds.size)
-        let obs = Observation(frameID: 1, epoch: 0, displayGeneration: 0, windowID: 42, windowTitle: window,
-                              windowBoundsCG: bounds, transform: transform, snapshotID: "frame-1", contentID: 1)
+        let obs = Observation.fixture(windowID: 42, title: window, bounds: CGRect(x: 40, y: 40, width: 700, height: 500),
+                                      primaryHeight: 900, snapshotID: "frame-1")
         session.registerObservation(obs)
         let id = UUID().uuidString
-        let context = TurnContext(rev: session.steeringRevision, obs: obs)
-        for update in stream.begin(itemID: id, callID: id, tool: tool, responseID: id, context: context) { _ = session.ingest(update) }
-        let call = try XCTUnwrap(stream.take(id))
-        let ready = try XCTUnwrap(stream.finish(call, args: args).last)
-        guard case .reviewRequired(let review) = session.ingest(ready) else { throw NoReview(args: "\(args)") }
-        let target = review.kind == .hotkey ? nil : session.pendingReviewTargetPointCG
-        return DecisionCase(name: "\(tool)", review: review, target: target)
+        let updates = stream.stream(tool, args: args, id: id, responseID: id, context: TurnContext(rev: session.steeringRevision, obs: obs))
+        for update in updates.dropLast() { _ = session.ingest(update) }
+        guard case .reviewRequired(let review) = session.ingest(try XCTUnwrap(updates.last)) else { throw NoReview(args: "\(args)") }
+        return DecisionCase(name: "\(tool)", review: review, target: review.kind == .hotkey ? nil : session.pendingReviewTargetPointCG)
     }
 
     static func cases() throws -> [(String, DecisionCase)] {
@@ -239,13 +233,6 @@ final class ConfirmOverlayTests: XCTestCase {
         XCTAssertEqual(ConfirmPill.onOverlay(prompts, composerShowsCard: false).map(\.id), ["policy", "model", "well"])
     }
 
-    func testSharedFlagDrivesDefaultsAndFoldsBackToStrip() {
-        let p = prompt("Close Spotify", anchor: CGPoint(x: 720, y: 420), hasTarget: false, id: "c", usesCard: true)
-        XCTAssertEqual(ConfirmPill.occupiedRects([p], canvas: canvas, toLocal: { $0 }).count, 1)
-        XCTAssertTrue(ConfirmPill.occupiedRects([p], canvas: canvas, composerShowsCard: true, toLocal: { $0 }).isEmpty)
-        XCTAssertEqual(ConfirmPill.occupiedRects([p], canvas: canvas, composerShowsCard: false, toLocal: { $0 }).count, 1)
-    }
-
     @MainActor func testExactlyOneSurfaceWhileEditorOpensAndClosesAndComposerFolds() throws {
         _ = NSApplication.shared
         let c = LiveCompanionController(deltaIntervalMS: 0)
@@ -267,12 +254,9 @@ final class ConfirmOverlayTests: XCTestCase {
             prompt("Quit app (⌘Q)?", anchor: CGPoint(x: 720, y: 450), hasTarget: false, id: id, usesCard: true)
         }
         func strips() -> Int { ConfirmPill.onOverlay([policyPrompt(review.commandID)], composerShowsCard: c.composerShowsReviewCard).count }
-        func settle(_ done: () -> Bool) {
-            let deadline = Date().addingTimeInterval(4)
-            repeat { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) } while !done() && Date() < deadline
-        }
+        func settle(_ done: () -> Bool) { runMainLoop(upTo: 4, until: done) }
 
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        runMainLoop(upTo: 0.02) { false }
         NotificationCenter.default.post(name: ComposerDockView.editorRequest, object: true)
         settle { strips() == 1 }
         XCTAssertEqual(strips(), 1, "expanded editor hides the card, so the strip must ask")

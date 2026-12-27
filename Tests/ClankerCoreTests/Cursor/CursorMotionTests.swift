@@ -76,9 +76,6 @@ final class CursorMotionTests: XCTestCase {
         while t < start + d - 1e-6 { t += 1.0 / 120; furthest = max(furthest, e.tick(nowSec: min(t, start + d - 1e-6)).cursor.positionCG.x) }
         XCTAssertLessThanOrEqual(furthest - turnFrom, CursorMotionEngine.maxCarryBulge, "a short drift, then it turns")
         XCTAssertEqual(e.tick(nowSec: start + d).cursor.positionCG, back, "lands exactly on the target, on time")
-    }
-
-    func testCarriedMomentumIsCapped() {
         let c = CursorMotionEngine.carry(velocity: CGPoint(x: 9000, y: 0), duration: 0.4)
         XCTAssertLessThanOrEqual(hypot(c.x, c.y) * CursorMotionEngine.bend(0.25), CursorMotionEngine.maxCarryBulge + 1e-6)
         XCTAssertEqual(CursorMotionEngine.bend(0), 0)
@@ -167,12 +164,21 @@ final class CursorMotionTests: XCTestCase {
         }
     }
 
-    func testReduceMotionNeverStretches() {
+    func testReduceMotionOnlyFadesAndNeverStretchesOrFlies() throws {
         let e = cursor(at: CGPoint(x: 200, y: 500))
         _ = e.moveTo(CGPoint(x: 1100, y: 500), preset: .balanced, reduceMotion: true, nowSec: 10)
-        XCTAssertEqual(e.state.hop?.fadeOnly, true)
+        let hop = try XCTUnwrap(e.state.hop)
+        XCTAssertTrue(hop.fadeOnly)
+        for t in stride(from: 10.0, to: 10.3, by: 0.01) {
+            XCTAssertEqual(hop.phases(at: t).leaving.scale, 1)
+            XCTAssertEqual(hop.phases(at: t).arriving.scale, 1)
+        }
         var t = 10.0
         while t < 11 { t += 1.0 / 120; XCTAssertEqual(e.tick(nowSec: t).cursor.stretch, 0) }
+        for i in 1...8 {
+            _ = e.moveTo(targets[i - 1], preset: .balanced, reduceMotion: true, nowSec: 12 + Double(i) / 8)
+            XCTAssertEqual(e.state.hop?.fadeOnly, true, "Reduce Motion: a fade, never a flight")
+        }
     }
 
     func testHideClearsTheGive() {
@@ -228,19 +234,6 @@ final class CursorMotionTests: XCTestCase {
         _ = cursor.tick(nowSec: 1)
         XCTAssertGreaterThan(cursor.moveTo(CGPoint(x: 600, y: 400), preset: .fast, nowSec: 5), 0)
         XCTAssertNotNil(cursor.state.hop, "too quick to fly: it hops instead of popping")
-    }
-
-    func testReduceMotionOnlyFades() {
-        let cursor = stage().cursorEngine
-        _ = cursor.moveTo(CGPoint(x: 100, y: 100), preset: .balanced, nowSec: 0)
-        _ = cursor.tick(nowSec: 1)
-        _ = cursor.moveTo(CGPoint(x: 600, y: 400), preset: .balanced, reduceMotion: true, nowSec: 5)
-        let hop = try! XCTUnwrap(cursor.state.hop)
-        XCTAssertTrue(hop.fadeOnly)
-        for t in stride(from: 5.0, to: 5.3, by: 0.01) {
-            XCTAssertEqual(hop.phases(at: t).leaving.scale, 1)
-            XCTAssertEqual(hop.phases(at: t).arriving.scale, 1)
-        }
     }
 
     func testConsecutiveActionsGoStraightToTheNextTarget() {
@@ -329,18 +322,6 @@ final class CursorMotionTests: XCTestCase {
         XCTAssertEqual(d, CursorMotionEngine.computeMoveDuration(distancePoints: hypot(1500 - 1340, 900 - 820), preset: .balanced), accuracy: 1e-9)
         e.emitGesture(.key, durationSec: 0.45, nowSec: 20)
         XCTAssertEqual(e.state.gestures.last?.durationSec, 0.45)
-    }
-
-    func testReduceMotionStillNeverFlies() {
-        let s = OverlayStageEngine()
-        s.displayBoundsCG = [screen]
-        let e = s.cursorEngine
-        _ = e.moveTo(CGPoint(x: 100, y: 100), preset: .balanced, nowSec: 0)
-        for i in 1...8 {
-            _ = e.moveTo(targets[i - 1], preset: .balanced, reduceMotion: true, nowSec: Double(i) / 8)
-            XCTAssertNotNil(e.state.hop, "Reduce Motion: a fade, never a flight")
-            XCTAssertEqual(e.state.hop?.fadeOnly, true)
-        }
     }
 
     func testPreviewAndReadyShareOneContinuousFlight() {

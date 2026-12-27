@@ -271,8 +271,8 @@ final class LiveKeyboardTests: LiveTestCase {
     func testWhatIsTypedAfterOpeningAPanelWaitsForItsField() async throws {
         for opens in [true, false] {
             try await scripted()
-            ctrl.panelWaitMS = 150
-            ctrl.panelPollMS = 5
+            ctrl.panelWaitMS = 60
+            ctrl.panelPollMS = 3
             let field = TestBox(Self.control("AXTextField", "Save As", value: "Untitled")), typedInto = TestBox<[String]>([])
             ctrl.keyboardTarget = Self.window.info
             ctrl.focusedField = { _ in field.get() }
@@ -282,7 +282,7 @@ final class LiveKeyboardTests: LiveTestCase {
             await expect(4) {
                 if opens, openedAt == nil, acts.count == 1 {
                     openedAt = Date()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.015) { field.set(Self.control("AXTextField", "Go to")) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.010) { field.set(Self.control("AXTextField", "Go to")) }
                 }
                 if acts.count == 2, typedInto.get().isEmpty { typedInto.set([field.get().name]) }
                 return outputItem("s") != nil
@@ -595,14 +595,8 @@ final class LiveKeyboardTests: LiveTestCase {
         defer { client.terminate() }
 
         let coord = LiveSessionCoordinator()
-        let bounds = ComputahRect(x: 100, y: 100, width: 600, height: 500)
-        let obs = Observation(
-            frameID: 1, epoch: coord.stateEpoch, displayGeneration: 0, windowID: 10, windowTitle: "Notes",
-            windowBoundsCG: bounds.cgRect,
-            transform: CoordinateTransform(displayGeneration: 0, displayID: 1, primaryDisplayHeight: 1117,
-                                           targetBoundsCG: bounds.cgRect, imagePixelSize: bounds.cgRect.size),
-            leaseID: "lease-10", leaseGeneration: 1, snapshotID: "snap-10-1", contentID: 1
-        )
+        let obs = Observation.fixture(epoch: coord.stateEpoch, windowID: 10, bounds: CGRect(x: 100, y: 100, width: 600, height: 500),
+                                      primaryHeight: 1117, leaseID: "lease-10", snapshotID: "snap-10-1")
         let p1 = ValidatedActionProposal(commandID: "c1", toolCallID: "t1", kind: .text, sourceObservation: obs,
                                          payload: CommandPayload(text: "hello world"), targetPointCG: nil, approvedByReview: nil)
         let r1 = await client.execute(proposal: p1, liveObservation: obs, coordinator: coord)

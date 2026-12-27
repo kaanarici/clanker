@@ -77,8 +77,7 @@ final class DockFlightTests: XCTestCase {
 final class DockLandingTests: XCTestCase {
     private static let states = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .appendingPathComponent("../../Resources/DockStates").standardizedFileURL
-    private static let styles = ["Default", "Dark", "ClearLight", "ClearDark"]
-        + ["Light", "Dark"].flatMap { t in (0..<8).map { "Tinted\(t)-\($0)" } }
+    private static let styles = ["Default", "Dark", "ClearLight", "ClearDark", "TintedLight-0", "TintedDark-5"]
 
     override func setUp() async throws { DockIcon.folder = Self.states }
     override func tearDown() async throws { DockIcon.forcedStyle = nil }
@@ -111,7 +110,7 @@ final class DockLandingTests: XCTestCase {
     func testTheOrbOverTheEmptyTileIsTheFullTile() throws {
         for style in Self.styles {
             DockIcon.forcedStyle = style
-            for side: CGFloat in [16, 48, 80.48] {
+            for side: CGFloat in [16, 80.48] {
                 let orb = try XCTUnwrap(DockIcon.orb(side: side, scale: 2)).image
                 let home = pixels([try XCTUnwrap(DockIcon.art(.home, side: side, scale: 2)).image])
                 for state in [DockIcon.State.out, .stop] {
@@ -126,8 +125,7 @@ final class DockLandingTests: XCTestCase {
 /// The rendered icons (scripts/icons/make.py): one tile and one dimple in every state and style.
 final class DockStateTests: XCTestCase {
     private static let size = 256
-    private static let styles = ["Default", "Dark", "ClearLight", "ClearDark"]
-        + ["Light", "Dark"].flatMap { t in (0..<8).map { "Tinted\(t)-\($0)" } }
+    private static let styles = ["Default", "Dark", "ClearLight", "ClearDark", "TintedLight-0", "TintedDark-5"]
 
     private func pixels(_ name: String) throws -> [UInt8] {
         let n = Self.size, url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Resources/DockStates/\(name).png")

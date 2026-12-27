@@ -18,8 +18,8 @@ func rehearsedComposer(_ controller: LiveCompanionController? = nil) -> Composer
     DockIcon.folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("Resources/DockStates")
     let composer = ComposerPanelController(controller: controller ?? LiveCompanionController(deltaIntervalMS: 0))
-    composer.flightScale = 0.08
-    composer.refocusIntervalMS = 40
+    composer.flightScale = 0.02
+    composer.refocusIntervalMS = 20
     return composer
 }
 
@@ -112,7 +112,7 @@ final class PillWindowTests: XCTestCase {
     /// arrow before there is an orb over it.
     func testTheDockIsToldOnceTheOrbIsDrawn() throws {
         let composer = rehearsedComposer()
-        composer.flightScale = 0.25
+        composer.flightScale = 0.15
         DockIcon.set(.home)
         composer.show()
         XCTAssertEqual(composer.panel?.isVisible, true)

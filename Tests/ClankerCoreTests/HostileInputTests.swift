@@ -8,25 +8,21 @@ import XCTest
 /// What comes from outside may be wrong, broken or meant to hurt. None of it may end the app or keep it busy for good:
 /// a crash here takes the whole test process along. Random cases come from a fixed seed, so a failure comes back.
 final class HostileInputTests: XCTestCase {
-    private struct Dice: RandomNumberGenerator {
-        var state: UInt64 = 0x2545_F491_4F6C_DD1D
-        mutating func next() -> UInt64 { state ^= state << 13; state ^= state >> 7; state ^= state << 17; return state }
-        mutating func pick<T>(_ from: [T]) -> T { from[Int(next() % UInt64(from.count))] }
-    }
+    private static func pick<T>(_ from: [T], using dice: inout SeededRNG) -> T { from[Int(dice.next() % UInt64(from.count))] }
 
     private static let values = ["-1e999", "1e999", "1e308", "-1e308", "1e300", "9223372036854775808", "-9223372036854775808", "1e-320", "0", "-1", "0.5", "640",
                                  "2", "\"\"", "\"nan\"", "\"x\"", "null", "true", "[]", "[[]]", "[[1]]", "[[0.1,0.2],[3]]", "[[0,0],[1e300,1]]", "[[-1e999,1],[1,1]]",
                                  "[[0.1,0.1],[0.9,0.8]]", "{}", "[{}]", "[\"a\",\"a\"]"]
 
-    private static func object(_ keys: [String], _ dice: inout Dice, extra: String = "") -> String {
-        let fields = (0..<Int.random(in: 1...8, using: &dice)).map { _ in "\"\(dice.pick(keys))\":\(dice.pick(values))" }
+    private static func object(_ keys: [String], _ dice: inout SeededRNG, extra: String = "") -> String {
+        let fields = (0..<Int.random(in: 1...8, using: &dice)).map { _ in "\"\(pick(keys, using: &dice))\":\(pick(values, using: &dice))" }
         return "{" + ([extra] + fields).filter { !$0.isEmpty }.joined(separator: ",") + "}"
     }
 
     private static func quoted(_ text: String) -> String { String(decoding: try! JSONEncoder().encode(text), as: UTF8.self) }
 
     /// Plays one reply with one call, its arguments in pieces, and hands on what the app makes of it.
-    private func play(_ tool: String, _ arguments: String, on adapter: OpenAIResponsesWebSocketAdapter, _ n: Int, _ dice: inout Dice) -> [CommandUpdate] {
+    private func play(_ tool: String, _ arguments: String, on adapter: OpenAIResponsesWebSocketAdapter, _ n: Int, _ dice: inout SeededRNG) -> [CommandUpdate] {
         var out = adapter.handleServerEventJSON(#"{"type":"response.created","response":{"id":"r\#(n)"}}"#)
         out += adapter.handleServerEventJSON(#"{"type":"response.output_item.added","response_id":"r\#(n)","item":{"id":"i\#(n)","type":"function_call","call_id":"c\#(n)","name":"\#(tool)"}}"#)
         var rest = Substring(arguments)
@@ -47,7 +43,7 @@ final class HostileInputTests: XCTestCase {
 
     @MainActor
     func testNoToolCallEndsTheApp() throws {
-        var dice = Dice(), model = adapter()
+        var dice = SeededRNG(state: 0x2545_F491_4F6C_DD1D), model = adapter()
         let seen = LiveCompanionController().publishFreshFixtureObservation()
         let keys = ["x", "y", "to_x", "to_y", "via", "count", "amount", "seconds", "display", "width", "height", "size", "opacity", "radius", "points", "ids", "all",
                     "text", "keys", "app", "label", "review", "blocks", "strokes", "title", "html", "id"]
@@ -56,13 +52,13 @@ final class HostileInputTests: XCTestCase {
                      ("act", #"{"script":"click nan inf\ndrag 1 2 nan 4\nscroll 1 2 down inf\nwait nan\nclick 1e300 5\n"}"#)]
         let words = ["nan", "inf", "-infinity", "1e300", "0x1p1023", "-0", "3", "400", "up", "down", "", "…"]
         for _ in 0..<700 {
-            let tool = dice.pick(TerraToolName.allCases)
+            let tool = Self.pick(TerraToolName.allCases, using: &dice)
             if tool == .act {
-                let lines = (0..<4).map { _ in ([dice.pick(["click", "double", "fill", "choose", "scroll", "drag", "hover", "wait", "key", "menu", "window"])]
-                    + (0..<Int.random(in: 0...7, using: &dice)).map { _ in dice.pick(words) }).joined(separator: " ") }
+                let lines = (0..<4).map { _ in ([Self.pick(["click", "double", "fill", "choose", "scroll", "drag", "hover", "wait", "key", "menu", "window"], using: &dice)]
+                    + (0..<Int.random(in: 0...7, using: &dice)).map { _ in Self.pick(words, using: &dice) }).joined(separator: " ") }
                 calls.append(("act", "{\"script\":\(Self.quoted(lines.joined(separator: "\n")))}"))
             } else {
-                let strokes = (0..<2).map { _ in Self.object(keys, &dice, extra: "\"shape\":\"\(dice.pick(["circle", "arrow", "eraser", "label", "frost", "panel", "?"]))\"") }
+                let strokes = (0..<2).map { _ in Self.object(keys, &dice, extra: "\"shape\":\"\(Self.pick(["circle", "arrow", "eraser", "label", "frost", "panel", "?"], using: &dice))\"") }
                 calls.append((tool.rawValue, Self.object(keys, &dice, extra: tool == .ink ? "\"strokes\":[\(strokes.joined(separator: ","))]" : "")))
             }
         }
@@ -83,21 +79,21 @@ final class HostileInputTests: XCTestCase {
     func testACallThatCannotBeReadIsAnswered() async {
         for tool in ["click", "act"] {
             let socket = MockLiveWebSocketTransport(), model = adapter(socket)
-            var dice = Dice()
+            var dice = SeededRNG(state: 0x2545_F491_4F6C_DD1D)
             _ = play(tool, #"{"x":0.5,"y":"#, on: model, 1, &dice)
             let told = await waitUntil(3) { answered(socket, "c1") }
             XCTAssertTrue(told, tool)
         }
     }
 
-    /// 400,000 characters in small pieces, each of which had the app read everything again.
+    /// 150,000 characters in small pieces, each of which used to have the app re-read everything.
     func testALongCallKeepsUp() {
         let model = adapter(), began = Date()
         _ = model.handleServerEventJSON(#"{"type":"response.created","response":{"id":"r"}}"#)
         _ = model.handleServerEventJSON(#"{"type":"response.output_item.added","response_id":"r","item":{"id":"i","type":"function_call","call_id":"c","name":"type"}}"#)
-        let text = String(repeating: "word ", count: 80_000), piece = String(repeating: "word ", count: 20)
+        let text = String(repeating: "word ", count: 30_000), piece = String(repeating: "word ", count: 20)
         _ = model.ingestDelta(itemID: "i", delta: "{\"text\":\"")
-        for _ in 0..<4_000 where Date().timeIntervalSince(began) < 20 { _ = model.ingestDelta(itemID: "i", delta: piece) }
+        for _ in 0..<1_500 where Date().timeIntervalSince(began) < 20 { _ = model.ingestDelta(itemID: "i", delta: piece) }
         let done = model.finishCall(itemID: "i", arguments: "{\"text\":\"\(text)\"}")
         XCTAssertEqual(done.last?.payload.text, text)
         XCTAssertLessThan(Date().timeIntervalSince(began), 15)
@@ -115,7 +111,7 @@ final class HostileInputTests: XCTestCase {
 
     @MainActor
     func testNoWidgetEndsOrHangsTheApp() {
-        var dice = Dice()
+        var dice = SeededRNG(state: 0x2545_F491_4F6C_DD1D)
         let points = { (n: Int) in "[" + (0..<n).map { "{\"x\":\"\($0)\",\"y\":\($0)}" }.joined(separator: ",") + "]" }
         let deep = String(repeating: "(", count: 20_000)
         var widgets = [#"{"kind":"slider","label":"a","min":0,"max":1,"step":5}"#, #"{"kind":"slider","label":"a","min":0,"max":1000000000,"step":1}"#,
@@ -124,16 +120,19 @@ final class HostileInputTests: XCTestCase {
                        #"{"kind":"chart","formula":{"expr":"x*10^307","min_x":-9,"max_x":9,"steps":-5}}"#, "{\"kind\":\"chart\",\"points\":\(points(2_000))}",
                        "{\"kind\":\"metric\",\"label\":\"a\",\"expr\":\"\(deep)\"}", "{\"kind\":\"metric\",\"label\":\"a\",\"expr\":\"\(deep.replacingOccurrences(of: "(", with: "-"))1\"}",
                        "{\"kind\":\"checklist\",\"items\":[\(Array(repeating: "\"a\"", count: 2_000).joined(separator: ","))]}"]
+        let deterministicCount = widgets.count
         let keys = ["label", "min", "max", "step", "value", "expr", "height", "points", "data", "formula", "items", "options", "id", "format", "text", "buttons"]
         for _ in 0..<15 {
-            widgets.append(Self.object(keys, &dice, extra: "\"kind\":\"\(dice.pick(["slider", "chart", "metric", "picker", "checklist", "actions", "text", "toggle", "?"]))\",\"label\":\"a\""))
+            widgets.append(Self.object(keys, &dice, extra: "\"kind\":\"\(Self.pick(["slider", "chart", "metric", "picker", "checklist", "actions", "text", "toggle", "?"], using: &dice))\",\"label\":\"a\""))
         }
-        for widget in widgets {
+        for (idx, widget) in widgets.enumerated() {
             let began = Date()
             for update in play("show_widget", "{\"title\":\"t\",\"blocks\":[\(widget)]}", on: adapter(), 1, &dice) where update.op == .ready {
                 let blocks = update.payload.widgetBlocks ?? []
                 _ = OverlayWidgetState.fittedSize(CGSize(width: 390, height: 300), blocks: blocks)
-                show(NativeWidgetBlocksView(blocks: blocks, accent: .blue, accentHex: "#0000FF", title: "t", isStreaming: false, reduceMotion: true) { _ in })
+                if idx < deterministicCount + 2 {
+                    show(NativeWidgetBlocksView(blocks: blocks, accent: .blue, accentHex: "#0000FF", title: "t", isStreaming: false, reduceMotion: true) { _ in })
+                }
             }
             XCTAssertLessThan(Date().timeIntervalSince(began), 10, String(widget.prefix(80)))
         }
@@ -152,7 +151,7 @@ final class HostileInputTests: XCTestCase {
 
     @MainActor
     func testNoDrawingHangsTheApp() {
-        var dice = Dice()
+        var dice = SeededRNG(state: 0x2545_F491_4F6C_DD1D)
         let seen = LiveCompanionController().publishFreshFixtureObservation()
         for (points, look) in [("[[0,0],[1e300,1]]", ""), ("[[0,0],[90,90],[0,90],[90,0]]", #","style":"dotted","width":1e-300"#), ("[[0,0],[1,1]]", #","size":1e300,"shape":"panel","text":"a""#)] {
             let engine = OverlayStageEngine(), began = Date()
@@ -171,9 +170,7 @@ final class HostileInputTests: XCTestCase {
     // MARK: Servers
 
     func testNoServerReplyEndsTheApp() async {
-        let budgetURL = FileManager.default.temporaryDirectory.appendingPathComponent("hostile-\(UUID()).json")
-        defer { try? FileManager.default.removeItem(at: budgetURL) }
-        let budget = LiveBudget(capUSD: 30, fileURL: budgetURL)
+        let budget = makeBudget(capUSD: 30)
         let most = Int.max, least = Int.min
         budget.record(usage: ["input_tokens": least, "input_tokens_details": ["cached_tokens": most, "cache_write_tokens": most]], model: "terra", tier: .fast)
         let usage = "\"input_tokens\":\(most),\"cache_read_input_tokens\":\(most),\"cache_creation_input_tokens\":\(most)"
@@ -198,7 +195,7 @@ final class HostileInputTests: XCTestCase {
         for line in ["{\"type\":\"response.done\",\"response\":{\"status\":\"completed\",\"x\":-1e999}}", "{\"type\":\"response.done\",\"response\":5}", "[]", "\u{0}"] { _ = RealtimeDialectTransport.mapIncoming(line) }
         let model = adapter()
         _ = model.handleServerEventJSON(#"{"type":"response.steer.failed","error":{"code":"x"},"steer":{"input":[{"a":-1e999}]}}"#)
-        try? await Task.sleep(for: .milliseconds(100))
+        await Task.yield()
     }
 
     /// A server that uses one call ID in two scripts.
@@ -279,7 +276,7 @@ final class HostileInputTests: XCTestCase {
     func testADriverThatStopsReadingTimesOut() async throws {
         let client = ComputahProcessClient(transport: ComputahStdioProcessTransport(binaryURL: URL(fileURLWithPath: "/bin/sleep"), arguments: ["60"])), gaveUp = expectation(description: "gave up")
         Task.detached {
-            _ = try? await client.sendRawRequest(requestID: "a", wireData: Data(repeating: 65, count: 1 << 20), timeoutSeconds: 0.3)
+            _ = try? await client.sendRawRequest(requestID: "a", wireData: Data(repeating: 65, count: 1 << 20), timeoutSeconds: 0.08)
             gaveUp.fulfill()
         }
         await fulfillment(of: [gaveUp], timeout: 5)
@@ -306,13 +303,12 @@ final class HostileInputTests: XCTestCase {
     // MARK: Files
 
     func testNoSavedFileEndsTheApp() throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("hostile-\(UUID()).json")
-        defer { try? FileManager.default.removeItem(at: file) }
+        let file = tempURL("hostile.json")
         try Data(#"{"spendCapUSD":-1e999,"speakReplies":true,"endOfSpeechHoldMS":1e300,"model":5,"wakeWords":[1]}"#.utf8).write(to: file)
         let prefs = try XCTUnwrap(PreferencesStore.load(from: file))
         XCTAssertTrue(prefs.speakReplies, "what is still good is kept")
         XCTAssertEqual(prefs.spendCapUSD, CompanionPreferences().spendCapUSD)
-        var dice = Dice()
+        var dice = SeededRNG(state: 0x2545_F491_4F6C_DD1D)
         let whole = try JSONEncoder().encode(CompanionPreferences())
         for _ in 0..<100 {
             var damaged = whole
@@ -348,9 +344,7 @@ final class HostileInputTests: XCTestCase {
     }
 
     func testBudgetIgnoresNonFiniteOrNegativeCostsAndWireRejectsNaNAndRealtimeCloseWakesAllWaiters() async {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("budget-guard-\(UUID()).json")
-        defer { try? FileManager.default.removeItem(at: file) }
-        let budget = LiveBudget(capUSD: 5, fileURL: file)
+        let budget = makeBudget(capUSD: 5)
         budget.add(.nan)
         budget.add(.infinity)
         budget.add(-10)

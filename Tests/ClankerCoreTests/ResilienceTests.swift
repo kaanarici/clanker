@@ -48,30 +48,14 @@ final class ResilienceTests: XCTestCase {
 
     @MainActor
     private func run(_ fault: Fault, _ names: [String], _ expected: [[String]]) async throws {
-        let desktop = TestBox(ResilienceDesktop(names: names))
-        let driver = MockComputahNDJSONTransport { req in desktop.mutate { $0.respond(req) } }
-        let socket = MockLiveWebSocketTransport()
-        let adapter = OpenAIResponsesWebSocketAdapter(transport: socket)
         var prefs = CompanionPreferences()
         prefs.preferForegroundControl = false
-        let ctrl = LiveCompanionController(preferences: prefs, modelAdapter: adapter, transcriber: OfflineStubTranscriber())
+        let (desktop, ctrl, adapter, socket) = await ResilienceDesktop.makeController(names: names, preferences: prefs)
         ctrl.autoRecover = true
-        ctrl.dialogDismissDelayMS = 15
-        ctrl.dialogRetryDelaysMS = [0, 20, 40]
-        ctrl.userIdleSeconds = { 10 }
-        ctrl.pageState = { _ in nil }
-        ctrl.outcomeTimeScale = 0
+        ctrl.dialogDismissDelayMS = 10
+        ctrl.dialogRetryDelaysMS = [0, 10, 20]
         ctrl.displayDescriptorsOverride = []
         ctrl.fixtureDesktopContext = names.joined(separator: ", ")
-        ctrl.displayForNewTask = { 1 }
-        ctrl.displayScreenshotProvider = { _ in
-            let width = desktop.get().width
-            let jpeg = desktop.mutate { $0.cachedJPEG() }
-            return (try XCTUnwrap(jpeg), width, 540, .zero)
-        }
-        ctrl.systemFocusedPID = { ResilienceDesktop.pid(desktop.get().front) }
-        ctrl.frontAppPID = ctrl.systemFocusedPID!
-        await ctrl.startLiveSession(driver: ComputahProcessClient(transport: driver))
         XCTAssertTrue(ctrl.isLiveCapture)
         let receipts = ctrl.receipts()
         do {
@@ -108,13 +92,10 @@ final class ResilienceTests: XCTestCase {
                           _ ctrl: LiveCompanionController, _ receipts: TestBox<[ComputahActionReceipt]>, _ adapter: OpenAIResponsesWebSocketAdapter,
                           _ socket: MockLiveWebSocketTransport) async throws {
         func wait(_ description: String, _ ready: () -> Bool) async throws {
-            let deadline = ContinuousClock.now + .seconds(4)
-            while !ready() {
-                guard ContinuousClock.now < deadline else {
-                    XCTFail("Timeout: \(description), label=\(ctrl.taskLabel) effects=\(desktop.get().effects)")
-                    throw RunError.timeout
-                }
-                try await Task.sleep(for: .milliseconds(5))
+            let ok = await waitUntil(4, ready)
+            guard ok else {
+                XCTFail("Timeout: \(description), label=\(ctrl.taskLabel) effects=\(desktop.get().effects)")
+                throw RunError.timeout
             }
         }
 

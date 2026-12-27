@@ -68,14 +68,14 @@ final class SpokenTurnTests: XCTestCase {
             let heard = TestBox<[String]>([])
             c.readAnswerOverride = { said, _ in
                 heard.mutate { $0.append(said) }
-                try? await Task.sleep(for: .milliseconds(60))
+                try? await Task.sleep(for: .milliseconds(25))
                 return said.contains("hang on") ? .no : .yes
             }
             say("Yeah that one works", to: c)
             say("hang on", to: c)
             let settled = await waitUntil { c.pendingReview == nil }
             XCTAssertTrue(settled)
-            try await Task.sleep(for: .milliseconds(80))
+            try await Task.sleep(for: .milliseconds(35))
             XCTAssertTrue(heard.get().contains("Yeah that one works hang on"))
             XCTAssertEqual(c.fixtureDriver.executedToolCallIDs.count, 0)
         }
@@ -114,27 +114,16 @@ final class SpokenTurnTests: XCTestCase {
     }
 
     func testStoppingDuringAReviewNeverSendsOrTimesALateDenial() async {
-        let socket = MockLiveWebSocketTransport()
-        let adapter = OpenAIResponsesWebSocketAdapter(transport: socket)
-        let c = LiveCompanionController(modelAdapter: adapter, transcriber: OfflineStubTranscriber())
-        c.defaultConfirmDurationMS = 200
-        let screen = TestBox(ResilienceDesktop(names: ["Draft", "Inbox"]))
-        let driver = MockComputahNDJSONTransport { request in screen.mutate { $0.respond(request) } }
+        let (screen, c, adapter, socket) = await ResilienceDesktop.makeController(names: ["Draft", "Inbox"])
+        c.defaultConfirmDurationMS = 60
         c.displayDescriptorsOverride = []
-        c.displayForNewTask = { 1 }
         c.fixtureDesktopContext = "Private documents"
-        c.displayScreenshotProvider = { _ in (try XCTUnwrap(screen.get().image()), 1000, 540, .zero) }
-        c.frontAppPID = { ResilienceDesktop.pid(0) }
-        c.systemFocusedPID = c.frontAppPID
-        c.userIdleSeconds = { 10 }
-        c.pageState = { _ in nil }
-        await c.startLiveSession(driver: ComputahProcessClient(transport: driver))
         await startTask(c, "Organize these documents", on: socket)
         adapter.playReply("review", [("close", "key", ["keys": "cmd+w"])])
         let appeared = await waitUntil { c.activeConfirm != nil }
         XCTAssertTrue(appeared)
         c.stopSession()
-        try? await Task.sleep(for: .milliseconds(300))
+        try? await Task.sleep(for: .milliseconds(90))
         XCTAssertNil(c.activeConfirm)
         XCTAssertNil(c.pendingReview)
         XCTAssertNil(c.pendingStep)
