@@ -8,7 +8,7 @@
 
 A fault that survives means a test has gone soft. Each file is put back afterwards; it won't start on uncommitted source.
 """
-import argparse, os, re, subprocess, sys
+import argparse, os, re, signal, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -275,10 +275,17 @@ def main():
             sys.exit(f"error: git diff {args.changed}..HEAD failed: {diff.stderr.strip()}")
         files = set(diff.stdout.split())
         resolved = [r for r in resolved if r[1] in files]
-    part, of = map(int, args.shard.split("/"))
+    try:
+        part_s, of_s = args.shard.split("/")
+        part, of = int(part_s), int(of_s)
+    except ValueError:
+        parser.error("--shard must be PART/TOTAL (e.g. 1/3)")
+    if of < 1 or part < 1 or part > of:
+        parser.error(f"--shard {args.shard!r} out of range (need 1 <= PART <= TOTAL)")
     chosen = resolved[part - 1::of]
     if sh("git", "diff", "--quiet", "HEAD", "--", "Sources").returncode:
         sys.exit("Commit or stash the changes in Sources first.")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     survived = 0
     for name, rel, count, code, fault, tests in chosen:
         if rel is None:

@@ -12,19 +12,18 @@ enum StepProbe {
         let logURL = FileManager.default.temporaryDirectory.appendingPathComponent("computah-step-probe.log")
         try? FileManager.default.removeItem(at: logURL)
         setenv("COMPUTAH_LIVE_LOG", logURL.path, 1)
-        func arg(_ name: String) -> String? { args.firstIndex(of: name).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil } }
+        func arg(_ name: String) -> String? { probeArg(name, in: args) }
         let budget = LiveBudget(capUSD: Double(arg("--cap") ?? "") ?? 0.30,
                                 fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(arg("--budget") ?? "computah-step-probe-spend.json"))
         let side = Int(arg("--side") ?? "") ?? 1440
         if let detail = arg("--detail") { OpenAIResponsesWebSocketAdapter.imageDetail = detail }
-        let task = args.firstIndex(of: "--task").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
-            ?? "Search for weather in Paris"
+        let task = arg("--task") ?? "Search for weather in Paris"
         guard budget.allowsMore else { print("probe budget reached"); return 1 }
 
         let browser = MockBrowser()
         var config = ModelConfiguration.preferredTerraFast
         config.allowNetworkTransmission = true
-        if let effort = arg("--effort").flatMap(ReasoningEffort.init(rawValue:)) { config.reasoningEffort = effort }
+        if let effort = (arg("--effort") ?? arg("--reasoning")).flatMap(ReasoningEffort.init(rawValue:)) { config.reasoningEffort = effort }
         let adapter = OpenAIResponsesWebSocketAdapter(configuration: config, runtimeAPIKey: key)
         adapter.budget = budget
         var prefs = CompanionPreferences()
@@ -83,7 +82,8 @@ final class MockBrowser: @unchecked Sendable {
     var actionLog: [String] { lock.withLock { methods } }
     var actions: Int { lock.withLock { methods.count } }
     /// Where each click landed: field, link or miss.
-    private(set) var clickLog: [String] = []
+    private var clicks: [String] = []
+    var clickLog: [String] { lock.withLock { clicks } }
     /// Targets in window points (top-left origin): the search field and the small Settings link.
     static let field = CGRect(x: 370, y: 400, width: 700, height: 60)
     static let link = CGRect(x: 1296, y: 26, width: 70, height: 26)
@@ -99,9 +99,9 @@ final class MockBrowser: @unchecked Sendable {
             case "click":
                 let t = kind["target"] as? [String: Any]
                 let p = CGPoint(x: (t?["x"] as? NSNumber)?.doubleValue ?? -1, y: (t?["y"] as? NSNumber)?.doubleValue ?? -1)
-                if Self.link.contains(p) { settings = true; clickLog.append("link") }
-                else if Self.field.contains(p) && !submitted && !settings { focused = true; clickLog.append("field") }
-                else { focused = false; clickLog.append(String(format: "miss(%.0f,%.0f)", p.x, p.y)) }
+                if Self.link.contains(p) { settings = true; clicks.append("link") }
+                else if Self.field.contains(p) && !submitted && !settings { focused = true; clicks.append("field") }
+                else { focused = false; clicks.append(String(format: "miss(%.0f,%.0f)", p.x, p.y)) }
             case "type_text": if focused { typed += kind["text"] as? String ?? "" }
             case "press_key": if (kind["chord"] as? String)?.lowercased().contains("return") == true, !typed.isEmpty { submitted = true }
             default: break
@@ -158,43 +158,14 @@ final class MockBrowser: @unchecked Sendable {
 
     func driver() -> ScriptedDriver {
         ScriptedDriver { [self] method, params in
-            let w = Self.window
-            let win: [String: Any] = ["window_id": w.windowID, "pid": w.pid, "title": w.title,
-                                      "bounds": ["x": 0, "y": 0, "width": 1440, "height": 900],
-                                      "focused": true, "selectable": true, "minimized": false, "on_screen": true, "layer": 0]
-            let lease = params["lease_id"] as? String ?? "lease-10"
-            switch method {
-            case "health":
-                return ["ok": true, "protocol_version": 1, "pid": 1, "uptime_ms": 1, "active_leases": 0, "idle": true,
-                        "permissions": ["accessibility_trusted": true, "screen_recording_trusted": true, "input_monitoring_trusted": true,
-                                        "screen_locked": false, "secure_input_active": false, "responsible_self": false]]
-            case "displays":
-                return [["display_id": 1, "bounds": ["x": 0, "y": 0, "width": 1440, "height": 900],
-                         "visible_bounds": ["x": 0, "y": 0, "width": 1440, "height": 900], "scale": 2.0, "is_main": true]]
-            case "apps":
-                return [["app_id": "app.search", "name": "Search", "pid": w.pid, "active": true, "hidden": false]]
-            case "windows":
-                return [win]
-            case "start":
-                return ["lease_id": "lease-10", "generation": 1, "window_id": 10, "delivery_mode": "background",
-                        "app": ["app_id": "app.search", "name": "Search", "pid": w.pid, "active": true, "hidden": false]]
-            case "observe":
-                return ["snapshot_id": "snap-\(UUID().uuidString.prefix(6))", "lease_id": lease, "generation": 1, "window_id": 10,
-                        "title": w.title, "bounds": win["bounds"]!, "scale_x": 1.0, "scale_y": 1.0, "root_kind": "window",
-                        "elements": [], "elapsed_ms": 30]
-            case "act":
-                self.act(params["kind"] as? [String: Any] ?? [:])
-                return ["snapshot_id": params["snapshot_id"] ?? "", "lease_id": lease, "generation": 1,
-                        "delivery_mode": params["delivery_mode"] ?? "background", "effect": "confirmed", "evidence": [], "elapsed_ms": 60]
-            case "foreground":
-                return ["foreground_id": "fg", "lease_id": lease, "active": true]
-            case "end_foreground":
-                return ["ended": true, "lease_id": lease]
-            case "stop":
-                return ["stopped": true, "lease_id": lease, "stop_generation": 2]
-            default:
-                return ["ok": true, "shutdown": true]
-            }
+            await ProbeDriver.answer(
+                method: method,
+                params: params,
+                window: Self.window,
+                appID: "app.search",
+                appName: "Search",
+                onAct: { self.act($0) }
+            )
         }
     }
 }
@@ -203,11 +174,11 @@ final class MockBrowser: @unchecked Sendable {
 final class ScriptedDriver: ComputahNDJSONTransport, @unchecked Sendable {
     let isAvailable = true
     let description = "scripted-driver"
-    private let handler: @Sendable (String, [String: Any]) -> Any
+    private let handler: @Sendable (String, [String: Any]) async -> Any
     private let lock = NSLock()
     private var onLine: (@Sendable (Data) -> Void)?
 
-    init(handler: @escaping @Sendable (String, [String: Any]) -> Any) { self.handler = handler }
+    init(handler: @escaping @Sendable (String, [String: Any]) async -> Any) { self.handler = handler }
 
     func start(onLine: @escaping @Sendable (Data) -> Void, onClosed: @escaping @Sendable (String) -> Void) throws {
         lock.withLock { self.onLine = onLine }
@@ -216,12 +187,15 @@ final class ScriptedDriver: ComputahNDJSONTransport, @unchecked Sendable {
     func writeLine(_ data: Data) throws {
         guard let req = try JSONSerialization.jsonObject(with: data.dropLast()) as? [String: Any] else { return }
         let method = req["method"] as? String ?? ""
-        let result = handler(method, req["params"] as? [String: Any] ?? [:])
-        let reply: [String: Any] = ["type": "result", "request_id": req["request_id"] ?? "", "ok": true, "result": result]
+        let reqID = req["request_id"] ?? ""
+        let params = req["params"] as? [String: Any] ?? [:]
         let delay: Double = method == "act" ? 0.06 : (method == "observe" ? 0.03 : 0.01)
         let cb = lock.withLock { onLine }
-        DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
-            cb?(try! JSONSerialization.data(withJSONObject: reply))
+        Task {
+            let result = await self.handler(method, params)
+            let reply: [String: Any] = ["type": "result", "request_id": reqID, "ok": true, "result": result]
+            try? await Task.sleep(for: .seconds(delay))
+            if let line = try? JSONSerialization.data(withJSONObject: reply) { cb?(line) }
         }
     }
 

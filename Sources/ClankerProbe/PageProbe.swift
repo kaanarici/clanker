@@ -8,7 +8,7 @@ import WebKit
 @MainActor
 enum PageProbe {
     static func run(args: [String]) async -> Int32 {
-        func arg(_ name: String) -> String? { args.firstIndex(of: name).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil } }
+        func arg(_ name: String) -> String? { probeArg(name, in: args) }
         guard let page = arg("--page-probe"), let task = arg("--task"), let key = AppLaunch.resolveAPIKey(args) else {
             print("Usage: --page-probe <page.html> --task <words> [--done <js>] [--instructions <file>]; needs an OpenAI key")
             return 1
@@ -47,16 +47,25 @@ enum PageProbe {
         guard ctrl.isLiveCapture else { print("ERROR: the page driver failed"); return 1 }
         await adapter.warmUp()
         try? await Task.sleep(for: .seconds(1))
-        if let issue = ctrl.issue { print("ERROR: \(issue.title). \(issue.detail ?? "")"); return 1 }
+        if let issue = ctrl.issue {
+            print("ERROR: \(issue.title). \(issue.detail ?? "")")
+            await ctrl.stopLiveSession()
+            return 1
+        }
         replies = 0
         calls = []
         quiet.note("task sent")
         let start = LiveClock.monotonicNanoseconds()
         ctrl.submitOrSteerPrompt(task)
         var approvals = 0
+        var asked: String?
         while !done, LiveClock.elapsedMilliseconds(since: start) < 60_000, budget.allowsMore {
             // Stands in for the person saying yes.
-            if ctrl.activeConfirm != nil { approvals += 1; ctrl.approvePendingReview(); _ = ctrl.overlayEngine.resolveConfirm(approved: true) }
+            if let ask = ctrl.activeConfirm, ask.id != asked {
+                asked = ask.id
+                approvals += 1
+                if ctrl.pendingReview != nil { ctrl.approvePendingReview() } else { _ = ctrl.overlayEngine.resolveConfirm(approved: true) }
+            }
             try? await Task.sleep(for: .milliseconds(20))
         }
         quiet.note("end")
@@ -178,40 +187,32 @@ final class PageDesktop: NSObject, WKNavigationDelegate, ComputahNDJSONTransport
     }
 
     private func answer(_ method: String, _ p: [String: Any]) async -> Any {
-        let box: [String: Any] = ["x": 0, "y": 0, "width": 1440, "height": 900]
-        let app: [String: Any] = ["app_id": "app.harbor", "name": "Harbor", "pid": 4242, "active": true, "hidden": false]
-        let lease = p["lease_id"] as? String ?? "lease-10"
-        switch method {
-        case "health":
-            return ["ok": true, "protocol_version": 1, "pid": 1, "uptime_ms": 1, "active_leases": 0, "idle": true,
-                    "permissions": ["accessibility_trusted": true, "screen_recording_trusted": true, "input_monitoring_trusted": true,
-                                    "screen_locked": false, "secure_input_active": false, "responsible_self": false]]
-        case "displays": return [["display_id": 1, "bounds": box, "visible_bounds": box, "scale": 2.0, "is_main": true]]
-        case "apps": return [app]
-        case "windows":
-            return [["window_id": 10, "pid": 4242, "title": "Harbor Admin", "bounds": box, "focused": true, "selectable": true,
-                     "minimized": false, "on_screen": true, "layer": 0]]
-        case "start": return ["lease_id": "lease-10", "generation": 1, "window_id": 10, "delivery_mode": "background", "app": app]
-        case "observe":
-            return ["snapshot_id": "snap-\(UUID().uuidString.prefix(6))", "lease_id": lease, "generation": 1, "window_id": 10, "title": "Harbor Admin",
-                    "bounds": box, "scale_x": 1.0, "scale_y": 1.0, "root_kind": "window",
-                    "elements": await eval(Self.controlList) ?? [], "elapsed_ms": 30]
-        case "act":
-            actions += 1
-            let kind = p["kind"] as? [String: Any] ?? [:], target = kind["target"] as? [String: Any]
-            // How far the point is from the middle of what it hit, or of the nearest control: the model's aim, in points.
-            if let x = target?["x"], let y = target?["y"], let aim = await eval(Self.aim, ["x": x, "y": y]) as? String { print("AIM \(aim)") }
-            _ = await eval(Self.act, ["action": kind["action"] as? String ?? "", "x": target?["x"] ?? -1, "y": target?["y"] ?? -1,
-                                      "text": kind["text"] as? String ?? "", "chord": (kind["chord"] as? String ?? "").lowercased(),
-                                      "dir": "\(kind["direction"] ?? "down")", "amount": kind["amount"] ?? 4])
-            try? await Task.sleep(for: .milliseconds(60))
-            return ["snapshot_id": p["snapshot_id"] ?? "", "lease_id": lease, "generation": 1, "delivery_mode": p["delivery_mode"] ?? "background",
-                    "effect": "confirmed", "evidence": [], "elapsed_ms": 60]
-        case "foreground": return ["foreground_id": "fg", "lease_id": lease, "active": true]
-        case "end_foreground": return ["ended": true, "lease_id": lease]
-        case "stop": return ["stopped": true, "lease_id": lease, "stop_generation": 2]
-        default: return ["ok": true, "shutdown": true]
-        }
+        await ProbeDriver.answer(
+            method: method,
+            params: p,
+            window: Self.info,
+            appID: "app.harbor",
+            appName: "Harbor",
+            elements: { await self.eval(Self.controlList) ?? [] },
+            onAct: { kind in
+                self.actions += 1
+                let target = kind["target"] as? [String: Any]
+                // How far the point is from the middle of what it hit, or of the nearest control: the model's aim, in points.
+                if let x = target?["x"], let y = target?["y"], let aim = await self.eval(Self.aim, ["x": x, "y": y]) as? String { print("AIM \(aim)") }
+                _ = await self.eval(Self.act, [
+                    "action": kind["action"] as? String ?? "",
+                    "x": target?["x"] ?? -1,
+                    "y": target?["y"] ?? -1,
+                    "button": (kind["button"] as? String ?? "left").lowercased(),
+                    "clickCount": kind["click_count"] ?? 1,
+                    "text": kind["text"] as? String ?? "",
+                    "chord": (kind["chord"] as? String ?? "").lowercased(),
+                    "dir": "\(kind["direction"] ?? "down")",
+                    "amount": kind["amount"] ?? 4
+                ])
+                try? await Task.sleep(for: .milliseconds(60))
+            }
+        )
     }
 
     private static let controlList = """
@@ -227,16 +228,21 @@ final class PageDesktop: NSObject, WKNavigationDelegate, ComputahNDJSONTransport
       const out = Math.max(r.left - x, x - r.right, 0) + Math.max(r.top - y, y - r.bottom, 0);
       return { out, dy: y - (r.top + r.height / 2), h: r.height, cy: r.top + r.height / 2, t: (e.getAttribute('aria-label') || e.innerText || '').trim().slice(0, 18) } })
       .filter(e => e.h > 0).sort((a, b) => a.out - b.out || Math.abs(a.dy) - Math.abs(b.dy))[0];
+    if (!all) return 'none,0,0,0,0,';
     return [all.out ? 'miss' : 'hit', Math.round(y), Math.round(all.cy), Math.round(all.dy), Math.round(all.h), all.t].join(',');
     """
 
     private static let act = """
     const at = document.elementFromPoint(x, y), focus = document.activeElement || document.body;
-    const mouse = (e, t, n) => e && e.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, clientX: x, clientY: y, detail: n || 1 }));
-    if (/click|press_element|activate/.test(action) && at) {
+    const mouse = (e, t, n, btn) => e && e.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, clientX: x, clientY: y, detail: n || 1, button: btn || 0 }));
+    if (action === 'click' && at) {
       const f = at.closest('input,textarea,button,a,[tabindex]'); if (f) f.focus(); else if (focus.blur) focus.blur();
-      mouse(at, 'mousedown'); mouse(at, 'mouseup'); at.click ? at.click() : mouse(at, 'click');
-      if (action === 'double_click') { mouse(at, 'click', 2); mouse(at, 'dblclick', 2); }
+      if (button === 'right') {
+        mouse(at, 'mousedown', 1, 2); mouse(at, 'mouseup', 1, 2); mouse(at, 'contextmenu', 1, 2);
+      } else {
+        mouse(at, 'mousedown', 1, 0); mouse(at, 'mouseup', 1, 0); at.click ? at.click() : mouse(at, 'click', 1, 0);
+        if (clickCount >= 2) { mouse(at, 'mousedown', 2, 0); mouse(at, 'mouseup', 2, 0); mouse(at, 'click', 2, 0); mouse(at, 'dblclick', 2, 0); }
+      }
     } else if (/type|text/.test(action)) {
       if (/INPUT|TEXTAREA/.test(focus.tagName)) document.execCommand('insertText', false, text);
     } else if (/key/.test(action)) {
@@ -245,7 +251,7 @@ final class PageDesktop: NSObject, WKNavigationDelegate, ComputahNDJSONTransport
       const go = focus.dispatchEvent(new KeyboardEvent('keydown', { key: names[k] || k, metaKey: cmd, bubbles: true, cancelable: true }));
       if (go && cmd && k === 'a' && focus.select) focus.select();
       else if (go && (k === 'delete' || k === 'backspace')) document.execCommand('delete');
-      else if (go && k === 'tab') { const all = [...document.querySelectorAll('button,input,textarea,a')]; (all[all.indexOf(focus) + 1] || all[0]).focus(); }
+      else if (go && k === 'tab') { const all = [...document.querySelectorAll('button,input,textarea,a')]; if (all.length) (all[all.indexOf(focus) + 1] || all[0]).focus(); }
       else if (go && (k === 'return' || k === 'space') && focus.tagName === 'BUTTON') focus.click();
     } else if (/scroll/.test(action)) {
       let e = at || document.body; while (e && e.scrollHeight <= e.clientHeight + 1) e = e.parentElement;

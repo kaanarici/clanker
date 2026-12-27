@@ -162,7 +162,8 @@ def driver_binary():
         source.update(str(f).encode() + f.read_bytes())
     # Checkouts can share a build folder, so the binary has to be the one built here.
     def seal(binary): return f"{source.hexdigest()} {binary.stat().st_mtime_ns} {binary}"
-    last = Path(stamp.read_text().split(" ", 2)[2]) if stamp.exists() else None
+    parts = stamp.read_text().split(" ", 2) if stamp.exists() else []
+    last = Path(parts[2]) if len(parts) == 3 else None
     if not (last and last.exists() and stamp.read_text() == seal(last)):
         if not run("driver-build", ["cargo", "build", "--manifest-path", "driver/Cargo.toml", "-p", "computah", "--message-format=json-render-diagnostics"]):
             return False
@@ -185,12 +186,15 @@ ALLOWED_STATIC_WRITES = {
 STATIC_WRITE_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*\.[a-z][A-Za-z0-9_]*)\s*=(?!=)")
 
 
+STRING_OR_COMMENT_RE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|/\*[\s\S]*?\*/|//[^\n]*')
+
+
 def static_writes_check():
     """Fails if Tests/ writes to any unapproved Type.member static global."""
     bad = []
     for f in sorted((ROOT / "Tests").rglob("*.swift")):
-        for lineno, line in enumerate(f.read_text(errors="replace").splitlines(), 1):
-            code = line.split("//", 1)[0]
+        stripped = STRING_OR_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), f.read_text(errors="replace"))
+        for lineno, code in enumerate(stripped.splitlines(), 1):
             for m in STATIC_WRITE_RE.finditer(code):
                 target = m.group(1)
                 if target not in ALLOWED_STATIC_WRITES and not target.startswith("Self."):
@@ -226,7 +230,7 @@ def driver():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("what", nargs="*", choices=["app", "driver", "release", []], default=["app", "driver"])
+    parser.add_argument("what", nargs="*", choices=["app", "driver", "release"], default=[])
     parser.add_argument("--only", default="")
     parser.add_argument("--repeat", type=int, default=1)
     args = parser.parse_args()

@@ -101,6 +101,7 @@ cp .build/release/clanker "$APP/Contents/MacOS/Clanker"
 # Take the exact binary cargo produced (the target dir may be shared).
 DRIVER="$(python3 -c 'import json,sys
 for l in sys.stdin:
+    if not l.startswith("{"): continue
     m=json.loads(l)
     if m.get("executable"): print(m["executable"])' <"$TMP_LOGS/cargo.json" | tail -1)"
 [ -x "$DRIVER" ] || { echo "computah driver build failed" >&2; exit 1; }
@@ -110,13 +111,13 @@ mkdir -p "$APP/Contents/Resources"
 cp -R Resources/DockStates "$APP/Contents/Resources/"
 # The Liquid Glass icon (dark, tinted and clear modes); actool also writes AppIcon.icns.
 if ! xcrun actool Resources/AppIcon.icon --compile "$APP/Contents/Resources" --platform macosx --minimum-deployment-target 26.0 \
-    --app-icon AppIcon --output-partial-info-plist build/icon-partial.plist >/dev/null; then
-  mkdir -p build/AppIcon.iconset
+    --app-icon AppIcon --output-partial-info-plist "$TMP_LOGS/icon-partial.plist" >/dev/null; then
+  mkdir -p "$TMP_LOGS/AppIcon.iconset"
   for s in 16 32 128 256 512; do
-    sips -z $s $s Resources/AppIcon-1024.png --out build/AppIcon.iconset/icon_${s}x${s}.png >/dev/null
-    sips -z $((s*2)) $((s*2)) Resources/AppIcon-1024.png --out build/AppIcon.iconset/icon_${s}x${s}@2x.png >/dev/null
+    sips -z $s $s Resources/AppIcon-1024.png --out "$TMP_LOGS/AppIcon.iconset/icon_${s}x${s}.png" >/dev/null
+    sips -z $((s*2)) $((s*2)) Resources/AppIcon-1024.png --out "$TMP_LOGS/AppIcon.iconset/icon_${s}x${s}@2x.png" >/dev/null
   done
-  iconutil -c icns build/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
+  iconutil -c icns "$TMP_LOGS/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icns"
 fi
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -136,15 +137,19 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 
-echo "[3/4] Signing build/Clanker.app…"
-IDENTITY="${CODESIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development/{print $2; exit}' || true)}"
-if [ -n "$IDENTITY" ]; then
-  echo "  signing with: $IDENTITY"
+if [ "${SKIP_SIGN:-0}" != "1" ]; then
+  echo "[3/4] Signing build/Clanker.app…"
+  IDENTITY="${CODESIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development/{print $2; exit}' || true)}"
+  if [ -n "$IDENTITY" ]; then
+    echo "  signing with: $IDENTITY"
+  else
+    echo "  signing ad-hoc (-); set CODESIGN_IDENTITY to a local Apple Development certificate to keep macOS permissions across rebuilds"
+  fi
+  codesign --force --sign "${IDENTITY:--}" --identifier io.github.kaanarici.computah-live.driver "$APP/Contents/Helpers/computah"
+  codesign --force --sign "${IDENTITY:--}" --identifier io.github.kaanarici.computah-live "$APP"
 else
-  echo "  signing ad-hoc (-); set CODESIGN_IDENTITY to a local Apple Development certificate to keep macOS permissions across rebuilds"
+  echo "[3/4] Skipping initial sign (SKIP_SIGN=1)…"
 fi
-codesign --force --sign "${IDENTITY:--}" --identifier io.github.kaanarici.computah-live.driver "$APP/Contents/Helpers/computah"
-codesign --force --sign "${IDENTITY:--}" --identifier io.github.kaanarici.computah-live "$APP"
 
 echo "[4/4] Registering build/Clanker.app…"
 # Refresh the cached icon and registration so Finder and the Dock show this build.

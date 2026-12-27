@@ -9,7 +9,7 @@ enum HearProbe {
         guard let i = args.firstIndex(of: "--hear"), let key = AppLaunch.resolveAPIKey(args) else { print("Needs an OpenAI key"); return 1 }
         if let j = args.firstIndex(of: "--answers"), j + 1 < args.count { return await answers(args[j + 1], key: key) }
         if let j = args.firstIndex(of: "--rewrite") {
-            for said in args[(j + 1)...] {
+            for said in args[(j + 1)...].prefix(while: { !$0.hasPrefix("--") }) {
                 let start = LiveClock.monotonicNanoseconds()
                 let plainer = await PillSummarizer().rewriteSpeech(said, apiKey: key)
                 print("\(Int(LiveClock.elapsedMilliseconds(since: start))) ms | \(said)\n       -> \(plainer ?? "nothing")")
@@ -17,10 +17,7 @@ enum HearProbe {
             return 0
         }
         for path in args[(i + 1)...].prefix(while: { !$0.hasPrefix("--") }) {
-            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)), let mark = data.range(of: Data("data".utf8)) else { print("Can't read \(path)"); return 1 }
-            let samples = data[(mark.upperBound + 4)...].withUnsafeBytes { raw in
-                (0..<raw.count / 2).map { Float(raw.loadUnaligned(fromByteOffset: $0 * 2, as: Int16.self)) / 32_768 }
-            }
+            guard let samples = ProbeAudio.loadPCM24kWAV(from: URL(fileURLWithPath: path)) else { print("Can't read \(path)"); return 1 }
             let client = GPTLiveTranscribeClient(allowNetworkTransmission: true, runtimeAPIKey: key)
             if !args.contains("--no-context") { client.context = { SpeechContext.current(locale: "en-US") } }
             let ear = Ear(client)
@@ -92,7 +89,7 @@ private final class Ear: StreamingTranscriber, @unchecked Sendable {
     var finals: [String] { lock.withLock { turns } }
     init(_ real: GPTLiveTranscribeClient) { self.real = real }
     func setHandlers(onDelta: (@Sendable (TranscriptUtterance) -> Void)?, onFinal: (@Sendable (TranscriptUtterance) -> Void)?) {
-        real.setHandlers(onDelta: nil, onFinal: { [weak self] u in self?.lock.withLock { self?.turns.append(u.text) } })
+        real.setHandlers(onDelta: onDelta, onFinal: { [weak self] u in self?.lock.withLock { self?.turns.append(u.text) } })
     }
     func start() async throws { try await real.start() }
     func appendAudioChunk(_ chunk: AudioChunk, speechOnset: Bool) async { await real.appendAudioChunk(chunk, speechOnset: speechOnset) }

@@ -1,11 +1,13 @@
 #!/bin/sh
 # Give the fixture its own bundle ID so ScreenCaptureKit can select only its windows.
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 : "${1:?Pass the exact name of a connected display}"
-swift build -j 3 --product clanker-probe
+swift build -j 3 --target ClankerCore
 bin=$(swift build --show-bin-path)
-app=$(mktemp -d)/SharingCheck.app/Contents
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+app="$tmp/SharingCheck.app/Contents"
 mkdir -p "$app/MacOS"
 cat >"$app/Info.plist" <<'PLIST'
 <plist version="1.0"><dict>

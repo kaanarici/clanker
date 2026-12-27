@@ -9,7 +9,7 @@ import Foundation
 enum VoiceProbe {
     struct Turn {
         var onset: UInt64 = 0, vadEnd: UInt64 = 0, speechEnd: UInt64 = 0, final: UInt64 = 0, firstTool: UInt64 = 0, toolDone: UInt64 = 0
-        var partialsBeforeCommit = 0, lastPartialAt: UInt64 = 0, committed = false
+        var partialsBeforeCommit = 0, lastPartialAt: UInt64 = 0, committed = false, done = false
         var text = "", call = "", lastPartial = "", usage = "", wordsOnly = false
     }
 
@@ -17,22 +17,33 @@ enum VoiceProbe {
         guard let key = AppLaunch.resolveAPIKey(args, for: .openAIResponses), !key.isEmpty else {
             print("no OpenAI API key configured"); return 1
         }
-        func arg(_ name: String) -> String? { args.firstIndex(of: name).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil } }
+        func arg(_ name: String) -> String? { probeArg(name, in: args) }
         let budget = LiveBudget(capUSD: Double(arg("--cap") ?? "") ?? 0.45,
                                 fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(arg("--budget") ?? "computah-voice-probe-spend.json"))
         let phrase = arg("--phrase") ?? "Click the Export button."
-        transcribeOnly = args.contains("--transcribe-only")
-        guard let samples = say(phrase), let sample = mockScreen(tag: "x") else { print("say or mock screen failed"); return 1 }
-        print("speech: \"\(phrase)\" \(samples.count / 24) ms; screenshot \(sample.count) bytes (mock window, new contents every turn)")
-        let runs = max(1, Int(args.firstIndex(of: "--runs").flatMap { args.indices.contains($0 + 1) ? Int(args[$0 + 1]) : nil } ?? 2))
-        let modes = args.firstIndex(of: "--modes").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1].split(separator: ",").map(String.init) : nil }
-            ?? ["before", "after", "native"]
+        let transcribeOnly = args.contains("--transcribe-only")
+        guard let samples = ProbeAudio.spokenSamples(phrase) else { print("say failed"); return 1 }
+        if !transcribeOnly {
+            guard let sample = mockScreen(tag: "x") else { print("mock screen failed"); return 1 }
+            print("speech: \"\(phrase)\" \(samples.count / 24) ms; screenshot \(sample.count) bytes (mock window, new contents every turn)")
+        } else {
+            print("speech: \"\(phrase)\" \(samples.count / 24) ms (transcribe-only)")
+        }
+        let runs = max(1, arg("--runs").flatMap(Int.init) ?? 2)
+        let defaultModes = transcribeOnly ? ["before", "after"] : ["before", "after", "native"]
+        let modes = arg("--modes")?.split(separator: ",").map(String.init) ?? defaultModes
         for mode in modes {
             for i in 1...runs {
                 guard budget.allowsMore else { print("probe budget reached"); break }
-                // A fresh screenshot every turn, as in real use, so nothing of it is in the prompt cache yet.
-                guard let jpeg = mockScreen(tag: UUID().uuidString) else { return 1 }
-                let t = await turn(mode: mode, samples: samples, jpeg: jpeg, key: key, budget: budget)
+                let jpeg: Data
+                if transcribeOnly {
+                    jpeg = Data()
+                } else {
+                    // A fresh screenshot every turn, as in real use, so nothing of it is in the prompt cache yet.
+                    guard let rendered = mockScreen(tag: UUID().uuidString) else { return 1 }
+                    jpeg = rendered
+                }
+                let t = await turn(mode: mode, samples: samples, jpeg: jpeg, key: key, budget: budget, transcribeOnly: transcribeOnly)
                 func ms(_ a: UInt64, _ b: UInt64) -> String { a > 0 && b >= a ? String(format: "%5.0f", Double(b - a) / 1e6) : "    -" }
                 print("\(mode.padding(toLength: 6, withPad: " ", startingAt: 0)) #\(i) vad_wait=\(ms(t.speechEnd, t.vadEnd)) speech_end→final=\(ms(t.speechEnd, t.final))"
                       + " final→first_tool=\(ms(t.final > 0 ? t.final : t.vadEnd, t.firstTool)) first_tool→call_done=\(ms(t.firstTool, t.toolDone))"
@@ -44,12 +55,13 @@ enum VoiceProbe {
         return 0
     }
 
-    /// Measure transcription only: no model turn, no screenshot, almost no cost.
-    nonisolated(unsafe) static var transcribeOnly = false
-
-    private static func turn(mode: String, samples: [Float], jpeg: Data, key: String, budget: LiveBudget) async -> Turn {
+    private static func turn(mode: String, samples: [Float], jpeg: Data, key: String, budget: LiveBudget, transcribeOnly: Bool) async -> Turn {
         let box = TurnBox()
         let native = mode == "native"
+        if transcribeOnly && native {
+            print("  skipping native mode under --transcribe-only")
+            return box.get()
+        }
         var config: ModelConfiguration = native ? .realtimeNative : .preferredTerraFast
         config.allowNetworkTransmission = true
         let adapter = OpenAIResponsesWebSocketAdapter(configuration: config, runtimeAPIKey: key)
@@ -65,9 +77,16 @@ enum VoiceProbe {
             if type == "response.completed", let u = (obj["response"] as? [String: Any])?["usage"] as? [String: Any] {
                 let cached = (u["input_tokens_details"] as? [String: Any])?["cached_tokens"] ?? 0
                 let write = (u["input_tokens_details"] as? [String: Any])?["cache_write_tokens"] ?? 0
-                box.mutate { $0.usage = "in=\(u["input_tokens"] ?? 0) cached=\(cached) write=\(write) out=\(u["output_tokens"] ?? 0)" }
+                let out = (u["output_tokens"] as? Int) ?? 0
+                box.mutate {
+                    $0.usage = "in=\(u["input_tokens"] ?? 0) cached=\(cached) write=\(write) out=\(out)"
+                    if out > 0 { $0.done = true }
+                }
             }
-            if type == "error" || type == "response.failed" { print("  \(type): \(String(describing: obj["error"] ?? (obj["response"] as? [String: Any])?["status_details"]))") }
+            if type == "error" || type == "response.failed" {
+                print("  \(type): \(String(describing: obj["error"] ?? (obj["response"] as? [String: Any])?["status_details"]))")
+                box.mutate { $0.done = true }
+            }
         }
         if !transcribeOnly {
             await adapter.warmUp()
@@ -85,7 +104,13 @@ enum VoiceProbe {
             }, onFinal: { u in
                 box.mutate { if $0.final == 0 { $0.final = LiveClock.monotonicNanoseconds(); $0.text = u.text } }
             })
-            try? await transcriber.start()
+            do {
+                try await transcriber.start()
+            } catch {
+                print("  transcriber error: \(error)")
+                await adapter.disconnect()
+                return box.get()
+            }
         }
 
         let obs = screenObservation(jpeg: jpeg)
@@ -122,7 +147,7 @@ enum VoiceProbe {
                                                 steeringRevision: 1, displayGeneration: 1, connectionNamespace: 1)
             }
         }
-        for _ in 0..<1_500 where box.get().toolDone == 0 && !transcribeOnly { try? await Task.sleep(nanoseconds: 10_000_000) }
+        for _ in 0..<1_500 where box.get().toolDone == 0 && !box.get().done && !transcribeOnly { try? await Task.sleep(nanoseconds: 10_000_000) }
         try? await Task.sleep(nanoseconds: 400_000_000)  // let usage arrive for the budget
         await transcriber.stop()
         await adapter.disconnect()
@@ -139,22 +164,6 @@ enum VoiceProbe {
             desktopContext: "Displays: Built-in Display (id 1, shown, composer, cursor)\nWindows on Built-in Display: Keynote — \"Q4 Review\"\nRunning apps: Keynote\nFrontmost app: Keynote")
         let frame = CapturedFrame(frameID: 1, width: 1440, height: 900, jpegData: jpeg)
         return (obs, frame)
-    }
-
-    /// 24 kHz mono samples of `text` from `say`.
-    private static func say(_ text: String) -> [Float]? {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("voice-probe-\(UUID().uuidString).wav")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-        p.arguments = ["-o", url.path, "--file-format=WAVE", "--data-format=LEI16@24000", text]
-        guard (try? p.run()) != nil else { return nil }
-        p.waitUntilExit()
-        guard let data = try? Data(contentsOf: url), let r = data.range(of: Data("data".utf8)) else { return nil }
-        let pcm = data[(r.upperBound + 4)...]
-        return stride(from: pcm.startIndex, to: pcm.endIndex - 1, by: 2).map { i in
-            Float(Int16(bitPattern: UInt16(pcm[i]) | UInt16(pcm[i + 1]) << 8)) / 32_768
-        }
     }
 
     /// A plain mock app window with a toolbar of buttons, drawn offscreen.

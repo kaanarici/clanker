@@ -10,16 +10,19 @@ import Foundation
 /// `--only-apps chrome,textedit` keeps it out of every other app.
 /// `--budget-file`/`--cap` keep spend out of the app's own file; app notes and settings are never written.
 @MainActor func runScreenProbe(instruction: String, prefs: CompanionPreferences, logFilePath: String?) async -> Int32 {
-    var logLines: [String] = []
+    let logHandle: FileHandle? = logFilePath.flatMap { path in
+        FileManager.default.createFile(atPath: path, contents: nil)
+        return FileHandle(forWritingAtPath: path)
+    }
+    defer { try? logHandle?.close() }
     func emit(_ line: String) {
         print(line)
         fflush(stdout)
-        logLines.append(line)
-        if let logFilePath {
-            try? (logLines.joined(separator: "\n") + "\n").write(toFile: logFilePath, atomically: true, encoding: .utf8)
+        if let logHandle, let data = (line + "\n").data(using: .utf8) {
+            try? logHandle.write(contentsOf: data)
         }
     }
-    func arg(_ name: String) -> String? { args.firstIndex(of: name).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil } }
+    func arg(_ name: String) -> String? { probeArg(name, in: args) }
 
     let budget = LiveBudget(capUSD: Double(arg("--cap") ?? "") ?? 2.0,
                             fileURL: URL(fileURLWithPath: arg("--budget-file") ?? NSTemporaryDirectory() + "computah-probe-spend.json"))
@@ -60,6 +63,7 @@ import Foundation
     let t0 = LiveClock.monotonicNanoseconds()
     let ms = { Double(LiveClock.monotonicNanoseconds() - t0) / 1e6 }
     var warmupDone = false
+    var warmupFailed = false
     var taskStarted = false
     var finished = false
     var turnToolCalls = 0
@@ -87,6 +91,7 @@ import Foundation
                 if let txt = obj["text"] as? String, !txt.isEmpty { emit(String(format: "%8.1f ms  text: %@", t, txt)) }
             case "error", "response.failed":
                 emit(String(format: "%8.1f ms  error: %@", t, "\(obj)"))
+                if !taskStarted { warmupFailed = true }
                 warmupDone = true
                 if taskStarted { finished = true }
             case "response.completed":
@@ -109,10 +114,23 @@ import Foundation
 
     await adapter.warmUp()
     while !warmupDone && ms() < 15_000 { try? await Task.sleep(nanoseconds: 10_000_000) }
+    if warmupFailed {
+        emit("ERROR: warm-up failed")
+        await ctrl.stopLiveSession()
+        return 1
+    }
     if args.contains("--speak") {
-        guard let samples = spokenSamples(instruction) else { emit("ERROR: say failed"); return 1 }
+        guard let samples = ProbeAudio.spokenSamples(instruction) else {
+            emit("ERROR: say failed")
+            await ctrl.stopLiveSession()
+            return 1
+        }
         ctrl.voiceState = .listening
-        do { try await ctrl.transcriber.start() } catch { emit("ERROR: transcriber: \(error)"); return 1 }
+        do { try await ctrl.transcriber.start() } catch {
+            emit("ERROR: transcriber: \(error)")
+            await ctrl.stopLiveSession()
+            return 1
+        }
         emit(String(format: "--- warm-up done at %.1f ms; speaking %.0f ms: %@", ms(), Double(samples.count) / 24, instruction))
         // Real time, 20 ms chunks: half a second of room tone, the words, then silence for the endpointer.
         let all = [Float](repeating: 0, count: 12_000) + samples + [Float](repeating: 0, count: 72_000)
@@ -140,6 +158,7 @@ import Foundation
     var followUps = args.indices.filter { args[$0] == "--then" && args.indices.contains($0 + 1) }.map { args[$0 + 1] }
     var interjections = args.indices.filter { args[$0] == "--interject" && args.indices.contains($0 + 2) }
         .map { (at: (Double(args[$0 + 1]) ?? 0) * 1000, words: args[$0 + 2]) }
+        .sorted { $0.at < $1.at }
     let taskMS = (Double(arg("--minutes") ?? "") ?? 2) * 60_000
     var taskAt = ms(), asked: String?
     while ms() - taskAt < taskMS {
@@ -181,20 +200,4 @@ import Foundation
                 replies, receipts.count, receipts.filter(\.ok).count, max(0, budget.spentUSD - spentBefore), budget.spentUSD))
     await ctrl.stopLiveSession()
     return finished ? 0 : 2
-}
-
-/// 24 kHz mono samples of `text` from macOS `say`.
-func spokenSamples(_ text: String) -> [Float]? {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("probe-speech-\(UUID().uuidString).wav")
-    defer { try? FileManager.default.removeItem(at: url) }
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-    p.arguments = ["-o", url.path, "--file-format=WAVE", "--data-format=LEI16@24000", text]
-    guard (try? p.run()) != nil else { return nil }
-    p.waitUntilExit()
-    guard let data = try? Data(contentsOf: url), let r = data.range(of: Data("data".utf8)) else { return nil }
-    let pcm = data[(r.upperBound + 4)...]
-    return stride(from: pcm.startIndex, to: pcm.endIndex - 1, by: 2).map { i in
-        Float(Int16(bitPattern: UInt16(pcm[i]) | UInt16(pcm[i + 1]) << 8)) / 32_768
-    }
 }

@@ -13,14 +13,20 @@ cd "${0:A:h}/.."
 
 : "${DEVELOPER_ID:?Set DEVELOPER_ID to your Developer ID Application identity}"
 NOTARIZE=1
-[[ "${1:-}" == "--skip-notarize" ]] && NOTARIZE=0
+if [[ $# -eq 1 && "$1" == "--skip-notarize" ]]; then
+  NOTARIZE=0
+elif [[ $# -gt 0 ]]; then
+  echo "Usage: scripts/release.sh [--skip-notarize]" >&2
+  exit 1
+fi
 [[ $NOTARIZE == 1 ]] && : "${NOTARY_PROFILE:?Set NOTARY_PROFILE to a notarytool keychain profile, or pass --skip-notarize}"
 
 APP=build/Clanker.app
-CODESIGN_IDENTITY="$DEVELOPER_ID" scripts/bundle.sh >/dev/null
+SKIP_SIGN=1 scripts/bundle.sh >/dev/null
 
 # Hardened runtime is required for notarization; the microphone needs its entitlement under it.
-ENTITLEMENTS=build/release-entitlements.plist
+ENTITLEMENTS="$(mktemp)"
+trap 'rm -f "$ENTITLEMENTS"' EXIT
 cat > "$ENTITLEMENTS" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
