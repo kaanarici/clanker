@@ -683,7 +683,7 @@ const SKYLIGHT_CAPTURE_TIMEOUT: Duration = Duration::from_millis(1_500);
 static SKYLIGHT_STALLED: AtomicBool = AtomicBool::new(false);
 
 fn capture_via_skylight(pid: u32, wid: u32, bounds: Rect) -> Result<Option<CfRef>, DriverError> {
-    if SKYLIGHT_STALLED.load(Ordering::Acquire) {
+    if SKYLIGHT_STALLED.load(Ordering::Acquire) || CG_CAPTURE_STALLED.load(Ordering::Acquire) {
         return Ok(None);
     }
     let spis = optional_spis();
@@ -720,7 +720,7 @@ fn capture_via_skylight(pid: u32, wid: u32, bounds: Rect) -> Result<Option<CfRef
     if let Some(img) = capture_via_skylight_ids(cid_fn, cap_fn, wid, bounds, &ids, &bounds_by_id)? {
         return Ok(Some(img));
     }
-    if ids.len() > 1 && !SKYLIGHT_STALLED.load(Ordering::Acquire) {
+    if ids.len() > 1 && !SKYLIGHT_STALLED.load(Ordering::Acquire) && !CG_CAPTURE_STALLED.load(Ordering::Acquire) {
         return capture_via_skylight_ids(cid_fn, cap_fn, wid, bounds, &[wid], &bounds_by_id);
     }
     Ok(None)

@@ -207,10 +207,11 @@ package final class KeySetup: ObservableObject {
         }
         let model = modelID.trimmed.isEmpty ? selection.defaultModelID : modelID.trimmed
         let id = check.begin()
+        let checker = self.checker
+        let isLocal = selection == .customCompatible
         request = Task { [weak self] in
-            guard let self else { return }
-            let response = await self.checker(selection, key, endpoint, model)
-            guard !Task.isCancelled, self.check.finish(id, response, provider: selection, model: model) else { return }
+            let response = await checker(selection, key, endpoint, model)
+            guard let self, !Task.isCancelled, self.check.finish(id, response, provider: selection, model: model) else { return }
             if typed, !key.isEmpty {
                 guard APIKeyStore.save(key, for: selection) else {
                     self.check.fail("Couldn’t save the key on this Mac. Check there’s free disk space and try again.")

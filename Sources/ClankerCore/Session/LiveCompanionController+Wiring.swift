@@ -80,7 +80,16 @@ extension LiveCompanionController {
         }
         if isLiveCapture {
             await refreshDisplays()
-            guard !Task.isCancelled, computahClient === client else { return }
+            guard !Task.isCancelled, computahClient === client else {
+                if Task.isCancelled, computahClient === client {
+                    computahClient = nil
+                    activeDriver = fixtureDriver
+                    isLiveCapture = false
+                    client.terminate()
+                    refreshUIState()
+                }
+                return
+            }
             targetWindowTitle = "Ready (computah)"
         } else {
             primaryDisplayHeight = CGDisplayBounds(CGMainDisplayID()).height

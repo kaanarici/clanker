@@ -60,7 +60,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     public internal(set) var previousResponseID: String?
     public internal(set) var activeResponseID: String?
     var supersededResponses: Set<String> = []
-    var steeredResponses: Set<String> = []
+    var steeredResponses: [String: Int] = [:]
 
     /// Context of the last thing we sent; a newly created response (including a steered successor) adopts it.
     var lastSent = TurnContext()
@@ -529,12 +529,17 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         case .drop: return
         case .requeue: sayAgain(input)
         case .send:
-            lock.withLock { _ = steeredResponses.insert(responseID) }
+            lock.withLock { steeredResponses[responseID, default: 0] += 1 }
             do { try await sendJSON(Self.buildSteerPayload(previousResponseID: responseID, input: input)) } catch {
-                lock.withLock { _ = steeredResponses.remove(responseID) }
+                lock.withLock { decrementSteerCountLocked(for: responseID) }
                 sayAgain(input)
             }
         }
+    }
+
+    func decrementSteerCountLocked(for responseID: String) {
+        guard let count = steeredResponses[responseID] else { return }
+        if count <= 1 { steeredResponses.removeValue(forKey: responseID) } else { steeredResponses[responseID] = count - 1 }
     }
 
     /// Words the running reply couldn't take in go with the next turn, or start one if nothing is running. Queued at once:

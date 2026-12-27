@@ -692,6 +692,10 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
             return ComputahActionReceipt.refused(proposal, method: "act", since: startNS, code: err.refusal ?? err.code,
                                                  message: err.message, partialDelivery: deliveredSubsteps > 0,
                                                  typedTextCommitted: committedText)
+        } catch is CancellationError {
+            return ComputahActionReceipt.refused(proposal, method: "act", since: startNS, code: "cancelled",
+                                                 message: "Cancelled during dispatch.", partialDelivery: deliveredSubsteps > 0,
+                                                 typedTextCommitted: committedText)
         } catch {
             return ComputahActionReceipt.refused(proposal, method: "act", since: startNS, code: "transport_error",
                                                  message: error.localizedDescription, partialDelivery: deliveredSubsteps > 0,

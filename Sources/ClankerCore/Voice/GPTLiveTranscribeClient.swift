@@ -236,7 +236,7 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
                 guard let startVersion = lock.withLock({ () -> UInt64? in
                     guard wanted && sessionGeneration == generation else { return nil }
                     for i in turns.indices { turns[i].itemID = nil }
-                    pendingCommittedItemQueue = turns.compactMap(\.window)
+                    pendingCommittedItemQueue.removeAll()
                     itemWindows.removeAll(); accumulatedTextByItem.removeAll(); timedWordsByItem.removeAll(); pendingWordFragmentByItem.removeAll()
                     return uncommittedTurnVersion
                 }) else { break }
@@ -284,9 +284,10 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
                 piece += 1
                 return buildAudioAppendPayload(pcm16Data: current.audio[piece - 1])
             }
-            if current.window != nil {
+            if let win = current.window {
                 if startedUncommittedAt == current.id { startedUncommittedAt = nil }
                 (turn, piece) = (current.id, 0)
+                pendingCommittedItemQueue.append(win)
                 return buildAudioCommitPayload()
             }
         }
@@ -340,13 +341,7 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
                 let turnID = nextTurnID
                 nextTurnID += 1
                 turns.append((id: turnID, audio: preroll.map(\.pcm16Data) + [chunk.pcm16Data], window: nil, itemID: nil))
-                while turns.count > Self.maxBufferedTurns {
-                    let evicted = turns.removeFirst()
-                    if let win = evicted.window, evicted.itemID == nil,
-                       let qIdx = pendingCommittedItemQueue.firstIndex(where: { $0.onsetNS == win.onsetNS && $0.endNS == win.endNS }) {
-                        pendingCommittedItemQueue.remove(at: qIdx)
-                    }
-                }
+                while turns.count > Self.maxBufferedTurns { turns.removeFirst() }
                 preroll.removeAll()
                 appendedAudioBytes += chunk.pcm16Data.count
                 return (isConnected, !held.isEmpty, held + [chunk])
@@ -417,7 +412,7 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
             appendedAudioBytes = 0
             let onset = activeSpeechOnsetNS > 0 ? activeSpeechOnsetNS : endedAtMonotonicNS
             activeSpeechEndNS = max(onset, endedAtMonotonicNS)
-            pendingCommittedItemQueue.append((onsetNS: onset, endNS: activeSpeechEndNS))
+            if isConnected { pendingCommittedItemQueue.append((onsetNS: onset, endNS: activeSpeechEndNS)) }
             if !turns.isEmpty, turns[turns.count - 1].window == nil { turns[turns.count - 1].window = (onset, activeSpeechEndNS) }
             activeSpeechOnsetNS = 0
             return isConnected

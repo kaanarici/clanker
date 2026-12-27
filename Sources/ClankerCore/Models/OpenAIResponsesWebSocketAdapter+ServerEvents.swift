@@ -42,7 +42,7 @@ extension OpenAIResponsesWebSocketAdapter {
         if let respID, type == "response.completed" || type == "response.incomplete" || type == "response.failed" {
             let supersededCancelled: [CommandUpdate]? = lock.withLock {
                 guard supersededResponses.remove(respID) != nil else { return nil }
-                steeredResponses.remove(respID)
+                steeredResponses.removeValue(forKey: respID)
                 return stream.cancel(responseID: respID)
             }
             if let supersededCancelled {
@@ -152,7 +152,7 @@ extension OpenAIResponsesWebSocketAdapter {
                 let incompleteReason = (response?["incomplete_details"] as? [String: Any])?["reason"] as? String
                 let explicitTruncation = incompleteReason == "max_output_tokens" || incompleteReason == "content_filter"
                 let (finished, truncated, incompleteQueued): (Bool, Bool, [String: Any]?) = lock.withLock {
-                    let wasSteered = steeredResponses.remove(respID) != nil
+                    let wasSteered = (steeredResponses.removeValue(forKey: respID) ?? 0) > 0
                     if type == "response.incomplete", hasOutputArray {
                         let committedCallIDs = Set(output.compactMap { ($0["type"] as? String) == "function_call" ? ($0["call_id"] as? String ?? $0["id"] as? String) : nil })
                         for callID in cancelled.compactMap(\.payload.toolCallID) where !committedCallIDs.contains(callID) {
@@ -169,7 +169,9 @@ extension OpenAIResponsesWebSocketAdapter {
                     if type == "response.incomplete" {
                         let idle = !stoppedByUser && batches.isEmpty && pendingSteers == 0
                         let isTruncated = idle && (explicitTruncation || !wasSteered)
-                        let queued = (!isTruncated && idle) ? queuedTurnLocked() : nil
+                        // On Responses WS, a steered incomplete is already followed by the server's
+                        // steered successor (`response.created`), which drains `queuedUserItems`.
+                        let queued = (configuration.isRealtime && !isTruncated && idle) ? queuedTurnLocked() : nil
                         return (false, isTruncated, queued)
                     }
                     // Streamed calls can still be pending when completion omits the output array.
@@ -196,7 +198,7 @@ extension OpenAIResponsesWebSocketAdapter {
             let cancelled = cancelOpenCalls(responseID: respID)
             emitted += cancelled
             lock.withLock {
-                if let respID { steeredResponses.remove(respID) }
+                if let respID { steeredResponses.removeValue(forKey: respID) }
                 awaitingResponse = false
                 if respID == nil || activeResponseID == respID {
                     activeResponseID = nil
@@ -221,7 +223,7 @@ extension OpenAIResponsesWebSocketAdapter {
             let code = ((obj["error"] as? [String: Any])?["code"] as? String) ?? "steer_failed"
             LiveCompanionController.log("model steer failed: \(code)")
             if let prev = (obj["steer"] as? [String: Any])?["previous_response_id"] as? String {
-                lock.withLock { _ = steeredResponses.remove(prev) }
+                lock.withLock { decrementSteerCountLocked(for: prev) }
             }
             // The server hands the words back and won't use them. Words it calls unusable would only fail again.
             if code != "invalid_input", let words = (obj["steer"] as? [String: Any])?["input"] as? [[String: Any]], !words.isEmpty,
