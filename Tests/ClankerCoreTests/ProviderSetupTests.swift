@@ -136,7 +136,7 @@ final class ProviderSetupTests: XCTestCase {
 
     @MainActor
     private func settle(_ done: () -> Bool) async {
-        for _ in 0..<1000 where !done() { await Task.yield() }
+        _ = await waitUntil(2, done)
     }
 
     /// A key the provider turned down opens on the field for a new one, never on "connected".

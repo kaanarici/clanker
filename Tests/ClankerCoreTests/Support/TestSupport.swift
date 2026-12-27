@@ -453,6 +453,23 @@ func answered(_ ws: MockLiveWebSocketTransport, _ callID: String) -> Bool {
     ws.sentJSONObjects().contains { (($0["input"] as? [[String: Any]]) ?? []).contains { ($0["call_id"] as? String) == callID } }
 }
 
+/// Every tool-output string sent back to the model for `callID` on the mock socket.
+func toolOutputs(_ ws: MockLiveWebSocketTransport, _ callID: String) -> [String] {
+    ws.sentJSONObjects().flatMap { ($0["input"] as? [[String: Any]]) ?? [] }
+        .filter { ($0["call_id"] as? String) == callID }
+        .compactMap { $0["output"].map { ($0 as? String) ?? "\($0)" } }
+}
+
+extension ComputahWindowInfo {
+    var rpcDict: [String: Any] {
+        FakeComputahRPC.window(
+            id: Int(windowID), pid: Int(pid), title: title, bounds: bounds.cgRect,
+            focused: focused, selectable: selectable, minimized: minimized,
+            onScreen: onScreen, offSpace: offSpace, layer: Int(layer)
+        )
+    }
+}
+
 /// Starts a task and waits until its first turn went out. A reply played before that would be grounded on
 /// no turn at all, which the product can't produce, and the controller rightly drops it.
 @MainActor

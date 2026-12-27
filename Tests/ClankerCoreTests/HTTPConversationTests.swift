@@ -44,8 +44,7 @@ final class HTTPConversationTests: XCTestCase {
         let obs = ctrl.publishFreshFixtureObservation()
         await adapter.submitInstruction("Find my draft", observation: obs, frame: nil, deicticCrop: nil,
                                         steeringRevision: 0, displayGeneration: 0, connectionNamespace: 1)
-        let deadline = ContinuousClock.now + .seconds(2)
-        while ctrl.isSessionRunning && ContinuousClock.now < deadline { await Task.yield() }
+        _ = await waitUntil(2) { !ctrl.isSessionRunning }
         XCTAssertFalse(ctrl.isSessionRunning)
         XCTAssertEqual(ctrl.issue?.actions, [.chooseModel])
         let error = HTTPStreamingModelAdapter.extractHTTPError(statusCode: 404, body: "")

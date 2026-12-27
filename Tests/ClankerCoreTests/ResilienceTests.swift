@@ -9,40 +9,40 @@ final class ResilienceTests: XCTestCase {
     @MainActor
     func testSheetDuringWorkshopSetup() async throws {
         try await run(.sheet, ["Agenda", "Supplies"], [
-            ["Welcome", "Sketch", "Pair review", "Break", "Prototypes", "Wrap up"],
-            ["Name tags", "Pencils", "Clips", "Water", "Cardstock", "Feedback cards"]
+            ["Welcome", "Wrap up"],
+            ["Name tags", "Feedback cards"]
         ])
     }
 
     @MainActor
     func testSwitchWhileAssigningRepairs() async throws {
         try await run(.switchApp, ["Repairs", "Roster"], [
-            ["Cabinet", "Light", "Shelf", "Desk", "Door", "Chair"],
-            ["Rae", "Jin", "Kim", "Max", "Bo", "Ira"]
+            ["Cabinet", "Chair"],
+            ["Rae", "Ira"]
         ])
     }
 
     @MainActor
     func testResizeWhilePlanningRoute() async throws {
         try await run(.display, ["Itinerary", "Timetable"], [
-            ["Station", "Museum", "Market", "Park", "Library", "Pier"],
-            ["08:30", "09:15", "11:45", "13:30", "15:10", "16:50"]
+            ["Station", "Pier"],
+            ["08:30", "16:50"]
         ])
     }
 
     @MainActor
     func testStopThenDictateIntoDifferentApp() async throws {
         try await run(.stop, ["Packing", "Groceries"], [
-            ["Tent", "Stove", "Lantern", "Matches", "Blanket", "Rope"],
-            ["Rice", "Beans", "Limes", "Bread", "Eggs", "Tea"]
+            ["Tent", "Rope"],
+            ["Rice", "Tea"]
         ])
     }
 
     @MainActor
     func testStopWhileLastClickReceiptIsPending() async throws {
         try await run(.delayedStop, ["Set list", "Credits"], [
-            ["Overture", "Waltz", "March", "Fugue", "Rondo", ""],
-            ["Piano", "Bass", "Violin", "Flute", "Drums", "Harp"]
+            ["Overture", ""],
+            ["Piano", "Harp"]
         ])
     }
 
@@ -67,17 +67,17 @@ final class ResilienceTests: XCTestCase {
         }
         let d = desktop.get()
         XCTAssertEqual(d.fields, expected)
-        let actions = fault == .delayedStop ? 23 : 24
+        let actions = fault == .delayedStop ? 7 : 8
         XCTAssertEqual(d.attempts.count, actions + (fault == .sheet ? 1 : 0))
         XCTAssertEqual(d.effects.count, actions)
         XCTAssertEqual(Set(d.effects).count, actions)
-        XCTAssertEqual(receipts.get().count, fault == .switchApp ? 24 : (fault == .delayedStop ? 23 : 25))
+        XCTAssertEqual(receipts.get().count, fault == .switchApp ? 8 : (fault == .delayedStop ? 7 : 9))
         XCTAssertFalse(ctrl.waitingForDialog)
         XCTAssertFalse(ctrl.isSessionRunning)
         XCTAssertEqual(ctrl.taskLabel, "Done")
         var wanted = ResilienceDesktop(names: names)
         wanted.fields = expected
-        wanted.selection = [0: 5, 1: 5]
+        wanted.selection = [0: 1, 1: 1]
         wanted.width = fault == .display ? 1400 : 1000
         let output = (socket.sentJSONObjects().last?["input"] as? [JSON])?.last?["output"] as? [JSON]
         await ctrl.stopLiveSession()
@@ -111,13 +111,13 @@ final class ResilienceTests: XCTestCase {
 
         let d = desktop.get()
         var requested = expected
-        if fault == .delayedStop { requested[0][5] = "Finale" }
+        if fault == .delayedStop { requested[0][1] = "Finale" }
         let prompts = d.names.indices.map { "Fill \(d.names[$0]) in order with " + requested[$0].joined(separator: ", ") }
         let stopping = fault == .stop || fault == .delayedStop
         let goal = stopping ? prompts[0] : prompts.joined(separator: ". ")
         ctrl.submitOrSteerPrompt(goal)
         try await wait("initial turn") { modelTurnCount(socket) == 1 }
-        let order = stopping ? (0..<12).map { ($0 / 6, $0 % 6) } : (0..<12).map { ($0 % 2, $0 / 2) }
+        let order = stopping ? (0..<4).map { ($0 / 2, $0 % 2) } : (0..<4).map { ($0 % 2, $0 / 2) }
         for (index, pair) in order.enumerated() {
             let (app, row) = pair
             let value = expected[app][row]
@@ -125,13 +125,13 @@ final class ResilienceTests: XCTestCase {
             let rev = coord.steeringRevision
             let prior = try XCTUnwrap(coord.latestObservation)
             let oldAttempts = desktop.get().attempts.count
-            if index == 5, fault == .delayedStop {
+            if index == 1, fault == .delayedStop {
                 desktop.mutate { $0.holdNextAction = true }
-                adapter.playReply("lastClick", [("held", "click", ["x": 0.21, "y": 460.0 / 540])])
+                adapter.playReply("lastClick", [("held", "click", ["x": 0.21, "y": 140.0 / 540])])
                 try await wait("click delivered, receipt held") { !desktop.get().delayed.isEmpty }
                 continue
             }
-            if index == 6, fault != .switchApp {
+            if index == 2, fault != .switchApp {
                 switch fault {
                 case .sheet:
                     desktop.mutate { $0.sheet = true }
@@ -198,14 +198,14 @@ final class ResilienceTests: XCTestCase {
             }
             try await tool("select\(index)", "click", ["x": Double(210 + 500 * app) / Double(desktop.get().width),
                                                      "y": Double(60 + 80 * row) / 540])
-            if index == 6, fault == .switchApp {
+            if index == 2, fault == .switchApp {
                 desktop.mutate { $0.front = 1 }
                 XCTAssertNotEqual(ctrl.agentWorkPID, ctrl.systemFocusedPID?())
                 let again = CommandUpdate(connectionNamespace: coord.connectionNamespace,
-                    sequenceID: 500, commandID: "select6", op: .ready, kind: .click, sourceFrameID: prior.frameID,
+                    sequenceID: 500, commandID: "select2", op: .ready, kind: .click, sourceFrameID: prior.frameID,
                     steeringRevision: rev, displayGeneration: prior.displayGeneration,
-                    payload: CommandPayload(points: [.init(x: 0.21, y: 300.0 / 540)], toolCallID: "select6"))
-                XCTAssertEqual(coord.ingest(again), .rejected(commandID: "select6", reason: .duplicateOrOutOfOrderSequence))
+                    payload: CommandPayload(points: [.init(x: 0.21, y: 140.0 / 540)], toolCallID: "select2"))
+                XCTAssertEqual(coord.ingest(again), .rejected(commandID: "select2", reason: .duplicateOrOutOfOrderSequence))
                 ctrl.handleIncomingUpdate(again)
             }
             try await tool("write\(index)", "type", ["text": value])

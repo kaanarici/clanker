@@ -73,12 +73,11 @@ final class InputMonitorTests: XCTestCase {
         c.activeHelpers = []
         XCTAssertFalse(monitor.hasInterruptibleWork)
 
-        let saved = PermissionSource.status
-        defer { PermissionSource.status = saved }
-        PermissionSource.status = { kind in
+        let desktopOnly: (PermissionKind) -> PermissionSource.Status = { kind in
             (kind == .screen || kind == .accessibility) ? .granted : .off
         }
-        XCTAssertTrue(PermissionsWindowController.requiredGranted)
-        XCTAssertFalse(PermissionsWindowController.allGranted)
+        XCTAssertTrue(PermissionsWindowController.requiredGranted(status: desktopOnly))
+        XCTAssertFalse(PermissionsWindowController.allGranted(status: desktopOnly))
+        XCTAssertFalse(PermissionsWindowController.requiredGranted { $0 == .screen ? .granted : .off })
     }
 }

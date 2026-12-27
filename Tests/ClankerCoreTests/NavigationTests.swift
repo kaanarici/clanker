@@ -11,38 +11,10 @@ final class NavigationTests: XCTestCase {
     private static let mainBounds = CGRect(x: 0, y: 0, width: 1800, height: 1169)
     private static let secondBounds = CGRect(x: -1440, y: 0, width: 1440, height: 900)
 
-    private struct FakeWin: Sendable {
-        let id: Int
-        let pid: Int
-        let title: String
-        let rect: CGRect
-        var onScreen: Bool = true
-        var offSpace: Bool = false
-        var minimized: Bool = false
-        var focused: Bool = false
-        var layer: Int = 0
-        var selectable: Bool = true
-
-        var dict: [String: Any] {
-            FakeComputahRPC.window(id: id, pid: pid, title: title, bounds: rect, focused: focused,
-                                   selectable: selectable, minimized: minimized,
-                                   onScreen: onScreen, offSpace: offSpace, layer: layer)
-        }
-
-        var info: ComputahWindowInfo {
-            ComputahWindowInfo(
-                windowID: UInt64(id),
-                pid: UInt32(pid),
-                title: title,
-                bounds: ComputahRect(cgRect: rect),
-                focused: focused,
-                selectable: selectable,
-                minimized: minimized,
-                offSpace: offSpace,
-                onScreen: onScreen,
-                layer: Int32(layer)
-            )
-        }
+    private func win(_ id: UInt64, pid: UInt32, title: String, rect: CGRect,
+                     onScreen: Bool = true, offSpace: Bool = false, minimized: Bool = false, focused: Bool = false) -> ComputahWindowInfo {
+        ComputahWindowInfo(windowID: id, pid: pid, title: title, bounds: ComputahRect(cgRect: rect),
+                           focused: focused, minimized: minimized, offSpace: offSpace, onScreen: onScreen)
     }
 
     private func displayDict(_ id: Int, _ r: CGRect, main: Bool = false) -> [String: Any] {
@@ -51,13 +23,13 @@ final class NavigationTests: XCTestCase {
 
     private func makeDriver(
         displays: [[String: Any]],
-        windowsProvider: @escaping @Sendable () -> [FakeWin],
+        windowsProvider: @escaping @Sendable () -> [ComputahWindowInfo],
         foregroundError: (@Sendable (UInt64) -> (code: String, refusal: String, message: String)?)? = nil
     ) -> MockComputahNDJSONTransport {
         nonisolated(unsafe) let displays = displays
         return FakeComputahRPC.scriptedDriver(
             displays: { displays },
-            windows: { windowsProvider().map(\.dict) },
+            windows: { windowsProvider().map(\.rpcDict) },
             foregroundError: foregroundError
         )
     }
@@ -110,9 +82,9 @@ final class NavigationTests: XCTestCase {
     /// (user_active / 200ms Space race), and macOS completes the Space switch ~680ms after activation.
     @MainActor
     func testOffSpaceWindowSucceedsWhenForegroundFailsAndSpaceSwitchCompletesAfter680ms() async throws {
-        let winState = TestBox<[FakeWin]>([
-            FakeWin(id: 20, pid: 202, title: "Browser", rect: CGRect(x: -1200, y: 100, width: 1000, height: 700),
-                    onScreen: false, offSpace: true)
+        let winState = TestBox<[ComputahWindowInfo]>([
+            win(20, pid: 202, title: "Browser", rect: CGRect(x: -1200, y: 100, width: 1000, height: 700),
+                onScreen: false, offSpace: true)
         ])
         let frontPID = TestBox<UInt32?>(101)
         let d = makeDriver(
@@ -124,15 +96,14 @@ final class NavigationTests: XCTestCase {
         ctrl.frontAppPID = { frontPID.get() }
         ctrl.systemFocusedPID = { frontPID.get() }
         ctrl.systemFrontWindow = { pid in
-            winState.get().first { UInt32($0.pid) == pid && $0.onScreen && !$0.offSpace }?.info
+            winState.get().first { $0.pid == pid && $0.onScreen && !$0.offSpace }
         }
+        let landed = win(20, pid: 202, title: "Browser", rect: CGRect(x: -1200, y: 100, width: 1000, height: 700),
+                         onScreen: true, offSpace: false, focused: true)
         ctrl.launchApp = { [time] _ in
             time.after(0.680) {
                 frontPID.set(202)
-                winState.set([
-                    FakeWin(id: 20, pid: 202, title: "Browser", rect: CGRect(x: -1200, y: 100, width: 1000, height: 700),
-                            onScreen: true, offSpace: false, focused: true)
-                ])
+                winState.set([landed])
             }
             return 202
         }
@@ -149,8 +120,8 @@ final class NavigationTests: XCTestCase {
     /// open must fail cleanly with `off_space` and a plain explanation instead of generic `no_window`.
     @MainActor
     func testOffSpaceWindowThatNeverSwitchesReportsOffSpacePlainly() async throws {
-        let offWin = FakeWin(id: 21, pid: 202, title: "Browser", rect: CGRect(x: 100, y: 100, width: 1000, height: 700),
-                             onScreen: false, offSpace: true)
+        let offWin = win(21, pid: 202, title: "Browser", rect: CGRect(x: 100, y: 100, width: 1000, height: 700),
+                         onScreen: false, offSpace: true)
         let d = makeDriver(
             displays: [displayDict(1, Self.mainBounds, main: true)],
             windowsProvider: { [offWin] },
@@ -174,13 +145,13 @@ final class NavigationTests: XCTestCase {
     /// and the full-screen Space slide takes ~700ms while frontAppPID switches immediately.
     @MainActor
     func testFullScreenBrowserSkips68ptToolbarAndWaitsForFullScreenSlide() async throws {
-        let toolbar = FakeWin(id: 301, pid: 203, title: "", rect: CGRect(x: 0, y: 0, width: 1800, height: 68),
-                              onScreen: true, offSpace: false)
-        let contentOff = FakeWin(id: 302, pid: 203, title: "Full Screen Page", rect: Self.mainBounds,
-                                 onScreen: false, offSpace: true)
-        let contentOn = FakeWin(id: 302, pid: 203, title: "Full Screen Page", rect: Self.mainBounds,
-                                onScreen: true, offSpace: false, focused: true)
-        let winState = TestBox<[FakeWin]>([toolbar, contentOff])
+        let toolbar = win(301, pid: 203, title: "", rect: CGRect(x: 0, y: 0, width: 1800, height: 68),
+                          onScreen: true, offSpace: false)
+        let contentOff = win(302, pid: 203, title: "Full Screen Page", rect: Self.mainBounds,
+                             onScreen: false, offSpace: true)
+        let contentOn = win(302, pid: 203, title: "Full Screen Page", rect: Self.mainBounds,
+                            onScreen: true, offSpace: false, focused: true)
+        let winState = TestBox<[ComputahWindowInfo]>([toolbar, contentOff])
         let frontPID = TestBox<UInt32?>(101)
         let d = makeDriver(
             displays: [displayDict(1, Self.mainBounds, main: true)],
@@ -192,8 +163,8 @@ final class NavigationTests: XCTestCase {
         ctrl.systemFocusedPID = { frontPID.get() }
         ctrl.systemFrontWindow = { pid in
             winState.get().first {
-                UInt32($0.pid) == pid && $0.onScreen && !$0.offSpace && $0.rect.width > 90 && $0.rect.height > 90
-            }?.info
+                $0.pid == pid && $0.onScreen && !$0.offSpace && $0.bounds.width > 90 && $0.bounds.height > 90
+            }
         }
         ctrl.launchApp = { [time] _ in
             // macOS marks the full-screen app frontmost immediately, then finishes the Space slide ~700ms later.
@@ -218,15 +189,15 @@ final class NavigationTests: XCTestCase {
     @MainActor
     func testBrowserWithManyWindowsAlreadyFrontmostPicksFocusedWindowWithoutObserveOrForeground() async throws {
         let windows = [
-            FakeWin(id: 401, pid: 204, title: "", rect: CGRect(x: 0, y: 0, width: 1800, height: 68), onScreen: true),
-            FakeWin(id: 402, pid: 204, title: "Minimized", rect: CGRect(x: 50, y: 50, width: 900, height: 600),
-                    onScreen: false, minimized: true),
-            FakeWin(id: 403, pid: 204, title: "Other Space", rect: CGRect(x: 50, y: 50, width: 900, height: 600),
-                    onScreen: false, offSpace: true),
-            FakeWin(id: 404, pid: 204, title: "Background Tab", rect: CGRect(x: 100, y: 100, width: 900, height: 600),
-                    onScreen: true, focused: false),
-            FakeWin(id: 405, pid: 204, title: "Active Browser Window", rect: CGRect(x: -1300, y: 80, width: 1100, height: 750),
-                    onScreen: true, focused: true)
+            win(401, pid: 204, title: "", rect: CGRect(x: 0, y: 0, width: 1800, height: 68), onScreen: true),
+            win(402, pid: 204, title: "Minimized", rect: CGRect(x: 50, y: 50, width: 900, height: 600),
+                onScreen: false, minimized: true),
+            win(403, pid: 204, title: "Other Space", rect: CGRect(x: 50, y: 50, width: 900, height: 600),
+                onScreen: false, offSpace: true),
+            win(404, pid: 204, title: "Background Tab", rect: CGRect(x: 100, y: 100, width: 900, height: 600),
+                onScreen: true, focused: false),
+            win(405, pid: 204, title: "Active Browser Window", rect: CGRect(x: -1300, y: 80, width: 1100, height: 750),
+                onScreen: true, focused: true)
         ]
         let d = makeDriver(
             displays: [displayDict(1, Self.mainBounds, main: true), displayDict(2, Self.secondBounds)],
@@ -258,7 +229,7 @@ final class NavigationTests: XCTestCase {
     /// `listWindows`, and must report plainly that the app has no open window.
     @MainActor
     func testAppWithNoWindowsFailsPlainlyWithoutExcessiveListWindowsSpins() async throws {
-        let tiny = FakeWin(id: 501, pid: 205, title: "", rect: CGRect(x: 0, y: 0, width: 1800, height: 39), onScreen: false)
+        let tiny = win(501, pid: 205, title: "", rect: CGRect(x: 0, y: 0, width: 1800, height: 39), onScreen: false)
         let d = makeDriver(
             displays: [displayDict(1, Self.mainBounds, main: true)],
             windowsProvider: { [tiny] }
@@ -286,8 +257,8 @@ final class NavigationTests: XCTestCase {
     /// instead of spinning 24× and reporting generic `no_window`.
     @MainActor
     func testMinimizedOnlyWindowReportsWindowMinimizedPlainly() async throws {
-        let minWin = FakeWin(id: 601, pid: 206, title: "Draft.rtf", rect: CGRect(x: 100, y: 100, width: 800, height: 600),
-                             onScreen: false, offSpace: false, minimized: true)
+        let minWin = win(601, pid: 206, title: "Draft.rtf", rect: CGRect(x: 100, y: 100, width: 800, height: 600),
+                         onScreen: false, offSpace: false, minimized: true)
         let d = makeDriver(
             displays: [displayDict(1, Self.mainBounds, main: true)],
             windowsProvider: { [minWin] }
@@ -310,9 +281,9 @@ final class NavigationTests: XCTestCase {
     /// Minimized window that restores during the unminimize animation succeeds and binds keyboardTarget.
     @MainActor
     func testMinimizedWindowSucceedsWhenUnminimizeLands() async throws {
-        let winState = TestBox<[FakeWin]>([
-            FakeWin(id: 602, pid: 206, title: "Draft.rtf", rect: CGRect(x: 100, y: 100, width: 800, height: 600),
-                    onScreen: false, offSpace: false, minimized: true)
+        let winState = TestBox<[ComputahWindowInfo]>([
+            win(602, pid: 206, title: "Draft.rtf", rect: CGRect(x: 100, y: 100, width: 800, height: 600),
+                onScreen: false, offSpace: false, minimized: true)
         ])
         let d = makeDriver(
             displays: [displayDict(1, Self.mainBounds, main: true)],
@@ -322,15 +293,12 @@ final class NavigationTests: XCTestCase {
         ctrl.frontAppPID = { 206 }
         ctrl.systemFocusedPID = { 206 }
         ctrl.systemFrontWindow = { pid in
-            winState.get().first { UInt32($0.pid) == pid && $0.onScreen && !$0.minimized }?.info
+            winState.get().first { $0.pid == pid && $0.onScreen && !$0.minimized }
         }
+        let restored = win(602, pid: 206, title: "Draft.rtf", rect: CGRect(x: 100, y: 100, width: 800, height: 600),
+                           onScreen: true, offSpace: false, minimized: false, focused: true)
         ctrl.launchApp = { [time] _ in
-            time.after(0.160) {
-                winState.set([
-                    FakeWin(id: 602, pid: 206, title: "Draft.rtf", rect: CGRect(x: 100, y: 100, width: 800, height: 600),
-                            onScreen: true, offSpace: false, minimized: false, focused: true)
-                ])
-            }
+            time.after(0.160) { winState.set([restored]) }
             return 206
         }
         await startTask(ctrl, "Open TextEdit", on: ws)
@@ -343,9 +311,9 @@ final class NavigationTests: XCTestCase {
 
     /// A window that stays in the Dock is asked for by name, and an app that starts slowly gets a second to show one.
     func testAWindowThatStaysMinimizedIsBroughtBackAndASlowStartIsWaitedFor() async throws {
-        let rect = CGRect(x: 100, y: 100, width: 800, height: 600), up = FakeWin(id: 603, pid: 208, title: "Draft.rtf", rect: rect, focused: true)
+        let rect = CGRect(x: 100, y: 100, width: 800, height: 600), up = win(603, pid: 208, title: "Draft.rtf", rect: rect, focused: true)
         for minimized in [true, false] {
-            let wins = TestBox<[FakeWin]>(minimized ? [FakeWin(id: 603, pid: 208, title: "Draft.rtf", rect: rect, onScreen: false, minimized: true)] : [])
+            let wins = TestBox<[ComputahWindowInfo]>(minimized ? [win(603, pid: 208, title: "Draft.rtf", rect: rect, onScreen: false, minimized: true)] : [])
             let asked = TestBox<[String]>([]), time = time
             let (ctrl, adapter, ws) = try await makeLiveController(
                 driver: makeDriver(displays: [displayDict(1, Self.mainBounds, main: true)], windowsProvider: { wins.get() }))
@@ -355,7 +323,7 @@ final class NavigationTests: XCTestCase {
                 return true
             }
             ctrl.frontAppPID = { 208 }
-            ctrl.systemFrontWindow = { _ in wins.get().first { $0.onScreen }?.info }
+            ctrl.systemFrontWindow = { _ in wins.get().first { $0.onScreen } }
             ctrl.launchApp = { _ in
                 if !minimized { time.after(1) { wins.set([up]) } }
                 return 208
@@ -412,9 +380,9 @@ final class NavigationTests: XCTestCase {
     /// and open must actively surface the off-Space window instead of passively timing out.
     @MainActor
     func testAppInFrontWithOffSpaceWindowActivelySurfacesAndSucceeds() async throws {
-        let winState = TestBox<[FakeWin]>([
-            FakeWin(id: 701, pid: 207, title: "Aside — Research", rect: Self.mainBounds,
-                    onScreen: false, offSpace: true)
+        let winState = TestBox<[ComputahWindowInfo]>([
+            win(701, pid: 207, title: "Aside — Research", rect: Self.mainBounds,
+                onScreen: false, offSpace: true)
         ])
         let frontPID = TestBox<UInt32?>(207)
         let surfaceCalls = TestBox<[(UInt32, String)]>([])
@@ -425,20 +393,17 @@ final class NavigationTests: XCTestCase {
             foregroundError: { _ in ("refused", "covered_target", "already frontmost without on-screen window") }
         )
         let (ctrl, adapter, ws) = try await makeLiveController(driver: d)
+        let surfaced = win(701, pid: 207, title: "Aside — Research", rect: Self.mainBounds,
+                           onScreen: true, offSpace: false, focused: true)
         ctrl.surfaceOffSpaceWindow = { pid, title in
             surfaceCalls.mutate { $0.append((pid, title)) }
-            self.time.after(0.120) {
-                winState.set([
-                    FakeWin(id: 701, pid: 207, title: "Aside — Research", rect: Self.mainBounds,
-                            onScreen: true, offSpace: false, focused: true)
-                ])
-            }
+            self.time.after(0.120) { winState.set([surfaced]) }
             return true
         }
         ctrl.frontAppPID = { frontPID.get() }
         ctrl.systemFocusedPID = { frontPID.get() }
         ctrl.systemFrontWindow = { pid in
-            winState.get().first { UInt32($0.pid) == pid && $0.onScreen && !$0.offSpace }?.info
+            winState.get().first { $0.pid == pid && $0.onScreen && !$0.offSpace }
         }
         // launchApp leaves app frontmost with its window still off-Space (no automatic Space switch).
         ctrl.launchApp = { _ in 207 }

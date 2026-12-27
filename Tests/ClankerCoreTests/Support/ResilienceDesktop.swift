@@ -11,7 +11,7 @@ struct ResilienceDesktop {
     var width = 1000
     var sheet = false
     var front = 0
-    var fields = Array(repeating: Array(repeating: "", count: 6), count: 2)
+    var fields = Array(repeating: Array(repeating: "", count: 2), count: 2)
     var selection = [Int: Int]()
     var effects = [String]()
     var attempts = [String]()
@@ -104,6 +104,7 @@ struct ResilienceDesktop {
            let x = point["x"] as? Double, let y = point["y"] as? Double,
            (0..<440).contains(x), (0..<480).contains(y) {
             let row = Int(y) / 80
+            guard row < fields[app].count else { return refused("invalid_action") }
             selection[app] = row
             effects.append("select \(app).\(row)")
         } else if action == "type_text", let row = selection[app], !text.isEmpty {

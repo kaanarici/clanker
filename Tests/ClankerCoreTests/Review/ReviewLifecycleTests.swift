@@ -105,16 +105,13 @@ final class ReviewLifecycleTests: XCTestCase {
         let changed = c.publishFreshFixtureObservation(signature: "another document")
         XCTAssertFalse(review.sourceObservation.matchesLiveTarget(changed))
         XCTAssertTrue(c.handleConfirmTabKey())
-        func replies() -> [String] {
-            socket.sentJSONObjects().flatMap { $0["input"] as? [[String: Any]] ?? [] }
-                .filter { $0["call_id"] as? String == "win" }.compactMap { $0["output"] as? String }
-        }
-        let replied = await waitUntil(2) { !replies().isEmpty }
+        let replied = await waitUntil(2) { !toolOutputs(socket, "win").isEmpty }
         XCTAssertTrue(replied)
         XCTAssertNil(c.actionTail)
         XCTAssertNil(c.pendingReview)
-        XCTAssertEqual(replies().count, 1)
-        XCTAssertTrue(replies().first?.contains("target_moved_or_content_changed") == true)
+        let replies = toolOutputs(socket, "win")
+        XCTAssertEqual(replies.count, 1)
+        XCTAssertTrue(replies.first?.contains("target_moved_or_content_changed") == true)
     }
 
     // MARK: Reading Time & Renewal

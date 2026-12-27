@@ -38,9 +38,7 @@ final class LiveSteeringTests: XCTestCase {
     }
     /// The click has reached its turn and is parked behind the hold; nothing but the hold keeps it from landing.
     private func parked(_ c: LiveCompanionController) async -> Bool { await waitUntil(5) { c.actionsHeldForSpeech == 1 } }
-    private func output(_ ws: MockLiveWebSocketTransport, _ id: String) -> String? {
-        ws.sentJSONObjects().flatMap { ($0["input"] as? [[String: Any]]) ?? [] }.first { ($0["call_id"] as? String) == id }?["output"].map { "\($0)" }
-    }
+    private func output(_ ws: MockLiveWebSocketTransport, _ id: String) -> String? { toolOutputs(ws, id).first }
 
     /// The point of it all: "no, the other one" stops the next click while the words are still coming.
     func testACorrectionStopsTheNextActionBeforeTheSentenceIsFinished() async throws {

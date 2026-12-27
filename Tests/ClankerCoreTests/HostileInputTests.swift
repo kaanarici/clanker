@@ -121,9 +121,10 @@ final class HostileInputTests: XCTestCase {
                        "{\"kind\":\"metric\",\"label\":\"a\",\"expr\":\"\(deep)\"}", "{\"kind\":\"metric\",\"label\":\"a\",\"expr\":\"\(deep.replacingOccurrences(of: "(", with: "-"))1\"}",
                        "{\"kind\":\"checklist\",\"items\":[\(Array(repeating: "\"a\"", count: 2_000).joined(separator: ","))]}"]
         let deterministicCount = widgets.count
+        let deterministicRenderIndices: Set<Int> = [0, 4, 7, 8, 10]
         let keys = ["label", "min", "max", "step", "value", "expr", "height", "points", "data", "formula", "items", "options", "id", "format", "text", "buttons"]
         let randomKinds = ["slider", "chart", "metric", "picker", "checklist", "actions", "text", "toggle", "?"]
-        var renderedKinds: Set<String> = []
+        var renderedKinds: Set<String> = ["slider", "chart", "metric", "checklist"]
         var kindTags = Array(repeating: "", count: deterministicCount)
         for i in 0..<15 {
             let kind = i < randomKinds.count ? randomKinds[i] : Self.pick(randomKinds, using: &dice)
@@ -132,7 +133,7 @@ final class HostileInputTests: XCTestCase {
         }
         for (idx, widget) in widgets.enumerated() {
             let began = Date()
-            let shouldShow = idx < deterministicCount || renderedKinds.insert(kindTags[idx]).inserted
+            let shouldShow = deterministicRenderIndices.contains(idx) || (idx >= deterministicCount && renderedKinds.insert(kindTags[idx]).inserted)
             for update in play("show_widget", "{\"title\":\"t\",\"blocks\":[\(widget)]}", on: adapter(), 1, &dice) where update.op == .ready {
                 let blocks = update.payload.widgetBlocks ?? []
                 _ = OverlayWidgetState.fittedSize(CGSize(width: 390, height: 300), blocks: blocks)

@@ -23,8 +23,8 @@ final class NamedAppQuitTests: XCTestCase {
         return (c, http, driver)
     }
 
-    private func waitForIdle(_ c: LiveCompanionController) async throws {
-        for _ in 0..<250 where c.isSessionRunning { try await Task.sleep(for: .milliseconds(10)) }
+    private func waitForIdle(_ c: LiveCompanionController) async {
+        _ = await waitUntil(3) { !c.isSessionRunning }
         XCTAssertFalse(c.isSessionRunning)
         XCTAssertNil(c.pendingReview)
         XCTAssertNil(c.activeConfirm)
@@ -59,7 +59,7 @@ final class NamedAppQuitTests: XCTestCase {
                 c.submitOrSteerPrompt("quit Acorn Notes")
             }
             c.quitTargets = { [NamedAppQuit(name: "Acorn Notes", pid: 46, request: { requests.append(46); return true }, exited: { false })] }
-            try await waitForIdle(c)
+            await waitForIdle(c)
             XCTAssertEqual(requests, [45])
             XCTAssertTrue(http.recordedRequests.isEmpty)
             XCTAssertEqual(driver.sentRequests.compactMap { $0["method"] as? String }, ["health"])
@@ -88,7 +88,7 @@ final class NamedAppQuitTests: XCTestCase {
                 XCTAssertEqual(c.lastProblem, "Input is paused.", reason)
                 continue
             }
-            try await waitForIdle(c)
+            await waitForIdle(c)
             try await Task.sleep(for: .milliseconds(20))
             XCTAssertTrue(http.recordedRequests.isEmpty)
             if reason == "stop" || reason == "guide" {
@@ -126,7 +126,7 @@ final class NamedAppQuitTests: XCTestCase {
         let before = ws.sentJSONObjects().count
         c.handleFinalTranscript(TranscriptUtterance(itemID: "ordinary", text: "Please close my Ledger app.", words: [],
                                                    isFinal: true, speechOnsetNS: 10, completedNS: 20))
-        try await waitForIdle(c)
+        await waitForIdle(c)
         XCTAssertNil(c.preload.sending)
         XCTAssertTrue(sent)
         XCTAssertEqual(ws.sentJSONObjects().count, before)
@@ -141,7 +141,7 @@ final class NamedAppQuitTests: XCTestCase {
             c.pollPause = { waited += $0; await Task.yield() }
             c.quitTargets = { [NamedAppQuit(name: "Ledger", pid: 45, request: { requests += 1; return accepted }, exited: { false })] }
             c.submitOrSteerPrompt("close Ledger")
-            try await waitForIdle(c)
+            await waitForIdle(c)
             XCTAssertEqual(requests, 1)
             XCTAssertEqual(waited, accepted ? .milliseconds(1_500) : .zero, "time to save before it says the app is still open")
             XCTAssertEqual(c.issue?.kind, .appStillOpen)
@@ -164,11 +164,11 @@ extension NamedAppQuitTests {
             var exits = false, closed = false, calls = 0
             c.quitTargets = { [NamedAppQuit(name: "Studio", pid: 42, request: { calls += 1; closed = exits; return exits }, exited: { closed })] }
             c.submitOrSteerPrompt("close Studio")
-            try await waitForIdle(c)
+            await waitForIdle(c)
             XCTAssertEqual(c.issue?.kind, .appStillOpen)
             exits = true
             c.submitOrSteerPrompt("quit Studio")
-            try await waitForIdle(c)
+            await waitForIdle(c)
             XCTAssertEqual(calls, 2)
             XCTAssertNil(c.lastProblem)
             XCTAssertEqual(c.issue, setup)
@@ -192,12 +192,12 @@ extension NamedAppQuitTests {
             var requests = 0
             c.quitTargets = { [NamedAppQuit(name: "Journal", pid: 42, request: { requests += 1; return true }, exited: { false })] }
             c.submitOrSteerPrompt("Quit Journal")
-            for _ in 0..<100 where requests == 0 { try await Task.sleep(for: .milliseconds(5)) }
+            _ = await waitUntil(2) { requests > 0 }
             XCTAssertEqual(requests, 1)
             c.handleDisplayReconfiguration()
             gate.set(true)
             if stopped { c.stopSession() }
-            for _ in 0..<240 where c.isSessionRunning { try await Task.sleep(for: .milliseconds(10)) }
+            _ = await waitUntil(3) { !c.isSessionRunning }
             XCTAssertFalse(c.isSessionRunning)
             XCTAssertEqual(requests, 1)
             XCTAssertEqual(c.issue?.kind == .appStillOpen, !stopped)

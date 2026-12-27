@@ -9,10 +9,15 @@ final class LiveOutcomeTests: LiveTestCase {
 
     /// Clicks once, or only rests the pointer there, on a screen played by `screen(ms since the click landed)` and a page reported by
     /// `page(ms)`. Returns the screenshot sent back, and how long the capture waited.
-    private func clickAndWatch(screen: @escaping @Sendable (Double?) -> Data, page: (@Sendable (Double) -> PageState?)? = nil, hover: Bool = false) async throws -> (sent: Data?, waitedMS: Double) {
+    private func clickAndWatch(screen: @escaping @Sendable (Double?) -> Data, page: (@Sendable (Double) -> PageState?)? = nil,
+                               hover: Bool = false, scale: Double = 0.3, motionCapMS: Double? = nil) async throws -> (sent: Data?, waitedMS: Double) {
         let clickedAt = TestBox<UInt64?>(nil)
         try await live(driver([Self.notes], effect: { _, _ in clickedAt.set(LiveClock.monotonicNanoseconds()); return nil }), on: [Self.notes])
-        ctrl.outcomeTimeScale = 1.0
+        ctrl.outcomeTimeScale = scale
+        if let motionCapMS {
+            XCTAssertEqual(ctrl.outcomeMotionCapMS, 1_500.0)
+            ctrl.outcomeMotionCapMS = motionCapMS
+        }
         let since = { @Sendable in clickedAt.get().map { Double(LiveClock.monotonicNanoseconds() - $0) / 1e6 } }
         ctrl.displayScreenshotProvider = { _ in (screen(since()), 1440, 900, .zero) }
         ctrl.regionLuma = { _, _ in
@@ -35,7 +40,7 @@ final class LiveOutcomeTests: LiveTestCase {
     /// The item under the pointer lights up at once; its menu opens a third of a second later.
     func testAHoverWaitsForTheMenuItOpens() async throws {
         let (item, lit, menu) = (Self.frame(20), Self.frame(120), Self.frame(220))
-        let step = try await clickAndWatch(screen: { ms in ms.map { $0 < 40 ? item : $0 < 330 ? lit : menu } ?? item }, hover: true)
+        let step = try await clickAndWatch(screen: { ms in ms.map { $0 < 15 ? item : $0 < 115 ? lit : menu } ?? item }, hover: true, scale: 0.35)
         XCTAssertEqual(step.sent, menu)
     }
 
@@ -104,11 +109,11 @@ final class LiveOutcomeTests: LiveTestCase {
     /// still screen or a wait the person asked for short.
     func testAWaitEndsWhenWhatItWaitedForHasLoaded() async throws {
         typealias Load = (task: String, seconds: Double, paints: Double?, busyUntil: Double, took: ClosedRange<Double>)
-        for load in [("Open the report", 0.7, 0.04, 0, 0.1...0.55), ("Open the report", 0.8, 0.04, 0.34, 0.34...0.75),
-                     ("Open the report", 0.25, nil, 0, 0.24...0.6), ("Wait a second, then look", 0.25, 0.03, 0, 0.24...0.6)] as [Load] {
+        for load in [("Open the report", 0.5, 0.03, 0, 0.07...0.38), ("Open the report", 0.6, 0.03, 0.22, 0.22...0.55),
+                     ("Open the report", 0.18, nil, 0, 0.17...0.45), ("Wait a second, then look", 0.18, 0.02, 0, 0.17...0.45)] as [Load] {
             try await live(driver([Self.notes]))
             ctrl.outcomeTimeScale = 1.0
-            ctrl.loadedStillSec = 0.08
+            ctrl.loadedStillSec = 0.06
             await start(load.task)
             ctrl.keyboardTarget = Self.notes.info
             let start = LiveClock.monotonicSeconds()
@@ -128,10 +133,10 @@ final class LiveOutcomeTests: LiveTestCase {
         try await live(driver([Self.notes]))
         ctrl.outcomeTimeScale = 1.0
         await start("Wait a second")
-        adapter.playReply("resp_delay", [("delay", "wait", ["seconds": 0.35])])
-        try await Task.sleep(for: .milliseconds(40))
+        adapter.playReply("resp_delay", [("delay", "wait", ["seconds": 0.20])])
+        try await Task.sleep(for: .milliseconds(25))
         ctrl.submitOrSteerPrompt("Also add a note afterwards.")
-        try await Task.sleep(for: .milliseconds(100))
+        try await Task.sleep(for: .milliseconds(60))
         XCTAssertNil(outputItem("delay"))
         await expect(2) { outputItem("delay") != nil }
         XCTAssertFalse(outputItem("delay")?.text.contains("interrupted") == true)
@@ -142,59 +147,47 @@ final class LiveOutcomeTests: LiveTestCase {
     func testALinkThatLoadsLateIsShownOnceThePageHasFinished() async throws {
         let before = Self.gray(0.2), text = Self.gray(0.6), done = Self.gray(0.9)
         let (sent, waited) = try await clickAndWatch(
-            screen: { ms in guard let ms else { return before }; return ms < 150 ? before : ms < 320 ? text : done },
-            page: { ms in PageState(busy: ms >= 145 && ms < 320, title: ms < 150 ? "A" : "B", url: ms < 150 ? "a" : "b") })
+            screen: { ms in guard let ms else { return before }; return ms < 50 ? before : ms < 115 ? text : done },
+            page: { ms in PageState(busy: ms >= 45 && ms < 115, title: ms < 50 ? "A" : "B", url: ms < 50 ? "a" : "b") })
         XCTAssertEqual(sent, done, "the model sees the finished page, not the one before the click or mid-load")
-        XCTAssertLessThan(waited, 900, "sent soon after the page finished")
+        XCTAssertLessThan(waited, 450, "sent soon after the page finished")
     }
 
     func testAnEditThatShowsAtOnceIsSentAtOnce() async throws {
         let before = Self.gray(0.2), typed = Self.gray(0.5)
         let (sent, waited) = try await clickAndWatch(screen: { $0 == nil ? before : typed }, page: nil)
         XCTAssertEqual(sent, typed)
-        XCTAssertLessThan(waited, 250, "a change already on screen only needs a short still check")
+        XCTAssertLessThan(waited, 150, "a change already on screen only needs a short still check")
     }
 
     func testAClickThatChangesNothingWaitsOnlyTheShortStartWindow() async throws {
         let still = Self.gray(0.2)
         let (sent, waited) = try await clickAndWatch(screen: { _ in still }, page: nil)
         XCTAssertEqual(sent, still)
-        XCTAssertGreaterThan(waited, 100, "gives the change time to begin")
-        XCTAssertLessThan(waited, 300, "then sends the unchanged screen instead of waiting on")
+        XCTAssertGreaterThan(waited, 25, "gives the change time to begin")
+        XCTAssertLessThan(waited, 150, "then sends the unchanged screen instead of waiting on")
         let page = PageState(busy: false, title: "A", url: "a")
         let (_, webWaited) = try await clickAndWatch(screen: { _ in still }, page: { _ in page })
-        XCTAssertGreaterThan(webWaited, 380, "a page gets longer to start loading")
-        XCTAssertLessThan(webWaited, 700)
+        XCTAssertGreaterThan(webWaited, 105, "a page gets longer to start loading")
+        XCTAssertLessThan(webWaited, 350)
+        XCTAssertGreaterThan(webWaited, waited)
     }
 
     func testEndlessMotionIsCapped() async throws {
         let page = PageState(busy: false, title: "Video", url: "v")
         // Every sample differs from the last, so the motion never looks still whatever the sampling rate.
         let samples = TestBox(0)
-        let clickedAt = TestBox<UInt64?>(nil)
-        try await live(driver([Self.notes], effect: { _, _ in clickedAt.set(LiveClock.monotonicNanoseconds()); return nil }), on: [Self.notes])
-        ctrl.outcomeTimeScale = 1.0
-        XCTAssertEqual(ctrl.outcomeMotionCapMS, 1_500.0)
-        ctrl.outcomeMotionCapMS = 300.0
-        let since = { @Sendable in clickedAt.get().map { Double(LiveClock.monotonicNanoseconds() - $0) / 1e6 } }
-        let frame = { @Sendable (ms: Double?) -> Data in
-            guard ms != nil else { return Self.gray(0.3) }
-            let n = samples.mutate { n -> Int in n += 1; return n }
-            return Self.gray(0.1 + CGFloat(n % 2) * 0.5)
-        }
-        ctrl.displayScreenshotProvider = { _ in (frame(since()), 1440, 900, .zero) }
-        ctrl.regionLuma = { _, _ in
-            CGImageSourceCreateWithData(frame(since()) as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
-                .flatMap { FrameChangeDetector.lumaGrid(from: $0, columns: 64, rows: 48) }
-        }
-        ctrl.pageState = { _ in page }
-        await start("Open the link")
-        let click = try await call("c1", "click", at(400, 350))
-        XCTAssertTrue(click.ok)
-        let step = try XCTUnwrap(ctrl.pendingStep)
-        let waitedMS = Double((step.capturedNS ?? 0) - step.doneNS) / 1e6
-        XCTAssertGreaterThan(waitedMS, 250)
-        XCTAssertLessThan(waitedMS, 800, "video or a spinner never stalls the step for long")
+        let (_, waitedMS) = try await clickAndWatch(
+            screen: { ms in
+                guard ms != nil else { return Self.gray(0.3) }
+                let n = samples.mutate { n -> Int in n += 1; return n }
+                return Self.gray(0.1 + CGFloat(n % 2) * 0.5)
+            },
+            page: { _ in page },
+            motionCapMS: 120.0
+        )
+        XCTAssertGreaterThan(waitedMS, 100)
+        XCTAssertLessThan(waitedMS, 400, "video or a spinner never stalls the step for long")
     }
 
     func testEachStepIsTimedFromActionToTheModelsNextCall() async throws {
