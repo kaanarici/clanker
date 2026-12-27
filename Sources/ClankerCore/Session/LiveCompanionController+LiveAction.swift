@@ -404,6 +404,15 @@ extension LiveCompanionController {
         var acted = target
         if action.kind != .text, let topID = receipt.coveringWindowID, topID != target.windowID,
            let anchor = action.anchor, let top = coveringPointerWindow(topID, at: anchor, in: action.windows) {
+            if top.pid != target.pid, let prompt = refusalOverPrompt(at: action.points) { throw prompt }
+            if action.isClick, let controlAt {
+                let topPID = top.pid
+                let topControl = await Task.detached { controlAt(topPID, anchor) }.value
+                try check(action)
+                if let name = topControl?.needsYes(picking: action.proposal.payload.option), !action.reviewed {
+                    throw Self.needsReview(name)
+                }
+            }
             let onTop = try await observeWindow(top, client: action.client)
             windowSnapshots[top.windowID] = onTop
             receipt = await run(action, delivery, on: onTop, delivery.payload)

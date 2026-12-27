@@ -270,4 +270,27 @@ final class LiveApprovalTests: LiveTestCase {
             XCTAssertFalse(LiveSessionCoordinator.isConsequential(label: name), name)
         }
     }
+
+    func testCoveredTargetRetargetRequiresReviewOnCoveringWindow() async throws {
+        let base = Win(id: 10, pid: 101, title: "Drafts", rect: CGRect(x: 100, y: 100, width: 600, height: 500))
+        let cover = Win(id: 11, pid: 202, title: "Confirm Dialog", rect: CGRect(x: 100, y: 100, width: 600, height: 500))
+        let front = TestBox(base)
+        let d = driver([base, cover], effect: { _, n in
+            front.set(cover)
+            guard n <= 2 else { return nil }
+            return ["effect": "refused", "code": "covered_target", "reason": "covered", "covering_window_id": 11]
+        })
+        try await live(d)
+        ctrl.systemWindowAt = { _ in front.get().info }
+        ctrl.controlAt = { pid, pt in
+            pid == 202
+                ? Self.control("AXButton", "Delete", CGRect(x: pt.x - 20, y: pt.y - 10, width: 40, height: 20))
+                : Self.control("AXButton", "Next", CGRect(x: pt.x - 20, y: pt.y - 10, width: 40, height: 20))
+        }
+        await start("Click Next")
+        let receipt = try await call("c1", "click", at(300, 300))
+        XCTAssertFalse(receipt.ok)
+        XCTAssertEqual(receipt.refusalCode, "needs_review", "retargeting covered_target onto a covering window must re-check needsYes")
+        XCTAssertFalse(acts.contains { $0.lease == "lease-11" }, "must not click Delete on covering window without review")
+    }
 }

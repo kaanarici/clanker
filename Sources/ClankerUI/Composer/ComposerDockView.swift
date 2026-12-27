@@ -229,7 +229,7 @@ public struct ComposerDockView: View {
         .onChange(of: controller.unsentText) { _, text in
             // Never over a draft begun since, and never taking the keyboard from the app they are typing in.
             guard let text, !text.isEmpty, controller.promptText.isEmpty || controller.promptText == text else { return }
-            controller.promptText = text
+            controller.restoreDraft(text)
             if hasKeyboard { expand() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .openClankerSettings)) { _ in showSettingsPopover = true }

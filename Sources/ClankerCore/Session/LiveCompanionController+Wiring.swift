@@ -68,6 +68,7 @@ extension LiveCompanionController {
 
     /// Stops every cached lease and shuts down the driver process.
     public func stopLiveSession() async {
+        driverRestartTask = nil
         resetRecovery()
         cancelAllInFlightTasks()
         if let obs = screenReconfigObserver {
@@ -238,6 +239,8 @@ extension LiveCompanionController {
     }
 
     public func setTranscriber(_ newTranscriber: StreamingTranscriber) {
+        closingEar = nil
+        wordsComing = false
         let previous = transcriber
         transcriber = newTranscriber
         wireTranscriberCallbacks()

@@ -141,25 +141,42 @@ extension OpenAIResponsesWebSocketAdapter {
             }
             if let respID {
                 // Calls still streaming when a reply ends were never issued.
-                emitted += cancelOpenCalls(responseID: respID)
+                let cancelled = cancelOpenCalls(responseID: respID)
+                emitted += cancelled
+                let hasOutputArray = response?["output"] is [[String: Any]]
                 let output = response?["output"] as? [[String: Any]] ?? []
                 if type == "response.completed" {
                     emitted += finishUnattributedCalls(output, responseID: respID)
                 }
-                let finished = lock.withLock { () -> Bool in
+                let incompleteReason = (response?["incomplete_details"] as? [String: Any])?["reason"] as? String
+                let (finished, truncated): (Bool, Bool) = lock.withLock {
+                    let wasSteered = steeredResponses.remove(respID) != nil
+                    if type == "response.incomplete", hasOutputArray {
+                        let committedCallIDs = Set(output.compactMap { ($0["type"] as? String) == "function_call" ? ($0["call_id"] as? String ?? $0["id"] as? String) : nil })
+                        for callID in cancelled.compactMap(\.payload.toolCallID) where !committedCallIDs.contains(callID) {
+                            unansweredCallIDs.remove(callID)
+                        }
+                    }
                     // A stopped response can finish while its replacement is starting.
-                    guard activeResponseID == respID else { return false }
+                    guard activeResponseID == respID else { return (false, false) }
                     activeResponseID = nil
                     turnSentNS = nil
-                    guard !awaitingResponse else { return false }
+                    guard !awaitingResponse else { return (false, false) }
                     previousResponseID = respID
                     repliesSoFar += 1
+                    if type == "response.incomplete" {
+                        return (false, !wasSteered && !stoppedByUser && batches.isEmpty && pendingSteers == 0)
+                    }
                     // Streamed calls can still be pending when completion omits the output array.
-                    return type == "response.completed" && !stoppedByUser && batches.isEmpty && pendingSteers == 0
+                    let done = !stoppedByUser && batches.isEmpty && pendingSteers == 0
                         && !output.contains { ($0["type"] as? String) == "function_call" }
+                    return (done, false)
                 }
                 finishBatch(responseID: respID)
-                if finished, let more = lock.withLock({ queuedTurnLocked() }) {
+                if truncated {
+                    LiveCompanionController.log("turn ended incomplete: \(incompleteReason ?? "unknown")")
+                    onServerError?("output_truncated", incompleteReason ?? "")
+                } else if finished, let more = lock.withLock({ queuedTurnLocked() }) {
                     Task { await self.sendTurn(more) }
                 } else if finished {
                     LiveCompanionController.log("turn ended: no more actions")
@@ -172,6 +189,7 @@ extension OpenAIResponsesWebSocketAdapter {
             let cancelled = cancelOpenCalls(responseID: respID)
             emitted += cancelled
             lock.withLock {
+                if let respID { steeredResponses.remove(respID) }
                 awaitingResponse = false
                 if respID == nil || activeResponseID == respID {
                     activeResponseID = nil
@@ -224,6 +242,7 @@ extension OpenAIResponsesWebSocketAdapter {
                     previousResponseID = nil
                     activeResponseID = nil
                     supersededResponses.removeAll()
+                    steeredResponses.removeAll()
                     awaitingResponse = false
                     batches.removeAll()
                     unansweredCallIDs.removeAll()

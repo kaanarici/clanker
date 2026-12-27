@@ -394,7 +394,7 @@ struct NativeWidgetBlocksView: View {
         if !bools.isEmpty { stateDict["bools"] = bools }
         if !strings.isEmpty { stateDict["strings"] = strings }
         if !checks.isEmpty { stateDict["checks"] = checks }
-        if let data = try? JSONSerialization.data(withJSONObject: stateDict),
+        if let data = SafeJSON.data(stateDict),
            let json = String(data: data, encoding: .utf8) {
             onMessage(json)
         }

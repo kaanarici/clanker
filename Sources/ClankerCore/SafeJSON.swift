@@ -2,13 +2,13 @@ import Foundation
 
 /// JSON from a model, a server, the driver or a file. Foundation reads `-1e999` as minus infinity, and ends the app when
 /// told to write that, or to write anything but an object or a list.
-enum SafeJSON {
-    static func object(_ data: Data) -> [String: Any]? {
+public enum SafeJSON {
+    public static func object(_ data: Data) -> [String: Any]? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any], JSONSerialization.isValidJSONObject(object) else { return nil }
         return object
     }
 
-    static func data(_ value: Any, options: JSONSerialization.WritingOptions = []) -> Data? {
+    public static func data(_ value: Any, options: JSONSerialization.WritingOptions = []) -> Data? {
         JSONSerialization.isValidJSONObject(value) ? try? JSONSerialization.data(withJSONObject: value, options: options) : nil
     }
 

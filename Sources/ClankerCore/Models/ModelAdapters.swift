@@ -96,6 +96,7 @@ public enum ModelAdapterError: Error, LocalizedError, Equatable {
     case networkTransmissionDisabled
     case missingRuntimeAPIKey
     case invalidEndpointURL(String)
+    case invalidPayload(String)
     case budgetExhausted(spentUSD: Double, capUSD: Double)
 
     public var errorDescription: String? {
@@ -108,6 +109,8 @@ public enum ModelAdapterError: Error, LocalizedError, Equatable {
             return "No runtime API key was supplied for this session."
         case .invalidEndpointURL(let url):
             return "Invalid model endpoint URL: \(url)"
+        case .invalidPayload(let detail):
+            return "Invalid request payload: \(detail)"
         }
     }
 }

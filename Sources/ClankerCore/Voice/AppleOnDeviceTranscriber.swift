@@ -19,6 +19,7 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
     // VAD requires sustained voicing. Keep the beginning of words between recognition requests.
     private var preRoll: [AudioChunk] = []
     private var turnCounter: UInt64 = 0
+    private var generation: UInt64 = 0
     private var activeTurnID: UInt64?
     private var turnsExpectingFinal: Set<UInt64> = []
     private var finalizedTurns: Set<UInt64> = []
@@ -45,11 +46,21 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
         guard let rec = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier)),
               rec.supportsOnDeviceRecognition
         else { throw StartError.language }
-        lock.withLock {
+        let previous = lock.withLock { () -> (SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?) in
+            let prev = (request, task)
+            generation &+= 1
+            request = nil
+            task = nil
+            activeTurnID = nil
             preRoll.removeAll()
+            turnsExpectingFinal.removeAll()
+            finalizedTurns.removeAll()
             self.recognizer = rec
             beginRecognitionRequestLocked(anchorNS: LiveClock.monotonicNanoseconds())
+            return prev
         }
+        previous.0?.endAudio()
+        previous.1?.cancel()
     }
 
     public func appendAudioChunk(_ chunk: AudioChunk, speechOnset: Bool) async {
@@ -90,6 +101,7 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
 
     public func stop() async {
         let (req, activeTask) = lock.withLock { () -> (SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?) in
+            generation &+= 1
             let r = request
             let t = task
             request = nil
@@ -149,6 +161,7 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
         let req = Self.recognitionRequest(for: rec.locale)
         turnCounter += 1
         let turnID = turnCounter
+        let myGeneration = generation
         let itemID = "apple-stt-\(turnID)"
         request = req
         activeTurnID = turnID
@@ -158,7 +171,7 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
             guard let result else {
                 guard error != nil else { return }
                 let handler = self.lock.withLock { () -> (@Sendable (TranscriptUtterance) -> Void)? in
-                    guard let rec, self.recognizer === rec else { return nil }
+                    guard self.generation == myGeneration, let rec, self.recognizer === rec else { return nil }
                     if let req, self.request === req {
                         self.request = nil
                         self.activeTurnID = nil
@@ -193,7 +206,7 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
                 completedNS: endNS
             )
             let handler = self.lock.withLock { () -> (@Sendable (TranscriptUtterance) -> Void)? in
-                guard let rec, self.recognizer === rec else { return nil }
+                guard self.generation == myGeneration, let rec, self.recognizer === rec else { return nil }
                 if result.isFinal {
                     self.turnsExpectingFinal.remove(turnID)
                     guard self.finalizedTurns.insert(turnID).inserted else { return nil }

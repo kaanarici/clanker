@@ -760,6 +760,31 @@ final class ClankerTests: XCTestCase {
     }
 
     @MainActor
+    func testIncompleteUnsteeredResponseReportsTruncationAndDropsUncommittedPartialCalls() async throws {
+        let mockWS = MockLiveWebSocketTransport()
+        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: mockWS)
+        let ctrl = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: adapter)
+        let errors = TestBox<[(String, String)]>([])
+        adapter.onServerError = { code, msg in errors.mutate { $0.append((code, msg)) } }
+        let obs = ctrl.publishFreshFixtureObservation(signature: "trunc")
+        try await adapter.ensureConnected()
+        adapter.handleServerEventJSON("{\"type\":\"response.created\",\"response\":{\"id\":\"resp_trunc\"}}")
+        adapter.handleServerEventJSON("{\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"fc_p\",\"call_id\":\"call_partial\",\"name\":\"click\"}}")
+        adapter.handleServerEventJSON("{\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_trunc\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"output\":[]}}")
+
+        XCTAssertFalse(adapter.isBusy)
+        XCTAssertEqual(errors.get().map(\.0), ["output_truncated"])
+        XCTAssertEqual(errors.get().first?.1, "max_output_tokens")
+
+        await adapter.submit("Try again", obs: obs, rev: 1)
+        let next = try XCTUnwrap(mockWS.sentJSONObjects().last)
+        let input = (next["input"] as? [[String: Any]]) ?? []
+        XCTAssertFalse(input.contains { ($0["call_id"] as? String) == "call_partial" },
+                       "uncommitted partial call dropped by response.incomplete must not poison the next turn")
+        await adapter.disconnect()
+    }
+
+    @MainActor
     func testStaleToolResultRejectionSendsRejectionOutputToTerra() async throws {
         let mockWS = MockLiveWebSocketTransport()
         let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: mockWS)

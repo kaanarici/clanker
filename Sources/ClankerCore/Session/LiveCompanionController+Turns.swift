@@ -299,6 +299,7 @@ extension LiveCompanionController {
 
     /// Stop button or shortcut: ends the task, stops listening, clears overlays and releases the driver.
     public func stopSession(reason: InterruptionReason = .stopButton) {
+        driverRestartTask = nil
         activeWidgets.removeAll { $0.phase == .building }
         halt(.stopped, reason: reason)
         Task { await self.capturePipeline.stopWarmStream() }

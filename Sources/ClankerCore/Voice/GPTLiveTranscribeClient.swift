@@ -207,7 +207,10 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
     }
 
     private func send(_ payload: [String: Any]) async throws {
-        try await transport.send(text: String(decoding: JSONSerialization.data(withJSONObject: payload), as: UTF8.self))
+        guard let data = SafeJSON.data(payload) else {
+            throw ModelAdapterError.invalidPayload("Transcription payload could not be serialized to JSON.")
+        }
+        try await transport.send(text: String(decoding: data, as: UTF8.self))
     }
 
     /// The socket closed under us (they last an hour at most). Opens another, however long the network is away,

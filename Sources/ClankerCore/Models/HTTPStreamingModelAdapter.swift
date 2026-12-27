@@ -56,6 +56,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
     public var budget: LiveBudget?
 
     private var nextResponseSeq: UInt64 = 1
+    private var turnGeneration: UInt64 = 0
     private var history = HTTPConversation()
     private var activeTask: Task<Void, Never>?
     var activeResponseID: String?
@@ -129,7 +130,9 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
 
     public func buildHTTPRequest(url: URL) throws -> URLRequest {
         let body = buildRequestBody()
-        let data = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+        guard let data = SafeJSON.data(body, options: [.sortedKeys]) else {
+            throw ModelAdapterError.invalidPayload("HTTP request body could not be serialized to JSON.")
+        }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.httpBody = data
@@ -192,7 +195,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         let userTurn = Self.formatUserTurn(instruction: instruction, observation: observation, frame: frame, deicticCrop: deicticCrop)
         let ctx = TurnContext(rev: steeringRevision, dispGen: displayGeneration, ns: connectionNamespace, obs: observation)
 
-        enum Action { case queued, launch(Task<Void, Never>?, [CommandUpdate]) }
+        enum Action { case queued, launch(Task<Void, Never>?, [CommandUpdate], UInt64) }
         let action: Action = lock.withLock {
             lastSentContext = ctx
             if !stoppedByUser, !batches.isEmpty {
@@ -202,6 +205,8 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             let prevTask = activeTask
             activeTask = nil
             activeResponseID = nil
+            turnGeneration &+= 1
+            let gen = turnGeneration
             let cancelled = cancelOpenCallsLocked(responseID: nil)
             let preserveQueued = !stoppedByUser
             stoppedByUser = false
@@ -214,16 +219,16 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
                 history.append(.user(text: queued.text, images: queued.images))
             }
             history.append(.user(text: userTurn.text, images: userTurn.images))
-            return .launch(prevTask, cancelled)
+            return .launch(prevTask, cancelled, gen)
         }
 
         switch action {
         case .queued:
             break
-        case .launch(let prevTask, let cancelled):
+        case .launch(let prevTask, let cancelled, let gen):
             prevTask?.cancel()
             cancelled.forEach(emit)
-            await startStreamingTurn()
+            await startStreamingTurn(expectedGeneration: gen)
         }
     }
 
@@ -236,9 +241,9 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         displayGeneration: UInt64,
         connectionNamespace: UInt64
     ) async {
-        let shouldSend: Bool = lock.withLock {
-            guard !stoppedByUser, let i = batches.firstIndex(where: { $0.batch.callIDs.contains(callID) }) else { return false }
-            guard let tool = batches[i].batch.tools[callID] else { return false }
+        let launchGen: UInt64? = lock.withLock {
+            guard !stoppedByUser, let i = batches.firstIndex(where: { $0.batch.callIDs.contains(callID) }) else { return nil }
+            guard let tool = batches[i].batch.tools[callID] else { return nil }
             batches[i].batch.outputs[callID] = ToolOutputRecord(
                 callID: callID,
                 tool: tool,
@@ -247,10 +252,10 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
                 desktopContext: postActionFrame?.jpegData != nil ? observation.desktopContext : nil
             )
             lastSentContext = TurnContext(rev: steeringRevision, dispGen: displayGeneration, ns: connectionNamespace, obs: observation)
-            return flushReadyBatchLocked()
+            return flushReadyBatchLocked() ? turnGeneration : nil
         }
-        if shouldSend {
-            await startStreamingTurn(isToolOutputFollowUp: true)
+        if let launchGen {
+            await startStreamingTurn(expectedGeneration: launchGen, isToolOutputFollowUp: true)
         }
     }
 
@@ -271,8 +276,8 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
         displayGeneration: UInt64,
         connectionNamespace: UInt64
     ) async {
-        let shouldSend: Bool = lock.withLock {
-            guard !stoppedByUser else { return false }
+        let launchGen: UInt64? = lock.withLock {
+            guard !stoppedByUser else { return nil }
             lastSentContext = TurnContext(rev: steeringRevision, dispGen: displayGeneration, ns: connectionNamespace, obs: observation)
             for i in batches.indices {
                 for id in batches[i].batch.callIDs where batches[i].batch.outputs[id] == nil {
@@ -280,28 +285,29 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
                     batches[i].batch.outputs[id] = ToolOutputRecord(callID: id, tool: tool, outputJSON: json, postActionJPEG: nil, desktopContext: nil)
                 }
             }
-            return flushReadyBatchLocked()
+            return flushReadyBatchLocked() ? turnGeneration : nil
         }
-        if shouldSend {
-            await startStreamingTurn(isToolOutputFollowUp: true)
+        if let launchGen {
+            await startStreamingTurn(expectedGeneration: launchGen, isToolOutputFollowUp: true)
         }
     }
 
     public func resendUnsent() async -> Bool {
-        let pendingFollowUp: Bool? = lock.withLock {
+        let pending: (followUp: Bool, gen: UInt64)? = lock.withLock {
             guard unsentNeedsRetry else { return nil }
             unsentNeedsRetry = false
             let followUp = unsentWasToolOutputFollowUp
             unsentWasToolOutputFollowUp = false
             awaitingResponse = true
-            return followUp
+            return (followUp, turnGeneration)
         }
-        guard let followUp = pendingFollowUp else { return false }
-        return await startStreamingTurn(isToolOutputFollowUp: followUp)
+        guard let pending else { return false }
+        return await startStreamingTurn(expectedGeneration: pending.gen, isToolOutputFollowUp: pending.followUp)
     }
 
     public func reconnect(timeoutMS: Int = 5_000) async -> Bool {
         lock.withLock {
+            turnGeneration &+= 1
             history.removeAll()
             batches.removeAll()
             queuedUserTurns.removeAll()
@@ -318,6 +324,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
     }
 
     private func silenceImmediatelyLocked() -> Task<Void, Never>? {
+        turnGeneration &+= 1
         stoppedByUser = true
         awaitingResponse = false
         activeResponseID = nil
@@ -351,6 +358,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
 
     public func disconnect() async {
         let task = lock.withLock { () -> Task<Void, Never>? in
+            turnGeneration &+= 1
             stoppedByUser = true
             awaitingResponse = false
             activeResponseID = nil
@@ -384,9 +392,10 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
     }
 
     @discardableResult
-    private func startStreamingTurn(isToolOutputFollowUp: Bool = false) async -> Bool {
+    private func startStreamingTurn(expectedGeneration: UInt64, isToolOutputFollowUp: Bool = false) async -> Bool {
         if let budget, !budget.allowsMore {
             lock.withLock {
+                guard turnGeneration == expectedGeneration else { return }
                 unsentNeedsRetry = true
                 unsentWasToolOutputFollowUp = isToolOutputFollowUp
                 awaitingResponse = false
@@ -399,19 +408,29 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             url = try validateRequestPreconditions()
             request = try buildHTTPRequest(url: url)
         } catch ModelAdapterError.missingRuntimeAPIKey {
-            lock.withLock { awaitingResponse = false }
-            onAuthRejected?()
+            let current = lock.withLock { () -> Bool in
+                guard turnGeneration == expectedGeneration else { return false }
+                awaitingResponse = false
+                return true
+            }
+            if current { onAuthRejected?() }
             return false
         } catch {
-            lock.withLock { awaitingResponse = false }
-            let clean = SecretScrubber.scrub(error.localizedDescription, knownSecrets: runtimeAPIKey.map { [$0] } ?? [])
-            onServerError?("invalid_request", clean)
+            let current = lock.withLock { () -> Bool in
+                guard turnGeneration == expectedGeneration else { return false }
+                awaitingResponse = false
+                return true
+            }
+            if current {
+                let clean = SecretScrubber.scrub(error.localizedDescription, knownSecrets: runtimeAPIKey.map { [$0] } ?? [])
+                onServerError?("invalid_request", clean)
+            }
             return false
         }
 
         let responseID = lock.withLock { () -> String? in
-            guard !stoppedByUser else {
-                awaitingResponse = false
+            guard !stoppedByUser, turnGeneration == expectedGeneration else {
+                if turnGeneration == expectedGeneration { awaitingResponse = false }
                 return nil
             }
             let id = "http_resp_\(nextResponseSeq)"
@@ -431,12 +450,12 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             await self.runHTTPStream(request: request, responseID: responseID, sentNS: sentNS)
         }
         return lock.withLock {
-            if activeResponseID == responseID {
+            if activeResponseID == responseID && turnGeneration == expectedGeneration {
                 activeTask = task
                 return true
             }
             task.cancel()
-            return !stoppedByUser
+            return false
         }
     }
 
@@ -497,7 +516,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
     }
 
     func completeResponse(responseID: String, assistantText: String, completedCalls: [CompletedToolCall]) async {
-        enum NextStep { case ignore, unusable, done(TurnContext, silent: Bool), sendQueuedTurns(TurnContext, silent: Bool), sendOutputs, waitForOutputs }
+        enum NextStep { case ignore, unusable, done(TurnContext, silent: Bool), sendQueuedTurns(TurnContext, silent: Bool, gen: UInt64), sendOutputs(gen: UInt64), waitForOutputs }
         let (cancelled, next): ([CommandUpdate], NextStep) = lock.withLock {
             guard !Task.isCancelled, !stoppedByUser, activeResponseID == responseID else { return ([], .ignore) }
             let leftover = cancelOpenCallsLocked(responseID: responseID)
@@ -515,7 +534,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
                     queuedUserTurns.removeAll()
                     activeContext = lastSentContext
                     awaitingResponse = true
-                    return (leftover, .sendQueuedTurns(replyContext, silent: silent))
+                    return (leftover, .sendQueuedTurns(replyContext, silent: silent, gen: turnGeneration))
                 }
                 return (leftover, .done(activeContext, silent: silent))
             }
@@ -523,7 +542,7 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
                 batches[i].batch.finished = true
             }
             if !stoppedByUser && flushReadyBatchLocked() {
-                return (leftover, .sendOutputs)
+                return (leftover, .sendOutputs(gen: turnGeneration))
             }
             return (leftover, .waitForOutputs)
         }
@@ -537,12 +556,12 @@ public final class HTTPStreamingModelAdapter: LiveModelLifecycle, @unchecked Sen
             if !silent { onTextReply?(reply, context) }
             LiveCompanionController.log("turn ended: no more actions")
             onTaskFinished?()
-        case .sendQueuedTurns(let context, let silent):
+        case .sendQueuedTurns(let context, let silent, let gen):
             let reply = SecretScrubber.scrub(assistantText, knownSecrets: runtimeAPIKey.map { [$0] } ?? [])
             if !silent { onTextReply?(reply, context) }
-            await startStreamingTurn(isToolOutputFollowUp: false)
-        case .sendOutputs:
-            await startStreamingTurn(isToolOutputFollowUp: true)
+            await startStreamingTurn(expectedGeneration: gen, isToolOutputFollowUp: false)
+        case .sendOutputs(let gen):
+            await startStreamingTurn(expectedGeneration: gen, isToolOutputFollowUp: true)
         case .waitForOutputs:
             break
         }

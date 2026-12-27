@@ -609,10 +609,11 @@ public final class ComposerPanelController: NSObject {
         isOpen = false
         controller.composerShowsReviewCard = false
         dragging = false
-        if stopSession || !controller.isSessionRunning {
+        if stopSession {
             Self.retireComposer(controller)
         } else {
             Self.parkCursor(controller)
+            controller.stopWarmCaptureIfIdle()
         }
         panel.allowKeyFocus = false
         // A click meant for the Dock goes to the Dock, not to the orb landing in it.
@@ -635,7 +636,7 @@ public final class ComposerPanelController: NSObject {
     static func retireComposer(_ controller: LiveCompanionController) {
         let draft = controller.promptText
         controller.stopSession()
-        controller.promptText = draft
+        controller.restoreDraft(draft)
         parkCursor(controller)
         controller.clearOverlay()
         controller.dismissAllWidgets()

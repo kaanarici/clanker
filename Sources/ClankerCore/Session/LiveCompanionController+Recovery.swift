@@ -315,19 +315,21 @@ extension LiveCompanionController {
         taskLabel = "Restarting the controls"
         driverRestarts += 1
         let attempt = driverRestarts
-        trackTask { this in
-            try? await Task.sleep(for: .milliseconds(min(attempt, 5) * this.driverRestartDelayMS))
+        driverRestartTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            try? await Task.sleep(for: .milliseconds(min(attempt, 5) * self.driverRestartDelayMS))
             guard !Task.isCancelled else { return }
-            await this.startLiveSession(driver: this.makeDriver?())
-            if this.isLiveCapture {
-                this.driverRestarts = 0
-                this.issue = nil
+            await self.startLiveSession(driver: self.makeDriver?())
+            guard !Task.isCancelled else { return }
+            if self.isLiveCapture {
+                self.driverRestarts = 0
+                self.issue = nil
             } else {
-                this.issue = LiveIssue(kind: .driverRestarting, title: "The controls stopped", detail: "Quit and reopen Clanker.")
+                self.issue = LiveIssue(kind: .driverRestarting, title: "The controls stopped", detail: "Quit and reopen Clanker.")
             }
-            if this.isLiveCapture, let text = this.resumeTaskText {
-                this.resumeTaskText = nil
-                this.resumeTask(text, note: "The controls restarted. Check this screenshot before repeating any action.")
+            if self.isLiveCapture, let text = self.resumeTaskText {
+                self.resumeTaskText = nil
+                self.resumeTask(text, note: "The controls restarted. Check this screenshot before repeating any action.")
             }
         }
     }

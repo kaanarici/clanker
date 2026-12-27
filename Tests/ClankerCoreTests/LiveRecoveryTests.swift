@@ -373,6 +373,21 @@ final class LiveRecoveryTests: LiveTestCase {
         XCTAssertEqual(restarts.get(), 0, "cancelling during driver restart backoff must not launch a new driver")
     }
 
+    func testDriverRestartSurvivesPhysicalTakeover() async throws {
+        try await recovering(driver([Self.notes]))
+        ctrl.driverRestartDelayMS = 20
+        let replacement = driver([Self.notes])
+        ctrl.makeDriver = { ComputahProcessClient(transport: replacement) }
+        await start("Click Notes")
+        d.terminate()
+        await expect(2) { ctrl.issue?.kind == .driverRestarting }
+        // A physical takeover during driver restart backoff must NOT cancel recovery and leave Clanker dead on fixtureDriver.
+        ctrl.pauseForPhysicalTakeover(reason: .physicalClick)
+        await expect(2, "driver restart must finish despite physical takeover") {
+            ctrl.isLiveCapture && ctrl.issue == nil
+        }
+    }
+
     func testSameAppWindowLeaseReplacementEvictsPreviousWindowSnapshot() async throws {
         let winA = Win(id: 10, pid: 101, title: "Doc A", rect: CGRect(x: 100, y: 100, width: 400, height: 400))
         let winB = Win(id: 11, pid: 101, title: "Doc B", rect: CGRect(x: 600, y: 100, width: 400, height: 400))

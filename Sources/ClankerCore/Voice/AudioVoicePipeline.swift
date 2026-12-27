@@ -98,8 +98,12 @@ public final class AudioVoicePipeline: @unchecked Sendable {
         nonisolated(unsafe) let mic = mic
         let since = LiveClock.monotonicNanoseconds()
         Self.restarts.asyncAfter(deadline: .now() + silentDeathSec) { [weak self] in
-            guard let self, self.lock.withLock({ self.source === mic }) else { return }
-            guard self.lock.withLock({ self.lastDeliveryNS }) < since else { return self.watch(mic, deaths: 0) }
+            guard let self else { return }
+            let status: (alive: Bool, quiet: Bool, busyRestarting: Bool) = self.lock.withLock {
+                (self.source === mic, self.lastDeliveryNS < since, self.restarting)
+            }
+            guard status.alive else { return }
+            guard !status.busyRestarting, status.quiet else { return self.watch(mic, deaths: 0) }
             LiveCompanionController.log("voice: microphone went silent")
             guard deaths < 2 else { self.onLost?(); return }
             try? self.reopen(mic)
@@ -137,7 +141,15 @@ public final class AudioVoicePipeline: @unchecked Sendable {
         }
         nonisolated(unsafe) let mic = mic
         Self.restarts.asyncAfter(deadline: .now() + restartDelays[attempt]) { [weak self] in
-            guard let self, self.lock.withLock({ self.source === mic && self.restartGeneration == gen }) else { return }
+            guard let self else { return }
+            let shouldReopen = self.lock.withLock { () -> Bool in
+                guard self.source === mic && self.restartGeneration == gen else {
+                    if self.restartGeneration == gen { self.restarting = false }
+                    return false
+                }
+                return true
+            }
+            guard shouldReopen else { return }
             do {
                 try self.reopen(mic)
                 self.lock.withLock { if self.restartGeneration == gen { self.restarting = false } }

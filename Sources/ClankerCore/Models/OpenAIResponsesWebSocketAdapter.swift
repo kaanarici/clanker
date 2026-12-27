@@ -46,6 +46,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     private var isConnected = false
     private var connecting: Task<Void, Error>?
     var isWarmedUp = false
+    private var warmingUp = false
     private var receiveTask: Task<Void, Never>?
     /// A stopped create without a response ID cannot be distinguished from
     /// the next create. Never guess from arrival order or discard a new reply.
@@ -59,6 +60,7 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     public internal(set) var previousResponseID: String?
     public internal(set) var activeResponseID: String?
     var supersededResponses: Set<String> = []
+    var steeredResponses: Set<String> = []
 
     /// Context of the last thing we sent; a newly created response (including a steered successor) adopts it.
     var lastSent = TurnContext()
@@ -285,11 +287,24 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
     }
 
     public func warmUp() async {
-        guard !lock.withLock({ isWarmedUp && isConnected }) else { return }
+        let shouldStart = lock.withLock { () -> Bool in
+            guard !warmingUp, !(isWarmedUp && isConnected), !isBusyLocked, activeResponseID == nil,
+                  !awaitingResponse, pendingPreloads.isEmpty else { return false }
+            warmingUp = true
+            return true
+        }
+        guard shouldStart else { return }
+        defer { lock.withLock { warmingUp = false } }
         do {
             try await ensureConnected()
             let token = UUID()
-            lock.withLock { pendingPreloads.append((token, nil)) }
+            let armed = lock.withLock { () -> Bool in
+                guard !(isWarmedUp && isConnected), !isBusyLocked, activeResponseID == nil,
+                      !awaitingResponse, pendingPreloads.isEmpty else { return false }
+                pendingPreloads.append((token, nil))
+                return true
+            }
+            guard armed else { return }
             do { try await sendJSON(buildWarmupPayload()) } catch {
                 lock.withLock { pendingPreloads.removeAll { $0.token == token } }
                 throw error
@@ -513,7 +528,11 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         case .drop: return
         case .requeue: sayAgain(input)
         case .send:
-            do { try await sendJSON(Self.buildSteerPayload(previousResponseID: responseID, input: input)) } catch { sayAgain(input) }
+            lock.withLock { _ = steeredResponses.insert(responseID) }
+            do { try await sendJSON(Self.buildSteerPayload(previousResponseID: responseID, input: input)) } catch {
+                lock.withLock { _ = steeredResponses.remove(responseID) }
+                sayAgain(input)
+            }
         }
     }
 
@@ -721,8 +740,10 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
             replaceSocketBeforeSend = false
             isConnected = false
             isWarmedUp = false
+            warmingUp = false
             activeResponseID = nil
             supersededResponses.removeAll()
+            steeredResponses.removeAll()
             unattributedItems.removeAll()
             pendingSteers = 0
             contextLostAfterStop = keepingAudio
@@ -753,8 +774,11 @@ public final class OpenAIResponsesWebSocketAdapter: LiveModelLifecycle, @uncheck
         if let budget, !budget.allowsMore {
             throw ModelAdapterError.budgetExhausted(spentUSD: budget.spentUSD, capUSD: budget.capUSD)
         }
-        let data = try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
-        guard let str = String(data: data, encoding: .utf8) else { return }
+        guard let data = SafeJSON.data(obj, options: [.sortedKeys]),
+              let str = String(data: data, encoding: .utf8)
+        else {
+            throw ModelAdapterError.invalidPayload("WebSocket payload could not be serialized to JSON.")
+        }
         try await transport.send(text: str)
     }
 

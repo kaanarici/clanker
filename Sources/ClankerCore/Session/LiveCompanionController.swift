@@ -112,8 +112,24 @@ public final class LiveCompanionController: ObservableObject {
         budget?.capUSD = preferences.spendCapUSD
     }
 
+    private var suppressingPromptBeginTurn = false
+
     @Published public var promptText: String = "" {
-        didSet { if oldValue.isEmpty && !promptText.isEmpty { beginTurn(mode: "typed") } }
+        didSet {
+            if !suppressingPromptBeginTurn && oldValue.isEmpty && !promptText.isEmpty { beginTurn(mode: "typed") }
+        }
+    }
+
+    /// Restores draft text without starting a fresh turn or triggering screenshot preloading.
+    public func restoreDraft(_ text: String) {
+        suppressingPromptBeginTurn = true
+        defer { suppressingPromptBeginTurn = false }
+        promptText = text
+    }
+
+    public func stopWarmCaptureIfIdle() {
+        guard !isSessionRunning else { return }
+        Task { await self.capturePipeline.stopWarmStream() }
     }
 
     @Published public var liveTranscript: String = "" {
@@ -574,6 +590,7 @@ public final class LiveCompanionController: ObservableObject {
         continuationFlushTask = nil
         dialogCheck = nil
         localQuitTask = nil
+        driverRestartTask = nil
     }
 
     public func syncWakeWord() {
@@ -632,6 +649,9 @@ public final class LiveCompanionController: ObservableObject {
     var instantCallID: String?
     var localQuitTask: Task<Void, Never>?
     var observingQuit = false
+    /// Driver exit recovery runs outside `inFlightTasks` so takeover, display changes, or new prompts
+    /// cannot silently cancel recovery and leave the app permanently on `fixtureDriver`.
+    var driverRestartTask: Task<Void, Never>? { didSet { oldValue?.cancel() } }
 
     func cancelAllInFlightTasks(displayChanged: Bool = false) {
         if displayChanged && waitingForDialog {
