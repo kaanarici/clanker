@@ -48,10 +48,12 @@ enum ActScript {
         case "choose":
             let option = text(after: 2)
             return option.isEmpty ? nil : at(["option": option]).map { (.click, $0) }
-        case "type": return (.type, ["text": text(after: 0)])
+        case "type": return words.count > 1 ? (.type, ["text": text(after: 0)]) : nil
         case "key": return words.count > 1 ? (.key, ["keys": text(after: 0)]) : nil
         case "scroll":
-            guard words.count > 3, var args = at(["direction": words[3].lowercased()]) else { return nil }
+            guard words.count > 3 else { return nil }
+            let dir = words[3].lowercased()
+            guard ["up", "down", "left", "right"].contains(dir), var args = at(["direction": dir]) else { return nil }
             if words.count > 4, let amount = number(words[4]) { args["amount"] = amount }
             return (.scroll, args)
         case "drag":

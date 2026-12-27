@@ -66,7 +66,8 @@ public struct DeicticPointerResolver: Sendable {
         guard let cursorCG = cursorLog.centroid(from: span.startNS, to: span.endNS) else { return nil }
 
         let bounds = observation.transform.targetBoundsCG
-        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        guard cursorCG.x.isFinite, cursorCG.y.isFinite, bounds.width > 0, bounds.height > 0,
+              bounds.contains(cursorCG) else { return nil }
         let rawNormX = (cursorCG.x - bounds.origin.x) / bounds.width
         let rawNormY = (cursorCG.y - bounds.origin.y) / bounds.height
         let normPt = CGPoint(

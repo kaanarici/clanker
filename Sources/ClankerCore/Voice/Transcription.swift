@@ -40,13 +40,45 @@ public struct SpeechContext: Sendable {
     public var keywords: [String]
     public var prompt = "Short spoken requests to a Mac assistant called Clanker about apps, files, windows and web pages."
 
-    /// The chosen voice language, then the Mac's other languages; and the names of open apps.
-    public static func current(locale: String) -> SpeechContext {
+    /// The chosen voice language, then the Mac's other languages; and the names of permitted open apps.
+    public static func current(
+        locale: String,
+        sharedApplicationID: String? = nil,
+        excludedApplicationIDs: [String] = []
+    ) -> SpeechContext {
         let languages = ([locale] + Locale.preferredLanguages).compactMap { Locale(identifier: $0).language.languageCode?.identifier }
-        let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.localizedName)
-        var seen = Set<String>()
-        return SpeechContext(languages: Array(languages.filter { seen.insert($0).inserted }.prefix(3)),
-                             keywords: Array((["Clanker"] + apps.filter { $0 != "Clanker" }).prefix(30)))
+        let apps = NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular }
+            .map { (bundleID: $0.bundleIdentifier, name: $0.localizedName, path: $0.executableURL?.path) }
+        return build(languages: languages, apps: apps, sharedApplicationID: sharedApplicationID, excludedApplicationIDs: excludedApplicationIDs)
+    }
+
+    static func build(
+        languages: [String],
+        apps: [(bundleID: String?, name: String?, path: String?)],
+        sharedApplicationID: String? = nil,
+        excludedApplicationIDs: [String] = []
+    ) -> SpeechContext {
+        let shared = sharedApplicationID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let excluded = Set(excludedApplicationIDs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        let allowedNames: [String] = apps.compactMap { app in
+            guard !SystemOverlayKeyboard.isBlockedIdentity(bundleID: app.bundleID, processName: app.name, executablePath: app.path) else {
+                return nil
+            }
+            let bid = app.bundleID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if let shared, !shared.isEmpty {
+                guard bid == shared else { return nil }
+            }
+            if let bid, excluded.contains(bid) { return nil }
+            return app.name
+        }
+        var seenLang = Set<String>()
+        var seenKw = Set<String>(["Clanker"])
+        let dedupedApps = allowedNames.filter { !$0.isEmpty && seenKw.insert($0).inserted }
+        return SpeechContext(
+            languages: Array(languages.filter { seenLang.insert($0).inserted }.prefix(3)),
+            keywords: Array((["Clanker"] + dedupedApps).prefix(30))
+        )
     }
 }
 

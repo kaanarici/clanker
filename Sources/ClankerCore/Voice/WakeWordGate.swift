@@ -26,12 +26,13 @@ public struct WakeWordGate: Sendable {
     private var hpPrevOut: Float = 0
 
     public init(sampleRate: Double = 24_000, sensitivity: WakeWordSensitivity = .balanced) {
-        self.sampleRate = sampleRate
+        let rate = sampleRate.isFinite && sampleRate >= 50 ? sampleRate : 24_000
+        self.sampleRate = rate
         self.sensitivity = sensitivity
-        self.ring = Array(repeating: 0, count: Int(sampleRate * Self.preRollMS / 1000))
+        self.ring = Array(repeating: 0, count: max(1, Int(rate * Self.preRollMS / 1000)))
     }
 
-    public var frameSize: Int { Int(sampleRate * Self.frameMS / 1000) }
+    public var frameSize: Int { max(1, Int(sampleRate * Self.frameMS / 1000)) }
     public var preRollCapacity: Int { ring.count }
     /// Audio held in memory right now (pre-roll plus an unfinished frame).
     public var bufferedSampleCount: Int { ringCount + pending.count }
@@ -53,17 +54,50 @@ public struct WakeWordGate: Sendable {
     }
 
     public mutating func process(_ samples: [Float]) -> WakeWordGateOutput {
+        let segments = processSegments(samples)
+        guard !segments.isEmpty else { return WakeWordGateOutput() }
+        var combined = WakeWordGateOutput()
+        for seg in segments {
+            combined.samples += seg.samples
+            if seg.onset { combined.onset = true }
+            if seg.ended { combined.ended = true }
+        }
+        return combined
+    }
+
+    /// Processes `samples` into chronologically ordered gate outputs so an utterance ending and a
+    /// new utterance starting within the same audio buffer never collapse into a single `ended+onset` step.
+    public mutating func processSegments(_ samples: [Float]) -> [WakeWordGateOutput] {
         pending.append(contentsOf: samples)
-        var out = WakeWordGateOutput()
+        var segments: [WakeWordGateOutput] = []
+        var current = WakeWordGateOutput()
         let size = frameSize
         var start = 0
         while pending.count - start >= size {
             let frame = conditioned(Array(pending[start..<start + size]))
             start += size
-            processFrame(frame, into: &out)
+            let wasOpen = isOpen
+            var step = WakeWordGateOutput()
+            processFrame(frame, into: &step)
+            if current.ended && step.onset {
+                segments.append(current)
+                current = WakeWordGateOutput()
+            }
+            if step.onset { current.onset = true }
+            if !step.samples.isEmpty { current.samples += step.samples }
+            if step.ended {
+                current.ended = true
+                if !wasOpen || !current.samples.isEmpty || current.onset {
+                    segments.append(current)
+                    current = WakeWordGateOutput()
+                }
+            }
         }
         pending.removeFirst(start)
-        return out
+        if current.onset || current.ended || !current.samples.isEmpty {
+            segments.append(current)
+        }
+        return segments
     }
 
     private mutating func processFrame(_ frame: [Float], into out: inout WakeWordGateOutput) {
@@ -101,12 +135,14 @@ public struct WakeWordGate: Sendable {
     }
 
     /// Room mode: first-order high-pass near 180 Hz plus a mild boost, to drop desk thumps and AC rumble.
+    /// Non-finite samples are zeroed first so a NaN/Inf sample never poisons the filter or noise floor.
     private mutating func conditioned(_ frame: [Float]) -> [Float] {
-        guard sensitivity == .room, let first = frame.first else { return frame }
+        let clean = frame.map { $0.isFinite ? $0 : 0 }
+        guard sensitivity == .room, let first = clean.first else { return clean }
         if !hpPrimed { hpPrevIn = first; hpPrevOut = 0; hpPrimed = true }
         let rc = 1 / (2 * Float.pi * Self.roomCutoffHz)
         let a = rc / (rc + 1 / Float(sampleRate))
-        return frame.map { x in
+        return clean.map { x in
             hpPrevOut = a * (hpPrevOut + x - hpPrevIn)
             hpPrevIn = x
             return hpPrevOut * Self.roomBoost

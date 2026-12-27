@@ -83,8 +83,18 @@ extension AppLaunch {
                 i += 2
                 continue
             }
-            if a == "--voice" || a == "--api-key-file" || a.hasPrefix("-NS") || a.hasPrefix("-Apple") {
-                guard i + 1 < args.count, !["--share-app", "--exclude-app"].contains(args[i+1]) else { return a }
+            if a == "--voice" {
+                guard i + 1 < args.count, VoiceMode(rawValue: args[i + 1]) != nil else { return a }
+                i += 2
+                continue
+            }
+            if a == "--api-key-file" {
+                guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else { return a }
+                i += 2
+                continue
+            }
+            if a.hasPrefix("-NS") || a.hasPrefix("-Apple") {
+                guard i + 1 < args.count, !["--share-app", "--exclude-app", "--read-only", "--practice"].contains(args[i+1]) else { return a }
                 i += 2
                 continue
             }
@@ -145,22 +155,22 @@ extension AppLaunch {
                     break
                 }
                 i += 1
-            case "--transcriber" where i + 1 < args.count:
+            case "--transcriber" where i + 1 < args.count && !args[i + 1].hasPrefix("-"):
                 if let t = TranscriptionBackendKind(rawValue: args[i + 1]) { prefs.transcriptionBackend = t }
                 i += 1
-            case "--voice" where i + 1 < args.count:
+            case "--voice" where i + 1 < args.count && !args[i + 1].hasPrefix("-"):
                 if let v = VoiceMode(rawValue: args[i + 1]) { prefs.voiceMode = v }
                 i += 1
-            case "--model" where i + 1 < args.count:
+            case "--model" where i + 1 < args.count && !args[i + 1].hasPrefix("-"):
                 prefs.model.modelID = args[i + 1]
                 i += 1
-            case "--reasoning" where i + 1 < args.count:
+            case "--reasoning" where i + 1 < args.count && !args[i + 1].hasPrefix("-"):
                 if let r = ReasoningEffort(rawValue: args[i + 1]) { prefs.model.reasoningEffort = r }
                 i += 1
-            case "--speed" where i + 1 < args.count:
+            case "--speed" where i + 1 < args.count && !args[i + 1].hasPrefix("-"):
                 if let s = ModelSpeedTier(rawValue: args[i + 1]) { prefs.model.speedTier = s }
                 i += 1
-            case "--cursor-speed" where i + 1 < args.count:
+            case "--cursor-speed" where i + 1 < args.count && !args[i + 1].hasPrefix("-"):
                 if let c = CursorSpeedPreset(rawValue: args[i + 1]) { prefs.cursorSpeed = c }
                 i += 1
             case "--exclude-app" where i + 1 < args.count:

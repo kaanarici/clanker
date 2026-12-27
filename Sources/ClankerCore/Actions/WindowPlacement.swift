@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon
 
 /// Where the `window` line of a script puts a window. Title bars can't be dragged from the background, and macOS has
 /// no shortcut for this that every app listens to.
@@ -9,13 +10,16 @@ enum WindowPlacement: String, CaseIterable {
     /// `area` is the screen without menu bar and Dock. Nil for the two that aren't a frame.
     func frame(in area: CGRect, size: CGSize) -> CGRect? {
         switch self {
-        case .left: CGRect(x: area.minX, y: area.minY, width: area.width / 2, height: area.height)
-        case .right: CGRect(x: area.midX, y: area.minY, width: area.width / 2, height: area.height)
-        case .top: CGRect(x: area.minX, y: area.minY, width: area.width, height: area.height / 2)
-        case .bottom: CGRect(x: area.minX, y: area.midY, width: area.width, height: area.height / 2)
-        case .fill: area
-        case .center: CGRect(x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width, height: size.height)
-        case .minimize, .fullscreen: nil
+        case .left: return CGRect(x: area.minX, y: area.minY, width: area.width / 2, height: area.height)
+        case .right: return CGRect(x: area.midX, y: area.minY, width: area.width / 2, height: area.height)
+        case .top: return CGRect(x: area.minX, y: area.minY, width: area.width, height: area.height / 2)
+        case .bottom: return CGRect(x: area.minX, y: area.midY, width: area.width, height: area.height / 2)
+        case .fill: return area
+        case .center:
+            let w = min(size.width, area.width)
+            let h = min(size.height, area.height)
+            return CGRect(x: area.midX - w / 2, y: area.midY - h / 2, width: w, height: h)
+        case .minimize, .fullscreen: return nil
         }
     }
 
@@ -30,7 +34,9 @@ enum WindowPlacement: String, CaseIterable {
     /// Asks the app itself to move its window. False when it has no such window or won't be moved. A busy app takes
     /// its time over every question, so none of this may run on the main thread.
     nonisolated func apply(to window: ComputahWindowInfo, area: CGRect?) async -> Bool {
-        let app = AXUIElementCreateApplication(pid_t(window.pid))
+        guard let pidT = pid_t(exactly: window.pid), pidT > 0,
+              !SystemOverlayKeyboard.isScreenLocked(), !IsSecureEventInputEnabled() else { return false }
+        let app = AXUIElementCreateApplication(pidT)
         AXUIElementSetMessagingTimeout(app, 1)
         let box = window.bounds.cgRect, all = app.elements(kAXWindowsAttribute)
         guard let target = all.first(where: { w in w.frame.map { abs($0.midX - box.midX) < 40 && $0.intersects(box) } == true && w.text(kAXTitleAttribute) == window.title })
@@ -41,10 +47,11 @@ enum WindowPlacement: String, CaseIterable {
         /// True once `done` is, looked at for as long as macOS takes over its window animations.
         func settles(_ done: () -> Bool) async -> Bool {
             for _ in 0..<40 {
-                if Task.isCancelled { return false }
+                if Task.isCancelled || SystemOverlayKeyboard.isScreenLocked() || IsSecureEventInputEnabled() { return false }
                 if done() { return true }
                 try? await Task.sleep(for: .milliseconds(75))
             }
+            guard !Task.isCancelled, !SystemOverlayKeyboard.isScreenLocked(), !IsSecureEventInputEnabled() else { return false }
             return done()
         }
         if self == .fullscreen {
@@ -65,12 +72,23 @@ enum WindowPlacement: String, CaseIterable {
         var origin = wanted.origin, size = wanted.size
         guard let place = AXValueCreate(.cgPoint, &origin), let extent = AXValueCreate(.cgSize, &size) else { return false }
         // Size first so it fits where it goes, and again because an app may have cut it to the old screen edge.
+        // Stop early once a clamped frame stops changing across consecutive polls instead of hammering 41x.
+        var lastFrame: CGRect?
+        var stableTicks = 0
         return await settles {
             _ = set(kAXSizeAttribute, extent)
             let moved = set(kAXPositionAttribute, place)
             _ = set(kAXSizeAttribute, extent)
             guard moved, let now = target.frame else { return false }
-            return abs(now.minX - origin.x) < 2 && abs(now.minY - origin.y) < 2
+            if abs(now.minX - origin.x) < 2 && abs(now.minY - origin.y) < 2 { return true }
+            if now != box && now == lastFrame {
+                stableTicks += 1
+                if stableTicks >= 2 { return true }
+            } else {
+                stableTicks = 0
+            }
+            lastFrame = now
+            return false
         }
     }
 }
@@ -81,14 +99,20 @@ extension LiveCompanionController {
         guard let client = computahClient else { return }
         let epoch = coordinator.stateEpoch, startNS = LiveClock.monotonicNanoseconds()
         var receipt = ComputahActionReceipt(ok: true, commandID: proposal.commandID, toolCallID: proposal.toolCallID, method: "window", elapsedMS: 0)
-        let windows = (try? await client.listWindows()) ?? []
-        if let place = proposal.payload.text.flatMap(WindowPlacement.init(rawValue:)) {
-            let target = await commandTarget(in: windows, client: client)
-            guard isCurrent(epoch) else { return }
-            let moved = if let window = target?.window { await placeWindow(window, place) } else { false }
-            if !moved { receipt = .refused(proposal, since: startNS, code: "window_unmoved", message: "That window can't be moved.") }
+        if SystemOverlayKeyboard.isScreenLocked() {
+            receipt = .refused(proposal, since: startNS, code: "screen_locked", message: "Screen is locked.")
+        } else if IsSecureEventInputEnabled() {
+            receipt = .refused(proposal, since: startNS, code: "secure_input", message: "Secure input is active.")
         } else {
-            receipt = .refused(proposal, since: startNS, code: "invalid_action", message: "Say window and one of: \(WindowPlacement.allCases.map(\.rawValue).joined(separator: ", ")).")
+            let windows = (try? await client.listWindows()) ?? []
+            if let place = proposal.payload.text.flatMap(WindowPlacement.init(rawValue:)) {
+                let target = await commandTarget(in: windows, client: client)
+                guard isCurrent(epoch) else { return }
+                let moved = if let window = target?.window { await placeWindow(window, place) } else { false }
+                if !moved { receipt = .refused(proposal, since: startNS, code: "window_unmoved", message: "That window can't be moved.") }
+            } else {
+                receipt = .refused(proposal, since: startNS, code: "invalid_action", message: "Say window and one of: \(WindowPlacement.allCases.map(\.rawValue).joined(separator: ", ")).")
+            }
         }
         guard isCurrent(epoch) else { return }
         Self.log("window ok=\(receipt.ok) \(receipt.refusalCode ?? "")")

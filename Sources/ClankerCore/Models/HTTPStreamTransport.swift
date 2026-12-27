@@ -32,13 +32,20 @@ private final class DirectRequest: NSObject, URLSessionTaskDelegate {
 public final class URLSessionLiveHTTPStreamTransport: LiveHTTPStreamTransport, @unchecked Sendable {
     private let remoteSession: URLSession
     private let localSession: URLSession
+    private let ownsSessions: Bool
+    private let configLock = NSLock()
+    private var _longestReply = 16 << 20
     /// Far beyond any reply. A server that never stops sending would fill the memory.
-    var longestReply = 16 << 20
+    var longestReply: Int {
+        get { configLock.withLock { _longestReply } }
+        set { configLock.withLock { _longestReply = newValue } }
+    }
 
     public init(session: URLSession? = nil) {
         if let session {
             self.remoteSession = session
             self.localSession = session
+            self.ownsSessions = false
         } else {
             let remoteCfg = URLSessionConfiguration.ephemeral
             remoteCfg.timeoutIntervalForRequest = 60
@@ -51,6 +58,14 @@ public final class URLSessionLiveHTTPStreamTransport: LiveHTTPStreamTransport, @
             localCfg.timeoutIntervalForResource = 300
             localCfg.connectionProxyDictionary = [:]
             self.localSession = URLSession(configuration: localCfg)
+            self.ownsSessions = true
+        }
+    }
+
+    deinit {
+        if ownsSessions {
+            remoteSession.finishTasksAndInvalidate()
+            localSession.finishTasksAndInvalidate()
         }
     }
 

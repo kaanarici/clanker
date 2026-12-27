@@ -154,7 +154,8 @@ public enum WidgetBlock: Equatable, Codable, Sendable {
             guard !buttons.isEmpty else { return nil }
             return .actions(buttons: buttons)
         case "html":
-            guard let source = dict["html"] as? String, !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            guard let source = (dict["html"] as? String) ?? (dict["source"] as? String),
+                  !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
             return .html(source: source, height: num("height"))
         default:
             // Graceful fallback for any unexpected block kind that still carries readable content.

@@ -51,7 +51,10 @@ public struct WakeWordMatcher: Sendable {
 
     /// The phrase heard, unless one already fired within the cooldown.
     public mutating func consider(_ transcript: String, at now: Date) -> String? {
-        if let last = lastFiredAt, now.timeIntervalSince(last) < cooldown { return nil }
+        if let last = lastFiredAt {
+            let elapsed = now.timeIntervalSince(last)
+            if elapsed >= 0 && elapsed < cooldown { return nil }
+        }
         guard let found = match(transcript) else { return nil }
         lastFiredAt = now
         return found

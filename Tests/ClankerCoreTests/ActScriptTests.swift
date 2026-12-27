@@ -35,9 +35,12 @@ final class ActScriptTests: XCTestCase {
     }
 
     func testAnythingElseIsNotAnAction() {
-        for line in ["", "   ", "click", "click 3", "click the button", "choose 3 4", "key", "scroll 3 4", "drag 1 2 3", "drag 1 2 3 4 5", "hover 3", "window", "open", "Now I will click", "```"] {
+        for line in ["", "   ", "click", "click 3", "click the button", "choose 3 4", "type", "key", "scroll 3 4", "scroll 3 4 sideways", "drag 1 2 3", "drag 1 2 3 4 5", "hover 3", "window", "open", "Now I will click", "```"] {
             XCTAssertEqual(read(line), "nothing", line)
         }
+        let area = CGRect(x: 0, y: 25, width: 1200, height: 700)
+        let centered = WindowPlacement.center.frame(in: area, size: CGSize(width: 1600, height: 900))
+        XCTAssertEqual(centered, area, "center placement must clamp oversized windows to the visible screen area")
     }
 
     func testOnlyANearMissOfOneControlIsMoved() {

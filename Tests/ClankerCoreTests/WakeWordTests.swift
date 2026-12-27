@@ -87,6 +87,35 @@ final class WakeWordGateTests: XCTestCase {
         XCTAssertEqual(gate.bufferedSampleCount, 0)
         XCTAssertFalse(gate.isOpen)
     }
+
+    func testSameChunkEndAndImmediateOnsetStaySeparateOrderedSegmentsAndNaNSamplesStaySafe() {
+        var gate = WakeWordGate()
+        _ = gate.processSegments(hiss(200))
+        _ = gate.processSegments(tone(800, amplitude: 0.1, ms: 60))
+        // Consume 980 ms of the 1000 ms quiet tail (1 frame left before close).
+        _ = gate.processSegments(hiss(980))
+        XCTAssertTrue(gate.isOpen)
+        // One buffer holds the final 20 ms closing frame AND an immediate 40 ms new utterance.
+        let boundary = hiss(20) + tone(800, amplitude: 0.1, ms: 40)
+        let segments = gate.processSegments(boundary)
+        XCTAssertEqual(segments.count, 2, "end and immediate onset in one chunk must split into ordered segments")
+        XCTAssertTrue(segments[0].ended)
+        XCTAssertFalse(segments[0].onset)
+        XCTAssertTrue(segments[1].onset)
+        XCTAssertFalse(segments[1].ended)
+        XCTAssertTrue(gate.isOpen)
+
+        // Tiny sampleRate and NaN samples in room mode must never trap, hang, or poison the high-pass filter.
+        var tiny = WakeWordGate(sampleRate: 1, sensitivity: .room)
+        _ = tiny.processSegments([.nan, .infinity, -.infinity, 0.0, 0.0])
+        var room = WakeWordGate(sensitivity: .room)
+        var poison = tone(1000, amplitude: 0.05, ms: 20)
+        poison[0] = .nan
+        _ = room.processSegments(poison)
+        let after = room.processSegments(tone(1000, amplitude: 0.05, ms: 60))
+        XCTAssertTrue(after.contains { $0.onset || !$0.samples.isEmpty })
+        XCTAssertTrue(room.noiseFloor.isFinite)
+    }
 }
 
 final class WakeWordMatcherTests: XCTestCase {
@@ -118,6 +147,8 @@ final class WakeWordMatcherTests: XCTestCase {
         XCTAssertNil(m.consider("computer", at: t0.addingTimeInterval(0.3)))
         XCTAssertNil(m.consider("computer open", at: t0.addingTimeInterval(2.4)))
         XCTAssertNotNil(m.consider("computer", at: t0.addingTimeInterval(2.6)))
+        // Backward NTP clock jump must never freeze wake-word matching.
+        XCTAssertNotNil(m.consider("computer", at: t0.addingTimeInterval(-60)))
     }
 }
 

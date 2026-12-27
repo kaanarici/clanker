@@ -158,7 +158,11 @@ extension LiveCompanionController {
         case .gptLiveTranscribe:
             let client = GPTLiveTranscribeClient(allowNetworkTransmission: preferences.model.allowNetworkTransmission && key?.isEmpty == false, runtimeAPIKey: key)
             client.budget = budget
-            client.context = { SpeechContext.current(locale: locale) }
+            let sharedApp = preferences.sharedApplicationID
+            let excludedApps = preferences.excludedApplicationIDs
+            client.context = {
+                SpeechContext.current(locale: locale, sharedApplicationID: sharedApp, excludedApplicationIDs: excludedApps)
+            }
             return client
         case .offlineStub: return OfflineStubTranscriber()
         }

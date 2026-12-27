@@ -27,21 +27,59 @@ public enum LiveWebSocketTransportError: Error, LocalizedError, Equatable {
     }
 }
 
+private final class DirectWebSocketDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 public final class URLSessionLiveWebSocketTransport: LiveWebSocketTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var task: URLSessionWebSocketTask?
-    private let session: URLSession
+    private let remoteSession: URLSession
+    private let localSession: URLSession
+    private let ownsSessions: Bool
+    private static let maxFrameBytes = 16 << 20
 
-    public init(session: URLSession = .shared) {
-        self.session = session
+    public init(session: URLSession? = nil) {
+        if let session {
+            self.remoteSession = session
+            self.localSession = session
+            self.ownsSessions = false
+        } else {
+            let remoteCfg = URLSessionConfiguration.ephemeral
+            remoteCfg.urlCache = nil
+            remoteCfg.httpShouldSetCookies = false
+            self.remoteSession = URLSession(configuration: remoteCfg, delegate: DirectWebSocketDelegate(), delegateQueue: nil)
+
+            let localCfg = URLSessionConfiguration.ephemeral
+            localCfg.urlCache = nil
+            localCfg.httpShouldSetCookies = false
+            localCfg.connectionProxyDictionary = [:]
+            self.localSession = URLSession(configuration: localCfg, delegate: DirectWebSocketDelegate(), delegateQueue: nil)
+            self.ownsSessions = true
+        }
+    }
+
+    deinit {
+        if ownsSessions {
+            remoteSession.finishTasksAndInvalidate()
+            localSession.finishTasksAndInvalidate()
+        }
     }
 
     public func connect(url: URL, headers: [String: String]) async throws {
         var req = URLRequest(url: url)
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        req.httpShouldHandleCookies = false
         for (k, v) in headers {
             req.setValue(v, forHTTPHeaderField: k)
         }
+        let session = ModelProviderKind.isLocalEndpoint(url.absoluteString) ? localSession : remoteSession
         let wsTask = session.webSocketTask(with: req)
+        wsTask.maximumMessageSize = Self.maxFrameBytes
         lock.withLock {
             task?.cancel(with: .normalClosure, reason: nil)
             task = wsTask

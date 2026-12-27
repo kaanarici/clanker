@@ -107,7 +107,7 @@ extension HTTPStreamingModelAdapter {
         }
 
         bill()
-        if truncated && completedCalls.isEmpty { return failTruncated(responseID) }
+        if truncated { return failTruncated(responseID) }
         await completeResponse(responseID: responseID, assistantText: assistantText, completedCalls: completedCalls)
     }
 
@@ -120,20 +120,38 @@ extension HTTPStreamingModelAdapter {
         let bill = { self.recordUsage(input: promptTokens, output: outputTokens, cached: cachedTokens) }
         let markFirstOutput = firstOutputMarker(sentNS: sentNS)
 
-        func ingestGeminiObject(_ obj: [String: Any]) {
+        func ingestGeminiObject(_ obj: [String: Any]) -> Bool {
+            if let err = obj["error"] as? [String: Any] {
+                let rawStatus = (err["status"] as? String) ?? (err["code"] as? String)
+                let numCode = err["code"] as? Int
+                let msg = SecretScrubber.scrub((err["message"] as? String) ?? "", knownSecrets: runtimeAPIKey.map { [$0] } ?? [])
+                if clearActiveResponse(responseID) {
+                    if rawStatus == "UNAUTHENTICATED" || numCode == 401 || numCode == 403 {
+                        onAuthRejected?()
+                    } else if rawStatus == "RESOURCE_EXHAUSTED" || numCode == 429 {
+                        onServerError?("rate_limit_exceeded", msg)
+                    } else {
+                        onServerError?(rawStatus ?? "server_error", msg)
+                    }
+                }
+                return false
+            }
             if let usage = obj["usageMetadata"] as? [String: Any] {
                 promptTokens = SafeJSON.tokens(usage["promptTokenCount"]) ?? promptTokens
                 cachedTokens = SafeJSON.tokens(usage["cachedContentTokenCount"]) ?? cachedTokens
-                // Thinking is billed as output and counted apart.
-                if let said = SafeJSON.tokens(usage["candidatesTokenCount"]) { outputTokens = said + (SafeJSON.tokens(usage["thoughtsTokenCount"]) ?? 0) }
+                // Thinking is billed as output and counted apart, even if no candidate text was emitted.
+                let said = SafeJSON.tokens(usage["candidatesTokenCount"])
+                let thought = SafeJSON.tokens(usage["thoughtsTokenCount"])
+                if said != nil || thought != nil { outputTokens = (said ?? 0) + (thought ?? 0) }
             }
             let candidate = (obj["candidates"] as? [[String: Any]])?.first
             if candidate?["finishReason"] as? String == "MAX_TOKENS" { truncated = true }
             guard let content = candidate?["content"] as? [String: Any],
                   let parts = content["parts"] as? [[String: Any]]
-            else { return }
+            else { return true }
             for part in parts {
-                if let text = part["text"] as? String, !text.isEmpty {
+                if (part["thought"] as? Bool) != true,
+                   let text = part["text"] as? String, !text.isEmpty {
                     markFirstOutput()
                     assistantText += text
                 }
@@ -152,19 +170,21 @@ extension HTTPStreamingModelAdapter {
                     if let completed { completedCalls.append(completed) }
                 }
             }
+            return true
         }
 
         let end = try await readStream(lines, responseID: responseID, unfinished: bill) { obj in
             ingestGeminiObject(obj)
-            return true
         }
         guard case .finished(let plainBody) = end else { return }
 
         if let data = plainBody {
             if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                ingestGeminiObject(obj)
+                if !ingestGeminiObject(obj) { bill(); return }
             } else if let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-                for obj in arr { ingestGeminiObject(obj) }
+                for obj in arr {
+                    if !ingestGeminiObject(obj) { bill(); return }
+                }
             }
         }
 
@@ -316,22 +336,49 @@ extension HTTPStreamingModelAdapter {
         var reachedEnd = false
         defer { if !reachedEnd { unfinished() } }
         var plainLines: [String] = []
+        var sseDataLines: [String] = []
         var sawSSE = false
+        var sawDone = false
+        func flushSSE() -> Bool {
+            guard !sseDataLines.isEmpty else { return true }
+            let joined = sseDataLines.joined(separator: "\n")
+            sseDataLines.removeAll(keepingCapacity: true)
+            if joined == "[DONE]" { sawDone = true; return true }
+            guard let data = joined.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return true }
+            return handle(obj)
+        }
         for try await line in lines {
             if Task.isCancelled || lock.withLock({ stoppedByUser || activeResponseID != responseID }) { return .stopped }
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { continue }
+            if trimmed.isEmpty {
+                if !flushSSE() { return .stopped }
+                if sawDone { break }
+                continue
+            }
             guard trimmed.hasPrefix("data:") else {
-                if !trimmed.hasPrefix("event:") && !trimmed.hasPrefix(":") { plainLines.append(trimmed) }
+                if !trimmed.hasPrefix("event:") && !trimmed.hasPrefix(":") && !trimmed.hasPrefix("id:") && !trimmed.hasPrefix("retry:") {
+                    plainLines.append(trimmed)
+                }
                 continue
             }
             sawSSE = true
-            let payload = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            if payload == "[DONE]" { break }
-            guard let data = payload.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
-            if !handle(obj) { return .stopped }
+            let afterColon = trimmed.dropFirst(5)
+            let payload = String(afterColon.first == " " ? afterColon.dropFirst() : afterColon)
+            if payload == "[DONE]" {
+                if !flushSSE() { return .stopped }
+                sawDone = true
+                break
+            }
+            if sseDataLines.isEmpty,
+               let data = payload.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if !handle(obj) { return .stopped }
+            } else {
+                sseDataLines.append(payload)
+            }
         }
+        if !sawDone && !flushSSE() { return .stopped }
         reachedEnd = true
         return .finished(plainBody: sawSSE || plainLines.isEmpty ? nil : plainLines.joined(separator: "\n").data(using: .utf8))
     }
@@ -367,7 +414,8 @@ extension HTTPStreamingModelAdapter {
     static func extractHTTPError(statusCode: Int, body: String) -> (code: String, message: String) {
         if statusCode == 404 { return ("model_not_found", "Check the model or server URL.") }
         if let data = body.data(using: .utf8),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let parsed = try? JSONSerialization.jsonObject(with: data),
+           let obj = (parsed as? [String: Any]) ?? (parsed as? [[String: Any]])?.first,
            let err = obj["error"] as? [String: Any] {
             let rawCode = (err["code"] as? String) ?? (err["type"] as? String) ?? (err["status"] as? String)
             let msg = (err["message"] as? String) ?? ""

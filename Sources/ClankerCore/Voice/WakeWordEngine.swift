@@ -263,10 +263,12 @@ final class WakeWordListenPath: @unchecked Sendable {
     func ingest(_ samples: [Float]) {
         lock.withLock {
             guard live else { return }
-            let out = gate.process(samples)
-            if out.onset { speech.begin(contextualStrings: contextual) }
-            if live, !out.samples.isEmpty { speech.append(out.samples, sampleRate: gate.sampleRate) }
-            if live, out.ended { speech.end() }
+            for out in gate.processSegments(samples) {
+                guard live else { break }
+                if out.onset { speech.begin(contextualStrings: contextual) }
+                if live, !out.samples.isEmpty { speech.append(out.samples, sampleRate: gate.sampleRate) }
+                if live, out.ended { speech.end() }
+            }
         }
     }
 }

@@ -312,13 +312,14 @@ public final class OverlayStageEngine: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         let normalized = targetRectCG.standardized
         guard normalized.width >= 4, normalized.height >= 4 else { return }
+        let clampedRadius = cornerRadius.map { max(0, $0) }
         if let idx = frosts.firstIndex(where: { $0.id == id }) {
             frosts[idx].targetRectCG = normalized
             frosts[idx].isCancelled = false
             frosts[idx].cancelFade = 1.0
             frosts[idx].accentColor = accentColor
             frosts[idx].colorHex = colorHex ?? frosts[idx].colorHex
-            frosts[idx].cornerRadius = cornerRadius ?? frosts[idx].cornerRadius
+            frosts[idx].cornerRadius = clampedRadius ?? frosts[idx].cornerRadius
         } else {
             var frost = FrostSpotlightState(
                 id: id,
@@ -330,7 +331,7 @@ public final class OverlayStageEngine: @unchecked Sendable {
                 accentColor: accentColor
             )
             frost.colorHex = colorHex
-            frost.cornerRadius = cornerRadius
+            frost.cornerRadius = clampedRadius
             frosts.append(frost)
         }
     }

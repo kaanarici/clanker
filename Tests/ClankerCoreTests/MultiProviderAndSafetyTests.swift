@@ -880,4 +880,96 @@ final class MultiProviderAndSafetyTests: XCTestCase {
                        "failed response must remove its call IDs from unansweredCallIDs")
         await adapter.disconnect()
     }
+
+    func testGeminiSkipsThoughtPartsHandlesStreamErrorsAndAnthropicRejectsTruncatedToolCalls() async throws {
+        // 1. Gemini skips thought:true parts, bills thought-only tokens, and handles mid-stream error frames + array HTTP errors.
+        let gemHTTP = MockLiveHTTPStreamTransport()
+        gemHTTP.enqueueSSE([
+            ["candidates": [["content": ["parts": [
+                ["text": "internal chain of thought", "thought": true],
+                ["text": "Done."]
+            ]]]], "usageMetadata": ["promptTokenCount": 100, "thoughtsTokenCount": 40]]
+        ])
+        let gemAdapter = HTTPStreamingModelAdapter(configuration: .defaultGemini, transport: gemHTTP)
+        let texts = TestBox<[String]>([])
+        gemAdapter.onTextReply = { text, _ in texts.mutate { $0.append(text) } }
+        let gemDone = expectation(description: "gemini finished")
+        gemAdapter.onTaskFinished = { gemDone.fulfill() }
+        await gemAdapter.submitInstruction("Check", observation: observation(), frame: nil, deicticCrop: nil,
+                                           steeringRevision: 1, displayGeneration: 0, connectionNamespace: 1)
+        await fulfillment(of: [gemDone], timeout: 3)
+        XCTAssertEqual(texts.get(), ["Done."], "Gemini thought:true parts must never leak into assistantText")
+
+        let errHTTP = MockLiveHTTPStreamTransport()
+        errHTTP.enqueueSSE([
+            ["error": ["code": 429, "status": "RESOURCE_EXHAUSTED", "message": "quota exceeded for sk-secret1234567890123456"]]
+        ])
+        let errAdapter = HTTPStreamingModelAdapter(configuration: .defaultGemini, runtimeAPIKey: "sk-secret1234567890123456", transport: errHTTP)
+        let errs = TestBox<[(String, String)]>([])
+        errAdapter.onServerError = { code, msg in errs.mutate { $0.append((code, msg)) } }
+        await errAdapter.submitInstruction("Check", observation: observation(), frame: nil, deicticCrop: nil,
+                                           steeringRevision: 1, displayGeneration: 0, connectionNamespace: 1)
+        let gotErr = await waitUntil(2) { !errs.get().isEmpty }
+        XCTAssertTrue(gotErr)
+        XCTAssertEqual(errs.get().first?.0, "rate_limit_exceeded")
+        XCTAssertFalse(errs.get().first?.1.contains("sk-secret1234567890123456") ?? true)
+        let arrayErr = HTTPStreamingModelAdapter.extractHTTPError(
+            statusCode: 429,
+            body: #"[{"error":{"status":"RESOURCE_EXHAUSTED","message":"slow down"}}]"#
+        )
+        XCTAssertEqual(arrayErr.code, "rate_limit_exceeded")
+
+        // 2. Anthropic reply truncated at max_tokens after an empty tool_use block must fail as output_truncated, not run {}.
+        let antHTTP = MockLiveHTTPStreamTransport()
+        antHTTP.enqueueSSE([
+            ["type": "content_block_start", "index": 0, "content_block": ["type": "tool_use", "id": "tu_1", "name": "click"]],
+            ["type": "content_block_stop", "index": 0],
+            ["type": "message_delta", "delta": ["stop_reason": "max_tokens"]]
+        ])
+        let antAdapter = HTTPStreamingModelAdapter(configuration: .defaultAnthropic, transport: antHTTP)
+        let antErrs = TestBox<[String]>([])
+        antAdapter.onServerError = { code, _ in antErrs.mutate { $0.append(code) } }
+        await antAdapter.submitInstruction("Click", observation: observation(), frame: nil, deicticCrop: nil,
+                                           steeringRevision: 1, displayGeneration: 0, connectionNamespace: 1)
+        let gotTrunc = await waitUntil(2) { !antErrs.get().isEmpty }
+        XCTAssertTrue(gotTrunc)
+        XCTAssertEqual(antErrs.get(), ["output_truncated"])
+    }
+
+    func testSpeechContextFiltersBlockedAndExcludedAppsAndCoreEdgeGuardsHold() {
+        // SpeechContext never leaks blocked password managers or excluded/non-shared apps.
+        let apps: [(bundleID: String?, name: String?, path: String?)] = [
+            ("com.1password.1password", "1Password", "/Applications/1Password.app/Contents/MacOS/1Password"),
+            ("com.apple.keychainaccess", "Keychain Access", "/System/Applications/Utilities/Keychain Access.app/Contents/MacOS/Keychain Access"),
+            ("com.apple.Safari", "Safari", "/Applications/Safari.app/Contents/MacOS/Safari"),
+            ("com.apple.Notes", "Notes", "/System/Applications/Notes.app/Contents/MacOS/Notes"),
+        ]
+        let filtered = SpeechContext.build(languages: ["en"], apps: apps, sharedApplicationID: nil, excludedApplicationIDs: ["com.apple.Notes"])
+        XCTAssertEqual(filtered.keywords, ["Clanker", "Safari"])
+        let sharedOnly = SpeechContext.build(languages: ["en"], apps: apps, sharedApplicationID: "com.apple.Notes", excludedApplicationIDs: [])
+        XCTAssertEqual(sharedOnly.keywords, ["Clanker", "Notes"])
+
+        // Whitespace-padded loopback URLs still classify as local endpoints.
+        XCTAssertTrue(ModelProviderKind.isLocalEndpoint(" http://127.0.0.1:11434/v1 "))
+
+        // CLI flag parsing rejects missing --voice argument and never swallows --read-only.
+        XCTAssertEqual(AppLaunch.unknownOption(["Clanker", "--voice", "--read-only"]), "--voice")
+        XCTAssertEqual(AppLaunch.unknownOption(["Clanker", "--api-key-file", "--practice"]), "--api-key-file")
+        XCTAssertTrue(AppLaunch.parsePreferences(["Clanker", "--voice", "--read-only"], hasKey: true).readOnlyGuidanceOnly)
+
+        // Deictic resolver rejects off-display pointers instead of clamping to the wrong screen edge.
+        let obs = observation()
+        let log = CursorTrajectoryLog()
+        log.record(pointCG: CGPoint(x: 3200, y: 400), atMonotonicNS: 100)
+        let utt = TranscriptUtterance(
+            itemID: "u-off", text: "click this",
+            words: [TimedWord(word: "this", startMonotonicNS: 90, endMonotonicNS: 110)],
+            isFinal: true, speechOnsetNS: 90, completedNS: 110
+        )
+        XCTAssertNil(DeicticPointerResolver().resolve(utterance: utt, cursorLog: log, observation: obs))
+
+        // Gemini HTML widget block using "source" key decodes cleanly.
+        let decoded = WidgetBlock.decode(from: ["kind": "html", "source": "<div>hi</div>", "height": 120])
+        XCTAssertEqual(decoded, WidgetBlock.html(source: "<div>hi</div>", height: 120))
+    }
 }
