@@ -259,6 +259,7 @@ extension LiveCompanionController {
     func executeLook(_ proposal: ValidatedActionProposal) async {
         let epoch = coordinator.stateEpoch
         await refreshDisplays()
+        guard isCurrent(epoch) else { return }
         let ids = cachedDisplays.map(\.displayID)
         guard let wanted = proposal.payload.targetDisplayID, ids.contains(wanted) else {
             let asked = proposal.payload.targetDisplayID.map(String.init) ?? "?"

@@ -93,14 +93,26 @@ extension LiveCompanionController {
         guard !name.isEmpty else { return await finish(("app_not_found", "No app name was given.")) }
         noteFirstInput(from: proposal.sourceObservation)
         let frontBefore = frontAppPID()
-        guard let pid = await launchApp?(name) else {
+        let launchOutcome: Result<UInt32, AppLaunch.LaunchFailure>
+        if let launchAppResult {
+            launchOutcome = await launchAppResult(name)
+        } else if let pid = await launchApp?(name) {
+            launchOutcome = .success(pid)
+        } else {
+            launchOutcome = .failure(.notFound)
+        }
+        let pid: UInt32
+        switch launchOutcome {
+        case .success(let launchedPID):
+            pid = launchedPID
+        case .failure(let failure):
             guard isCurrent(epoch) else { return }
-            switch AppLaunch.takeFailure() {
+            switch failure {
             case .ambiguous(let matches):
                 return await finish(("ambiguous_app", "Multiple apps match \(name): \(matches.joined(separator: ", ")). Name the exact app."))
             case .launchFailed(let reason):
                 return await finish(("launch_failed", "Could not launch \(name): \(reason)."))
-            case nil:
+            case .notFound:
                 return await finish(("app_not_found", "\(name) isn't installed."))
             }
         }

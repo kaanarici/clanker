@@ -779,7 +779,11 @@ public final class LiveCompanionController: ObservableObject {
     var passedOver: (frameID: UInt64, windows: Set<UInt64>) = (0, [])
 
     /// Launches an app by name if needed (set by the app; tests inject a fake). Returns its pid.
-    public var launchApp: ((String) async -> UInt32?)?
+    public var launchApp: ((String) async -> UInt32?)? {
+        didSet { launchAppResult = nil }
+    }
+    /// Live host launcher returning typed failure reasons without global mutable state.
+    var launchAppResult: ((String) async -> Result<UInt32, AppLaunch.LaunchFailure>)?
 
     /// Populated by the live Mac host only. Practice and tests cannot quit real apps.
     var quitTargets: () -> [NamedAppQuit] = { [] }

@@ -29,6 +29,7 @@ final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegate, @unch
     let keepingOwnWindows: Set<UInt32>
     private let effectiveKeptOwn: Set<UInt32>
     let usesAppLevelExclusion: Bool
+    private let canUpgradeToAppExclusion: Bool
     private var stream: SCStream?
     private let queue = DispatchQueue(label: "clanker.sck.warm", qos: .userInteractive)
     private var latestBuffer: CVPixelBuffer?
@@ -51,7 +52,8 @@ final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegate, @unch
         excludedIDs: Set<CGWindowID>,
         keepingOwnWindows: Set<UInt32>,
         effectiveKeptOwn: Set<UInt32>,
-        usesAppLevelExclusion: Bool
+        usesAppLevelExclusion: Bool,
+        canUpgradeToAppExclusion: Bool
     ) {
         self.displayID = displayID
         self.boundsCG = boundsCG
@@ -62,6 +64,7 @@ final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegate, @unch
         self.keepingOwnWindows = keepingOwnWindows
         self.effectiveKeptOwn = effectiveKeptOwn
         self.usesAppLevelExclusion = usesAppLevelExclusion
+        self.canUpgradeToAppExclusion = canUpgradeToAppExclusion
         super.init()
     }
 
@@ -88,6 +91,7 @@ final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegate, @unch
         keepingOwnWindows: Set<UInt32>,
         effectiveKeptOwn: Set<UInt32>,
         usesAppLevelExclusion: Bool,
+        canUpgradeToAppExclusion: Bool,
         filter: SCContentFilter
     ) async throws -> WarmDisplayStream {
         let cfg = makeConfiguration(width: width, height: height, highFrameRate: true)
@@ -100,7 +104,8 @@ final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegate, @unch
             excludedIDs: excludedIDs,
             keepingOwnWindows: keepingOwnWindows,
             effectiveKeptOwn: effectiveKeptOwn,
-            usesAppLevelExclusion: usesAppLevelExclusion
+            usesAppLevelExclusion: usesAppLevelExclusion,
+            canUpgradeToAppExclusion: canUpgradeToAppExclusion
         )
         let stream = SCStream(filter: filter, configuration: cfg, delegate: holder)
         holder.stream = stream
@@ -135,9 +140,9 @@ final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegate, @unch
             return self.effectiveKeptOwn == keepingOwnWindows.subtracting(excludedIDs)
         }
         if self.excludedIDs != excludedIDs { return false }
-        // If stream started when our process had zero windows, upgrade once to app-level exclusion
-        // the moment any own-process window appears on screen.
-        return !hasOwnVisibleWindows()
+        // If stream started when our process had zero windows (and no foreign exclusion prevented
+        // app-level exclusion), upgrade once to app-level exclusion when an own window appears.
+        return !(canUpgradeToAppExclusion && hasOwnVisibleWindows())
     }
 
     func setHighFrameRate(_ boosted: Bool) async {
@@ -299,8 +304,10 @@ final class WarmDisplayStream: NSObject, SCStreamOutput, SCStreamDelegate, @unch
     func latestSnapshot(minFrameNS: UInt64, waitMS: Int, maxSide: Int, quality: Double) async -> ScreenCapturePipeline.Screenshot? {
         await waitForFreshness(minFrameNS: minFrameNS, waitMS: waitMS)
 
-        let (pb, seq, cached) = lock.withLock {
-            (latestBuffer, freshness.frameSequence, cachedEncoded)
+        let (pb, seq, cached) = lock.withLock { () -> (CVPixelBuffer?, UInt64, CachedEncodedSnapshot?) in
+            guard !Task.isCancelled, !stopped else { return (nil, 0, nil) }
+            guard minFrameNS == 0 || freshness.isSatisfied(minFrameNS: minFrameNS) else { return (nil, 0, nil) }
+            return (latestBuffer, freshness.frameSequence, cachedEncoded)
         }
         guard let pb else { return nil }
 

@@ -4,23 +4,21 @@ import Foundation
 /// Opening apps by the names people use. Beside it: which app a name means (`+Naming`), bringing its window into view
 /// (`+Surfacing`), and what the app and the developer probes share at launch (`+Setup`).
 public enum AppLaunch {
-    /// Why the last app didn't open; nil when there is no such app.
-    enum LaunchFailure: Equatable, Sendable {
+    /// Why an app didn't open.
+    public enum LaunchFailure: Error, Equatable, Sendable {
+        case notFound
         case ambiguous([String])
         case launchFailed(String)
-    }
-
-    @MainActor private static var failure: LaunchFailure?
-
-    @MainActor static func takeFailure() -> LaunchFailure? {
-        defer { failure = nil }
-        return failure
     }
 
     /// The running app matching `name` (name, localized/bundle display name, alias, bundle id, or
     /// generic role like "browser"), or the installed one, launched and brought forward.
     @MainActor public static func openOrFindApp(named raw: String) async -> UInt32? {
-        failure = nil
+        try? await openOrFindAppResult(named: raw).get()
+    }
+
+    /// Like `openOrFindApp(named:)`, returning a typed failure instead of using global state.
+    @MainActor public static func openOrFindAppResult(named raw: String) async -> Result<UInt32, LaunchFailure> {
         let browser = await Task.detached(priority: .userInitiated) { defaultBrowserBundleID() }.value
         let running = NSWorkspace.shared.runningApplications.filter {
             $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
@@ -38,17 +36,18 @@ public enum AppLaunch {
         switch found {
         case .running(let hit):
             if let pid = hit.pid {
-                guard let app = running.first(where: { $0.pid == pid && !$0.isTerminated }) else { return nil }
+                guard let app = running.first(where: { $0.pid == pid && !$0.isTerminated }) else {
+                    return .failure(.launchFailed("it exited while switching to it"))
+                }
                 await bringForward(app)
-                return pid
+                return .success(pid)
             }
             // macOS ends idle apps on its own and goes on listing them as running.
             return await launch(hit.bundleURL)
         case .installed(let hit):
             return await launch(hit.bundleURL)
         case .ambiguous(let names):
-            failure = .ambiguous(names)
-            return nil
+            return .failure(.ambiguous(names))
         case .notFound:
             // A name loses its “.app”, and some bundle ids end that way.
             return await launch(NSWorkspace.shared.urlForApplication(withBundleIdentifier: raw))
@@ -62,17 +61,16 @@ public enum AppLaunch {
     }
 
     /// Opens it, or wakes the one macOS put to sleep. The process is known a moment later.
-    @MainActor private static func launch(_ url: URL?) async -> UInt32? {
-        guard let url else { return nil }
+    @MainActor private static func launch(_ url: URL?) async -> Result<UInt32, LaunchFailure> {
+        guard let url else { return .failure(.notFound) }
         do {
             let app = try await open(url)
             for _ in 0..<20 where app.pid == nil { try? await Task.sleep(for: .milliseconds(100)) }
-            if let pid = app.pid { return pid }
-            failure = .launchFailed("it didn't start")
+            if let pid = app.pid { return .success(pid) }
+            return .failure(.launchFailed("it didn't start"))
         } catch {
-            failure = .launchFailed(error.localizedDescription)
+            return .failure(.launchFailed(error.localizedDescription))
         }
-        return nil
     }
 
     private static func installedApps(defaultBrowserID: String?, bundleID: String) -> [AppCandidate] {

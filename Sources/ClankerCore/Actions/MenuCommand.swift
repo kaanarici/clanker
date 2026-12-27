@@ -161,10 +161,12 @@ extension LiveCompanionController {
     }
 
     /// Remembers where the command a card asks about would go.
-    func noteReviewedMenu(_ review: ActionReviewRequest) async {
+    func noteReviewedMenu(_ review: ActionReviewRequest, epoch: UInt64) async {
         reviewedMenu = nil
         guard isLive, let client = computahClient, let windows = try? await client.listWindows(),
-              let target = await commandTarget(in: windows, client: client) else { return }
+              isCurrent(epoch), coordinator.pendingReview?.commandID == review.commandID,
+              let target = await commandTarget(in: windows, client: client),
+              isCurrent(epoch), coordinator.pendingReview?.commandID == review.commandID else { return }
         reviewedMenu = (review.commandID, target.window, target.pid)
     }
 

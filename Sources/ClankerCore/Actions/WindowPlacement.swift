@@ -126,7 +126,8 @@ extension LiveCompanionController {
         // Every window has a new place: nothing seen before still holds.
         if receipt.ok { windowSnapshots.removeAll() }
         let doneNS = LiveClock.monotonicNanoseconds()
-        try? await Task.sleep(for: .milliseconds(receipt.ok ? 450 : 0))
+        let settleMS = receipt.ok ? Int((450.0 * outcomeTimeScale).rounded()) : 0
+        if settleMS > 0 { try? await Task.sleep(for: .milliseconds(settleMS)) }
         await replyWithScreen(receipt, callID: proposal.toolCallID, epoch: epoch, doneNS: doneNS, minFrameNS: LiveClock.monotonicNanoseconds(), endsReply: true)
     }
 }

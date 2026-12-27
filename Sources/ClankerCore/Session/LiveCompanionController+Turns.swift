@@ -578,14 +578,36 @@ extension LiveCompanionController {
             }
 
         case .reviewRequired(let review):
-            pendingReview = review
-            taskLabel = "Waiting for you"
             let epoch = coordinator.stateEpoch
+            let previous = actionTail, denialsAtIssue = confirmDenials, correctionsAtIssue = speechCorrections
             let target = review.kind == .hotkey ? nil : coordinator.pendingReviewTargetPointCG
+            if previous == nil {
+                pendingReview = review
+                taskLabel = "Waiting for you"
+            }
             trackTask { this in
+                await previous?.value
                 guard this.isCurrent(epoch), this.coordinator.pendingReview == review else { return }
-                if let target { await this.noteReviewedControl(review, at: target) }
-                if review.kind == .menuCommand { await this.noteReviewedMenu(review) }
+                if previous != nil {
+                    let whyNot: String? = if this.speechCorrections != correctionsAtIssue {
+                        "changed_by_user: not done. The user corrected the task first; follow their newest words"
+                    } else if this.confirmDenials != denialsAtIssue {
+                        "not_confirmed: the confirm before this action was not approved"
+                    } else if let callID, this.skippedCallIDs.remove(callID) != nil {
+                        "skipped: not done. An earlier action in this reply needs a look first"
+                    } else { nil }
+                    if let whyNot {
+                        _ = this.coordinator.resolvePendingReview(decision: .denied)
+                        if this.pendingReview == review { this.pendingReview = nil }
+                        if let callID { this.reply(callID, Self.json(ok: false, error: whyNot)) }
+                        return this.refreshUIState()
+                    }
+                    this.pendingReview = review
+                    this.taskLabel = "Waiting for you"
+                    this.refreshUIState()
+                }
+                if let target { await this.noteReviewedControl(review, at: target, epoch: epoch) }
+                if review.kind == .menuCommand { await this.noteReviewedMenu(review, epoch: epoch) }
                 guard this.isCurrent(epoch), this.coordinator.pendingReview == review else { return }
                 let outcome = await this.awaitOverlayConfirm(id: review.commandID, target: target, on: review.sourceObservation, label: review.summary,
                                                              startEpoch: epoch, usesComposerCard: true)

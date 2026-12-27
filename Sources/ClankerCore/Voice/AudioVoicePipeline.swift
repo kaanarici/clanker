@@ -129,7 +129,7 @@ public final class AudioVoicePipeline: @unchecked Sendable {
                 restartGeneration &+= 1
                 return restartGeneration
             }
-            guard source === mic, restartGeneration == expectedGen else { return nil }
+            guard source === mic || (state == .starting && startingSource === mic), restartGeneration == expectedGen else { return nil }
             return restartGeneration
         }
         guard let gen else { return }
@@ -143,7 +143,8 @@ public final class AudioVoicePipeline: @unchecked Sendable {
         Self.restarts.asyncAfter(deadline: .now() + restartDelays[attempt]) { [weak self] in
             guard let self else { return }
             let shouldReopen = self.lock.withLock { () -> Bool in
-                guard self.source === mic && self.restartGeneration == gen else {
+                guard (self.source === mic || (self.state == .starting && self.startingSource === mic))
+                        && self.restartGeneration == gen else {
                     if self.restartGeneration == gen { self.restarting = false }
                     return false
                 }

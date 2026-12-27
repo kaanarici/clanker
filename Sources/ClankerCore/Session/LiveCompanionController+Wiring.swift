@@ -303,6 +303,13 @@ extension LiveCompanionController {
                 return
             }
             audioPipeline.stopMicrophone(playCue: false)
+            audioPipeline.meter.stopSpeaking()
+            isUserSpeaking = false
+            wordsComing = false
+            liveTranscript = ""
+            voiceLevel = 0
+            voiceBands = Array(repeating: 0, count: 8)
+            releaseSpeechHold()
             let why = switch error {
             case AppleOnDeviceTranscriber.StartError.permission:
                 LiveIssue(kind: .speechUnavailable, title: "Speech Recognition is off", detail: "Allow speech recognition to dictate on this Mac.",

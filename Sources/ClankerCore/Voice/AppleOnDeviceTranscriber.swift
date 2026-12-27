@@ -28,6 +28,10 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
         self.localeIdentifier = localeIdentifier
     }
 
+    deinit {
+        cancelActive()
+    }
+
     public func setHandlers(
         onDelta: (@Sendable (TranscriptUtterance) -> Void)?,
         onFinal: (@Sendable (TranscriptUtterance) -> Void)?
@@ -46,7 +50,7 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
         guard let rec = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier)),
               rec.supportsOnDeviceRecognition
         else { throw StartError.language }
-        let previous = lock.withLock { () -> (SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?) in
+        let (previous, started) = lock.withLock { () -> ((SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?), PendingRecognition?) in
             let prev = (request, task)
             generation &+= 1
             request = nil
@@ -56,36 +60,42 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
             turnsExpectingFinal.removeAll()
             finalizedTurns.removeAll()
             self.recognizer = rec
-            beginRecognitionRequestLocked(anchorNS: LiveClock.monotonicNanoseconds())
-            return prev
+            let pending = prepareRecognitionRequestLocked(anchorNS: LiveClock.monotonicNanoseconds())
+            return (prev, pending)
         }
         previous.0?.endAudio()
         previous.1?.cancel()
+        if let started { startRecognitionTask(started) }
     }
 
     public func appendAudioChunk(_ chunk: AudioChunk, speechOnset: Bool) async {
-        let req: SFSpeechAudioBufferRecognitionRequest? = lock.withLock {
+        let work: (req: SFSpeechAudioBufferRecognitionRequest, pending: PendingRecognition?, preRoll: [AudioChunk])? = lock.withLock {
+            var pending: PendingRecognition?
+            var replay: [AudioChunk] = []
             if request == nil, recognizer != nil {
                 let cutoff = chunk.captureMonotonicNS > 400_000_000 ? chunk.captureMonotonicNS - 400_000_000 : 0
                 preRoll.removeAll { $0.captureMonotonicNS < cutoff }
-                guard speechOnset else {
+                guard speechOnset || chunk.isSpeech else {
                     preRoll.append(chunk)
                     if preRoll.count > 24 { preRoll.removeFirst() }
                     return nil
                 }
-                beginRecognitionRequestLocked(anchorNS: preRoll.first?.captureMonotonicNS ?? chunk.captureMonotonicNS)
-                for prior in preRoll {
-                    if let pcm = Self.pcmBuffer(from: prior) { request?.append(pcm) }
-                }
+                pending = prepareRecognitionRequestLocked(anchorNS: preRoll.first?.captureMonotonicNS ?? chunk.captureMonotonicNS)
+                replay = preRoll
                 preRoll.removeAll()
             }
             if (speechOnset || chunk.isSpeech), let id = activeTurnID {
                 turnsExpectingFinal.insert(id)
             }
-            return request
+            guard let req = request else { return nil }
+            return (req, pending, replay)
         }
-        guard let req, let pcmBuffer = Self.pcmBuffer(from: chunk) else { return }
-        req.append(pcmBuffer)
+        guard let work else { return }
+        if let pending = work.pending { startRecognitionTask(pending) }
+        for prior in work.preRoll {
+            if let pcm = Self.pcmBuffer(from: prior) { work.req.append(pcm) }
+        }
+        if let pcmBuffer = Self.pcmBuffer(from: chunk) { work.req.append(pcmBuffer) }
     }
 
     public func commitTurn(endedAtMonotonicNS: UInt64) async {
@@ -100,6 +110,10 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
     }
 
     public func stop() async {
+        cancelActive()
+    }
+
+    private func cancelActive() {
         let (req, activeTask) = lock.withLock { () -> (SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?) in
             generation &+= 1
             let r = request
@@ -156,17 +170,33 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
         return req
     }
 
-    private func beginRecognitionRequestLocked(anchorNS: UInt64) {
-        guard let rec = recognizer else { return }
+    private struct PendingRecognition {
+        let recognizer: SFSpeechRecognizer
+        let request: SFSpeechAudioBufferRecognitionRequest
+        let turnID: UInt64
+        let generation: UInt64
+        let anchorNS: UInt64
+    }
+
+    private func prepareRecognitionRequestLocked(anchorNS: UInt64) -> PendingRecognition? {
+        guard let rec = recognizer else { return nil }
         let req = Self.recognitionRequest(for: rec.locale)
         turnCounter += 1
         let turnID = turnCounter
-        let myGeneration = generation
-        let itemID = "apple-stt-\(turnID)"
         request = req
         activeTurnID = turnID
+        return PendingRecognition(recognizer: rec, request: req, turnID: turnID, generation: generation, anchorNS: anchorNS)
+    }
 
-        task = rec.recognitionTask(with: req) { [weak self, weak rec, weak req] result, error in
+    private func startRecognitionTask(_ pending: PendingRecognition) {
+        let rec = pending.recognizer
+        let req = pending.request
+        let turnID = pending.turnID
+        let myGeneration = pending.generation
+        let anchorNS = pending.anchorNS
+        let itemID = "apple-stt-\(turnID)"
+
+        let created = rec.recognitionTask(with: req) { [weak self, weak rec, weak req] result, error in
             guard let self else { return }
             guard let result else {
                 guard error != nil else { return }
@@ -208,6 +238,10 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
             let handler = self.lock.withLock { () -> (@Sendable (TranscriptUtterance) -> Void)? in
                 guard self.generation == myGeneration, let rec, self.recognizer === rec else { return nil }
                 if result.isFinal {
+                    if let req, self.request === req {
+                        self.request = nil
+                        self.activeTurnID = nil
+                    }
                     self.turnsExpectingFinal.remove(turnID)
                     guard self.finalizedTurns.insert(turnID).inserted else { return nil }
                     if self.finalizedTurns.count > 64 { self.finalizedTurns = self.finalizedTurns.filter { $0 + 32 > turnID } }
@@ -218,6 +252,12 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
             }
             handler?(utterance)
         }
+        let stale = lock.withLock { () -> Bool in
+            guard generation == myGeneration, activeTurnID == turnID, request === req else { return true }
+            task = created
+            return false
+        }
+        if stale { created.cancel() }
     }
 
     private static let formatLock = NSLock()

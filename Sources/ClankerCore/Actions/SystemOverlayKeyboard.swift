@@ -35,13 +35,61 @@ enum SystemOverlayKeyboard {
     private static let blockedTokens = ["loginwindow", "keychain", "password"]
         + LiveCompanionController.promptOwners.map { $0.lowercased() }
 
+    // Mirrors driver/crates/computah/src/policy.rs SENSITIVE_FIELD_PATTERNS.
     private static let sensitiveFieldPatterns: [String] = [
         "password", "passwort", "mot de passe", "contraseña", "contrasena", "senha",
         "passcode", "pin code", "pin number", "enter pin", "your pin", "security pin",
         "card pin", "atm pin", "debit pin", "bank pin", "account pin",
-        "one-time code", "otp", "verification code", "security code", "2fa", "totp",
-        "cvv", "cvc", "secret key", "private key", "recovery key", "seed phrase", "api key"
+        "unlock pin", "login pin", "device pin", "sim pin", "digit pin", "verification pin",
+        "personal identification number",
+        "cvv", "cvc", "card number", "credit card",
+        "one-time", "one time", "otp", "verification code", "security code", "2fa", "totp",
+        "secret key", "api key", "recovery key", "recovery phrase", "seed phrase", "mnemonic", "private key"
     ]
+
+    /// Strips zero-width/BiDi/control chars and folds Cyrillic/Greek confusable letters (mirroring policy.rs).
+    static func normalizedCredentialLabel(_ label: String) -> String {
+        var out = ""
+        out.reserveCapacity(label.count)
+        var lastWasSpace = true
+        for scalar in label.unicodeScalars {
+            let v = scalar.value
+            if v <= 0x1F || v == 0x7F || (0x200B...0x200F).contains(v) || (0x202A...0x202E).contains(v)
+                || (0x2066...0x2069).contains(v) || v == 0xFEFF {
+                continue
+            }
+            if scalar.properties.isWhitespace {
+                if !lastWasSpace { out.append(" "); lastWasSpace = true }
+                continue
+            }
+            lastWasSpace = false
+            let folded: Character = switch Character(scalar) {
+            case "а", "А", "α", "Α": "a"
+            case "в", "В", "β", "Β": "b"
+            case "с", "С": "c"
+            case "е", "Е", "ε", "Ε": "e"
+            case "н", "Н", "η", "Η": "h"
+            case "і", "І", "ι", "Ι": "i"
+            case "ј", "Ј": "j"
+            case "к", "К", "κ", "Κ": "k"
+            case "м", "М", "μ", "Μ": "m"
+            case "о", "О", "ο", "Ο": "o"
+            case "р", "Р", "ρ", "Ρ": "p"
+            case "ѕ", "Ѕ": "s"
+            case "т", "Т", "τ", "Τ": "t"
+            case "у", "У", "υ", "Υ": "y"
+            case "х", "Х", "χ", "Χ": "x"
+            default: Character(scalar)
+            }
+            out.append(contentsOf: String(folded).lowercased())
+        }
+        return out
+    }
+
+    static func isSensitiveFieldLabel(_ label: String) -> Bool {
+        let normalized = normalizedCredentialLabel(label)
+        return sensitiveFieldPatterns.contains(where: { normalized.contains($0) })
+    }
 
     static func isScreenLocked() -> Bool {
         guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
@@ -255,11 +303,8 @@ enum SystemOverlayKeyboard {
         for attr in labelAttrs {
             var val: CFTypeRef?
             if AXUIElementCopyAttributeValue(el, attr as CFString, &val) == .success,
-               let s = val as? String, !s.isEmpty {
-                let lower = s.lowercased()
-                if sensitiveFieldPatterns.contains(where: { lower.contains($0) }) {
-                    return ("password_field", "Refused to type into a sensitive credential field.")
-                }
+               let s = val as? String, !s.isEmpty, isSensitiveFieldLabel(s) {
+                return ("password_field", "Refused to type into a sensitive credential field.")
             }
         }
         return nil

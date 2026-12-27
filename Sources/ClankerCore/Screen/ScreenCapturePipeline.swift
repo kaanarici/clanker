@@ -33,6 +33,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
     private var excludedWindowNumbers: Set<CGWindowID> = []
     private var lockChanged: (@Sendable (Bool) -> Void)?
     private var warmStream: WarmDisplayStream?
+    private var warmStreamGeneration: UInt64 = 0
     private var streamIdleTask: Task<Void, Never>?
     private var streamRelaxTask: Task<Void, Never>?
     /// With no captures for this long the warm stream stops, so the processor and the recording indicator rest.
@@ -98,6 +99,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
             let previous = excludedWindowNumbers
             if previous == windowNumbers { return nil }
             excludedWindowNumbers = windowNumbers
+            warmStreamGeneration &+= 1
             guard let current = warmStream else { return nil }
             let mustInvalidate = Self.shouldInvalidateWarmStream(
                 usesAppLevelExclusion: current.usesAppLevelExclusion,
@@ -188,7 +190,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
             throw NSError(domain: "ScreenCapturePipeline", code: 1, userInfo: [NSLocalizedDescriptionKey: "Screen Recording permission not granted"])
         }
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        let excludedIDs = stateLock.withLock { excludedWindowNumbers }
+        let (excludedIDs, startGen) = stateLock.withLock { (excludedWindowNumbers, warmStreamGeneration) }
 
         // Fast path: reuse warm SCStream for this display when exclusion semantics still match.
         if !restricted, let existing = stateLock.withLock({ warmStream }),
@@ -218,6 +220,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
         var sharedWindowIDs = Set<CGWindowID>()
         var group = CGRect.null
         let usesAppLevelExclusion: Bool
+        let canUpgradeToAppExclusion: Bool
         let effectiveKeptOwn = keepingOwnWindows.subtracting(excludedIDs)
 
         if restricted {
@@ -239,6 +242,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
             filter = SCContentFilter(display: display, including: included)
             filter.includeMenuBar = false
             usesAppLevelExclusion = false
+            canUpgradeToAppExclusion = false
         } else {
             let foreignExcluded = content.windows.filter {
                 excludedIDs.contains($0.windowID) && $0.owningApplication?.processID != ownPID
@@ -250,6 +254,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
                 }
                 filter = SCContentFilter(display: display, excludingApplications: [ownApp], exceptingWindows: excepted)
                 usesAppLevelExclusion = true
+                canUpgradeToAppExclusion = false
             } else {
                 let excluded = content.windows.filter {
                     excludedIDs.contains($0.windowID)
@@ -257,6 +262,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
                 }
                 filter = SCContentFilter(display: display, excludingWindows: excluded)
                 usesAppLevelExclusion = false
+                canUpgradeToAppExclusion = foreignExcluded.isEmpty
             }
         }
         let bounds = display.frame
@@ -275,18 +281,24 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
                 keepingOwnWindows: keepingOwnWindows,
                 effectiveKeptOwn: effectiveKeptOwn,
                 usesAppLevelExclusion: usesAppLevelExclusion,
+                canUpgradeToAppExclusion: canUpgradeToAppExclusion,
                 filter: filter
             )
         }) {
-            let old = stateLock.withLock { () -> WarmDisplayStream? in
+            let (installed, old) = stateLock.withLock { () -> (Bool, WarmDisplayStream?) in
+                guard !isLocked, warmStreamGeneration == startGen else { return (false, nil) }
                 let prev = warmStream
                 warmStream = started
-                return prev
+                return (true, prev)
             }
             old?.stopDetached()
-            scheduleWarmStreamTimers()
-            if let hit = await started.latestSnapshot(minFrameNS: minFrameNS, waitMS: 220, maxSide: maxSide, quality: quality) {
-                return hit
+            if installed {
+                scheduleWarmStreamTimers()
+                if let hit = await started.latestSnapshot(minFrameNS: minFrameNS, waitMS: 220, maxSide: maxSide, quality: quality) {
+                    return hit
+                }
+            } else {
+                started.stopDetached()
             }
         }
         try Task.checkCancellation()
@@ -352,6 +364,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
     /// Stops any warm `SCStream` immediately (called on Stop, idle timeout, or screen lock).
     public func stopWarmStream() async {
         let (stream, idleTimer, relaxTimer) = stateLock.withLock { () -> (WarmDisplayStream?, Task<Void, Never>?, Task<Void, Never>?) in
+            warmStreamGeneration &+= 1
             let s = warmStream
             let t1 = streamIdleTask
             let t2 = streamRelaxTask
@@ -396,6 +409,7 @@ public final class ScreenCapturePipeline: NSObject, @unchecked Sendable {
     private func setLocked(_ locked: Bool) {
         let changed = stateLock.withLock { () -> (@Sendable (Bool) -> Void)? in
             isLocked = locked
+            if locked { warmStreamGeneration &+= 1 }
             return lockChanged
         }
         changed?(locked)

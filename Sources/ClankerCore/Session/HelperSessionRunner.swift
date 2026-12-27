@@ -118,6 +118,7 @@ final class HelperSessionRunner {
                 guard !runner.cancelled, !Task.isCancelled else { return }
                 controller.updateHelperState(id: runner.id, phase: .thinking)
                 let screen = await controller.helperScreen(displayID: runner.pinnedDisplayID)
+                guard !runner.cancelled, !Task.isCancelled else { return }
                 if let obs = screen?.observation {
                     runner.pinnedDisplayID = obs.transform.displayID
                     runner.remember(obs)
