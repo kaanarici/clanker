@@ -457,9 +457,15 @@ func answered(_ ws: MockLiveWebSocketTransport, _ callID: String) -> Bool {
 /// no turn at all, which the product can't produce, and the controller rightly drops it.
 @MainActor
 func startTask(_ ctrl: LiveCompanionController, _ text: String, on ws: MockLiveWebSocketTransport) async {
-    let before = modelTurnCount(ws)
+    let before = ws.sentJSONObjects().count
+    let wanted = text.trimmingCharacters(in: .whitespacesAndNewlines)
     ctrl.submitOrSteerPrompt(text)
-    _ = await waitUntil(5) { modelTurnCount(ws) > before }
+    _ = await waitUntil(5) {
+        ws.sentJSONObjects().dropFirst(before).contains {
+            ($0["type"] as? String) == "response.create" && ($0["generate"] as? Bool) != false
+                && "\($0["input"] ?? "")".contains(wanted)
+        }
+    }
 }
 
 /// Time that moves only when a test moves it. Work scheduled on it runs, in order, as it passes.

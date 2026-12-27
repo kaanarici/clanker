@@ -678,7 +678,7 @@ final class ClankerTests: XCTestCase {
         XCTAssertTrue(adapter.isBusy)
         XCTAssertEqual(errors.get(), [])
         ws.current.pushIncoming(#"{"type":"response.failed","response":{"id":"current","error":{"code":"current_error"}}}"#)
-        let finished = await waitUntil { !adapter.isBusy }
+        let finished = await waitUntil { !adapter.isBusy && !errors.get().isEmpty }
         XCTAssertTrue(finished)
         XCTAssertFalse(adapter.isBusy)
         XCTAssertEqual(errors.get(), ["current_error"])
