@@ -4,7 +4,7 @@ import Foundation
 extension HTTPStreamingModelAdapter {
     func consumeAnthropicStream(_ lines: AsyncThrowingStream<String, Error>, responseID: String, sentNS: UInt64) async throws {
         var assistantText = ""
-        var completedCalls: [CompletedToolCall] = []
+        var pendingCalls: [(itemID: String, callID: String, tool: TerraToolName, args: String)] = []
         var blockCalls: [Int: (itemID: String, callID: String, tool: TerraToolName, args: String)] = [:]
         var inputTokens = 0, cachedRead = 0, cacheWrite = 0, outputTokens = 0
         var truncated = false
@@ -53,10 +53,8 @@ extension HTTPStreamingModelAdapter {
 
             case "content_block_stop":
                 guard let index = obj["index"] as? Int, let entry = blockCalls.removeValue(forKey: index) else { return true }
-                let rawArgs = entry.args.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "{}" : entry.args
-                let (updates, completed) = finishCall(itemID: entry.itemID, callID: entry.callID, tool: entry.tool, arguments: rawArgs)
-                updates.forEach(emit)
-                if let completed { completedCalls.append(completed) }
+                // Defer finishCall/.ready emission until after stop_reason is seen so a max_tokens reply never executes truncated or fabricated {} calls.
+                pendingCalls.append(entry)
 
             case "message_delta":
                 if (obj["delta"] as? [String: Any])?["stop_reason"] as? String == "max_tokens" { truncated = true }
@@ -89,35 +87,42 @@ extension HTTPStreamingModelAdapter {
                 cacheWrite = SafeJSON.tokens(usage["cache_creation_input_tokens"]) ?? 0
                 outputTokens = SafeJSON.tokens(usage["output_tokens"]) ?? 0
             }
-            for (idx, block) in ((obj["content"] as? [[String: Any]]) ?? []).enumerated() {
-                if (block["type"] as? String) == "text", let text = block["text"] as? String {
-                    assistantText += text
-                } else if (block["type"] as? String) == "tool_use",
-                          let name = block["name"] as? String,
-                          let tool = TerraToolName(rawValue: name) {
-                    let callID = (block["id"] as? String) ?? "ant_\(responseID)_\(idx)"
-                    let itemID = "\(responseID)_\(idx)"
-                    let rawArgs = Self.jsonString((block["input"] as? [String: Any]) ?? [:])
-                    beginCall(itemID: itemID, callID: callID, tool: tool, responseID: responseID).forEach(emit)
-                    let (updates, completed) = finishCall(itemID: itemID, callID: callID, tool: tool, arguments: rawArgs)
-                    updates.forEach(emit)
-                    if let completed { completedCalls.append(completed) }
+            if !truncated {
+                for (idx, block) in ((obj["content"] as? [[String: Any]]) ?? []).enumerated() {
+                    if (block["type"] as? String) == "text", let text = block["text"] as? String {
+                        assistantText += text
+                    } else if (block["type"] as? String) == "tool_use",
+                              let name = block["name"] as? String,
+                              let tool = TerraToolName(rawValue: name) {
+                        let callID = (block["id"] as? String) ?? "ant_\(responseID)_\(idx)"
+                        let itemID = "\(responseID)_\(idx)"
+                        let rawArgs = Self.jsonString((block["input"] as? [String: Any]) ?? [:])
+                        beginCall(itemID: itemID, callID: callID, tool: tool, responseID: responseID).forEach(emit)
+                        pendingCalls.append((itemID: itemID, callID: callID, tool: tool, args: rawArgs))
+                    }
                 }
             }
         }
 
         bill()
         if truncated { return failTruncated(responseID) }
+        var completedCalls: [CompletedToolCall] = []
+        for entry in pendingCalls {
+            let rawArgs = entry.args.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "{}" : entry.args
+            let (updates, completed) = finishCall(itemID: entry.itemID, callID: entry.callID, tool: entry.tool, arguments: rawArgs)
+            updates.forEach(emit)
+            if let completed { completedCalls.append(completed) }
+        }
         await completeResponse(responseID: responseID, assistantText: assistantText, completedCalls: completedCalls)
     }
 
     func consumeGeminiStream(_ lines: AsyncThrowingStream<String, Error>, responseID: String, sentNS: UInt64) async throws {
         var assistantText = ""
         var completedCalls: [CompletedToolCall] = []
-        var promptTokens = 0, cachedTokens = 0, outputTokens = 0
+        var promptTokens = 0, cachedTokens = 0, saidTokens = 0, thoughtTokens = 0
         var callCounter = 0
         var truncated = false
-        let bill = { self.recordUsage(input: promptTokens, output: outputTokens, cached: cachedTokens) }
+        let bill = { self.recordUsage(input: promptTokens, output: saidTokens + thoughtTokens, cached: cachedTokens) }
         let markFirstOutput = firstOutputMarker(sentNS: sentNS)
 
         func ingestGeminiObject(_ obj: [String: Any]) -> Bool {
@@ -126,10 +131,14 @@ extension HTTPStreamingModelAdapter {
                 let numCode = err["code"] as? Int
                 let msg = SecretScrubber.scrub((err["message"] as? String) ?? "", knownSecrets: runtimeAPIKey.map { [$0] } ?? [])
                 if clearActiveResponse(responseID) {
-                    if rawStatus == "UNAUTHENTICATED" || numCode == 401 || numCode == 403 {
+                    if rawStatus == "UNAUTHENTICATED" || numCode == 401 {
                         onAuthRejected?()
                     } else if rawStatus == "RESOURCE_EXHAUSTED" || numCode == 429 {
                         onServerError?("rate_limit_exceeded", msg)
+                    } else if rawStatus == "NOT_FOUND" || numCode == 404 {
+                        onServerError?("model_not_found", msg)
+                    } else if numCode == 413 || msg.lowercased().contains("too long") || msg.lowercased().contains("context") {
+                        onServerError?("context_length_exceeded", msg)
                     } else {
                         onServerError?(rawStatus ?? "server_error", msg)
                     }
@@ -139,10 +148,9 @@ extension HTTPStreamingModelAdapter {
             if let usage = obj["usageMetadata"] as? [String: Any] {
                 promptTokens = SafeJSON.tokens(usage["promptTokenCount"]) ?? promptTokens
                 cachedTokens = SafeJSON.tokens(usage["cachedContentTokenCount"]) ?? cachedTokens
-                // Thinking is billed as output and counted apart, even if no candidate text was emitted.
-                let said = SafeJSON.tokens(usage["candidatesTokenCount"])
-                let thought = SafeJSON.tokens(usage["thoughtsTokenCount"])
-                if said != nil || thought != nil { outputTokens = (said ?? 0) + (thought ?? 0) }
+                // Thinking is billed as output and tracked separately so partial usage chunks never erase earlier counts.
+                saidTokens = SafeJSON.tokens(usage["candidatesTokenCount"]) ?? saidTokens
+                thoughtTokens = SafeJSON.tokens(usage["thoughtsTokenCount"]) ?? thoughtTokens
             }
             let candidate = (obj["candidates"] as? [[String: Any]])?.first
             if candidate?["finishReason"] as? String == "MAX_TOKENS" { truncated = true }
@@ -339,43 +347,61 @@ extension HTTPStreamingModelAdapter {
         var sseDataLines: [String] = []
         var sawSSE = false
         var sawDone = false
+        func parseObject(_ raw: String) -> [String: Any]? {
+            guard let data = raw.data(using: .utf8) else { return nil }
+            return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        }
         func flushSSE() -> Bool {
             guard !sseDataLines.isEmpty else { return true }
             let joined = sseDataLines.joined(separator: "\n")
             sseDataLines.removeAll(keepingCapacity: true)
-            if joined == "[DONE]" { sawDone = true; return true }
-            guard let data = joined.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return true }
+            if joined.trimmingCharacters(in: .whitespaces) == "[DONE]" { sawDone = true; return true }
+            guard let obj = parseObject(joined) else { return true }
             return handle(obj)
         }
         for try await line in lines {
             if Task.isCancelled || lock.withLock({ stoppedByUser || activeResponseID != responseID }) { return .stopped }
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
+            let rawLine = line.trimmingCharacters(in: .newlines)
+            if rawLine.trimmingCharacters(in: .whitespaces).isEmpty {
                 if !flushSSE() { return .stopped }
                 if sawDone { break }
                 continue
             }
-            guard trimmed.hasPrefix("data:") else {
-                if !trimmed.hasPrefix("event:") && !trimmed.hasPrefix(":") && !trimmed.hasPrefix("id:") && !trimmed.hasPrefix("retry:") {
-                    plainLines.append(trimmed)
-                }
+            if rawLine.hasPrefix("event:") || rawLine.hasPrefix("id:") || rawLine.hasPrefix("retry:") {
+                if !flushSSE() { return .stopped }
+                if sawDone { break }
+                continue
+            }
+            if rawLine.hasPrefix(":") { continue }
+            guard rawLine.hasPrefix("data:") else {
+                plainLines.append(rawLine.trimmingCharacters(in: .whitespaces))
                 continue
             }
             sawSSE = true
-            let afterColon = trimmed.dropFirst(5)
+            let afterColon = rawLine.dropFirst(5)
             let payload = String(afterColon.first == " " ? afterColon.dropFirst() : afterColon)
-            if payload == "[DONE]" {
+            if payload.trimmingCharacters(in: .whitespaces) == "[DONE]" {
                 if !flushSSE() { return .stopped }
                 sawDone = true
                 break
             }
-            if sseDataLines.isEmpty,
-               let data = payload.data(using: .utf8),
-               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let obj = parseObject(payload) {
+                // Flush any buffered/non-JSON prior data lines before dispatching this complete object.
+                if !flushSSE() { return .stopped }
+                if sawDone { break }
                 if !handle(obj) { return .stopped }
             } else {
+                // Drop non-JSON keepalive lines (e.g. `data: ping` with no separating blank line) when a new JSON object starts.
+                let buffered = sseDataLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !buffered.isEmpty && !buffered.hasPrefix("{") && payload.trimmingCharacters(in: .whitespaces).hasPrefix("{") {
+                    sseDataLines.removeAll(keepingCapacity: true)
+                }
                 sseDataLines.append(payload)
+                let joined = sseDataLines.joined(separator: "\n")
+                if let obj = parseObject(joined) {
+                    sseDataLines.removeAll(keepingCapacity: true)
+                    if !handle(obj) { return .stopped }
+                }
             }
         }
         if !sawDone && !flushSSE() { return .stopped }

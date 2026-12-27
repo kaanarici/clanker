@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import ClankerCore
 @testable import ClankerUI
@@ -128,13 +129,44 @@ final class SettingsSharingTests: XCTestCase {
         )
         // Short secrets must never expose nearly the whole secret.
         XCTAssertEqual(APIKeyValidator.masked("sk-1234"), "••••")
-        XCTAssertEqual(APIKeyValidator.masked("sk-ant-1234"), "••••")
+        XCTAssertEqual(APIKeyValidator.masked("sk-12345678"), "••••")
+        XCTAssertEqual(APIKeyValidator.masked("sk-123456789012"), "sk-…9012")
+        XCTAssertEqual(APIKeyValidator.masked("sk-ant-12345678"), "••••")
         XCTAssertEqual(APIKeyValidator.masked("pass1"), "••••")
 
-        // BugReport scrubs secrets out of log excerpts before copying.
-        let ctrl = LiveCompanionController()
-        let report = BugReport.text(for: ctrl, log: "error: Bearer sk-secretkey9876543210abcdef failed")
+        // BugReport scrubs both known custom runtime secrets and pattern keys, plus modelID.
+        var prefs = CompanionPreferences()
+        prefs.model.modelID = "custom-opaque-key-99999"
+        let ctrl = LiveCompanionController(preferences: prefs, runtimeAPIKey: "custom-opaque-key-99999")
+        let report = BugReport.text(for: ctrl, log: "error: Bearer sk-secretkey9876543210abcdef custom-opaque-key-99999 failed")
         XCTAssertFalse(report.contains("sk-secretkey9876543210abcdef"))
+        XCTAssertFalse(report.contains("custom-opaque-key-99999"))
+
+        // BugReport.readLogTail drops any chopped partial first line after a >64 KB mid-file seek
+        // so a split secret prefix at the seek boundary can never bypass SecretScrubber.
+        let bigLog = FileManager.default.temporaryDirectory.appendingPathComponent("clanker-biglog-\(UUID().uuidString).log")
+        defer { try? FileManager.default.removeItem(at: bigLog) }
+        let prefix = String(repeating: "pad\n", count: 256) + "sk-choppedsecret1234567890abcdef\n"
+        // 13,100 * 5 + 18 = 65,518 bytes after the secret line -> 65,536-byte seek lands mid-secret.
+        let tailBody = String(repeating: "line\n", count: 13_100) + "final intact line\n"
+        try? (prefix + tailBody).write(to: bigLog, atomically: true, encoding: .utf8)
+        let tail = BugReport.readLogTail(from: bigLog)
+        XCTAssertTrue(tail.hasPrefix("line\n"))
+        XCTAssertTrue(tail.contains("final intact line"))
+        XCTAssertFalse(tail.contains("1234567890abcdef"))
+
+        // MaskedFrostEffectView builds a 1x bitmap mask with the cutout in top-left coordinates and clamps negative cornerRadius.
+        let frostView = MaskedFrostEffectView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+        frostView.update(holes: [(rect: CGRect(x: 20, y: 10, width: 60, height: 20), radius: -5)], opacity: 1.0)
+        if let rep = frostView.maskImage?.representations.first as? NSBitmapImageRep {
+            XCTAssertEqual(rep.pixelsWide, 200)
+            XCTAssertEqual(rep.pixelsHigh, 100)
+            // Inside hole (x=50, y=20 from top) must be transparent; below hole (x=50, y=80 from top) must be opaque.
+            XCTAssertEqual(rep.colorAt(x: 50, y: 20)?.alphaComponent ?? 1, 0, accuracy: 0.05)
+            XCTAssertEqual(rep.colorAt(x: 50, y: 80)?.alphaComponent ?? 0, 1, accuracy: 0.05)
+        } else {
+            XCTFail("expected 1x NSBitmapImageRep mask")
+        }
 
         // Pointer over a side Dock (inside screen.frame, outside screen.visibleFrame) still picks that display.
         let d1 = (frame: CGRect(x: 0, y: 0, width: 1440, height: 900), visible: CGRect(x: 0, y: 0, width: 1440, height: 875))

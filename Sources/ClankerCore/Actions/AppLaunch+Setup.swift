@@ -94,7 +94,7 @@ extension AppLaunch {
                 continue
             }
             if a.hasPrefix("-NS") || a.hasPrefix("-Apple") {
-                guard i + 1 < args.count, !["--share-app", "--exclude-app", "--read-only", "--practice"].contains(args[i+1]) else { return a }
+                guard i + 1 < args.count, !args[i + 1].hasPrefix("--"), args[i + 1] != "-h" else { return a }
                 i += 2
                 continue
             }
@@ -137,7 +137,7 @@ extension AppLaunch {
             // The app takes only user flags; model and tuning flags are for the developer probes.
             guard devFlags || Self.userFlags.contains(args[i]) else { i += 1; continue }
             switch args[i] {
-            case "--preset" where i + 1 < args.count:
+            case "--preset" where i + 1 < args.count && !args[i + 1].hasPrefix("-"):
                 switch args[i + 1].lowercased() {
                 case "terra-fast", "terra":
                     prefs.model = .preferredTerraFast
@@ -173,11 +173,11 @@ extension AppLaunch {
             case "--cursor-speed" where i + 1 < args.count && !args[i + 1].hasPrefix("-"):
                 if let c = CursorSpeedPreset(rawValue: args[i + 1]) { prefs.cursorSpeed = c }
                 i += 1
-            case "--exclude-app" where i + 1 < args.count:
+            case "--exclude-app" where i + 1 < args.count && !args[i + 1].hasPrefix("-"):
                 prefs.excludedApplicationIDs.append(args[i+1])
                 prefs.readOnlyGuidanceOnly = true
                 i += 1
-            case "--share-app" where i + 1 < args.count:
+            case "--share-app" where i + 1 < args.count && !args[i + 1].hasPrefix("-"):
                 prefs.sharedApplicationID = args[i+1]
                 prefs.readOnlyGuidanceOnly = true
                 i += 1

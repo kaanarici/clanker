@@ -382,6 +382,11 @@ public final class LiveCompanionController: ObservableObject {
 
     public var effectiveOpenAIAPIKey: String? { Self.openAIKey(for: preferences.model, runtime: runtimeAPIKey, openAI: openAIAPIKey) }
 
+    /// Redacts known session credentials and standard API key patterns before copying diagnostics out of the app.
+    public func scrubSecrets(_ text: String) -> String {
+        SecretScrubber.scrub(text, knownSecrets: [runtimeAPIKey, openAIAPIKey].compactMap { $0 })
+    }
+
     private static func openAIKey(for model: ModelConfiguration, runtime: String?, openAI: String?) -> String? {
         model.isLocalEndpoint ? nil : model.provider == .openAIResponses ? runtime : openAI
     }

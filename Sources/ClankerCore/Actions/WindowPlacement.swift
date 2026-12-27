@@ -69,10 +69,13 @@ enum WindowPlacement: String, CaseIterable {
             return await settles { set(kAXMinimizedAttribute, kCFBooleanTrue) && target.isTrue(kAXMinimizedAttribute) }
         }
         guard !Task.isCancelled, let area, let wanted = frame(in: area, size: target.frame?.size ?? box.size) else { return false }
+        let startFrame = target.frame ?? box
         var origin = wanted.origin, size = wanted.size
         guard let place = AXValueCreate(.cgPoint, &origin), let extent = AXValueCreate(.cgSize, &size) else { return false }
         // Size first so it fits where it goes, and again because an app may have cut it to the old screen edge.
-        // Stop early once a clamped frame stops changing across consecutive polls instead of hammering 41x.
+        // Stop early only once the frame moved measurably closer to `wanted` and stopped changing across 2 polls.
+        let startPosDist = hypot(startFrame.minX - origin.x, startFrame.minY - origin.y)
+        let startSizeDist = abs(startFrame.width - size.width) + abs(startFrame.height - size.height)
         var lastFrame: CGRect?
         var stableTicks = 0
         return await settles {
@@ -81,7 +84,9 @@ enum WindowPlacement: String, CaseIterable {
             _ = set(kAXSizeAttribute, extent)
             guard moved, let now = target.frame else { return false }
             if abs(now.minX - origin.x) < 2 && abs(now.minY - origin.y) < 2 { return true }
-            if now != box && now == lastFrame {
+            let movedCloser = hypot(now.minX - origin.x, now.minY - origin.y) < startPosDist - 2
+                || (abs(now.width - size.width) + abs(now.height - size.height)) < startSizeDist - 2
+            if movedCloser && now == lastFrame {
                 stableTicks += 1
                 if stableTicks >= 2 { return true }
             } else {
@@ -99,25 +104,27 @@ extension LiveCompanionController {
         guard let client = computahClient else { return }
         let epoch = coordinator.stateEpoch, startNS = LiveClock.monotonicNanoseconds()
         var receipt = ComputahActionReceipt(ok: true, commandID: proposal.commandID, toolCallID: proposal.toolCallID, method: "window", elapsedMS: 0)
-        if SystemOverlayKeyboard.isScreenLocked() {
-            receipt = .refused(proposal, since: startNS, code: "screen_locked", message: "Screen is locked.")
-        } else if IsSecureEventInputEnabled() {
-            receipt = .refused(proposal, since: startNS, code: "secure_input", message: "Secure input is active.")
-        } else {
+        if let place = proposal.payload.text.flatMap(WindowPlacement.init(rawValue:)) {
             let windows = (try? await client.listWindows()) ?? []
-            if let place = proposal.payload.text.flatMap(WindowPlacement.init(rawValue:)) {
-                let target = await commandTarget(in: windows, client: client)
-                guard isCurrent(epoch) else { return }
-                let moved = if let window = target?.window { await placeWindow(window, place) } else { false }
-                if !moved { receipt = .refused(proposal, since: startNS, code: "window_unmoved", message: "That window can't be moved.") }
-            } else {
-                receipt = .refused(proposal, since: startNS, code: "invalid_action", message: "Say window and one of: \(WindowPlacement.allCases.map(\.rawValue).joined(separator: ", ")).")
+            let target = await commandTarget(in: windows, client: client)
+            guard isCurrent(epoch) else { return }
+            let moved = if let window = target?.window { await placeWindow(window, place) } else { false }
+            if !moved {
+                if SystemOverlayKeyboard.isScreenLocked() {
+                    receipt = .refused(proposal, since: startNS, code: "screen_locked", message: "Screen is locked.")
+                } else if IsSecureEventInputEnabled() {
+                    receipt = .refused(proposal, since: startNS, code: "secure_input", message: "Secure input is active.")
+                } else {
+                    receipt = .refused(proposal, since: startNS, code: "window_unmoved", message: "That window can't be moved.")
+                }
             }
+        } else {
+            receipt = .refused(proposal, since: startNS, code: "invalid_action", message: "Say window and one of: \(WindowPlacement.allCases.map(\.rawValue).joined(separator: ", ")).")
         }
         guard isCurrent(epoch) else { return }
         Self.log("window ok=\(receipt.ok) \(receipt.refusalCode ?? "")")
         // Every window has a new place: nothing seen before still holds.
-        windowSnapshots.removeAll()
+        if receipt.ok { windowSnapshots.removeAll() }
         let doneNS = LiveClock.monotonicNanoseconds()
         try? await Task.sleep(for: .milliseconds(receipt.ok ? 450 : 0))
         await replyWithScreen(receipt, callID: proposal.toolCallID, epoch: epoch, doneNS: doneNS, minFrameNS: LiveClock.monotonicNanoseconds(), endsReply: true)

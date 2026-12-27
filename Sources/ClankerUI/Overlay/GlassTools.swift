@@ -165,11 +165,10 @@ final class MaskedFrostEffectView: NSVisualEffectView {
             alphaValue = 0
             return
         }
-        let key = [size.width.rounded(), size.height.rounded()] + holes.flatMap {
-            [$0.rect.minX.rounded(), $0.rect.minY.rounded(), $0.rect.width.rounded(), $0.rect.height.rounded(), max(0, $0.radius).rounded()]
+        let key = [size.width, size.height] + holes.flatMap {
+            [$0.rect.minX, $0.rect.minY, $0.rect.width, $0.rect.height, max(0, $0.radius)]
         }
         if key != lastKey || maskImage == nil {
-            lastKey = key
             // Render the behind-window blur mask at 1x points (not Retina 2x/3x) to avoid
             // multi-megapixel CPU rasterization on every iris frame; Gaussian blur softens edges anyway.
             let pxW = max(1, Int(size.width.rounded(.up)))
@@ -196,6 +195,7 @@ final class MaskedFrostEffectView: NSVisualEffectView {
                     let img = NSImage(size: size)
                     img.addRepresentation(rep)
                     maskImage = img
+                    lastKey = key
                 }
             }
         }

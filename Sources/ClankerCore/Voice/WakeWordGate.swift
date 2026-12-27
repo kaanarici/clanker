@@ -25,8 +25,12 @@ public struct WakeWordGate: Sendable {
     private var hpPrevIn: Float = 0
     private var hpPrevOut: Float = 0
 
+    public static func normalizedSampleRate(_ sampleRate: Double) -> Double {
+        sampleRate.isFinite && (50...384_000).contains(sampleRate) ? sampleRate : 24_000
+    }
+
     public init(sampleRate: Double = 24_000, sensitivity: WakeWordSensitivity = .balanced) {
-        let rate = sampleRate.isFinite && sampleRate >= 50 ? sampleRate : 24_000
+        let rate = Self.normalizedSampleRate(sampleRate)
         self.sampleRate = rate
         self.sensitivity = sensitivity
         self.ring = Array(repeating: 0, count: max(1, Int(rate * Self.preRollMS / 1000)))
@@ -76,21 +80,14 @@ public struct WakeWordGate: Sendable {
         while pending.count - start >= size {
             let frame = conditioned(Array(pending[start..<start + size]))
             start += size
-            let wasOpen = isOpen
             var step = WakeWordGateOutput()
             processFrame(frame, into: &step)
-            if current.ended && step.onset {
-                segments.append(current)
-                current = WakeWordGateOutput()
-            }
             if step.onset { current.onset = true }
             if !step.samples.isEmpty { current.samples += step.samples }
             if step.ended {
                 current.ended = true
-                if !wasOpen || !current.samples.isEmpty || current.onset {
-                    segments.append(current)
-                    current = WakeWordGateOutput()
-                }
+                segments.append(current)
+                current = WakeWordGateOutput()
             }
         }
         pending.removeFirst(start)
@@ -144,6 +141,7 @@ public struct WakeWordGate: Sendable {
         let a = rc / (rc + 1 / Float(sampleRate))
         return clean.map { x in
             hpPrevOut = a * (hpPrevOut + x - hpPrevIn)
+            if !hpPrevOut.isFinite { hpPrevOut = 0 }
             hpPrevIn = x
             return hpPrevOut * Self.roomBoost
         }

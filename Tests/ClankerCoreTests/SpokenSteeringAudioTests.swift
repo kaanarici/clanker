@@ -19,7 +19,10 @@ final class SpokenSteeringAudioTests: XCTestCase {
         let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/say")
         p.arguments = ["-v", voice, "-o", url.path, "--file-format=WAVE", "--data-format=LEI16@24000", text]
         try p.run(); p.waitUntilExit()
-        XCTAssertEqual(p.terminationStatus, 0, "/usr/bin/say failed for voice \(voice)")
+        guard p.terminationStatus == 0 else {
+            throw NSError(domain: "SpokenSteeringAudioTests", code: Int(p.terminationStatus),
+                          userInfo: [NSLocalizedDescriptionKey: "/usr/bin/say failed for voice \(voice)"])
+        }
         return try samples(url)
     }
     /// Milliseconds from the first audible sample to the work being held and to the finished sentence, and how long it was held.
@@ -27,6 +30,7 @@ final class SpokenSteeringAudioTests: XCTestCase {
         let ws = MockLiveWebSocketTransport(), voice = AppleOnDeviceTranscriber(localeIdentifier: "en-US")
         let model = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: ws)
         let c = LiveCompanionController(deltaIntervalMS: 0, modelAdapter: model, transcriber: voice)
+        defer { c.stopSession() }
         try await model.ensureConnected()
         try await voice.start()
         await startTask(c, "Tidy up the list", on: ws)

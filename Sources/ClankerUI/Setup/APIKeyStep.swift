@@ -31,15 +31,23 @@ struct KeyPanel: View {
         .task(id: setup.asksForKey) {
             if setup.asksForKey, focus != .model, focus != .server { focus = .key }
         }
+        // Explicitly clicking Replace or switching to a provider needing a key always focuses Key so ⌘V never lands in Model.
+        .task(id: setup.replacing) {
+            if setup.replacing { focus = .key }
+        }
+        .task(id: setup.provider) {
+            if setup.asksForKey { focus = .key }
+        }
         // A key can be turned down while this is open.
         .onChange(of: setup.keyRefused) { _, refused in if refused { setup.startReplacing() } }
-        // A failed check hands back the field that needs attention.
+        // A failed check hands back the field that needs attention (yield once so a newly-mounted modelRow is in the window).
         .onChange(of: setup.check.checking) { _, checking in
             guard !checking else { return }
-            if setup.check.result == .noModelAccess {
-                focus = .model
-            } else if setup.asksForKey {
-                focus = .key
+            let target: Field? = setup.check.result == .noModelAccess ? .model : (setup.asksForKey ? .key : nil)
+            guard let target else { return }
+            Task { @MainActor in
+                await Task.yield()
+                focus = target
             }
         }
     }
@@ -95,7 +103,7 @@ struct KeyPanel: View {
                 Text(setup.saved ?? "Set when Clanker was opened")
                     .font(.system(size: 13).monospaced())
                     .foregroundStyle(.quiet)
-                    .accessibilityLabel(setup.saved.map { "Saved key ending \($0.suffix(4))" } ?? "Set when Clanker was opened")
+                    .accessibilityLabel(setup.saved.map { $0 == "••••" ? "Saved key" : "Saved key ending \($0.suffix(4))" } ?? "Set when Clanker was opened")
                 if ready {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("Connected")
                 }
@@ -191,7 +199,7 @@ struct KeyWindowView: View {
                     .keyboardShortcut(.defaultAction)
             }
         }
-        .onExitCommand { if setup.canKeepKey { setup.keepKey() } else { close() } }
+        .onExitCommand { if setup.ready { close() } }
     }
 
     private var title: String {

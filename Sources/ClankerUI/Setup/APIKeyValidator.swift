@@ -64,7 +64,7 @@ public struct APIKeyValidator: Sendable {
     /// "sk-…ab12": enough to recognise the key, never enough to use it.
     public static func masked(_ key: String) -> String {
         for prefix in ["sk-ant-", "sk-or-", "sk-"] where key.hasPrefix(prefix) {
-            guard key.count >= prefix.count + 8 else { return "••••" }
+            guard key.count >= prefix.count + 12 else { return "••••" }
             return "\(prefix)…" + String(key.suffix(4))
         }
         guard key.count >= 12 else { return "••••" }

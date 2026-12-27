@@ -201,10 +201,11 @@ public enum ModelProviderKind: String, Codable, Sendable, CaseIterable, Identifi
         self == .openAIResponses
     }
 
-    public static func isLocalEndpoint(_ urlString: String) -> Bool {
+    public static func isLocalEndpoint(_ urlString: String, allowWebSocket: Bool = false) -> Bool {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https", let host = url.host?.lowercased() else { return false }
+              scheme == "http" || scheme == "https" || (allowWebSocket && (scheme == "ws" || scheme == "wss")),
+              let host = url.host?.lowercased() else { return false }
         if ["localhost", "::1", "[::1]"].contains(host) { return true }
         let octets = host.split(separator: ".", omittingEmptySubsequences: false)
         return octets.count == 4 && octets.first == "127" && octets.allSatisfy {

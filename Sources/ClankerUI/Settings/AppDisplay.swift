@@ -28,8 +28,8 @@ package enum AppDisplay {
     nonisolated static func pick(composerFrame: CGRect?, pointer: CGPoint,
                                  screens: [(frame: CGRect, visible: CGRect)]) -> CGRect? {
         if let c = composerFrame,
-           let byComposer = screens.max(by: { $0.visible.intersection(c).area < $1.visible.intersection(c).area }),
-           byComposer.visible.intersection(c).area > 0 {
+           let byComposer = screens.max(by: { $0.frame.intersection(c).area < $1.frame.intersection(c).area }),
+           byComposer.frame.intersection(c).area > 0 {
             return byComposer.visible
         }
         return screens.first { $0.frame.contains(pointer) }?.visible ?? screens.first?.visible

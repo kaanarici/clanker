@@ -15,13 +15,14 @@ public enum BugReport {
         let p = controller.preferences, allowed = controller.permissions
         func yes(_ on: Bool) -> String { on ? "on" : "off" }
         let rawLines = (log ?? newestLog()).split(separator: "\n").suffix(80).joined(separator: "\n")
-        let lines = SecretScrubber.scrub(rawLines)
+        let lines = controller.scrubSecrets(rawLines)
+        let safeModelID = controller.scrubSecrets(p.model.modelID)
         return """
         **What I asked for, and what happened instead:**
 
 
         Clanker \(version), macOS \(ProcessInfo.processInfo.operatingSystemVersionString)
-        Model: \(p.model.provider.rawValue)/\(p.model.modelID). Voice: \(p.transcriptionBackend.rawValue)
+        Model: \(p.model.provider.rawValue)/\(safeModelID). Voice: \(p.transcriptionBackend.rawValue)
         Accessibility \(yes(allowed.accessibilityGranted)), screen recording \(yes(allowed.screenRecordingGranted)), microphone \(yes(allowed.microphoneGranted)), take focus \(yes(p.preferForegroundControl)), guide only \(yes(p.guideOnly))
         Screens: \(screens.joined(separator: ", ")). Keyboard: \(keyboard.replacingOccurrences(of: "com.apple.keylayout.", with: ""))
 
@@ -35,16 +36,30 @@ public enum BugReport {
         let envPath = ProcessInfo.processInfo.environment["COMPUTAH_LIVE_LOG"]?.trimmingCharacters(in: .whitespacesAndNewlines)
         let url = (envPath.map { !$0.isEmpty ? URL(fileURLWithPath: $0) : nil } ?? nil)
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/ComputahLive/live.log")
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return "no log yet" }
+        return readLogTail(from: url)
+    }
+
+    static func readLogTail(from url: URL) -> String {
+        guard let handle = try? FileHandle(forReadingFrom: url),
+              let size = try? handle.seekToEnd() else { return "no log yet" }
         defer { try? handle.close() }
         let maxTailBytes: UInt64 = 65_536
-        let size = (try? handle.seekToEnd()) ?? 0
-        if size > maxTailBytes {
-            try? handle.seek(toOffset: size - maxTailBytes)
+        let soughtMidFile = size > maxTailBytes
+        if soughtMidFile {
+            guard (try? handle.seek(toOffset: size - maxTailBytes)) != nil else { return "no log yet" }
         } else {
-            try? handle.seek(toOffset: 0)
+            guard (try? handle.seek(toOffset: 0)) != nil else { return "no log yet" }
         }
-        guard let data = try? handle.readToEnd(), !data.isEmpty else { return "no log yet" }
+        guard var data = try? handle.readToEnd(), !data.isEmpty else { return "no log yet" }
+        // Drop any partial leading line/UTF-8 sequence after a mid-file seek so SecretScrubber always sees intact prefixes.
+        if soughtMidFile {
+            if let nl = data.firstIndex(of: 0x0A) {
+                data = data[(nl + 1)...]
+            } else {
+                return "no log yet"
+            }
+        }
+        guard !data.isEmpty else { return "no log yet" }
         return String(decoding: data, as: UTF8.self)
     }
 

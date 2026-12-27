@@ -312,7 +312,7 @@ public final class OverlayStageEngine: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         let normalized = targetRectCG.standardized
         guard normalized.width >= 4, normalized.height >= 4 else { return }
-        let clampedRadius = cornerRadius.map { max(0, $0) }
+        let clampedRadius = cornerRadius.flatMap { $0.isFinite ? max(0, $0) : nil }
         if let idx = frosts.firstIndex(where: { $0.id == id }) {
             frosts[idx].targetRectCG = normalized
             frosts[idx].isCancelled = false

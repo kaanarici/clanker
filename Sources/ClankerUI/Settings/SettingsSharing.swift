@@ -134,7 +134,7 @@ enum SharedAppChoices {
         }
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return bundleID }
         let raw = FileManager.default.displayName(atPath: url.path)
-        return raw.hasSuffix(".app") ? String(raw.dropLast(4)) : raw
+        return raw.lowercased().hasSuffix(".app") ? String(raw.dropLast(4)) : raw
     }
 }
 
@@ -142,14 +142,31 @@ enum SharedAppChoices {
 struct SharingSettingsRows: View {
     @ObservedObject var controller: LiveCompanionController
     @State private var choices: [SharedApp] = []
-    @State private var nameCache: [String: String] = [:]
+    @State private var nameCache: [String: String]
+
+    @MainActor
+    init(controller: LiveCompanionController) {
+        self.controller = controller
+        _nameCache = State(initialValue: Self.resolveNames(for: Self.bundleIDs(in: controller.preferences)))
+    }
 
     private var prefs: CompanionPreferences { controller.preferences }
 
-    private var trackedBundleIDs: [String] {
+    private static func bundleIDs(in prefs: CompanionPreferences) -> [String] {
         [prefs.sharedApplicationID, prefs.preferredSharedApplicationID].compactMap { $0 }
             + prefs.excludedApplicationIDs + prefs.preferredExcludedApplicationIDs
     }
+
+    @MainActor
+    private static func resolveNames(for ids: [String]) -> [String: String] {
+        var names: [String: String] = [:]
+        for id in Set(ids) {
+            names[id] = SharedAppChoices.displayName(id)
+        }
+        return names
+    }
+
+    private var trackedBundleIDs: [String] { Self.bundleIDs(in: prefs) }
 
     private var uniqueExcludedNext: [String] {
         var seen = Set<String>()
@@ -162,10 +179,9 @@ struct SharingSettingsRows: View {
 
     private func refreshChoices() {
         let kept = trackedBundleIDs
-        let fresh = SharedAppChoices.running(keeping: kept)
-        choices = fresh
-        var names = Dictionary(uniqueKeysWithValues: fresh.map { ($0.id, $0.name) })
-        for id in kept where names[id] == nil {
+        choices = SharedAppChoices.running(keeping: kept)
+        var names = nameCache
+        for id in Set(kept) where names[id] == nil {
             names[id] = SharedAppChoices.displayName(id)
         }
         nameCache = names

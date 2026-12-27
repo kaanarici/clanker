@@ -882,15 +882,20 @@ final class MultiProviderAndSafetyTests: XCTestCase {
     }
 
     func testGeminiSkipsThoughtPartsHandlesStreamErrorsAndAnthropicRejectsTruncatedToolCalls() async throws {
-        // 1. Gemini skips thought:true parts, bills thought-only tokens, and handles mid-stream error frames + array HTTP errors.
+        // 1. Gemini skips thought:true parts, bills thought-only tokens across partial chunks, and handles mid-stream error frames + array HTTP errors.
         let gemHTTP = MockLiveHTTPStreamTransport()
         gemHTTP.enqueueSSE([
             ["candidates": [["content": ["parts": [
                 ["text": "internal chain of thought", "thought": true],
                 ["text": "Done."]
-            ]]]], "usageMetadata": ["promptTokenCount": 100, "thoughtsTokenCount": 40]]
+            ]]]], "usageMetadata": ["promptTokenCount": 100, "thoughtsTokenCount": 4000]],
+            ["usageMetadata": ["candidatesTokenCount": 1000]]
         ])
+        let budgetFile = FileManager.default.temporaryDirectory.appendingPathComponent("gem-budget-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: budgetFile) }
+        let gemBudget = LiveBudget(capUSD: 10, fileURL: budgetFile)
         let gemAdapter = HTTPStreamingModelAdapter(configuration: .defaultGemini, transport: gemHTTP)
+        gemAdapter.budget = gemBudget
         let texts = TestBox<[String]>([])
         gemAdapter.onTextReply = { text, _ in texts.mutate { $0.append(text) } }
         let gemDone = expectation(description: "gemini finished")
@@ -899,6 +904,27 @@ final class MultiProviderAndSafetyTests: XCTestCase {
                                            steeringRevision: 1, displayGeneration: 0, connectionNamespace: 1)
         await fulfillment(of: [gemDone], timeout: 3)
         XCTAssertEqual(texts.get(), ["Done."], "Gemini thought:true parts must never leak into assistantText")
+        XCTAssertGreaterThan(gemBudget.spentUSD, 0, "Gemini thought-only and candidate tokens must be billed")
+
+        // Multi-line SSE data event + keepalive data line must parse cleanly without poisoning subsequent events.
+        let multiHTTP = MockLiveHTTPStreamTransport()
+        multiHTTP.enqueue(MockLiveHTTPStreamTransport.ScriptedResponse(lines: [
+            "data: ping",
+            "data: {",
+            "data:   \"candidates\": [{\"content\": {\"parts\": [{\"text\": \"Multi-line OK\"}]}}]",
+            "data: }",
+            "",
+            "data:   [DONE]"
+        ]))
+        let multiAdapter = HTTPStreamingModelAdapter(configuration: .defaultGemini, transport: multiHTTP)
+        let multiTexts = TestBox<[String]>([])
+        multiAdapter.onTextReply = { text, _ in multiTexts.mutate { $0.append(text) } }
+        let multiDone = expectation(description: "multi-line sse finished")
+        multiAdapter.onTaskFinished = { multiDone.fulfill() }
+        await multiAdapter.submitInstruction("Check", observation: observation(), frame: nil, deicticCrop: nil,
+                                             steeringRevision: 1, displayGeneration: 0, connectionNamespace: 1)
+        await fulfillment(of: [multiDone], timeout: 3)
+        XCTAssertEqual(multiTexts.get(), ["Multi-line OK"])
 
         let errHTTP = MockLiveHTTPStreamTransport()
         errHTTP.enqueueSSE([
@@ -919,7 +945,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         )
         XCTAssertEqual(arrayErr.code, "rate_limit_exceeded")
 
-        // 2. Anthropic reply truncated at max_tokens after an empty tool_use block must fail as output_truncated, not run {}.
+        // 2. Anthropic reply truncated at max_tokens after an empty tool_use block must fail as output_truncated and NEVER emit .ready.
         let antHTTP = MockLiveHTTPStreamTransport()
         antHTTP.enqueueSSE([
             ["type": "content_block_start", "index": 0, "content_block": ["type": "tool_use", "id": "tu_1", "name": "click"]],
@@ -927,6 +953,8 @@ final class MultiProviderAndSafetyTests: XCTestCase {
             ["type": "message_delta", "delta": ["stop_reason": "max_tokens"]]
         ])
         let antAdapter = HTTPStreamingModelAdapter(configuration: .defaultAnthropic, transport: antHTTP)
+        let antUpdates = TestBox<[CommandUpdate]>([])
+        antAdapter.setUpdateHandler { u in antUpdates.mutate { $0.append(u) } }
         let antErrs = TestBox<[String]>([])
         antAdapter.onServerError = { code, _ in antErrs.mutate { $0.append(code) } }
         await antAdapter.submitInstruction("Click", observation: observation(), frame: nil, deicticCrop: nil,
@@ -934,6 +962,7 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         let gotTrunc = await waitUntil(2) { !antErrs.get().isEmpty }
         XCTAssertTrue(gotTrunc)
         XCTAssertEqual(antErrs.get(), ["output_truncated"])
+        XCTAssertTrue(antUpdates.get().filter { $0.op == .ready }.isEmpty, "truncated Anthropic tool_use must never emit .ready")
     }
 
     func testSpeechContextFiltersBlockedAndExcludedAppsAndCoreEdgeGuardsHold() {
@@ -949,13 +978,18 @@ final class MultiProviderAndSafetyTests: XCTestCase {
         let sharedOnly = SpeechContext.build(languages: ["en"], apps: apps, sharedApplicationID: "com.apple.Notes", excludedApplicationIDs: [])
         XCTAssertEqual(sharedOnly.keywords, ["Clanker", "Notes"])
 
-        // Whitespace-padded loopback URLs still classify as local endpoints.
+        // Whitespace-padded loopback URLs still classify as local endpoints (HTTP default, WS opt-in).
         XCTAssertTrue(ModelProviderKind.isLocalEndpoint(" http://127.0.0.1:11434/v1 "))
+        XCTAssertFalse(ModelProviderKind.isLocalEndpoint("ws://127.0.0.1:8080/v1/responses"))
+        XCTAssertTrue(ModelProviderKind.isLocalEndpoint("ws://127.0.0.1:8080/v1/responses", allowWebSocket: true))
 
-        // CLI flag parsing rejects missing --voice argument and never swallows --read-only.
+        // CLI flag parsing rejects missing --voice argument and never swallows --read-only across any flag.
         XCTAssertEqual(AppLaunch.unknownOption(["Clanker", "--voice", "--read-only"]), "--voice")
         XCTAssertEqual(AppLaunch.unknownOption(["Clanker", "--api-key-file", "--practice"]), "--api-key-file")
+        XCTAssertEqual(AppLaunch.unknownOption(["Clanker", "-NSFoo", "--voice"]), "-NSFoo")
         XCTAssertTrue(AppLaunch.parsePreferences(["Clanker", "--voice", "--read-only"], hasKey: true).readOnlyGuidanceOnly)
+        XCTAssertTrue(AppLaunch.parsePreferences(["Clanker", "--preset", "--read-only"], hasKey: true, devFlags: true).readOnlyGuidanceOnly)
+        XCTAssertNil(AppLaunch.parsePreferences(["Clanker", "--share-app", "--read-only"], hasKey: true).sharedApplicationID)
 
         // Deictic resolver rejects off-display pointers instead of clamping to the wrong screen edge.
         let obs = observation()

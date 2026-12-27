@@ -245,7 +245,8 @@ final class WakeWordListenPath: @unchecked Sendable {
 
     func configure(sampleRate: Double, sensitivity: WakeWordSensitivity, contextual: [String]) {
         lock.withLock {
-            if gate.sampleRate != sampleRate { gate = WakeWordGate(sampleRate: sampleRate, sensitivity: sensitivity) }
+            let normalized = WakeWordGate.normalizedSampleRate(sampleRate)
+            if gate.sampleRate != normalized { gate = WakeWordGate(sampleRate: normalized, sensitivity: sensitivity) }
             gate.sensitivity = sensitivity
             self.contextual = contextual
         }

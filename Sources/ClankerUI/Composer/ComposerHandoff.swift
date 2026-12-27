@@ -53,15 +53,27 @@ struct HostWindow: NSViewRepresentable {
                       selection: NSRange?, tries: Int = 12, expectedText: String? = nil, current: @escaping () -> Bool) {
         let expected = expectedText ?? text()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) {
-            guard current(), text() == expected else { return }
+            guard current() else { return }
             let w = window()
             let target: NSTextView? = toEditor ? editor(in: w) : barField(in: w)
-            guard let w, let target, target.string == expected else {
+            let liveText = text()
+            let typedMidHandoff = liveText != expected
+            guard let w, let target, target.string == liveText else {
                 if tries > 0 { focus(editor: toEditor, in: window, text: text, selection: selection, tries: tries - 1, expectedText: expected, current: current) }
                 return
             }
+            // If the user is already typing inside `target`, never snap their caret backward.
+            if typedMidHandoff && w.firstResponder === target { return }
+            let effectiveSelection: NSRange?
+            if typedMidHandoff, toEditor, let bar = barField(in: w) {
+                effectiveSelection = bar.selectedRange()
+            } else if typedMidHandoff {
+                effectiveSelection = nil
+            } else {
+                effectiveSelection = selection
+            }
             if toEditor, w.firstResponder !== target { w.makeFirstResponder(target) }
-            let r = clamp(selection, to: target)
+            let r = clamp(effectiveSelection, to: target)
             target.setSelectedRange(r)
             reveal(r, in: target)
             if let p = w as? NonActivatingComposerPanel { p.takeoversAtHandoff = p.fieldTakeovers }
@@ -87,9 +99,9 @@ struct HostWindow: NSViewRepresentable {
     private static func reveal(_ r: NSRange, in view: NSTextView) {
         let length = (view.string as NSString).length
         if let lm = view.layoutManager, let container = view.textContainer, length > 0 {
+            lm.ensureLayout(for: container)
             var line: CGRect
-            if r.location == length, (view.string as NSString).character(at: length - 1) == 0x0A,
-               !lm.extraLineFragmentRect.isEmpty {
+            if r.location == length, !lm.extraLineFragmentRect.isEmpty {
                 line = lm.extraLineFragmentRect
             } else {
                 let at = NSRange(location: min(r.location, length - 1), length: 1)

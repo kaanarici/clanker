@@ -64,9 +64,10 @@ public final class URLSessionLiveWebSocketTransport: LiveWebSocketTransport, @un
     }
 
     deinit {
+        task?.cancel(with: .normalClosure, reason: nil)
         if ownsSessions {
-            remoteSession.finishTasksAndInvalidate()
-            localSession.finishTasksAndInvalidate()
+            remoteSession.invalidateAndCancel()
+            localSession.invalidateAndCancel()
         }
     }
 
@@ -77,7 +78,7 @@ public final class URLSessionLiveWebSocketTransport: LiveWebSocketTransport, @un
         for (k, v) in headers {
             req.setValue(v, forHTTPHeaderField: k)
         }
-        let session = ModelProviderKind.isLocalEndpoint(url.absoluteString) ? localSession : remoteSession
+        let session = ModelProviderKind.isLocalEndpoint(url.absoluteString, allowWebSocket: true) ? localSession : remoteSession
         let wsTask = session.webSocketTask(with: req)
         wsTask.maximumMessageSize = Self.maxFrameBytes
         lock.withLock {

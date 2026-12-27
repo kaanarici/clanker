@@ -9,10 +9,8 @@ struct KeyboardLayout: Sendable {
 
     /// The layout in use now, as it reads with ⌘ held: a Russian or Greek layout types Latin letters then, and some switch to QWERTY.
     @MainActor static var current: KeyboardLayout {
-        let active = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue()
-        let ascii = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue()
-        return active.flatMap(KeyboardLayout.init)
-            ?? ascii.flatMap(KeyboardLayout.init)
+        (TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue()).flatMap(KeyboardLayout.init)
+            ?? (TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue()).flatMap(KeyboardLayout.init)
             ?? KeyboardLayout(codes: [:])
     }
 
