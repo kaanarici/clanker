@@ -23,6 +23,10 @@ public final class PhysicalInputMonitor {
     static let typingPause = Duration.seconds(1.5)
     var typingPause = PhysicalInputMonitor.typingPause
 
+    var hasInterruptibleWork: Bool {
+        controller.isSessionRunning || controller.pendingReview != nil || controller.activeConfirm != nil || !controller.activeHelpers.isEmpty
+    }
+
     public init(controller: LiveCompanionController) {
         self.controller = controller
     }
@@ -50,9 +54,10 @@ public final class PhysicalInputMonitor {
             // Tab approves a waiting card; Return/Enter submits a command whose immediate review card should accept Tab right away.
             if ![48, 36, 76].contains(event.keyCode) { self.personTyped() }
             if event.keyCode == 53 { // Escape
+                let hadWork = self.hasInterruptibleWork
                 // Esc declines a waiting confirmation before anything else.
                 self.controller.overlayEngine.resolveConfirm(approved: false)
-                if self.controller.isSessionRunning || self.controller.pendingReview != nil {
+                if hadWork {
                     self.controller.triggerPhysicalTakeover(reason: .escapeKey)
                     return nil
                 }
@@ -144,6 +149,11 @@ public final class PhysicalInputMonitor {
             controller.triggerPhysicalTakeover(reason: .stopShortcut)
             return
         }
+        if event.type == .keyDown, event.keyCode == 53, hasInterruptibleWork {
+            controller.overlayEngine.resolveConfirm(approved: false)
+            controller.triggerPhysicalTakeover(reason: .escapeKey)
+            return
+        }
         guard controller.isSessionRunning else {
             if event.type == .mouseMoved {
                 lastPointerLocation = NSEvent.mouseLocation
@@ -154,8 +164,6 @@ public final class PhysicalInputMonitor {
         if controller.waitingForDialog {
             if event.type == .leftMouseDown, let point = event.cgEvent?.location {
                 controller.dialogClick(at: point)
-            } else if event.type == .keyDown, event.keyCode == 53 {
-                controller.triggerPhysicalTakeover(reason: .escapeKey)
             } else if event.type == .keyDown, !event.isARepeat,
                       Self.isDialogReturn(keyCode: event.keyCode, flags: event.modifierFlags) {
                 controller.dialogReturn()
@@ -184,10 +192,7 @@ public final class PhysicalInputMonitor {
                 controller.triggerPhysicalTakeover(reason: .physicalClick)
             }
         case .keyDown:
-            if event.keyCode == 53 {
-                controller.overlayEngine.resolveConfirm(approved: false)
-                controller.triggerPhysicalTakeover(reason: .escapeKey)
-            } else if collides(.keystroke, controller.systemFocusedPID?()) {
+            if collides(.keystroke, controller.systemFocusedPID?()) {
                 controller.triggerPhysicalTakeover(reason: .physicalKeystroke)
             }
         default:

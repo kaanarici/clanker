@@ -71,6 +71,11 @@ public final class LiveCompanionController: ObservableObject {
         set { applyPreferences(newValue) }
     }
 
+    /// Publishes only when the active model configuration changes (avoids 30 Hz voice-meter churn in setup sheets).
+    package var modelPublisher: AnyPublisher<ModelConfiguration, Never> {
+        $currentPreferences.map(\.model).removeDuplicates().eraseToAnyPublisher()
+    }
+
     func applyPreferences(_ value: CompanionPreferences, credentialsChanged: Bool = false) {
         let oldValue = currentPreferences
         var next = value

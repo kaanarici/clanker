@@ -43,7 +43,7 @@ enum PageProbe {
         ctrl.onActionReceipt = { r in calls.append("  \(r.ok ? "ok" : "REFUSED") \(r.method) \(r.refusalCode ?? "") \(r.ok ? "" : r.message ?? "")") }
         let finished = adapter.onTaskFinished
         adapter.onTaskFinished = { finished?(); DispatchQueue.main.async { done = true } }
-        await ctrl.startLiveSession(driver: ComputahProcessClient(transport: desktop))
+        await ctrl.startLiveSession(driver: ComputahProcessClient(transport: desktop.driver()))
         guard ctrl.isLiveCapture else { print("ERROR: the page driver failed"); return 1 }
         await adapter.warmUp()
         try? await Task.sleep(for: .seconds(1))
@@ -59,7 +59,7 @@ enum PageProbe {
         ctrl.submitOrSteerPrompt(task)
         var approvals = 0
         var asked: String?
-        while !done, LiveClock.elapsedMilliseconds(since: start) < 60_000, budget.allowsMore {
+        while !done, ctrl.issue == nil, LiveClock.elapsedMilliseconds(since: start) < 60_000, budget.allowsMore {
             // Stands in for the person saying yes.
             if let ask = ctrl.activeConfirm, ask.id != asked {
                 asked = ask.id
@@ -68,6 +68,7 @@ enum PageProbe {
             }
             try? await Task.sleep(for: .milliseconds(20))
         }
+        if let issue = ctrl.issue { print("ERROR: \(issue.title). \(issue.detail ?? "")") }
         quiet.note("end")
         let ms = LiveClock.elapsedMilliseconds(since: start)
         let passed = await desktop.eval("return !!(\(arg("--done") ?? "true"))") as? Bool ?? false
@@ -109,9 +110,7 @@ private final class Gaps: @unchecked Sendable {
 
 /// One hidden web page that answers the driver's protocol: windows, controls, clicks, typing, keys and scrolling.
 @MainActor
-final class PageDesktop: NSObject, WKNavigationDelegate, ComputahNDJSONTransport, @unchecked Sendable {
-    nonisolated let isAvailable = true
-    nonisolated override var description: String { "page-driver" }
+final class PageDesktop: NSObject, WKNavigationDelegate {
     private static let size = CGSize(width: 1440, height: 900)
     private static let info = ComputahWindowInfo(windowID: 10, pid: 4242, title: "Harbor Admin", bounds: ComputahRect(x: 0, y: 0, width: 1440, height: 900))
     private let web: WKWebView
@@ -121,7 +120,6 @@ final class PageDesktop: NSObject, WKNavigationDelegate, ComputahNDJSONTransport
     private(set) var actions = 0
     private let controls = PageControls()
     var note: (String) -> Void = { _ in }
-    nonisolated(unsafe) private var onLine: (@Sendable (Data) -> Void)?
 
     init(url: URL) {
         self.url = url
@@ -173,21 +171,17 @@ final class PageDesktop: NSObject, WKNavigationDelegate, ComputahNDJSONTransport
         ctrl.pageState = { _ in nil }
     }
 
-    // MARK: Driver protocol
+    // MARK: Driver transport
 
-    nonisolated func start(onLine: @escaping @Sendable (Data) -> Void, onClosed: @escaping @Sendable (String) -> Void) throws { self.onLine = onLine }
-    nonisolated func terminate() {}
-    nonisolated func writeLine(_ data: Data) throws {
-        Task { @MainActor in
-            guard let req = try? JSONSerialization.jsonObject(with: data.dropLast()) as? [String: Any] else { return }
-            let result = await answer(req["method"] as? String ?? "", req["params"] as? [String: Any] ?? [:])
-            let reply: [String: Any] = ["type": "result", "request_id": req["request_id"] ?? "", "ok": true, "result": result]
-            if let line = try? JSONSerialization.data(withJSONObject: reply) { onLine?(line) }
+    func driver() -> ScriptedDriver {
+        ScriptedDriver(simulatedDelay: false) { [self] method, paramsData in
+            await self.answer(method, paramsData)
         }
     }
 
-    private func answer(_ method: String, _ p: [String: Any]) async -> Any {
-        await ProbeDriver.answer(
+    private func answer(_ method: String, _ paramsData: Data) async -> Any {
+        let p = (try? JSONSerialization.jsonObject(with: paramsData) as? [String: Any]) ?? [:]
+        return await ProbeDriver.answer(
             method: method,
             params: p,
             window: Self.info,

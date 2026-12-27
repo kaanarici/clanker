@@ -21,6 +21,7 @@ package final class KeySetup: ObservableObject {
     @Published private(set) var replacing = false
     @Published private(set) var check = ProviderSetup()
     private var request: Task<Void, Never>?
+    private var cancellables: Set<AnyCancellable> = []
     private let controller: LiveCompanionController
     private let checker: Checker
     private let loadKey: KeyLoader
@@ -38,6 +39,13 @@ package final class KeySetup: ObservableObject {
         let active = controller.preferences.model.provider
         provider = active == .offlineRehearsal ? .openAIResponses : active
         loadSelection()
+        controller.modelPublisher
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        controller.$issue
+            .removeDuplicates()
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
     }
 
     isolated deinit {

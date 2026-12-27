@@ -16,7 +16,17 @@ enum HearProbe {
             }
             return 0
         }
-        for path in args[(i + 1)...].prefix(while: { !$0.hasPrefix("--") }) {
+        var paths: [String] = []
+        var idx = i + 1
+        while idx < args.count {
+            let token = args[idx]
+            if token == "--no-context" { idx += 1; continue }
+            if token.hasPrefix("--") { idx += 2; continue }
+            paths.append(token)
+            idx += 1
+        }
+        guard !paths.isEmpty else { print("Usage: --hear [--no-context] <24k-mono.wav> ..."); return 1 }
+        for path in paths {
             guard let samples = ProbeAudio.loadPCM24kWAV(from: URL(fileURLWithPath: path)) else { print("Can't read \(path)"); return 1 }
             let client = GPTLiveTranscribeClient(allowNetworkTransmission: true, runtimeAPIKey: key)
             if !args.contains("--no-context") { client.context = { SpeechContext.current(locale: "en-US") } }

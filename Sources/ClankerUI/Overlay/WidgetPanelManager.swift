@@ -20,6 +20,7 @@ public final class WidgetHoverState: ObservableObject {
 public final class WidgetPanelManager {
     private let controller: LiveCompanionController
     private var panelsByID: [String: NSPanel] = [:]
+    private var lastAnchorByID: [String: CGPoint] = [:]
     private var hoverStatesByID: [String: WidgetHoverState] = [:]
     private var hoverMonitors: [Any] = []
     private var cancellable: AnyCancellable?
@@ -59,6 +60,7 @@ public final class WidgetPanelManager {
         let hadPanels = !panelsByID.isEmpty
         for panel in panelsByID.values { panel.orderOut(nil) }
         panelsByID.removeAll()
+        lastAnchorByID.removeAll()
         hoverStatesByID.removeAll()
         if hadPanels { onPanelsChanged?() }
     }
@@ -110,6 +112,7 @@ public final class WidgetPanelManager {
         for (id, panel) in panelsByID where !activeIDs.contains(id) {
             panel.orderOut(nil)
             panelsByID.removeValue(forKey: id)
+            lastAnchorByID.removeValue(forKey: id)
             hoverStatesByID.removeValue(forKey: id)
             topologyChanged = true
         }
@@ -123,7 +126,12 @@ public final class WidgetPanelManager {
                 if let host = existing.contentView as? NSHostingView<GlassWidgetCardView> {
                     host.rootView = makeRootView(for: widget, hoverState: hoverState)
                 }
-                if abs(existing.frame.width - panelFrame.width) > 1 || abs(existing.frame.height - panelFrame.height) > 1 {
+                let anchorChanged = lastAnchorByID[widget.id] != widget.anchorCG
+                let sizeChanged = abs(existing.frame.width - panelFrame.width) > 1 || abs(existing.frame.height - panelFrame.height) > 1
+                if anchorChanged {
+                    lastAnchorByID[widget.id] = widget.anchorCG
+                    existing.setFrame(panelFrame, display: true, animate: !controller.effectiveReduceMotion)
+                } else if sizeChanged {
                     var x = existing.frame.midX - panelFrame.width / 2
                     var y = existing.frame.midY - panelFrame.height / 2
                     if let visible = (existing.screen ?? NSScreen.main)?.visibleFrame.insetBy(dx: 16, dy: 16) {
@@ -138,6 +146,7 @@ public final class WidgetPanelManager {
                 hoverStatesByID[widget.id] = hoverState
                 let panel = makePanel(frame: panelFrame, widget: widget, hoverState: hoverState)
                 panelsByID[widget.id] = panel
+                lastAnchorByID[widget.id] = widget.anchorCG
                 panel.orderFrontRegardless()
                 topologyChanged = true
             }

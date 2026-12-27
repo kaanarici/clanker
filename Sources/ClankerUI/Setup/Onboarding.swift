@@ -406,7 +406,7 @@ package struct OnboardingView: View {
     }
 
     private func onPoll() {
-        let granted = Self.required.allSatisfy(\.isGranted)
+        let granted = Self.required.allSatisfy(PermissionPoll.shared.granted.contains)
         if granted != allGranted {
             allGranted = granted
             // Moves on by itself the moment the last permission is granted (unless a relaunch is needed).

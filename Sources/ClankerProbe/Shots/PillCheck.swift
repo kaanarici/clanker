@@ -10,7 +10,7 @@ enum PillCheck {
     /// The real controller, opened from the Dock and spoken to, with sound levels arriving as they do in use.
     static func run(in dir: URL) async throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        DockIcon.folder = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Resources/DockStates")
+        DockIcon.folder = Shots.repositoryDockStatesURL()
         let screen = NSScreen.screens[0].frame
         ComposerPanelController.rehearsal = (AppDisplay.hiddenLevel, CGRect(x: screen.midX + 640.13, y: 5, width: 84.48, height: 100.48), .zero)
         let c = LiveCompanionController(deltaIntervalMS: 0), composer = ComposerPanelController(controller: c)

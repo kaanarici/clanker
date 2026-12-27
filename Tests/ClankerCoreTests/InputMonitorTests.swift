@@ -52,4 +52,33 @@ final class InputMonitorTests: XCTestCase {
         let released = await waitUntil { !monitor.tabAnswersCard }
         XCTAssertTrue(released)
     }
+
+    func testSensitiveFieldLabelMatchesCredentialPatternsAndConfusables() {
+        for blocked in ["Password", "Credit Card Number", "Enter PIN", "CVV", "API Key", "Recovery Phrase",
+                        "Раsswоrd", "p\u{200B}ass\u{202E}word", "ΑΡI\u{FEFF}  Κey"] {
+            XCTAssertTrue(SystemOverlayKeyboard.isSensitiveFieldLabel(blocked), blocked)
+        }
+        for safe in ["Search", "Document Title", "Pin to top", "Shipping address"] {
+            XCTAssertFalse(SystemOverlayKeyboard.isSensitiveFieldLabel(safe), safe)
+        }
+    }
+
+    @MainActor
+    func testEscInterruptsActiveHelpersAndRequiredPermissionsExcludeVoice() {
+        let c = LiveCompanionController(deltaIntervalMS: 0, transcriber: OfflineStubTranscriber())
+        let monitor = PhysicalInputMonitor(controller: c)
+        XCTAssertFalse(monitor.hasInterruptibleWork)
+        c.activeHelpers = [HelperSummary(id: "h1", name: "Flights", task: "Searching", color: .teal, phase: .acting)]
+        XCTAssertTrue(monitor.hasInterruptibleWork)
+        c.activeHelpers = []
+        XCTAssertFalse(monitor.hasInterruptibleWork)
+
+        let saved = PermissionSource.status
+        defer { PermissionSource.status = saved }
+        PermissionSource.status = { kind in
+            (kind == .screen || kind == .accessibility) ? .granted : .off
+        }
+        XCTAssertTrue(PermissionsWindowController.requiredGranted)
+        XCTAssertFalse(PermissionsWindowController.allGranted)
+    }
 }

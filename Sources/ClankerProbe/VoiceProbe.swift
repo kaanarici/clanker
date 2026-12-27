@@ -192,8 +192,8 @@ enum VoiceProbe {
                 .draw(at: NSPoint(x: 160, y: 550 - line * 36), withAttributes: [.font: NSFont.systemFont(ofSize: 18)])
         }
         image.unlockFocus()
-        guard let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return nil }
-        return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.8])
+        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        return FrameChangeDetector.encodeJPEG(cgImage: cg, maxSide: 1440, quality: 0.8)
     }
 
     final class TurnBox: @unchecked Sendable {

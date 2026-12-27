@@ -32,6 +32,21 @@ enum Shots {
     /// A real wallpaper to judge glass against (CLANKER_SHOT_BACKDROP=/path/to/image), instead of the gradients.
     static let photo = ProcessInfo.processInfo.environment["CLANKER_SHOT_BACKDROP"].flatMap(NSImage.init(contentsOfFile:))
 
+    /// Locates `Resources/DockStates` from the current directory or the repository root containing this source file.
+    static func repositoryDockStatesURL() -> URL {
+        let cwdCandidate = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Resources/DockStates")
+        if FileManager.default.fileExists(atPath: cwdCandidate.path) { return cwdCandidate }
+        var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        for _ in 0..<8 {
+            let candidate = dir.appendingPathComponent("Resources/DockStates")
+            if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+            let parent = dir.deletingLastPathComponent()
+            if parent == dir { break }
+            dir = parent
+        }
+        return cwdCandidate
+    }
+
     /// Deep teal, so the glass has something to refract.
     static let night = LinearGradient(
         stops: [

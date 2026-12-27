@@ -102,9 +102,9 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(forName: PermissionsWindowController.openRequest, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.permissions.show() }
         }
-        // Only show the standalone Permissions window on launch for returning users;
-        // first-run onboarding already walks through permissions in one window.
-        if OnboardingWindowController.isCompleted && !PermissionsWindowController.allGranted {
+        // Only show the standalone Permissions window on launch for returning users missing required
+        // desktop permissions; first-run onboarding already walks through permissions in one window.
+        if OnboardingWindowController.isCompleted && !PermissionsWindowController.requiredGranted {
             permissions.show()
         }
         controller.displayForNewTask = { [weak self] in

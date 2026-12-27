@@ -162,7 +162,7 @@ package final class KeyWindowController: NSObject, NSWindowDelegate {
     }
 
     package func show(hidden: Bool = false) {
-        let win = window ?? SetupWindow.make("Model and Key", KeyWindowView(controller: controller, setup: setup) { [weak self] in
+        let win = window ?? SetupWindow.make("Model and Key", KeyWindowView(setup: setup) { [weak self] in
             self?.window?.close()
         })
         win.delegate = self
@@ -178,7 +178,6 @@ package final class KeyWindowController: NSObject, NSWindowDelegate {
 }
 
 struct KeyWindowView: View {
-    @ObservedObject var controller: LiveCompanionController
     @ObservedObject var setup: KeySetup
     let close: () -> Void
 

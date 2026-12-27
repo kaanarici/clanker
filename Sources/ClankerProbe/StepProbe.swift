@@ -32,7 +32,7 @@ enum StepProbe {
         browser.attach(to: ctrl, side: side)
 
         var replies = 0, calls: [String] = []
-        var done = false
+        var done = false, failed = false
         let start = LiveClock.monotonicNanoseconds()
         let ms = { Double(LiveClock.monotonicNanoseconds() - start) / 1e6 }
         adapter.onRawEvent = { type, obj in
@@ -40,7 +40,10 @@ enum StepProbe {
             DispatchQueue.main.async {
                 if type == "response.created" { replies += 1 }
                 if type == "response.function_call_arguments.done" { calls.append(String(format: "%6.0f ms %@", t, obj["arguments"] as? String ?? "")) }
-                if type == "error" { print("  error: \(String(describing: obj["error"]))") }
+                if type == "error" || type == "response.failed" {
+                    print("  error: \(String(describing: obj["error"] ?? (obj["response"] as? [String: Any])?["error"]))")
+                    failed = true
+                }
             }
         }
         let finished = adapter.onTaskFinished
@@ -54,7 +57,10 @@ enum StepProbe {
         let t0 = ms()
         print("task=\"\(task)\"")
         ctrl.submitOrSteerPrompt(task)
-        while !done && ms() - t0 < 90_000 && budget.allowsMore { try? await Task.sleep(nanoseconds: 20_000_000) }
+        while !done && !failed && ctrl.issue == nil && ms() - t0 < 90_000 && budget.allowsMore {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        if let issue = ctrl.issue { print("  issue: \(issue.title). \(issue.detail ?? "")") }
         let total = ms() - t0
         try? await Task.sleep(nanoseconds: 400_000_000)
         calls.forEach { print("  call \($0)") }
@@ -157,8 +163,9 @@ final class MockBrowser: @unchecked Sendable {
     }
 
     func driver() -> ScriptedDriver {
-        ScriptedDriver { [self] method, params in
-            await ProbeDriver.answer(
+        ScriptedDriver { [self] method, paramsData in
+            let params = (try? JSONSerialization.jsonObject(with: paramsData) as? [String: Any]) ?? [:]
+            return await ProbeDriver.answer(
                 method: method,
                 params: params,
                 window: Self.window,
@@ -170,15 +177,19 @@ final class MockBrowser: @unchecked Sendable {
     }
 }
 
-/// Answers driver requests in-process, about as fast as the real driver (60 ms per act, 30 ms per observe).
+/// Answers driver requests in-process, optionally simulating real driver latency (60 ms act, 30 ms observe).
 final class ScriptedDriver: ComputahNDJSONTransport, @unchecked Sendable {
     let isAvailable = true
     let description = "scripted-driver"
-    private let handler: @Sendable (String, [String: Any]) async -> Any
+    private let simulatedDelay: Bool
+    private let handler: @Sendable (String, Data) async -> Any
     private let lock = NSLock()
     private var onLine: (@Sendable (Data) -> Void)?
 
-    init(handler: @escaping @Sendable (String, [String: Any]) async -> Any) { self.handler = handler }
+    init(simulatedDelay: Bool = true, handler: @escaping @Sendable (String, Data) async -> Any) {
+        self.simulatedDelay = simulatedDelay
+        self.handler = handler
+    }
 
     func start(onLine: @escaping @Sendable (Data) -> Void, onClosed: @escaping @Sendable (String) -> Void) throws {
         lock.withLock { self.onLine = onLine }
@@ -188,13 +199,14 @@ final class ScriptedDriver: ComputahNDJSONTransport, @unchecked Sendable {
         guard let req = try JSONSerialization.jsonObject(with: data.dropLast()) as? [String: Any] else { return }
         let method = req["method"] as? String ?? ""
         let reqID = req["request_id"] ?? ""
-        let params = req["params"] as? [String: Any] ?? [:]
-        let delay: Double = method == "act" ? 0.06 : (method == "observe" ? 0.03 : 0.01)
+        let paramsObj = req["params"] as? [String: Any] ?? [:]
+        let paramsData = (try? JSONSerialization.data(withJSONObject: paramsObj)) ?? Data("{}".utf8)
+        let delay: Double = !simulatedDelay ? 0 : (method == "act" ? 0.06 : (method == "observe" ? 0.03 : 0.01))
         let cb = lock.withLock { onLine }
         Task {
-            let result = await self.handler(method, params)
+            let result = await self.handler(method, paramsData)
             let reply: [String: Any] = ["type": "result", "request_id": reqID, "ok": true, "result": result]
-            try? await Task.sleep(for: .seconds(delay))
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
             if let line = try? JSONSerialization.data(withJSONObject: reply) { cb?(line) }
         }
     }

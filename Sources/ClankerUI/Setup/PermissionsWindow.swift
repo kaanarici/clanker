@@ -14,6 +14,8 @@ public final class PermissionsWindowController: NSObject, NSWindowDelegate {
     public static let openRequest = Notification.Name("ComputahLive.openPermissions")
 
     public static var allGranted: Bool { PermissionKind.allCases.allSatisfy(\.isGranted) }
+    /// Desktop permissions required for seeing and acting on the screen (voice permissions are optional).
+    public static var requiredGranted: Bool { PermissionKind.screen.isGranted && PermissionKind.accessibility.isGranted }
 
     public func show() { show(hidden: false) }
 

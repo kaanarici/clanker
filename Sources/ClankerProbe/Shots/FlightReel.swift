@@ -143,7 +143,7 @@ enum FlightReel {
     }
 
     private static func useRepositoryIcons() {
-        DockIcon.folder = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Resources/DockStates")
+        DockIcon.folder = Shots.repositoryDockStatesURL()
     }
 
     /// Every frame of a flight there and back, as <name>/0001.png…: 1/120 s each.
