@@ -8,7 +8,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::cf_helpers::{cf_string, cf_string_to_rust, monotonic_ms};
 use super::fence::check_fence;
@@ -251,6 +251,7 @@ impl AxObserverHandle {
                     break;
                 }
                 if let Some(cf_notif) = cf_string(notif) {
+                    let started = Instant::now();
                     // SAFETY: `observer`, `app_el`, `cf_notif`, and pinned `ctx_ptr` are live.
                     let err = unsafe {
                         AXObserverAddNotification(
@@ -262,6 +263,10 @@ impl AxObserverHandle {
                     };
                     if err == K_AX_ERROR_SUCCESS {
                         subscribed.push(cf_notif);
+                    } else if err == K_AX_ERROR_INVALID_UI_ELEMENT
+                        || super::ax::waited_out_timeout(err, started.elapsed(), 0.25)
+                    {
+                        break;
                     }
                 }
             }

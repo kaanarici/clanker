@@ -228,6 +228,20 @@ fn build_scroll_event(pt: (f64, f64), w1: i32, w2: i32) -> Result<CfRef, ActionE
     }
 }
 
+fn finish_scroll_interruption(sent: usize, total: usize, stopped: ActionEffect) -> ActionEffect {
+    if sent == 0 {
+        return stopped;
+    }
+    let why = match stopped {
+        ActionEffect::Refused { reason, .. } => reason,
+        other => format!("{other:?}"),
+    };
+    ActionEffect::partial(
+        u32::try_from(sent).unwrap_or(u32::MAX),
+        format!("delivered {sent} of {total} scroll chunks before stopping: {why}"),
+    )
+}
+
 pub(super) fn post_scroll_event(
     target: &MouseTarget,
     pt: (f64, f64),
@@ -257,26 +271,31 @@ pub(super) fn post_scroll_event(
 
     let (w1, w2) = scroll_pixel_delta(direction, amount, target.win_bounds.width, target.win_bounds.height);
     let chunks = scroll_pixel_chunks(w1, w2);
+    let total = chunks.len();
     for (idx, (cw1, cw2)) in chunks.iter().copied().enumerate() {
         let ev = match build_scroll_event(pt, cw1, cw2) {
             Ok(ev) => ev,
-            Err(eff) => return eff,
+            Err(eff) => return finish_scroll_interruption(idx, total, eff),
         };
         if target.mode == DeliveryMode::Background {
             stamp_background_routing(&ev, target.window_id, target.win_bounds, pt);
         } else if idx > 0 && super::cf_helpers::frontmost_application_pid() != Some(target.pid) {
-            return ActionEffect::refused(
-                RefusalCode::CoveredTarget,
-                format!("leased app pid {} lost frontmost mid-scroll; stopping scroll", target.pid),
+            return finish_scroll_interruption(
+                idx,
+                total,
+                ActionEffect::refused(
+                    RefusalCode::CoveredTarget,
+                    format!("leased app pid {} lost frontmost mid-scroll; stopping scroll", target.pid),
+                ),
             );
         }
         if let Err(eff) = check_fence() {
-            return eff;
+            return finish_scroll_interruption(idx, total, eff);
         }
         if let Err(eff) = target.post_raw(&ev) {
-            return eff;
+            return finish_scroll_interruption(idx, total, eff);
         }
-        if idx + 1 < chunks.len() {
+        if idx + 1 < total {
             thread::sleep(SCROLL_TICK_SETTLE);
         }
     }
@@ -873,5 +892,18 @@ mod tests {
         // 900 px tall window -> 150 px/step -> amount 4.5 scrolls ~675 px (~3/4 page) in one call.
         assert_eq!(scroll_pixel_delta(ScrollDirection::Down, 4.5, 1440.0, 900.0), (-675, 0));
         assert_eq!(scroll_pixel_delta(ScrollDirection::Up, 2.0, 1440.0, 900.0), (300, 0));
+    }
+
+    #[test]
+    fn scroll_interruption_returns_partial_after_first_chunk_and_refused_before() {
+        use super::finish_scroll_interruption;
+        use crate::receipt::{ActionEffect, RefusalCode};
+
+        let refused = ActionEffect::refused(RefusalCode::LeaseRevoked, "revoked");
+        assert_eq!(finish_scroll_interruption(0, 4, refused.clone()).refusal_code(), Some(RefusalCode::LeaseRevoked));
+        assert!(matches!(
+            finish_scroll_interruption(2, 4, refused),
+            ActionEffect::Partial { delivered_count, .. } if delivered_count.get() == 2
+        ));
     }
 }

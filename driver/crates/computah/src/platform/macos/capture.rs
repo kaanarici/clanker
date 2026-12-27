@@ -574,20 +574,15 @@ pub(super) fn capture_window(pid: u32, window_id: u64) -> Result<CapturedImage, 
             Ok(()) => DriverError::refused(RefusalCode::PermissionDenied, what.to_string()),
         }
     };
-    // Acquire the cross-process capture lock per individual capture tier (releasing before
-    // `verify_window_unchanged` and retry sleeps) so sibling processes never wait across fallbacks.
-    let skylight = || {
-        let _lock = CaptureLock::acquire()?;
-        Ok(capture_via_skylight(pid, wid_u32, bounds_before))
-    };
+    // Acquire the cross-process capture lock per individual capture tier. For bounded-thread
+    // WindowServer/replayd tiers (`skylight`, `cg`), ownership of `CaptureLock` moves into the
+    // capture thread so the flock stays held until the FFI call actually returns even on timeout.
+    let skylight = || capture_via_skylight(pid, wid_u32, bounds_before);
     let cli = || {
         let _lock = CaptureLock::acquire()?;
         Ok(capture_via_screencapture_cli(wid_u32))
     };
-    let cg = || {
-        let _lock = CaptureLock::acquire()?;
-        Ok(capture_via_cg_window_list(wid_u32))
-    };
+    let cg = || capture_via_cg_window_list(wid_u32);
 
     let (cg_image, backend_name) = capture_auto_with(
         || verify_window_unchanged(pid, window_id, bounds_before),
@@ -675,13 +670,14 @@ fn is_sheet_candidate_bounds(bounds: Rect) -> bool {
 const SKYLIGHT_CAPTURE_TIMEOUT: Duration = Duration::from_millis(1_500);
 static SKYLIGHT_STALLED: AtomicBool = AtomicBool::new(false);
 
-fn capture_via_skylight(pid: u32, wid: u32, bounds: Rect) -> Option<CfRef> {
+fn capture_via_skylight(pid: u32, wid: u32, bounds: Rect) -> Result<Option<CfRef>, DriverError> {
     if SKYLIGHT_STALLED.load(Ordering::Acquire) {
-        return None;
+        return Ok(None);
     }
     let spis = optional_spis();
-    let cid_fn = spis.sls_main_connection_id?;
-    let cap_fn = spis.sls_hw_capture_window_list?;
+    let (Some(cid_fn), Some(cap_fn)) = (spis.sls_main_connection_id, spis.sls_hw_capture_window_list) else {
+        return Ok(None);
+    };
 
     let above = query_above_window_records_for_pid(wid, pid);
     let mut ids = collect_composited_window_ids(wid, pid, bounds, &above);
@@ -709,40 +705,51 @@ fn capture_via_skylight(pid: u32, wid: u32, bounds: Rect) -> Option<CfRef> {
         }
     }
     let bounds_by_id: HashMap<u32, Rect> = above.iter().map(|r| (r.window_id, r.bounds)).collect();
-    if let Some(img) = capture_via_skylight_ids(cid_fn, cap_fn, wid, bounds, &ids, &bounds_by_id) {
-        return Some(img);
+    if let Some(img) = capture_via_skylight_ids(cid_fn, cap_fn, wid, bounds, &ids, &bounds_by_id)? {
+        return Ok(Some(img));
     }
     if ids.len() > 1 && !SKYLIGHT_STALLED.load(Ordering::Acquire) {
         return capture_via_skylight_ids(cid_fn, cap_fn, wid, bounds, &[wid], &bounds_by_id);
     }
-    None
+    Ok(None)
 }
 
 /// Run a potentially-stalling CoreGraphics/SkyLight capture SPI on a bounded helper thread guarded
-/// by a per-backend `stalled` latch so at most one thread can ever hang inside WindowServer.
+/// by a per-backend `stalled` latch and `CaptureLock` moved into the helper thread so neither a
+/// second thread nor another `computah` process can overlap a wedged `replayd` call after timeout.
 fn run_bounded_capture(
     stalled: &'static AtomicBool,
     thread_name: &str,
     timeout: Duration,
     capture_fn: impl FnOnce() -> Option<CfRef> + Send + 'static,
-) -> Option<CfRef> {
+) -> Result<Option<CfRef>, DriverError> {
     if stalled.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
-        return None;
+        return Ok(None);
     }
+    let lock = match CaptureLock::acquire() {
+        Ok(lock) => lock,
+        Err(err) => {
+            stalled.store(false, Ordering::Release);
+            return Err(err);
+        }
+    };
     let (tx, rx) = mpsc::sync_channel(1);
     if thread::Builder::new()
         .name(thread_name.to_string())
         .spawn(move || {
             let result = capture_fn();
+            // Release flock and latch before signaling caller so immediate follow-up tiers never
+            // contend against our own just-finished capture thread.
+            drop(lock);
             stalled.store(false, Ordering::Release);
             drop(tx.send(result));
         })
         .is_err()
     {
         stalled.store(false, Ordering::Release);
-        return None;
+        return Ok(None);
     }
-    rx.recv_timeout(timeout).ok().flatten()
+    Ok(rx.recv_timeout(timeout).ok().flatten())
 }
 
 fn capture_via_skylight_ids(
@@ -752,47 +759,68 @@ fn capture_via_skylight_ids(
     bounds: Rect,
     ids: &[u32],
     bounds_by_id: &HashMap<u32, Rect>,
-) -> Option<CfRef> {
-    let count = i32::try_from(ids.len()).ok()?;
+) -> Result<Option<CfRef>, DriverError> {
+    let Ok(count) = i32::try_from(ids.len()) else {
+        return Ok(None);
+    };
     let ids_for_thread = ids.to_vec();
     let rect_for_thread = CGRect::from_rect(bounds);
-    let arr = run_bounded_capture(&SKYLIGHT_STALLED, "computah-skylight-cap", SKYLIGHT_CAPTURE_TIMEOUT, move || {
-        // SAFETY: Runtime-probed SkyLight SPIs with verified macOS C ABI signature; returns
-        // an owned CFArrayRef (+1).
-        let raw = unsafe {
-            let cid = cid_fn();
-            cap_fn(cid, ids_for_thread.as_ptr(), count, K_SLS_HW_CAPTURE_OPTIONS, rect_for_thread)
-        };
-        CfRef::from_owned(raw)
-    })?;
+    let Some(arr) =
+        run_bounded_capture(&SKYLIGHT_STALLED, "computah-skylight-cap", SKYLIGHT_CAPTURE_TIMEOUT, move || {
+            // SAFETY: Runtime-probed SkyLight SPIs with verified macOS C ABI signature; returns
+            // an owned CFArrayRef (+1).
+            let raw = unsafe {
+                let cid = cid_fn();
+                cap_fn(cid, ids_for_thread.as_ptr(), count, K_SLS_HW_CAPTURE_OPTIONS, rect_for_thread)
+            };
+            CfRef::from_owned(raw)
+        })?
+    else {
+        return Ok(None);
+    };
 
     // SAFETY: `arr` is live, and read as a CFArray only once its type is proven.
     let img = unsafe {
         if CFGetTypeID(arr.as_ptr()) != CFArrayGetTypeID() {
-            return None;
+            return Ok(None);
         }
-        let returned = usize::try_from(CFArrayGetCount(arr.as_ptr())).ok().filter(|&n| n > 0)?;
+        let Some(returned) = usize::try_from(CFArrayGetCount(arr.as_ptr())).ok().filter(|&n| n > 0) else {
+            return Ok(None);
+        };
         match returned {
             1 => {
                 let raw = CFArrayGetValueAtIndex(arr.as_ptr(), 0);
                 if raw.is_null() || CFGetTypeID(raw) != CGImageGetTypeID() {
-                    return None;
+                    return Ok(None);
                 }
-                CfRef::retain_borrowed(raw)?
+                let Some(retained) = CfRef::retain_borrowed(raw) else {
+                    return Ok(None);
+                };
+                retained
             }
             n if n == ids.len() => {
-                let target_idx = ids.iter().position(|&id| id == wid)?;
-                let base_raw = CFArrayGetValueAtIndex(arr.as_ptr(), isize::try_from(target_idx).ok()?);
+                let Some(target_idx) = ids.iter().position(|&id| id == wid) else {
+                    return Ok(None);
+                };
+                let Ok(target_idx_isize) = isize::try_from(target_idx) else {
+                    return Ok(None);
+                };
+                let base_raw = CFArrayGetValueAtIndex(arr.as_ptr(), target_idx_isize);
                 if base_raw.is_null() || CFGetTypeID(base_raw) != CGImageGetTypeID() {
-                    return None;
+                    return Ok(None);
                 }
-                let base_img = CfRef::retain_borrowed(base_raw)?;
+                let Some(base_img) = CfRef::retain_borrowed(base_raw) else {
+                    return Ok(None);
+                };
                 let mut overlays = Vec::with_capacity(target_idx);
                 for (idx, &ov_id) in ids[..target_idx].iter().enumerate() {
                     let Some(&ov_bounds) = bounds_by_id.get(&ov_id) else {
                         continue;
                     };
-                    let ov_raw = CFArrayGetValueAtIndex(arr.as_ptr(), isize::try_from(idx).ok()?);
+                    let Ok(idx_isize) = isize::try_from(idx) else {
+                        return Ok(None);
+                    };
+                    let ov_raw = CFArrayGetValueAtIndex(arr.as_ptr(), idx_isize);
                     if !ov_raw.is_null()
                         && CFGetTypeID(ov_raw) == CGImageGetTypeID()
                         && let Some(ov_img) = CfRef::retain_borrowed(ov_raw)
@@ -806,12 +834,12 @@ fn capture_via_skylight_ids(
                     composite_skylight_overlays(&base_img, bounds, &overlays).unwrap_or(base_img)
                 }
             }
-            _ => return None,
+            _ => return Ok(None),
         }
     };
     // SAFETY: `img` is a live CGImageRef.
     let (w, h) = unsafe { (CGImageGetWidth(img.as_mut_ptr()) as f64, CGImageGetHeight(img.as_mut_ptr()) as f64) };
-    skylight_image_matches(w, h, bounds).then_some(img)
+    Ok(skylight_image_matches(w, h, bounds).then_some(img))
 }
 
 /// Convert top-left macOS logical overlay `Rect` into CoreGraphics bottom-left bitmap coordinates
@@ -984,12 +1012,14 @@ static CG_CAPTURE_STALLED: AtomicBool = AtomicBool::new(false);
 /// backing store comes back as a blank frame instead of an error). Bounded with a 1.5 s timeout
 /// because macOS 15+ proxies `CGWindowListCreateImage` through ScreenCaptureKit / `replayd` with
 /// no internal deadline.
-fn capture_via_cg_window_list(wid: u32) -> Option<CfRef> {
+fn capture_via_cg_window_list(wid: u32) -> Result<Option<CfRef>, DriverError> {
     if CG_CAPTURE_STALLED.load(Ordering::Acquire) {
-        return None;
+        return Ok(None);
     }
-    let cap_fn = optional_spis().cg_window_list_create_image?;
-    run_bounded_capture(&CG_CAPTURE_STALLED, "computah-cg-cap", CG_CAPTURE_TIMEOUT, move || {
+    let Some(cap_fn) = optional_spis().cg_window_list_create_image else {
+        return Ok(None);
+    };
+    Ok(run_bounded_capture(&CG_CAPTURE_STALLED, "computah-cg-cap", CG_CAPTURE_TIMEOUT, move || {
         // SAFETY: Dynamically resolved `CGWindowListCreateImage` returns an owned (+1) CGImageRef or NULL.
         let raw = unsafe {
             cap_fn(
@@ -1000,8 +1030,8 @@ fn capture_via_cg_window_list(wid: u32) -> Option<CfRef> {
             )
         };
         CfRef::from_owned(raw.cast())
-    })
-    .filter(image_has_visible_pixels)
+    })?
+    .filter(image_has_visible_pixels))
 }
 
 /// Downsample to 32x32 RGBA and report whether any byte is non-zero.

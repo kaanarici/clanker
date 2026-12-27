@@ -146,7 +146,7 @@ fn read_then_screenshot_preserves_ax_elements_and_inherits_native_handles() -> R
     assert!(act_on_shot.effect.is_confirmed());
 
     let act_on_read = engine.act(&ActRequest {
-        lease_id,
+        lease_id: lease_id.clone(),
         snapshot_id: read_obs.snapshot_id,
         generation: Some(generation),
         permission_fingerprint: Some("fp-v1".to_string()),
@@ -154,6 +154,37 @@ fn read_then_screenshot_preserves_ax_elements_and_inherits_native_handles() -> R
         kind: ActionKind::TypeText { soft_line_breaks: false, target: Some(target), text: "FromRead".to_string() },
     });
     assert!(act_on_read.effect.is_confirmed());
+
+    // Once a subsequent screenshot observe walks a real populated page (e.g. after navigation),
+    // prior closed-page elements must NOT snowball into the new snapshot.
+    if let Ok(mut tree) = driver.tree.lock() {
+        tree.nodes.push(computah::AxNode {
+            id: 42,
+            parent_id: Some(1),
+            depth: 1,
+            role: "AXButton".to_string(),
+            label: "New Page".to_string(),
+            value: None,
+            bounds: Some(Rect { x: 120.0, y: 120.0, width: 100.0, height: 28.0 }),
+            flags: computah::AxFlags { enabled: true, ..Default::default() },
+            shortcut: None,
+        });
+    }
+    let next_page = engine
+        .observe(&ObserveRequest {
+            lease_id,
+            generation: Some(generation),
+            permission_fingerprint: Some("fp-v1".to_string()),
+            include_screenshot: true,
+            ..ObserveRequest::default()
+        })
+        .map_err(|e| e.message)?;
+    assert!(next_page.elements.iter().any(|e| e.element_id == 42));
+    assert!(
+        !next_page.elements.iter().any(|e| e.element_id == 2),
+        "populated screenshot observe must not carry forward stale elements from previous pages: {:?}",
+        next_page.elements
+    );
     Ok(())
 }
 

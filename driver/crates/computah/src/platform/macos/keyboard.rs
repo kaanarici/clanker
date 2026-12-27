@@ -28,7 +28,7 @@ use super::ffi::{
 use super::focus::{BackgroundFocusScope, MakeKeyState};
 use super::input::{create_synthetic_event_source, post_single_background_click};
 use super::verify::{
-    ensure_background_keyboard_target, ensure_foreground_keyboard_target, recheck_keyboard_recipient,
+    VerifiedFocus, ensure_background_keyboard_target, ensure_foreground_keyboard_target, recheck_keyboard_recipient,
     values_format_equivalent,
 };
 
@@ -103,12 +103,12 @@ pub(super) fn acquire_keyboard_target(
     make_key: &MakeKeyState,
     target_el: Option<&CfRef>,
     what: &str,
-) -> Result<Option<BackgroundFocusScope>, ActionEffect> {
+) -> Result<(Option<BackgroundFocusScope>, Option<VerifiedFocus>), ActionEffect> {
     check_fence()?;
     check_secure_event_input()?;
     if mode == DeliveryMode::Foreground {
-        ensure_foreground_keyboard_target(pid, window_id)?;
-        return Ok(None);
+        let verified = ensure_foreground_keyboard_target(pid, window_id, target_el)?;
+        return Ok((None, verified));
     }
     if !background_key_focus_available() {
         return Err(ActionEffect::refused(
@@ -120,8 +120,8 @@ pub(super) fn acquire_keyboard_target(
     make_key.make_key_window(pid, window_id, win_bounds, true, |pt, button, count| {
         post_single_background_click(pid, window_id, win_bounds, pt, button, count)
     })?;
-    ensure_background_keyboard_target(pid, window_id, target_el)?;
-    Ok(Some(scope))
+    let verified = ensure_background_keyboard_target(pid, window_id, target_el)?;
+    Ok((Some(scope), verified))
 }
 
 /// Hardware modifier bits that macOS keyboards always stamp on arrow, function, and navigation
@@ -221,65 +221,66 @@ enum TextSegment {
     ControlKey(u16, u64),
 }
 
-/// Single US-ANSI virtual keycode table: `(vk, base_char, shifted_char)`.
+/// Single US-ANSI virtual keycode table: `(vk, base_char, shifted_char, canonical_name)`.
 /// Shared by ASCII typing (`macos_ascii_key`), shifted chord characters (`chord_unicode_unit`),
-/// and chord virtual keycodes (`macos_virtual_keycode`) so the three can never drift.
-const ANSI_KEYS: &[(u16, char, char)] = &[
-    (0, 'a', 'A'),
-    (1, 's', 'S'),
-    (2, 'd', 'D'),
-    (3, 'f', 'F'),
-    (4, 'h', 'H'),
-    (5, 'g', 'G'),
-    (6, 'z', 'Z'),
-    (7, 'x', 'X'),
-    (8, 'c', 'C'),
-    (9, 'v', 'V'),
-    (11, 'b', 'B'),
-    (12, 'q', 'Q'),
-    (13, 'w', 'W'),
-    (14, 'e', 'E'),
-    (15, 'r', 'R'),
-    (16, 'y', 'Y'),
-    (17, 't', 'T'),
-    (18, '1', '!'),
-    (19, '2', '@'),
-    (20, '3', '#'),
-    (21, '4', '$'),
-    (22, '6', '^'),
-    (23, '5', '%'),
-    (24, '=', '+'),
-    (25, '9', '('),
-    (26, '7', '&'),
-    (27, '-', '_'),
-    (28, '8', '*'),
-    (29, '0', ')'),
-    (30, ']', '}'),
-    (31, 'o', 'O'),
-    (32, 'u', 'U'),
-    (33, '[', '{'),
-    (34, 'i', 'I'),
-    (35, 'p', 'P'),
-    (37, 'l', 'L'),
-    (38, 'j', 'J'),
-    (39, '\'', '"'),
-    (40, 'k', 'K'),
-    (41, ';', ':'),
-    (42, '\\', '|'),
-    (43, ',', '<'),
-    (44, '/', '?'),
-    (45, 'n', 'N'),
-    (46, 'm', 'M'),
-    (47, '.', '>'),
-    (49, ' ', ' '),
-    (50, '`', '~'),
+/// chord virtual keycodes (`macos_virtual_keycode`), and menu shortcut decoding
+/// (`macos_virtual_keycode_name`) so all four can never drift.
+const ANSI_KEYS: &[(u16, char, char, &str)] = &[
+    (0, 'a', 'A', "a"),
+    (1, 's', 'S', "s"),
+    (2, 'd', 'D', "d"),
+    (3, 'f', 'F', "f"),
+    (4, 'h', 'H', "h"),
+    (5, 'g', 'G', "g"),
+    (6, 'z', 'Z', "z"),
+    (7, 'x', 'X', "x"),
+    (8, 'c', 'C', "c"),
+    (9, 'v', 'V', "v"),
+    (11, 'b', 'B', "b"),
+    (12, 'q', 'Q', "q"),
+    (13, 'w', 'W', "w"),
+    (14, 'e', 'E', "e"),
+    (15, 'r', 'R', "r"),
+    (16, 'y', 'Y', "y"),
+    (17, 't', 'T', "t"),
+    (18, '1', '!', "1"),
+    (19, '2', '@', "2"),
+    (20, '3', '#', "3"),
+    (21, '4', '$', "4"),
+    (22, '6', '^', "6"),
+    (23, '5', '%', "5"),
+    (24, '=', '+', "="),
+    (25, '9', '(', "9"),
+    (26, '7', '&', "7"),
+    (27, '-', '_', "-"),
+    (28, '8', '*', "8"),
+    (29, '0', ')', "0"),
+    (30, ']', '}', "]"),
+    (31, 'o', 'O', "o"),
+    (32, 'u', 'U', "u"),
+    (33, '[', '{', "["),
+    (34, 'i', 'I', "i"),
+    (35, 'p', 'P', "p"),
+    (37, 'l', 'L', "l"),
+    (38, 'j', 'J', "j"),
+    (39, '\'', '"', "'"),
+    (40, 'k', 'K', "k"),
+    (41, ';', ':', ";"),
+    (42, '\\', '|', "\\"),
+    (43, ',', '<', ","),
+    (44, '/', '?', "/"),
+    (45, 'n', 'N', "n"),
+    (46, 'm', 'M', "m"),
+    (47, '.', '>', "."),
+    (49, ' ', ' ', "space"),
+    (50, '`', '~', "`"),
 ];
 
 /// Map a printable ASCII character (`0x20..=0x7E`) to its US-ANSI macOS virtual keycode and
 /// shift flag so GTK3/Quartz, Qt, cross-platform toolkits, and Cocoa all receive real
 /// hardware keycodes alongside the Unicode string instead of hardcoded `keycode = 0` (`kVK_ANSI_A`).
 fn macos_ascii_key(ch: char) -> Option<(u16, u64)> {
-    for &(vk, base, shifted) in ANSI_KEYS {
+    for &(vk, base, shifted, _) in ANSI_KEYS {
         if ch == base {
             return Some((vk, 0));
         }
@@ -587,6 +588,7 @@ fn try_ax_selected_text_insert(
     el: &CfRef,
     text: &str,
     mode: DeliveryMode,
+    verified_role: Option<&str>,
     before_snap: Option<&TextFieldSnapshot>,
     element_id: Option<u32>,
 ) -> Result<Option<ActionEffect>, ActionEffect> {
@@ -594,8 +596,15 @@ fn try_ax_selected_text_insert(
         return Ok(None);
     }
     check_secure_event_input()?;
-    let role = check_live_element(el.as_ptr(), mode)?;
-    if !crate::policy::is_text_input_role(&role) {
+    let owned_role;
+    let role = match verified_role {
+        Some(role) => role,
+        None => {
+            owned_role = check_live_element(el.as_ptr(), mode)?;
+            &owned_role
+        }
+    };
+    if !crate::policy::is_text_input_role(role) {
         return Ok(None);
     }
     let selected_settable = is_attr_settable(el.as_ptr(), "AXSelectedText");
@@ -678,6 +687,7 @@ pub(super) fn post_unicode_text_acquired(
     soft_line_breaks: bool,
     mode: DeliveryMode,
     readback_target: Option<(&CfRef, &ElementSummary)>,
+    verified_focused: Option<VerifiedFocus>,
 ) -> ActionEffect {
     if text.is_empty() {
         return ActionEffect::suspected_noop("type_text received empty string");
@@ -687,16 +697,14 @@ pub(super) fn post_unicode_text_acquired(
     let total_units = u32::try_from(normalized.encode_utf16().count()).unwrap_or(u32::MAX);
     let target_el = readback_target.map(|(el, _)| el);
     let background = mode == DeliveryMode::Background;
-    let verified_focused = match recheck_keyboard_recipient(pid, window_id, background, target_el) {
-        Ok(el) => el,
-        Err(eff) => return eff,
-    };
+    let verified_role = verified_focused.as_ref().map(|v| v.role.as_str());
+    let verified_el = verified_focused.as_ref().map(|v| &v.element);
 
     // Open and Save sheets show text set through accessibility but never learn of it: the file is saved under the old
     // name, or Save does nothing. Only real keys count there, and those need the foreground.
     let sheet_deadline = Instant::now() + Duration::from_millis(250);
     let in_sheet = target_el
-        .or(verified_focused.as_ref())
+        .or(verified_el)
         .is_some_and(|el| super::ax_security::on_remote_sheet(el, pid, window_id, sheet_deadline));
     if in_sheet && background {
         return ActionEffect::refused(
@@ -705,7 +713,7 @@ pub(super) fn post_unicode_text_acquired(
         );
     }
 
-    let ax_target = target_el.or(verified_focused.as_ref());
+    let ax_target = target_el.or(verified_el);
     let is_chromium = ax_target.is_some_and(drawn_by_chromium);
     let readback_before_snap = readback_target.and_then(|(el, _)| read_text_field_snapshot(el));
 
@@ -718,6 +726,7 @@ pub(super) fn post_unicode_text_acquired(
             ax_el,
             text,
             mode,
+            verified_role,
             if target_el.is_some() { readback_before_snap.as_ref() } else { None },
             readback_target.map(|(_, summary)| summary.element_id),
         ) {
@@ -756,6 +765,8 @@ pub(super) fn post_unicode_text_acquired(
         }
         if let Some(el) = target_el {
             let _ = check_live_element(el.as_ptr(), mode)?;
+        } else {
+            let _ = recheck_keyboard_recipient(pid, window_id, background, None)?;
         }
         Ok(())
     };
@@ -877,7 +888,7 @@ pub(super) fn post_unicode_text_acquired(
         let mut prev_sample: Option<String> = None;
         let mut stable_ticks = 0u8;
         let expected_trimmed = normalized.trim_end_matches(['\r', '\n', '\t']);
-        let min_len = before_val.as_ref().map_or(0, String::len) + normalized.len();
+        let min_len = kept.unwrap_or_else(|| before_val.as_ref().map_or(0, String::len)) + normalized.len();
         let landed = |value: &str| value.len() >= min_len && value.contains(normalized);
         let equiv =
             |value: &str| before_val.as_deref() != Some(value) && values_format_equivalent(expected_trimmed, value);
@@ -929,11 +940,12 @@ pub(super) fn post_unicode_text(
         return ActionEffect::suspected_noop("type_text received empty string");
     }
     let target_el = readback_target.map(|(el, _)| el);
-    let _target = match acquire_keyboard_target(pid, window_id, win_bounds, mode, make_key, target_el, "typing") {
-        Ok(t) => t,
-        Err(eff) => return eff,
-    };
-    post_unicode_text_acquired(pid, window_id, text, soft_line_breaks, mode, readback_target)
+    let (_scope, verified_focused) =
+        match acquire_keyboard_target(pid, window_id, win_bounds, mode, make_key, target_el, "typing") {
+            Ok(t) => t,
+            Err(eff) => return eff,
+        };
+    post_unicode_text_acquired(pid, window_id, text, soft_line_breaks, mode, readback_target, verified_focused)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -960,21 +972,9 @@ pub(super) fn post_key_chord(
     // normal foreground lease if allowed. AX focus here belongs to the target app.
     if mode == DeliveryMode::Background
         && crate::policy::attended()
-        && (super::verify::focused_parent_owns_sheet(pid, window_id)
-            // In an Open or Save sheet the app's menu passes shortcuts on; Return, Escape and the rest are lost.
-            || (flags & K_CG_EVENT_FLAG_MASK_COMMAND == 0 && super::verify::focus_is_on_remote_sheet(pid, window_id)))
+        && super::verify::focused_sheet_needs_foreground(pid, window_id, (flags & K_CG_EVENT_FLAG_MASK_COMMAND) == 0)
     {
         return ActionEffect::refused(RefusalCode::BackgroundUnavailable, "attached sheet needs foreground keys");
-    }
-    let _target = match acquire_keyboard_target(pid, window_id, win_bounds, mode, make_key, None, "key chords") {
-        Ok(t) => t,
-        Err(eff) => return eff,
-    };
-    if mode == DeliveryMode::Background
-        && should_try_background_menu_shortcut(normalized, flags)
-        && let Some(effect) = try_dispatch_background_menu_shortcut(pid, normalized, mode)
-    {
-        return effect;
     }
     if mode == DeliveryMode::Background && app_is_hidden(pid) {
         return ActionEffect::refused(
@@ -984,6 +984,16 @@ pub(super) fn post_key_chord(
                  window or call foreground() first"
             ),
         );
+    }
+    let (_scope, _) = match acquire_keyboard_target(pid, window_id, win_bounds, mode, make_key, None, "key chords") {
+        Ok(t) => t,
+        Err(eff) => return eff,
+    };
+    if mode == DeliveryMode::Background
+        && should_try_background_menu_shortcut(normalized, flags)
+        && let Some(effect) = try_dispatch_background_menu_shortcut(pid, normalized, mode)
+    {
+        return effect;
     }
     if let Err(eff) = post_key_pair(pid, window_id, mode, keycode, flags, unicode_slice) {
         return eff;
@@ -1033,7 +1043,11 @@ fn try_dispatch_background_menu_shortcut(pid: u32, normalized: &str, mode: Deliv
         return Some(eff);
     }
     super::foreground::record_self_input();
+    // `find_background_menu_shortcut_item` may have clamped `item`'s timeout to a few ms near its
+    // search deadline; restore an action-sized timeout before invoking `AXPress`.
+    set_ax_timeout_secs(item.as_ptr(), 1.0);
     let rc = ax_perform(item.as_ptr(), "AXPress");
+    set_ax_timeout_secs(item.as_ptr(), 0.25);
     if rc == K_AX_ERROR_SUCCESS {
         if check_fence().is_ok() {
             thread::sleep(Duration::from_millis(15));
@@ -1067,7 +1081,7 @@ fn chord_unicode_unit(key: &str, flags: u64) -> Option<u16> {
             if !c.is_ascii_graphic() {
                 return None;
             }
-            if shift { ANSI_KEYS.iter().find(|&&(_, base, _)| base == c).map_or(c, |&(_, _, s)| s) } else { c }
+            if shift { ANSI_KEYS.iter().find(|&&(_, base, _, _)| base == c).map_or(c, |&(_, _, s, _)| s) } else { c }
         }
         _ => return None,
     };
@@ -1125,19 +1139,13 @@ pub(super) fn macos_virtual_keycode_name(vk: i64) -> Option<&'static str> {
     if let Some(&(_, name)) = SPECIAL_VIRTUAL_KEYS.iter().find(|&&(k, _)| k == code) {
         return Some(name);
     }
-    match code {
-        0x07 => Some("x"),
-        0x08 => Some("c"),
-        0x09 => Some("v"),
-        0x0C => Some("q"),
-        _ => None,
-    }
+    ANSI_KEYS.iter().find(|&&(k, _, _, _)| k == code).map(|&(_, _, _, name)| name)
 }
 
 fn macos_virtual_keycode(key: &str) -> Option<u16> {
     if key.len() == 1 {
         let ch = key.chars().next()?;
-        if let Some(&(vk, _, _)) = ANSI_KEYS.iter().find(|&&(_, base, _)| base == ch) {
+        if let Some(&(vk, _, _, _)) = ANSI_KEYS.iter().find(|&&(_, base, _, _)| base == ch) {
             return Some(vk);
         }
     }
@@ -1411,5 +1419,17 @@ mod tests {
         assert!(!super::can_use_ax_value_tier("hello", 0, false));
         assert!(!super::can_use_ax_value_tier("line1\nline2", 0, true));
         assert!(!super::can_use_ax_value_tier("a\tb", 0, true));
+    }
+
+    #[test]
+    fn virtual_keycode_reverse_lookup_covers_all_ansi_and_special_keys() {
+        for &(vk, _, _, name) in super::ANSI_KEYS {
+            assert_eq!(super::macos_virtual_keycode_name(i64::from(vk)), Some(name));
+        }
+        assert_eq!(super::macos_virtual_keycode_name(36), Some("return"));
+        assert_eq!(super::macos_virtual_keycode_name(49), Some("space"));
+        assert_eq!(super::macos_virtual_keycode_name(1), Some("s"));
+        assert_eq!(super::macos_virtual_keycode_name(6), Some("z"));
+        assert_eq!(super::macos_virtual_keycode_name(-1), None);
     }
 }

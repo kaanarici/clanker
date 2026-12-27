@@ -328,6 +328,17 @@ impl ComputerEngine {
         });
         if let Err(why) = activated {
             self.inner.check_expired_foreground_now();
+            if !self.lock_leases()?.foreground_is_live(id) {
+                let expired = Instant::now() >= lock.expires_at;
+                return Err(DriverError::refused(
+                    if expired { RefusalCode::ForegroundBusy } else { RefusalCode::LeaseRevoked },
+                    if expired {
+                        "reservation expired during activation"
+                    } else {
+                        "reservation revoked during activation"
+                    },
+                ));
+            }
             return Err(self.not_activated(id, why));
         }
         let commit = self.lock_leases()?.activate_foreground(id);
@@ -444,10 +455,12 @@ impl ComputerEngine {
                 .unwrap_or((1.0, 1.0, None)),
         };
         let mut elements = summarize_elements(&tree);
-        // On a same-window screenshot observe where the window did not move, preserve any prior
-        // retained AX element refs/handles missing from this walk so `read() -> screenshot() -> click(ref)`
-        // never breaks even if the screenshot walk was partial or truncated.
-        let inherited_from_snap = if req.include_screenshot {
+        // On a same-window screenshot observe that returned no child AX elements (e.g. a root-only
+        // or empty walk) while the window did not move, preserve the prior snapshot's retained AX
+        // element refs/handles so `read() -> screenshot() -> click(ref)` still works. When this
+        // walk returned real child elements, never merge prior elements or closed-page refs would
+        // snowball indefinitely across navigations.
+        let inherited_from_snap = if req.include_screenshot && elements.len() <= 1 {
             self.inner.leases.lock().ok().and_then(|g| {
                 let prev = g.latest_snapshot_for_window(&lease.lease_id, tree.window_id)?;
                 if prev.root_kind != RootKind::Window

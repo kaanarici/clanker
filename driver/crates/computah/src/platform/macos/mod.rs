@@ -291,22 +291,25 @@ fn is_generic_runtime_app(app: &AppInfo) -> bool {
     }
 }
 
+fn compare_representative_window(a: &WindowInfo, b: &WindowInfo) -> std::cmp::Ordering {
+    a.on_screen
+        .cmp(&b.on_screen)
+        .then((a.layer == 0).cmp(&(b.layer == 0)))
+        .then(a.focused.cmp(&b.focused))
+        .then(a.selectable.cmp(&b.selectable))
+        .then_with(|| {
+            let area_a = a.bounds.width * a.bounds.height;
+            let area_b = b.bounds.width * b.bounds.height;
+            area_a.total_cmp(&area_b)
+        })
+}
+
+#[cfg(test)]
 fn representative_window_title(windows: &[WindowInfo], pid: u32) -> Option<String> {
     windows
         .iter()
         .filter(|w| w.pid == pid && !w.title.trim().is_empty())
-        .max_by(|a, b| {
-            a.on_screen
-                .cmp(&b.on_screen)
-                .then((a.layer == 0).cmp(&(b.layer == 0)))
-                .then(a.focused.cmp(&b.focused))
-                .then(a.selectable.cmp(&b.selectable))
-                .then_with(|| {
-                    let area_a = a.bounds.width * a.bounds.height;
-                    let area_b = b.bounds.width * b.bounds.height;
-                    area_a.total_cmp(&area_b)
-                })
-        })
+        .max_by(|a, b| compare_representative_window(a, b))
         .map(|w| crate::policy::plain_label(&w.title, 80))
         .filter(|t| !t.is_empty())
 }
@@ -345,27 +348,43 @@ fn disambiguate_macos_apps(apps: &mut [AppInfo], title_by_pid: &HashMap<u32, Str
 
 impl MacOsDriver {
     fn build_apps_from_windows(windows: &[WindowInfo]) -> (Vec<AppInfo>, HashSet<u32>) {
-        let mut by_pid: HashMap<u32, (bool, bool)> = HashMap::new();
+        // `(win_focused, all_off_screen, has_window)` per PID, plus best window title in one O(W) pass.
+        let mut by_pid: HashMap<u32, (bool, bool, bool)> = HashMap::new();
+        let mut best_title_win: HashMap<u32, &WindowInfo> = HashMap::new();
         for win in windows {
-            let entry = by_pid.entry(win.pid).or_insert((false, true));
+            let entry = by_pid.entry(win.pid).or_insert((false, true, true));
             entry.0 |= win.focused;
             entry.1 &= !win.on_screen;
+            if !win.title.trim().is_empty() {
+                best_title_win
+                    .entry(win.pid)
+                    .and_modify(|cur| {
+                        if compare_representative_window(win, cur).is_gt() {
+                            *cur = win;
+                        }
+                    })
+                    .or_insert(win);
+            }
         }
         let front = cf_helpers::frontmost_application_pid();
         for pid in cf_helpers::workspace_regular_pids().unwrap_or_default() {
-            by_pid.entry(pid).or_insert((front == Some(pid), front != Some(pid)));
+            by_pid.entry(pid).or_insert((front == Some(pid), front != Some(pid), false));
         }
-        let title_by_pid = by_pid
-            .keys()
-            .filter_map(|&pid| representative_window_title(windows, pid).map(|title| (pid, title)))
+        let title_by_pid: HashMap<u32, String> = best_title_win
+            .into_iter()
+            .filter_map(|(pid, win)| {
+                let title = crate::policy::plain_label(&win.title, 80);
+                (!title.is_empty()).then_some((pid, title))
+            })
             .collect();
         let mut apps = Vec::with_capacity(by_pid.len());
         let mut extra_blocked_pids = HashSet::new();
-        for (pid, (active, hidden)) in by_pid {
+        for (pid, (win_focused, hidden, has_window)) in by_pid {
             let exec_path = process_path(pid);
-            if exec_path.is_none() && !windows.iter().any(|win| win.pid == pid) {
+            if exec_path.is_none() && !has_window {
                 continue;
             }
+            let active = front.map_or(win_focused, |f| f == pid);
             let is_helper = exec_path.as_deref().is_some_and(is_helper_service_path);
             let identity = resolve_process_identity_from_exec(pid, exec_path.as_deref());
             let blocked_by_ancestry = identity.is_blocked_by_ancestry();

@@ -352,10 +352,20 @@ fn system_ax_hit_pid(pt: (f64, f64)) -> Option<u32> {
     ax_element_pid(ax_hit(&system_wide()?, pt).ok()??.as_ptr())
 }
 
+pub(super) struct VerifiedFocus {
+    pub(super) element: CfRef,
+    pub(super) role: String,
+}
+
 /// Before EVERY foreground keyboard event: activate the leased app/window, then verify frontmost
-/// PID, and either verify the focused element or verify that the leased window is the app's focused/main window for
-/// window-level shortcuts when no `AXFocusedUIElement` is exposed (e.g. virtualized grids, canvases).
-pub(super) fn ensure_foreground_keyboard_target(pid: u32, window_id: u64) -> Result<(), ActionEffect> {
+/// PID, and either verify the focused element (and optional `target_el`) or verify that the leased
+/// window is the app's focused/main window for untargeted window-level shortcuts when no
+/// `AXFocusedUIElement` is exposed (e.g. virtualized grids, canvases).
+pub(super) fn ensure_foreground_keyboard_target(
+    pid: u32,
+    window_id: u64,
+    target_el: Option<&CfRef>,
+) -> Result<Option<VerifiedFocus>, ActionEffect> {
     if frontmost_application_pid() != Some(pid) {
         activate_app_and_raise_window(pid, window_id)?;
         for attempt in 0..18 {
@@ -379,7 +389,7 @@ pub(super) fn ensure_foreground_keyboard_target(pid: u32, window_id: u64) -> Res
             ),
         ));
     }
-    verify_untargeted_focused_element(pid, window_id, DeliveryMode::Foreground)
+    verify_focused_or_window_keyboard_target(pid, window_id, target_el, DeliveryMode::Foreground)
 }
 
 /// Before background typing/keys (`CGEventPostToPid`), after activation: verify the app's `AXFocusedUIElement` (PID,
@@ -389,9 +399,9 @@ pub(super) fn ensure_background_keyboard_target(
     pid: u32,
     window_id: u64,
     target_el: Option<&CfRef>,
-) -> Result<(), ActionEffect> {
+) -> Result<Option<VerifiedFocus>, ActionEffect> {
     let Some(expected) = target_el else {
-        return verify_untargeted_focused_element(pid, window_id, DeliveryMode::Background);
+        return verify_focused_or_window_keyboard_target(pid, window_id, None, DeliveryMode::Background);
     };
     let holds_focus = || {
         app_focused_element_checked(pid).ok().flatten().is_some_and(|f| element_matches_or_descends_from(&f, expected))
@@ -427,22 +437,44 @@ pub(super) fn ensure_background_keyboard_target(
             ));
         }
     };
-    verify_focused_element(pid, window_id, &focused, Some(expected), DeliveryMode::Background)
+    let role = verify_focused_element(pid, window_id, &focused, Some(expected), DeliveryMode::Background)?;
+    Ok(Some(VerifiedFocus { element: focused, role }))
 }
 
-/// Verify untargeted (window-level) keyboard focus, retrying up to 2 times after a 25 ms settle
+/// Verify keyboard focus (with optional `target_el`), retrying up to 2 times after a 25 ms settle
 /// when `keyboard_focus_checked` returns a transient inline editor destroyed mid-transition
 /// (`kAXErrorInvalidUIElement / -25202`) or transient AX timeout (`kAXErrorCannotComplete / -25204`).
-/// AX errors NEVER fall through to `verify_window_level_keyboard_focus` (fail closed).
-fn verify_untargeted_focused_element(pid: u32, window_id: u64, mode: DeliveryMode) -> Result<(), ActionEffect> {
+/// AX errors and targeted (`target_el.is_some()`) calls NEVER fall through to window-level approval.
+fn verify_focused_or_window_keyboard_target(
+    pid: u32,
+    window_id: u64,
+    target_el: Option<&CfRef>,
+    mode: DeliveryMode,
+) -> Result<Option<VerifiedFocus>, ActionEffect> {
     for attempt in 0..3 {
         if attempt > 0 {
             thread::sleep(Duration::from_millis(25));
             check_fence()?;
         }
         let (res, transient_ax_err) = match keyboard_focus_checked(pid, mode) {
-            Ok(Some(focused_el)) => (verify_focused_element(pid, window_id, &focused_el, None, mode), false),
-            Ok(None) => (verify_window_level_keyboard_focus(pid, window_id, None), false),
+            Ok(Some(focused_el)) => {
+                let verified = verify_focused_element(pid, window_id, &focused_el, target_el, mode)
+                    .map(|role| Some(VerifiedFocus { element: focused_el, role }));
+                (verified, false)
+            }
+            Ok(None) => {
+                if target_el.is_none() {
+                    (verify_window_level_keyboard_focus(pid, window_id, None).map(|()| None), false)
+                } else {
+                    (
+                        Err(ActionEffect::refused(
+                            RefusalCode::CoveredTarget,
+                            "no AXFocusedUIElement exists for targeted keyboard delivery",
+                        )),
+                        true,
+                    )
+                }
+            }
             Err(rc) => (
                 Err(ActionEffect::refused(
                     RefusalCode::CoveredTarget,
@@ -452,7 +484,7 @@ fn verify_untargeted_focused_element(pid: u32, window_id: u64, mode: DeliveryMod
             ),
         };
         match res {
-            Ok(()) => return Ok(()),
+            Ok(verified) => return Ok(verified),
             Err(eff)
                 if attempt < 2
                     && (transient_ax_err
@@ -490,7 +522,7 @@ pub(super) fn recheck_keyboard_recipient(
         }
         match keyboard_focus_checked(pid, mode) {
             Ok(Some(focused)) => match verify_focused_element(pid, window_id, &focused, target_el, mode) {
-                Ok(()) => return Ok(Some(focused)),
+                Ok(_) => return Ok(Some(focused)),
                 Err(eff) if attempt == 0 && eff.refusal_code() == Some(RefusalCode::StaleElement) => {
                     continue;
                 }
@@ -549,21 +581,22 @@ fn app_focused_element_checked(pid: u32) -> Result<Option<CfRef>, i32> {
 /// A sheet can have a distinct CG window while AX focus stays on its document.
 /// Never infer that relationship from overlap or a shared PID alone.
 pub(super) fn focused_parent_owns_sheet(pid: u32, leased: u64) -> bool {
+    focused_sheet_needs_foreground(pid, leased, false)
+}
+
+/// Check in one `AXFocusedUIElement` query whether focus sits on a parent owning sheet `leased`,
+/// or (when `check_remote_sheet` is true) on an out-of-process Open/Save sheet attached to `leased`.
+pub(super) fn focused_sheet_needs_foreground(pid: u32, leased: u64, check_remote_sheet: bool) -> bool {
     let Ok(Some(focused)) = app_focused_element_checked(pid) else {
         return false;
     };
-    let Some(parent) = element_window_id(focused.as_ptr()) else {
-        return false;
-    };
-    owns_sheet(parent, leased, || attached_sheet_window_ids(pid, parent))
-}
-
-pub(super) fn focus_is_on_remote_sheet(pid: u32, leased: u64) -> bool {
-    let deadline = Instant::now() + Duration::from_millis(250);
-    app_focused_element_checked(pid)
-        .ok()
-        .flatten()
-        .is_some_and(|el| super::ax_security::on_remote_sheet(&el, pid, leased, deadline))
+    if let Some(parent) = element_window_id(focused.as_ptr())
+        && owns_sheet(parent, leased, || attached_sheet_window_ids(pid, parent))
+    {
+        return true;
+    }
+    check_remote_sheet
+        && super::ax_security::on_remote_sheet(&focused, pid, leased, Instant::now() + Duration::from_millis(250))
 }
 
 fn owns_sheet(parent: u64, leased: u64, sheets: impl FnOnce() -> Vec<u64>) -> bool {
@@ -676,8 +709,11 @@ pub(super) fn is_pid_blocked(pid: u32) -> bool {
 
 /// Attended cross-app keystrokes: the focused app must not be blocked and the focused element must
 /// pass the same live security check as any target (no secure/password or sensitive fields).
-fn attended_keystroke_target_allowed(focused_pid: u32, focused: &CfRef) -> bool {
-    !is_pid_blocked(focused_pid) && check_live_element(focused.as_ptr(), DeliveryMode::Foreground).is_ok()
+fn attended_keystroke_target_role(focused_pid: u32, focused: &CfRef) -> Option<String> {
+    if is_pid_blocked(focused_pid) {
+        return None;
+    }
+    check_live_element(focused.as_ptr(), DeliveryMode::Foreground).ok()
 }
 
 fn verify_focused_element(
@@ -686,7 +722,7 @@ fn verify_focused_element(
     focused: &CfRef,
     target_el: Option<&CfRef>,
     mode: DeliveryMode,
-) -> Result<(), ActionEffect> {
+) -> Result<String, ActionEffect> {
     if super::cf_helpers::query_session_security().1 {
         return Err(ActionEffect::refused(
             RefusalCode::SecureInput,
@@ -703,11 +739,11 @@ fn verify_focused_element(
         && target_el.is_none()
         && mode == DeliveryMode::Foreground
         && crate::policy::attended()
-        && focused_pid.is_some_and(|fp| attended_keystroke_target_allowed(fp, focused))
+        && let Some(role) = focused_pid.and_then(|fp| attended_keystroke_target_role(fp, focused))
     {
         // Attended: keystrokes go where the user's focus is (e.g. a system search panel owned by
         // another process), still never into secure fields or blocked apps.
-        return Ok(());
+        return Ok(role);
     }
     if focused_pid != Some(pid) && !is_remote_panel {
         return Err(ActionEffect::refused(
@@ -746,16 +782,19 @@ fn verify_focused_element(
             (None, _) => verify_window_level_keyboard_focus(pid, window_id, target_el)?,
         }
     }
-    if let Some(expected) = target_el {
+    let target_role = if let Some(expected) = target_el {
         if !focused_matches_target(focused, expected) {
             return Err(ActionEffect::refused(
                 RefusalCode::CoveredTarget,
                 "AXFocusedUIElement does not match the requested target element or its descendants",
             ));
         }
-        check_live_element(expected.as_ptr(), mode)?;
-    }
-    check_live_element(focused.as_ptr(), mode).map(|_| ())
+        Some(check_live_element(expected.as_ptr(), mode)?)
+    } else {
+        None
+    };
+    let focused_role = check_live_element(focused.as_ptr(), mode)?;
+    Ok(target_role.unwrap_or(focused_role))
 }
 
 /// Container roles that retain `AXFocusedUIElement` on macOS while managing virtual child selection
