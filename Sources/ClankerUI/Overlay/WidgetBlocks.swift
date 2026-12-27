@@ -329,9 +329,11 @@ struct NativeWidgetBlocksView: View {
     }
 
     private func comparisonRows(_ points: [ChartDatum]) -> some View {
-        let peak = max(points.map(\.y).max() ?? 0, 0.001)
+        let peak = max(points.map(\.y).filter(\.isFinite).max() ?? 0, 0.001)
         return VStack(spacing: 11) {
             ForEach(points) { point in
+                let rawRatio = point.y / peak
+                let ratio = rawRatio.isFinite ? max(0, min(1, rawRatio)) : 0
                 VStack(spacing: 5) {
                     HStack {
                         Text(point.label).foregroundStyle(labelMuted)
@@ -342,7 +344,7 @@ struct NativeWidgetBlocksView: View {
                     GeometryReader { proxy in
                         Capsule().fill(.primary.opacity(0.07))
                             .overlay(alignment: .leading) {
-                                Capsule().fill(accent).frame(width: proxy.size.width * CGFloat(point.y / peak))
+                                Capsule().fill(accent).frame(width: proxy.size.width * CGFloat(ratio))
                             }
                     }.frame(height: 7)
                 }.accessibilityElement(children: .combine)
@@ -365,7 +367,8 @@ struct NativeWidgetBlocksView: View {
             for i in 0...f.steps {
                 let x = f.minX + span * Double(i) / Double(f.steps)
                 localEnv["x"] = x
-                let xLabel = "\(f.xPrefix ?? "")\(Int(x.rounded()))\(f.xSuffix ?? "")"
+                let formattedX = x.formatted(.number.grouping(.never).precision(.fractionLength(0...2)))
+                let xLabel = "\(f.xPrefix ?? "")\(formattedX)\(f.xSuffix ?? "")"
                 if let y = WidgetExpression.evaluate(f.expr, env: localEnv) {
                     main.append(ChartDatum(id: i, label: xLabel, y: y))
                 }

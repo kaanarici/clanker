@@ -46,15 +46,17 @@ public final class OverlayStageManager {
         rebuildDisplayPanels()
         observeRecordingVisibility()
         installHoverMonitors()
-        screenObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                // macOS posts this for a resized Dock or a dimmed screen too. What is under way is the controller's to stop.
-                guard let self, self.builtFor != ScreenLayout.now else { return }
-                self.rebuildDisplayPanels()
+        if screenObserver == nil {
+            screenObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    // macOS posts this for a resized Dock or a dimmed screen too. What is under way is the controller's to stop.
+                    guard let self, self.builtFor != ScreenLayout.now else { return }
+                    self.rebuildDisplayPanels()
+                }
             }
         }
 

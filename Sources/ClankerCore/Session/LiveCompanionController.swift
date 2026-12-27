@@ -116,7 +116,12 @@ public final class LiveCompanionController: ObservableObject {
 
     @Published public var promptText: String = "" {
         didSet {
-            if !suppressingPromptBeginTurn && oldValue.isEmpty && !promptText.isEmpty { beginTurn(mode: "typed") }
+            guard !suppressingPromptBeginTurn else { return }
+            if oldValue.isEmpty && !promptText.isEmpty {
+                beginTurn(mode: "typed")
+            } else if !oldValue.isEmpty && promptText.isEmpty {
+                cancelPreload()
+            }
         }
     }
 

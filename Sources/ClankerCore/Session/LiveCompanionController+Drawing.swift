@@ -173,7 +173,7 @@ extension LiveCompanionController {
             overlayEngine.upsertFrost(id: id, targetRectCG: rect, colorHex: p.requestedColorHex, cornerRadius: p.cornerRadius,
                                       ownerID: owner?.id, accentColor: accent)
         case .circle, .polyline, .ink:
-            let existing = isEdit ? renderSnapshot.strokes.first { $0.id == id && !$0.isCancelled } : nil
+            let existing = isEdit ? overlayEngine.stroke(id: id) : nil
             let path = points.isEmpty ? existing?.rawControlPoints ?? [] : points
             guard !path.isEmpty else { return }
             var style = cmd.inkStyle

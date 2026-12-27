@@ -554,6 +554,16 @@ extension GlassToolsAndWidgetsTests {
         let truncated = #"{"title":"Caf\u00"#
         XCTAssertEqual(PartialToolArgumentExtractor.extractPartialString(named: "title", from: truncated)?.value, "Caf")
         XCTAssertEqual(PartialToolArgumentExtractor.extractPartialString(named: "title", from: truncated)?.isComplete, false)
+        let embedded = #"{"title":"See \"blocks\": [{\"fake\":1}]","blocks":[{"kind":"text","text":"first"},{"kind":"text","text":"second"}]}"#
+        let skipped = PartialToolArgumentExtractor.extractCompletedObjects(named: "blocks", from: embedded, skipping: 1)
+        XCTAssertEqual(skipped.count, 1)
+        XCTAssertEqual(skipped.first?["text"] as? String, "second")
+        if case .picker(_, _, let opts, let val)? = WidgetBlock.decode(from: ["kind": "picker", "options": ["A", "B", "A"], "value": "B"]) {
+            XCTAssertEqual(opts, ["A", "B"])
+            XCTAssertEqual(val, "B")
+        } else {
+            XCTFail("Expected deduplicated picker block")
+        }
         func confirmWidthDesc(scripted: Bool) -> String? {
             let schema = TerraToolCatalog.toolSchemas(includeHelpers: false, scripted: scripted).first { ($0["name"] as? String) == "confirm" }
             return (((schema?["parameters"] as? [String: Any])?["properties"] as? [String: Any])?["width"] as? [String: Any])?["description"] as? String

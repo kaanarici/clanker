@@ -80,6 +80,8 @@ struct ToolCallStream {
         var emittedPoints = 0
         var emittedText = 0
         var emittedStrokes = 0
+        var scannedWidgetBlocks = 0
+        var parsedWidgetBlocks: [WidgetBlock] = []
         /// A line of its script that is no action. Nothing after it runs.
         var stopped = false
 
@@ -137,7 +139,8 @@ struct ToolCallStream {
         guard call.add(delta) else { return [] }
         switch call.tool {
         case .ink:
-            return newStrokes(&call, PartialToolArgumentExtractor.extractCompletedObjects(named: "strokes", from: call.args))
+            let fresh = PartialToolArgumentExtractor.extractCompletedObjects(named: "strokes", from: call.args, skipping: call.emittedStrokes)
+            return newStrokes(&call, fresh)
         case .move, .click, .drag, .scroll:
             guard call.emittedPoints == 0,
                   let x = PartialToolArgumentExtractor.extractNumber(named: "x", from: call.args),
@@ -157,9 +160,14 @@ struct ToolCallStream {
             // Stream the glass card + each completed native SwiftUI block as it arrives — never raw HTML/JSON.
             let titleField = PartialToolArgumentExtractor.extractPartialString(named: "title", from: call.args)
             let title = titleField?.isComplete == true ? titleField?.value : nil
-            let rawBlocks = PartialToolArgumentExtractor.extractCompletedObjects(named: "blocks", from: call.args)
-            let parsedBlocks = WidgetBlock.decode(all: rawBlocks)
-            let positioned = call.args.contains("\"blocks\"") || call.args.contains("\"html\"")
+            let newRawBlocks = PartialToolArgumentExtractor.extractCompletedObjects(named: "blocks", from: call.args, skipping: call.scannedWidgetBlocks)
+            if !newRawBlocks.isEmpty {
+                call.scannedWidgetBlocks += newRawBlocks.count
+                call.parsedWidgetBlocks.append(contentsOf: WidgetBlock.decode(all: newRawBlocks))
+            }
+            let parsedBlocks = call.parsedWidgetBlocks
+            let positioned = PartialToolArgumentExtractor.hasTopLevelKey("blocks", in: call.args)
+                || PartialToolArgumentExtractor.hasTopLevelKey("html", in: call.args)
             let hasNewTitle = call.emittedPoints == 0 && positioned && (title?.isEmpty == false)
             let hasNewBlocks = parsedBlocks.count > call.emittedStrokes
             guard hasNewTitle || hasNewBlocks else { return [] }
@@ -171,9 +179,8 @@ struct ToolCallStream {
             var p = CommandPayload(points: [at ?? CGPoint(x: 0.5, y: 0.5)])
             p.widgetTitle = title
             if !parsedBlocks.isEmpty { p.widgetBlocks = parsedBlocks }
-            // A nested control id is never a panel identity.
-            let header = call.args.components(separatedBy: "\"blocks\"")[0].components(separatedBy: "\"html\"")[0]
-            if let id = PartialToolArgumentExtractor.extractPartialString(named: "id", from: header), id.isComplete {
+            // Top-level id only: a nested control id is never a panel identity.
+            if let id = PartialToolArgumentExtractor.extractPartialString(named: "id", from: call.args), id.isComplete {
                 p.drawingID = id.value.isEmpty ? nil : id.value
             }
             if let w = PartialToolArgumentExtractor.extractNumber(named: "width", from: call.args),
@@ -187,9 +194,10 @@ struct ToolCallStream {
     }
 
     /// One ready command per not-yet-emitted stroke. Strokes don't answer the call; the call's own ready does.
-    private mutating func newStrokes(_ call: inout OpenCall, _ strokes: [[String: Any]]) -> [CommandUpdate] {
-        guard strokes.count > call.emittedStrokes else { return [] }
-        let fresh = strokes[call.emittedStrokes...].enumerated().map { offset, stroke -> CommandUpdate in
+    private mutating func newStrokes(_ call: inout OpenCall, _ freshStrokes: [[String: Any]]) -> [CommandUpdate] {
+        guard !freshStrokes.isEmpty else { return [] }
+        let baseIndex = call.emittedStrokes
+        let fresh = freshStrokes.enumerated().map { offset, stroke -> CommandUpdate in
             let shape = (stroke["shape"] as? String)?.lowercased()
             let points = places(stroke["points"], call.ctx)
             func num(_ key: String) -> CGFloat? { (stroke[key] as? NSNumber)?.doubleValue.within(Self.largest).map { CGFloat($0) } }
@@ -218,10 +226,10 @@ struct ToolCallStream {
             p.labelWeight = (stroke["weight"] as? String).flatMap(LabelWeight.init(rawValue:))
             p.cornerRadius = num("radius").map { max(0, $0) }
             if shape == "eraser", let w = num("width"), w > 0 { p.eraserRadius = w / 2 }
-            return update(call, .ready, id: "\(call.callID)/\(call.emittedStrokes + offset)", kind: Self.inkCommandKind(shape),
+            return update(call, .ready, id: "\(call.callID)/\(baseIndex + offset)", kind: Self.inkCommandKind(shape),
                           payload: p, acknowledges: false)
         }
-        call.emittedStrokes = strokes.count
+        call.emittedStrokes += freshStrokes.count
         return fresh
     }
 
@@ -307,7 +315,8 @@ struct ToolCallStream {
         case .key:
             p.hotkeyChord = str("keys")
         case .ink:
-            strokes = newStrokes(&call, (args["strokes"] as? [[String: Any]]) ?? [])
+            let allStrokes = (args["strokes"] as? [[String: Any]]) ?? []
+            strokes = newStrokes(&call, Array(allStrokes.dropFirst(call.emittedStrokes)))
             points = []
         case .look:
             p.targetDisplayID = display()

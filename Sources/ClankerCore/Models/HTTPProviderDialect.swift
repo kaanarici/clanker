@@ -112,7 +112,10 @@ public enum HTTPProviderDialect: String, Equatable, Sendable {
         "id": ["type": "string"],
         "label": ["type": "string"],
         "value": ["type": "string"],
+        "expr": ["type": "string"],
         "badge": ["type": "string"],
+        "badge_expr": ["type": "string"],
+        "badge_format": ["type": "string"],
         "text": ["type": "string"],
         "icon": ["type": "string"],
         "style": ["type": "string"],
@@ -121,7 +124,20 @@ public enum HTTPProviderDialect: String, Equatable, Sendable {
         "step": ["type": "number"],
         "format": ["type": "string"],
         "source": ["type": "string"],
+        "html": ["type": "string"],
         "height": ["type": "number"],
+        "formula": [
+            "type": "object",
+            "properties": [
+                "expr": ["type": "string"],
+                "baseline_expr": ["type": "string"],
+                "min_x": ["type": "number"],
+                "max_x": ["type": "number"],
+                "steps": ["type": "integer"],
+                "x_prefix": ["type": "string"],
+                "x_suffix": ["type": "string"]
+            ]
+        ],
         "options": ["type": "array", "items": ["type": "string"]],
         "items": ["type": "array", "items": ["type": "object", "properties": ["text": ["type": "string"], "done": ["type": "boolean"]]]],
         "points": ["type": "array", "items": ["type": "object", "properties": ["x": ["type": "string"], "y": ["type": "number"]]]],

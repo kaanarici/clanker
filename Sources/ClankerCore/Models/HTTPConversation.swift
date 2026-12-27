@@ -17,8 +17,8 @@ struct HTTPConversation {
            case .user(let prevText, let prevImages, let prevOmitted) = turns.last {
             let lastIndex = turns.count - 1
             let combined = prevText.isEmpty ? text : "\(prevText)\n\n\(text)"
-            let mergedImages = images.isEmpty ? prevImages : images
-            let mergedOmitted = images.isEmpty ? (omitted || prevOmitted) : omitted
+            let mergedImages = prevImages + images
+            let mergedOmitted = mergedImages.isEmpty && (omitted || prevOmitted)
             turns[lastIndex] = .user(text: combined, images: mergedImages, omitted: mergedOmitted)
             if mergedImages.isEmpty {
                 imageTurns.removeAll { $0 == lastIndex }

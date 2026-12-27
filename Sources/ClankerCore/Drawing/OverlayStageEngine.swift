@@ -271,7 +271,7 @@ public final class OverlayStageEngine: @unchecked Sendable {
             } else {
                 strokes[idx].revealedCount = min(samples.count, max(prevRevealed, 1))
             }
-            if isFinalized && strokes[idx].completedAtSec == nil {
+            if isFinalized && strokes[idx].completedAtSec == nil && (reduceMotion || strokes[idx].revealedCount >= samples.count) {
                 strokes[idx].completedAtSec = nowSec
             }
         } else {
@@ -288,7 +288,7 @@ public final class OverlayStageEngine: @unchecked Sendable {
                     isCancelled: false,
                     cancelFade: 1.0,
                     createdAtSec: nowSec,
-                    completedAtSec: isFinalized ? nowSec : nil,
+                    completedAtSec: (isFinalized && (reduceMotion || initialReveal >= samples.count)) ? nowSec : nil,
                     fillHex: fillHex,
                     highlighter: highlighter,
                     ownerID: ownerID,
@@ -544,6 +544,12 @@ public final class OverlayStageEngine: @unchecked Sendable {
         }
     }
 
+    public func stroke(id: String) -> RenderedInkStroke? {
+        lock.lock()
+        defer { lock.unlock() }
+        return strokes.first { $0.id == id && !$0.isCancelled }
+    }
+
     public func label(id: String) -> CalloutLabelState? {
         lock.lock()
         defer { lock.unlock() }
@@ -752,7 +758,8 @@ public final class OverlayStageEngine: @unchecked Sendable {
         reduceMotion: Bool = false
     ) -> OverlayRenderSnapshot {
         lock.lock()
-        let dt = max(1.0 / 240.0, min(0.1, nowSec - lastTickSec))
+        let rawDT = nowSec - lastTickSec
+        let dt = rawDT > 0.25 ? (1.0 / 60.0) : max(1.0 / 240.0, min(0.1, rawDT))
         lastTickSec = nowSec
 
         var drawingTipCG: CGPoint?
@@ -774,6 +781,9 @@ public final class OverlayStageEngine: @unchecked Sendable {
                 if strokes[i].revealedCount > 0 {
                     drawingTipCG = strokes[i].samples[strokes[i].revealedCount - 1].point
                 }
+            }
+            if strokes[i].isFinalized && strokes[i].revealedCount >= strokes[i].samples.count && strokes[i].completedAtSec == nil {
+                strokes[i].completedAtSec = nowSec
             }
         }
         strokes.removeAll { $0.isCancelled && $0.cancelFade <= 0.02 }

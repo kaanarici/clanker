@@ -203,7 +203,7 @@ extension LiveCompanionController {
     /// Reads what a line of a script aims at while the screen still is as the model saw it.
     private func noteAim(_ proposal: ValidatedActionProposal) {
         guard isLive, proposal.usesPointer, firstInput?.frameID != proposal.sourceObservation.frameID, let controlAt,
-              let point = proposal.targetPointCG, let pid = systemWindowAt?(point)?.pid else { return }
+              let point = proposal.anchorPointCG, let pid = systemWindowAt?(point)?.pid else { return }
         if aims.count > 60 {
             aims.values.forEach { $0.cancel() }
             aims.removeAll()
@@ -426,11 +426,24 @@ extension LiveCompanionController {
         }
     }
 
+    func presentActionCue(for proposal: ValidatedActionProposal) {
+        if let stepLabel = PillSummarizer.localStepLabel(kind: proposal.kind, payload: proposal.payload) {
+            pillSummaryTask = nil
+            taskLabel = stepLabel
+        }
+        if let point = proposal.anchorPointCG {
+            moveCursor(to: point, for: proposal.payload)
+            if proposal.kind.isClick { overlayEngine.cursorEngine.emitClickRipple(at: point, isRightClick: proposal.kind == .rightClick) }
+        }
+        showCursorGesture(for: proposal)
+    }
+
     func execute(_ proposal: ValidatedActionProposal) {
         guard !stoppedByUser else { return }
         noteAim(proposal)
         lastVoiceSubmit?.hasVisibleAction = true
         inOrder(proposal.toolCallID) { this in
+            this.presentActionCue(for: proposal)
             if !this.isLive { await this.executePracticeAction(proposal) }
             else if proposal.kind == .menuCommand { await this.executeMenuCommand(proposal) }
             else { await this.executeLiveAction(proposal) }
@@ -485,9 +498,14 @@ extension LiveCompanionController {
         let payload = try await fittedToField(proposal.payload.mapped(to: action.points), of: proposal, in: target, at: action.anchor)
         guard isCurrent(epoch) else { throw Self.refusal("stale_epoch", "Session state changed.") }
         var delivery = Delivery(target: target, observation: observation, payload: payload, offSpace: reachableOffSpace(target),
-                                point: action.usesPointer ? proposal.targetPointCG : nil, inBackground: true)
+                                point: action.usesPointer ? action.anchor : nil, inBackground: true)
         let receipt = try await afterAnotherLook(action, &delivery, sendInPlace(action, delivery))
-        if receipt.ok { window = target }
+        if receipt.ok {
+            window = target
+        } else {
+            leases[target.windowID] = nil
+            windowSnapshots[target.windowID] = nil
+        }
         // Coming to the front would take the keyboard from the person.
         if ["background_unavailable", "blocked_key_chord"].contains(receipt.refusalCode) {
             throw Self.refusal("needs_front", "This step only works in front, and helpers stay in the background. Skip it and tell the main assistant with a label.")

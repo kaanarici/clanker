@@ -157,6 +157,8 @@ public struct ValidatedActionProposal: Equatable, Sendable {
 
     /// Clicks, drags and scrolls aim at a point; so does typing at a point, which clicks that field first.
     var usesPointer: Bool { kind != .text && kind != .hotkey || (kind == .text && targetPointCG != nil) }
+    /// The point on the desktop where the action begins (for a drag, its start point rather than its destination).
+    var anchorPointCG: CGPoint? { kind == .drag ? payload.pointsCG(on: sourceObservation).first : targetPointCG }
 
     /// This action grounded on another observation (a window's own snapshot) with a mapped payload.
     func regrounded(on observation: Observation, payload: CommandPayload, targetPointCG: CGPoint?,

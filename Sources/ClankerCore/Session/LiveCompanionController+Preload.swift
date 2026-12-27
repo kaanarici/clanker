@@ -24,6 +24,12 @@ extension LiveCompanionController {
         (modelAdapter as? OpenAIResponsesWebSocketAdapter).flatMap { $0.configuration.isRealtime ? $0 : nil }
     }
 
+    /// Cancels any speculative preload that will not be used (e.g. withdrawn speech or cleared draft).
+    func cancelPreload() {
+        preload.cancel()
+        preload = Preload()
+    }
+
     /// Speech onset or the first typed character of a new task: start timing and send the screen ahead.
     func beginTurn(mode: String) {
         guard modelAdapter is OpenAIResponsesWebSocketAdapter, !modelIsBusy else { return }

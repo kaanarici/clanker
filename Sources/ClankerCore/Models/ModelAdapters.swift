@@ -159,17 +159,19 @@ public enum TerraToolName: String, CaseIterable, Sendable {
 
 /// Reads values out of function-call arguments while they are still streaming.
 public enum PartialToolArgumentExtractor {
-    /// Every complete `{...}` object seen so far inside the array `key`, parsed.
-    public static func extractCompletedObjects(named key: String, from partialJSON: String) -> [[String: Any]] {
-        guard let keyRange = partialJSON.range(of: "\"\(key)\""),
-              let open = partialJSON[keyRange.upperBound...].firstIndex(of: "[")
-        else { return [] }
+    /// Every complete `{...}` object seen so far inside the top-level array `key`, parsed.
+    /// Pass `skipping` to avoid re-parsing objects already extracted on earlier streaming deltas.
+    public static func extractCompletedObjects(named key: String, from partialJSON: String, skipping: Int = 0) -> [[String: Any]] {
+        guard let valueStart = topLevelValueStart(named: key, in: partialJSON) else { return [] }
+        let trimmed = partialJSON[valueStart...].drop(while: { $0.isWhitespace })
+        guard trimmed.first == "[" else { return [] }
         var objects: [[String: Any]] = []
         var depth = 0
+        var seen = 0
         var start: String.Index?
         var inString = false
         var escaped = false
-        var idx = partialJSON.index(after: open)
+        var idx = partialJSON.index(after: trimmed.startIndex)
         while idx < partialJSON.endIndex {
             let ch = partialJSON[idx]
             if inString {
@@ -181,9 +183,11 @@ public enum PartialToolArgumentExtractor {
                 depth += 1
             } else if ch == "}" {
                 depth -= 1
-                if depth == 0, let s = start,
-                   let obj = SafeJSON.object(Data(partialJSON[s...idx].utf8)) {
-                    objects.append(obj)
+                if depth == 0, let s = start {
+                    seen += 1
+                    if seen > skipping, let obj = SafeJSON.object(Data(partialJSON[s...idx].utf8)) {
+                        objects.append(obj)
+                    }
                 }
             } else if ch == "]" && depth == 0 {
                 break
@@ -191,6 +195,10 @@ public enum PartialToolArgumentExtractor {
             idx = partialJSON.index(after: idx)
         }
         return objects
+    }
+
+    static func hasTopLevelKey(_ key: String, in json: String) -> Bool {
+        topLevelValueStart(named: key, in: json) != nil
     }
 
     /// Index right after `:` for a top-level key in a JSON object, skipping nested objects and arrays.

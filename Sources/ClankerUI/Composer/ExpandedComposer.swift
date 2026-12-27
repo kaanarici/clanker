@@ -165,6 +165,8 @@ struct MarkdownEditor: NSViewRepresentable {
     var appNames: Set<String> = []
     /// Room kept free at the top-right of the first line for the collapse button.
     var exclusion: CGSize = .zero
+    var onSend: (() -> Void)?
+    var onCollapse: (() -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -220,9 +222,14 @@ struct MarkdownEditor: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         let c = context.coordinator
         c.parent = self
+        if let onSend { model.onSend = onSend }
+        if let onCollapse { model.onCollapse = onCollapse }
         guard let tv = c.textView else { return }
         // NSTextView takes its colours from its own appearance, not from SwiftUI's colour scheme.
-        tv.appearance = NSAppearance(named: context.environment.colorScheme == .dark ? .darkAqua : .aqua)
+        let targetAppearance: NSAppearance.Name = context.environment.colorScheme == .dark ? .darkAqua : .aqua
+        if tv.appearance?.name != targetAppearance {
+            tv.appearance = NSAppearance(named: targetAppearance)
+        }
         c.updateExclusion()
         if tv.string != text, !tv.hasMarkedText() {
             tv.string = text
@@ -575,7 +582,8 @@ public struct ExpandedComposerView: View {
         VStack(spacing: 0) {
             MarkdownEditor(text: $text, model: model, mentionNames: model.cachedMentionNames,
                            appNames: model.cachedAppNames,
-                           exclusion: CGSize(width: Self.control + 12, height: MarkdownTheme.lineHeight))
+                           exclusion: CGSize(width: Self.control + 12, height: MarkdownTheme.lineHeight),
+                           onSend: onSend, onCollapse: onCollapse)
                 .background(alignment: .topLeading) {
                     if text.isEmpty {
                         Text("Ask Clanker. Type @ to mention an app.")

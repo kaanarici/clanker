@@ -206,7 +206,7 @@ public enum Mentions {
     public static func insert(_ name: String, into text: String, replacing range: NSRange) -> TextEdit {
         let ns = text as NSString
         let end = NSMaxRange(range)
-        let spaceFollows = end < ns.length && isBoundary(ns.character(at: end))
+        let spaceFollows = end < ns.length && ns.character(at: end) == 0x20
         let replacement = "@" + name + (spaceFollows ? "" : " ")
         let caret = range.location + (replacement as NSString).length + (spaceFollows ? 1 : 0)
         return TextEdit(range: range, replacement: replacement, selection: NSRange(location: caret, length: 0))

@@ -81,6 +81,15 @@ final class HelperSessionRunner {
         adapter.onTaskFinished = {
             finish { $0.lastSummaryNote ?? "Stopped without saying what it did. Check the screen: \($0.taskText.prefix(60))" }
         }
+        if let httpAdapter = adapter as? HTTPStreamingModelAdapter {
+            httpAdapter.onTextReply = { [weak self] text, _ in
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return }
+                Task { @MainActor [weak self] in
+                    if let self, !self.cancelled { self.lastSummaryNote = String(trimmed.prefix(240)) }
+                }
+            }
+        }
         adapter.onDisconnected = { finish { _ in "Not finished: its connection dropped." } }
         adapter.onConnectionReset = { _ in finish { _ in "Not finished: its connection was reset." } }
         adapter.onAuthRejected = { finish { _ in "Not finished: the API key was refused." } }
@@ -196,7 +205,7 @@ final class HelperSessionRunner {
             return
         }
         guard update.op == .ready else { return }
-        if let point = points.last { moveCursor(to: point) }
+        if let point = update.kind == .drag ? points.first : points.last { moveCursor(to: point) }
 
         let itemID = "\(id)-\(payload.drawingID ?? update.commandID)"
         var reply = LiveCompanionController.json(ok: true), withScreen = false

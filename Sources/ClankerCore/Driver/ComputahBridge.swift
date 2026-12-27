@@ -322,7 +322,7 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
                     self?.takePending(requestID)?.resume(throwing: ComputahClientError.timeout(requestID))
                 } : nil
                 let earlyError: Error? = lock.withLock {
-                    if !startIfNeeded && !started {
+                    if !started || closingOnPurpose {
                         return ComputahClientError.transportClosed("driver not running")
                     }
                     if !ignoreCancellation && Task.isCancelled { return CancellationError() }
@@ -727,9 +727,14 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
         if foregroundPerAction, systemChord || proposal.payload.activateTarget || proposal.payload.onFullScreenBar,
            let leaseID = proposal.sourceObservation.leaseID,
            // Keystrokes go to whatever has focus now, so don't demand a specific window take focus.
-           let fg = try? await foreground(leaseID: leaseID,
-                                          windowID: [.text, .hotkey].contains(proposal.kind) || proposal.payload.onFullScreenBar ? nil : proposal.sourceObservation.windowID,
-                                          reason: "computah_live_action", maxDurationMS: 4_000) {
+           let fg = try? await acquireForegroundWithRetry(
+               leaseID: leaseID,
+               windowID: [.text, .hotkey].contains(proposal.kind) || proposal.payload.onFullScreenBar ? nil : proposal.sourceObservation.windowID,
+               reason: "computah_live_action",
+               maxDurationMS: 4_000,
+               startEpoch: startEpoch,
+               coordinator: coordinator
+           ) {
             return try await runInForeground(leaseID: leaseID, foregroundID: fg.foregroundID, startEpoch: startEpoch, coordinator: coordinator, proposal: proposal)
         }
         let initial = try await actRaw(proposal: proposal, deliveryMode: .background)
@@ -741,27 +746,43 @@ public final class ComputahProcessClient: ComputahDriverBridge, @unchecked Senda
               let leaseID = proposal.sourceObservation.leaseID
         else { return initial }
 
-        let fg: ComputahForegroundResponse
+        guard let fg = try await acquireForegroundWithRetry(
+            leaseID: leaseID,
+            windowID: proposal.sourceObservation.windowID,
+            reason: "\(code) fallback for \(proposal.kind.rawValue)",
+            maxDurationMS: 5_000,
+            startEpoch: startEpoch,
+            coordinator: coordinator
+        ) else { return initial }
+
+        return try await runInForeground(leaseID: leaseID, foregroundID: fg.foregroundID, startEpoch: startEpoch, coordinator: coordinator, proposal: proposal)
+    }
+
+    private func acquireForegroundWithRetry(
+        leaseID: String,
+        windowID: UInt64?,
+        reason: String,
+        maxDurationMS: UInt64,
+        startEpoch: UInt64,
+        coordinator: LiveSessionCoordinator
+    ) async throws -> ComputahForegroundResponse? {
         // The driver takes no front within half a second of a key press, and the yes to this very action may have been one.
         let giveUp = ContinuousClock.now + .milliseconds(foregroundRetryWindowMS)
         while true {
             do {
-                fg = try await foreground(
+                return try await foreground(
                     leaseID: leaseID,
-                    windowID: proposal.sourceObservation.windowID,
-                    reason: "\(code) fallback for \(proposal.kind.rawValue)",
-                    maxDurationMS: 5_000
+                    windowID: windowID,
+                    reason: reason,
+                    maxDurationMS: maxDurationMS
                 )
-                break
             } catch let ComputahClientError.driverError(why) where (why.refusal ?? why.code) == "user_active" && ContinuousClock.now < giveUp {
                 try await Task.sleep(for: .milliseconds(foregroundRetryPollMS))
-                guard coordinator.stateEpoch == startEpoch else { return initial }
+                guard coordinator.stateEpoch == startEpoch else { return nil }
             } catch {
-                return initial
+                return nil
             }
         }
-
-        return try await runInForeground(leaseID: leaseID, foregroundID: fg.foregroundID, startEpoch: startEpoch, coordinator: coordinator, proposal: proposal)
     }
 
     private func runInForeground(

@@ -403,7 +403,8 @@ public final class CursorMotionEngine: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        let dt = max(1.0 / 240.0, min(0.1, nowSec - (lastTickSec ?? nowSec - 1.0 / 60.0)))
+        let rawDT = nowSec - (lastTickSec ?? nowSec - 1.0 / 60.0)
+        let dt = rawDT > 0.25 ? (1.0 / 60.0) : max(1.0 / 240.0, min(0.1, rawDT))
         lastTickSec = nowSec
 
         if activeAnimation {

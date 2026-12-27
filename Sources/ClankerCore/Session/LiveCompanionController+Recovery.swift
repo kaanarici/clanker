@@ -287,7 +287,7 @@ extension LiveCompanionController {
         issue = nil
         guard let adapter = modelAdapter as? LiveModelLifecycle, adapter.hasUnsentTurn else { return }
         isSessionRunning = true
-        taskLabel = taskText ?? "Continuing"
+        taskLabel = taskText.map { PillSummarizer.localTaskLabel(for: $0) } ?? "Continuing"
         awaitAnswer()
         trackTask { this in
             let sent = await adapter.resendUnsent()

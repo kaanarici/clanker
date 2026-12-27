@@ -24,6 +24,10 @@ final class ExpandedComposerTests: XCTestCase {
         let mid = Mentions.insert("Final Cut Pro", into: "Open @fc and cut", replacing: NSRange(location: 5, length: 3))
         XCTAssertEqual(mid.applied(to: "Open @fc and cut"), "Open @Final Cut Pro and cut")
         XCTAssertEqual(mid.selection.location, 20, "caret steps past the space that was already there")
+
+        let beforeComma = Mentions.insert("Keynote", into: "Check @Ke, please", replacing: NSRange(location: 6, length: 3))
+        XCTAssertEqual(beforeComma.applied(to: "Check @Ke, please"), "Check @Keynote , please")
+        XCTAssertEqual(beforeComma.selection.location, 15, "punctuation is not a space; caret stays before comma")
     }
 
     func testFuzzyMatchFindsWordStarts() {

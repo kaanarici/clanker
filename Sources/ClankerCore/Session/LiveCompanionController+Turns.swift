@@ -84,11 +84,13 @@ extension LiveCompanionController {
         wordsComing = false
         guard utterance.speechOnsetNS >= speechWithdrawnNS else {
             liveTranscript = ""
+            cancelPreload()
             return
         }
         guard !trimmed.isEmpty else {
             // The sentence they went on with had no more words: what they said before stands.
             if pendingVoiceContinuation != nil { return submitHeldSpeech() }
+            cancelPreload()
             // A word or more was said and none came back. Say so, rather than leave them waiting.
             let saidMS = Double(utterance.completedNS - min(utterance.completedNS, utterance.speechOnsetNS)) / 1e6 - Double(audioPipeline.meter.lastEndSilenceMS)
             if saidMS > 500, !isUserSpeaking {
@@ -174,7 +176,7 @@ extension LiveCompanionController {
             taskLabel = "Spending limit reached"
             return refreshUIState()
         }
-        promptText = ""
+        restoreDraft("")
         // Clear committed speech right away so the pill never reverts to a previous turn's transcription.
         if !isUserSpeaking { liveTranscript = "" }
         if issue?.kind == .navigationUnconfirmed { clearBriefIssue() }
@@ -219,6 +221,7 @@ extension LiveCompanionController {
         }
 
         cancelAllInFlightTasks()
+        skippedCallIDs.removeAll()
         releaseSpeechHold()
         // A new request instead of the one waiting for a busy model.
         if outages > 0 || issue?.kind == .serviceUnavailable {
@@ -395,6 +398,7 @@ extension LiveCompanionController {
         actionTail = nil
         drawQueue.removeAll()
         previewedCommandIDs.removeAll()
+        skippedCallIDs.removeAll()
         modelAdapter.silenceImmediately()
         isSessionRunning = false
         let adapter = modelAdapter, driver = activeDriver
@@ -416,6 +420,7 @@ extension LiveCompanionController {
     func withdrawSpeech() {
         speechWithdrawnNS = LiveClock.monotonicNanoseconds()
         voiceGeneration &+= 1
+        cancelPreload()
         if closingEar != nil {
             closingEar?.cancel()
             closingEar = nil
@@ -556,23 +561,18 @@ extension LiveCompanionController {
             reply(callID, Self.json(ok: true))
 
         case .actionReady(let proposal):
-            if let stepLabel = PillSummarizer.localStepLabel(kind: proposal.kind, payload: proposal.payload) {
-                pillSummaryTask = nil
-                taskLabel = stepLabel
-            }
-            if let point = proposal.targetPointCG {
-                moveCursor(to: point, for: proposal.payload)
-                if proposal.kind.isClick { overlayEngine.cursorEngine.emitClickRipple(at: point, isRightClick: proposal.kind == .rightClick) }
-            }
-            showCursorGesture(for: proposal)
             switch proposal.kind {
-            case .move: reply(proposal.toolCallID, Self.json(ok: true))
-            case .confirm: executeConfirmTool(proposal)
+            case .move:
+                presentActionCue(for: proposal)
+                reply(proposal.toolCallID, Self.json(ok: true))
+            case .confirm:
+                presentActionCue(for: proposal)
+                executeConfirmTool(proposal)
             case .look where !isLive: reply(proposal.toolCallID, Self.json(ok: false, error: "look needs the live driver"))
             case .openApp where !isLive: reply(proposal.toolCallID, Self.json(ok: false, error: "open needs the live driver"))
-            case .look: inOrder(proposal.toolCallID) { await $0.executeLook(proposal) }
-            case .openApp: inOrder(proposal.toolCallID) { await $0.executeOpenApp(proposal) }
-            case .placeWindow where isLive: inOrder(proposal.toolCallID) { await $0.executePlaceWindow(proposal) }
+            case .look: inOrder(proposal.toolCallID) { $0.presentActionCue(for: proposal); await $0.executeLook(proposal) }
+            case .openApp: inOrder(proposal.toolCallID) { $0.presentActionCue(for: proposal); await $0.executeOpenApp(proposal) }
+            case .placeWindow where isLive: inOrder(proposal.toolCallID) { $0.presentActionCue(for: proposal); await $0.executePlaceWindow(proposal) }
             default: execute(proposal)
             }
 

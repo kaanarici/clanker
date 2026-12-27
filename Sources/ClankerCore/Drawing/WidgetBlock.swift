@@ -128,11 +128,14 @@ public enum WidgetBlock: Equatable, Codable, Sendable {
             let id = str("id") ?? str("name") ?? label.lowercased().replacingOccurrences(of: " ", with: "_")
             return .toggle(id: id, label: label, value: (dict["value"] as? Bool) ?? (dict["checked"] as? Bool) ?? false)
         case "picker", "segmented", "select":
-            guard let opts = (dict["options"] as? [String]) ?? (dict["values"] as? [String]), !opts.isEmpty, opts.count <= mostItems else { return nil }
+            guard let rawOpts = (dict["options"] as? [String]) ?? (dict["values"] as? [String]), !rawOpts.isEmpty, rawOpts.count <= mostItems else { return nil }
+            var seen = Set<String>()
+            let opts = rawOpts.filter { seen.insert($0).inserted }
+            guard !opts.isEmpty else { return nil }
             let label = str("label") ?? str("title")
             let id = str("id") ?? str("name") ?? (label ?? "picker").lowercased().replacingOccurrences(of: " ", with: "_")
-            let index = (dict["value"] as? Int).flatMap { opts.indices.contains($0) ? $0 : nil }
-            let val = index.map { opts[$0] } ?? str("value") ?? opts[0]
+            let index = (dict["value"] as? Int).flatMap { rawOpts.indices.contains($0) ? $0 : nil }
+            let val = index.map { rawOpts[$0] } ?? str("value") ?? opts[0]
             return .picker(id: id, label: label, options: opts, value: opts.contains(val) ? val : opts[0])
         case "checklist", "list", "bullets", "tasks", "todo":
             let items = parseChecklistItems(dict["items"] ?? dict["tasks"] ?? dict["bullets"])

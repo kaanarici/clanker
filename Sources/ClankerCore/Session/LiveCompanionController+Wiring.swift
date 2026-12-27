@@ -37,9 +37,16 @@ extension LiveCompanionController {
             }
         }
 
+        if let prior = computahClient, prior !== client {
+            leases.removeAll()
+            windowSnapshots.removeAll()
+            prior.terminate()
+        }
         computahClient = client
         activeDriver = client
-        driverHealth = await client.health()
+        let health = await client.health()
+        guard computahClient === client else { return }
+        driverHealth = health
         isLiveCapture = driverHealth.ok
 
         screenLayout = .now
@@ -59,6 +66,7 @@ extension LiveCompanionController {
         }
         if isLiveCapture {
             await refreshDisplays()
+            guard computahClient === client else { return }
             targetWindowTitle = "Ready (computah)"
         } else {
             primaryDisplayHeight = CGDisplayBounds(CGMainDisplayID()).height
@@ -170,6 +178,7 @@ extension LiveCompanionController {
     }
 
     public func setModelAdapter(_ adapter: LiveModelAdapter) {
+        letGo("adapter_changed")
         let previous = modelAdapter
         Task { await previous.disconnect() }
         resetRecovery()

@@ -474,11 +474,10 @@ public final class ComposerPanelController: NSObject {
         panel.contentView?.layoutSubtreeIfNeeded()
         panel.orderFrontRegardless()
         watchPointer(true)
-        guard anchor?.tile != nil else { return DockIcon.set(emptyState) }
+        guard anchor?.tile != nil, startDisplayLink() else { return DockIcon.set(emptyState) }
         leaving = true
         leavingTicks = 0
         flying = true
-        startDisplayLink()
     }
 
     /// The orb has been drawn over the tile: now the empty dimple goes under it, the Dock is told, and it flies.
@@ -679,21 +678,34 @@ public final class ComposerPanelController: NSObject {
         motion = DockFlight(from: flight.progress, to: value, velocity: flight.velocity, scale: flightScale)
         flightStart = CACurrentMediaTime()
         flying = true
-        if motion.duration > 0 { return startDisplayLink() }
+        if motion.duration > 0, startDisplayLink() { return }
         finishFlight()
         if displayLink == nil { DockTileLocator.stopFollowing() }
     }
 
-    private func startDisplayLink() {
-        // The panel can leave every display on its way to a hidden Dock. A view link
-        // then stops ticking before orderOut, so drive the flight from the display.
-        guard displayLink == nil, let screen = panel?.screen ?? NSScreen.main ?? NSScreen.screens.first else { return }
-        let link = screen.displayLink(target: self, selector: #selector(step(_:)))
-        link.add(to: .main, forMode: .common)
-        displayLink = link
+    private final class DisplayLinkProxy: NSObject {
+        weak var owner: ComposerPanelController?
+        init(_ owner: ComposerPanelController) { self.owner = owner }
+        @objc func step(_ link: CADisplayLink) {
+            MainActor.assumeIsolated {
+                if let owner { owner.step(link) } else { link.invalidate() }
+            }
+        }
     }
 
-    @objc private func step(_ link: CADisplayLink) {
+    @discardableResult
+    private func startDisplayLink() -> Bool {
+        // The panel can leave every display on its way to a hidden Dock. A view link
+        // then stops ticking before orderOut, so drive the flight from the display.
+        if displayLink != nil { return true }
+        guard let screen = panel?.screen ?? NSScreen.main ?? NSScreen.screens.first else { return false }
+        let link = screen.displayLink(target: DisplayLinkProxy(self), selector: #selector(DisplayLinkProxy.step(_:)))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+        return true
+    }
+
+    private func step(_ link: CADisplayLink) {
         followTile()
         if cover.isUp {
             if coverHold.isOver(now: CACurrentMediaTime(), answers: DockTileLocator.answers) { cover.hide() }

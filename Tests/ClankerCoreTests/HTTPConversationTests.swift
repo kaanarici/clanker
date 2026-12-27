@@ -62,6 +62,12 @@ final class HTTPConversationTests: XCTestCase {
         history.append(.user(text: "And also check settings", images: []))
         let turns = history.snapshot(keepingImagesIn: 5)
         XCTAssertEqual(turns.count, 4, "interrupted consecutive user turns must coalesce into one turn")
+        if case .user(_, let mergedImages, let omitted) = turns[0] {
+            XCTAssertEqual(mergedImages, [Data("img1".utf8), Data("img2".utf8)], "coalescing user turns must preserve both earlier and newer images")
+            XCTAssertFalse(omitted)
+        } else {
+            XCTFail("Expected coalesced user turn")
+        }
 
         let anthropic = HTTPRequestBody(configuration: .defaultConfiguration(for: .anthropic), instructions: "Test", allowHelpers: false).encode(turns)
         let aRoles = (anthropic["messages"] as? [[String: Any]] ?? []).compactMap { $0["role"] as? String }

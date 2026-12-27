@@ -465,13 +465,13 @@ extension LiveCompanionController {
     private func finish(_ action: LiveAction, _ receipt: ComputahActionReceipt) async {
         let proposal = action.proposal, doneNS = LiveClock.monotonicNanoseconds()
         if receipt.ok { lastInput = (action.source.frameID, doneNS) }
-        let later = screenshotLastActionOnly && receipt.ok ? await (modelAdapter as? LiveModelLifecycle)?.laterActions(after: proposal.toolCallID, all: false, timeoutMS: laterActionsTimeoutMS) ?? [] : []
         // What comes next was planned on this having worked: Return after text that isn't in the field, or typing
         // into an app that search has only started to open, or into a menu that isn't up yet. Look again first.
         let missed = action.kind == .text && receipt.readBackDiffers
         let submitsSearch = action.inOverlay && (proposal.payload.submitAfterTyping
             || ["return", "enter"].contains { Self.normalizedChord(proposal.payload.hotkeyChord)?.hasSuffix($0) == true })
         let lookFirst = missed || action.opensMenu || submitsSearch
+        let later = screenshotLastActionOnly && receipt.ok && !lookFirst ? await (modelAdapter as? LiveModelLifecycle)?.laterActions(after: proposal.toolCallID, all: false, timeoutMS: laterActionsTimeoutMS) ?? [] : []
         // An action with more following in the same reply gets no screenshot, and an off-Space window has no live
         // baseline: those keep a short pause.
         var settleNS: UInt64 = 0, observedChange = false

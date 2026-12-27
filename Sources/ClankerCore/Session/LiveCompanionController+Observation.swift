@@ -285,9 +285,11 @@ extension LiveCompanionController {
         guard let before = reviewScenes.last(where: { $0.frameID == source.frameID })?.grid else { return false }
         var last: LumaGrid?, moving = Set<Int>()
         for look in 0..<8 {
+            guard isCurrent(source.epoch) else { return false }
             if look > 0 { await pollPause(.milliseconds(100)) }
+            guard isCurrent(source.epoch) else { return false }
             let shot = try await captureScreen(source.transform.displayID, minFrameNS: LiveClock.monotonicNanoseconds())
-            guard let now = LumaGrid(jpeg: shot.jpegData) else { return false }
+            guard isCurrent(source.epoch), let now = LumaGrid(jpeg: shot.jpegData) else { return false }
             if before.matches(now, inside: window, on: display) { return true }
             if let last { moving.formUnion(last.changes(to: now, inside: window, on: display) ?? []) }
             last = now
