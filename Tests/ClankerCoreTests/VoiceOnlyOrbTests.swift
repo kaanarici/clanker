@@ -1,7 +1,8 @@
 import AppKit
 import MetalKit
+import SwiftUI
 import XCTest
-import ClankerCore
+@testable import ClankerCore
 @testable import ClankerUI
 
 /// The orb is the voice: it is on screen only while the mic is on. Typing, the bar and the work pill
@@ -176,5 +177,125 @@ final class VoiceOnlyOrbTests: XCTestCase {
         XCTAssertLessThan(max(rest.frame, talking.frame), 1, "always a glide, never a jump")
         let still = try frame(1, 0), edge = (n / 2 * n + 1) * 4 + 3   // 96% of the way out
         XCTAssertLessThan(still[edge], 70, "the rim is left to the glass")
+    }
+
+    /// Core launches each helper cursor from, and retires it into, the marble the composer draws and the hover poll finds.
+    @MainActor
+    func testHelperCursorsLaunchAndRetireAtTheDrawnMarble() {
+        let screenHeight: CGFloat = 982
+        let panel = CGRect(x: 400, y: 300, width: 720, height: 600)
+        let orbCG = CGPoint(x: panel.midX, y: screenHeight - (panel.maxY - ComposerPanelController.orbCenterFromTop))
+        let ctrl = LiveCompanionController(deltaIntervalMS: 0)
+        ctrl.publishFreshFixtureObservation()
+        ctrl.orbHomeCG = { orbCG }
+        let flight = ComposerFlight()
+        flight.contentWidth = 640
+        ctrl.helperSlotOffset = VoiceOrb.marbleOffsets(controller: ctrl, flight: flight)
+
+        let a = try! ctrl.spawnHelper(name: "Pricing", task: "Check pricing").get()
+        let b = try! ctrl.spawnHelper(name: "Docs", task: "Read docs").get()
+        func drawn(_ i: Int, orb: Bool) -> CGPoint {
+            let o = VoiceOrb.marbleOffset(index: i, count: 2, orb: orb, contentWidth: 640)
+            return CGPoint(x: orbCG.x + o.dx, y: orbCG.y + o.dy)
+        }
+        func hovered(_ cg: CGPoint, orb: Bool) -> String? {
+            ComposerPanelController.hoveredHelperID(mouseLocation: CGPoint(x: cg.x, y: screenHeight - cg.y), panelFrame: panel,
+                                                    helpers: ctrl.activeHelpers, currentHoveredID: nil, orb: orb, contentWidth: 640)
+        }
+        let origins = ctrl.overlayEngine.tick(nowSec: LiveClock.monotonicSeconds()).helpers
+        XCTAssertEqual(origins.first { $0.id == a.id }?.orbOriginCG,
+                       CGPoint(x: orbCG.x + VoiceOrb.marbleOffset(index: 0, count: 1, orb: false, contentWidth: 640).dx, y: orbCG.y))
+        XCTAssertEqual(origins.first { $0.id == b.id }?.orbOriginCG, drawn(1, orb: false))
+        for (i, h) in [a, b].enumerated() {
+            let home = ctrl.marbleHomeCG(for: h.id)!
+            XCTAssertEqual(home, drawn(i, orb: false))
+            XCTAssertNotEqual(home, TeammateSlots.point(around: orbCG, index: i, count: 2), "not the hidden orb's ring")
+            XCTAssertEqual(hovered(home, orb: false), h.id, "Core's home is where the poll finds the marble")
+        }
+        ctrl.voiceState = .listening
+        for (i, h) in [a, b].enumerated() {
+            let home = ctrl.marbleHomeCG(for: h.id)!
+            XCTAssertEqual(home, TeammateSlots.point(around: orbCG, index: i, count: 2))
+            XCTAssertEqual(hovered(home, orb: true), h.id)
+        }
+        ctrl.voiceState = .off
+        let target = drawn(0, orb: false)
+        ctrl.stopHelper(id: a.id)
+        var pos = CGPoint.zero
+        for step in 1...40 {
+            pos = ctrl.overlayEngine.tick(nowSec: LiveClock.monotonicSeconds() + Double(step) * 0.05).helpers
+                .first { $0.id == a.id }?.cursor.positionCG ?? pos
+        }
+        XCTAssertEqual(pos.x, target.x, accuracy: 2)
+        XCTAssertEqual(pos.y, target.y, accuracy: 2)
+    }
+
+    /// A hovered helper's name and Stop stay inside the panel at both ends of the editor, and cold hover never hits empty tag space.
+    func testHoveredHelperTagsStayInThePanelAtBothEndsOfTheEditor() {
+        let half = ComposerPanelController.panelSize.width / 2
+        let r = TeammateSlots.marbleDiameter / 2
+        let panel = CGRect(x: 0, y: 0, width: 720, height: 600)
+        let centre = CGPoint(x: panel.midX, y: panel.maxY - ComposerPanelController.orbCenterFromTop)
+        for name in ["Ann", "Research", String(repeating: "W", count: 20)] {
+            let helpers = (0..<3).map { HelperSummary(id: "h\($0)", name: name, task: "", color: .teal, phase: .acting) }
+            for (width, orb) in [(CGFloat(640), false), (336, false), (256, false), (256, true)] {
+                for i in 0..<3 {
+                    let o = VoiceOrb.marbleOffset(index: i, count: 3, orb: orb, contentWidth: width)
+                    let outward = VoiceOrb.tagOpensOutward(dx: o.dx, name: name)
+                    let right = (o.dx >= 0) == outward
+                    let far = right ? o.dx + r + 6 + VoiceOrb.tagSpan(name: name) : o.dx - r - 6 - VoiceOrb.tagSpan(name: name)
+                    XCTAssertLessThanOrEqual(abs(far), half, "\(name) at \(width) clips")
+                    let tagPt = CGPoint(x: centre.x + (right ? far - 12 : far + 12), y: centre.y - o.dy)
+                    XCTAssertEqual(ComposerPanelController.hoveredHelperID(
+                        mouseLocation: tagPt, panelFrame: panel, helpers: helpers,
+                        currentHoveredID: helpers[i].id, orb: orb, contentWidth: width), helpers[i].id, "\(name) \(width) \(i)")
+                    if orb { XCTAssertTrue(outward, "voice tags always open outward") }
+                }
+            }
+            XCTAssertFalse(VoiceOrb.tagOpensOutward(dx: 340, name: name), "the editor leaves no room outside")
+        }
+        // Cold hover outside the marble does not trigger the unexpanded tag area.
+        let single = [HelperSummary(id: "h0", name: "Pricing", task: "", color: .teal, phase: .acting)]
+        let o0 = VoiceOrb.marbleOffset(index: 0, count: 1, orb: true, contentWidth: 256)
+        let coldPt = CGPoint(x: centre.x + o0.dx + r + 30, y: centre.y - o0.dy)
+        XCTAssertNil(ComposerPanelController.hoveredHelperID(mouseLocation: coldPt, panelFrame: panel, helpers: single, currentHoveredID: nil, orb: true, contentWidth: 256))
+        XCTAssertTrue(VoiceOrb.tagOpensOutward(dx: 148, name: "Research"), "beside the bar a short name opens outward")
+    }
+
+    /// Drawn helper tags fit their span and stay between the visible screen edges and the typing surface.
+    @MainActor
+    func testHelperTagsFitTheirSpanAndStayClearOfEdgesAndTypingSurface() {
+        _ = NSApplication.shared
+        for name in ["Ann", "Research", String(repeating: "W", count: 20), String(repeating: "i", count: 20)] {
+            let h = HelperSummary(id: "h", name: name, task: "", color: .teal, phase: .acting)
+            let width = NSHostingView(rootView: TeammateMarbles(helpers: [h], animated: false) { _ in }.tag(h).fixedSize()).fittingSize.width
+            XCTAssertLessThanOrEqual(width, VoiceOrb.tagSpan(name: name) + 0.5, name)
+            XCTAssertGreaterThan(width, 40, name)
+        }
+        let screen = CGRect(x: -1280, y: 200, width: 1280, height: 800)
+        let size = ComposerPanelController.panelSize
+        let panel = CGRect(origin: ComposerPanelController.openOrigin(on: screen, size: size), size: size)
+        let home = panel.maxY - ComposerPanelController.orbCenterFromTop
+        for name in ["Compare itineraries", "確認預訂資訊並整理所有出行時間與相關費用", String(repeating: "W", count: 20)] {
+            let helper = HelperSummary(id: "h", name: name, task: "", color: .teal, phase: .acting)
+            let measured = NSHostingView(rootView: TeammateMarbles(helpers: [helper], animated: false) { _ in }.tag(helper).fixedSize()).fittingSize
+            for width in [VoiceOrb.barWidth, ExpandedComposerView.size.width] {
+                let editor = width == ExpandedComposerView.size.width
+                let surfaceTop = home + VoiceOrb.barHeight / 2 - (editor ? VoiceOrb.editorDrop : 0)
+                for slot in 0..<3 {
+                    let offset = VoiceOrb.marbleOffset(index: slot, count: 3, orb: false, contentWidth: width)
+                    let outward = VoiceOrb.tagOpensOutward(dx: offset.dx, name: name)
+                    let lift = VoiceOrb.tagLift(dy: offset.dy, outward: outward, editor: VoiceOrb.besideEditor(dx: offset.dx))
+                    let y = home - offset.dy + lift
+                    let context = "\(name), width \(width), slot \(slot)"
+                    XCTAssertLessThan(y + measured.height / 2, screen.maxY, context)
+                    if outward {
+                        XCTAssertLessThanOrEqual(abs(offset.dx) + TeammateSlots.marbleDiameter / 2 + 6 + measured.width, panel.width / 2, context)
+                    } else {
+                        XCTAssertGreaterThan(y - measured.height / 2, surfaceTop, context)
+                    }
+                }
+            }
+        }
     }
 }

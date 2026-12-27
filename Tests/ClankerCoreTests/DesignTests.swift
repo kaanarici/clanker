@@ -1117,4 +1117,15 @@ final class DesignTests: XCTestCase {
         let fadedImmediately = await waitUntil(1.0) { home.fadeStart != nil }
         XCTAssertTrue(fadedImmediately, "takeover must skip the hold beat and start fading immediately")
     }
+
+    func testDirectSettingsRoutesAndVoiceConsent() {
+        for fresh in [true, false] {
+            XCTAssertEqual(PermissionKind.screen.route(undetermined: fresh), .settings("Privacy_ScreenCapture"))
+            XCTAssertEqual(PermissionKind.accessibility.route(undetermined: fresh), .settings("Privacy_Accessibility"))
+        }
+        XCTAssertEqual(PermissionKind.microphone.route(undetermined: true), .microphone)
+        XCTAssertEqual(PermissionKind.speech.route(undetermined: true), .speech)
+        XCTAssertEqual(PermissionKind.microphone.route(undetermined: false), .settings("Privacy_Microphone"))
+        XCTAssertEqual(PermissionKind.speech.route(undetermined: false), .settings("Privacy_SpeechRecognition"))
+    }
 }

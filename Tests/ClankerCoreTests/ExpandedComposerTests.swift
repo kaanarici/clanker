@@ -139,4 +139,22 @@ final class ExpandedComposerTests: XCTestCase {
         let closeButtonPoint = CGPoint(x: panelFrame.midX - ExpandedComposerView.size.width / 2 + 4, y: panelFrame.maxY - 24)
         XCTAssertTrue(zone.contains(closeButtonPoint), "expanded composer top-left close button must stay inside hoverZone")
     }
+
+    func testAppNamesRecognitionAndSpokenAliases() {
+        let names = ["Safari", "Figma", "Notes", "Google Chrome", "Chrome", "Word", "Microsoft Word", "Screenshot"]
+        let words: Set<String> = ["safari", "notes", "word", "chrome", "screenshot"]
+        func found(_ s: String) -> [String] {
+            AppNames.matches(in: s.split(separator: " ").map(String.init), names: names, isWord: words.contains).map(\.name)
+        }
+        XCTAssertEqual(found("open the figma file"), ["Figma"])
+        XCTAssertEqual(found("open safari and Safari"), ["Safari"])
+        XCTAssertEqual(found("take a Screenshot of this"), [])
+        XCTAssertEqual(found("take notes in Notes"), ["Notes"])
+        XCTAssertEqual(found("Notes are great"), [])
+        XCTAssertEqual(found("say a word in Word."), ["Word"])
+        XCTAssertEqual(found("switch to Google Chrome, then Chrome"), ["Google Chrome", "Chrome"])
+        XCTAssertEqual(AppNames.matches(in: ["in", "Google", "Chrome,"], names: names, isWord: words.contains).first?.words, 1..<3)
+        XCTAssertEqual(AppNames.spoken("Microsoft Excel"), ["Microsoft Excel", "Excel"])
+        XCTAssertEqual(AppNames.spoken("Safari"), ["Safari"])
+    }
 }

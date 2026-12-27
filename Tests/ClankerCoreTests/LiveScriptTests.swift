@@ -124,7 +124,7 @@ final class LiveScriptTests: LiveTestCase {
         await expect(1.5, "ran \(acts.count)") { acts.count == 2 }
         // Guard the 30 s limit directly instead of sleeping 4+ seconds wall-clock, while still exercising a delayed third line.
         XCTAssertGreaterThanOrEqual(ctrl.laterActionsTimeoutMS, 30_000)
-        try await Task.sleep(for: .milliseconds(250))
+        try await Task.sleep(for: .milliseconds(20))
         let args = #"{"script":"click 360 225\nclick 500 400\ntype Once upon a time"}"#
         adapter.handleServerEventJSON(String(data: try JSONSerialization.data(withJSONObject:
             ["type": "response.function_call_arguments.done", "item_id": "i", "arguments": args]), encoding: .utf8)!)
@@ -144,5 +144,32 @@ final class LiveScriptTests: LiveTestCase {
         XCTAssertTrue(outputItem("delay")?.text.contains("interrupted") == true)
         XCTAssertTrue(outputItem("obsolete")?.text.contains("skipped") == true)
         XCTAssertTrue(acts.isEmpty)
+    }
+
+    func testActScriptParsingAcceptsEveryTaughtLineAndRejectsInvalid() {
+        func read(_ line: String) -> String {
+            guard let (tool, args) = ActScript.parse(line) else { return "nothing" }
+            return tool.rawValue + " " + args.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+        }
+        for (line, expected) in [
+            ("click 415 148", "click x=415.0 y=148.0"), ("  double 3 4 ", "click count=2 x=3.0 y=4.0"),
+            ("right 3 4", "click button=right x=3.0 y=4.0"), ("cmd+click 3 4", "click held=cmd x=3.0 y=4.0"),
+            ("shift+click 3 4", "click held=shift x=3.0 y=4.0"), ("fill 10 20 Ada  Moss", "type text=Ada  Moss x=10.0 y=20.0"),
+            ("fill 10 20 14 May", "type text=14 May x=10.0 y=20.0"), ("type 42", "type text=42"),
+            ("type and then ", "type text=and then "), ("type one\\ntwo", "type text=one\ntwo"),
+            ("choose 12 34 New Zealand", "click option=New Zealand x=12.0 y=34.0"),
+            ("key cmd+l", "key keys=cmd+l"), ("key left,down,left", "key keys=left,down,left"),
+            ("scroll 700 400 down 6", "scroll amount=6.0 direction=down x=700.0 y=400.0"),
+            ("scroll 700 400 up", "scroll direction=up x=700.0 y=400.0"),
+            ("drag 1 2 3 4", "drag to_x=3.0 to_y=4.0 x=1.0 y=2.0"),
+            ("drag 1 2 3 4 5 6", "drag to_x=5.0 to_y=6.0 via=[[3.0, 4.0]] x=1.0 y=2.0"),
+            ("hover 3 4", "move hover=true x=3.0 y=4.0"), ("open Final Cut Pro", "open app=Final Cut Pro"),
+            ("menu Insert > Chart > 2D Bar", "menu path=Insert > Chart > 2D Bar"),
+            ("window Left", "window place=left"), ("wait 2", "wait seconds=2.0"),
+        ] { XCTAssertEqual(read(line), expected, line) }
+        for line in ["", "   ", "click", "click 3", "click the button", "choose 3 4", "type", "key", "scroll 3 4",
+                     "scroll 3 4 sideways", "drag 1 2 3", "drag 1 2 3 4 5", "hover 3", "window", "open", "Now I will click", "```"] {
+            XCTAssertEqual(read(line), "nothing", line)
+        }
     }
 }

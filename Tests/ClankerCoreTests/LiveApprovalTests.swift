@@ -259,7 +259,15 @@ final class LiveApprovalTests: LiveTestCase {
     }
 
     func testSendButtonsAreKnownInOtherLanguages() {
-        for name in ["Gönder", "Enviar mensaje", "Supprimer", "Jetzt kaufen", "发送", "削除", "보내기", "Send"] { XCTAssertTrue(LiveSessionCoordinator.isConsequential(label: name), name) }
-        for name in ["Kaydet", "Guardar", "Silver plan", "Öğeler", "下载", "Search"] { XCTAssertFalse(LiveSessionCoordinator.isConsequential(label: name), name) }
+        for name in ["Gönder", "Enviar mensaje", "Supprimer", "Jetzt kaufen", "发送", "削除", "보내기",
+                     "Send", "Send now", "Delete…", "Move to Trash", "Buy", "Post", "Publish site",
+                     "Place your order", "Discard", "Don’t Save", "Quit", "Close window"] {
+            XCTAssertTrue(LiveSessionCoordinator.isConsequential(label: name), name)
+        }
+        for name in ["", "Kaydet", "Guardar", "Silver plan", "Öğeler", "下载", "Search", "Save", "Reply",
+                     "Sender", "Posters ready", "Paypal", "Order by date", "Close",
+                     "How to quit smoking", "How to send a parcel abroad in five steps"] {
+            XCTAssertFalse(LiveSessionCoordinator.isConsequential(label: name), name)
+        }
     }
 }

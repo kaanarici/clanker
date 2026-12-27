@@ -2,35 +2,91 @@ import AppKit
 import CoreGraphics
 import Foundation
 import SwiftUI
+import XCTest
 @testable import ClankerCore
 
 // MARK: - Async Wait & Thread-Safe Box
 
-/// Waits up to `timeout` for `condition`, polling every 5 ms.
+/// Waits up to `timeout` for `condition`, yielding briefly then polling every 1 ms.
 func waitUntil(_ timeout: TimeInterval = 2, isolation: isolated (any Actor)? = #isolation, _ condition: () -> Bool) async -> Bool {
     let deadline = Date().addingTimeInterval(timeout)
+    var yields = 0
     while !condition() {
         if Date() > deadline { return false }
-        try? await Task.sleep(nanoseconds: 5_000_000)
+        if yields < 3 {
+            yields += 1
+            await Task.yield()
+        } else {
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
     }
     return true
 }
 
-/// Waits up to `timeout` for an async `condition`, polling every 5 ms.
+/// Waits up to `timeout` for an async `condition`, yielding briefly then polling every 1 ms.
 func waitUntilAsync(_ timeout: TimeInterval = 2, _ condition: () async -> Bool) async -> Bool {
     let deadline = Date().addingTimeInterval(timeout)
+    var yields = 0
     while await !condition() {
         if Date() > deadline { return false }
-        try? await Task.sleep(nanoseconds: 5_000_000)
+        if yields < 3 {
+            yields += 1
+            await Task.yield()
+        } else {
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
     }
     return true
 }
 
-/// Pumps the main RunLoop in 10 ms slices until `done()` holds or `seconds` elapse.
+/// Pumps the main RunLoop in 2 ms slices until `done()` holds or `seconds` elapse.
 @MainActor
 func runMainLoop(upTo seconds: Double = 6, until done: () -> Bool) {
     let end = Date().addingTimeInterval(seconds)
-    while !done(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    while !done(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.002)) }
+}
+
+/// Deterministic PRNG shared by audio and hostile-input tests.
+struct SeededRNG: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+        return state
+    }
+    mutating func nextFloat() -> Float { Float(next() >> 40) / Float(1 << 24) }
+    mutating func nextSignedFloat() -> Float { nextFloat() * 2 - 1 }
+}
+
+extension XCTestCase {
+    /// Returns a unique temp file URL and schedules its removal in teardown.
+    func tempURL(_ name: String) -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("clanker-\(UUID().uuidString)-\(name)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    func makeBudget(capUSD: Double = 10) -> LiveBudget {
+        LiveBudget(capUSD: capUSD, fileURL: tempURL("budget.json"))
+    }
+}
+
+extension OpenAIResponsesWebSocketAdapter {
+    func submit(_ prompt: String, obs: Observation = .fixture(), rev: UInt64 = 1, gen: UInt64 = 0, ns: UInt64 = 0) async {
+        await submitInstruction(prompt, observation: obs, frame: nil, deicticCrop: nil,
+                                steeringRevision: rev, displayGeneration: gen, connectionNamespace: ns)
+    }
+}
+
+extension ToolCallStream {
+    mutating func stream(_ tool: TerraToolName, args: [String: Any], id: String = "call-1",
+                         responseID: String = "r1", context: TurnContext = TurnContext()) -> [CommandUpdate] {
+        let raw = (try? JSONSerialization.data(withJSONObject: args)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let itemID = "item-\(id)"
+        var out = begin(itemID: itemID, callID: id, tool: tool, responseID: responseID, context: context)
+        out += ingest(itemID: itemID, delta: raw)
+        if let open = take(itemID) { out += finish(open, args: args) }
+        return out
+    }
 }
 
 final class TestBox<T>: @unchecked Sendable {
@@ -87,11 +143,12 @@ enum FakeComputahRPC {
 
     static func window(
         id: Int, pid: Int, title: String, bounds: CGRect,
-        focused: Bool = false, onScreen: Bool = true, offSpace: Bool = false, layer: Int = 0
+        focused: Bool = false, selectable: Bool = true, minimized: Bool = false,
+        onScreen: Bool = true, offSpace: Bool = false, layer: Int = 0
     ) -> [String: Any] {
         [
             "window_id": id, "pid": pid, "title": title, "bounds": rect(bounds),
-            "focused": focused, "selectable": true, "minimized": false,
+            "focused": focused, "selectable": selectable, "minimized": minimized,
             "on_screen": onScreen, "off_space": offSpace, "layer": layer
         ]
     }

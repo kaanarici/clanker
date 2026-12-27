@@ -170,12 +170,13 @@ final class LiveSteeringTests: XCTestCase {
 
     func testCuesReadTheWayPeopleTalk() {
         for s in ["no", "No, the other one", "actually make it blue", "um no not that", "open the red one instead", "wait, not Safari",
-                  "scratch that", "I meant Tuesday", "Oh sorry, never mind", "don’t send it", "stop, go back"] {
+                  "scratch that", "I meant Tuesday", "Oh sorry, never mind", "don’t send it", "stop, go back",
+                  "okay stop it", "OK, no, the other one"] {
             XCTAssertEqual(SpokenCue.read(s), .correct, s)
         }
         for s in ["wait", "Hold on.", "wait wait", "one second", "um, hang on"] { XCTAssertEqual(SpokenCue.read(s), .pause, s) }
-        for s in ["go on", "Okay, go ahead.", "Continue"] { XCTAssertEqual(SpokenCue.read(s), .resume, s) }
-        for s in ["", "also add milk", "and then close Notes", "no problem", "No worries, take your time", "wait for the page to load",
+        for s in ["go on", "Okay, go ahead.", "okay, go on", "Continue"] { XCTAssertEqual(SpokenCue.read(s), .resume, s) }
+        for s in ["", "okay", "also add milk", "and then close Notes", "no problem", "No worries, take your time", "wait for the page to load",
                   "nobody told me", "don't forget the milk", "don't stop", "that's great", "make the title bigger", "now open Safari",
                   "do not cancel the timer", "note the number"] {
             XCTAssertEqual(SpokenCue.read(s), .none, s)

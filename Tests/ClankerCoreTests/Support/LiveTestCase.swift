@@ -135,8 +135,8 @@ class LiveTestCase: XCTestCase {
         ctrl.reconnectCountdownSeconds = 2
         ctrl.reconnectTimeoutMS = 300
         ctrl.driverRestartDelayMS = 20
-        ctrl.dialogDismissDelayMS = 15
-        ctrl.dialogRetryDelaysMS = [0, 20, 40]
+        ctrl.dialogDismissDelayMS = 5
+        ctrl.dialogRetryDelaysMS = [0, 5, 10]
     }
 
     func start(_ task: String) async { await startTask(ctrl, task, on: ws) }
@@ -273,7 +273,9 @@ class LiveTestCase: XCTestCase {
 
     /// A screen with a dark box wherever `boxes` says, so a moved control changes the pixels under it.
     nonisolated static func screen(_ boxes: [CGRect]) -> Data {
-        picture(page.size) { ctx in
+        let scale: CGFloat = 1.0 / 3.0
+        return picture(CGSize(width: 480, height: 300)) { ctx in
+            ctx.scaleBy(x: scale, y: scale)
             ctx.setFillColor(CGColor(gray: 0.95, alpha: 1)); ctx.fill(page)
             ctx.setFillColor(CGColor(gray: 0.1, alpha: 1))
             for b in boxes { ctx.fill(CGRect(x: b.minX, y: 900 - b.maxY, width: b.width, height: b.height)) }

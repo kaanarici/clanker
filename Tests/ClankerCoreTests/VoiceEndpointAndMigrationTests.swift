@@ -1,4 +1,5 @@
 import Accelerate
+import AVFoundation
 import CryptoKit
 import Foundation
 import Speech
@@ -552,5 +553,24 @@ final class VoiceEndpointAndMigrationTests: XCTestCase {
         let turkish = AppleOnDeviceTranscriber.recognitionRequest(for: Locale(identifier: "tr-TR"))
         XCTAssertTrue(turkish.requiresOnDeviceRecognition)
         XCTAssertTrue(turkish.contextualStrings.isEmpty)
+    }
+
+    /// Mic audio at 48 kHz stereo reaches transcription as 24 kHz mono at the same pitch.
+    func testMicAudioIsResampledToTwentyFourKilohertzMono() throws {
+        let hw = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let converter = try XCTUnwrap(AVAudioConverter(from: hw, to: AudioVoicePipeline.speechFormat))
+        var all: [Float] = []
+        for block in 0..<10 {
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: hw, frameCapacity: 960))
+            buffer.frameLength = 960
+            for ch in 0..<2 {
+                let data = try XCTUnwrap(buffer.floatChannelData?[ch])
+                for i in 0..<960 { data[i] = 0.5 * sin(2 * .pi * 440 * Float(block * 960 + i) / 48_000) }
+            }
+            all += AudioVoicePipeline.convert(buffer, with: converter)
+        }
+        XCTAssertEqual(Double(all.count), 4_800, accuracy: 120, "200 ms at 24 kHz")
+        let crossings = zip(all.dropFirst(), all).filter { ($0 < 0) != ($1 < 0) }.count
+        XCTAssertEqual(Double(crossings), 2 * 440 * 0.2, accuracy: 12, "pitch preserved")
     }
 }

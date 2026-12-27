@@ -216,4 +216,48 @@ final class PillWindowTests: XCTestCase {
         XCTAssertEqual(x, 160, accuracy: 0.3)
         XCTAssertFalse(f.isSettled(at: 220))
     }
+
+    func testHostedComposerMenuCoordinatesAndRetireDraftPreservation() throws {
+        _ = NSApplication.shared
+        let panel = NonActivatingComposerPanel(contentRect: CGRect(x: -1800, y: 910, width: 720, height: 600),
+            styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: ComposerDockView(controller: LiveCompanionController(), onHide: {}))
+        panel.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func findAnchor(_ view: NSView) -> ComposerMenuView? {
+            (view as? ComposerMenuView) ?? view.subviews.lazy.compactMap(findAnchor).first
+        }
+        let menu = try XCTUnwrap(try XCTUnwrap(findAnchor(host)).makeMenu?())
+        menu.update()
+        for title in ["Settings…", "Permissions…", "Hide Composer"] { XCTAssertNotNil(menu.item(withTitle: title)) }
+
+        let anchorPanel = NonActivatingComposerPanel(contentRect: NSRect(x: -1900, y: 900, width: 720, height: 600),
+            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let anchor = ComposerMenuView(frame: NSRect(x: 160, y: 140, width: 400, height: 440))
+        anchorPanel.contentView?.addSubview(anchor)
+        XCTAssertTrue(anchor.containsMenuPoint(NSPoint(x: 360, y: 550)))
+        XCTAssertTrue(anchor.containsMenuPoint(NSPoint(x: 285, y: 475)))
+        XCTAssertFalse(anchor.containsMenuPoint(NSPoint(x: 30, y: 550)))
+        XCTAssertFalse(anchor.containsMenuPoint(NSPoint(x: 360, y: 250)))
+
+        let savedVisible = CursorHome.shared.orbVisible, savedCenter = CursorHome.shared.orbCenterCG
+        defer { CursorHome.shared.orbVisible = savedVisible; CursorHome.shared.orbCenterCG = savedCenter }
+        let controller = LiveCompanionController()
+        controller.promptText = "keep my draft"
+        controller.isSessionRunning = true
+        CursorHome.shared.orbVisible = true
+        CursorHome.shared.orbCenterCG = CGPoint(x: 640, y: 42)
+        _ = controller.overlayEngine.cursorEngine.moveTo(CGPoint(x: 640, y: 42), preset: .fast)
+        controller.overlayEngine.upsertLabel(id: "last", anchorCG: .zero, text: "old answer")
+        controller.stepRenderClock()
+        XCTAssertFalse(controller.renderSnapshot.labels.isEmpty)
+        ComposerPanelController.retireComposer(controller)
+        controller.stepRenderClock()
+        XCTAssertFalse(controller.isSessionRunning)
+        XCTAssertFalse(CursorHome.shared.orbVisible)
+        XCTAssertNil(CursorHome.shared.orbCenterCG)
+        XCTAssertFalse(controller.renderSnapshot.cursor.visible)
+        XCTAssertTrue(controller.renderSnapshot.labels.isEmpty)
+        XCTAssertEqual(controller.promptText, "keep my draft")
+    }
 }

@@ -931,6 +931,15 @@ final class ComputahDriverTests: XCTestCase {
 
         await client.shutdown()
     }
+
+    /// When windows overlap, the driver sends the structured covering window ID on the refusal receipt;
+    /// diagnostic strings are never regex-parsed for window IDs.
+    func testCoveringWindowIsDecodedFromStructuredDriverReceipts() throws {
+        let withID = #"{"snapshot_id":"s1","lease_id":"l1","generation":1,"delivery_mode":"background","effect":"refused","code":"covered_target","reason":"arbitrary human text","covering_window_id":10788}"#
+        XCTAssertEqual(try JSONDecoder().decode(ComputahDriverActionReceipt.self, from: Data(withID.utf8)).effect.coveringWindowID, 10788)
+        let withoutID = #"{"snapshot_id":"s1","lease_id":"l1","generation":1,"delivery_mode":"background","effect":"refused","code":"covered_target","reason":"covered by window Some((1, 8888))"}"#
+        XCTAssertNil(try JSONDecoder().decode(ComputahDriverActionReceipt.self, from: Data(withoutID.utf8)).effect.coveringWindowID)
+    }
 }
 
 /// The real pipe to a real process.

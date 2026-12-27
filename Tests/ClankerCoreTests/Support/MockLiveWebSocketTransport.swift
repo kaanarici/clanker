@@ -99,4 +99,14 @@ final class MockLiveWebSocketTransport: LiveWebSocketTransport, @unchecked Senda
             return obj
         }
     }
+
+    func toolOutput(forCallID callID: String) -> String? {
+        for obj in sentJSONObjects().reversed() {
+            for item in (obj["input"] as? [[String: Any]]) ?? [] where item["call_id"] as? String == callID {
+                if let text = item["output"] as? String { return text }
+                if let parts = item["output"] as? [[String: Any]], let text = parts.first?["text"] as? String { return text }
+            }
+        }
+        return nil
+    }
 }

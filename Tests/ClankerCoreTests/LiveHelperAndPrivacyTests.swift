@@ -168,4 +168,102 @@ final class LiveHelperAndPrivacyTests: LiveTestCase {
         helperWS.pushIncomingJSON(["type": "response.completed", "response": ["id": "rh2", "output": []]])
         await expect(3, "helper WebSocket disconnects on finish") { helperWS.isClosed }
     }
+
+    func testHelperStopCancelsPendingSteerAndSuspendedActionAndConfirmTurnCancelsCleanly() async throws {
+        final class Streams: LiveHTTPStreamTransport, @unchecked Sendable {
+            let started = XCTestExpectation(description: "first stream")
+            let closed = XCTestExpectation(description: "stream disconnected")
+            let unexpected = XCTestExpectation(description: "steer sent after Stop")
+            private let lock = NSLock()
+            private var opened = false
+            func stream(request: URLRequest) async throws -> HTTPStreamResponse {
+                let first = lock.withLock { defer { opened = true }; return !opened }
+                guard first else { unexpected.fulfill(); throw CancellationError() }
+                let lines = AsyncThrowingStream<String, Error> { c in c.onTermination = { [closed] _ in closed.fulfill() } }
+                started.fulfill()
+                return HTTPStreamResponse(statusCode: 200, lines: lines)
+            }
+        }
+        final class SlowDriver: ComputahDriverBridge, @unchecked Sendable {
+            let started = XCTestExpectation(description: "click started")
+            let cancelled = XCTestExpectation(description: "click task cancelled")
+            let finished = XCTestExpectation(description: "late receipt")
+            let gate = AsyncStream<Void>.makeStream()
+            func health() async -> ComputahHealthSummary { .init(ok: true, protocolVersion: 1, backend: "test", detail: "") }
+            func emergencyStop(leaseID: String?, reason: String) async {}
+            func execute(proposal: ValidatedActionProposal, liveObservation: Observation,
+                         coordinator: LiveSessionCoordinator) async -> ComputahActionReceipt {
+                await withTaskCancellationHandler {
+                    started.fulfill()
+                    for await _ in gate.stream { break }
+                } onCancel: { self.cancelled.fulfill() }
+                finished.fulfill()
+                return .init(ok: true, commandID: proposal.commandID, toolCallID: proposal.toolCallID,
+                             method: "act", elapsedMS: 1, refusalCode: nil, message: "clicked")
+            }
+        }
+
+        // 1. Stop before steer runs never opens a second HTTP stream.
+        let http = Streams()
+        http.unexpected.isInverted = true
+        var httpPrefs = CompanionPreferences()
+        httpPrefs.model = .defaultAnthropic
+        let httpCtrl = LiveCompanionController(preferences: httpPrefs, modelAdapter: HTTPStreamingModelAdapter(
+            configuration: httpPrefs.model, runtimeAPIKey: "test", transport: MockLiveHTTPStreamTransport(), allowHelpers: true))
+        httpCtrl.runtimeAPIKey = "test"
+        httpCtrl.helperHTTPTransportFactory = { http }
+        httpCtrl.publishFreshFixtureObservation()
+        let h1 = try httpCtrl.spawnHelper(name: "Docs", task: "Summarize changes").get()
+        await fulfillment(of: [http.started], timeout: 2)
+        XCTAssertTrue(httpCtrl.steerHelper(idOrName: h1.id, instruction: "Include costs"))
+        httpCtrl.stopHelper(id: h1.id)
+        await fulfillment(of: [http.closed], timeout: 2)
+        await fulfillment(of: [http.unexpected], timeout: 0.15)
+
+        // 2. Stop cancels a suspended driver action and ignores any late receipt.
+        let socket = MockLiveWebSocketTransport()
+        let driver = SlowDriver()
+        defer { driver.gate.continuation.finish() }
+        var wsPrefs = CompanionPreferences()
+        wsPrefs.model = .preferredTerraFast
+        let wsCtrl = LiveCompanionController(preferences: wsPrefs, modelAdapter: OpenAIResponsesWebSocketAdapter(
+            configuration: wsPrefs.model, runtimeAPIKey: "test", transport: MockLiveWebSocketTransport(), allowHelpers: true))
+        wsCtrl.runtimeAPIKey = "test"
+        wsCtrl.helperTransportFactory = { socket }
+        wsCtrl.activeDriver = driver
+        wsCtrl.publishFreshFixtureObservation()
+        let h2 = try wsCtrl.spawnHelper(name: "Search", task: "Click the result").get()
+        await expect(2) { !socket.sentJSONObjects().isEmpty }
+        socket.pushIncomingJSON(["type": "response.created", "response": ["id": "r"]])
+        socket.pushIncomingJSON(["type": "response.output_item.added", "item": ["id": "i", "type": "function_call", "call_id": "c", "name": "click"]])
+        socket.pushIncomingJSON(["type": "response.function_call_arguments.done", "item_id": "i", "arguments": #"{"x":0.5,"y":0.5}"#])
+        socket.pushIncomingJSON(["type": "response.completed", "response": ["id": "r"]])
+        await fulfillment(of: [driver.started], timeout: 2)
+        wsCtrl.stopHelper(id: h2.id)
+        await fulfillment(of: [driver.cancelled], timeout: 1)
+        driver.gate.continuation.finish()
+        await fulfillment(of: [driver.finished], timeout: 2)
+        XCTAssertTrue(wsCtrl.overlayEngine.tick(nowSec: LiveClock.monotonicSeconds()).helpers.first { $0.id == h2.id }?.ripples.isEmpty ?? true)
+        XCTAssertEqual(socket.sentJSONObjects().count, 1, "A late receipt must not start another turn")
+
+        // 3. ConfirmTurn cancelled before or during acquire never hangs and never blocks later waiters.
+        let turn = ConfirmTurn()
+        let acquired = await turn.acquire(ownerID: "main", isMain: true)
+        XCTAssertTrue(acquired)
+        let pre = Task { () -> Bool in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await turn.acquire(ownerID: "helper-pre", isMain: false)
+        }
+        let preGot = await pre.value
+        XCTAssertFalse(preGot)
+        let queued = Task { await turn.acquire(ownerID: "helper-wait", isMain: false) }
+        try? await Task.sleep(nanoseconds: 2_000_000)
+        queued.cancel()
+        let queuedGot = await queued.value
+        XCTAssertFalse(queuedGot)
+        await turn.release(ownerID: "main")
+        let nextGot = await turn.acquire(ownerID: "helper-next", isMain: false)
+        XCTAssertTrue(nextGot)
+        await turn.release(ownerID: "helper-next")
+    }
 }

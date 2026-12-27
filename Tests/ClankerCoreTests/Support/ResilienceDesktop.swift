@@ -60,8 +60,11 @@ struct ResilienceDesktop {
     }
 
     func image() -> Data? {
-        guard let ctx = CGContext(data: nil, width: width, height: 540, bitsPerComponent: 8, bytesPerRow: 0,
+        let scale: CGFloat = 0.5
+        let pw = max(1, Int((CGFloat(width) * scale).rounded())), ph = Int((540 * scale).rounded())
+        guard let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        ctx.scaleBy(x: scale, y: scale)
         func paint(_ id: Int, _ offset: Int, _ height: Int, _ shade: CGFloat, _ text: String) {
             let box = bounds(id)
             let x = box["x"]!, y = 540 - box["y"]! - offset - height
@@ -80,7 +83,7 @@ struct ResilienceDesktop {
             }
         }
         if sheet { paint(2, 0, 160, 0.55, "Review required") }
-        return ctx.makeImage().flatMap { FrameChangeDetector.encodeJPEG(cgImage: $0, maxSide: width) }
+        return ctx.makeImage().flatMap { FrameChangeDetector.encodeJPEG(cgImage: $0, maxSide: pw) }
     }
 
     private mutating func act(_ p: JSON) -> JSON {
@@ -156,5 +159,33 @@ struct ResilienceDesktop {
         default: return [["type": "result", "request_id": request, "ok": false,
                           "error": ["code": "invalid_action", "message": "Unexpected fixture request"]]]
         }
+    }
+
+    @MainActor
+    static func makeController(
+        names: [String],
+        preferences: CompanionPreferences = CompanionPreferences(),
+        transcriber: any StreamingTranscriber = OfflineStubTranscriber()
+    ) async -> (desktop: TestBox<ResilienceDesktop>, controller: LiveCompanionController,
+                adapter: OpenAIResponsesWebSocketAdapter, socket: MockLiveWebSocketTransport) {
+        let desktop = TestBox(ResilienceDesktop(names: names))
+        let socket = MockLiveWebSocketTransport()
+        let adapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: socket)
+        let ctrl = LiveCompanionController(preferences: preferences, deltaIntervalMS: 0, modelAdapter: adapter, transcriber: transcriber)
+        ctrl.outcomeTimeScale = 0
+        ctrl.displayForNewTask = { 1 }
+        ctrl.userIdleSeconds = { 10 }
+        ctrl.pageState = { _ in nil }
+        ctrl.displayScreenshotProvider = { _ in
+            let (jpeg, w) = desktop.mutate { ($0.cachedJPEG() ?? Data(), $0.width) }
+            return (jpeg, w, 540, CGRect(x: 0, y: 0, width: w, height: 540))
+        }
+        ctrl.frontAppPID = { Self.pid(desktop.get().front) }
+        ctrl.systemFocusedPID = { Self.pid(desktop.get().front) }
+        let driver = ComputahProcessClient(transport: MockComputahNDJSONTransport { req in
+            desktop.mutate { $0.respond(req) }
+        })
+        await ctrl.startLiveSession(driver: driver)
+        return (desktop, ctrl, adapter, socket)
     }
 }
