@@ -24,8 +24,8 @@ final class ReviewedTargetTests: XCTestCase {
         let adapter = OpenAIResponsesWebSocketAdapter(transport: MockLiveWebSocketTransport())
         let c = LiveCompanionController(modelAdapter: adapter, transcriber: OfflineStubTranscriber())
         XCTAssertEqual(c.blinkWindowMS, 1_200)
-        c.blinkWindowMS = 35
-        c.blinkPollMS = 3
+        c.blinkWindowMS = 80
+        c.blinkPollMS = 5
         c.preferences.preferForegroundControl = false
         c.pageState = { _ in nil }
         c.regionLuma = { _,_ in nil }
@@ -38,7 +38,7 @@ final class ReviewedTargetTests: XCTestCase {
         c.displayScreenshotProvider = { _ in
             var screen = desktop.get()
             if change == .sheetSamePixels || change == .pointerCovered { screen.sheet = false }
-            let image = try XCTUnwrap(screen.image()), now = speck.mutate { s in defer { s.shots -= 1 }; return s }
+            let image = try XCTUnwrap(screen.image(scale: 1)), now = speck.mutate { s in defer { s.shots -= 1 }; return s }
             return (now.shots > 0 ? try Self.with(now.size, on: image) : image, 1000, 540, .zero)
         }
         let client = ComputahProcessClient(transport: driver)

@@ -59,8 +59,7 @@ struct ResilienceDesktop {
         return data
     }
 
-    func image() -> Data? {
-        let scale: CGFloat = 0.5
+    func image(scale: CGFloat = 0.5) -> Data? {
         let pw = max(1, Int((CGFloat(width) * scale).rounded())), ph = Int((540 * scale).rounded())
         guard let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }

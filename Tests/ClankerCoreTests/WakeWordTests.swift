@@ -52,7 +52,10 @@ final class WakeWordGateTests: XCTestCase {
         XCTAssertTrue(loud.onset)
         XCTAssertEqual(loud.samples.count, gate.preRollCapacity + gate.frameSize, "540 ms pre-roll plus the loud frame")
         XCTAssertEqual(gate.bufferedSampleCount, 0)
+        gate.reset()
+        XCTAssertFalse(gate.isOpen)
         _ = gate.process(hiss(300) + [0.01, 0.02])
+        XCTAssertGreaterThan(gate.bufferedSampleCount, 0)
         gate.reset()
         XCTAssertEqual(gate.bufferedSampleCount, 0)
         XCTAssertFalse(gate.isOpen)
@@ -233,7 +236,7 @@ final class WakeWordEngineTests: XCTestCase {
         source.failures = 1
         source.onConfigurationChange?()
         engine.configure(enabled: false, wakeWords: ["computer"], sensitivity: .balanced)
-        try? await Task.sleep(for: .milliseconds(40))
+        try? await Task.sleep(for: .milliseconds(150))
         XCTAssertFalse(source.isRunning)
         XCTAssertEqual(engine.state, .off)
     }

@@ -48,7 +48,7 @@ final class ComposerKeyboardTests: XCTestCase {
         let c = LiveCompanionController(deltaIntervalMS: 0), (composer, panel) = try open(c, keyboard: true)
         NotificationCenter.default.post(name: ComposerDockView.focusRequest, object: nil)
         run { panel.firstResponder is NSTextView }
-        for ms in [0, 20, 60] {
+        for ms in [0, 20, 60, 120] {
             c.promptText = "Look around"
             run(upTo: 0.01) { false }
             (panel.firstResponder as? NSTextView)?.insertNewline(nil)
@@ -56,7 +56,7 @@ final class ComposerKeyboardTests: XCTestCase {
             run(upTo: Double(ms) / 1000) { false }
             c.isSessionRunning = false
             run(upTo: 1) { panel.firstResponder is NSTextView }
-            run(upTo: 0.05) { false }
+            run(upTo: 0.14) { false }
             XCTAssertTrue(panel.firstResponder is NSTextView, "after a task of \(ms) ms the next words had nowhere to go")
         }
         (panel.firstResponder as? NSTextView)?.insertNewline(nil)
@@ -74,15 +74,15 @@ final class ComposerKeyboardTests: XCTestCase {
         func struggle(for seconds: Double, stalling stall: Double) {
             let started = Date()
             let end = started.addingTimeInterval(seconds)
-            let minSettle = started.addingTimeInterval(0.08)
+            let minSettle = started.addingTimeInterval(0.16)
             while Date() < end {
                 Thread.sleep(forTimeInterval: stall)
                 RunLoop.main.run(until: Date().addingTimeInterval(0.002))
                 if Date() >= minSettle, panel.firstResponder is NSTextView { break }
             }
         }
-        // 0.012 s and 0.06 s bracket the 0.02 s rehearsed refocus tick from both sides.
-        for (task, stall) in [(0, 0.012), (0, 0.06), (0.04, 0.06)] {
+        // 0.012 s and 0.06 s bracket the 0.02 s rehearsed refocus tick from both sides across the 0.12 s swap transition.
+        for (task, stall) in [(0, 0.012), (0, 0.06), (0.04, 0.06), (0.12, 0.06)] {
             c.promptText = "Look around"
             run(upTo: 0.01) { false }
             (panel.firstResponder as? NSTextView)?.insertNewline(nil)

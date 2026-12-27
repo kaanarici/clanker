@@ -59,7 +59,7 @@ final class LiveDialogTests: LiveTestCase {
         let reads = windowReads()
         ctrl.dialogClick(at: CGPoint(x: 405, y: 355))
         await expect { windowReads() > reads }
-        try await Task.sleep(for: .milliseconds(15))
+        try await Task.sleep(for: .milliseconds(5))
         closed.set([Self.sheet.id])
         ctrl.systemWindowAt = { _ in Self.notes.info }
         await expect(2) { turns.count > before }

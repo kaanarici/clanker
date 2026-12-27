@@ -257,7 +257,8 @@ final class LiveHelperAndPrivacyTests: LiveTestCase {
         let preGot = await pre.value
         XCTAssertFalse(preGot)
         let queued = Task { await turn.acquire(ownerID: "helper-wait", isMain: false) }
-        try? await Task.sleep(nanoseconds: 2_000_000)
+        let queuedWait = await waitUntilAsync(2) { await turn.waitingCount == 1 }
+        XCTAssertTrue(queuedWait)
         queued.cancel()
         let queuedGot = await queued.value
         XCTAssertFalse(queuedGot)

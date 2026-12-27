@@ -316,3 +316,13 @@ fn racing_act_during_foreground_engage_never_routes_foreground_or_background() -
     assert!(HarnessDriver::list(&d.left_ids).contains(&fg_id));
     Ok(())
 }
+
+#[test]
+fn paste_and_clipboard_chords_are_blocked_in_background_in_any_modifier_order() {
+    use computah::policy::{blocked_app_reason, refused_key_chord_in_mode};
+    for chord in ["alt+shift+cmd+v", "cmd+shift+alt+v", "cmd+alt+v", "ctrl+cmd+v", "alt+cmd+c", "shift+cmd+x"] {
+        assert!(refused_key_chord_in_mode(chord, DeliveryMode::Background).is_some(), "{chord}");
+        assert!(refused_key_chord_in_mode(chord, DeliveryMode::Foreground).is_none(), "{chord}");
+    }
+    assert!(blocked_app_reason("org.keepassxc.keepassxc").is_some());
+}

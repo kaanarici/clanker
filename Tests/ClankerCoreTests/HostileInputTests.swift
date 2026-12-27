@@ -8,7 +8,7 @@ import XCTest
 /// What comes from outside may be wrong, broken or meant to hurt. None of it may end the app or keep it busy for good:
 /// a crash here takes the whole test process along. Random cases come from a fixed seed, so a failure comes back.
 final class HostileInputTests: XCTestCase {
-    private static func pick<T>(_ from: [T], using dice: inout SeededRNG) -> T { from[Int(dice.next() % UInt64(from.count))] }
+    private static func pick<T>(_ from: [T], using dice: inout SeededRNG) -> T { from.randomElement(using: &dice)! }
 
     private static let values = ["-1e999", "1e999", "1e308", "-1e308", "1e300", "9223372036854775808", "-9223372036854775808", "1e-320", "0", "-1", "0.5", "640",
                                  "2", "\"\"", "\"nan\"", "\"x\"", "null", "true", "[]", "[[]]", "[[1]]", "[[0.1,0.2],[3]]", "[[0,0],[1e300,1]]", "[[-1e999,1],[1,1]]",
@@ -96,7 +96,7 @@ final class HostileInputTests: XCTestCase {
         for _ in 0..<1_500 where Date().timeIntervalSince(began) < 20 { _ = model.ingestDelta(itemID: "i", delta: piece) }
         let done = model.finishCall(itemID: "i", arguments: "{\"text\":\"\(text)\"}")
         XCTAssertEqual(done.last?.payload.text, text)
-        XCTAssertLessThan(Date().timeIntervalSince(began), 15)
+        XCTAssertLessThan(Date().timeIntervalSince(began), 3.0)
     }
 
     // MARK: What the model puts on screen
@@ -122,15 +122,21 @@ final class HostileInputTests: XCTestCase {
                        "{\"kind\":\"checklist\",\"items\":[\(Array(repeating: "\"a\"", count: 2_000).joined(separator: ","))]}"]
         let deterministicCount = widgets.count
         let keys = ["label", "min", "max", "step", "value", "expr", "height", "points", "data", "formula", "items", "options", "id", "format", "text", "buttons"]
-        for _ in 0..<15 {
-            widgets.append(Self.object(keys, &dice, extra: "\"kind\":\"\(Self.pick(["slider", "chart", "metric", "picker", "checklist", "actions", "text", "toggle", "?"], using: &dice))\",\"label\":\"a\""))
+        let randomKinds = ["slider", "chart", "metric", "picker", "checklist", "actions", "text", "toggle", "?"]
+        var renderedKinds: Set<String> = []
+        var kindTags = Array(repeating: "", count: deterministicCount)
+        for i in 0..<15 {
+            let kind = i < randomKinds.count ? randomKinds[i] : Self.pick(randomKinds, using: &dice)
+            kindTags.append(kind)
+            widgets.append(Self.object(keys, &dice, extra: "\"kind\":\"\(kind)\",\"label\":\"a\""))
         }
         for (idx, widget) in widgets.enumerated() {
             let began = Date()
+            let shouldShow = idx < deterministicCount || renderedKinds.insert(kindTags[idx]).inserted
             for update in play("show_widget", "{\"title\":\"t\",\"blocks\":[\(widget)]}", on: adapter(), 1, &dice) where update.op == .ready {
                 let blocks = update.payload.widgetBlocks ?? []
                 _ = OverlayWidgetState.fittedSize(CGSize(width: 390, height: 300), blocks: blocks)
-                if idx < deterministicCount + 2 {
+                if shouldShow {
                     show(NativeWidgetBlocksView(blocks: blocks, accent: .blue, accentHex: "#0000FF", title: "t", isStreaming: false, reduceMotion: true) { _ in })
                 }
             }

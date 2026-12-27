@@ -186,7 +186,7 @@ final class CaptureAndWindowCacheTests: XCTestCase {
         }
         let client = ComputahProcessClient(
             transport: transport,
-            windowListCacheTTLSeconds: 0.015,
+            windowListCacheTTLSeconds: 0.05,
             windowListStateProvider: { 999 }
         )
         defer { client.terminate() }
@@ -203,8 +203,8 @@ final class CaptureAndWindowCacheTests: XCTestCase {
         _ = try await client.listWindows(pid: 10, bypassCache: true)
         XCTAssertEqual(windowsRPCs.get(), 3)
 
-        // Wait past 15ms TTL -> cache must expire.
-        try await Task.sleep(nanoseconds: 25_000_000)
+        // Wait past 50ms TTL -> cache must expire.
+        try await Task.sleep(for: .milliseconds(60))
         _ = try await client.listWindows(pid: 10)
         XCTAssertEqual(windowsRPCs.get(), 4)
     }

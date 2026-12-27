@@ -176,7 +176,7 @@ final class EverySentenceCountsTests: XCTestCase {
             pipeline.makeSource = { mic }
             pipeline.mayListen = { true }
             pipeline.restartDelays = [0.01]
-            pipeline.silentDeathSec = silent ? 0.05 : 60
+            pipeline.silentDeathSec = silent ? 0.03 : 60
             try pipeline.startMicrophone(playCue: false)
             mic.whileOpening = { pipeline.stopMicrophone(playCue: false) }
             if !silent { mic.onConfigurationChange?() }
@@ -184,7 +184,7 @@ final class EverySentenceCountsTests: XCTestCase {
             XCTAssertTrue(again)
             let off = await waitUntil { !mic.isRunning }
             XCTAssertTrue(off, "still recording after it was turned off")
-            try await Task.sleep(for: .milliseconds(60))
+            try await Task.sleep(for: .milliseconds(90))
             XCTAssertFalse(mic.isRunning)
             XCTAssertEqual(mic.starts.get(), 2)
         }

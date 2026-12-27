@@ -439,4 +439,35 @@ final class LiveRecoveryTests: LiveTestCase {
         XCTAssertEqual(receipt.refusalCode, "covered_target")
         XCTAssertLessThanOrEqual(acts.count, 5, "StartOver retries must be capped instead of recursing unboundedly")
     }
+
+    func testConnectionResetWithTryAgainMessageStillResumesAndPreloadErrorsStaySilent() async throws {
+        try await recovering(driver([Self.notes]))
+        await start("Finish report")
+        let before = turns.count
+        ws.pushIncomingJSON(["type": "error", "error": ["code": "websocket_connection_limit_reached", "message": "Connection limit reached. Please try again."]])
+        await waitForAnotherTurn(after: before, "connection reset with 'try again' wording must still auto-resume")
+        XCTAssertTrue(ctrl.isSessionRunning)
+        XCTAssertNil(ctrl.issue)
+
+        // Preload must stay blocked while a silenced response is still active, and a refused preload error never fires onServerError.
+        let preloadWS = MockLiveWebSocketTransport()
+        let preloadAdapter = OpenAIResponsesWebSocketAdapter(configuration: .preferredTerraFast, transport: preloadWS)
+        try await preloadAdapter.ensureConnected()
+        let errors = TestBox<[String]>([])
+        preloadAdapter.onServerError = { code, _ in errors.mutate { $0.append(code) } }
+        let obs = Observation.fixture(frameID: 10), frame = CapturedFrame(frameID: 10, width: 64, height: 40, jpegData: FrameChangeDetector.makeSyntheticJPEG())
+        preloadAdapter.playReply("active_r", [("c_open", "click", ["x": 0.5, "y": 0.5])], complete: false)
+        preloadAdapter.silenceImmediately()
+        let preloadedWhileActive = await preloadAdapter.preload(observation: obs, frame: frame)
+        XCTAssertFalse(preloadedWhileActive, "preload must not run while a silenced response is still active")
+        preloadWS.pushIncomingJSON(["type": "response.completed", "response": ["id": "active_r", "output": []]])
+        let drained = await waitUntil(2) { preloadAdapter.activeResponseID == nil }
+        XCTAssertTrue(drained)
+        let sentPreload = await preloadAdapter.preload(observation: obs, frame: frame)
+        XCTAssertTrue(sentPreload)
+        preloadWS.pushIncomingJSON(["type": "error", "error": ["code": "service_unavailable", "message": "Please try again"]])
+        try? await Task.sleep(for: .milliseconds(20))
+        XCTAssertTrue(errors.get().isEmpty, "refused preload error must not trigger onServerError")
+        await preloadAdapter.disconnect()
+    }
 }

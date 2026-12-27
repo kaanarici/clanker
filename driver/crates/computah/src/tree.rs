@@ -382,4 +382,71 @@ mod tests {
             "nested AXTable -> AXRow -> AXCell -> AXTextField must bind its token to the enclosing table"
         );
     }
+
+    #[test]
+    fn hostile_labels_values_and_credential_fields_are_sanitized_and_redacted() {
+        let spoofs = ['\0', '\u{202e}', '\u{2067}'];
+        let huge = AxNode {
+            id: 1,
+            parent_id: None,
+            depth: 0,
+            role: "AXTextField".into(),
+            label: format!("Marker\0\u{202e}\u{2067}{}", "🦀".repeat(4_096)),
+            value: Some(format!("visible\0\u{202e}\u{2067}{}", "🧪".repeat(4_096))),
+            bounds: Some(Rect { x: 10.0, y: 10.0, width: 100.0, height: 30.0 }),
+            flags: AxFlags { enabled: true, settable: true, ..AxFlags::default() },
+            shortcut: None,
+        };
+        let mut nodes = vec![huge];
+        for (offset, (role, label)) in [
+            ("  pAsSwOrD TeXt  ", "Credential A"),
+            ("  aXtExTfIeLd  ", "  CrEdIt \t CaRd NuMbEr  "),
+            ("AXTextField", " \t cVv \n"),
+            ("AXEdit", "  SeCuRiTy \t CoDe  "),
+            ("AXEdit", "Credential E"),
+            ("AXSecureTextField", "Account Secret"),
+            ("AXTextField", "One-time code"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            nodes.push(AxNode {
+                id: offset as u32 + 2,
+                parent_id: None,
+                depth: 0,
+                role: role.into(),
+                label: label.into(),
+                value: Some(format!("secret-value-{offset}-must-never-appear")),
+                bounds: Some(Rect { x: 10.0, y: 10.0, width: 100.0, height: 30.0 }),
+                flags: AxFlags {
+                    enabled: true,
+                    settable: true,
+                    sensitive: offset == 4,
+                    secure: role == "AXSecureTextField",
+                    ..AxFlags::default()
+                },
+                shortcut: None,
+            });
+        }
+        let elements = summarize_elements(&AxTree {
+            window_id: 1,
+            title: "Test".into(),
+            bounds: Rect { x: 0.0, y: 0.0, width: 800.0, height: 600.0 },
+            root_kind: RootKind::Window,
+            nodes,
+        });
+        assert_eq!(elements.len(), 8);
+        assert!(elements[0].label.starts_with("Marker"));
+        assert_eq!(elements[0].label.chars().count(), MAX_LABEL_CHARS);
+        let public_value = elements[0].value.as_deref().unwrap_or_default();
+        assert!(public_value.starts_with("visible"));
+        assert_eq!(public_value.chars().count(), MAX_VALUE_CHARS);
+        assert!(!elements[0].label.contains(spoofs) && !public_value.contains(spoofs));
+        assert!(elements[6].secure, "secure role is flagged secure");
+        assert!(!elements[7].secure, "a sensitive label stays distinct from the secure role");
+        for el in &elements[1..8] {
+            assert_eq!(el.value.as_deref(), Some("[redacted]"), "unredacted field id {}", el.element_id);
+            assert!(el.verbs.is_empty(), "credential field {} advertises an action", el.element_id);
+        }
+    }
 }

@@ -136,7 +136,7 @@ class LiveTestCase: XCTestCase {
         ctrl.reconnectTimeoutMS = 300
         ctrl.driverRestartDelayMS = 20
         ctrl.dialogDismissDelayMS = 5
-        ctrl.dialogRetryDelaysMS = [0, 5, 10]
+        ctrl.dialogRetryDelaysMS = [0, 10, 25]
     }
 
     func start(_ task: String) async { await startTask(ctrl, task, on: ws) }

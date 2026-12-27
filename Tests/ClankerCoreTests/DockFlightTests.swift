@@ -125,7 +125,8 @@ final class DockLandingTests: XCTestCase {
 /// The rendered icons (scripts/icons/make.py): one tile and one dimple in every state and style.
 final class DockStateTests: XCTestCase {
     private static let size = 256
-    private static let styles = ["Default", "Dark", "ClearLight", "ClearDark", "TintedLight-0", "TintedDark-5"]
+    private static let styles = ["Default", "Dark", "ClearLight", "ClearDark"]
+        + ["Light", "Dark"].flatMap { t in (0..<8).map { "Tinted\(t)-\($0)" } }
 
     private func pixels(_ name: String) throws -> [UInt8] {
         let n = Self.size, url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Resources/DockStates/\(name).png")

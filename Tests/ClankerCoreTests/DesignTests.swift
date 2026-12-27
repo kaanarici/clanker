@@ -245,6 +245,13 @@ final class DesignTests: XCTestCase {
         XCTAssertTrue(monitor.contains(CGRect(origin: onMonitor.card, size: card)))
         let high = PermissionGuide.placement(beside: CGRect(x: 100, y: 500, width: 680, height: 600), card: card, screens: [laptop, monitor])
         XCTAssertTrue(laptop.contains(CGRect(origin: high.card, size: card)))
+        // Narrow display with no room beside Settings falls back above/below without overlapping.
+        let narrowSettings = CGRect(x: 50, y: 270, width: 920, height: 500)
+        let narrowScreen = CGRect(x: 0, y: 0, width: 1024, height: 800)
+        let narrowPlacement = PermissionGuide.placement(beside: narrowSettings, card: card, screens: [narrowScreen])
+        let narrowCard = CGRect(origin: narrowPlacement.card, size: card)
+        XCTAssertTrue(narrowScreen.contains(narrowCard))
+        XCTAssertFalse(narrowSettings.intersects(narrowCard))
     }
 
     // MARK: Drawing kit
@@ -704,40 +711,38 @@ final class DesignTests: XCTestCase {
 
     @MainActor func testGlyphStaysSquareAndCenteredThroughFractionalMotion() throws {
         _ = NSApplication.shared
-        for diameter: CGFloat in [20, 32] {
-            for scale: CGFloat in [1, 2] {
-                let scheme: ColorScheme = .dark
-                var widths = [CGFloat]()
-                for step in [0, 8] {
-                    let button = LiveStopButton(diameter: diameter) {}
-                        .padding([.leading, .top], 8 + CGFloat(step) / 16)
-                        .frame(width: diameter + 18, height: diameter + 18, alignment: .topLeading)
-                        .environment(\.displayScale, scale).environment(\.colorScheme, scheme)
-                    let renderer = ImageRenderer(content: button)
-                    renderer.scale = scale
-                    let image = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
-                    let mid = image.pixelsWide / 2
-                    for vertical in [false, true] {
-                        var face = [CGFloat](), ink = [CGFloat]()
-                        for i in 0..<image.pixelsWide {
-                            let sample = image.colorAt(x: vertical ? mid : i, y: vertical ? i : mid)
-                            let color = try XCTUnwrap(sample?.usingColorSpace(.sRGB))
-                            guard color.alphaComponent > 0.6 else { continue }
-                            face.append(CGFloat(i))
-                            let weight = (1 - color.redComponent) / 0.91
-                            ink.append(weight > 0.25 ? weight : 0)
-                        }
-                        let width = ink.reduce(0, +)
-                        let center = zip(face, ink).map(*).reduce(0, +) / width
-                        let target = try (XCTUnwrap(face.first) + XCTUnwrap(face.last)) / 2
-                        XCTAssertEqual(width, diameter * scale * 0.36, accuracy: 1)
-                        XCTAssertEqual(center, target, accuracy: 0.1)
-                        widths.append(width)
+        let cases: [(CGFloat, CGFloat, ColorScheme)] = [(20, 1, .dark), (20, 2, .dark), (20, 2, .light), (32, 1, .dark), (32, 2, .dark)]
+        for (diameter, scale, scheme) in cases {
+            var widths = [CGFloat]()
+            for step in [0, 3, 8] {
+                let button = LiveStopButton(diameter: diameter) {}
+                    .padding([.leading, .top], 8 + CGFloat(step) / 16)
+                    .frame(width: diameter + 18, height: diameter + 18, alignment: .topLeading)
+                    .environment(\.displayScale, scale).environment(\.colorScheme, scheme)
+                let renderer = ImageRenderer(content: button)
+                renderer.scale = scale
+                let image = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+                let mid = image.pixelsWide / 2
+                for vertical in [false, true] {
+                    var face = [CGFloat](), ink = [CGFloat]()
+                    for i in 0..<image.pixelsWide {
+                        let sample = image.colorAt(x: vertical ? mid : i, y: vertical ? i : mid)
+                        let color = try XCTUnwrap(sample?.usingColorSpace(.sRGB))
+                        guard color.alphaComponent > 0.6 else { continue }
+                        face.append(CGFloat(i))
+                        let weight = scheme == .dark ? (1 - color.redComponent) / 0.91 : color.redComponent / 0.91
+                        ink.append(weight > 0.25 ? weight : 0)
                     }
+                    let width = ink.reduce(0, +)
+                    let center = zip(face, ink).map(*).reduce(0, +) / width
+                    let target = try (XCTUnwrap(face.first) + XCTUnwrap(face.last)) / 2
+                    XCTAssertEqual(width, diameter * scale * 0.36, accuracy: 1)
+                    XCTAssertEqual(center, target, accuracy: 0.1)
+                    widths.append(width)
                 }
-                let spread = try XCTUnwrap(widths.max()) - XCTUnwrap(widths.min())
-                XCTAssertLessThan(spread, 0.1, "\(diameter)pt, \(scale)×")
             }
+            let spread = try XCTUnwrap(widths.max()) - XCTUnwrap(widths.min())
+            XCTAssertLessThan(spread, 0.1, "\(diameter)pt, \(scale)×, \(scheme)")
         }
     }
 

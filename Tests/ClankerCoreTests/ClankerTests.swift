@@ -179,6 +179,13 @@ final class ClankerTests: XCTestCase {
         )
         let disconnectReceipt = await driver.execute(proposal: clickProposal, liveObservation: obs2, coordinator: coord)
         XCTAssertEqual(disconnectReceipt.refusalCode, "disconnected_after_dispatch")
+        let replay = coord.ingest(
+            CommandUpdate(connectionNamespace: coord.connectionNamespace, sequenceID: 1, commandID: "orphan-click",
+                          op: .ready, kind: .click, sourceFrameID: 2, steeringRevision: coord.steeringRevision,
+                          displayGeneration: coord.displayGeneration),
+            liveObservation: obs2
+        )
+        XCTAssertEqual(replay, .rejected(commandID: "orphan-click", reason: .unacknowledgedReconnectReplayBlocked))
         let dupReceipt = await driver.execute(proposal: clickProposal, liveObservation: obs2, coordinator: coord)
         XCTAssertEqual(dupReceipt.refusalCode, "duplicate_tool_call")
     }

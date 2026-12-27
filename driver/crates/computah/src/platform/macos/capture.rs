@@ -1275,4 +1275,76 @@ mod tests {
         assert_eq!(preferred_focused_window(&[win(5, 7, 8, a), win(4, 7, 0, a)], Some(999)), Some(4));
         assert_eq!(preferred_focused_window(&[], Some(1)), None);
     }
+
+    #[test]
+    fn classify_system_backdrop_path_matches_dock_and_transparent_system_overlays_only() {
+        use super::{SystemBackdropKind, classify_system_backdrop_path};
+        assert_eq!(
+            classify_system_backdrop_path("/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"),
+            Some(SystemBackdropKind::Dock)
+        );
+        for path in [
+            "/System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter",
+            "/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter",
+            "/System/Library/CoreServices/WindowManager.app/Contents/MacOS/WindowManager",
+            "/System/Library/CoreServices/screencaptureui.app/Contents/MacOS/screencaptureui",
+        ] {
+            assert_eq!(classify_system_backdrop_path(path), Some(SystemBackdropKind::TransparentOverlay));
+        }
+        for path in [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/System/Applications/Notes.app/Contents/MacOS/Notes",
+            "/System/Library/CoreServices/SecurityAgent.app/Contents/MacOS/SecurityAgent",
+            "/Applications/Dock.app/Contents/MacOS/Dock",
+            "/usr/bin/open",
+            "",
+        ] {
+            assert_eq!(classify_system_backdrop_path(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn panel_layer_sheet_bounds_and_pointer_hit_test_classifiers() {
+        use super::{is_pointer_window, is_sheet_candidate_bounds, is_standard_or_panel_layer, is_supported_cg_window};
+        use crate::protocol::WindowInfo;
+
+        assert!(!is_standard_or_panel_layer(-1));
+        for layer in [0, 1, 3, 8, 19, 20] {
+            assert!(is_standard_or_panel_layer(layer), "layer {layer} should be supported");
+        }
+        for layer in [21, 24, 25, 101] {
+            assert!(!is_standard_or_panel_layer(layer), "layer {layer} must be excluded");
+        }
+
+        let make = |layer: i32, on_screen: bool, selectable: bool, w: f64, h: f64| WindowInfo {
+            window_id: 42,
+            pid: 1000,
+            title: "Panel".into(),
+            bounds: Rect { x: 80.0, y: 80.0, width: w, height: h },
+            focused: false,
+            selectable,
+            minimized: !on_screen,
+            off_space: false,
+            on_screen,
+            layer,
+        };
+        assert!(is_supported_cg_window(&make(0, true, true, 800.0, 600.0)));
+        assert!(is_supported_cg_window(&make(0, false, true, 800.0, 600.0)));
+        assert!(is_supported_cg_window(&make(3, true, true, 260.0, 140.0)));
+        assert!(is_supported_cg_window(&make(20, true, true, 48.0, 48.0)));
+        assert!(!is_supported_cg_window(&make(3, false, true, 260.0, 140.0)));
+        assert!(!is_supported_cg_window(&make(3, true, true, 47.0, 140.0)));
+        assert!(!is_supported_cg_window(&make(3, true, true, 1440.0, 38.0)));
+        assert!(!is_supported_cg_window(&make(3, true, false, 260.0, 140.0)));
+        assert!(!is_supported_cg_window(&make(24, true, true, 260.0, 140.0)));
+
+        assert!(!is_sheet_candidate_bounds(Rect { x: 236.0, y: 176.0, width: 66.0, height: 20.0 }));
+        assert!(!is_sheet_candidate_bounds(Rect { x: 0.0, y: 0.0, width: 1800.0, height: 39.0 }));
+        assert!(is_sheet_candidate_bounds(Rect { x: 200.0, y: 100.0, width: 360.0, height: 180.0 }));
+
+        assert!(is_pointer_window(2_147_483_630, Some("Window Server")));
+        assert!(!is_pointer_window(0, Some("Window Server")));
+        assert!(!is_pointer_window(2_147_483_630, Some("OtherApp")));
+        assert!(!is_pointer_window(2_147_483_630, None));
+    }
 }

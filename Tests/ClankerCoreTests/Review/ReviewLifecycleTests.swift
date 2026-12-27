@@ -412,7 +412,7 @@ final class ReviewLifecycleTests: XCTestCase {
         let sentAtStop = ws.sentJSONObjects().count
         let stopped = await waitUntil(2) { !ctrl.hasWaitingConfirm && ctrl.haltState == .stopped }
         XCTAssertTrue(stopped)
-        await Task.yield()
+        try await Task.sleep(for: .milliseconds(15))
         XCTAssertEqual(ws.sentJSONObjects().count, sentAtStop)
     }
 }
