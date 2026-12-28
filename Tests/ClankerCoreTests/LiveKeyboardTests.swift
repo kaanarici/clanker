@@ -339,6 +339,16 @@ final class LiveKeyboardTests: LiveTestCase {
         XCTAssertEqual(acts.last?.lease, "lease-20")
     }
 
+    func testFillDoesNotGuessBetweenOverlappingApps() async throws {
+        let other = Win(id: 11, pid: 102, title: "Chat", rect: Self.page)
+        for hit in [nil, other.info, Self.window.info] {
+            try await scripted(driver: driver([Self.window, other], displays: TestBox([Self.display(1, Self.page, main: true)])))
+            ctrl.systemWindowAt = { _ in hit }
+            await script("s1", "fill 360 225 Hello")
+            XCTAssertEqual(acts.map(\.lease), hit?.windowID == 10 ? ["lease-10", "lease-10"] : [])
+        }
+    }
+
     /// "4" typed into a number box that says 1 must not make it 14.
     func testFillingAFieldThatHoldsSomethingReplacesIt() async throws {
         for (role, value, replaces) in [("AXTextField", "old", true), ("AXIncrementor", "1", true), ("AXTextField", "", false), ("AXTextArea", "a page of text", false)] {

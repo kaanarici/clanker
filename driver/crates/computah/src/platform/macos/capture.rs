@@ -275,29 +275,28 @@ pub(super) fn for_each_cg_window(
 /// (`1..=20`, e.g. `NSFloatingWindowLevel` / `NSModalPanelWindowLevel`, >= 48x48 pt, excluding
 /// system backdrops/Dock, menubar strips, and transparent overlays) via `CGWindowListCopyWindowInfo`.
 pub(super) fn list_windows(filter_pid: Option<u32>) -> Result<Vec<WindowInfo>, DriverError> {
-    let mut on_screen = Vec::new();
-    let mut off_screen = Vec::new();
+    // The all-Spaces list can put an obscured app ahead of the visible one. Use the
+    // on-screen query for stacking order, then add only windows on other desktops or hidden.
+    let mut windows = Vec::new();
     let mut seen = HashSet::new();
     let mut backdrops = HashMap::new();
-    let options = K_CG_WINDOW_LIST_OPTION_ALL | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS;
-    for_each_cg_window(options, 0, |_, dict| {
-        if let Some(win) = parse_window_dict(dict, filter_pid, is_standard_or_panel_layer)
-            && is_supported_cg_window(&win)
-            && (win.layer == 0 || !*backdrops.entry(win.pid).or_insert_with(|| is_system_backdrop_pid(win.pid)))
-            && (win.on_screen || !window_is_ordered_out(win.window_id))
-            && seen.insert(win.window_id)
-        {
-            if win.on_screen {
-                on_screen.push(win);
-            } else {
-                off_screen.push(win);
+    for option in [K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY, K_CG_WINDOW_LIST_OPTION_ALL] {
+        let visible = option == K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY;
+        for_each_cg_window(option | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS, 0, |_, dict| {
+            if let Some(win) = parse_window_dict(dict, filter_pid, is_standard_or_panel_layer)
+                && win.on_screen == visible
+                && is_supported_cg_window(&win)
+                && (win.layer == 0 || !*backdrops.entry(win.pid).or_insert_with(|| is_system_backdrop_pid(win.pid)))
+                && (visible || !window_is_ordered_out(win.window_id))
+                && seen.insert(win.window_id)
+            {
+                windows.push(win);
             }
-        }
-        ControlFlow::Continue(())
-    })?;
-    on_screen.extend(off_screen);
-    mark_focused_window(&mut on_screen, None);
-    Ok(on_screen)
+            ControlFlow::Continue(())
+        })?;
+    }
+    mark_focused_window(&mut windows, None);
+    Ok(windows)
 }
 
 /// The one window both `listWindows` and a default `read` treat as an app's focused window.

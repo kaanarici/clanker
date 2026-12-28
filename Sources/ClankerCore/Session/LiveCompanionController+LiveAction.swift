@@ -225,6 +225,10 @@ extension LiveCompanionController {
             action.fieldBefore = .some(await Task.detached { focusedField(pid) }.value)
             try check(action)
         }
+        if action.kind == .text, !offSpace, let point = action.anchor,
+           !stillOwnsField(target, at: point, in: action.source) {
+            throw Self.refusal("screen_moved_on", "The field’s window could not be verified. Nothing was typed. Check the new screenshot.")
+        }
         let delivery = Delivery(target: target, observation: observation, payload: payload, offSpace: offSpace,
                                 point: action.usesPointer ? nudged ?? action.proposal.targetPointCG : nil, inBackground: inBackground)
         var (receipt, acted) = try await sayingWhatIsLeft(of: steps, at: steps.count - 1) { try await self.send(action, delivery) }

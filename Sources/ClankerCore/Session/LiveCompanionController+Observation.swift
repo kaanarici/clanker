@@ -203,6 +203,19 @@ extension LiveCompanionController {
             .element
     }
 
+    /// A fill clicks and types together. Never let the text follow a different window
+    /// that covered (or was uncovered behind) the field since the model saw it.
+    func stillOwnsField(_ target: ComputahWindowInfo, at point: CGPoint, in source: Observation) -> Bool {
+        guard let scene = reviewScenes.last(where: { $0.frameID == source.frameID }),
+              let seen = listedWindow(at: point, in: scene.windows),
+              seen.pid == target.pid, seen.windowID == target.windowID, seen.bounds == target.bounds else { return false }
+        if let systemWindowAt {
+            guard let hit = systemWindowAt(point) else { return false }
+            return hit.pid == target.pid && hit.windowID == target.windowID
+        }
+        return !scene.windows.contains { $0.pid != target.pid && actionable($0) && $0.bounds.cgRect.contains(point) }
+    }
+
     /// Where `type` and `key` go: the frontmost app's focused window.
     func focusedWindow(in windows: [ComputahWindowInfo]) -> ComputahWindowInfo? {
         if let pid = systemFocusedPID?(), pid != Self.ownPID {
