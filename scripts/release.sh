@@ -42,14 +42,14 @@ codesign --verify --strict --deep --verbose=2 "$APP"
 
 ZIP=build/Clanker.zip
 rm -f "$ZIP"
-ditto -c -k --keepParent "$APP" "$ZIP"
+ditto -c -k --norsrc --keepParent "$APP" "$ZIP"
 
 if [[ $NOTARIZE == 1 ]]; then
   xcrun notarytool submit "$ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
   xcrun stapler staple "$APP"
   xcrun stapler validate "$APP"
   rm -f "$ZIP"
-  ditto -c -k --keepParent "$APP" "$ZIP"   # the zip people download carries the stapled ticket
+  ditto -c -k --norsrc --keepParent "$APP" "$ZIP"   # the zip people download carries the stapled ticket
   spctl --assess --type execute --verbose "$APP"
 fi
 

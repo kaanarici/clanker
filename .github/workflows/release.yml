@@ -48,7 +48,7 @@ jobs:
       - name: Zip and checksum
         run: |
           name="Clanker-${VERSION#v}-macOS-arm64.zip"
-          ditto -c -k --keepParent build/Clanker.app "$name"
+          ditto -c -k --norsrc --keepParent build/Clanker.app "$name"
           shasum -a 256 "$name" > "$name.sha256"
           cat "$name.sha256"
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5

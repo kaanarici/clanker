@@ -61,7 +61,10 @@ final class ClankerAppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(forName: Updater.checkRequest, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.updates.check(userAsked: true) }
         }
-        updates.isQuiet = { [weak self] in self.map { !$0.controller.isSessionRunning && $0.controller.userIdleSeconds() > 60 } ?? false }
+        updates.isQuiet = { [weak self] in
+            guard let controller = self?.controller, controller.preferences.model.allowNetworkTransmission else { return false }
+            return !controller.isSessionRunning && controller.userIdleSeconds() > 60
+        }
         updates.start()
         NotificationCenter.default.addObserver(forName: APIKeyStore.didChange, object: nil, queue: .main) { [weak self] note in
             let key = note.object as? String ?? ""
