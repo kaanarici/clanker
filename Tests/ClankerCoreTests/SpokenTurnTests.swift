@@ -30,15 +30,40 @@ final class SpokenTurnTests: XCTestCase {
         for ending in [#""type":"conversation.item.input_audio_transcription.failed""#,
                        #""type":"conversation.item.input_audio_transcription.completed","transcript":"""#] {
             try await asking { c in
+                if ending.contains("failed") {
+                    c.readAnswerOverride = { _, _ in .yes }
+                    say("That works for me", to: c)
+                    XCTAssertNotNil(c.cardReading)
+                }
                 ear.handleServerEventJSON(#"{"type":"conversation.item.input_audio_transcription.delta","item_id":"a","delta":"yes"}"#)
                 let recovered = try XCTUnwrap(ear.handleServerEventJSON(#"{"item_id":"a",\#(ending)}"#))
                 XCTAssertEqual(recovered.text, "yes")
                 c.handleFinalTranscript(recovered)
+                XCTAssertNil(c.cardReading)
+                XCTAssertEqual(c.issue?.kind, .notHeard)
                 XCTAssertEqual(c.overlayEngine.confirmState(id: "close")?.outcome, .waiting)
                 say("Cancel", to: c)
                 XCTAssertEqual(c.overlayEngine.confirmState(id: "close")?.outcome, .cancelled)
             }
         }
+    }
+
+    func testOnlyConfirmedSilenceReleasesAHeldRequest() throws {
+        let ear = GPTLiveTranscribeClient(transport: MockLiveWebSocketTransport())
+        let c = LiveCompanionController(deltaIntervalMS: 0)
+        defer { c.stopSession() }
+        c.pendingVoiceContinuation = ("Open Calendar", nil)
+        let failure = try XCTUnwrap(ear.handleServerEventJSON(#"{"type":"conversation.item.input_audio_transcription.failed","item_id":"f"}"#))
+        c.handleFinalTranscript(failure)
+        XCTAssertFalse(c.isSessionRunning)
+        XCTAssertNil(c.pendingVoiceContinuation)
+        XCTAssertEqual(c.issue?.kind, .notHeard)
+
+        c.pendingVoiceContinuation = ("Open Notes", nil)
+        ear.handleServerEventJSON(#"{"type":"conversation.item.input_audio_transcription.delta","item_id":"w","delta":" "}"#)
+        let empty = try XCTUnwrap(ear.handleServerEventJSON(#"{"type":"conversation.item.input_audio_transcription.completed","item_id":"w","transcript":""}"#))
+        c.handleFinalTranscript(empty)
+        XCTAssertEqual(c.lastVoiceSubmit?.text, "Open Notes")
     }
 
     func testRecoveredPartialCanStopButCannotStartWork() throws {

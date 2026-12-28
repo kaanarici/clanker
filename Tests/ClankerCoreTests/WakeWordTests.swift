@@ -123,6 +123,9 @@ final class WakeWordMatcherTests: XCTestCase {
         for mention in ["My computer", "Is the computer on?", "Use this computer to open Notes"] {
             XCTAssertNil(m.consider(mention, at: now))
         }
+        for address in ["Yeah, hey computer, open Notes", "Oh, computer", "Well, computer", "Please, computer"] {
+            XCTAssertEqual(m.match(address), "computer", address)
+        }
         XCTAssertEqual(m.consider("Okay, hey computer, open Notes", at: now), "computer")
         XCTAssertEqual(WakeWordMatcher(phrases: ["hey computer"]).match("hey computer"), "hey computer")
     }

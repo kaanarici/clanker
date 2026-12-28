@@ -69,6 +69,27 @@ final class EverySentenceCountsTests: XCTestCase {
         }
     }
 
+    func testUnansweredLocalSpeechCannotActLaterOrReleaseHalfARequest() async {
+        // No microphone or service required. An unopened recognizer never answers commitTurn.
+        for held in [false, true] {
+            let c = LiveCompanionController(transcriber: AppleOnDeviceTranscriber())
+            defer { c.stopSession() }
+            c.continuationFlushDelay = .milliseconds(20)
+            if held { c.pendingVoiceContinuation = ("Open Safari", nil) }
+            let began = LiveClock.monotonicNanoseconds()
+            c.handleSpeechEnd(began + 1)
+            await c.continuationFlushTask?.value
+            XCTAssertFalse(c.wordsComing)
+            XCTAssertEqual(c.issue?.kind, .notHeard)
+            XCTAssertNil(c.pendingVoiceContinuation)
+            finish("Open Calendar", to: c, began: began)
+            XCTAssertFalse(c.isSessionRunning)
+            finish("Open Notes", to: c)
+            XCTAssertEqual(c.taskText, "Open Notes")
+            XCTAssertNil(c.issue)
+        }
+    }
+
     /// Slow to connect, like the first second of a real session.
     private final class SlowEar: StreamingTranscriber, @unchecked Sendable {
         let backend = TranscriptionBackendKind.gptLiveTranscribe

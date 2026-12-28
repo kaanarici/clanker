@@ -20,8 +20,8 @@ public struct TranscriptUtterance: Equatable, Codable, Sendable {
     public let isFinal: Bool
     public let speechOnsetNS: UInt64
     public let completedNS: UInt64
-    /// The stream ended, but these words came only from a preview.
-    public var recoveredPartial: Bool = false
+    /// Recognition failed or returned only a preview. An empty successful final means silence.
+    public var recognitionIncomplete: Bool = false
 }
 
 public struct TimedWord: Equatable, Codable, Sendable {

@@ -45,8 +45,9 @@ public struct WakeWordMatcher: Sendable {
         for phrase in tokenized where phrase.count <= words.count {
             // The default is also a common noun. Accept a direct address, not a passing mention.
             if phrase == [Self.defaultWord] {
-                let address = words.drop(while: { ["hey", "hi", "ok", "okay", "um", "uh"].contains($0) })
-                if address.starts(with: phrase) { return phrase[0] }
+                // The recognizer can include the previous sentence in the same segment.
+                let address = words.drop(while: { ["hey", "hi", "ok", "okay", "um", "uh", "oh", "well", "please"].contains($0) })
+                if address.starts(with: phrase) || words.contains(["hey", Self.defaultWord]) { return phrase[0] }
             } else if words.contains(phrase) {
                 return phrase.joined(separator: " ")
             }

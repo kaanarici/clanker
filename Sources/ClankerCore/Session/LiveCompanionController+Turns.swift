@@ -83,21 +83,12 @@ extension LiveCompanionController {
         guard acceptsSpeech(utterance) else { return }
         gotAnswer()
         wordsComing = false
+        continuationFlushTask = nil
         // A preview may be only the first half of "yes, but wait". It can stop work,
         // never authorize it, launch a new task, or release a held request.
-        if utterance.recoveredPartial {
-            cancelPreload()
+        if utterance.recognitionIncomplete {
             if stopCurrentTaskIfRequested(trimmed) { return }
-            forgetHeldSpeech()
-            wordsForCard = nil
-            cardReading = nil
-            if activeConfirm != nil || pendingReview != nil {
-                if SpokenAnswer.read(trimmed, card: "") == .no { _ = answerCard(with: utterance) }
-            } else if issue == nil {
-                showBriefly(LiveIssue(kind: .notHeard, title: "Didn’t catch that", dismissible: true), seconds: 2.5)
-            }
-            liveTranscript = ""
-            return
+            return missedSpeech(utterance)
         }
         guard !trimmed.isEmpty else {
             // The sentence they went on with had no more words: what they said before stands.
@@ -113,11 +104,23 @@ extension LiveCompanionController {
         }
         lastSpokenOnsetNS = utterance.speechOnsetNS
         if issue?.kind == .notHeard { clearBriefIssue() }
-        continuationFlushTask = nil
         if timeline.speechEndNS != nil, timeline.finalTranscriptNS == nil { timeline.finalTranscriptNS = LiveClock.monotonicNanoseconds() }
         // A spoken yes or no answers a waiting confirmation without steering the task.
         if pendingVoiceContinuation == nil, answerCard(with: utterance) { return }
         takeSpokenRequest(utterance)
+    }
+
+    func missedSpeech(_ preview: TranscriptUtterance? = nil) {
+        wordsComing = false
+        cancelPreload()
+        forgetHeldSpeech()
+        wordsForCard = nil
+        cardReading = nil
+        liveTranscript = ""
+        if let preview, SpokenAnswer.read(preview.text, card: "") == .no, answerCard(with: preview) { return }
+        if issue == nil {
+            showBriefly(LiveIssue(kind: .notHeard, title: "Didn’t catch that", dismissible: true), seconds: 2.5)
+        }
     }
 
     func takeSpokenRequest(_ utterance: TranscriptUtterance) {
@@ -436,10 +439,10 @@ extension LiveCompanionController {
         speechWithdrawnNS = LiveClock.monotonicNanoseconds()
         voiceGeneration &+= 1
         cancelPreload()
+        wordsComing = false
         if closingEar != nil {
             closingEar?.cancel()
             closingEar = nil
-            wordsComing = false
             let ear = transcriber
             earStopped = Task { await ear.stop() }
         }

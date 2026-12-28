@@ -54,12 +54,14 @@ extension LiveCompanionController {
             wordsComing = true
             audioLine.add { await active.commitTurn(endedAtMonotonicNS: endNS) }
             if active.backend == .gptLiveTranscribe, !isSessionRunning { awaitAnswer() }
-            // The rest of a held sentence comes with its words, or with none. This is only for when nothing comes at all.
-            if pendingVoiceContinuation != nil {
+            // An empty final means silence. No reply at all might be a lost correction.
+            if active.backend == .appleOnDevice || pendingVoiceContinuation != nil {
                 let delay = continuationFlushDelay
                 continuationFlushTask = Task { @MainActor [weak self] in
                     try? await Task.sleep(for: delay)
-                    if !Task.isCancelled { self?.submitHeldSpeech() }
+                    guard let self, !Task.isCancelled, self.transcriber === active, self.wordsComing else { return }
+                    self.speechWithdrawnNS = max(self.speechWithdrawnNS, endNS)
+                    self.missedSpeech()
                 }
             }
         }

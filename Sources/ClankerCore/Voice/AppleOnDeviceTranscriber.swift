@@ -217,7 +217,8 @@ public final class AppleOnDeviceTranscriber: StreamingTranscriber, @unchecked Se
                     words: [],
                     isFinal: true,
                     speechOnsetNS: anchorNS,
-                    completedNS: LiveClock.monotonicNanoseconds()
+                    completedNS: LiveClock.monotonicNanoseconds(),
+                    recognitionIncomplete: true
                 ))
                 return
             }

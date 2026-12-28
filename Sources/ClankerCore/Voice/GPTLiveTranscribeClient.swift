@@ -525,10 +525,13 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
             handler?(utterance)
             return utterance
 
-        case "conversation.item.input_audio_transcription.completed":
-            guard let itemID = obj["item_id"] as? String,
-                  let transcript = obj["transcript"] as? String
-            else { return nil }
+        case "conversation.item.input_audio_transcription.completed", "conversation.item.input_audio_transcription.failed":
+            guard let itemID = obj["item_id"] as? String else { return nil }
+            let failed = type.hasSuffix(".failed")
+            if failed {
+                LiveCompanionController.log("voice: transcription failed \((obj["error"] as? [String: Any])?["code"] as? String ?? "")")
+            }
+            guard let transcript = failed ? "" : obj["transcript"] as? String else { return nil }
 
             let (utterance, handler): (TranscriptUtterance, (@Sendable (TranscriptUtterance) -> Void)?) = lock.withLock {
                 let window = itemWindows.removeValue(forKey: itemID) ?? (
@@ -545,7 +548,7 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
                 }
                 // An empty result after words already came through keeps the words.
                 let heard = accumulatedTextByItem.removeValue(forKey: itemID) ?? ""
-                let recovered = transcript.allSatisfy(\.isWhitespace) && !heard.isEmpty
+                let recovered = transcript.allSatisfy(\.isWhitespace) && !heard.allSatisfy(\.isWhitespace)
                 let transcript = recovered ? heard : transcript
                 if let idx = turns.firstIndex(where: { $0.itemID == itemID }) {
                     turns.remove(at: idx)
@@ -568,19 +571,12 @@ public final class GPTLiveTranscribeClient: StreamingTranscriber, @unchecked Sen
                     isFinal: true,
                     speechOnsetNS: window.onsetNS,
                     completedNS: max(window.onsetNS, window.endNS),
-                    recoveredPartial: recovered
+                    recognitionIncomplete: failed || recovered
                 )
                 return (u, onFinal)
             }
             handler?(utterance)
             return utterance
-
-        case "conversation.item.input_audio_transcription.failed":
-            // Ends the turn with whatever words did arrive, never in silence.
-            LiveCompanionController.log("voice: transcription failed \((obj["error"] as? [String: Any])?["code"] as? String ?? "")")
-            guard let itemID = obj["item_id"] as? String else { return nil }
-            let ended = ["type": "conversation.item.input_audio_transcription.completed", "item_id": itemID, "transcript": ""]
-            return SafeJSON.data(ended).flatMap { handleServerEventJSON(String(decoding: $0, as: UTF8.self), receivedAtMonotonicNS: receivedAtMonotonicNS) }
 
         case "error":
             let code = (obj["error"] as? [String: Any])?["code"] as? String ?? "unknown"
