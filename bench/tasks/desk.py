@@ -39,8 +39,13 @@ class Ask:
         if locked(): sys.exit("The screen is locked, so nothing was asked.")
         self.log = logs / f"{name}.txt"
         env = dict(os.environ, COMPUTAH_BINARY=str(app / "Contents/Helpers/computah"), COMPUTAH_LIVE_LOG=str(logs / "live.log"))
+        cap = float(os.environ.get("CLANKER_TASK_CAP_USD", "20"))
+        if not 0 < cap <= 20: sys.exit("Task cap must be above zero and at most $20.")
+        ledger = logs / "budget.json"
+        before = json.loads(ledger.read_text())["spent_usd"] if ledger.exists() else 0
+        if not 0 <= before < cap: sys.exit(f"Stopped before {name}: shared task budget exhausted.")
         cmd = [ROOT / ".build/release/clanker-probe", "--preset", "terra", "--live", "--transcriber", "gptLiveTranscribe",
-               "--budget-file", logs / "budget.json", "--cap", "20", "--max-steps", "60", "--minutes", minutes, "--log-file", self.log,
+               "--budget-file", ledger, "--cap", cap, "--max-steps", "60", "--minutes", minutes, "--log-file", self.log,
                "--only-apps", APPS, *(["--approve"] if approve else []), *(["--speak"] if speak else []), "--probe-window", "frontmost", words]
         run = subprocess.Popen([str(c) for c in cmd], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env)
         stop = threading.Timer(minutes * 60 + 50, run.kill)
@@ -52,6 +57,13 @@ class Ask:
         run.wait(); stop.cancel()
         # Nothing after this would reach the model, and a suite of empty runs looks like a bad score.
         if "spend_limit_exceeded" in self.out or "insufficient_quota" in self.out: sys.exit(f"Stopped at {name}: the key has reached its spending limit. Go on with --resume once it is raised.")
+        if "BUDGET GUARD: shared" in self.out: sys.exit(f"Stopped at {name}: shared task budget exhausted.")
+        if "CLANKER_TASK_CAP_USD" in os.environ:
+            if "spent_total=" not in self.out or not ledger.exists():
+                sys.exit(f"Stopped at {name}: no complete spending record. Check the probe log.")
+            after = json.loads(ledger.read_text())["spent_usd"]
+            if not before < after or abs(self._number(r"spent_total=\$([\d.]+)") - after) > 0.0001:
+                sys.exit(f"Stopped at {name}: spending did not reconcile. Check the probe log.")
         # A run that never got an answer proves nothing, however things look afterwards.
         self.ran = run.returncode == 0 and "reply 1 " in self.out
         self.said = ("" if self.ran else f"DID NOT RUN (exit {run.returncode}) ") + " / ".join(re.findall(r"on screen: \w+ \S+ (.+)", self.out))

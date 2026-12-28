@@ -26,7 +26,14 @@ import Foundation
 
     let budget = LiveBudget(capUSD: Double(arg("--cap") ?? "") ?? 2.0,
                             fileURL: URL(fileURLWithPath: arg("--budget-file") ?? NSTemporaryDirectory() + "computah-probe-spend.json"))
-    let ctrl = AppLaunch.makeController(prefs, key: AppLaunch.resolveAPIKey(args), budget: budget)
+    // The controller copies its preferences back to the budget when it starts.
+    var probePrefs = prefs
+    probePrefs.spendCapUSD = min(prefs.spendCapUSD, budget.capUSD)
+    let ctrl = AppLaunch.makeController(probePrefs, key: AppLaunch.resolveAPIKey(args), budget: budget)
+    guard budget.allowsMore else {
+        emit("BUDGET GUARD: shared spending limit reached before task start.")
+        return 1
+    }
     // A test may use the person's Mac, never the windows they left open.
     if let only = arg("--only-apps")?.split(separator: ",").map({ $0.lowercased() }) {
         ctrl.launchApp = { name in only.contains { name.lowercased().contains($0) } ? await AppLaunch.openOrFindApp(named: name) : nil }
