@@ -339,6 +339,17 @@ final class LiveKeyboardTests: LiveTestCase {
         XCTAssertEqual(acts.last?.lease, "lease-20")
     }
 
+    func testARestrictedSessionCannotUseAnOldLeaseOrKeyboardTarget() async throws {
+        try await live(driver([Self.notes, Self.mail]), on: [Self.notes, Self.mail])
+        await start("Write a note")
+        try await call("select", "click", at(400, 350))
+        ctrl.allowsInputToPID = { $0 == 102 }
+        let blocked = try await call("write", "type", ["text": "Hello"])
+        XCTAssertFalse(blocked.ok)
+        try await call("other", "click", at(1100, 350))
+        XCTAssertEqual(acts.map(\.lease), ["lease-10", "lease-20"])
+    }
+
     func testFillDoesNotGuessBetweenOverlappingApps() async throws {
         let other = Win(id: 11, pid: 102, title: "Chat", rect: Self.page)
         for hit in [nil, other.info, Self.window.info] {

@@ -167,6 +167,7 @@ extension LiveCompanionController {
 
     /// Search and other system panels have the keyboard without being a window anyone can lease.
     private func typeIntoOverlay(_ action: LiveAction, pid: UInt32) async throws -> ComputahActionReceipt {
+        guard allowsInputToPID(pid) else { throw Self.refusal("blocked_app", "This panel is outside the allowed apps.") }
         guard !action.reviewed else { throw changedWhileDeciding }
         action.inOverlay = true
         guard preferences.preferForegroundControl else { throw Self.refusal("foreground_disabled", "System search requires Take focus for actions.") }
@@ -185,6 +186,7 @@ extension LiveCompanionController {
     // MARK: - In a window
 
     private func act(_ action: LiveAction, on target: ComputahWindowInfo) async throws -> ComputahActionReceipt {
+        guard allowsInputToPID(target.pid) else { throw Self.refusal("blocked_app", "This window is outside the allowed apps.") }
         let offSpace = reachableOffSpace(target)
         let checksWebPage = [.click, .doubleClick, .hotkey].contains(action.kind) || (action.kind == .text && action.proposal.payload.submitAfterTyping)
         let observation: Observation, cached: Bool

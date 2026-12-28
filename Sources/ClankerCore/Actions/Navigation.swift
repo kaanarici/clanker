@@ -104,6 +104,7 @@ extension LiveCompanionController {
         let pid: UInt32
         switch launchOutcome {
         case .success(let launchedPID):
+            guard allowsInputToPID(launchedPID) else { return await finish(("blocked_app", "This app is outside the allowed apps.")) }
             pid = launchedPID
         case .failure(let failure):
             guard isCurrent(epoch) else { return }

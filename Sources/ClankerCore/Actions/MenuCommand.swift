@@ -148,11 +148,11 @@ extension LiveCompanionController {
     /// What a menu command or a move is for: the window it works in, or else its app, which may have closed or minimized
     /// that window or have none yet. Before any work, the app in front. Never another app that happens to have a window.
     func commandTarget(in windows: [ComputahWindowInfo], client: ComputahProcessClient) async -> (window: ComputahWindowInfo?, pid: UInt32)? {
-        if let window = workWindow(in: windows) { return (window, window.pid) }
+        if let window = workWindow(in: windows) { return allowsInputToPID(window.pid) ? (window, window.pid) : nil }
         var app = keyboardTarget?.pid ?? openedApp ?? frontAppPID()
         // The person is typing to Clanker itself: they mean the app behind it.
         if app == UInt32(ProcessInfo.processInfo.processIdentifier) { app = focusedWindow(in: windows)?.pid }
-        guard let app else { return nil }
+        guard let app, allowsInputToPID(app) else { return nil }
         let its = windows.filter { $0.pid == app && actionable($0) && $0.layer == 0 }
         if let window = its.first(where: \.focused) ?? its.first { return (window, app) }
         // The driver leaves password managers and the like out of its lists, and nobody else would stop a menu command.

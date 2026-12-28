@@ -60,6 +60,7 @@ extension LiveCompanionController {
         }
         guard isLive, !preferences.useOfflinePractice, !preferences.guideOnly, activeConfirm == nil,
               coordinator.allowsNamedAppQuit,
+              allowsInputToPID(app.pid),
               !permissions.screenLocked, !permissions.secureInputActive else {
             lastProblem = preferences.guideOnly ? "Guide only is on." : "Input is paused."
             Self.log("quit result=blocked")

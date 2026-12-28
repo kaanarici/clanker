@@ -699,6 +699,9 @@ public final class LiveCompanionController: ObservableObject {
     /// Cleared by `look(display)` so Terra sees the display it asked for; the next click sets it again.
     var followWorkWindow = true
 
+    /// Optional process boundary for a live probe. Check the recipient even if focus or a lease was cached.
+    public var allowsInputToPID: (UInt32) -> Bool = { _ in true }
+
     /// macOS's own answer for which window is on top at a global point (panels like the system search
     /// field included), and which app has keyboard focus. Set by the app; tests leave them nil.
     public var systemWindowAt: ((CGPoint) -> ComputahWindowInfo?)?

@@ -583,6 +583,7 @@ extension LiveCompanionController {
     /// driver still calibrates points to window coordinates, and the fresh snapshot id passes its stale checks.
     private func observeWindowWithImage(_ w: ComputahWindowInfo, client: ComputahProcessClient,
                                         screenshot: Bool) async throws -> (Observation, ComputahCapturedImage?) {
+        guard allowsInputToPID(w.pid) else { throw Self.refusal("blocked_app", "This window is outside the allowed apps.") }
         let hadCachedLease = leases[w.windowID] != nil
         var attemptedLeaseID: String?
         func clearLeaseIfUnchanged(_ failedLeaseID: String?) {

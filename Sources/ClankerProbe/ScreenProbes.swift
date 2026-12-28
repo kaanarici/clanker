@@ -36,16 +36,23 @@ import Foundation
     }
     // A test may use the person's Mac, never the windows they left open.
     if let only = arg("--only-apps")?.split(separator: ",").map({ $0.lowercased() }) {
-        ctrl.launchApp = { name in only.contains { name.lowercased().contains($0) } ? await AppLaunch.openOrFindApp(named: name) : nil }
+        let names = Set(only.map { $0.trimmingCharacters(in: .whitespaces) })
+        func allowed(_ app: String) -> Bool {
+            let name = app.lowercased()
+            return names.contains(name) || (name == "google chrome" && names.contains("chrome"))
+                || (name.hasSuffix(" creator studio") && names.contains(String(name.dropLast(" creator studio".count))))
+        }
+        ctrl.launchApp = { name in allowed(name) ? await AppLaunch.openOrFindApp(named: name) : nil }
         ctrl.frontAppPID = {
-            guard let app = NSWorkspace.shared.frontmostApplication, let name = app.localizedName?.lowercased(), only.contains(where: name.contains) else { return nil }
+            guard let app = NSWorkspace.shared.frontmostApplication, let name = app.localizedName, allowed(name) else { return nil }
             return app.pid
         }
-        ctrl.systemWindowAt = { p in
-            guard let window = LiveCompanionController.windowServerTopmost(at: p, ownVisible: []) else { return nil }
-            let owner = NSRunningApplication(processIdentifier: pid_t(window.pid))?.localizedName?.lowercased() ?? ""
-            // Save and Open panels belong to a nameless service. No process has the number 0, so the driver refuses whatever is aimed there.
-            return owner.isEmpty || only.contains(where: owner.contains) ? window : ComputahWindowInfo(windowID: window.windowID, pid: 0, title: window.title, bounds: window.bounds, layer: window.layer)
+        ctrl.allowsInputToPID = { pid in
+            guard let process = pid_t(exactly: pid), let app = NSRunningApplication(processIdentifier: process) else { return false }
+            if app.bundleIdentifier == "com.apple.appkit.xpc.openAndSavePanelService" {
+                return NSWorkspace.shared.frontmostApplication?.localizedName.map(allowed) == true
+            }
+            return app.localizedName.map(allowed) == true
         }
     }
     ctrl.preferencesFile = nil
